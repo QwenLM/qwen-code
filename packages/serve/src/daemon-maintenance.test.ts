@@ -133,6 +133,20 @@ describe('registerDaemonControlRoutes', () => {
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledTimes(1);
   });
 
+  it('forwards manual-only update instructions to the daemon update routes', () => {
+    const manualOnlyInstructions = (latest: string) => [`manual ${latest}`];
+    registerDaemonControlRoutes(
+      {} as Application,
+      makeOptions({
+        daemonUpdateManualOnlyInstructions: manualOnlyInstructions,
+      }),
+    );
+    expect(mocks.registerDaemonUpdateRoutes).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ manualOnlyInstructions }),
+    );
+  });
+
   it('polls the shared disk-space snapshot into notifyDiskPressure', () => {
     vi.useFakeTimers();
     // Each tick must re-read the shared sampler: a snapshot captured once at

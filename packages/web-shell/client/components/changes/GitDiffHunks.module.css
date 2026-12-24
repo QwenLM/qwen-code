@@ -1,0 +1,80 @@
+.placeholder {
+  padding: 12px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+.diffLines {
+  max-height: 480px;
+  overflow: auto;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+}
+
+.diffLine {
+  direction: ltr;
+  display: flex;
+  min-height: 18px;
+  line-height: 1.5;
+}
+
+.diffLineAdd {
+  background: var(--success-bg);
+}
+
+.diffLineDel {
+  background: var(--error-bg);
+}
+
+.diffLineContext {
+  background: transparent;
+}
+
+.diffLineMeta {
+  background: transparent;
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.diffOldNo,
+.diffNewNo {
+  width: 40px;
+  flex-shrink: 0;
+  text-align: right;
+  padding-right: 6px;
+  user-select: none;
+  color: var(--muted-foreground);
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffMarker {
+  width: 14px;
+  flex-shrink: 0;
+  text-align: center;
+  user-select: none;
+  color: var(--muted-foreground);
+}
+
+.diffLineAdd .diffMarker {
+  color: var(--success-color);
+}
+
+.diffLineDel .diffMarker {
+  color: var(--error-color);
+}
+
+.diffContent {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre;
+  overflow-x: auto;
+  padding-right: 8px;
+}

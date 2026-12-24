@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChartColumnIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
+import { hidden, parent } from '../../utils/dom-visibility';
 import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
 import {
@@ -26,24 +27,16 @@ import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
 import { TableChart } from './TableChart';
 
-function hidden(button: HTMLElement) {
-  if (button.closest('[hidden], [inert], [data-pane-hidden]')) return true;
-  if (button.checkVisibility)
-    return !button.checkVisibility({ visibilityProperty: true });
-  // Safari 16 has no checkVisibility().
-  for (let node: HTMLElement | null = button; node; node = node.parentElement) {
-    if (getComputedStyle(node).display === 'none') return true;
-  }
-  return getComputedStyle(button).visibility === 'hidden';
-}
-
 export function TableChartAction({
   resolveSelection,
   isCurrent,
+  onAdd,
 }: {
   resolveSelection: (button: HTMLElement) => TableSelection;
   isCurrent: () => boolean;
+  onAdd: (point: TableSelection) => (() => void) | undefined;
 }) {
+  const afterClose = useRef<(() => void) | undefined>(undefined);
   const { language } = useI18n();
   const label = chartMessages[language].chart;
   const trigger = useRef<HTMLButtonElement>(null);
@@ -75,11 +68,7 @@ export function TableChartAction({
     };
     check();
     const observer = new MutationObserver(check);
-    for (
-      let node: HTMLElement | null = button;
-      node;
-      node = node.parentElement
-    ) {
+    for (let node: HTMLElement | null = button; node; node = parent(node)) {
       observer.observe(node, {
         attributeFilter: [
           'hidden',
@@ -128,12 +117,39 @@ export function TableChartAction({
         data-web-shell-table-chart-dialog=""
         className="grid-cols-1 gap-2 sm:max-w-2xl"
         aria-describedby={undefined}
+        onCloseAutoFocus={(event) => {
+          const reveal = afterClose.current;
+          afterClose.current = undefined;
+          if (!trigger.current || hidden(trigger.current) || !isCurrent()) {
+            event.preventDefault();
+          } else if (reveal) {
+            event.preventDefault();
+            reveal();
+          }
+        }}
         onKeyDown={handleShadowDialogTab}
         onMouseDown={(event) => event.stopPropagation()}
         overlayProps={{ onMouseDown: (event) => event.stopPropagation() }}
       >
         <DialogTitle className="m-0! pe-8 text-base!">{label}</DialogTitle>
-        {open && chart && <TableChart selection={chart.selection} />}
+        {open && chart && (
+          <TableChart
+            selection={chart.selection}
+            onAdd={(point) => {
+              if (
+                hidden(chart.button) ||
+                !isCurrentRef.current() ||
+                afterClose.current
+              )
+                return 'unavailable' as const;
+              const reveal = onAdd(point);
+              if (!reveal) return false;
+              afterClose.current = reveal;
+              setChart(null);
+              return true;
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
