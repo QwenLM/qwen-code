@@ -441,8 +441,19 @@ describe('qwen pr review runner routing', () => {
       'GITHUB_TOKEN',
       'REVIEW_API_KEY_CANARY',
       'REVIEW_BASE_URL_CANARY',
+      'REVIEW_OPENAI_POOL_JSON',
+      'REVIEW_OPENAI_POOL_WEIGHTS',
       'SECURITY_GITHUB_TOKEN',
     ]);
+    expect(review.env.REVIEW_OPENAI_POOL_JSON).toBe(
+      "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}",
+    );
+    expect(review.run).toContain('UPSTREAM_POOL_FILE="$proxy_pool"');
+    expect(
+      parse(readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8')).jobs[
+        'pr-lifecycle-review'
+      ].secrets.QWEN_OPENAI_POOL_JSON,
+    ).toBe('${{ secrets.QWEN_OPENAI_POOL_JSON }}');
     // Only the AGENT_ENV array entries — the launch line's own `env -i` and
     // the step-level exports above it are not the allowlist.
     const forkEnvBlock = agentLaunch.match(/AGENT_ENV=\(([\s\S]*?)\n\s*\)/);
