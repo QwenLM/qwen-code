@@ -942,8 +942,13 @@ export function SettingsMessage({
                 </div>
               </div>
             )}
-            {activeGroup && showCodexCard && codexDiagnostics && (
-              <div className="mx-auto mb-4 w-full max-w-5xl">
+            {codexAvailable && codexDiagnostics && (
+              <div
+                className={
+                  showCodexCard ? 'mx-auto mb-4 w-full max-w-5xl' : 'hidden'
+                }
+                data-codex-diagnostics-slot=""
+              >
                 <Card>
                   <CardContent className="p-4">{codexDiagnostics}</CardContent>
                 </Card>

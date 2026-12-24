@@ -973,24 +973,32 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       });
       const card = () =>
         container.querySelector('[data-testid="codex-diagnostics"]');
+      const slot = () =>
+        container.querySelector('[data-codex-diagnostics-slot]');
+      const cardVisible = () => {
+        const element = slot();
+        return !!element && !!card() && !element.classList.contains('hidden');
+      };
       const section = container.querySelector('section');
-      expect(card()).not.toBeNull();
+      expect(cardVisible()).toBe(true);
 
       setSearchValue(container, 'Codex CLI');
       expect(section?.querySelector('[role="status"]')?.textContent).toBe(
         '1 matching setting',
       );
-      expect(card()).not.toBeNull();
+      expect(cardVisible()).toBe(true);
 
       setSearchValue(container, 'Test connection');
-      expect(card()).not.toBeNull();
+      expect(cardVisible()).toBe(true);
 
       setSearchValue(container, 'zzzz');
-      expect(card()).toBeNull();
+      expect(card()).not.toBeNull();
+      expect(cardVisible()).toBe(false);
       expect(section?.textContent).toContain('No settings match');
 
       setSearchValue(container, '');
       clickUserTab(container);
+      expect(slot()).toBeNull();
       expect(card()).toBeNull();
       setSearchValue(container, 'Codex CLI');
       expect(card()).toBeNull();
@@ -1058,13 +1066,43 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       const probeState = () =>
         container.querySelector('[data-testid="codex-probe-state"]')
           ?.textContent;
+      const probeVisible = () => {
+        const slot = container.querySelector('[data-codex-diagnostics-slot]');
+        return !!slot && !slot.classList.contains('hidden');
+      };
+      const toggleModifiedOnly = () => {
+        const toggle = container.querySelector<HTMLButtonElement>(
+          '[data-filter-modified-only]',
+        );
+        expect(toggle).not.toBeNull();
+        act(() => toggle!.click());
+      };
 
       expect(probeState()).toBe('idle');
+      expect(probeVisible()).toBe(true);
       act(() => probeButton().click());
       expect(probeState()).toBe('busy');
-      setSearchValue(container, '');
+      expect(probeButton().disabled).toBe(true);
+
+      setSearchValue(container, 'zzzz');
+      expect(probeVisible()).toBe(false);
       expect(probeState()).toBe('busy');
       expect(probeButton().disabled).toBe(true);
+      expect(mounts).toBe(1);
+
+      setSearchValue(container, 'Codex CLI');
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      setSearchValue(container, '');
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
+      toggleModifiedOnly();
+      expect(probeVisible()).toBe(false);
+      expect(probeState()).toBe('busy');
+      expect(mounts).toBe(1);
+      toggleModifiedOnly();
+      expect(probeVisible()).toBe(true);
+      expect(probeState()).toBe('busy');
       expect(mounts).toBe(1);
 
       await act(async () => {
