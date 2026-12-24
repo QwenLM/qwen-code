@@ -130,6 +130,7 @@ export class MissingCliEntryError extends Error {
 export {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
 
 export {
@@ -160,9 +161,6 @@ export type BridgeModRowAnswer =
   | { status: 'unhooked' }
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
-
-/** Wake an active model-retry backoff wait in the child session runtime. */
-export const SKIP_RETRY_DELAY_EXT_METHOD = '_qwencode/skip_retry_delay';
 
 export type ServeStatus =
   | 'ok'
