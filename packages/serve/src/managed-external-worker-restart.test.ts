@@ -4,15 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  MANAGED_MCP_TOOL,
+  type ManagedMcpControl,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
+import type { ManagedMcpExecutorHandle } from './managed-mcp-lazy.js';
 import {
   startManagedRuntimeAttestationWorker,
   type ManagedRuntimeAttestationWorkerHandle,
@@ -22,6 +27,10 @@ import {
   processNamespace,
   type ManagedRuntimeLedgerWorkerRecord,
 } from './managed-runtime-ledger.js';
+import {
+  ManagedToolExecutor,
+  ManagedToolUnavailableError,
+} from './managed-runtime-tool-executor.js';
 import {
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CONTEXT_CONFIG_REF,
@@ -452,13 +461,24 @@ describe.skipIf(process.platform === 'win32')(
       expect(await fence(await start(), 'call')).toEqual(UNKNOWN);
     });
 
-    it('names a running command before its process is recorded', async () => {
+    it('names a command before it starts and until its process is recorded', async () => {
       const worker = await start();
       await activate(worker);
       const directory = await ownersDirectory();
       const [file] = (await fs.readdir(directory)).filter((name) =>
         name.startsWith('ledger-'),
       );
+      const marker = path.join(boot.mountRoot, 'started');
+      const { beginStart } = ManagedRuntimeLedger.prototype;
+      const startedBefore: boolean[] = [];
+      const named = vi
+        .spyOn(ManagedRuntimeLedger.prototype, 'beginStart')
+        .mockImplementationOnce(function (this: ManagedRuntimeLedger, callId) {
+          // Time for a command that already runs to leave its mark.
+          spawnSync('sleep', ['1']);
+          startedBefore.push(existsSync(marker));
+          beginStart.call(this, callId);
+        });
       const addGroup = vi.spyOn(ManagedRuntimeLedger.prototype, 'addGroup');
       const atRecord: unknown[] = [];
       addGroup.mockImplementationOnce(() => {
@@ -467,7 +487,7 @@ describe.skipIf(process.platform === 'win32')(
             .starting,
         );
       });
-      const shell = { command: 'true', is_background: false };
+      const shell = { command: 'touch started', is_background: false };
 
       const response = await post(
         worker,
@@ -484,7 +504,10 @@ describe.skipIf(process.platform === 'win32')(
       );
 
       expect(response.status).toBe(200);
+      expect(startedBefore).toEqual([false]);
       expect(atRecord).toEqual([['shell']]);
+      expect(existsSync(marker)).toBe(true);
+      named.mockRestore();
       addGroup.mockRestore();
     });
 
@@ -516,3 +539,81 @@ describe.skipIf(process.platform === 'win32')(
     });
   },
 );
+
+describe('fencing an MCP call', () => {
+  const sessionKey = {
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    sessionId: 'session',
+  };
+  const input = (callId: string): ManagedMcpControl => ({
+    kind: 'mcp-invoke',
+    sessionKey,
+    operationId: callId,
+    serverId: 'server',
+    serverRevision: 1,
+    configRevision: 1,
+    connectionGeneration: 1,
+    catalogRevision: 1,
+    request: { kind: 'tool_call', name: 'count', arguments: {} },
+    grant: {
+      sessionKey,
+      operationId: callId,
+      domain: 'mcp_configuration',
+      operationRevision: 1,
+      ownerId: 'harness',
+      workspaceGeneration: '1',
+      leaseDurationMs: 300_000,
+      expiresAt: Date.now() + 300_000,
+      resourceScope: {
+        recordRef: {
+          resourceId: 'record',
+          kind: 'managed-mcp_configuration',
+          schemaVersion: 1,
+          byteLength: 1,
+          digest: 'b'.repeat(64),
+        },
+        phases: ['invoke'],
+      },
+    },
+  });
+
+  it('refuses a call that was given up and gives up none that it knows', async () => {
+    const invokeTool = vi.fn(async (_: string, control: unknown) => ({
+      operationId: (control as ManagedMcpControl).operationId,
+      state: 'settled' as const,
+      response: {},
+    }));
+    const executor = new ManagedToolExecutor(
+      async (reference) => ({
+        sessionId: reference.sessionId,
+        admitsDirectory: () => true,
+        tools: new Map(),
+      }),
+      undefined,
+      { invokeTool } as unknown as ManagedMcpExecutorHandle,
+    );
+    const execute = (callId: string) =>
+      executor.execute(
+        {
+          sessionId: 'session',
+          promptId: 'prompt',
+          callId,
+          argsDigest: managedToolDigest(input(callId)),
+        },
+        MANAGED_MCP_TOOL,
+        input(callId) as unknown as Record<string, unknown>,
+      );
+
+    expect(await execute('known')).toMatchObject({
+      executionStatus: 'success',
+    });
+    expect(executor.fence('known')).toBe(false);
+
+    expect(executor.fence('lost')).toBe(true);
+    await expect(execute('lost')).rejects.toBeInstanceOf(
+      ManagedToolUnavailableError,
+    );
+    expect(invokeTool).toHaveBeenCalledTimes(1);
+  });
+});
