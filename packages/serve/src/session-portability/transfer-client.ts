@@ -39,6 +39,7 @@ const receipt = destination.extend({
   includeArtifacts: z.boolean(),
   operationId: operationKey,
   status: z.enum(['succeeded', 'pending', 'failed']),
+  code: z.string().optional(),
   artifacts: z.array(z.object({ artifactId: z.string(), status: z.string() })),
 });
 
@@ -62,7 +63,7 @@ export type TransferSnapshot = TransferInput & {
   artifacts: Array<{ artifactId: string; status: string }>;
 };
 
-function configuredLink(name: string) {
+export function configuredLink(name: string) {
   const link = readDaemonLinks(sessionTransferLinksPath()).find(
     (entry) => entry.name === name,
   );
@@ -84,18 +85,28 @@ async function request(
   const url = daemonLinkUrl({ url: link.url });
   if (!url.pathname.endsWith('/')) url.pathname += '/';
   url.pathname += 'daemon-link/session-transfers' + route;
-  const response = await fetchDaemonLink(url, {
-    redirect: 'error',
-    method: body ? 'POST' : 'GET',
-    body,
-    headers: {
-      Authorization: 'Bearer ' + link.secret,
-      ...(key && { 'Idempotency-Key': key }),
-      ...(typeof body === 'string' && { 'Content-Type': 'application/json' }),
-    },
-    signal: AbortSignal.timeout(key ? 300_000 : 30_000),
-  });
-  const data: unknown = JSON.parse(await readCapped(response, 1024 * 1024));
+  let response: Response;
+  let data: unknown;
+  try {
+    response = await fetchDaemonLink(url, {
+      redirect: 'error',
+      method: body ? 'POST' : 'GET',
+      body,
+      headers: {
+        Authorization: 'Bearer ' + link.secret,
+        ...(key && { 'Idempotency-Key': key }),
+        ...(typeof body === 'string' && { 'Content-Type': 'application/json' }),
+      },
+      signal: AbortSignal.timeout(key ? 300_000 : 30_000),
+    });
+    data = JSON.parse(await readCapped(response, 1024 * 1024));
+  } catch {
+    throw new PortabilityError(
+      502,
+      'target_unavailable',
+      'Could not read a response from the transfer destination.',
+    );
+  }
   if (!response.ok) {
     const error = z.object({ code: z.string() }).safeParse(data);
     if (response.status === 404 && error.data?.code === 'operation_not_found')
@@ -116,7 +127,14 @@ async function request(
 }
 
 export async function discoverTransferTarget(name: string) {
-  return targets.parse(await request(configuredLink(name)));
+  const result = targets.safeParse(await request(configuredLink(name)));
+  check(
+    result.success,
+    'target_unavailable',
+    'Invalid transfer destination response.',
+    502,
+  );
+  return result.data;
 }
 
 function options(item: TransferSnapshot) {
@@ -154,8 +172,9 @@ export async function preflight(item: TransferSnapshot) {
     '/' + workspaceId.parse(item.workspaceId) + '/check',
     JSON.stringify(options(item)),
   );
+  const target = destination.safeParse(reply);
   check(
-    matches(destination.parse(reply), item),
+    target.success && matches(target.data, item),
     'target_changed',
     'The destination changed.',
     409,
@@ -202,7 +221,8 @@ export async function confirm(item: TransferSnapshot) {
     saved.includeArtifacts !== item.includeArtifacts
   )
     return 'target_changed';
-  if (saved.status === 'failed') return 'failed';
+  if (saved.status === 'failed')
+    return saved.code === 'target_changed' ? 'target_changed' : 'failed';
   if (saved.status === 'pending') return 'awaiting_confirmation';
   if (
     saved.artifacts.length !== item.artifacts.length ||

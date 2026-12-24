@@ -71,6 +71,19 @@ export interface SessionPortabilityPolicy {
   }): Promise<string>;
 }
 
+// Session history can outlive its workspace directory.
+export function directoryIdentity({ workspaceCwd }: WorkspaceRuntime) {
+  try {
+    if (fs.realpathSync.native(workspaceCwd) !== workspaceCwd) return undefined;
+    const info = fs.statSync(workspaceCwd, { bigint: true });
+    if (info.isDirectory() && info.ino && info.birthtimeNs > 0n)
+      return [info.dev, info.ino, info.birthtimeNs].join(':');
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface PortableContext {
   runtime: WorkspaceRuntime;
   assertCurrent: () => void;
@@ -260,7 +273,15 @@ export async function prepareSessionBundle(
   // The SDK can preview the first stored entry without downloading the transcript.
   const zip = new yazl.ZipFile();
   // A retry rebuilds the same package instead of keeping a second copy on disk.
-  const entry = { compress: false, mode: 0o100600, mtime: transferTime };
+  const entry = {
+    compress: false,
+    mode: 0o100600,
+    // DOS timestamps use local time. A clock-zone change must not change a retry's ZIP.
+    ...(transferTime && {
+      mtime: new Date(2000, 0, 1, 12),
+      forceDosTimestamp: true,
+    }),
+  };
   zip.addBuffer(manifest, 'manifest.json', entry);
   zip.addBuffer(bytes, 'session.jsonl', entry);
   const output = zip.outputStream as Readable;
@@ -285,6 +306,7 @@ export async function prepareSessionBundle(
   return {
     stream: output,
     artifacts,
+    origins: files.map((file) => file.origin),
     assertUnchanged,
     sourceVersion: transferTime ? sha(text) : undefined,
   };

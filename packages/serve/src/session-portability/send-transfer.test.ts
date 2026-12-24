@@ -11,6 +11,7 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -19,10 +20,15 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
-import { WORKSPACE_CONTENT_SHA256_METADATA_KEY } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import * as snapshots from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import {
+  stableSessionArtifactId,
+  WORKSPACE_CONTENT_SHA256_METADATA_KEY,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
 import type { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   dependencies,
@@ -40,6 +46,7 @@ import {
 } from '../daemon-links.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
+import { registerTransferRoutes } from './transfer-routes.js';
 import { sha } from './bundle.js';
 import { registerTransferReceiver } from './receive-transfer.js';
 import { getTransferStatus, sendTransfer } from './send-transfer.js';
@@ -88,6 +95,7 @@ async function setup(
     | 'before-upload'
     | 'after-commit'
     | 'replace-link'
+    | 'failed-receipt'
     | 'partial-receipt',
 ) {
   const source = await workspace(
@@ -106,6 +114,11 @@ async function setup(
   const traffic = { uploads: 0, checks: 0 };
   const url = '/daemon-link/session-transfers/:workspace';
   app.get(url + '/:operation', (_req, res, next) => {
+    if (disconnect === 'failed-receipt') {
+      const send = res.json.bind(res);
+      res.json = (body) =>
+        send({ ...body, status: 'failed', code: 'target_changed' });
+    }
     if (disconnect === 'partial-receipt') {
       const send = res.json.bind(res);
       res.json = (body) => send({ ...body, artifacts: [] });
@@ -174,6 +187,7 @@ async function setup(
   await writeFile(sourceFile, content);
   const deps = dependencies(source);
   return {
+    input,
     deps,
     source,
     traffic,
@@ -262,6 +276,23 @@ describe('session transfer sender', () => {
     await expect(send()).rejects.toMatchObject({ code: 'target_changed' });
     expect(traffic.uploads).toBe(0);
     await checkSource();
+  });
+
+  it('does not re-upload after a terminal failure receipt', async () => {
+    const { send, traffic, checkSource } = await setup(true, 'failed-receipt');
+    expect((await send()).status).toBe('target_changed');
+    expect((await send()).status).toBe('target_changed');
+    expect(traffic.uploads).toBe(1);
+    await checkSource();
+  });
+
+  it('keeps the same ZIP after a time zone change', async () => {
+    const { send, traffic } = await setup(false, 'before-upload');
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    expect((await send()).status).toBe('awaiting_confirmation');
+    vi.stubEnv('TZ', 'UTC');
+    expect((await send()).status).toBe('confirmed');
+    expect(traffic.uploads).toBe(2);
   });
 
   it('requires a readback accounting for every selected file', async () => {
@@ -428,5 +459,307 @@ describe('session transfer sender', () => {
     expect((await queryAfterRestart()).status).toBe('target_changed');
     expect(await readFile(destination, 'utf8')).toBe('edited');
     await checkSource();
+  });
+});
+
+async function setupMove(includeArtifacts: boolean, dropReply = false) {
+  const fixture = await setup(
+    includeArtifacts,
+    dropReply ? 'after-commit' : undefined,
+  );
+  const { deps, input } = fixture;
+  const app = express();
+  app.use(express.json());
+  const strict = vi.fn(
+    (
+      _req: express.Request,
+      _res: express.Response,
+      next: express.NextFunction,
+    ) => next(),
+  );
+  registerTransferRoutes(app, deps, strict);
+  const base = '/workspaces/' + input.sourceWorkspaceId;
+  const moves = base + '/session-transfers';
+  const body = {
+    sessionId,
+    includeArtifacts,
+    linkName: input.linkName,
+    receiverId: input.receiverId,
+    targetWorkspaceId: input.workspaceId,
+    targetWorkspaceGeneration: input.workspaceGeneration,
+    workspaceGeneration: input.sourceGeneration,
+  };
+  return {
+    ...fixture,
+    app,
+    strict,
+    base,
+    move: (change: Partial<typeof body> = {}) =>
+      request(app)
+        .post(moves)
+        .set('Idempotency-Key', input.operationId)
+        .send({ ...body, ...change }),
+    status: () => request(app).get(moves + '/' + input.operationId),
+  };
+}
+
+describe('cross-daemon moves', () => {
+  it('rechecks the receiver after waiting for source maintenance', async () => {
+    const { move, source, traffic, targetHistory, checkSource } =
+      await setupMove(false);
+    vi.spyOn(source.bridge, 'hasSessionAttachments')
+      .mockResolvedValueOnce(false)
+      .mockImplementationOnce(async () => {
+        await writeFile(targetHistory, 'edited during source checks');
+        return false;
+      });
+    expect((await move().expect(200)).body.status).toBe('target_changed');
+    expect(traffic.uploads).toBe(1);
+    await checkSource();
+  });
+
+  it('reports an unreachable destination separately from invalid input', async () => {
+    const { app, base, move, traffic, checkSource } = await setupMove(false);
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    for (const response of [
+      await request(app).get(base + '/session-transfer-targets/peer'),
+      await move(),
+    ]) {
+      expect(response.status).toBe(502);
+      expect(response.body).toMatchObject({
+        code: 'target_unavailable',
+        retryable: true,
+      });
+    }
+    expect(traffic.uploads).toBe(0);
+    await checkSource();
+  });
+
+  it('never reports a refused file as restored', async () => {
+    const { move, status, destination, checkSource } = await setupMove(true);
+    await writeFile(destination, 'existing');
+    for (const response of [await move(), await status()]) {
+      expect(response.body).toMatchObject({
+        status: 'failed',
+        artifacts: [{ status: 'failed', source: 'retained' }],
+      });
+    }
+    expect(await readFile(destination, 'utf8')).toBe('existing');
+    await checkSource();
+    await rm(destination);
+    expect((await move().expect(200)).body.status).toBe('completed');
+    expect(await readFile(destination, 'utf8')).toBe(content);
+  });
+
+  it.each([false, true])(
+    'resumes only pending snapshot cleanup without touching new sessions (reused=%s)',
+    async (reused) => {
+      const { move, status, source, transcript, traffic } =
+        await setupMove(true);
+      const snapshot = await snapshots.saveArtifactSnapshot(
+        '<p>report</p>',
+        'Web report',
+        'https://example.org/',
+        sessionId,
+        source.sessionRuntimeBaseDir,
+      );
+      const lines = history(sessionId, source.workspaceCwd, 'answer', report)
+        .trimEnd()
+        .split('\n');
+      const event = JSON.parse(lines.pop()!);
+      event.systemPayload.artifacts = [
+        {
+          ...event.systemPayload.artifacts[0],
+          ...snapshot,
+          id: stableSessionArtifactId(
+            sessionId,
+            'managed:' + snapshot.managedId,
+          ),
+          toolName: 'artifact',
+          workspacePath: undefined,
+        },
+      ];
+      const original = [...lines, JSON.stringify(event), ''].join('\n');
+      await writeFile(transcript, original);
+      const failure = vi
+        .spyOn(snapshots, 'releaseArtifactSnapshot')
+        .mockRejectedValueOnce(new Error('busy'));
+      try {
+        const result = await move().expect(200);
+        expect(result.body).toMatchObject({
+          status: 'cleanup_pending',
+          artifacts: [{ source: 'pending' }],
+        });
+        expect(failure).toHaveBeenCalledOnce();
+      } finally {
+        failure.mockRestore();
+      }
+      await expect(readFile(transcript)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect((await status().expect(200)).body.status).toBe('cleanup_pending');
+      const file = new URL(snapshot.url!);
+      expect(await readFile(file, 'utf8')).toBe('<p>report</p>');
+      if (reused) await writeFile(transcript, original, { flag: 'wx' });
+      const retry = await move().expect(200);
+      expect(traffic.uploads).toBe(1);
+      if (reused) {
+        expect(retry.body.status).toBe('source_changed');
+        expect(await readFile(transcript, 'utf8')).toBe(original);
+        expect(await readFile(file, 'utf8')).toBe('<p>report</p>');
+      } else {
+        expect(retry.body).toMatchObject({
+          status: 'completed',
+          artifacts: [{ source: 'released' }],
+        });
+        await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    },
+  );
+
+  it('exposes permitted targets without link credentials and requires a current selection', async () => {
+    const { app, base, strict, move, traffic, checkSource, input } =
+      await setupMove(true);
+    const links = base + '/session-transfer-targets';
+    expect((await request(app).get(links).expect(200)).body).toEqual({
+      links: ['peer'],
+    });
+    const target = (
+      await request(app)
+        .get(links + '/peer')
+        .expect(200)
+    ).body;
+    expect(target).toMatchObject({
+      receiverId: input.receiverId,
+      workspaces: [{ workspaceId: input.workspaceId }],
+    });
+    expect(target).not.toHaveProperty('secret');
+    await move({ workspaceGeneration: 'stale' }).expect(409);
+    await move({ targetWorkspaceGeneration: 'stale' }).expect(409);
+    await move({ includeArtifacts: undefined }).expect(422);
+    expect(strict).toHaveBeenCalledTimes(5);
+    expect(traffic.uploads).toBe(0);
+    await checkSource();
+  });
+
+  it.each([false, true])(
+    'only a repeated move may clean up after a lost reply (files=%s)',
+    async (files) => {
+      const {
+        move,
+        status,
+        checkSource,
+        traffic,
+        input,
+        sourceFile,
+        transcript,
+        destination,
+        targetHistory,
+      } = await setupMove(files, true);
+      expect((await move().expect(200)).body).toMatchObject({
+        status: 'awaiting_confirmation',
+        artifacts: [
+          { status: files ? 'pending' : 'excluded', source: 'retained' },
+        ],
+      });
+      expect((await status().expect(200)).body.status).toBe('cleanup_pending');
+      await checkSource();
+      await move({ includeArtifacts: !files }).expect(409);
+      const { body } = await move().expect(200);
+      expect(body).toMatchObject({
+        status: 'completed',
+        sessionId,
+        workspaceId: input.workspaceId,
+        artifacts: [
+          { status: files ? 'restored' : 'excluded', source: 'retained' },
+        ],
+      });
+      expect(body).not.toHaveProperty('move');
+      expect(body).not.toHaveProperty('item');
+      await expect(readFile(transcript)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(await readFile(sourceFile, 'utf8')).toBe(content);
+      expect(await readFile(targetHistory, 'utf8')).toContain('answer');
+      if (files) expect(await readFile(destination, 'utf8')).toBe(content);
+      else
+        await expect(readFile(destination)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      await writeFile(transcript, 'new session', { flag: 'wx' });
+      expect((await status().expect(200)).body).toEqual(body);
+      expect((await move().expect(200)).body).toEqual(body);
+      expect(await readFile(transcript, 'utf8')).toBe('new session');
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it.each(['same bytes', 'new reply', 'source file', 'destination file'])(
+    'keeps the source after a change to %s',
+    async (change) => {
+      const { move, status, traffic, transcript, sourceFile, destination } =
+        await setupMove(true, true);
+      await move().expect(200);
+      let expected = await readFile(transcript, 'utf8');
+      if (change === 'same bytes') {
+        await rename(transcript, transcript + '.old');
+        await writeFile(transcript, expected);
+      } else if (change === 'new reply') {
+        expected = expected.replace('answer', 'another answer');
+        await writeFile(transcript, expected);
+      } else
+        await writeFile(
+          change === 'destination file' ? destination : sourceFile,
+          'edited',
+        );
+      const state =
+        change === 'destination file' ? 'target_changed' : 'source_changed';
+      expect((await move().expect(200)).body.status).toBe(state);
+      expect((await status().expect(200)).body.status).toBe(state);
+      expect(await readFile(transcript, 'utf8')).toBe(expected);
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it('does not upgrade a send receipt to permission to remove the session', async () => {
+    const { send, move, status, checkSource } = await setupMove(false);
+    expect((await send()).status).toBe('confirmed');
+    await status().expect(404);
+    await move().expect(409);
+    await checkSource();
+  });
+
+  it('waits for an external writer after delivery, then finishes without resending', async () => {
+    const { move, status, traffic, checkSource, source } = await setupMove(
+      false,
+      true,
+    );
+    await move().expect(200);
+    const lease = await createWorkspaceRuntimeSessionService(
+      source,
+    ).acquireSessionWriterLease(sessionId, {
+      processKind: 'acp',
+      reclaimPolicy: 'never',
+    });
+    try {
+      expect((await move().expect(200)).body.status).toBe('cleanup_pending');
+      await lease.assertOwnedAndUnchanged();
+      await checkSource();
+    } finally {
+      await lease.release();
+    }
+    expect((await status().expect(200)).body.status).toBe('cleanup_pending');
+    expect((await move().expect(200)).body.status).toBe('completed');
+    expect(traffic.uploads).toBe(1);
+  });
+
+  it('refuses a legacy conversation whose last user message is still awaiting a reply', async () => {
+    const { move, traffic, transcript } = await setupMove(false);
+    const pending = (await readFile(transcript, 'utf8')).split('\n')[0] + '\n';
+    await writeFile(transcript, pending);
+    expect((await move().expect(409)).body.code).toBe('session_busy');
+    expect(await readFile(transcript, 'utf8')).toBe(pending);
+    expect(traffic).toEqual({ checks: 0, uploads: 0 });
   });
 });

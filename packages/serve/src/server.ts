@@ -195,6 +195,7 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerTransferRoutes } from './session-portability/transfer-routes.js';
 import { registerPortableSessionRoutes } from './session-portability/routes.js';
 import type { SessionPortabilityPolicy } from './session-portability/bundle.js';
 import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
@@ -1337,6 +1338,7 @@ export function createServeApp(
       opts,
       boundWorkspace,
       executionSandboxEnabled: sandboxed,
+      sessionTransferDisabled: !!deps.sessionPortabilityPolicy,
       persistSettingAvailable: deps.persistSetting !== undefined,
       modelPreferencesAvailable:
         deps.persistSettings !== undefined &&
@@ -4302,16 +4304,16 @@ export function createServeApp(
     onWarn: (msg, detail) => daemonLog?.warn(msg, detail),
   });
   if (!sandboxed && !hostedHarness) {
-    registerPortableSessionRoutes(
-      app,
-      {
-        workspaceRegistry,
-        archiveCoordinator,
-        requestedSessionIdAdmission,
-        policy: deps.sessionPortabilityPolicy,
-      },
-      mutate({ strict: true }),
-    );
+    const portability = {
+      workspaceRegistry,
+      archiveCoordinator,
+      requestedSessionIdAdmission,
+      policy: deps.sessionPortabilityPolicy,
+    };
+    const strict = mutate({ strict: true });
+    registerPortableSessionRoutes(app, portability, strict);
+    // A redacted export is not a replacement for the original session.
+    if (!portability.policy) registerTransferRoutes(app, portability, strict);
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     resolveHistory:

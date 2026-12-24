@@ -5,6 +5,7 @@
  */
 
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
+import { withTransferCleanup } from './session-transfer-cleanup.js';
 import {
   finalizeSessionRecencyFallback,
   stageTranscriptRecency,
@@ -2182,33 +2183,6 @@ export class SessionService {
       sessionId,
       (message) => this.warn(message),
     );
-  }
-
-  private removePrSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const sidecar = this.getPrSessionPathForState(sessionId, state);
-      if (fs.existsSync(sidecar)) {
-        this.removeFileIfExists(sidecar);
-      }
-    }
-  }
-
-  private removeGoalSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const sidecar = this.getGoalSessionPathForState(sessionId, state);
-      if (fs.existsSync(sidecar)) {
-        this.removeFileIfExists(sidecar);
-      }
-    }
-  }
-
-  private removePromptLedgers(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const ledger = this.getPromptLedgerPathForState(sessionId, state);
-      if (fs.existsSync(ledger)) {
-        this.removeFileIfExists(ledger);
-      }
-    }
   }
 
   private removeFileHistoryBackups(sessionId: string): void {
@@ -5017,6 +4991,35 @@ export class SessionService {
     return removed;
   }
 
+  removeTransferredSession(
+    sessionId: string,
+    assertCurrent: () => void,
+  ): Promise<boolean> {
+    return withTransferCleanup(
+      this,
+      this.storage.getRuntimeBaseDir(),
+      sessionId,
+      assertCurrent,
+      async (options, parent) => {
+        const removed = await this.removeSessionTranscripts(
+          sessionId,
+          options,
+          'active',
+          parent,
+          true,
+        );
+        if (!removed) return false;
+        this.cleanupRemovedSessionFiles(sessionId, options, true);
+        await this.removeSessionOrganization(
+          sessionId,
+          options.assertCleanupOwned,
+          true,
+        );
+        return true;
+      },
+    );
+  }
+
   async removeUnusedSubSession(
     sessionId: string,
     assertStillClosed: () => void,
@@ -5204,6 +5207,7 @@ export class SessionService {
     options: RemoveSessionOptions = {},
     expectedLocation?: SessionArchiveState,
     expectedParentIdentity?: SessionTranscriptParentIdentity,
+    transferred = false,
   ): Promise<boolean> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return false;
@@ -5212,8 +5216,11 @@ export class SessionService {
     let durableParent: DurableDirectoryHandle | undefined;
     let transcriptRemoved = false;
     try {
-      const physicalSnapshot =
-        await this.resolveMaintainableSessionSnapshot(sessionId);
+      const physicalSnapshot = await this.resolveMaintainableSessionSnapshot(
+        sessionId,
+        true,
+        transferred,
+      );
       if (physicalSnapshot.location === undefined) return false;
       if (options.onlyIfSubSessionStartup) {
         const [identity] = physicalSnapshot.identities;
@@ -5300,12 +5307,14 @@ export class SessionService {
       const preparedSessionIds = new Set<string>();
       const artifactSnapshots: PersistedSessionArtifact[] = [];
       for (const identity of physicalSnapshot.identities) {
-        artifactSnapshots.push(
-          ...(await this.collectSessionArtifactSnapshots(
-            identity.filePath,
-            sessionId,
-          )),
-        );
+        if (!transferred) {
+          artifactSnapshots.push(
+            ...(await this.collectSessionArtifactSnapshots(
+              identity.filePath,
+              sessionId,
+            )),
+          );
+        }
         const prepared = await this.prepareUsageSalvageBestEffort(
           identity.filePath,
         );
@@ -5331,13 +5340,18 @@ export class SessionService {
         }
       }
       await options.assertStorageUnchanged?.();
-      options.assertCanMutate?.();
-      this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       if (durableParent) {
         await assertDurableDirectoryHandle(durableParent);
       }
+      options.assertCanMutate?.();
+      this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       for (const identity of physicalSnapshot.identities) {
-        this.removeFileIfExists(identity.filePath);
+        if (transferred) {
+          advanceSessionArchiveGeneration(identity.filePath);
+          fs.unlinkSync(identity.filePath);
+        } else {
+          this.removeFileIfExists(identity.filePath);
+        }
         this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         transcriptRemoved = true;
         this.commitUsageSalvageBestEffort(
@@ -5403,19 +5417,29 @@ export class SessionService {
   private cleanupRemovedSessionFiles(
     sessionId: string,
     options: RemoveSessionOptions,
+    transferred = false,
   ): void {
+    const states: SessionArchiveState[] = transferred
+      ? ['active']
+      : ['active', 'archived'];
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
-    assertCleanupOwned?.();
-    this.removeWorktreeSidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removePrSidecars(sessionId);
-    assertCleanupOwned?.();
-    this.removeGoalSidecars(sessionId);
+    if (!transferred) {
+      assertCleanupOwned?.();
+      this.removeWorktreeSidecars(sessionId);
+    }
+    const removeFile = (getPath: (state: SessionArchiveState) => string) => {
+      assertCleanupOwned?.();
+      for (const state of states) {
+        const file = getPath(state);
+        if (fs.existsSync(file)) this.removeFileIfExists(file);
+      }
+    };
+    removeFile((state) => this.getPrSessionPathForState(sessionId, state));
+    removeFile((state) => this.getGoalSessionPathForState(sessionId, state));
     const removeSidecar = (remove: (dir: string) => void): void => {
       assertCleanupOwned?.();
-      for (const s of ['active', 'archived'] as const)
-        remove(this.getChatsDirForState(s));
+      for (const s of states) remove(this.getChatsDirForState(s));
     };
     removeSidecar((d) =>
       removeSessionTitleSidecar(sessionTitleSidecarPath(d, sessionId)),
@@ -5451,8 +5475,12 @@ export class SessionService {
     removeSidecar((d) =>
       removeSessionBookmarksSidecar(sessionBookmarksSidecarPath(d, sessionId)),
     );
-    assertCleanupOwned?.();
-    this.removePromptLedgers(sessionId);
+    removeFile((state) => this.getPromptLedgerPathForState(sessionId, state));
+    if (transferred) {
+      assertCleanupOwned?.();
+      this.removeFileIfExists(this.storage.getRuntimeStatusPath(sessionId));
+      return;
+    }
     assertCleanupOwned?.();
     this.removeFileHistoryBackups(sessionId);
     assertCleanupOwned?.();

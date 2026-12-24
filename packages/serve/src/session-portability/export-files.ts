@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lstatSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
@@ -21,12 +22,42 @@ import type { PortableContext } from './bundle.js';
 import { isPortableArtifactPath } from './artifact-path.js';
 
 type History = ReturnType<typeof preparePortableSession>;
+export function fileVersion(file: string) {
+  return versionOf(lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+}
+
+function versionOf(stat?: BigIntStats) {
+  if (!stat?.isFile() || !stat.ino || stat.birthtimeNs <= 0n) return undefined;
+  return [
+    stat.dev,
+    stat.ino,
+    stat.birthtimeNs,
+    stat.ctimeNs,
+    stat.mtimeNs,
+    stat.size,
+  ].join(':');
+}
+
+export interface TransferFile {
+  artifactId: string;
+  file: string;
+  version?: string;
+  digest: string;
+  snapshot?: Pick<
+    PersistedSessionArtifact,
+    'kind' | 'storage' | 'title' | 'url' | 'managedId' | 'metadata'
+  >;
+  source: 'retained' | 'released' | 'pending';
+  reason?: string;
+}
+
 type Staged = {
   path: string;
   entry: string;
   relativePath: string;
   sizeBytes: number;
   digest: string;
+  origin: TransferFile;
 };
 
 async function stageWorkspaceFile(
@@ -45,14 +76,14 @@ async function stageWorkspaceFile(
   );
   const root = await realpath(runtime.workspaceCwd);
   if (resolved !== path.join(root, relativePath)) return 'denied';
-  const before = await lstat(resolved);
+  const before = await lstat(resolved, { bigint: true });
   if (!before.isFile()) return 'unsupported';
   if (before.size > Math.min(MAX_UPLOAD_BYTES, remaining)) return 'too_large';
   const recorded =
     artifact.metadata?.[WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY];
   const expectedSize =
     typeof recorded === 'number' ? recorded : artifact.sizeBytes;
-  if (expectedSize !== undefined && expectedSize !== before.size)
+  if (expectedSize !== undefined && expectedSize !== Number(before.size))
     return 'changed';
   const expected = artifact.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
   if (typeof expected !== 'string') return 'unsupported';
@@ -63,7 +94,7 @@ async function stageWorkspaceFile(
     do {
       const part = await fs.readBytesWindow(resolved, { offset });
       if (
-        part.sizeBytes !== before.size ||
+        part.sizeBytes !== Number(before.size) ||
         (!part.buffer.length && offset < before.size)
       )
         return 'changed';
@@ -71,18 +102,27 @@ async function stageWorkspaceFile(
       await output.writeFile(part.buffer);
       offset += part.buffer.length;
     } while (offset < before.size);
-    const after = await lstat(resolved);
+    const after = await lstat(resolved, { bigint: true });
     const digest = hash.digest('hex');
     if (
       before.dev !== after.dev ||
       before.ino !== after.ino ||
-      before.ctimeMs !== after.ctimeMs ||
-      before.mtimeMs !== after.mtimeMs ||
-      after.size !== offset ||
+      before.ctimeNs !== after.ctimeNs ||
+      before.mtimeNs !== after.mtimeNs ||
+      after.size !== BigInt(offset) ||
       digest !== expected
     )
       return 'changed';
     return {
+      // Content registration alone cannot establish exclusive ownership.
+      origin: {
+        artifactId: artifact.id,
+        file: resolved,
+        digest,
+        version: versionOf(before),
+        source: 'retained' as const,
+        reason: 'ownership_unverified',
+      },
       path: dest,
       entry: 'artifacts/workspace/' + relativePath,
       relativePath,
@@ -104,7 +144,8 @@ async function stageFile(
   const { runtime, policy } = ctx;
   const workspace = artifact.storage === 'workspace';
   if (artifact.storage === 'external_url') return 'reference';
-  if (!workspace && !getWebPreviewSnapshotId(artifact)) return 'unsupported';
+  const snapshotId = getWebPreviewSnapshotId(artifact);
+  if (!workspace && !snapshotId) return 'unsupported';
   if (!workspace && artifact.status !== 'available') return artifact.status;
   const relativePath = workspace ? artifact.workspacePath : 'index.html';
   if (
@@ -131,6 +172,16 @@ async function stageFile(
   }
   ctx.assertCurrent();
   if (!workspace) {
+    const file = path.join(
+      runtime.sessionRuntimeBaseDir,
+      'artifacts',
+      'snapshots',
+      snapshotId!,
+      'index.html',
+    );
+    const version = await lstat(file, { bigint: true })
+      .then(versionOf)
+      .catch(() => undefined);
     const html = await readArtifactSnapshot(
       artifact,
       runtime.sessionRuntimeBaseDir,
@@ -139,12 +190,31 @@ async function stageFile(
     const sizeBytes = Buffer.byteLength(html);
     if (sizeBytes > remaining) return 'too_large';
     await writeFile(dest, html, { flag: 'wx', mode: 0o600 });
+    const {
+      id: artifactId,
+      kind,
+      storage,
+      title,
+      url,
+      managedId,
+      metadata,
+    } = artifact;
+    const digest = createHash('sha256').update(html).digest('hex');
+    const origin: TransferFile = {
+      digest,
+      artifactId,
+      file,
+      version,
+      source: 'pending',
+      snapshot: { kind, storage, title, url, managedId, metadata },
+    };
     return {
+      origin,
       path: dest,
       entry: 'artifacts/local/' + artifact.id + '/' + relativePath,
       relativePath,
       sizeBytes,
-      digest: createHash('sha256').update(html).digest('hex'),
+      digest,
     };
   }
   try {

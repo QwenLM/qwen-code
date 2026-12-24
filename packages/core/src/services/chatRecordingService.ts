@@ -1372,6 +1372,7 @@ export class ChatRecordingService {
   private rejectedSidecarSignature: string | undefined;
   private legacyArchiveGeneration?: LegacyArchiveGeneration;
   private releaseHistoryOwner?: () => void;
+  private readonly resumedLegacy: boolean;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1509,6 +1510,7 @@ export class ChatRecordingService {
     this.config = config;
     this.writerLeaseRequired = writerLeaseRequired;
     const resumed = config.getResumedSessionData();
+    this.resumedLegacy = !writerLeaseRequired && !!(restoreState || resumed);
     if (!restoreState && !resumed) {
       this.prefixUuidBloom = createPromptUuidBloom(1024);
       this.prefixUuidBloomPath = undefined;
@@ -1520,7 +1522,7 @@ export class ChatRecordingService {
     } else {
       this.state = 'active';
       this.acceptingWrites = true;
-      if (restoreState || resumed) {
+      if (this.resumedLegacy) {
         this.captureLegacyArchiveGeneration(
           restoreState ? undefined : resumed?.archiveReadIdentity,
         );
@@ -1680,6 +1682,16 @@ export class ChatRecordingService {
       `${this.getSessionId()}.jsonl`,
     );
     if (this.legacyArchiveGeneration?.filePath !== filePath) {
+      // New recordings only block transfer of their own transcript. Offline
+      // archive already coordinates these writers with the archive lock.
+      if (!this.resumedLegacy) {
+        const release = holdHistoryOwner(
+          this.config.storage.getRuntimeBaseDir(),
+          filePath,
+        );
+        this.releaseHistoryOwner?.();
+        this.releaseHistoryOwner = release;
+      }
       this.legacyArchiveGeneration = {
         filePath,
         value: readIdentity
@@ -3882,7 +3894,7 @@ export class ChatRecordingService {
     }
     this.chatsDirEnsured = false;
     this.cwdSidecarKey = undefined;
-    if (this.releaseHistoryOwner) {
+    if (this.resumedLegacy && this.releaseHistoryOwner) {
       const next = holdHistoryOwner(
         this.config.storage.getRuntimeBaseDir(),
         this.config.storage.getProjectRoot?.() ?? this.config.getProjectRoot(),

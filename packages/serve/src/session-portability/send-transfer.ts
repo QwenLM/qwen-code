@@ -8,14 +8,13 @@ import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { sessionMoveIds } from '../server/session-archive.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import {
   check,
+  directoryIdentity,
   PortabilityError,
   prepareSessionBundle,
   sessionIdSchema,
@@ -28,6 +27,14 @@ import {
   recordOperation,
   withOperation,
 } from './import-session.js';
+import {
+  assertIndependent,
+  assertMovable,
+  finishMove,
+  linkVersion,
+  type MoveSource,
+} from './move-cleanup.js';
+import { fileVersion } from './export-files.js';
 import { fileDigest, operationKey, withStaging } from './input.js';
 import { portableContext, type PortabilityDeps } from './routes.js';
 import {
@@ -42,9 +49,12 @@ type Status =
   | 'awaiting_confirmation'
   | 'confirmed'
   | 'target_changed'
-  | 'failed';
+  | 'failed'
+  | 'source_changed'
+  | 'completed';
 
-interface TransferRecord {
+export interface TransferRecord {
+  move?: MoveSource;
   item: TransferSnapshot;
   status: Status;
 }
@@ -73,28 +83,27 @@ async function prepare(
   stage: string,
   file: string,
   exportedAt: string,
-): Promise<TransferSnapshot> {
+  move: boolean,
+): Promise<TransferRecord> {
   const { sessionId, includeArtifacts } = input;
+  await assertIndependent(ctx, sessionId);
   const { runtime } = ctx;
-  const service = createWorkspaceRuntimeSessionService(runtime);
-  const { bridge } = runtime;
-  const metadata = await service.readCreationMetadataIfReadable(
-    sessionId,
-    'active',
-  );
-  check(
-    metadata &&
-      !metadata.parentSessionId &&
-      (await sessionMoveIds(sessionId, service, bridge)).length === 1 &&
-      !(await bridge.hasSessionAttachments(sessionId)) &&
-      !(await readCronTasks(service.getProjectRoot())).some(
-        (task) => task.sessionId?.toLowerCase() === sessionId.toLowerCase(),
-      ),
-    'session_dependencies',
-    'Only independent sessions can be transferred.',
-    409,
-  );
-  const { stream, artifacts, sourceVersion, assertUnchanged } =
+  const transcript =
+    createWorkspaceRuntimeSessionService(runtime).getSessionTranscriptPath(
+      sessionId,
+    );
+  const version = move && fileVersion(transcript);
+  const directory = move && directoryIdentity(runtime);
+  if (move) {
+    check(
+      version && directory,
+      'source_changed',
+      'Could not verify source storage.',
+      409,
+    );
+    await assertMovable(ctx, sessionId, transcript);
+  }
+  const { stream, artifacts, origins, sourceVersion, assertUnchanged } =
     await prepareSessionBundle(
       ctx,
       sessionId,
@@ -105,16 +114,39 @@ async function prepare(
   const sizeBytes = (await stat(file)).size;
   const digest = await fileDigest(file);
   await assertUnchanged();
+  let source: MoveSource | undefined;
+  if (move) {
+    check(
+      directory &&
+        version &&
+        directory === directoryIdentity(runtime) &&
+        version === fileVersion(transcript) &&
+        origins.every((f) => f.version),
+      'source_changed',
+      'Source storage changed during packaging.',
+      409,
+    );
+    source = {
+      directory,
+      version,
+      link: linkVersion(input.linkName),
+      files: origins,
+    };
+  }
   return {
-    ...input,
-    exportedAt,
-    sourceVersion: sourceVersion!,
-    sizeBytes,
-    digest,
-    artifacts: artifacts.map(({ artifactId, status }) => ({
-      artifactId,
-      status: status === 'included' ? 'restored' : status,
-    })),
+    status: 'awaiting_confirmation',
+    move: source,
+    item: {
+      ...input,
+      exportedAt,
+      sourceVersion: sourceVersion!,
+      sizeBytes,
+      digest,
+      artifacts: artifacts.map(({ artifactId, status }) => ({
+        artifactId,
+        status: status === 'included' ? 'restored' : status,
+      })),
+    },
   };
 }
 
@@ -123,38 +155,57 @@ async function query(
   journal: string,
   record: TransferRecord,
 ) {
-  if (record.status === 'target_changed') return record;
+  if (
+    record.status === 'target_changed' ||
+    record.status === 'source_changed' ||
+    record.status === 'completed'
+  )
+    return record;
   let status: Status | 'missing';
   try {
-    status = await confirm(record.item);
+    status =
+      record.move && record.move.link !== linkVersion(record.item.linkName)
+        ? 'target_changed'
+        : await confirm(record.item);
   } catch (error) {
     if (error instanceof PortabilityError && error.code === 'target_changed')
       status = 'target_changed';
     else return { ...record, status: 'awaiting_confirmation' as const };
   }
   ctx.assertCurrent();
-  if (status === 'missing') {
-    if (record.status !== 'confirmed') return undefined;
+  if (
+    (status === 'failed' || status === 'missing') &&
+    (record.status === 'confirmed' || record.move?.phase)
+  )
     status = 'target_changed';
-  }
+  if (status === 'missing') return undefined;
   if (status !== record.status) {
-    await recordOperation(journal, { item: record.item, status });
+    await recordOperation(journal, { ...record, status });
   }
-  return { item: record.item, status };
+  return { ...record, status };
 }
 
 export async function getTransferStatus(
   deps: PortabilityDeps,
   sourceWorkspaceId: string,
   operationId: string,
+  purpose?: 'move',
 ) {
   const ctx = portableContext(deps, sourceWorkspaceId);
   const journal = journalPath(ctx, operationId);
-  const read = async () => {
+  const read = async (busy = false) => {
     const record = await readOperation<TransferRecord>(journal);
     ctx.assertCurrent();
+    if (busy && !record)
+      throw new PortabilityError(
+        409,
+        'operation_in_progress',
+        'Transfer is starting.',
+      );
     check(
-      record && record.item.sourceWorkspaceId === sourceWorkspaceId,
+      record &&
+        (!purpose || record.move) &&
+        record.item.sourceWorkspaceId === sourceWorkspaceId,
       'operation_not_found',
       'Unknown transfer.',
       404,
@@ -168,54 +219,78 @@ export async function getTransferStatus(
       return (await query(ctx, journal, record)) ?? record;
     },
     async () => ({
-      item: (await read()).item,
+      ...(await read(true)),
       status: 'awaiting_confirmation' as const,
     }),
   );
 }
 
-// Internal driver only. A confirmed receipt does not authorize source removal.
+// Only an explicit move may authorize cleanup. Older send journals remain copy-only.
 export async function sendTransfer(
   deps: PortabilityDeps,
   input: TransferInput,
+  purpose: 'copy' | 'move' = 'copy',
 ) {
   const { sessionId, sourceWorkspaceId, sourceGeneration, operationId } = input;
   sessionIdSchema.parse(sessionId);
   const ctx = portableContext(deps, sourceWorkspaceId, sourceGeneration);
   const journal = journalPath(ctx, operationId);
+  const move = purpose === 'move';
+  const finish = (record: TransferRecord) =>
+    finishMove(deps, ctx, journal, record);
   return withOperation(journal, async () => {
     const previous = await readOperation<TransferRecord>(journal);
     if (previous) {
       check(
-        sameRequest(input, previous.item),
+        sameRequest(input, previous.item) && Boolean(previous.move) === move,
         'operation_conflict',
         'The transfer selection changed.',
         409,
       );
       const result = await query(ctx, journal, previous);
-      if (result && result.status !== 'failed') return result;
+      if (result && result.status !== 'failed') return finish(result);
+      check(
+        result ||
+          previous.item.workspaceGeneration === input.workspaceGeneration,
+        'target_changed',
+        'The original destination is no longer selected.',
+        409,
+      );
     }
     return withStaging(operationsDir(ctx.runtime), async (stage) => {
       const file = path.join(stage, 'session.zip');
       const exportedAt = previous?.item.exportedAt ?? new Date().toISOString();
-      const item = await deps.archiveCoordinator.runExclusiveAfterShared(
+      const record = await deps.archiveCoordinator.runExclusiveAfterShared(
         sessionId,
         () =>
           runWithWorkspaceRuntimeStorage(ctx.runtime, () =>
-            prepare(ctx, input, stage, file, exportedAt),
+            prepare(ctx, input, stage, file, exportedAt, move),
           ),
       );
+      const { item } = record;
       check(
         !previous ||
           (item.sourceVersion === previous.item.sourceVersion &&
-            item.digest === previous.item.digest),
+            item.digest === previous.item.digest &&
+            previous.move?.directory === record.move?.directory &&
+            previous.move?.version === record.move?.version &&
+            previous.move?.link === record.move?.link &&
+            previous.move?.files.every(
+              (f, i) => f.version === record.move?.files[i]?.version,
+            ) !== false),
         'source_changed',
         'The source changed. Start a new transfer.',
         409,
       );
       const link = await preflight(item);
       ctx.assertCurrent();
-      const record: TransferRecord = { item, status: 'awaiting_confirmation' };
+      if (record.move)
+        check(
+          record.move.link === linkVersion(item.linkName),
+          'target_changed',
+          'Transfer link changed.',
+          409,
+        );
       await recordOperation(journal, record);
       ctx.assertCurrent();
       try {
@@ -227,12 +302,12 @@ export async function sendTransfer(
           return record;
         if (error.code !== 'transfer_rejected') throw error;
         const result = await query(ctx, journal, record);
-        if (result) return result;
+        if (result) return finish(result);
         record.status = 'failed';
         await recordOperation(journal, record);
         return record;
       }
-      return (await query(ctx, journal, record)) ?? record;
+      return finish((await query(ctx, journal, record)) ?? record);
     });
   });
 }

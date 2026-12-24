@@ -5,7 +5,6 @@
  */
 
 import type { Application, Response } from 'express';
-import fs from 'node:fs';
 import { mkdir, stat, statfs } from 'node:fs/promises';
 import { z } from 'zod';
 import type { DaemonLinkGrant } from '../daemon-link-grants.js';
@@ -16,6 +15,7 @@ import {
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   bundleLimits,
+  directoryIdentity,
   check,
   sessionIdSchema,
   sha,
@@ -64,19 +64,6 @@ function allowed(grant: DaemonLinkGrant, runtime: WorkspaceRuntime) {
   return grant.workspaces?.some(
     (id) => id === runtime.workspaceId || id === runtime.workspaceCwd,
   );
-}
-
-// Session history can outlive its workspace directory.
-function directoryIdentity({ workspaceCwd }: WorkspaceRuntime) {
-  try {
-    if (fs.realpathSync.native(workspaceCwd) !== workspaceCwd) return undefined;
-    const info = fs.statSync(workspaceCwd, { bigint: true });
-    if (info.isDirectory() && info.ino && info.birthtimeNs > 0n)
-      return [info.dev, info.ino, info.birthtimeNs].join(':');
-  } catch {
-    return undefined;
-  }
-  return undefined;
 }
 
 // Replacing a directory does not necessarily reload its registered runtime.

@@ -229,10 +229,9 @@ export async function deleteArtifactSnapshot(
   assertCleanupOwned?: () => void,
 ): Promise<void> {
   try {
-    const dir = await snapshotDirectory(artifact, runtimeBaseDir);
-    if (!dir) return;
-    await releaseSnapshotDirectory(
-      dir,
+    await releaseArtifactSnapshot(
+      artifact,
+      runtimeBaseDir,
       sessionId,
       operationId,
       assertCleanupOwned,
@@ -243,12 +242,30 @@ export async function deleteArtifactSnapshot(
   }
 }
 
+// Transfers journal retriable failures. Ordinary session deletion remains best effort.
+export async function releaseArtifactSnapshot(
+  artifact: ToolArtifact,
+  runtimeBaseDir: string,
+  sessionId: string,
+  operationId?: string,
+  assertCleanupOwned?: () => void,
+) {
+  const dir = await snapshotDirectory(artifact, runtimeBaseDir);
+  if (!dir) return false;
+  return releaseSnapshotDirectory(
+    dir,
+    sessionId,
+    operationId,
+    assertCleanupOwned,
+  );
+}
+
 async function releaseSnapshotDirectory(
   dir: string,
   sessionId: string,
   operationId?: string,
   assertCleanupOwned?: () => void,
-): Promise<void> {
+): Promise<boolean> {
   const references = path.join(dir, 'references');
   const owner = snapshotReference(sessionId, operationId);
   let released = false;
@@ -262,14 +279,14 @@ async function releaseSnapshotDirectory(
       released = true;
     }
   }
-  if (!released) return;
+  if (!released) return false;
   // rmdir is the atomic last-owner claim. A concurrent retain either prevents
   // it or fails before the new fork can commit its transcript.
   try {
     assertCleanupOwned?.();
     await fs.rmdir(references);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') return;
+    if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') return true;
     throw error;
   }
   const file = path.join(dir, 'index.html');
@@ -277,4 +294,5 @@ async function releaseSnapshotDirectory(
   await fs.unlink(file);
   assertCleanupOwned?.();
   await fs.rmdir(dir);
+  return true;
 }

@@ -63,7 +63,7 @@ class HistoryWriteError extends Error {}
 
 // Older headless recorders can be awaiting a model without a writer lease
 // or runtime file. Never move a pending prompt or an in-flight tool call.
-async function hasCompletedReply(file: string, id: string) {
+export async function hasCompletedReply(file: string, id: string) {
   // Check the lease's original transcript once. A later title append can
   // push the last reply outside a fixed-size tail window.
   const handle = await openNoFollow(file, { nonBlocking: true });
@@ -158,6 +158,19 @@ function requiresTaskMaintenance(file: string, id: string) {
   } finally {
     fs.closeSync(fd);
   }
+}
+
+export function canMoveIdleSession(
+  cwd: string,
+  transcript: string,
+  id: string,
+) {
+  const runtime = path.join(path.dirname(transcript), id + '.runtime.json');
+  return (
+    (!fs.lstatSync(runtime, { throwIfNoEntry: false }) ||
+      exitedRuntime(runtime, id, cwd)) &&
+    !requiresTaskMaintenance(getCronFilePath(cwd), id.toLowerCase())
+  );
 }
 
 function checkMaintenance(
