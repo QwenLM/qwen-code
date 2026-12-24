@@ -155,6 +155,16 @@ describe('managed-workspace-github', () => {
       expect(env?.['GH_HOST']).toBe('github.enterprise.internal');
       expect(env?.['GH_ENTERPRISE_TOKEN']).toBe('ghp_ghe_secret');
     });
+
+    it('maps XDG_CONFIG_HOME to GH_CONFIG_DIR in local_gh mode when unset', () => {
+      const env = buildManagedGitHubEnv(
+        { mode: 'local_gh' },
+        { HOME: '/home/u', XDG_CONFIG_HOME: '/data/config' },
+        '/ws',
+      );
+      expect(env?.['XDG_CONFIG_HOME']).toBeUndefined();
+      expect(env?.['GH_CONFIG_DIR']).toBe('/data/config/gh');
+    });
   });
 
   describe('runManagedWorkspaceGitHub', () => {
@@ -1012,6 +1022,36 @@ describe('managed-workspace-github', () => {
       } finally {
         lstat.mockRestore();
       }
+    });
+
+    it('accepts bracketed IPv6 and trailing-dot token hosts for URL resolve', async () => {
+      mocks.fetchPullRequestByReference.mockResolvedValue({
+        status: 'pr',
+        number: 42,
+        url: 'https://example.test/org/repo/pull/42',
+        state: 'open',
+      });
+      for (const [ref, host] of [
+        ['https://[::1]:8443/org/repo/pull/42', '[::1]:8443'],
+        [
+          'https://ghe.example.com.:8443/org/repo/pull/42',
+          'ghe.example.com.:8443',
+        ],
+      ] as const) {
+        const res = await runManagedWorkspaceGitHub(
+          rootDir,
+          '.',
+          {
+            protocolVersion: 1,
+            operation: 'resolve',
+            ref,
+            auth: { mode: 'token', token: 'ghp_tok', host },
+          },
+          rootIdentity,
+        );
+        expect(res['kind']).toBe('ok');
+      }
+      expect(mocks.fetchPullRequestByReference).toHaveBeenCalledTimes(2);
     });
   });
 });

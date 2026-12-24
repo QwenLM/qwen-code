@@ -564,6 +564,67 @@ class ManagedGitHubPrServiceTest {
         assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).token()).isEqualTo("ghp_gen2_token");
     }
 
+    @Test
+    void credentialHostValidationAcceptsBracketedIpv6AndTrailingDotFqdn() {
+        credentialStore.validateChannelCredential("ghp_x", "[::1]:8443");
+        credentialStore.validateChannelCredential("ghp_x", "ghe.example.com.:8443");
+        assertThat(credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_x", "ghe.example.com.:8443", false).host())
+                .isEqualTo("ghe.example.com:8443");
+        assertThat(credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_x", "[::1]:8443", false).host())
+                .isEqualTo("[::1]:8443");
+        assertThat(credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_x", "github.com:443", false).host())
+                .isEqualTo("github.com");
+    }
+
+    @Test
+    void bindSessionPrRejectsNonCanonicalUrlsAndAcceptsWorkerSuffixes() {
+        List<String> rejected = List.of(
+                "https://github.com/../x/pull/1",
+                "https://github.com/o/../pull/1",
+                "https://github.com/./r/pull/1",
+                "https://github.com/%2e%2e/x/pull/1",
+                "https://github.com/" + "a".repeat(2050) + "/r/pull/1");
+        for (String url : rejected) {
+            assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                    SESSION, url, null, null, null, null, null, null, null)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(400);
+                        assertThat(ex.getCode()).isEqualTo("invalid_pr_reference");
+                    });
+        }
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/42.diff",
+                null, null, null, null, null, null, null));
+        assertThat(bound.prs()).hasSize(1);
+        assertThat(bound.prs().getFirst().url()).isEqualTo("https://github.com/org/repo/pull/42");
+    }
+
+    @Test
+    void bindOfflineUrlPersistsForWorkspaceLessSession() {
+        String noWorkspaceSession = "sess-gh-nows";
+        jdbc.update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                        + " harness_event_epoch, harness_last_event_id, gmt_create, gmt_modified, approval_mode)"
+                        + " VALUES (?, ?, 'agent-1', 'test', 'ACTIVE', 'ep', 0, 1, 1, 'default')",
+                TENANT, noWorkspaceSession);
+        SessionRecord record = new SessionRecord(
+                TENANT, noWorkspaceSession, "agent-1", "1", "test", "ACTIVE", "boot", "ep",
+                0L, 0L, 0L, 1L, 1L, null, 1L, null, "default", "workspace", null, 0);
+        when(sessions.requireReadableSession(TENANT, ACTOR, noWorkspaceSession)).thenReturn(record);
+        when(workspaces.isSessionOwner(TENANT, ACTOR, noWorkspaceSession)).thenReturn(true);
+
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                noWorkspaceSession, "https://github.com/org/repo/pull/42",
+                null, null, null, null, null, null, null));
+        assertThat(bound.prs()).hasSize(1);
+        assertThat(prStore.findSessionPrs(TENANT, noWorkspaceSession)).hasSize(1);
+    }
+
     private void insertChannel(String channelId, String platform, String state, long accountGeneration) {
         jdbc.update(
                 "INSERT INTO ma_channel_instance (tenant_id, channel_id, platform, account_id,"

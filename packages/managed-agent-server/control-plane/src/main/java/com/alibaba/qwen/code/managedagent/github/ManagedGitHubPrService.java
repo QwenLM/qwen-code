@@ -33,8 +33,9 @@ import java.util.regex.Pattern;
  * while keeping persistence, tenant authorization, and credential isolation in the control plane.
  */
 public class ManagedGitHubPrService {
+    private static final int SESSION_PR_URL_MAX_LENGTH = 2048;
     private static final Pattern PR_URL_PATH_PATTERN = Pattern.compile(
-            "^/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([1-9]\\d{0,8})(?:/.*)?$");
+            "^/([\\w.-]+)/([\\w.-]+)/pull/(\\d+)(?:/.*|\\.diff|\\.patch)?$");
     private static final Pattern BARE_OR_HASH_PR_PATTERN = Pattern.compile("^#?([1-9]\\d{0,8})$");
 
     private final ManagedAgentService sessions;
@@ -518,11 +519,19 @@ public class ManagedGitHubPrService {
             if (path == null) {
                 return null;
             }
+            for (String segment : path.split("/")) {
+                if (".".equals(segment) || "..".equals(segment)) {
+                    return null;
+                }
+            }
             Matcher matcher = PR_URL_PATH_PATTERN.matcher(path);
             if (!matcher.matches()) {
                 return null;
             }
             int number = Integer.parseInt(matcher.group(3));
+            if (number < 1) {
+                return null;
+            }
             String lowerScheme = scheme.toLowerCase(Locale.ROOT);
             int port = uri.getPort();
             boolean defaultPort = ("https".equals(lowerScheme) && port == 443)
@@ -532,6 +541,9 @@ public class ManagedGitHubPrService {
                     : host.toLowerCase(Locale.ROOT);
             String canonical = lowerScheme + "://" + authority
                     + "/" + matcher.group(1) + "/" + matcher.group(2) + "/pull/" + number;
+            if (canonical.length() > SESSION_PR_URL_MAX_LENGTH) {
+                return null;
+            }
             return new ParsedPrUrl(number, canonical);
         } catch (IllegalArgumentException ignored) {
             return null;

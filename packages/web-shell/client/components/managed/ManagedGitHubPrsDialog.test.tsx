@@ -236,6 +236,154 @@ describe('Managed shared GitHub PR UI', () => {
     expect(portal.textContent).toContain('src/shared.ts');
   });
 
+  it('seeds the saved host when rotating a workspace token', async () => {
+    const setCredential = vi.fn().mockResolvedValue({
+      workspaceId: 'ws-1',
+      configured: true,
+      source: 'workspace',
+      host: 'ghe.example.com',
+      localGhFallbackEnabled: false,
+    });
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [],
+      }),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'workspace',
+        host: 'ghe.example.com',
+        localGhFallbackEnabled: false,
+      }),
+      setCredential,
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const buttonByText = (label: string) =>
+      Array.from(portal.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent === label,
+      );
+    const update = buttonByText('Update token');
+    expect(update).not.toBeUndefined();
+    await act(async () => {
+      update!.click();
+    });
+
+    const hostInput = portal.querySelector<HTMLInputElement>(
+      'input[aria-label="GitHub host"]',
+    );
+    const tokenInput = portal.querySelector<HTMLInputElement>(
+      'input[aria-label="GitHub token"]',
+    );
+    expect(hostInput?.value).toBe('ghe.example.com');
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    await act(async () => {
+      setter?.call(tokenInput, 'ghp_new');
+      tokenInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      buttonByText('Save')!.click();
+    });
+    expect(setCredential).toHaveBeenCalledWith(
+      { workspaceId: 'ws-1', token: 'ghp_new', host: 'ghe.example.com' },
+      { clientId: 'client-1' },
+    );
+  });
+
+  it('surfaces a failed Clear token even when the token form is collapsed', async () => {
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [],
+      }),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'workspace',
+        host: 'github.com',
+        localGhFallbackEnabled: false,
+      }),
+      setCredential: vi
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            'Configuring Workspace GitHub credentials requires Operator access.',
+          ),
+        ),
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const clear = Array.from(
+      portal.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent === 'Clear token');
+    expect(clear).not.toBeUndefined();
+    await act(async () => {
+      clear!.click();
+      await Promise.resolve();
+    });
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'Configuring Workspace GitHub credentials requires Operator access.',
+    );
+  });
+
   it('enriches Managed PRs with activity from sessions in the current workspace', async () => {
     const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
       bindSessionPr: vi.fn(),

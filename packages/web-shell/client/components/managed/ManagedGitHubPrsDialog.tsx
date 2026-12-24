@@ -81,6 +81,7 @@ export function ManagedGitHubPrsDialog({
         clientId,
       });
       setStatus(next);
+      setHostInput(next.host ?? '');
       if (!next.configured) {
         setShowTokenForm(true);
       }
@@ -170,6 +171,7 @@ export function ManagedGitHubPrsDialog({
         { clientId },
       );
       setStatus(updated);
+      setHostInput(updated.host ?? '');
       setTokenInput('');
       setShowTokenForm(false);
       setReloadNonce((n) => n + 1);
@@ -195,6 +197,7 @@ export function ManagedGitHubPrsDialog({
         { clientId },
       );
       setStatus(updated);
+      setHostInput(updated.host ?? '');
       setReloadNonce((n) => n + 1);
     } catch (err) {
       setCredError(
@@ -256,6 +259,12 @@ export function ManagedGitHubPrsDialog({
           </div>
         </div>
 
+        {credError && (
+          <p className="text-destructive" role="alert">
+            {credError}
+          </p>
+        )}
+
         {showTokenForm && (
           <div className="flex flex-col gap-2 rounded-md border border-border bg-background p-3 text-xs">
             <div className="flex flex-wrap items-center gap-2">
@@ -298,11 +307,6 @@ export function ManagedGitHubPrsDialog({
                     : 'Save'}
               </Button>
             </div>
-            {credError && (
-              <p className="text-destructive" role="alert">
-                {credError}
-              </p>
-            )}
           </div>
         )}
 

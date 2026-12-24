@@ -51,7 +51,7 @@ const GIT_CONFIG_TIMEOUT_MS = 5_000;
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d{0,8})$/;
 const HOST_PATTERN =
-  /^[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?(?::([1-9]\d{0,4}))?$/i;
+  /^(?:\[(?=[0-9a-f:.]*:)[0-9a-f:.]+\]|[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?\.?)(?::([1-9]\d{0,4}))?$/i;
 const REPO_PATH_PATTERN = /^\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/?$/;
 const HOST_MISMATCH_MESSAGE =
   'Pull request host does not match the configured GitHub credential.';
@@ -107,7 +107,15 @@ function parseConfiguredHost(raw: string): string {
   }
   const canonical = canonicalGhRepoHost(trimmed);
   if (!canonical) refuse('invalid_auth');
-  return canonical;
+  return stripTrailingDotHost(canonical);
+}
+
+function stripTrailingDotHost(host: string): string {
+  if (host.startsWith('[')) return host;
+  const colon = host.indexOf(':');
+  const hostname = colon >= 0 ? host.slice(0, colon) : host;
+  const port = colon >= 0 ? host.slice(colon) : '';
+  return `${hostname.endsWith('.') ? hostname.slice(0, -1) : hostname}${port}`;
 }
 
 function urlEndpointHost(url: string): string | undefined {
@@ -122,9 +130,9 @@ function urlEndpointHost(url: string): string | undefined {
     }
     if (parsed.protocol === 'http:') {
       const port = parsed.port || '80';
-      return `${parsed.hostname.toLowerCase()}:${port}`;
+      return stripTrailingDotHost(`${parsed.hostname.toLowerCase()}:${port}`);
     }
-    return canonicalGhRepoHost(parsed.host) || undefined;
+    return stripTrailingDotHost(canonicalGhRepoHost(parsed.host) || '');
   } catch {
     return undefined;
   }
@@ -201,6 +209,9 @@ export function buildManagedGitHubEnv(
     // Scrub repository-selection variables (GIT_DIR, GIT_WORK_TREE, ...) so git
     // and gh read the workspace's own checkout instead of an ambient repo.
     const env: Record<string, string | undefined> = gitEnv(baseEnv);
+    if (env['GH_CONFIG_DIR'] === undefined && baseEnv['XDG_CONFIG_HOME']) {
+      env['GH_CONFIG_DIR'] = path.join(baseEnv['XDG_CONFIG_HOME'], 'gh');
+    }
     applyGitCeiling(env, workspaceRoot, baseEnv);
     return env;
   }
@@ -228,6 +239,31 @@ function isPathWithin(target: string, boundaryReal: string): boolean {
   return target === boundaryReal || target.startsWith(boundaryReal + path.sep);
 }
 
+function readSinglePathFile(content: string): string | undefined {
+  let value = content;
+  if (value.endsWith('\r\n')) {
+    value = value.slice(0, -2);
+  } else if (value.endsWith('\n')) {
+    value = value.slice(0, -1);
+  }
+  if (!value || value.includes('\n') || value.includes('\r')) {
+    return undefined;
+  }
+  return value;
+}
+
+function readGitPointerFile(
+  content: string,
+  prefix: string,
+): string | undefined {
+  const value = readSinglePathFile(content);
+  if (value === undefined || !value.startsWith(prefix)) {
+    return undefined;
+  }
+  const target = value.slice(prefix.length);
+  return target || undefined;
+}
+
 function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
   const dotGitPath = path.join(gitRootReal, '.git');
   const dotGitReal = fs.realpathSync(dotGitPath);
@@ -236,19 +272,21 @@ function isDotGitWithin(gitRootReal: string, boundaryReal: string): boolean {
   }
   if (fs.statSync(dotGitReal).isFile()) {
     const content = fs.readFileSync(dotGitReal, 'utf8');
-    const match = /^\s*gitdir:\s*(.+?)\s*$/m.exec(content);
-    if (!match?.[1]) {
+    const gitDirTarget = readGitPointerFile(content, 'gitdir: ');
+    if (gitDirTarget === undefined) {
       return false;
     }
-    const resolvedGitDir = path.resolve(gitRootReal, match[1]);
+    const resolvedGitDir = path.resolve(gitRootReal, gitDirTarget);
     const gitDirReal = fs.realpathSync(resolvedGitDir);
     if (!isPathWithin(gitDirReal, boundaryReal)) {
       return false;
     }
     const commonDirFile = path.join(gitDirReal, 'commondir');
     if (fs.existsSync(commonDirFile)) {
-      const commonRel = fs.readFileSync(commonDirFile, 'utf8').trim();
-      if (!commonRel) {
+      const commonRel = readSinglePathFile(
+        fs.readFileSync(commonDirFile, 'utf8'),
+      );
+      if (commonRel === undefined) {
         return false;
       }
       const commonDirReal = fs.realpathSync(

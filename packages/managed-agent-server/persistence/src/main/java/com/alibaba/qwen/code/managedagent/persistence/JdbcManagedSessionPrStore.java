@@ -237,7 +237,7 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         List<String> rows = jdbc.queryForList(
                 "SELECT workspace_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 String.class, tenantId, sessionId);
-        return rows.isEmpty() ? "" : rows.getFirst();
+        return rows.isEmpty() || rows.getFirst() == null ? "" : rows.getFirst();
     }
 
     private void writeRecord(String tenantId, String sessionId, String workspaceId,

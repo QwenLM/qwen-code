@@ -181,7 +181,7 @@ public final class SshConnectionManager implements SshConnections {
         } finally {
             bootstraps.readLock().unlock();
         }
-        int responseLimit = github
+        int responseLimit = fields.containsKey("github")
                 ? WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES : RECORD_LIMIT;
         if (exchange.exitCode() != 0 || exchange.stdout().length > responseLimit) {
             throw outcomeUnknown(null);

@@ -33,7 +33,7 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
     public static final String CHANNEL_EXTENSION_PREFIX = "__qwen_ch_gh__:";
     private static final String KEY_ACCOUNT_GENERATION = "accountGeneration";
     private static final Pattern HOST_PATTERN = Pattern.compile(
-            "^([a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?)(?::([1-9]\\d{0,4}))?$",
+            "^(\\[(?=[0-9a-f:.]*:)[0-9a-f:.]+\\]|[a-z0-9](?:[a-z0-9.-]{0,253}[a-z0-9])?\\.?)(?::([1-9]\\d{0,4}))?$",
             Pattern.CASE_INSENSITIVE);
     private static final TypeReference<Map<String, String>> MAP_TYPE = new TypeReference<>() { };
 
@@ -323,7 +323,11 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
             throw new ManagedAgentException(400, "invalid_request", "GitHub host is invalid.");
         }
         String hostname = matcher.group(1);
+        if (!hostname.startsWith("[") && hostname.endsWith(".")) {
+            hostname = hostname.substring(0, hostname.length() - 1);
+        }
         String portRaw = matcher.group(2);
+        String result = hostname;
         if (portRaw != null) {
             int port;
             try {
@@ -334,14 +338,14 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
             if (port < 1 || port > 65535) {
                 throw new ManagedAgentException(400, "invalid_request", "GitHub host port is invalid.");
             }
-            if (port == 443) {
-                normalized = hostname;
+            if (port != 443) {
+                result = hostname + ":" + port;
             }
         }
-        if ("www.github.com".equals(normalized)) {
+        if ("www.github.com".equals(result)) {
             return "github.com";
         }
-        return normalized;
+        return result;
     }
 
     private static Long parseGeneration(String raw) {
