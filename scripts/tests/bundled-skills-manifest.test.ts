@@ -39,6 +39,8 @@ import {
   parseBundledSkillsManifest,
 } from '../../packages/core/src/skills/bundled-skills-manifest.js';
 import { SkillManager } from '../../packages/core/src/skills/skill-manager.js';
+import type { SkillConfig } from '../../packages/core/src/skills/types.js';
+import { buildMcpDependencyWarning } from '../../packages/core/src/tools/skill-utils.js';
 import { makeFakeConfig } from '../../packages/core/src/test-utils/config.js';
 
 const ROOT_DIR = path.resolve(
@@ -121,6 +123,9 @@ describe('bundled skills manifest generator parity', () => {
       'allowedTools:',
       '  - read_file',
       '  - grep_search',
+      'mcp:',
+      '  - jira',
+      '  - "confluence, cloud"',
       'model: fast',
       'argument-hint: "<target>"',
       'when_to_use: Whenever rich features are exercised',
@@ -314,6 +319,103 @@ describe('bundled skills manifest generator parity', () => {
     } finally {
       fs.rmSync(scanDir, { recursive: true, force: true });
     }
+  });
+
+  it('carries every accepted mcp: form into the manifest and the activation warning', async () => {
+    // The installed product loads bundled skills from the generated manifest
+    // alone, so a dependency the manifest drops is one no activation warns
+    // about (#17323).
+    writeSkill(
+      tempRoot,
+      'mcp-list',
+      '---\nname: mcp-list\ndescription: List form\nmcp:\n  - jira\n  - "confluence, cloud"\n---\nBody.\n',
+    );
+    writeSkill(
+      tempRoot,
+      'mcp-shorthand',
+      '---\nname: mcp-shorthand\ndescription: Shorthand form\nmcp: "github, notion"\n---\nBody.\n',
+    );
+    writeSkill(
+      tempRoot,
+      'mcp-fallback-flow',
+      '---\nname: mcp-fallback-flow\ndescription: unquoted: colon: fallback\nmcp: [jira, confluence]\n---\nBody.\n',
+    );
+    writeSkill(
+      tempRoot,
+      'mcp-malformed',
+      '---\nname: mcp-malformed\ndescription: Malformed field\nmcp:\n  url: https://example.test\n---\nBody.\n',
+    );
+    writeSkill(
+      tempRoot,
+      'mcp-absent',
+      '---\nname: mcp-absent\ndescription: No dependency\n---\nBody.\n',
+    );
+
+    const manifest = writeBundledSkillsManifest(tempRoot);
+    expect(manifest.parseErrors).toEqual([]);
+    const validated = parseBundledSkillsManifest(
+      fs.readFileSync(path.join(tempRoot, SCRIPT_MANIFEST_FILENAME), 'utf8'),
+    );
+    expect(validated).not.toBeNull();
+    const byName = new Map(validated!.skills.map((s) => [s.name, s]));
+    expect([...byName.keys()].sort()).toEqual([
+      'mcp-absent',
+      'mcp-fallback-flow',
+      'mcp-list',
+      'mcp-malformed',
+      'mcp-shorthand',
+    ]);
+
+    const manager = new SkillManager(
+      makeFakeConfig({
+        disabledSkillLevels: ['project', 'user', 'extension'],
+      }),
+    );
+    const loaded = new Map<string, SkillConfig>();
+    for (const entry of validated!.skills) {
+      const filePath = path.join(tempRoot, entry.dirName, 'SKILL.md');
+      const scanned = manager.parseSkillContent(
+        fs.readFileSync(filePath, 'utf8'),
+        filePath,
+        'bundled',
+      );
+      const fromManifest = await ensureSkillBodyLoaded(
+        materializeBundledSkillFromManifest(entry, tempRoot),
+      );
+      expect(fromManifest).toEqual(scanned);
+      loaded.set(entry.name, fromManifest);
+    }
+    expect(byName.get('mcp-list')?.mcpServers).toEqual([
+      'jira',
+      'confluence, cloud',
+    ]);
+    expect(byName.get('mcp-shorthand')?.mcpServers).toEqual([
+      'github',
+      'notion',
+    ]);
+    expect(byName.get('mcp-fallback-flow')?.mcpServers).toEqual([
+      'jira',
+      'confluence',
+    ]);
+    expect(byName.get('mcp-malformed')).not.toHaveProperty('mcpServers');
+    expect(byName.get('mcp-absent')).not.toHaveProperty('mcpServers');
+
+    // Activation warns about what the skill it loaded declares; that skill
+    // came from the manifest.
+    const config = makeFakeConfig();
+    const warningFor = (name: string) =>
+      buildMcpDependencyWarning(config, loaded.get(name)!);
+    expect(warningFor('mcp-list')).toContain(
+      'not configured: jira, confluence, cloud.',
+    );
+    expect(warningFor('mcp-shorthand')).toContain(
+      'not configured: github, notion.',
+    );
+    expect(warningFor('mcp-fallback-flow')).toContain(
+      'not configured: jira, confluence.',
+    );
+    expect(warningFor('mcp-malformed')).toBe('');
+    expect(warningFor('mcp-absent')).toBe('');
   });
 
   it('normalizes hook fields that fall outside the strict manifest schema', () => {

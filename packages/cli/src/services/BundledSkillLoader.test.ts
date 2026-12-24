@@ -7,7 +7,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BundledSkillLoader } from './BundledSkillLoader.js';
 import { skillArgsPath, writeSkillArgs } from './skill-args-file.js';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
@@ -15,7 +22,9 @@ import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
 import { runWithTurnSkillSnapshot } from '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js';
 import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import {
+  BUNDLED_SKILLS_MANIFEST_VERSION,
   materializeBundledSkillFromManifest,
+  parseBundledSkillsManifest,
   type BundledSkillManifestEntry,
 } from '@qwen-code/qwen-code-core/skills/bundled-skills-manifest.js';
 
@@ -216,6 +225,54 @@ describe('BundledSkillLoader', () => {
       (result as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
     expect(text).toContain('configured but currently unusable: confluence');
     expect(text).not.toContain('jira');
+  });
+
+  it('warns about the MCP dependencies of a skill loaded from the installed manifest', async () => {
+    // Installed bundled skills come from the generated manifest and never
+    // pass through frontmatter parsing, so this warning depends on the
+    // manifest carrying the dependency (#17323).
+    const tempDir = mkdtempSync(join(tmpdir(), 'manifest-bundled-skill-'));
+    try {
+      mkdirSync(join(tempDir, 'jira-review'));
+      writeFileSync(
+        join(tempDir, 'jira-review', 'SKILL.md'),
+        '---\nname: jira-review\ndescription: Review a Jira issue\n---\nYou review issues.\n',
+      );
+      const manifest = parseBundledSkillsManifest(
+        JSON.stringify({
+          version: BUNDLED_SKILLS_MANIFEST_VERSION,
+          skills: [
+            {
+              dirName: 'jira-review',
+              relativeFilePath: 'jira-review/SKILL.md',
+              name: 'jira-review',
+              description: 'Review a Jira issue',
+              mcpServers: ['jira'],
+            },
+          ],
+          parseErrors: [],
+        }),
+      );
+      expect(manifest).not.toBeNull();
+      mockSkillManager.listSkills.mockResolvedValue([
+        materializeBundledSkillFromManifest(manifest!.skills[0]!, tempDir),
+      ]);
+
+      const loader = new BundledSkillLoader(mockConfig);
+      const commands = await loader.loadCommands(signal);
+      const result = await commands[0]!.action!(
+        { invocation: { raw: '/jira-review', args: '' } } as never,
+        '',
+      );
+
+      const text =
+        (result as { content: Array<{ text?: string }> }).content[0]?.text ??
+        '';
+      expect(text).toContain('You review issues.');
+      expect(text).toContain('MCP dependencies that are not configured: jira');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('should propagate argumentHint from bundled skills to slash commands', async () => {
