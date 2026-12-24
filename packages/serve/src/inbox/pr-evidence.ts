@@ -293,7 +293,12 @@ export function createInboxPrEvidence(deps: Dependencies) {
       );
     if (sessionId && !created && sessionId !== developer) return false;
     const stage = phase(c);
-    const key = JSON.stringify([c.correlationKey, stage, receipt?.turnId]);
+    const key = JSON.stringify([
+      c.correlationKey,
+      stage,
+      created ? sessionId : undefined,
+      receipt?.turnId,
+    ]);
     if ((nextRead.get(key) ?? 0) > Date.now()) return false;
     const view = await inspectPrSources(
       deps,
