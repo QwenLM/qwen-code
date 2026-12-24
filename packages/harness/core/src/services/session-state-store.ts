@@ -5,15 +5,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs/promises';
+import fs, { type FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isNodeError } from '../utils/errors.js';
+import { isAtomicRenameFallbackError } from '../utils/fileWriteUtils.js';
 import { getSessionStatePath } from './session-state-paths.js';
 import {
   FixedSessionStateKeyProvider,
+  SessionStateCorruptJsonError,
   SessionStateCrypto,
-  SessionStateCryptoError,
   SessionStateDecryptionError,
   type SessionStateKeyProvider,
   type SessionStateSealedRecord,
@@ -109,6 +110,7 @@ export class SessionStateStore {
     const payload = await parseSessionStateFile(
       stateFile,
       this.sessionId,
+      this.filePath,
       (segmentKey, envelope) =>
         this.decryptSegment(stateFile, segmentKey, envelope),
     );
@@ -119,7 +121,14 @@ export class SessionStateStore {
   }
 
   async loadOrCreate(): Promise<SessionStatePayload> {
-    return (await this.load()) ?? this.createEmptyPayload();
+    try {
+      return (await this.load()) ?? this.createEmptyPayload();
+    } catch (error) {
+      if (!(error instanceof SessionStateCorruptJsonError)) {
+        throw error;
+      }
+      return this.createEmptyPayload();
+    }
   }
 
   async save(payload: SessionStatePayload): Promise<void> {
@@ -134,7 +143,15 @@ export class SessionStateStore {
     let updatedPayload: SessionStatePayload | undefined;
 
     await this.enqueueOperation(async () => {
-      const payload = (await this.load()) ?? this.createEmptyPayload();
+      let existing: SessionStatePayload | null = null;
+      try {
+        existing = await this.load();
+      } catch (error) {
+        if (!(error instanceof SessionStateCorruptJsonError)) {
+          throw error;
+        }
+      }
+      const payload = existing ?? this.createEmptyPayload();
       await updater(payload);
       updatedPayload = {
         ...payload,
@@ -251,7 +268,7 @@ export class SessionStateStore {
 
     await this.enqueueOperation(async () => {
       const now = this.now().toISOString();
-      const existingStateFile = await this.readStateFile();
+      const existingStateFile = await this.readStateFileOrQuarantineCorrupt();
       const stateFile: SessionStateFile = existingStateFile ?? {
         sessionId: this.sessionId,
         revision: 0,
@@ -367,6 +384,7 @@ export class SessionStateStore {
         return;
       }
       await fs.rm(this.filePath, { force: true });
+      await fs.rm(`${this.filePath}.corrupt.bak`, { force: true });
     });
   }
 
@@ -383,20 +401,102 @@ export class SessionStateStore {
   }
 
   private async readStateFile(): Promise<SessionStateFile | null> {
+    let raw: string;
     try {
-      const raw = await fs.readFile(this.filePath, 'utf8');
-      return JSON.parse(raw) as SessionStateFile;
+      raw = await fs.readFile(this.filePath, 'utf8');
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') {
         return null;
       }
+      throw error;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
       if (error instanceof SyntaxError) {
-        throw new SessionStateCryptoError(
+        throw new SessionStateCorruptJsonError(
           `Session state file contains invalid JSON: ${this.filePath}`,
         );
       }
       throw error;
     }
+    if (!isPlainRecord(parsed)) {
+      throw new SessionStateCorruptJsonError(
+        `Session state file root must be a JSON object: ${this.filePath}`,
+      );
+    }
+    validateSessionStateFile(parsed, this.sessionId, this.filePath);
+    return parsed;
+  }
+
+  private async readStateFileOrQuarantineCorrupt(): Promise<SessionStateFile | null> {
+    try {
+      return await this.readStateFile();
+    } catch (error) {
+      if (!(error instanceof SessionStateCorruptJsonError)) {
+        throw error;
+      }
+      await this.quarantineCorruptStateFile();
+      return null;
+    }
+  }
+
+  private async quarantineCorruptStateFile(): Promise<void> {
+    if (!this.persist) return;
+    const backupPath = `${this.filePath}.corrupt.bak`;
+    let savedBackup = false;
+    let quarantineError: unknown;
+    try {
+      const info = await fs.stat(this.filePath);
+      if (info.size > 0) {
+        const retryDelaysMs = [10, 25, 50] as const;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await fs.rename(this.filePath, backupPath);
+            savedBackup = true;
+            break;
+          } catch (renameError) {
+            const retryDelayMs = retryDelaysMs[attempt];
+            if (
+              retryDelayMs !== undefined &&
+              isNodeError(renameError) &&
+              (renameError.code === 'EPERM' || renameError.code === 'EBUSY')
+            ) {
+              await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+              continue;
+            }
+            if (isAtomicRenameFallbackError(renameError)) {
+              await fs.copyFile(this.filePath, backupPath);
+              savedBackup = true;
+              break;
+            }
+            throw renameError;
+          }
+        }
+      } else {
+        await fs.rm(this.filePath, { force: true });
+      }
+    } catch (error) {
+      if (!isNodeError(error) || error.code !== 'ENOENT') {
+        quarantineError = error;
+      }
+    }
+    runLogger.warn(
+      '[session-state] rebuilding corrupt session state JSON file',
+      {
+        sessionId: this.sessionId,
+        ...(savedBackup ? { backupPath } : {}),
+        ...(quarantineError
+          ? {
+              quarantineError:
+                quarantineError instanceof Error
+                  ? quarantineError.message
+                  : String(quarantineError),
+            }
+          : {}),
+      },
+    );
   }
 
   private async writePayload(payload: SessionStatePayload): Promise<void> {
@@ -409,7 +509,7 @@ export class SessionStateStore {
       return;
     }
 
-    const existingStateFile = await this.readStateFile();
+    const existingStateFile = await this.readStateFileOrQuarantineCorrupt();
     const encryptedSegmentKeys = new Set(payload.encryptedSegmentKeys);
     const data: SessionStateSegments = {};
     const items: Record<string, SessionStateSealedRecord> = {};
@@ -494,12 +594,13 @@ function isTruthyEnv(value: string | undefined): boolean {
 async function parseSessionStateFile(
   stateFile: SessionStateFile,
   expectedSessionId: string,
+  filePath: string,
   decryptSegment: (
     segmentKey: string,
     record: SessionStateSealedRecord,
   ) => Promise<unknown>,
 ): Promise<SessionStatePayload> {
-  validateSessionStateFile(stateFile, expectedSessionId);
+  validateSessionStateFile(stateFile, expectedSessionId, filePath);
 
   const segments: SessionStateSegments = { ...stateFile.data };
   const encryptedSegmentKeys = Object.keys(stateFile.items).sort();
@@ -524,23 +625,32 @@ async function parseSessionStateFile(
   };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 function validateSessionStateFile(
-  stateFile: SessionStateFile,
+  stateFile: Record<string, unknown> | SessionStateFile,
   expectedSessionId: string,
-): void {
-  if (stateFile.sessionId !== expectedSessionId) {
+  filePath?: string,
+): asserts stateFile is Record<string, unknown> & SessionStateFile {
+  const { sessionId, revision, createdAt, updatedAt, data, items } =
+    stateFile as Partial<Record<keyof SessionStateFile, unknown>>;
+  if (typeof sessionId === 'string' && sessionId !== expectedSessionId) {
     throw new Error('Session state file sessionId does not match store.');
   }
   if (
-    typeof stateFile.revision !== 'number' ||
-    typeof stateFile.createdAt !== 'string' ||
-    typeof stateFile.updatedAt !== 'string' ||
-    !stateFile.data ||
-    typeof stateFile.data !== 'object' ||
-    !stateFile.items ||
-    typeof stateFile.items !== 'object'
+    typeof sessionId !== 'string' ||
+    typeof revision !== 'number' ||
+    !Number.isFinite(revision) ||
+    typeof createdAt !== 'string' ||
+    typeof updatedAt !== 'string' ||
+    !isPlainRecord(data) ||
+    !isPlainRecord(items)
   ) {
-    throw new Error('Session state file has an invalid shape.');
+    throw new SessionStateCorruptJsonError(
+      `Session state file has an invalid shape${filePath ? `: ${filePath}` : '.'}`,
+    );
   }
 }
 
@@ -570,7 +680,7 @@ async function atomicWriteFile(
   await chmodIfSupported(directory, 0o700);
 
   const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
-  let renamed = false;
+  let tempCleanedOrMoved = false;
   try {
     const handle = await fs.open(temporaryPath, 'wx', 0o600);
     try {
@@ -580,14 +690,54 @@ async function atomicWriteFile(
       await handle.close();
     }
 
-    await fs.rename(temporaryPath, filePath);
-    renamed = true;
+    try {
+      const retryDelaysMs = [10, 25, 50] as const;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.rename(temporaryPath, filePath);
+          break;
+        } catch (renameError) {
+          const retryDelayMs = retryDelaysMs[attempt];
+          if (
+            retryDelayMs === undefined ||
+            !isNodeError(renameError) ||
+            (renameError.code !== 'EPERM' && renameError.code !== 'EBUSY')
+          ) {
+            throw renameError;
+          }
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        }
+      }
+      tempCleanedOrMoved = true;
+    } catch (error) {
+      if (!isAtomicRenameFallbackError(error)) {
+        throw error;
+      }
+      // Windows 透明加密/安全过滤驱动可能拒绝同目录 .tmp -> 目标后缀重命名（如 EXDEV）；
+      // 清理临时文件后回退为直接写入并刷盘，确保会话状态可正常落盘。
+      await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
+      tempCleanedOrMoved = true;
+      await writeFileDirect(filePath, contents);
+    }
     await chmodIfSupported(filePath, 0o600);
     await fsyncDirectoryIfSupported(directory);
   } finally {
-    if (!renamed) {
+    if (!tempCleanedOrMoved) {
       await fs.rm(temporaryPath, { force: true });
     }
+  }
+}
+
+async function writeFileDirect(
+  filePath: string,
+  contents: string,
+): Promise<void> {
+  const handle = await fs.open(filePath, 'w', 0o600);
+  try {
+    await handle.writeFile(contents, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
   }
 }
 
@@ -609,7 +759,7 @@ async function chmodIfSupported(
 }
 
 async function fsyncDirectoryIfSupported(directory: string): Promise<void> {
-  let handle: fs.FileHandle | undefined;
+  let handle: FileHandle | undefined;
   try {
     handle = await fs.open(directory, 'r');
     await handle.sync();

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { VideoTaskSnapshot } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
@@ -134,8 +135,6 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceSkills: 'qwen/status/workspace/skills',
   workspaceTools: 'qwen/status/workspace/tools',
   workspaceProviders: 'qwen/status/workspace/providers',
-  workspaceMemory: 'qwen/status/workspace/memory',
-  workspaceAgents: 'qwen/status/workspace/agents',
   workspacePreflight: 'qwen/status/workspace/preflight',
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
@@ -292,6 +291,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
    */
   userLanguage: 'qwen/control/user/language',
   // Runtime MCP server mutation ext-methods
+  retryVideoDownload: 'qwen/control/session/task/retry-download',
   sessionTaskCancel: 'qwen/control/session/task/cancel',
   /**
    * Control a workflow run, delete its history, or start a new run from a
@@ -419,10 +419,19 @@ export type ServeMcpTransport =
   | 'sdk'
   | 'unknown';
 
+export type ServeMcpTransportState = 'live' | 'standby';
+
 export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   kind: 'mcp_server';
   name: string;
   mcpStatus?: ServeMcpServerRuntimeStatus;
+  /**
+   * Whether a connected server currently holds a live backing transport
+   * (`'live'`) or is a lazily registered bundled declaration with no running
+   * subprocess (`'standby'`). Present on new daemons whenever `mcpStatus` is
+   * `'connected'`; absent on older daemons or when not connected.
+   */
+  transportState?: ServeMcpTransportState;
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
@@ -437,7 +446,8 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
     | 'project_mcp_json'
     | 'system_settings'
     | 'extension'
-    | 'runtime';
+    | 'runtime'
+    | 'bundled';
   removable?: boolean;
   config?: {
     command?: string;
@@ -697,6 +707,7 @@ export interface ServeWorkspaceProviderCurrent {
 }
 
 export interface ServeWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
   /** Registry-effective purpose of this route (first registration wins). */
   purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime';
@@ -731,12 +742,56 @@ export interface ServeWorkspaceProviderStatus extends ServeStatusCell {
   models: ServeWorkspaceProviderModel[];
 }
 
+export type ServeWorkspaceNewSessionModelMode =
+  | 'default'
+  | 'pinned'
+  | 'last-used'
+  | 'inherit'
+  | 'unavailable';
+
+export type ServeWorkspaceNewSessionEffortMode =
+  | 'default'
+  | 'last-used'
+  | 'inherit'
+  | 'lowest'
+  | 'balanced'
+  | 'highest'
+  | 'none'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type ServeWorkspaceNewSessionPolicyScope = 'user' | 'workspace';
+
+export interface ServeWorkspaceNewSessionPolicyPreview {
+  modelMode: ServeWorkspaceNewSessionModelMode;
+  /** Resolved ACP modelId when modelMode === 'pinned' and channel is available. */
+  modelId?: string;
+  /** Scope supplying the non-default model policy (absent when 'default'). */
+  modelScope?: ServeWorkspaceNewSessionPolicyScope;
+  effortMode: ServeWorkspaceNewSessionEffortMode;
+  /** Resolved reasoning selection for the preview target model when determinable server-side. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
+  /** Scope supplying the non-default effort policy (absent when 'default'). */
+  effortScope?: ServeWorkspaceNewSessionPolicyScope;
+}
+
 export interface ServeWorkspaceProvidersStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   workspaceCwd: string;
   initialized: boolean;
   acpChannelLive?: boolean;
   current?: ServeWorkspaceProviderCurrent;
+  newSessionPolicy?: ServeWorkspaceNewSessionPolicyPreview;
   approvalMode?: string;
   providers: ServeWorkspaceProviderStatus[];
   errors?: ServeStatusCell[];
@@ -1035,7 +1090,8 @@ export interface ServeSessionMonitorTaskStatus {
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
-  toolUseId?: string;
+  toolUseId?: string /** Set when the task is an MCP event subscription, not a shell command. */;
+  source?: { type: 'mcp_events'; server: string; event: string };
 }
 
 export interface ServeWorkflowPhaseVisit {
@@ -1300,6 +1356,7 @@ export interface ServeSessionTasksStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   now: number;
+  videoTasks?: VideoTaskSnapshot[];
   tasks: ServeSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: ServeSessionScheduledTaskStatus[];
@@ -2113,7 +2170,7 @@ export function createIdleWorkspaceProvidersStatus(
  * tests, embedded callers that don't need daemon-host cells). Single
  * construction site so future optional-field additions to
  * `ServeWorkspaceEnvStatus` only need updating in one place — the
- * production builder in `cli/src/serve/env-snapshot.ts buildEnvStatusFromProcess`
+ * production builder in `serve/src/env-snapshot.ts buildEnvStatusFromProcess`
  * and this helper would otherwise diverge silently (TS won't flag a
  * missing optional field).
  *

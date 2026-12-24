@@ -116,6 +116,7 @@ function compactResult(
 ): CompactTurnResult {
   const { newHistory, ...info } = overrides ?? {};
   return {
+    messagesToEmit: [],
     // `null` 是有效输入（NOOP / 失败不带新历史），不能与「未指定」混为一谈。
     newHistory:
       overrides !== undefined && 'newHistory' in overrides

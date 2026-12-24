@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -37,6 +39,13 @@ class SubmitHarnessTurnTest {
         var empty = Map.of("allow", List.<String>of(), "ask", List.<String>of(), "deny", List.<String>of());
         assertEquals(turn().approvalSelection("default", 1).build().getApprovalSelection(),
                 turn().approvalSelection("default", 1, false, empty).build().getApprovalSelection());
+        var sixtyFour = IntStream.rangeClosed(1, 64)
+                .mapToObj(i -> "Bash(example-cli read " + i + ")").collect(Collectors.toList());
+        var expanded = Map.of("allow", sixtyFour, "ask", List.<String>of(), "deny", List.<String>of());
+        assertEquals(Map.of("mode", "default", "revision", 3L, "permissionRules", expanded),
+                turn().approvalSelection("default", 3, false, expanded).build().getApprovalSelection());
+        assertThrows(IllegalArgumentException.class, () -> turn().approvalSelection("default", 3, false,
+                Map.of("allow", sixtyFour, "ask", List.of("Write"), "deny", List.of())));
     }
 
     @Test

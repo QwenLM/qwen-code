@@ -495,6 +495,7 @@ export function parseBackgroundNotificationTurn(
       kind !== 'monitor' &&
       kind !== 'shell' &&
       kind !== 'workflow' &&
+      kind !== 'video' &&
       kind !== 'peer') ||
     typeof startedAt !== 'number' ||
     !Number.isFinite(startedAt) ||
@@ -1505,6 +1506,20 @@ export interface BridgeSessionCatalogVersion {
 }
 
 /**
+ * In-memory equality token for live workspace session-list summaries.
+ * Unlike {@link BridgeSessionCatalogVersion}, `revision` advances on EVERY
+ * change that can alter `listWorkspaceSessions(workspaceCwd)` output —
+ * including volatile runtime fields (`hasActivePrompt`, `pendingInteractions`,
+ * `activeWorkState`, `clientCount`, `retryStatus`, `turnError`, `artifactCount`,
+ * etc.) and wall-clock `activeWorkState` freshness expiry.
+ */
+export interface BridgeLiveSessionSummaryVersion {
+  readonly generation: string;
+  readonly revision: number;
+  readonly workspaceMatched: boolean;
+}
+
+/**
  * A session's live canonical Goal state, as reported by the `qwen --acp`
  * child. `active` remains as a compatibility projection for existing hosts.
  */
@@ -1525,6 +1540,11 @@ export interface SessionPrCommentActivityInfo {
   createdAt: string;
   author?: string;
   excerpt?: string;
+}
+
+export interface SessionPrUnresolvedReviewThreadAuthorInfo {
+  author: string;
+  count: number;
 }
 
 export type SessionPrVerificationStatusInfo =
@@ -1589,10 +1609,14 @@ export interface SessionPrActivityInfo {
   reviewDecision?: SessionPrReviewDecisionInfo;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   verification?: SessionPrVerificationInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthorInfo[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export interface SessionPrInfo {
@@ -1707,6 +1731,8 @@ export interface BridgeClientRequestContext {
   shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
+  /** Set only by the authenticated local Desktop HTTP admission path. */
+  localDesktopRequest?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -1865,6 +1891,20 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
  */
 export const DAEMON_PERMISSION_CANCEL_REASON_META_KEY =
   'qwen.daemon.permissionCancelReason';
+
+export const DESKTOP_PROJECT_CAPABILITY = 'qwen.desktopProject';
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
+export const DESKTOP_PROJECT_RESULT_META_KEY = 'qwen.desktopProjectResult';
+
+export interface DesktopProjectRequest {
+  kind: 'empty' | 'existing';
+  path: string;
+  name?: string;
+}
+
+export type DesktopProjectResult =
+  | { cwd: string; displayName?: string }
+  | { error: string };
 /**
  * Request `_meta` key on the child-bound `session/load` / `session/resume`
  * telling the child NOT to emit the restore hint and NOT to skip finalizing
@@ -2034,7 +2074,7 @@ export function getPromptCancelAbortReason(meta: unknown): string {
  * stripping it and (2) let the session `McpClientManager` bind that server's
  * `sendSdkMcpMessage` to the `qwen/control/client_mcp/message` ext-method.
  * Defined here — the single contract package both the parent provider
- * (`cli/src/serve/acp-http`) and the child handler (`cli/src/acp-integration`)
+ * (`serve/src/acp-http`) and the child handler (`cli/src/acp-integration`)
  * import — so a rename can't silently break the handshake.
  */
 export const CLIENT_MCP_OVER_WS_CONFIG_FLAG = '__clientMcpOverWs';
@@ -2300,6 +2340,8 @@ export interface BridgeChannelQuarantineSnapshot {
 export interface BridgeDaemonStatusSnapshot {
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
+  /** Live private threads included in `sessionCount`; they own no ACP channel. */
+  privateSessionCount?: number;
   pendingPermissionCount: number;
   channelLive: boolean;
   liveChannelCount?: number;
@@ -2996,6 +3038,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * call never mutates a previously returned version.
    */
   getSessionCatalogVersion(): BridgeSessionCatalogVersion;
+  /**
+   * Current live-summary revision token for `workspaceCwd`. Callers caching
+   * derived fingerprints of `listWorkspaceSessions(workspaceCwd)` may reuse a
+   * cached value only when the full `(generation, revision, workspaceMatched)`
+   * tuple matches before and after the snapshot read.
+   */
+  getLiveSessionSummaryVersion?(
+    workspaceCwd: string,
+  ): BridgeLiveSessionSummaryVersion;
 
   /**
    * Advance the session-catalog revision. Marks daemon-observed catalog
@@ -3013,6 +3064,22 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * `hasActivePrompt` / `clientCount` without scanning the whole list.
    */
   getSessionSummary(sessionId: string): BridgeSessionSummary;
+
+  /**
+   * Private native sessions participate in ownership, never ordinary routing.
+   * Call `publish` once ready, `markActivityChanged` on every busy/idle flip
+   * observed by `active`, and `release` when the worker is gone.
+   */
+  reservePrivateSession?(
+    sessionId: string,
+    workspaceCwd: string,
+    operation: 'spawn' | 'resume',
+    close: () => Promise<void>,
+  ): {
+    publish(sourceId: string, createdAt: string, active: () => boolean): void;
+    markActivityChanged(): void;
+    release(): void;
+  };
 
   /** Includes cold restores and explicit-id spawns before they become live. */
   hasSessionOrPendingRegistration(sessionId: string): boolean;
@@ -3265,11 +3332,21 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Flush pending transcript writes for a live session. */
   flushSessionTranscript?(sessionId: string): Promise<void>;
+  /** Committed registrations without refreshing the filesystem or pruning entries. */
+  getCommittedSessionArtifacts?(
+    sessionId: string,
+  ): Promise<DaemonSessionArtifact[]>;
 
   /** Read a sparse page of persisted navigation turns through the ACP child. */
   getSessionTurnIndexPage(
     req: BridgeSessionTurnIndexPageRequest,
   ): Promise<BridgeSessionTurnIndexPage>;
+
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+    context?: BridgeClientRequestContext,
+  ): Promise<{ retried: boolean }>;
 
   /** Cancel a background task or session-scoped cron/wakeup in a live session. */
   cancelSessionTask(
@@ -3447,6 +3524,8 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
      * remembered `scope: 'workspace'` language for later Managed channels.
      */
     workspaceOverrideRemoved?: boolean;
+    /** Refresh project instructions without changing the UI locale. */
+    outputOnly?: boolean;
   }): Promise<{
     language: string;
     sessions: number;
@@ -3625,7 +3704,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       eventDetailMode?: LiveReplayMode;
       content?: readonly BridgePromptContentBlock[];
     },
-  ): { accepted: boolean; messageId?: string; reason?: 'session_idle' };
+  ): {
+    accepted: boolean;
+    messageId?: string;
+    reason?: 'session_idle';
+    duplicate?: boolean;
+  };
 
   createSessionAttachmentUpload(
     sessionId: string,
@@ -3985,12 +4069,13 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    *
    * A Session counts as covered only when its owning channel negotiated
    * reporting, reports every category, and its last snapshot is still inside
-   * the freshness window. Without this a controller cannot tell "nothing is
-   * running" from "nobody told me what is running", and those must not lead to
-   * the same decision.
+   * the freshness window, or when it is a daemon-owned private thread whose
+   * activity the bridge tracks directly. Without this a controller cannot tell
+   * "nothing is running" from "nobody told me what is running", and those must
+   * not lead to the same decision.
    */
   readonly activeWorkCoverage: {
-    /** Live Sessions in this runtime. */
+    /** Live Sessions in this runtime, including private threads. */
     total: number;
     /** Of those, how many `activeWork` actually speaks for. */
     covered: number;

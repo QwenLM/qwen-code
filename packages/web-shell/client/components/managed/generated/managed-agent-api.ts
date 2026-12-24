@@ -632,7 +632,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Read the allowed model catalog and current model selection of a readable Session. No credentials or provider routes are returned. */
+        /** @description Read the allowed model catalog (including optional supported reasoningEfforts per model) and current model selection (including optional reasoningEffort) of a readable Session. No credentials or provider routes are returned. */
         post: operations["queryWebShellSessionModels"];
         delete?: never;
         options?: never;
@@ -649,7 +649,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the model selection of a Workspace Session for later Turns, including while a Turn or approval is active. Already admitted Turns keep their immutable model snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
+        /** @description Change the model selection and optional reasoning effort of a Workspace Session for later Turns, including when the model ID stays unchanged or while a Turn or approval is active. Omitting reasoningEffort clears any previous reasoning effort override back to the model default. Already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The actor-scoped idempotency key replays an earlier completed change before current admission checks; expectedRevision prevents overwriting a concurrent selection. */
         post: operations["changeWebShellSessionModel"];
         delete?: never;
         options?: never;
@@ -683,7 +683,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3 or hosted-workspace-shell/4. With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
+        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
         post: operations["changeWebShellSessionApproval"];
         delete?: never;
         options?: never;
@@ -962,6 +962,23 @@ export interface paths {
         put?: never;
         /** @description Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement. */
         post: operations["recheckWebShellSessionRecovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        post: operations["confirmWebShellExternalSessionReattach"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1382,6 +1399,23 @@ export interface paths {
         put?: never;
         /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
         post: operations["querySessionDiagnosticModelStatistics"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/model-health/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call. */
+        post: operations["queryManagedModelHealth"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1867,6 +1901,11 @@ export interface components {
                 presence_penalty?: number;
                 frequency_penalty?: number;
                 seed?: number;
+                /**
+                 * @description Optional reasoning effort tier mapped onto provider-specific request fields. Requires Harness capability reasoning-effort/1. Omit to keep model/provider defaults.
+                 * @enum {string}
+                 */
+                reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max";
             };
         };
         PublicArtifact: {
@@ -2001,6 +2040,11 @@ export interface components {
             agentId: string;
             /** @description Optional host-catalog model for a bound built-in qwen-code Session. Requires modelSelectionSupported. Persisted atomically before the first Turn and included in creation idempotency; omission preserves the default model and old digest. */
             modelId?: string;
+            /**
+             * @description Optional initial reasoning effort tier for a catalog model selected via modelId. Requires reasoningEffortSupported and a catalog model that declares this tier; cannot be combined with modelConfig or supplied without modelId. Included in creation idempotency when present; omission preserves the default behavior and old digest.
+             * @enum {string}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
             modelConfig?: components["schemas"]["SessionModelConfig"];
             /** @description The server enforces the bound in UTF-16 code units (Java String.length()), so an astral character counts as two: a title this schema's code-point maxLength accepts can still exceed the server's 256-unit bound and answer 400 invalid_title. */
             title?: string | null;
@@ -2174,7 +2218,7 @@ export interface components {
             foregroundShell?: boolean;
             /** @description The caller may change the Session model selection for later Turns using the server model catalog, including while a Turn or approval is active. Missing means unsupported; authorization, recovery and revision admission still apply. */
             modelChange?: boolean;
-            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3 or hosted-workspace-shell/4 also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
+            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
             approvalModeChange?: boolean;
             /** @description True when the Harness supports input-attachments/1 and the visible Session admits attachment input: a Workspace-bound Session requires the fresh Workspace Turn admission (files opt-in, current OPERATOR access and the original binding's frozen execution facts), while an unbound Session requires ACTIVE status and must not be a public child. An active Turn does not itself make this false; the composer separately disables sending while a Turn runs. Missing means false. */
             inputAttachments?: boolean;
@@ -3035,6 +3079,8 @@ export interface components {
             inputAttachments?: boolean;
             /** @description Optional capability for modelId on Workspace creation. Missing means false. */
             modelSelectionSupported?: boolean;
+            /** @description Optional capability for reasoningEffort on Workspace creation and model selection. Missing means false. */
+            reasoningEffortSupported?: boolean;
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
         };
@@ -3053,10 +3099,17 @@ export interface components {
             modelId?: string;
             /** Format: int64 */
             revision: number;
+            /**
+             * @description Optional selected reasoning effort tier for later Turns. Omitted when using model/provider defaults.
+             * @enum {string}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max";
         };
         WebShellModelOption: {
             modelId: string;
             label: string;
+            /** @description Optional reasoning effort tiers supported by this catalog model. Omitted when the model does not advertise reasoning effort selection. */
+            reasoningEfforts?: ("low" | "medium" | "high" | "xhigh" | "max")[];
         };
         WebShellSessionModelsRequest: {
             sessionId: string;
@@ -3065,10 +3118,17 @@ export interface components {
             models: components["schemas"]["WebShellModelOption"][];
             modelSelection: components["schemas"]["WebShellModelSelection"];
             supported: boolean;
+            /** @description Whether the control plane and Hosted Harness support per-Session reasoning effort selection (reasoning-effort/1). Missing means false. */
+            reasoningEffortSupported?: boolean;
         };
         WebShellChangeModelRequest: {
             sessionId: string;
             modelId: string;
+            /**
+             * @description Optional reasoning effort tier for later Turns. Must be listed in the target model's reasoningEfforts. Omit or pass null to use the model/provider default.
+             * @enum {string|null}
+             */
+            reasoningEffort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
             /** Format: int64 */
             expectedRevision: number;
             idempotencyKey: string;
@@ -3416,6 +3476,7 @@ export interface components {
             recheck: boolean;
             cancel: boolean;
             continueInNewSession: boolean;
+            confirmReattach?: boolean;
         };
         /** @description Separate from Session lifecycle and Turn outcome. ready requires affirmative native input settlement and an admissible continuation boundary with no active Java Turn or blocking debt. Actions are authorization-scoped hints, checked again by their mutations. A new-Session action opens an editable text handoff and grants no additional Workspace permission. A cold or unreadable terminal Turn may advertise a proof-checked cleanup recheck while remaining operator_required with nextTurnAllowed=false; only affirmative native evidence after that mutation can establish readiness. */
         SessionRecovery: {
@@ -3435,6 +3496,21 @@ export interface components {
         WebShellRecoveryRecheckRequest: {
             sessionId: string;
             turnId: string;
+        };
+        WebShellConfirmExternalReattachRequest: {
+            sessionId: string;
+            idempotencyKey: string;
+            reason?: string;
+            requestId?: string;
+        };
+        ExternalReattachResult: {
+            operationId: string;
+            sessionId: string;
+            workspaceId: string;
+            clearedBindingIds: string[];
+            /** @enum {string} */
+            state: "reattached" | "already_clear";
+            replayed: boolean;
         };
         WebShellLifecycleOperation: {
             operationId: string;
@@ -3481,7 +3557,7 @@ export interface components {
              */
             deliveryState: "pending" | "leased" | "confirmed" | "blocked";
         };
-        /** @description Session-scoped portable permission-rules/1. Each rule must be trimmed, nonempty, free of control characters, and at most 512 UTF-8 bytes. At most 32 unique strings per list, 64 across all lists and 8192 UTF-8 bytes of compact JSON. Tool names and aliases match whole tools; MCP names may end with a wildcard. Bash/Shell/run_shell_command/monitor command globs and WebFetch/web_fetch(domain:host) are supported; file-path specifiers and arbitrary tool predicates are rejected. Deny takes precedence over ask, then allow, in every mode. Rules do not provide filesystem or process isolation. */
+        /** @description Session-scoped portable permission-rules/1. Each rule must be trimmed, nonempty, free of control characters, and at most 512 UTF-8 bytes. At most 64 unique strings in allow, 32 each in ask and deny, 64 across all lists, and 8192 UTF-8 bytes of compact JSON. Tool names and aliases match whole tools; MCP names may end with a wildcard. Bash/Shell/run_shell_command/monitor command globs and WebFetch/web_fetch(domain:host) are supported; file-path specifiers and arbitrary tool predicates are rejected. Deny takes precedence over ask, then allow, in every mode. Rules do not provide filesystem or process isolation. Older permission-rules/1 validators that still cap allow at 32 entries fail closed and reject 33-64 allow rules rather than dropping or broadening them. */
         ManagedPermissionRules: {
             allow: string[];
             ask: string[];
@@ -3767,6 +3843,12 @@ export interface components {
                 generationCount: number;
                 totalGenerationMs: number;
                 throughputOutputTokens: number;
+                /** @description Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs. */
+                totalTimedGenerationMs?: number;
+                /** @description Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed. */
+                totalOutputSpeedTokens?: number;
+                /** @description Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed. */
+                totalOutputSpeedDurationMs?: number;
             };
             failures: {
                 http: number;
@@ -3777,8 +3859,8 @@ export interface components {
             backoffRetries: number;
         };
         ManagedModelStatisticsSnapshot: {
-            /** @constant */
-            version: 1;
+            /** @enum {integer} */
+            version: 1 | 2;
             snapshotRevision: number;
             observedAt: number;
             coverage: {
@@ -3909,6 +3991,8 @@ export interface components {
             coverageReasons: string[];
             sourceSequence: string | null;
             rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
+            /** @description Authoritative user turn count recorded for this Session in ma_turn. */
+            promptCount?: number;
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
         };
         ManagedDiagnosticSkill: {
@@ -4668,6 +4752,74 @@ export interface components {
         };
         WebShellClientFilesRespondReceipt: {
             settled: boolean;
+        };
+        WebShellModelHealthQueryRequest: {
+            workspaceId?: string | null;
+        };
+        /** @enum {string} */
+        ManagedModelHealthStatus: "healthy" | "degraded" | "unhealthy" | "unknown";
+        ManagedModelHealthLastError: {
+            /** Format: int64 */
+            at: number;
+            statusCode?: number;
+            failureReason?: string;
+            errorType?: string;
+        };
+        ManagedModelRouteHealthBaseline: {
+            /** Format: int64 */
+            windowMs: number;
+            /** Format: int64 */
+            updatedAt: number;
+            outputTokensPerSec?: number;
+            generationTokensPerSec?: number;
+            /** Format: int64 */
+            ttftP50Ms?: number;
+            /** Format: int64 */
+            ttftP95Ms?: number;
+            errorRate?: number;
+            retryRate?: number;
+            cacheReadRate?: number;
+            requests: number;
+            sampleCount: number;
+        };
+        ManagedModelRouteHealth: {
+            routeKey: string;
+            /** @enum {string} */
+            authType: "managed";
+            modelId: string;
+            /** @enum {string} */
+            source: "local";
+            status: components["schemas"]["ManagedModelHealthStatus"];
+            outputTokensPerSec?: number;
+            generationTokensPerSec?: number;
+            /** Format: int64 */
+            ttftP50Ms?: number;
+            /** Format: int64 */
+            ttftP95Ms?: number;
+            errorRate: number;
+            retryRate?: number;
+            cacheReadRate?: number;
+            requests: number;
+            errors: number;
+            retries: number;
+            consecutiveErrors: number;
+            sampleCount: number;
+            activeSessions: number;
+            lastError?: components["schemas"]["ManagedModelHealthLastError"];
+            /** Format: int64 */
+            updatedAt: number;
+            baseline?: components["schemas"]["ManagedModelRouteHealthBaseline"];
+        };
+        ManagedModelHealthSnapshot: {
+            /** @enum {integer} */
+            v: 1;
+            /** Format: int64 */
+            generatedAt: number;
+            /** Format: int64 */
+            windowMs: number;
+            /** Format: int64 */
+            activeSessionWindowMs: number;
+            routes: components["schemas"]["ManagedModelRouteHealth"][];
         };
     };
     responses: {
@@ -6703,6 +6855,37 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    confirmWebShellExternalSessionReattach: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellConfirmExternalReattachRequest"];
+            };
+        };
+        responses: {
+            /** @description External binding loss declared or replayed idempotently. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalReattachResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     webShellExportSession: {
         parameters: {
             query?: never;
@@ -7494,6 +7677,36 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedModelHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellModelHealthQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Cross-session model health snapshot aggregated across visible sessions. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedModelHealthSnapshot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     querySessionDiagnosticResources: {

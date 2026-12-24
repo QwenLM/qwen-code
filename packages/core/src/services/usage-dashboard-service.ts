@@ -20,8 +20,16 @@ import {
   withTranscriptScope,
   type TimeRange,
   type TranscriptScope,
+  type UsageHistoryScanProgress,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
+import {
+  createMultiRootScanProgressTracker,
+  type UsageDashboardProgress,
+  type UsageDashboardProgressStage,
+} from './usage-dashboard-progress.js';
+
+export type { UsageDashboardProgress, UsageDashboardProgressStage };
 import {
   canonicalizeWorktreePersistedRecords,
   hasProjectOrWorktreeTranscriptInRoot,
@@ -1696,6 +1704,8 @@ export interface LoadUsageDashboardSourcesOptions {
    * request critical path.
    */
   persistCacheInBackground?: boolean;
+  /** Optional progress callback invoked across history, ledgers, discovery, and scanning. */
+  onProgress?: (progress: UsageDashboardProgress) => void;
 }
 
 /**
@@ -1716,7 +1726,9 @@ export async function loadUsageDashboardSources(
   const sinceLocalDate = localDateKey(readAt - LEDGER_WINDOW_DAYS * MS_PER_DAY);
   const completedMonthCache = dashboardCompletedMonthCache;
   const persistCacheInBackground = options?.persistCacheInBackground ?? false;
+  const onProgress = options?.onProgress;
   if (!ledgerRuntimeBaseDirs) {
+    onProgress?.({ stage: 'ledgers', completedRoots: 0, totalRoots: 1 });
     let ledgerDaily: TokenUsageDailyByModel;
     try {
       ledgerDaily = await loadLedgerOrEmpty(
@@ -1726,6 +1738,10 @@ export async function loadUsageDashboardSources(
     } finally {
       trimDashboardCompletedMonthCache(1);
     }
+    onProgress?.({ stage: 'ledgers', completedRoots: 1, totalRoots: 1 });
+    const scanTracker = onProgress
+      ? createMultiRootScanProgressTracker(1, onProgress)
+      : undefined;
     const requiredExecutionIdSessions =
       collectLedgerRequiredExecutionIdSessions([ledgerDaily]);
     const records = await loadUsageHistoryWithLive({
@@ -1733,7 +1749,11 @@ export async function loadUsageDashboardSources(
       omitUnneededExecutionIds: true,
       requiredExecutionIdSessions,
       persistCacheInBackground,
+      onProgress: scanTracker
+        ? (p) => scanTracker.onRootProgress(0, p)
+        : undefined,
     });
+    scanTracker?.markRootDone(0);
     setLedgerTranscriptScope(ledgerDaily, getTranscriptScope(records));
     return { records, ledgerDaily };
   }
@@ -1775,6 +1795,8 @@ export async function loadUsageDashboardSources(
     rootsByIdentity.set(key, representative);
   }
   const historyRoots = [...new Set(rootsByInput.values())];
+  const totalRoots = historyRoots.length;
+  onProgress?.({ stage: 'history', totalRoots });
   const uniqueLedgerRoots = new Set(
     ledgerRoots.map((root) => rootsByInput.get(root)!),
   );
@@ -1856,6 +1878,8 @@ export async function loadUsageDashboardSources(
   }
 
   const ledgerDailyByRoot = new Map<string, TokenUsageDailyByModel>();
+  let completedLedgers = 0;
+  onProgress?.({ stage: 'ledgers', completedRoots: 0, totalRoots });
   try {
     await Promise.all(
       historyRoots.map(async (root) => {
@@ -1865,6 +1889,14 @@ export async function loadUsageDashboardSources(
             )
           : new Map();
         ledgerDailyByRoot.set(root, ledgerDaily);
+        if (onProgress) {
+          completedLedgers += 1;
+          onProgress({
+            stage: 'ledgers',
+            completedRoots: completedLedgers,
+            totalRoots,
+          });
+        }
       }),
     );
   } finally {
@@ -1878,6 +1910,7 @@ export async function loadUsageDashboardSources(
   const loadRootScope = async (
     root: string,
     requiredSessions: ReadonlySet<string>,
+    onRootScanProgress?: (progress: UsageHistoryScanProgress) => void,
   ): Promise<UsageDashboardSources> => {
     const futureRecords = recordsByRoot
       .get(root)!
@@ -1924,6 +1957,7 @@ export async function loadUsageDashboardSources(
       omitUnneededExecutionIds: true,
       requiredExecutionIdSessions: requiredSessions,
       persistCacheInBackground,
+      onProgress: onRootScanProgress,
     });
     const ledgerDaily = ledgerDailyByRoot.get(root)!;
     const inputRecords = [...rebuiltRecords, ...endedDurableRecords];
@@ -1955,10 +1989,21 @@ export async function loadUsageDashboardSources(
     return { records, ledgerDaily };
   };
 
+  const scanTracker = onProgress
+    ? createMultiRootScanProgressTracker(totalRoots, onProgress)
+    : undefined;
   let runtimeScopes = await Promise.all(
-    historyRoots.map((root) =>
-      loadRootScope(root, requiredExecutionIdSessions),
-    ),
+    historyRoots.map(async (root, rootIndex) => {
+      const scope = await loadRootScope(
+        root,
+        requiredExecutionIdSessions,
+        scanTracker
+          ? (p) => scanTracker.onRootProgress(rootIndex, p)
+          : undefined,
+      );
+      scanTracker?.markRootDone(rootIndex);
+      return scope;
+    }),
   );
   if (historyRoots.length > 1) {
     const rootsBySessionId = new Map<string, Set<number>>();

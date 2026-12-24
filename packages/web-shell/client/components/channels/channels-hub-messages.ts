@@ -16,6 +16,14 @@ export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
   'channels.action.viewLogsNamed': (v) =>
     `View activity logs for ${v?.['name'] ?? 'Channel'}`,
 };
+export const CHANNELS_HUB_MESSAGES_JA: Record<string, MessageEntry> = {
+  'channels.tabs.sections': 'チャンネルセクション',
+  'channels.tabs.settings': '設定',
+  'channels.tabs.logs': 'アクティビティログ',
+  'channels.action.viewLogs': 'ログ',
+  'channels.action.viewLogsNamed': (v) =>
+    `アクティビティログを表示 ${v?.['name'] ?? 'チャンネル'}`,
+};
 
 export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
   'channels.tabs.sections': '频道分区',

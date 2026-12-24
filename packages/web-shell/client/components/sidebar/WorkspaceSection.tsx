@@ -193,6 +193,10 @@ interface WorkspaceSectionProps {
   expanded?: boolean;
   expansionRequest?: { expanded: boolean };
   temporarilyCollapsed?: boolean;
+  sessionDropProps?: Pick<
+    HTMLAttributes<HTMLDivElement>,
+    'onDragOver' | 'onDragLeave' | 'onDrop'
+  >;
   dragHandleProps?: Pick<
     HTMLAttributes<HTMLButtonElement>,
     'draggable' | 'onDragStart' | 'onDragEnd'
@@ -368,6 +372,7 @@ export function WorkspaceSection({
   expanded: controlledExpanded,
   expansionRequest,
   temporarilyCollapsed = false,
+  sessionDropProps,
   dragHandleProps,
   autoExpandKey,
   forceAutoExpand = false,
@@ -1604,6 +1609,7 @@ export function WorkspaceSection({
       renderHeader={renderHeader ?? renderDefaultHeader}
       headerActions={headerActionsNode}
       headerRowProps={{
+        ...sessionDropProps,
         className: [
           isTouchActions && styles.headerRowTouch,
           renderSessions && headerSticky && styles.stickyHeader,

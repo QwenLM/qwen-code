@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
@@ -25,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -50,7 +52,7 @@ class PhaseTimingsMySqlIT {
         source = database.source();
         Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
         ManagedSchema.validate(source);
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(11);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,approval_mode,"
                         + "gmt_create,gmt_modified) VALUES (?,?,'agent','ACTIVE','manual',0,0)",
@@ -87,6 +89,12 @@ class PhaseTimingsMySqlIT {
         assertThat(turns.listTurnPhaseDiagnostics(TENANT, SESSION)).hasSize(1);
         assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt")))
                 .hasSize(1);
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt ")))
+                .isEmpty();
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(
+                TENANT, SESSION, List.of("prompt", "prompt ")))
+                .extracting(TurnPhaseDiagnostics::promptId)
+                .containsExactly("prompt");
 
         Map<String, Object> row = jdbc.queryForMap("SELECT status, payload_digest, version"
                 + " FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
@@ -263,6 +271,123 @@ class PhaseTimingsMySqlIT {
         assertThat(executions.listPhaseDiagnosticsBySession(" ", SESSION)).isEmpty();
         assertThat(executions.listPhaseDiagnosticsByToolCalls("unknown-tenant", SESSION, List.of("call-shared")))
                 .isEmpty();
+    }
+
+    @Test
+    void paginatesAndBatchReadsTurnPhaseDiagnosticsWithSqlPushdownOnMysql() {
+        jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,approval_mode,"
+                        + "gmt_create,gmt_modified) VALUES ('tenant-b',?,'agent','ACTIVE','manual',0,0)",
+                SESSION);
+        insertTurn(TENANT, "turn-a", "prompt-a", 1000L);
+        insertTurn(TENANT, "turn-b", "prompt-b", 2000L);
+        insertTurn(TENANT, "turn-c", "prompt-c", 2000L);
+        insertTurn(TENANT, "turn-d", "prompt-d", 2000L);
+        insertTurn(TENANT, "turn-e", "prompt-e", 3000L);
+        insertTurn("tenant-b", "turn-foreign", "prompt-foreign", 1500L);
+
+        AgentTurnPhaseTimings turns = new AgentTurnPhaseTimings(jdbc);
+        turns.mergeTurnPhaseTimings(TENANT, SESSION, "turn-a",
+                new TurnPhaseTimings(11L, null, null, null, 1));
+        turns.mergeTurnPhaseTimings(TENANT, SESSION, "turn-c",
+                new TurnPhaseTimings(null, 22L, null, null, 1));
+        turns.mergeTurnPhaseTimings(TENANT, SESSION, "turn-e",
+                new TurnPhaseTimings(null, null, 33L, null, 1));
+
+        // Page 1: initial turn (gmt_create=0) + turn-a (1000) + turn-b (2000)
+        TurnPhaseDiagnosticsPage page1 =
+                turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, null, 3).orElseThrow();
+        assertThat(page1.hasMore()).isTrue();
+        assertThat(page1.items()).extracting(TurnPhaseDiagnostics::turnId)
+                .containsExactly("turn", "turn-a", "turn-b");
+
+        // Page 2: continues cleanly across same-millisecond turns (turn-c, turn-d) and turn-e.
+        TurnPhaseDiagnosticsPage page2 =
+                turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-b", 2).orElseThrow();
+        assertThat(page2.hasMore()).isTrue();
+        assertThat(page2.items()).extracting(TurnPhaseDiagnostics::turnId)
+                .containsExactly("turn-c", "turn-d");
+
+        TurnPhaseDiagnosticsPage page3 =
+                turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-d", 2).orElseThrow();
+        assertThat(page3.hasMore()).isFalse();
+        assertThat(page3.items()).extracting(TurnPhaseDiagnostics::turnId)
+                .containsExactly("turn-e");
+
+        // Anchor at the final turn yields an empty page with hasMore=false.
+        TurnPhaseDiagnosticsPage afterLast =
+                turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-e", 2).orElseThrow();
+        assertThat(afterLast.hasMore()).isFalse();
+        assertThat(afterLast.items()).isEmpty();
+
+        // Missing anchor, cross-tenant anchor, and trailing-space anchor (MySQL PAD SPACE guard)
+        // must all return empty Optional so the service fails closed with 400 invalid_cursor.
+        assertThat(turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "missing", 2)).isEmpty();
+        assertThat(turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-foreign", 2)).isEmpty();
+        assertThat(turns.listTurnPhaseDiagnosticsPage(TENANT, SESSION, "turn-a ", 2)).isEmpty();
+        assertThat(turns.findTurnPhaseDiagnostics(TENANT, SESSION, "turn-a ")).isEmpty();
+
+        // Batch IN pushdown preserves (gmt_create ASC, turn_id ASC), isolates tenants, and ignores
+        // trailing-space PAD SPACE collisions (including across >200-item chunk boundaries).
+        List<TurnPhaseDiagnostics> batch = turns.findTurnPhaseDiagnosticsByTurnIds(
+                TENANT, SESSION,
+                List.of("turn-e", "turn-c", "turn-a ", "turn-foreign", "turn-a", "missing"));
+        assertThat(batch).extracting(TurnPhaseDiagnostics::turnId)
+                .containsExactly("turn-a", "turn-c", "turn-e");
+        assertThat(turns.findTurnPhaseDiagnosticsByTurnIds(
+                TENANT, SESSION, List.of("turn-a "))).isEmpty();
+
+        List<String> crossChunkWithPadCollision = new ArrayList<>();
+        crossChunkWithPadCollision.add("turn-a");
+        for (int i = 0; i < 205; i++) {
+            crossChunkWithPadCollision.add("turn-pad-filler-" + i);
+        }
+        crossChunkWithPadCollision.add("turn-a ");
+        assertThat(turns.findTurnPhaseDiagnosticsByTurnIds(TENANT, SESSION, crossChunkWithPadCollision))
+                .extracting(TurnPhaseDiagnostics::turnId)
+                .containsExactly("turn-a");
+
+        // promptIds path applies the same SQL IN pushdown and PAD-SPACE guards, including across
+        // >200-item chunk boundaries where exact id and trailing-space variant land in separate chunks.
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt-a ")))
+                .isEmpty();
+        List<String> crossChunkPromptIdsWithPadCollision = new ArrayList<>();
+        crossChunkPromptIdsWithPadCollision.add("prompt-a");
+        for (int i = 0; i < 205; i++) {
+            crossChunkPromptIdsWithPadCollision.add("prompt-pad-filler-" + i);
+        }
+        crossChunkPromptIdsWithPadCollision.add("prompt-a ");
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(
+                TENANT, SESSION, crossChunkPromptIdsWithPadCollision))
+                .extracting(TurnPhaseDiagnostics::promptId)
+                .containsExactly("prompt-a");
+
+        // Confirm MySQL query planner resolves the existing ma_turn indexes with zero DDL changes.
+        List<Map<String, Object>> pagePlan = jdbc.queryForList(
+                "EXPLAIN SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " AND (gmt_create > ? OR (gmt_create = ? AND turn_id > ?))"
+                        + " ORDER BY gmt_create ASC, turn_id ASC LIMIT ?",
+                TENANT, SESSION, 2000L, 2000L, "turn-b", 3);
+        assertThat(pagePlan).hasSize(1);
+        assertThat(String.valueOf(pagePlan.getFirst().get("possible_keys")))
+                .contains("idx_ma_turn_session_created");
+
+        List<Map<String, Object>> batchPlan = jdbc.queryForList(
+                "EXPLAIN SELECT gmt_create, turn_id, prompt_id, phase_timings_json, traceparent"
+                        + " FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                        + " AND turn_id IN (?, ?) ORDER BY gmt_create ASC, turn_id ASC",
+                TENANT, SESSION, "turn-a", "turn-e");
+        assertThat(batchPlan).hasSize(1);
+        assertThat(String.valueOf(batchPlan.getFirst().get("possible_keys")))
+                .contains("uk_ma_turn_business_key");
+    }
+
+    private void insertTurn(String tenantId, String turnId, String promptId, long createdAt) {
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,"
+                        + "payload_digest,status,gmt_create,gmt_modified,version)"
+                        + " VALUES (?,?,?,?,'[]','sha256:" + "a".repeat(64)
+                        + "','COMPLETED',?,?,1)",
+                tenantId, SESSION, turnId, promptId, createdAt, createdAt);
     }
 
     private JdbcToolExecutionRepository prepareToolExecution(String executionCallId, String callId) {
