@@ -6,6 +6,8 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { getModelsForProviderProtocol } from './provider-config.js';
+import { parseVisionModelSetting } from '../config/config-constants.js';
+import { resolveModelId } from '../utils/modelId.js';
 import { AuthType } from '../core/contentGenerator.js';
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import {
@@ -47,6 +49,18 @@ const DENY_ENV_KEYS = new Set([
 // ---------------------------------------------------------------------------
 // Model providers merge logic
 // ---------------------------------------------------------------------------
+
+function voiceSelectionWithoutEndpoint(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const parsed = parseVisionModelSetting(value.trim());
+  if (!parsed || parsed.baseUrl) return undefined;
+  try {
+    return resolveModelId(parsed.selector);
+  } catch {
+    // An invalid saved selector cannot lose a unique match.
+    return undefined;
+  }
+}
 
 function isSameModelIdentity(
   a: { id: string; baseUrl?: string },
@@ -327,13 +341,29 @@ export async function applyProviderInstallPlan(
         : patch,
       mapping,
     );
-  // LoadedSettings persists each write. Check a bare voice ID before touching credentials.
-  const voiceModel = settings.getValue('voiceModel');
-  if (voiceModel && serviceOnly.some((model) => model.id === voiceModel)) {
-    const count = (providers: ModelProvidersConfig) =>
-      Object.values(providers)
-        .flat()
-        .filter((model) => model.id === voiceModel).length;
+  // LoadedSettings persists each write. Check the selection before touching credentials.
+  const voice = voiceSelectionWithoutEndpoint(settings.getValue('voiceModel'));
+  if (voice && serviceOnly.some((model) => model.id === voice.modelId)) {
+    const count = (providers: ModelProvidersConfig) => {
+      // The registry merges identical routes across provider buckets.
+      const routes = new Set<string>();
+      for (const [providerId, models] of Object.entries(providers)) {
+        if (!Array.isArray(models)) continue;
+        for (const model of models) {
+          if (
+            model.id !== voice.modelId ||
+            model.videoOnly ||
+            model.realtimeOnly
+          )
+            continue;
+          const protocol = tryResolveModelProtocol(providerId, model, mapping);
+          if (protocol && (!voice.authType || voice.authType === protocol)) {
+            routes.add(`${protocol}\0${model.baseUrl ?? ''}`);
+          }
+        }
+      }
+      return routes.size;
+    };
     const planned = (plan.modelProviders ?? []).reduce(
       applyPatch,
       previousRuntimeProviders,

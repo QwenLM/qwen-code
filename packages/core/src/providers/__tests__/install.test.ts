@@ -472,24 +472,47 @@ describe('applyProviderInstallPlan', () => {
     },
   );
 
-  it('protects a bare voice selection when a second endpoint adds the same ID', async () => {
-    const adapter = createAdapter(
-      { openai: [firstVoice()] },
-      {
-        voiceModel: 'qwen3-asr-flash',
-      },
-    );
-    const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
-    await expect(apply(plan, adapter)).rejects.toMatchObject({
-      step: 'voiceModel',
+  it.each(['qwen3-asr-flash', 'openai:qwen3-asr-flash', '  qwen3-asr-flash  '])(
+    'protects the endpoint-unqualified voice selection %s',
+    async (voiceModel) => {
+      const adapter = createAdapter({ openai: [firstVoice()] }, { voiceModel });
+      const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+      await expect(apply(plan, adapter)).rejects.toMatchObject({
+        step: 'voiceModel',
+      });
+      expect(adapter.setValue).not.toHaveBeenCalled();
+      expect(adapter.persist).not.toHaveBeenCalled();
+      expect(adapter.getModelProviders()).toEqual({ openai: [firstVoice()] });
+      const reinstall = asrPlan('https://first.example/v1', {
+        purpose: 'voice',
+      });
+      preserveEnv(...Object.keys(reinstall.env!));
+      await apply(reinstall, adapter);
+    },
+  );
+
+  it('ignores empty buckets and counts a migrated voice endpoint once', async () => {
+    const providers = {
+      openai: null,
+      'openai-responses': [firstVoice()],
+      gemini: null,
+    } as unknown as ModelProvidersConfig;
+    const adapter = createAdapter(providers, {
+      voiceModel: firstVoice().id,
+      providerProtocol: { 'openai-responses': 'openai' },
     });
+    await expect(
+      apply(
+        asrPlan('https://second.example/v1', { purpose: 'voice' }),
+        adapter,
+      ),
+    ).rejects.toMatchObject({ step: 'voiceModel' });
     expect(adapter.setValue).not.toHaveBeenCalled();
-    expect(adapter.persist).not.toHaveBeenCalled();
-    expect(adapter.getModelProviders()).toEqual({ openai: [firstVoice()] });
-    await apply(
-      asrPlan('https://first.example/v1', { purpose: 'voice' }),
-      adapter,
-    );
+    const migrate = asrPlan('https://first.example/v1', { purpose: 'voice' });
+    preserveEnv(...Object.keys(migrate.env!));
+    await apply(migrate, adapter);
+    expect(adapter.getModelProviders()['openai-responses']).toEqual([]);
+    expect(adapter.getModelProviders()['openai']).toHaveLength(1);
   });
 
   it('installs an API-key ASR route alongside the same configured subscription model', async () => {
