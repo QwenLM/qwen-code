@@ -137,7 +137,6 @@ import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve as resolvePath } from 'node:path';
 import { PLAN_EXIT_APPROVED_LLM_CONTENT_PREFIXES } from '../tools/exitPlanMode.js';
-import { isManagedMemoryPath } from '../memory/paths.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   appendAutoMemoryContext,
@@ -204,7 +203,9 @@ import {
   getFunctionCallIdentity,
   FILE_PATH_TOOLS,
   type MicrocompactMeta,
+  preserveManagedMemoryReads,
 } from '../services/microcompaction/microcompact.js';
+import { notePromptCacheRewrite } from '../telemetry/prompt-cache-break-tracking.js';
 import {
   ContentRetryEvent,
   ContentRetryFailureEvent,
@@ -3296,6 +3297,7 @@ export class LlmChat {
         });
       }
       this.setHistory(committedHistory, this.completedToolCallIds);
+      if (!this.isForkedChat) notePromptCacheRewrite('compaction', this.config);
       this.repetitiveToolCallsRecoveryBlocked = false;
       if (!options?.deferChatCompressionRecord) this.markCodeModeCompacted();
       debugLogger.debug('[FILE_READ_CACHE] clear after auto tryCompress');
@@ -3379,9 +3381,6 @@ export class LlmChat {
     // apples to apples. The API-authoritative lastPromptTokenCount is
     // then adjusted by the estimated delta — never replaced wholesale.
     const beforeEstimate = estimateContentTokens(this.history);
-    const projectRoot = this.config.getProjectRoot();
-    const targetDir = this.config.getTargetDir?.() ?? projectRoot;
-    const owner = this.config.getProjectMemoryOwner?.();
 
     // Step 1: force microcompaction (clear old tool results + media)
     const mcResult = microcompactHistory(
@@ -3390,8 +3389,7 @@ export class LlmChat {
       this.config.getClearContextOnIdle(),
       {
         force: true,
-        preserveReadFileResult: (filePath) =>
-          isManagedMemoryPath(filePath, projectRoot, targetDir, owner),
+        preserveReadFileResult: preserveManagedMemoryReads(this.config),
       },
     );
     const mcMeta = mcResult.meta;
@@ -3451,6 +3449,7 @@ export class LlmChat {
     );
     this.setHistory(newHistory, this.completedToolCallIds);
     usageHistory(this.config)?.mark('compression');
+    if (!this.isForkedChat) notePromptCacheRewrite('compaction', this.config);
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
     this.lastCachedContentTokenCount = 0;
