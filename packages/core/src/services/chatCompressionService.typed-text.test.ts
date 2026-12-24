@@ -18,6 +18,7 @@ import {
 } from './chatCompressionService.js';
 import type { CompressOptions } from './chatCompressionService.js';
 import type { Content, Part } from '@google/genai';
+import { AuthType } from '../core/contentGenerator.js';
 import { CompressionStatus } from '../core/turn.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import type { Config } from '../config/config.js';
@@ -850,5 +851,69 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       expect(retried).not.toContain(typed);
       expect(retried).toContain(JSON.stringify(plainCut(typed)).slice(1, -1));
     });
+  });
+});
+
+describe('issue #9455: the kept request on a route that discards signatures', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the typed text and drops the thought signatures (#22181)', async () => {
+    const typed = 'keep the parser API stable. '.repeat(300);
+    const history = [
+      content('user', markTypedPrompt({ text: typed })),
+      content('model', {
+        ...fnCall('read_file', { path: 'x.ts' }, 'call-1'),
+        thoughtSignature: 's'.repeat(400),
+      }),
+      content(
+        'user',
+        fnResponse('read_file', { output: 'x'.repeat(WINDOW * 4) }, 'call-1'),
+      ),
+      modelText('done'),
+    ];
+    const config = fakeConfig({
+      extra: {
+        getContentGeneratorConfig: vi.fn().mockReturnValue({
+          contextWindowSize: WINDOW,
+          model: 'DeepSeek/deepseek-v4.1-flash',
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://proxy.example.org',
+        }),
+      },
+    });
+    const sent: Content[][] = [];
+    const generateText = vi.fn(async (opts: GenerateTextOptions) => {
+      sent.push(structuredClone(opts.contents as Content[]));
+      return {
+        text: '<state_snapshot><overall_goal>port</overall_goal></state_snapshot>',
+        usage: { promptTokenCount: 4_000, candidatesTokenCount: 500 },
+      };
+    });
+    vi.mocked(config.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await new ChatCompressionService().compress(
+      fakeChat(history),
+      {
+        promptId: 'p',
+        force: true,
+        config,
+        consecutiveFailures: 0,
+        originalTokenCount: estimateContentTokens(history),
+        signal: new AbortController().signal,
+      },
+    );
+
+    expectCompressed(result);
+    expect(sent).toHaveLength(1);
+    const parts = sent[0]!.flatMap((entry) => entry.parts ?? []);
+    // The whole typed text is past the cap, so only the kept request has it.
+    expect(typed.length).toBeGreaterThan(PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP);
+    expect(parts.some((part) => part.text === typed)).toBe(true);
+    expect(parts.some((part) => part.functionCall)).toBe(true);
+    expect(parts.filter((part) => part.thoughtSignature)).toEqual([]);
   });
 });
