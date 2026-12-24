@@ -627,4 +627,74 @@ describe('GET /image-proxy proxy environment handling', () => {
       gateB.release();
     }
   });
+
+  it('force-destroys an active cached tunnel when dispose exceeds its grace period', async () => {
+    let releaseRest!: () => void;
+    const restGate = new Promise<void>((resolve) => {
+      releaseRest = resolve;
+    });
+    let upstreamStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      upstreamStarted = resolve;
+    });
+    const upstreamPort = await listen(
+      createServer(async (_req, res) => {
+        res.writeHead(200, {
+          'content-type': 'image/png',
+          'content-length': PNG.length,
+        });
+        res.write(PNG.subarray(0, 4));
+        upstreamStarted();
+        await restGate;
+        res.end(PNG.subarray(4));
+      }),
+    );
+    const tunnel = await startTunnelingProxy(upstreamPort);
+    const app = express();
+    const dispose = registerImageProxyRoutes(app, {
+      maxBytes: 1024,
+      timeoutMs: 5000,
+      disposeTimeoutMs: 50,
+      env: { http_proxy: `http://127.0.0.1:${tunnel.port}` },
+    });
+    openDisposers.push(dispose);
+    const port = await listen(createServer(app));
+    const base = `http://127.0.0.1:${port}`;
+    const responsePromise = clientFetch(
+      `${base}/image-proxy?url=${encodeURIComponent('http://img.example/stalled.png')}`,
+    );
+    try {
+      await started;
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(Buffer.from(first.value!)).toEqual(PNG.subarray(0, 4));
+      expect(tunnel.openSockets()).toBe(1);
+
+      const outcome = await Promise.race([
+        dispose().then(
+          () => 'disposed',
+          () => 'rejected',
+        ),
+        new Promise<'timeout'>((resolve) =>
+          setTimeout(() => resolve('timeout'), 1000),
+        ),
+      ]);
+      expect(outcome).toBe('disposed');
+      await vi.waitFor(() => expect(tunnel.openSockets()).toBe(0));
+      const readOutcome = await Promise.race([
+        reader.read().then(
+          ({ done }) => (done ? 'done' : 'value'),
+          () => 'rejected',
+        ),
+        new Promise<'timeout'>((resolve) =>
+          setTimeout(() => resolve('timeout'), 1000),
+        ),
+      ]);
+      expect(readOutcome).toBe('rejected');
+    } finally {
+      releaseRest();
+    }
+  });
 });

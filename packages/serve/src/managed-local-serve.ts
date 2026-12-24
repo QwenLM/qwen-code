@@ -50,7 +50,10 @@ import {
   type ManagedLocalServeOptions,
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
+import { removeDaemonToken } from './daemon-discovery.js';
+import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import {
+  assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
@@ -60,6 +63,8 @@ import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
+  type ManagedLocalRuntimeMetadata,
+  type ManagedLocalRuntimeSource,
 } from './managed-local-runtime.js';
 import {
   invalidateManagedLocalRuntimeCache,
@@ -78,6 +83,7 @@ import {
 } from './managed-local-state.js';
 import { captureLogOffset } from './managed-local-storage-doctor.js';
 import { signedManagedHeaders } from './managed-local-web.js';
+import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 import {
   prewarmServeRuntimeModules,
   runQwenServe,
@@ -195,28 +201,6 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
     normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
     normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
   );
-}
-
-function assertWorkerGatewaySpawnPortsAvailable(
-  config: {
-    readonly publicPort: number;
-    readonly providerPort: number;
-    readonly proxyPort: number;
-  },
-  reservedPorts: ReadonlyMap<number, string>,
-): void {
-  for (const [label, port] of [
-    ['publicPort', config.publicPort],
-    ['providerPort', config.providerPort],
-    ['proxyPort', config.proxyPort],
-  ] as const) {
-    const conflict = reservedPorts.get(port);
-    if (conflict) {
-      throw new Error(
-        `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
-      );
-    }
-  }
 }
 
 export function managedLocalJavaEnvironment(
@@ -413,8 +397,50 @@ async function stopChild(
   }
 }
 
+export interface ManagedLocalServeDeps {
+  /** Only CLI entrypoints opt into replacing their own process on update. */
+  updateRestartArgv?: readonly string[];
+}
+
+export function managedLocalStandaloneArtifactName(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  return `qwen-code-managed-local-${platform}-${arch}.tar.gz`;
+}
+
+function buildManagedLocalManualUpdateInstructions(
+  source: ManagedLocalRuntimeSource | undefined,
+  managedOnly: boolean | undefined,
+  javaSource: 'bundled' | 'system' | undefined,
+): ((latestVersion: string) => readonly string[]) | undefined {
+  const restartCmd = managedOnly
+    ? 'qwen serve --managed --managed-only'
+    : 'qwen serve --managed';
+  if (source === 'colocated') {
+    return (latestVersion: string) => [
+      `Download and extract ${managedLocalStandaloneArtifactName()} (v${latestVersion}), then restart ${restartCmd}.`,
+    ];
+  }
+  if (source === 'explicit') {
+    return (latestVersion: string) => [
+      `Update Qwen Code to v${latestVersion}, point QWEN_MANAGED_LOCAL_RUNTIME_DIR at a matching runtime build, then restart ${restartCmd}.`,
+    ];
+  }
+  // An installed runtime that runs on a bundled JRE may have no system Java 21.
+  // The next CLI would have to resolve system Java before installing its runtime
+  // and could fail to start after an automatic update.
+  if (source === 'installed' && javaSource !== 'system') {
+    return (latestVersion: string) => [
+      `This instance relies on a bundled Java runtime. Install Java 21 or preinstall the matching Managed runtime for v${latestVersion}, then update Qwen Code and restart ${restartCmd}.`,
+    ];
+  }
+  return undefined;
+}
+
 export async function runManagedLocalServe(
   options: ManagedLocalServeOptions,
+  deps: ManagedLocalServeDeps = {},
 ): Promise<{
   url: string;
   resolvedToken: string;
@@ -422,6 +448,10 @@ export async function runManagedLocalServe(
   finished: Promise<number>;
   close(): Promise<void>;
 }> {
+  const inheritedProcessStartedAt = consumeExecveProcessStartedAt();
+  const processStartedAt =
+    inheritedProcessStartedAt ??
+    new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString();
   if (
     !Number.isInteger(options.port) ||
     options.port < 0 ||
@@ -594,9 +624,19 @@ export async function runManagedLocalServe(
   const finished = new Promise<number>((resolve) => {
     finish = resolve;
   });
-  const shutdown = (code: number): Promise<void> => {
+  const shutdown = (
+    code: number,
+    shutdownOptions: {
+      finishProcess?: boolean;
+      abortOnFrontDoorCloseError?: boolean;
+      preserveDaemonToken?: boolean;
+    } = {},
+  ): Promise<void> => {
+    const finishProcess = shutdownOptions.finishProcess ?? true;
+    const abortOnFrontDoorCloseError =
+      shutdownOptions.abortOnFrontDoorCloseError ?? false;
     closing ??= (async () => {
-      shutdownAbort.abort();
+      if (!abortOnFrontDoorCloseError) shutdownAbort.abort();
       let exitCode = code;
       const cleanup = async (action: () => Promise<unknown>) => {
         try {
@@ -608,7 +648,31 @@ export async function runManagedLocalServe(
           );
         }
       };
-      await cleanup(async () => frontDoor?.close());
+      let frontDoorError: unknown;
+      try {
+        await frontDoor?.close(
+          shutdownOptions.preserveDaemonToken
+            ? { preserveDaemonToken: true }
+            : undefined,
+        );
+      } catch (error) {
+        frontDoorError = error;
+        exitCode = 1;
+        writeStderrLine(
+          `Managed shutdown: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (abortOnFrontDoorCloseError && frontDoorError !== undefined) {
+        const listenerStillOpen = frontDoor?.server?.listening === true;
+        if (
+          isWorktreeRetentionFlushError(frontDoorError) ||
+          listenerStillOpen
+        ) {
+          closing = undefined;
+          throw frontDoorError;
+        }
+      }
+      shutdownAbort.abort();
       // Wait for any in-flight channel startup to finish stopping its partial
       // children, then stop running managed channel adapters while the Java
       // control plane is still serving /internal/managed-channels/v1 so each
@@ -637,7 +701,9 @@ export async function runManagedLocalServe(
       for (const [name, value] of scrubbedDatabaseEnv) {
         process.env[name] = value;
       }
-      finish(exitCode);
+      if (finishProcess) {
+        finish(exitCode);
+      }
     })();
     return closing;
   };
@@ -1072,7 +1138,7 @@ export async function runManagedLocalServe(
     }
     const runtimeMetadataPromise = readManagedLocalRuntimeMetadata(
       runtime,
-    ).catch(() => ({}));
+    ).catch((): Partial<ManagedLocalRuntimeMetadata> => ({}));
     try {
       await waitForJavaReadiness();
     } catch (error) {
@@ -1378,6 +1444,67 @@ export async function runManagedLocalServe(
         },
       },
     };
+    let resolvedFrontDoorPort = options.port;
+    const daemonUpdateManualOnlyInstructions =
+      buildManagedLocalManualUpdateInstructions(
+        runtime.source,
+        options.managedOnly,
+        runtimeMetadata.javaSource,
+      );
+    let restartForUpdate: ((launcher: string) => Promise<void>) | undefined;
+    if (deps.updateRestartArgv) {
+      const { createDaemonUpdateRestarter } = await import(
+        './daemon-update-restart.js'
+      );
+      const restartEnv: NodeJS.ProcessEnv = {
+        ...launcherBaseEnv,
+        ...Object.fromEntries(scrubbedDatabaseEnv),
+      };
+      let updateTeardownStarted = false;
+      const baseRestarter = createDaemonUpdateRestarter({
+        argv: deps.updateRestartArgv,
+        env: restartEnv,
+        token: frontDoorToken,
+        managedLocalDbPassword: options.databasePassword,
+        processStartedAt,
+        getPort: () => resolvedFrontDoorPort,
+        close: async () => {
+          if (closing) {
+            throw new Error('Managed server is already shutting down');
+          }
+          await shutdown(0, {
+            finishProcess: false,
+            abortOnFrontDoorCloseError: true,
+            preserveDaemonToken: true,
+          });
+          updateTeardownStarted = true;
+        },
+      });
+      if (baseRestarter) {
+        restartForUpdate = async (launcher: string) => {
+          if (closing) {
+            throw new Error('Managed server is already shutting down');
+          }
+          try {
+            await baseRestarter(launcher);
+          } catch (error) {
+            // If this update restart already tore down the front door and
+            // children before execve() threw, resolve `finished` so the CLI
+            // exits instead of hanging. An aborted teardown keeps the server
+            // alive so the update route can report the failure.
+            if (updateTeardownStarted) {
+              try {
+                removeDaemonToken(resolvedFrontDoorPort, process.pid);
+              } catch {
+                // Best-effort cleanup; the process exits after teardown.
+              }
+              finish(1);
+            }
+            throw error;
+          }
+        };
+      }
+    }
     frontDoor = options.managedOnly
       ? await startManagedLocalGateway({
           port: options.port,
@@ -1393,6 +1520,11 @@ export async function runManagedLocalServe(
             ? { tokenQr: options.tokenQr }
             : {}),
           webShellDir,
+          ...(inheritedProcessStartedAt
+            ? { processStartedAt: inheritedProcessStartedAt }
+            : {}),
+          restartForUpdate,
+          daemonUpdateManualOnlyInstructions,
         })
       : await runQwenServe(
           buildFrontDoorRunQwenServeOptions(
@@ -1408,8 +1540,25 @@ export async function runManagedLocalServe(
             excludeChildEnvKey: (name) =>
               isManagedLocalDatabaseEnvKey(name, database),
             managedLocalEnvExclusions,
+            ...(inheritedProcessStartedAt
+              ? { processStartedAt: inheritedProcessStartedAt }
+              : {}),
+            restartForUpdate,
+            daemonUpdateManualOnlyInstructions,
           },
         );
+    const address =
+      typeof frontDoor.server.address === 'function'
+        ? frontDoor.server.address()
+        : null;
+    if (address && typeof address === 'object' && address.port > 0) {
+      resolvedFrontDoorPort = address.port;
+    } else {
+      const parsedFrontDoorPort = Number(new URL(frontDoor.url).port);
+      if (Number.isInteger(parsedFrontDoorPort) && parsedFrontDoorPort > 0) {
+        resolvedFrontDoorPort = parsedFrontDoorPort;
+      }
+    }
     frontDoor.server.once('close', () => {
       if (!closing) {
         writeStderrLine(

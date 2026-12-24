@@ -53,6 +53,7 @@ import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-obser
 import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_ZH_TW } from './components/team/team-messages.js';
 
 type MessageValue =
   | string
@@ -7324,7 +7325,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '顯示 Session Workflow DAG，並將 Plan 模式展示為計劃並審閱。',
   'settings.label.experimental.goalStages': 'Goal 階段化工作流',
   'settings.description.experimental.goalStages':
-    '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。',
+    '為長週期 Goal 啟用持久化的會話級階段追蹤（task_create / task_update / task_list），並在 Web Shell 工作流面板展示階段進度、階段結論、交付物與繼續執行控制。預設關閉；可與 experimental.sessionWorkflow 共存。對新的 Web Shell 會話立即生效；執行中的會話與 CLI 需要重新啟動。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每個工具批次完成後生成一個簡短的 LLM 標籤。已完成工具組的標籤會替代通用的 Tool × N 標題；強制展開的工具組下方顯示弱化的 ● <label> 行。需要配置快速模型。',
@@ -7904,6 +7905,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
   ...GOAL_STAGES_MESSAGES_ZH_TW,
+  ...TEAM_PANEL_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
@@ -7911,4 +7913,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'runningCommands.history.first': '前往第一個失敗的指令',
   'runningCommands.history.poll': (v) =>
     `等待 ${v?.waits} 次 · 檢查 ${v?.checks} 次`,
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description': '檢查本機連線，不傳送模型請求。',
+  'codexDiagnostics.checking': '正在檢查版本與登入狀態…',
+  'codexDiagnostics.test': '測試連線',
+  'codexDiagnostics.missing':
+    '找不到 Codex CLI，請檢查 PATH 或 QWEN_AGENT_CODEX_PATH。',
+  'codexDiagnostics.outdated': (v) =>
+    `請升級 Codex CLI，最低版本：${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    '無法執行 codex --version，請檢查執行權限。',
+  'codexDiagnostics.failed': '無法連線至 Codex app-server，請檢查 CLI 後重試。',
+  'codexDiagnostics.signedIn': '已連線 · 已登入',
+  'codexDiagnostics.signedOut':
+    '已連線 · 未登入，請在本機終端執行 codex login。',
+  'codexDiagnostics.unknown': '已連線 · 登入狀態未知',
+  'codexDiagnostics.unavailable': '無法測試，請檢查工作區權限後重試。',
 };
