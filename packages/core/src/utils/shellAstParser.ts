@@ -25,6 +25,7 @@ import {
   classifyAwkCommandSafety,
   classifySedCommandSafety,
   hasShellPatternExpansion,
+  psMayPrintEnvironment,
 } from './shell-safety-rules.js';
 
 export type ShellCommandSafety = 'read-only' | 'write' | 'unknown';
@@ -98,7 +99,6 @@ const READ_ONLY_ROOT_COMMANDS = new Set([
   'less',
   'ls',
   'more',
-  'printenv',
   'printf',
   'ps',
   'pwd',
@@ -737,6 +737,61 @@ function stripOuterQuotes(text: string): string {
   return text;
 }
 
+/** The argument a program gets for a word: bash removes quotes and backslashes. */
+function getWordValue(node: SyntaxNode): string {
+  switch (node.type) {
+    case 'word':
+      return node.text.replace(/\\([\s\S])/g, '$1');
+    case 'raw_string':
+      return node.text.slice(1, -1);
+    case 'string':
+      return node.text.slice(1, -1).replace(/\\([$`"\\])/g, '$1');
+    case 'ansi_c_string':
+      return node.text
+        .slice(2, -1)
+        .replace(/\\([nt])/g, (_, char) => (char === 'n' ? '\n' : '\t'));
+    case 'concatenation':
+      return node.children.map(getWordValue).join('');
+    default:
+      return node.text;
+  }
+}
+
+/**
+ * Whether `getWordValue` may miss what bash passes: a word holds an escape it
+ * does not decode, or a `$"..."`. The parser does not know that quoting. It
+ * keeps the `$` in the word, or cuts `-del$"ete"` into two arguments that have
+ * no blank between them.
+ */
+function hasUnreadQuoting(
+  commandNode: SyntaxNode,
+  argNodes: SyntaxNode[],
+): boolean {
+  return argNodes.some((node, i) => {
+    const previousEnd = argNodes[i - 1]?.endIndex;
+    return (
+      (previousEnd !== undefined &&
+        !/\s/.test(
+          commandNode.text.slice(
+            previousEnd - commandNode.startIndex,
+            node.startIndex - commandNode.startIndex,
+          ),
+        )) ||
+      collectDescendants(
+        node,
+        new Set(['ansi_c_string', 'concatenation']),
+      ).some(({ type, text, children }) =>
+        type === 'ansi_c_string'
+          ? /\\[^nt]/.test(text)
+          : children.some(
+              (child, j) =>
+                child.text.endsWith('$') && children[j + 1]?.type === 'string',
+            ),
+      )
+    );
+  });
+}
+
 export function hasShellExpansion(node: SyntaxNode): boolean {
   return (
     collectDescendants(node, SHELL_EXPANSION_TYPES).length > 0 ||
@@ -892,7 +947,7 @@ function evaluateFindSafety(args: string[]): ShellCommandSafety {
       const invoked = args[i + 1]?.toLowerCase();
       let end = -1;
       for (let index = i + 2; index < args.length; index++) {
-        if ([';', '\\;', '+'].includes(args[index]!)) {
+        if ([';', '+'].includes(args[index]!)) {
           end = index;
           break;
         }
@@ -996,7 +1051,7 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   const rawRoot = commandNode.childForFieldName('name')?.text;
   const root = getCommandName(commandNode);
   const argNodes = getArgumentNodes(commandNode);
-  const args = argNodes.map((node) => stripOuterQuotes(node.text));
+  const args = argNodes.map(getWordValue);
   let result: ShellCommandSafety;
   if (!root) result = 'read-only';
   else if (rawRoot !== root) result = 'unknown';
@@ -1008,7 +1063,9 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
   else if (root === 'find') result = evaluateFindSafety(args);
   else if (root === 'sed') result = evaluateSedSafety(args);
   else if (root === 'awk') result = evaluateAwkSafety(args);
-  else if (root === 'sort' || root === 'tree') {
+  else if (root === 'ps') {
+    result = psMayPrintEnvironment(args) ? 'unknown' : 'read-only';
+  } else if (root === 'sort' || root === 'tree') {
     result = evaluateOutputOption(args, root === 'sort') ?? 'read-only';
     if (hasHelp(args, ['-o', '--output'])) result = 'unknown';
     if (
@@ -1046,7 +1103,8 @@ function evaluateCommandSafety(commandNode: SyntaxNode): ShellCommandSafety {
     result === 'read-only' &&
     root &&
     /^(awk|find|git|printf|rg|ripgrep|sed|sort|tree|uniq)$/.test(root) &&
-    argNodes.some((node) => hasShellExpansion(node))
+    (hasUnreadQuoting(commandNode, argNodes) ||
+      argNodes.some(hasShellExpansion))
   ) {
     result = 'unknown';
   }
@@ -1157,8 +1215,13 @@ function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
     // rule has seen those words, so the command is not known to be read-only
     // (#16856).
     const ownWords = CLOSE_DESCRIPTOR_OPERATORS.has(operator.type) ? 0 : 1;
-    if (redirect.childrenForFieldName('destination').length > ownWords) {
+    const destinations = redirect.childrenForFieldName('destination');
+    if (destinations.length > ownWords) {
       result = mergeSafety(result, 'unknown');
+    }
+    // Output sent there is discarded.
+    if (destinations[0] && getWordValue(destinations[0]) === '/dev/null') {
+      continue;
     }
     if (WRITE_REDIRECT_OPERATORS.has(operator.type)) return 'write';
     if (operator.type === '>&') {
@@ -1213,9 +1276,9 @@ function localGitConfigMakesCommandUnsafe(
       continue;
     }
     if (name !== 'git') continue;
-    const subcommand = stripOuterQuotes(
-      getArgumentNodes(command)[0]?.text ?? '',
-    ).toLowerCase();
+    const [subcommandNode] = getArgumentNodes(command);
+    const subcommand =
+      subcommandNode && getWordValue(subcommandNode).toLowerCase();
     if (subcommand !== 'diff' && subcommand !== 'status') continue;
     if (changedDirectory) return true;
     usesDiff ||= subcommand === 'diff';

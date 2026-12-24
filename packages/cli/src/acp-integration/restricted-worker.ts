@@ -23,6 +23,7 @@ import {
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
+import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { Session } from './session/Session.js';
 import { runRestrictedTurn } from './session/tool-ceiling.js';
@@ -319,8 +320,7 @@ export async function runRestrictedWorker() {
             return { sessionId: session.config.getSessionId() };
           }
           const current = session;
-          if (!current || method !== 'qwen/control/session/restrictedTurn')
-            return deny();
+          if (!current || method !== RESTRICTED_TURN_METHOD) return deny();
           return await runRestrictedTurn(
             params,
             current.config,

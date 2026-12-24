@@ -17,6 +17,8 @@ import {
   readWorkspaceFileAsBlob,
 } from './artifactUtils';
 import type { ArtifactWorkspaceActions } from './useArtifactWorkspaceTarget';
+import { useTableSelectionScope } from '../table-selection/TableSelectionAction';
+import { nextSpreadsheetCell } from '../table-selection/spreadsheet';
 import ExcelWorker from './excel-preview.worker?worker&inline';
 import {
   excelColumnLabel,
@@ -322,8 +324,11 @@ export default function SpreadsheetPreview({
         {!error && sheet?.truncated && (
           <p
             role="status"
-            className="border-b border-border px-3 py-2 text-xs text-muted-foreground"
+            className="shrink-0 border-b border-border px-3 py-2 text-xs text-foreground"
           >
+            {t('spreadsheet.previewRange', {
+              range: `A1:${excelColumnLabel(sheet.columns - 1)}${sheet.rows.length}`,
+            })}{' '}
             {t('excel.truncated', {
               cells: MAX_EXCEL_PREVIEW_CELLS.toLocaleString(),
             })}
@@ -349,7 +354,12 @@ export default function SpreadsheetPreview({
             {t('excel.empty')}
           </div>
         ) : (
-          <SpreadsheetTable key={sheetIndex} sheet={sheet} />
+          <SpreadsheetTable
+            key={sheetIndex}
+            sheet={sheet}
+            workspacePath={workspacePath}
+            artifactVersion={artifactVersion}
+          />
         )}
       </TabsContent>
     </Tabs>
@@ -374,14 +384,30 @@ function resolveSpreadsheetCellStyle(
   return rest;
 }
 
-function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
+function SpreadsheetTable({
+  sheet,
+  workspacePath,
+  artifactVersion,
+}: {
+  sheet: ExcelPreviewSheet;
+  workspacePath: string;
+  artifactVersion?: string;
+}) {
   const { t } = useI18n();
+  const scope = useTableSelectionScope();
   const gutterWidth = `max(56px, calc(${String(sheet.rows.length).length}ch + 0.5rem + 1px))`;
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [selectedCoord, setSelectedCoord] = useState<{
+  const [selection, setSelectedCoord] = useState<{
     row: number;
     col: number;
+    scope?: string;
   }>();
+  const selectedCoord = selection?.scope === scope ? selection : undefined;
+  const pendingFocusRef = useRef<{
+    row: number;
+    col: number;
+    scope?: string;
+  } | null>(null);
 
   const baseColumnWidths = useMemo(
     () =>
@@ -444,6 +470,7 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 29,
     paddingStart: 29,
+    scrollPaddingStart: 29,
     overscan: 5,
   });
   const rows = virtualizer.getVirtualItems();
@@ -480,6 +507,45 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     return cells;
   }, [sheet, start, end]);
 
+  const findMountedCell = useCallback((row: number, col: number) => {
+    return (
+      scrollRef.current?.querySelector<HTMLTableCellElement>(
+        `tbody tr[data-index="${row}"] td[data-col="${col}"]`,
+      ) ?? undefined
+    );
+  }, []);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    if (pending.scope !== scope) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const cell = findMountedCell(pending.row, pending.col);
+    if (!cell) return;
+    pendingFocusRef.current = null;
+    cell.focus({ preventScroll: true });
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const cellRect = cell.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const gutter =
+      cell.parentElement?.querySelector('th')?.getBoundingClientRect().width ??
+      0;
+    const visibleLeft = viewport.left + scroller.clientLeft + gutter;
+    const visibleRight =
+      viewport.left + scroller.clientLeft + scroller.clientWidth;
+    if (
+      cellRect.left < visibleLeft ||
+      cellRect.width > visibleRight - visibleLeft
+    ) {
+      scroller.scrollLeft += cellRect.left - visibleLeft;
+    } else if (cellRect.right > visibleRight) {
+      scroller.scrollLeft += cellRect.right - visibleRight;
+    }
+  }, [findMountedCell, scope, selection, start, end]);
+
   const hasMountedSelectedCell = useMemo(() => {
     if (!selectedCoord || rows.length === 0) return false;
     const { row, col } = selectedCoord;
@@ -512,6 +578,25 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
     <div className="flex min-h-0 flex-1 flex-col border-t border-border">
       <SpreadsheetCellInspector
         cell={inspectedCell}
+        selection={
+          inspectedCell && selectedCoord
+            ? {
+                source: 'XLSX',
+                path: workspacePath,
+                version: artifactVersion,
+                sheet: sheet.name,
+                previewTruncated: sheet.truncated,
+                address: inspectedCell.address,
+                uncalculated: inspectedCell.uncalculated,
+                rowCount: 1,
+                columns: [selectedCoord.col],
+                heading: excelColumnLabel,
+                sourceRow: () => selectedCoord.row + 1,
+                value: () =>
+                  inspectedCell.uncalculated ? '' : inspectedCell.text,
+              }
+            : undefined
+        }
         onClear={() => setSelectedCoord(undefined)}
       />
       <div
@@ -629,21 +714,56 @@ function SpreadsheetTable({ sheet }: { sheet: ExcelPreviewSheet }) {
                             : -1
                         }
                         data-selected={isSelected ? 'true' : undefined}
+                        data-col={c}
                         title={cell?.formula ? `=${cell.formula}` : cell?.text}
                         style={resolveSpreadsheetCellStyle(cell?.style)}
-                        onClick={() =>
-                          setSelectedCoord({ row: targetRow, col: targetCol })
-                        }
+                        onClick={() => {
+                          pendingFocusRef.current = null;
+                          setSelectedCoord({
+                            row: targetRow,
+                            col: targetCol,
+                            scope,
+                          });
+                        }}
                         onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
+                          const next =
+                            event.altKey || event.metaKey || event.ctrlKey
+                              ? undefined
+                              : nextSpreadsheetCell(
+                                  event.key,
+                                  targetRow,
+                                  targetCol,
+                                  sheet.rows.length,
+                                  sheet.columns,
+                                  sheet.merges,
+                                );
+                          if (next) {
                             event.preventDefault();
+                            const pending = { ...next, scope };
+                            pendingFocusRef.current = pending;
+                            setSelectedCoord(pending);
+                            if (
+                              typeof scrollRef.current?.scrollTo === 'function'
+                            ) {
+                              virtualizer.scrollToIndex(next.row, {
+                                align: 'auto',
+                              });
+                            }
+                          } else if (
+                            event.key === 'Enter' ||
+                            event.key === ' '
+                          ) {
+                            event.preventDefault();
+                            pendingFocusRef.current = null;
                             setSelectedCoord({
                               row: targetRow,
                               col: targetCol,
+                              scope,
                             });
                           } else if (event.key === 'Escape' && selectedCoord) {
                             event.preventDefault();
                             event.stopPropagation();
+                            pendingFocusRef.current = null;
                             setSelectedCoord(undefined);
                           }
                         }}
