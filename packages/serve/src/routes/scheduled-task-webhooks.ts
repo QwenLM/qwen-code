@@ -20,6 +20,7 @@ import {
   SessionNotFoundError,
   SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import { buildGatedManualRunPrompt } from '../support/runtime/scheduled-task-run.js';
 import type {
@@ -63,7 +64,9 @@ import {
   upsertScheduledTaskWebhookRecord,
   validateAndNormalizeWebhookFilter,
   verifyWebhookRequestAuth,
+  webhookDeliveryStorageKey,
   webhookOwnerStorageKey,
+  withScheduledTaskWebhookTaskLock,
 } from '../scheduled-task-webhooks.js';
 import type {
   ExpectedScheduledTaskOwner,
@@ -185,7 +188,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
         workspaceParam,
         task.id,
       );
-      const latest = latestMap.get(webhookOwnerStorageKey(task.id, sessionId));
+      const latest = latestMap.get(webhookDeliveryStorageKey(record));
       res.status(200).json({
         webhook: toWebhookConfigView(record, triggerPath, {
           exposeSecret: false,
@@ -199,114 +202,127 @@ export function registerScheduledTaskWebhookManagementRoutes(
     `${base}/:id/webhook`,
     mutate(),
     withManagementTarget(async (req, res, target) => {
-      const resolved = await resolveTaskForManagement(req, res, target);
-      if (!resolved) return;
-      const { task } = resolved;
-      if (taskHasLegacyCondition(task)) {
-        res.status(409).json({
-          error:
-            'This task uses the removed isolated run mode with a precondition and cannot configure a webhook. Recreate it first.',
-          code: 'task_legacy_unsupported',
-        });
+      const id = typeof req.params['id'] === 'string' ? req.params['id'] : '';
+      if (id.length === 0) {
+        res
+          .status(400)
+          .json({ error: 'Task id is required', code: 'invalid_id' });
         return;
       }
-      if (!task.recurring) {
-        res.status(409).json({
-          error: 'External webhook triggers require a recurring task.',
-          code: 'webhook_requires_recurring',
-        });
-        return;
-      }
-      if (!task.sessionId) {
-        res.status(409).json({
-          error:
-            'Bind this task to a dedicated session before configuring a webhook.',
-          code: 'webhook_session_unbound',
-        });
-        return;
-      }
-
-      const body = safeBody(req);
-      if (typeof body['enabled'] !== 'boolean') {
-        res.status(400).json({
-          error: '`enabled` must be a boolean',
-          code: 'invalid_webhook_enabled',
-        });
-        return;
-      }
-
-      let authMode: DaemonScheduledTaskWebhookAuthMode | undefined;
-      if ('authMode' in body && body['authMode'] !== undefined) {
-        if (
-          body['authMode'] !== 'bearer' &&
-          body['authMode'] !== 'hmac_sha256'
-        ) {
-          res.status(400).json({
-            error: '`authMode` must be "bearer" or "hmac_sha256"',
-            code: 'invalid_webhook_auth_mode',
-          });
-          return;
-        }
-        authMode = body['authMode'];
-      }
-
-      let clearFilter = false;
-      let parsedFilter:
-        | ReturnType<typeof validateAndNormalizeWebhookFilter>['value']
-        | undefined;
-      if ('filter' in body) {
-        if (body['filter'] === null) {
-          clearFilter = true;
-        } else {
-          const filterResult = validateAndNormalizeWebhookFilter(
-            body['filter'],
-          );
-          if (filterResult.error) {
-            res.status(400).json({
-              error: filterResult.error,
-              code: 'invalid_webhook_filter',
+      await withScheduledTaskWebhookTaskLock(
+        target.workspaceCwd,
+        id,
+        async () => {
+          const resolved = await resolveTaskForManagement(req, res, target);
+          if (!resolved) return;
+          const { task } = resolved;
+          if (taskHasLegacyCondition(task)) {
+            res.status(409).json({
+              error:
+                'This task uses the removed isolated run mode with a precondition and cannot configure a webhook. Recreate it first.',
+              code: 'task_legacy_unsupported',
             });
             return;
           }
-          if (filterResult.value === undefined) {
-            clearFilter = true;
-          } else {
-            parsedFilter = filterResult.value;
+          if (!task.recurring) {
+            res.status(409).json({
+              error: 'External webhook triggers require a recurring task.',
+              code: 'webhook_requires_recurring',
+            });
+            return;
           }
-        }
-      }
+          if (!task.sessionId) {
+            res.status(409).json({
+              error:
+                'Bind this task to a dedicated session before configuring a webhook.',
+              code: 'webhook_session_unbound',
+            });
+            return;
+          }
 
-      const sessionId = task.sessionId ?? null;
-      const { record, secretGenerated } = await runWithScheduledTaskTarget(
-        target,
-        () =>
-          upsertScheduledTaskWebhookRecord(target.workspaceCwd, {
-            taskId: task.id,
-            sessionId,
-            enabled: body['enabled'] as boolean,
-            authMode,
-            filter: parsedFilter,
-            clearFilter,
-          }),
+          const body = safeBody(req);
+          if (typeof body['enabled'] !== 'boolean') {
+            res.status(400).json({
+              error: '`enabled` must be a boolean',
+              code: 'invalid_webhook_enabled',
+            });
+            return;
+          }
+
+          let authMode: DaemonScheduledTaskWebhookAuthMode | undefined;
+          if ('authMode' in body && body['authMode'] !== undefined) {
+            if (
+              body['authMode'] !== 'bearer' &&
+              body['authMode'] !== 'hmac_sha256'
+            ) {
+              res.status(400).json({
+                error: '`authMode` must be "bearer" or "hmac_sha256"',
+                code: 'invalid_webhook_auth_mode',
+              });
+              return;
+            }
+            authMode = body['authMode'];
+          }
+
+          let clearFilter = false;
+          let parsedFilter:
+            | ReturnType<typeof validateAndNormalizeWebhookFilter>['value']
+            | undefined;
+          if ('filter' in body) {
+            if (body['filter'] === null) {
+              clearFilter = true;
+            } else {
+              const filterResult = validateAndNormalizeWebhookFilter(
+                body['filter'],
+              );
+              if (filterResult.error) {
+                res.status(400).json({
+                  error: filterResult.error,
+                  code: 'invalid_webhook_filter',
+                });
+                return;
+              }
+              if (filterResult.value === undefined) {
+                clearFilter = true;
+              } else {
+                parsedFilter = filterResult.value;
+              }
+            }
+          }
+
+          const sessionId = task.sessionId ?? null;
+          const { record, secretGenerated } = await runWithScheduledTaskTarget(
+            target,
+            () =>
+              upsertScheduledTaskWebhookRecord(target.workspaceCwd, {
+                taskId: task.id,
+                sessionId,
+                enabled: body['enabled'] as boolean,
+                authMode,
+                filter: parsedFilter,
+                clearFilter,
+              }),
+          );
+          if (!requireOpenGeneration(target, res)) return;
+          const latestMap = await loadLatestDeliveriesSafely(target);
+          const workspaceParam =
+            typeof req.params['workspace'] === 'string'
+              ? req.params['workspace']
+              : undefined;
+          const triggerPath = buildWebhookTriggerPath(
+            prefix,
+            workspaceParam,
+            task.id,
+          );
+          const latest = latestMap.get(webhookDeliveryStorageKey(record));
+          res.status(200).json({
+            webhook: toWebhookConfigView(record, triggerPath, {
+              exposeSecret: secretGenerated,
+              latestDelivery: latest,
+            }),
+          });
+        },
       );
-      if (!requireOpenGeneration(target, res)) return;
-      const latestMap = await loadLatestDeliveriesSafely(target);
-      const workspaceParam =
-        typeof req.params['workspace'] === 'string'
-          ? req.params['workspace']
-          : undefined;
-      const triggerPath = buildWebhookTriggerPath(
-        prefix,
-        workspaceParam,
-        task.id,
-      );
-      const latest = latestMap.get(webhookOwnerStorageKey(task.id, sessionId));
-      res.status(200).json({
-        webhook: toWebhookConfigView(record, triggerPath, {
-          exposeSecret: secretGenerated,
-          latestDelivery: latest,
-        }),
-      });
     }),
   );
 
@@ -343,7 +359,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
         workspaceParam,
         task.id,
       );
-      const latest = latestMap.get(webhookOwnerStorageKey(task.id, sessionId));
+      const latest = latestMap.get(webhookDeliveryStorageKey(rotated));
       res.status(200).json({
         webhook: toWebhookConfigView(rotated, triggerPath, {
           exposeSecret: true,
@@ -985,7 +1001,7 @@ function registerScheduledTaskWebhookTriggerSurface(
               targetSessionId,
               {
                 sessionId: targetSessionId,
-                _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+                _meta: { [META_KEYS.followupSuggestionCount]: 0 },
                 prompt: [{ type: 'text', text: promptText }],
               },
               undefined,

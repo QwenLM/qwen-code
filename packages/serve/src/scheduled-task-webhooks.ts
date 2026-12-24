@@ -16,7 +16,6 @@ import * as path from 'node:path';
 import type { Request } from 'express';
 import { getCronFilePath } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
-import { writeStderrLine } from './support/utils/stdioHelpers.js';
 import { SCHEDULED_TASK_RUN_INSTRUCTION } from './support/runtime/scheduled-task-run.js';
 import {
   SCHEDULED_TASK_WEBHOOK_MAX_CONDITIONS,
@@ -161,27 +160,45 @@ interface StoredDeliveriesFile {
 }
 
 const fileWriteChains = new Map<string, Promise<void>>();
+const taskTransitionChains = new Map<string, Promise<void>>();
 
-async function withFileLock<T>(
-  filePath: string,
+async function withKeyedLock<T>(
+  chains: Map<string, Promise<void>>,
+  key: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const prev = fileWriteChains.get(filePath) ?? Promise.resolve();
+  const prev = chains.get(key) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
     release = resolve;
   });
   const tail = prev.then(() => current);
-  fileWriteChains.set(filePath, tail);
+  chains.set(key, tail);
   await prev;
   try {
     return await fn();
   } finally {
     release();
-    if (fileWriteChains.get(filePath) === tail) {
-      fileWriteChains.delete(filePath);
+    if (chains.get(key) === tail) {
+      chains.delete(key);
     }
   }
+}
+
+async function withFileLock<T>(
+  filePath: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return withKeyedLock(fileWriteChains, filePath, fn);
+}
+
+export async function withScheduledTaskWebhookTaskLock<T>(
+  workspaceCwd: string,
+  taskId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = `${getScheduledTaskWebhooksFilePath(workspaceCwd)}\0${taskId}`;
+  return withKeyedLock(taskTransitionChains, key, fn);
 }
 
 export function getScheduledTaskWebhooksFilePath(workspaceCwd: string): string {
@@ -205,6 +222,15 @@ export function webhookOwnerStorageKey(
   sessionId: string | null,
 ): string {
   return `${taskId}\0${sessionId ?? ''}`;
+}
+
+export function webhookDeliveryStorageKey(
+  record: Pick<
+    StoredScheduledTaskWebhook,
+    'taskId' | 'sessionId' | 'webhookId'
+  >,
+): string {
+  return `${webhookOwnerStorageKey(record.taskId, record.sessionId)}\0${record.webhookId}`;
 }
 
 export function generateWebhookSecret(): string {
@@ -702,26 +728,27 @@ export async function deleteScheduledTaskWebhookRecord(
       (entry) => !(entry.taskId === taskId && entry.sessionId === sessionId),
     );
     const removed = nextRecords.length !== records.length;
+    const byTask = await readDeliveriesFile(workspaceCwd);
+    const ownerKey = webhookOwnerStorageKey(taskId, sessionId);
+    const ownerPrefix = `${ownerKey}\0`;
+    let deliveriesChanged = false;
+    for (const key of Object.keys(byTask)) {
+      if (key === ownerKey || key.startsWith(ownerPrefix)) {
+        delete byTask[key];
+        deliveriesChanged = true;
+      }
+    }
+    if (deliveriesChanged) {
+      await writePrivateJsonAtomic(deliveriesPath, {
+        version: 1,
+        byTask,
+      } satisfies StoredDeliveriesFile);
+    }
     if (removed) {
       await writePrivateJsonAtomic(configPath, {
         version: 1,
         webhooks: nextRecords,
       } satisfies StoredWebhooksFile);
-    }
-    try {
-      const byTask = await readDeliveriesFile(workspaceCwd);
-      const key = webhookOwnerStorageKey(taskId, sessionId);
-      if (Object.hasOwn(byTask, key)) {
-        delete byTask[key];
-        await writePrivateJsonAtomic(deliveriesPath, {
-          version: 1,
-          byTask,
-        } satisfies StoredDeliveriesFile);
-      }
-    } catch (error) {
-      writeStderrLine(
-        `qwen serve: failed to clean up scheduled task webhook deliveries for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
     }
     return removed;
   });
@@ -743,20 +770,19 @@ export async function appendScheduledTaskWebhookDelivery(
   const lockPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
   return withFileLock(lockPath, async () => {
-    if (expectedWebhookId !== undefined) {
-      const records = await readWebhooksFile(workspaceCwd);
-      const current = records.find(
-        (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
-      );
-      if (
-        !current ||
-        scheduledTaskWebhookIdentity(current) !== expectedWebhookId
-      ) {
-        return false;
-      }
+    const records = await readWebhooksFile(workspaceCwd);
+    const current = records.find(
+      (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
+    );
+    if (
+      !current ||
+      (expectedWebhookId !== undefined &&
+        scheduledTaskWebhookIdentity(current) !== expectedWebhookId)
+    ) {
+      return false;
     }
     const byTask = await readDeliveriesFile(workspaceCwd);
-    const key = webhookOwnerStorageKey(taskId, sessionId);
+    const key = webhookDeliveryStorageKey(current);
     const prev = Object.hasOwn(byTask, key) ? byTask[key]! : [];
     byTask[key] = [delivery, ...prev].slice(
       0,
@@ -779,8 +805,15 @@ export async function listScheduledTaskWebhookDeliveryRecords(
   deliveries: DaemonScheduledTaskWebhookDelivery[];
   total: number;
 }> {
+  const records = await readWebhooksFile(workspaceCwd);
+  const current = records.find(
+    (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
+  );
+  if (!current) {
+    return { deliveries: [], total: 0 };
+  }
   const byTask = await readDeliveriesFile(workspaceCwd);
-  const key = webhookOwnerStorageKey(taskId, sessionId);
+  const key = webhookDeliveryStorageKey(current);
   const all = Object.hasOwn(byTask, key) ? byTask[key]! : [];
   const boundedLimit = Math.max(
     1,

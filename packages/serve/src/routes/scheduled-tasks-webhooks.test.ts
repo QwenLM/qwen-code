@@ -1320,4 +1320,138 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(sandboxTriggerAuthed.body.code).toBe('unsupported_operation');
     expect(fakeBridge.prompts).toHaveLength(1);
   });
+
+  it('serializes concurrent one-shot conversion and webhook creation', async () => {
+    const { app } = buildApp();
+    for (let i = 0; i < 10; i += 1) {
+      const created = await request(app)
+        .post('/scheduled-tasks')
+        .set(AUTH)
+        .send({
+          name: `Race task ${i}`,
+          cron: '0 9 * * *',
+          prompt: 'Run race task.',
+          recurring: true,
+          sessionMode: 'persistent',
+        });
+      expect(created.status).toBe(201);
+      const id = created.body.id as string;
+      const [patchRes, putRes] = await Promise.all([
+        request(app)
+          .patch(`/scheduled-tasks/${id}`)
+          .set(AUTH)
+          .send({ recurring: false }),
+        request(app)
+          .put(`/scheduled-tasks/${id}/webhook`)
+          .set(AUTH)
+          .send({ enabled: true, authMode: 'bearer' }),
+      ]);
+      expect([patchRes.status, putRes.status].sort()).toEqual([200, 409]);
+      if (patchRes.status === 409) {
+        expect(patchRes.body.code).toBe('task_has_webhook');
+        expect(putRes.status).toBe(200);
+      } else {
+        expect(putRes.status).toBe(409);
+        expect(putRes.body.code).toBe('webhook_requires_recurring');
+      }
+      const list = await request(app).get('/scheduled-tasks').set(AUTH);
+      const task = list.body.tasks.find(
+        (entry: { id: string }) => entry.id === id,
+      );
+      if (patchRes.status === 200) {
+        expect(task.recurring).toBe(false);
+        expect(task.webhook).toBeUndefined();
+      } else {
+        expect(task.recurring).toBe(true);
+        expect(task.webhook?.enabled).toBe(true);
+      }
+    }
+  });
+
+  it('surfaces webhook delete cleanup failure and isolates recreated instance history', async () => {
+    const { app } = buildApp();
+    const created = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Delete retry task',
+      cron: '0 9 * * *',
+      prompt: 'Check cleanup.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.body.id as string;
+    const put1 = await request(app)
+      .put(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(put1.status).toBe(200);
+    const secret1 = put1.body.webhook.secret as string;
+    const trigger1 = await request(app)
+      .post(`/scheduled-tasks/${taskId}/webhook/trigger`)
+      .set('Authorization', `Bearer ${secret1}`)
+      .send({ event: 'push' });
+    expect(trigger1.status).toBe(202);
+    const firstDeliveryId = trigger1.body.deliveryId as string;
+
+    const webhookPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhooksFilePath(primaryWorkspace),
+    );
+    const deliveriesPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhookDeliveriesFilePath(primaryWorkspace),
+    );
+    const validConfig = await fsp.readFile(webhookPath, 'utf8');
+    const validDeliveries = await fsp.readFile(deliveriesPath, 'utf8');
+    const corruptDeliveries = validDeliveries.trimEnd().slice(0, -1);
+    await fsp.writeFile(deliveriesPath, corruptDeliveries, 'utf8');
+
+    const failedDelete = await request(app)
+      .delete(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH);
+    expect(failedDelete.status).toBe(500);
+    expect(failedDelete.body.code).toBe('webhook_store_corrupt');
+    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(corruptDeliveries);
+    expect(await fsp.readFile(webhookPath, 'utf8')).toBe(validConfig);
+
+    await fsp.writeFile(deliveriesPath, validDeliveries, 'utf8');
+    const retriedDelete = await request(app)
+      .delete(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH);
+    expect(retriedDelete.status).toBe(200);
+
+    const put2 = await request(app)
+      .put(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(put2.status).toBe(200);
+    const secret2 = put2.body.webhook.secret as string;
+    expect(secret2).not.toBe(secret1);
+
+    // Simulate leftover delivery rows from the previous webhook instance after
+    // its cleanup could not run: they must not attach to the new instance.
+    await fsp.writeFile(deliveriesPath, validDeliveries, 'utf8');
+    const recreatedConfig = await request(app)
+      .get(`/scheduled-tasks/${taskId}/webhook`)
+      .set(AUTH);
+    expect(recreatedConfig.status).toBe(200);
+    expect(recreatedConfig.body.webhook.lastDeliveryAt).toBeNull();
+    expect(recreatedConfig.body.webhook.lastDeliveryStatus).toBeNull();
+    const recreatedDeliveries = await request(app)
+      .get(`/scheduled-tasks/${taskId}/webhook/deliveries`)
+      .set(AUTH);
+    expect(recreatedDeliveries.status).toBe(200);
+    expect(recreatedDeliveries.body.total).toBe(0);
+    expect(recreatedDeliveries.body.deliveries).toEqual([]);
+
+    const trigger2 = await request(app)
+      .post(`/scheduled-tasks/${taskId}/webhook/trigger`)
+      .set('Authorization', `Bearer ${secret2}`)
+      .send({ event: 'push' });
+    expect(trigger2.status).toBe(202);
+    const afterNewTrigger = await request(app)
+      .get(`/scheduled-tasks/${taskId}/webhook/deliveries`)
+      .set(AUTH);
+    expect(afterNewTrigger.body.total).toBe(1);
+    expect(afterNewTrigger.body.deliveries[0].id).not.toBe(firstDeliveryId);
+  });
 });

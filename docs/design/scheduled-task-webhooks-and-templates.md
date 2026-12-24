@@ -58,9 +58,9 @@ Every added route has an explicit ownership class and never falls back to the pr
 Webhook data is stored alongside the project's cron file (`path.dirname(getCronFilePath(workspaceCwd))`), executed inside `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)`:
 
 - `scheduled-task-webhooks.json` (`0o600`, atomic temp-file + rename, per-path write serialization)
-- `scheduled-task-webhook-deliveries.json` (`0o600`, atomic write, capped at 50 deliveries per `(taskId, sessionId)` owner key)
+- `scheduled-task-webhook-deliveries.json` (`0o600`, atomic write, capped at 50 deliveries per `(taskId, sessionId, webhookId)` instance key)
 
-Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools from ever reading webhook credentials. Deleting a scheduled task via `DELETE .../scheduled-tasks/:id` cascades deletion of its webhook config and delivery records.
+Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools from ever reading webhook credentials. Delivery history and latest-delivery summaries are scoped to the webhook instance id, so a deleted-and-recreated webhook never inherits stale rows from a previous instance. Deleting a scheduled task via `DELETE .../scheduled-tasks/:id` cascades deletion of its webhook config and delivery records; `PUT .../webhook` and a `PATCH .../scheduled-tasks/:id` one-shot conversion share a per-workspace/task transition lock so concurrent requests cannot leave a one-shot task with a live webhook (`409 task_has_webhook` or `409 webhook_requires_recurring`). `DELETE .../webhook` surfaces `webhook_store_unreadable`/`webhook_store_corrupt` (`500`) without removing config when delivery cleanup cannot read the deliveries store, so callers can retry after fixing the store.
 
 ### 5.2 Authentication, Rate Limits, and Concurrency Guards
 
@@ -76,7 +76,7 @@ Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools f
   - Field paths reject `__proto__`, `constructor`, and `prototype` segments, cap depth at 8, and traverse objects strictly via `Object.hasOwn`.
 - **Redaction & prompt-injection isolation**:
   - Only allowlisted non-sensitive headers (`content-type`, `user-agent`, `x-github-event`, `x-github-delivery`, `x-qwen-event`, `x-event-type`) are recorded.
-  - Sensitive JSON keys (`secret`, `token`, `password`, `api_key`, `authorization`, `credential`, `cookie`, `signature`, etc.) and inline bearer/token strings are replaced with `[REDACTED]`, then code-point-safely truncated to 512 characters.
+  - Sensitive JSON keys (`secret`, `token`, `password`, `api_key`, `authorization`, `credential`, `cookie`, `signature`, etc.), inline bearer/token strings, and URL userinfo credentials (`scheme://user:password@host`) are replaced with `[REDACTED]`, then code-point-safely truncated to 512 characters.
   - Triggered prompts wrap the redacted event metadata and payload preview inside `<external_webhook_payload untrusted="true">...</external_webhook_payload>` (escaping closing tags) with an explicit instruction to treat it strictly as untrusted data.
 
 ### 5.3 Execution Dispatch
