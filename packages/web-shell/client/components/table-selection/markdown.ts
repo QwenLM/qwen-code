@@ -1,0 +1,115 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { KeyboardEvent } from 'react';
+import type {
+  EnhancedTableData,
+  EnhancedTableRow,
+  ColumnFilter,
+} from '../messages/EnhancedMarkdownTable';
+import { excelColumnLabel } from '../artifacts/excel-preview-types';
+import type { SelectionRange } from '../messages/table-value-format';
+import type { TableSelection } from './selection';
+
+export function markdownSelection(
+  table: EnhancedTableData,
+  rows: EnhancedTableRow[],
+  columns: number[],
+  bounds: { minRow: number; maxRow: number } | null,
+  search: string,
+  filters: Record<number, ColumnFilter>,
+  sort: { columnIndex: number; direction: string } | null,
+): TableSelection | undefined {
+  if (
+    (!bounds && !search.trim() && !Object.keys(filters).length) ||
+    (bounds && bounds.maxRow >= rows.length)
+  )
+    return undefined;
+  const start = bounds?.minRow ?? 0;
+  return {
+    source: 'Markdown',
+    filtered: !bounds,
+    search: search.trim() || undefined,
+    filters: Object.entries(filters).map(([index, f]) => {
+      const rules = [
+        f.selectedValues && `in ${f.selectedValues.length} values`,
+        f.textFilter && `${f.textFilter.operator} ${f.textFilter.value}`,
+        f.numberFilter &&
+          `${f.numberFilter.operator} ${f.numberFilter.value} ${f.numberFilter.valueTo ?? ''}`.trim(),
+      ];
+      return `${excelColumnLabel(Number(index))}: ${rules.filter(Boolean).join(', ')}`;
+    }),
+    sort: sort
+      ? `${excelColumnLabel(sort.columnIndex)} ${sort.direction}`
+      : undefined,
+    rowCount: bounds ? bounds.maxRow - start + 1 : rows.length,
+    columns,
+    heading: (col) => table.headers[col]?.text ?? '',
+    sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,
+    value: (i, col) => rows[start + i]!.cells[col]?.text ?? '',
+  };
+}
+
+export function selectWithKeyboard(
+  event: KeyboardEvent<HTMLDivElement>,
+  selection: SelectionRange | null,
+  rowCount: number,
+  columns: number[],
+  rtl: boolean,
+  setSelection: (selection: SelectionRange | null) => void,
+) {
+  if (
+    event.target !== event.currentTarget ||
+    event.altKey ||
+    event.metaKey ||
+    event.ctrlKey ||
+    !rowCount ||
+    !columns.length
+  )
+    return;
+  if (event.key === 'Escape') {
+    setSelection(null);
+    return;
+  }
+  if (
+    !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Enter', ' '].includes(
+      event.key,
+    )
+  )
+    return;
+  event.preventDefault();
+  const dx =
+    (event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0) *
+    (rtl ? -1 : 1);
+  const dy = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+  const row = selection
+    ? Math.max(0, Math.min(rowCount - 1, selection.focusRow + dy))
+    : 0;
+  const col =
+    columns[
+      selection
+        ? Math.max(
+            0,
+            Math.min(
+              columns.length - 1,
+              columns.indexOf(selection.focusCol) + dx,
+            ),
+          )
+        : 0
+    ]!;
+  const extend = selection && event.shiftKey;
+  setSelection({
+    anchorRow: extend ? selection.anchorRow : row,
+    anchorCol: extend ? selection.anchorCol : col,
+    focusRow: row,
+    focusCol: col,
+  });
+  event.currentTarget
+    .querySelector<HTMLElement>(
+      `td[data-row-index="${row}"][data-column-index="${col}"]`,
+    )
+    ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
