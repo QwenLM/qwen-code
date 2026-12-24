@@ -364,6 +364,46 @@ describe('scheduled-task-webhooks core utilities', () => {
     );
     expect(wrappedLeaf).not.toContain('leaf-p20-secret');
     expect(wrappedLeaf).toContain('[REDACTED]');
+
+    for (const [input, secret] of [
+      ['credential: "cred-secret"', 'cred-secret'],
+      ["credential='cred2-secret'", 'cred2-secret'],
+      ['cookie: "session-cookie-secret"', 'session-cookie-secret'],
+      ["cookie='session-cookie-secret'", 'session-cookie-secret'],
+      ['signature: "sig-secret"', 'sig-secret'],
+      ['{"password": c21-secret}', 'c21-secret'],
+      ["{'password': c23-secret}", 'c23-secret'],
+      ['{"credential": cred-plain}', 'cred-plain'],
+      ["{'signature': sig-plain}", 'sig-plain'],
+    ] as const) {
+      const f5Preview = redactAndTruncatePayloadPreview(undefined, input);
+      expect(f5Preview).not.toContain(secret);
+      expect(f5Preview).toContain('[REDACTED]');
+    }
+    const f5Leaf = redactAndTruncatePayloadPreview(
+      { note: '{"password": leaf-unquoted-secret}' },
+      '',
+    );
+    expect(f5Leaf).not.toContain('leaf-unquoted-secret');
+    expect(f5Leaf).toContain('[REDACTED]');
+    const quotedPasswordPreview = redactAndTruncatePayloadPreview(
+      undefined,
+      '{"password": "visible-value"}',
+    );
+    expect(quotedPasswordPreview).not.toContain('visible-value');
+    expect(quotedPasswordPreview).toContain('[REDACTED]');
+    for (const benign of [
+      'password manager: "keepass"',
+      'tokenizer: "abc"',
+      'authorization_note: "visible"',
+      'tokenCount=5',
+      'cookie_recipe: "visible"',
+      'signature_pad: "visible"',
+      'credentialed: "visible"',
+      'my_credential_hint=visible',
+    ]) {
+      expect(redactAndTruncatePayloadPreview(undefined, benign)).toBe(benign);
+    }
     expect(
       redactAndTruncatePayloadPreview({ note: 'hello world' }, ''),
     ).toContain('hello world');
