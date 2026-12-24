@@ -231,6 +231,52 @@ describe('table draft references', () => {
     container.hidden = true;
     act(() => button()!.click());
     expect(editor.addTags).not.toHaveBeenCalled();
+    container.hidden = false;
+    container.dataset.paneHidden = '';
+    act(() => button()!.click());
+    expect(editor.addTags).not.toHaveBeenCalled();
+    delete container.dataset.paneHidden;
+    act(() => button()!.click());
+    expect(editor.addTags).toHaveBeenCalledOnce();
+  });
+
+  it('does not add from a shadow host that is inert or hidden', async () => {
+    await render(file);
+    search('ok');
+    const wrapper = document.createElement('div');
+    document.body.append(wrapper);
+    const shadow = wrapper.attachShadow({ mode: 'open' });
+    shadow.append(container);
+    try {
+      wrapper.setAttribute('inert', '');
+      act(() => button()!.click());
+      expect(editor.addTags).not.toHaveBeenCalled();
+      wrapper.removeAttribute('inert');
+      wrapper.hidden = true;
+      act(() => button()!.click());
+      expect(editor.addTags).not.toHaveBeenCalled();
+      wrapper.hidden = false;
+      act(() => button()!.click());
+      expect(editor.addTags).toHaveBeenCalledOnce();
+    } finally {
+      wrapper.remove();
+    }
+  });
+
+  it('does not add when the visibility fallback hides the button', async () => {
+    await render(file);
+    search('ok');
+    const addButton = button()!;
+    Object.defineProperty(addButton, 'checkVisibility', {
+      configurable: true,
+      value: undefined,
+    });
+    addButton.style.visibility = 'hidden';
+    act(() => addButton.click());
+    expect(editor.addTags).not.toHaveBeenCalled();
+    addButton.style.visibility = '';
+    act(() => addButton.click());
+    expect(editor.addTags).toHaveBeenCalledOnce();
   });
 
   it('references sorted TSV records, not ranks; extends with Shift and drops a hidden selection', async () => {
