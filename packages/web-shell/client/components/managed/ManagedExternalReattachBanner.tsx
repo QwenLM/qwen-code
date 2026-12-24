@@ -70,8 +70,13 @@ export function ManagedExternalReattachBanner({
       !actionSuppressed &&
       recovery?.actions?.confirmReattach === true,
   );
+  useEffect(() => {
+    if (canConfirmReattach) setSuccessNotice(undefined);
+  }, [canConfirmReattach]);
   const visibleSuccess =
-    successNotice && successNotice.sessionId === sessionId
+    successNotice &&
+    !canConfirmReattach &&
+    successNotice.sessionId === sessionId
       ? successNotice
       : undefined;
 

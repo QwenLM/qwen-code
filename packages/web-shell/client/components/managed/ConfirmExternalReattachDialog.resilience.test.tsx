@@ -165,6 +165,9 @@ describe('ManagedExternalReattachBanner resilience', () => {
     expect(
       host.querySelector('[data-web-shell-external-reattach-trigger]'),
     ).not.toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).toBeNull();
   });
 
   it('falls back to session focus when the trigger is gone and Escape closes the dialog', async () => {
