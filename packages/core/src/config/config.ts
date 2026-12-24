@@ -13786,6 +13786,11 @@ export class Config {
     return false;
   }
 
+  /** Whether foreground subagent confirmations can reach an approval UI. */
+  canPromptForForegroundSubagentApproval(): boolean {
+    return true;
+  }
+
   getSkillManager(): SkillManager | null {
     return this.skillManager;
   }

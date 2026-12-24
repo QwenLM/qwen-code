@@ -5079,9 +5079,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // such ancestor and keep the inline confirmation path unchanged.
       // Double answers (dialog + any inline path) are deduped by the
       // runtime's per-call responded guard.
+      const parentAgentId = getCurrentAgentId();
       const approvalAncestorId = findBackgroundedAncestorAgentId(
         registry,
-        getCurrentAgentId(),
+        parentAgentId,
       );
       // Gated like the sibling bridges: under an auto-denying ancestor
       // this launch inherits prompt-avoidance through its config chain, so
@@ -5095,6 +5096,14 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               { nestedSource: true },
             )
           : undefined;
+      // The main session can display direct foreground prompts. A foreground
+      // parent agent cannot display another agent's prompts on its behalf.
+      const hasInlineApprovalResponder =
+        this.config.canPromptForForegroundSubagentApproval?.() !== false &&
+        (parentAgentId === null ||
+          registry.get(parentAgentId)?.isBackgrounded !== false);
+      agentConfig.canPromptForForegroundSubagentApproval = () =>
+        cleanupNestedApprovalBridge !== undefined || hasInlineApprovalResponder;
       // Without such an ancestor the prompt is answered inline in the parent
       // session. Record it on this entry too, so the live panel says the
       // agent is waiting for approval instead of showing its last activity.
@@ -5133,7 +5142,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           resumeBlockedReason: subagent.continuationBlockedReason,
           // Nested-agent lineage (mirrors the meta sidecar); register()
           // resolves the parent's display name from parentAgentId.
-          parentAgentId: getCurrentAgentId(),
+          parentAgentId,
           depth: launchDepth,
         });
         writeAgentMeta(fgMetaPath, {

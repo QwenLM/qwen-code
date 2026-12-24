@@ -4878,19 +4878,24 @@ export class CoreToolScheduler {
             const isStreamJson =
               isNonInteractive &&
               this.config.getInputFormat() === InputFormat.STREAM_JSON;
+            const agentId = getCurrentAgentId();
             // The stream-JSON host only gets requests from the main scheduler.
-            const cannotAskStreamJsonHost =
-              isStreamJson &&
+            const cannotAskSubagentApproval =
               approvalMode === ApprovalMode.AUTO_EDIT &&
               confirmationDetails.type === 'info' &&
               confirmationDetails.autoEditAsks === true &&
-              getCurrentAgentId() !== null &&
-              !this.config.getShouldAvoidPermissionPrompts?.();
+              agentId !== null &&
+              !this.config.getShouldAvoidPermissionPrompts?.() &&
+              (isStreamJson ||
+                (this.config.canPromptForForegroundSubagentApproval?.() ===
+                  false &&
+                  this.config.getBackgroundTaskRegistry().get(agentId)
+                    ?.isBackgrounded === false));
             const isNonInteractiveDeny =
               isNonInteractive &&
               // A programmatic host cannot provide a human-only confirmation.
               (!isStreamJson ||
-                cannotAskStreamJsonHost ||
+                cannotAskSubagentApproval ||
                 autoModeFallbackRequiresHuman);
 
             const portableAllow =
@@ -5215,13 +5220,16 @@ export class CoreToolScheduler {
               }
             }
 
-            // In non-interactive mode, deny what no hook approved.
-            if (isNonInteractiveDeny) {
+            // Decline if no hook approved and there is nobody to ask.
+            if (isNonInteractiveDeny || cannotAskSubagentApproval) {
+              const subagentDenialReason = isStreamJson
+                ? 'the stream-JSON host cannot answer approval requests from subagents.'
+                : 'the client cannot answer approval requests from this foreground subagent.';
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
-                  : cannotAskStreamJsonHost
-                    ? `Tool "${reqInfo.name}" was not run because the stream-JSON host cannot answer approval requests from subagents.`
+                  : cannotAskSubagentApproval
+                    ? `Tool "${reqInfo.name}" was not run because ${subagentDenialReason}`
                     : modAsk
                       ? `Qwen Code could not ask the user to confirm "${reqInfo.name}" in non-interactive mode, so it was not run. ${modAsk}`
                       : `Tool "${reqInfo.name}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
@@ -5243,8 +5251,12 @@ export class CoreToolScheduler {
               setToolSpanApproval(toolSpan, 'denied', 'policy');
               setToolSpanFailure(
                 toolSpan,
-                TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
-                TOOL_SPAN_STATUS_NON_INTERACTIVE_DENIED,
+                isNonInteractiveDeny
+                  ? TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED
+                  : TOOL_FAILURE_KIND_PERMISSION_DENIED,
+                isNonInteractiveDeny
+                  ? TOOL_SPAN_STATUS_NON_INTERACTIVE_DENIED
+                  : TOOL_SPAN_STATUS_PERMISSION_DENIED,
               );
               this.finalizeToolSpan(reqInfo.callId);
               continue;
