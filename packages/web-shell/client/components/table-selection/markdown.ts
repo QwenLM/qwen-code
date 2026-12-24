@@ -15,6 +15,35 @@ import type { SelectionRange } from '../messages/table-value-format';
 import type { TableSelection } from './selection';
 
 const contentRevisions = new WeakMap<EnhancedTableData, string>();
+const rowIndexes = new WeakMap<
+  EnhancedTableData,
+  Map<EnhancedTableRow, number>
+>();
+const visibleRevisions = new WeakMap<
+  EnhancedTableData,
+  WeakMap<EnhancedTableRow[], string>
+>();
+
+function visibleRevision(
+  table: EnhancedTableData,
+  rows: EnhancedTableRow[],
+): string {
+  let cache = visibleRevisions.get(table);
+  if (!cache) {
+    cache = new WeakMap();
+    visibleRevisions.set(table, cache);
+  }
+  const cached = cache.get(rows);
+  if (cached !== undefined) return cached;
+  let indexes = rowIndexes.get(table);
+  if (!indexes) {
+    indexes = new Map(table.rows.map((row, index) => [row, index]));
+    rowIndexes.set(table, indexes);
+  }
+  const signature = `${rows.length}:${rows.map((row) => indexes!.get(row) ?? -1).join(',')}`;
+  cache.set(rows, signature);
+  return signature;
+}
 
 function contentRevision(table: EnhancedTableData): string {
   const cached = contentRevisions.get(table);
@@ -89,7 +118,7 @@ export function markdownSelection(
     rowCount,
     columns,
     dataRevision: chartEligible
-      ? `${contentRevision(table)}:${bounds?.minRow ?? ''}:${bounds?.maxRow ?? ''}`
+      ? `${contentRevision(table)}:${visibleRevision(table, rows)}:${bounds?.minRow ?? ''}:${bounds?.maxRow ?? ''}`
       : undefined,
     heading: (col) => table.headers[col]?.text ?? '',
     sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,

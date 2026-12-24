@@ -436,6 +436,33 @@ describe('table selection snapshot', () => {
     )!;
     expect(reads).toBe(firstReads);
     expect(second.dataRevision).toBe(first.dataRevision);
+    const visible = [row('East', '8'), row('West', '3')];
+    const filteredTable = {
+      rows: visible,
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const east = markdownSelection(
+      filteredTable,
+      [visible[0]!],
+      [0, 1],
+      null,
+      '',
+      { 0: { selectedValues: ['East'] } },
+      null,
+    )!;
+    const west = markdownSelection(
+      filteredTable,
+      [visible[1]!],
+      [0, 1],
+      null,
+      '',
+      { 0: { selectedValues: ['West'] } },
+      null,
+    )!;
+    expect(east.rowCount).toBe(west.rowCount);
+    expect(east.filters).toEqual(west.filters);
+    expect(west.dataRevision).not.toBe(east.dataRevision);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {
