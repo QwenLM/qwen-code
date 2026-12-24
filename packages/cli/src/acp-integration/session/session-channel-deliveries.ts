@@ -103,11 +103,15 @@ export class SessionChannelDeliveries {
       run.laterReplies = reply;
       return;
     }
-    run.laterReplies = `${previous}\n\n${reply}`.slice(
-      -MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
+    const combined = `${previous}\n\n${reply}`;
+    let dropped = Math.max(
+      0,
+      combined.length - MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
     );
+    // A code point starting just before the cut may span both sides of it.
+    if ((combined.codePointAt(dropped - 1) ?? 0) > 0xffff) dropped++;
+    run.laterReplies = combined.slice(dropped);
     const start = run.laterReplies.length - reply.length;
-    const dropped = previous.length + 2 - start;
     if (dropped > 0) {
       run.replyStarts = run.replyStarts
         .filter((offset) => offset > dropped)

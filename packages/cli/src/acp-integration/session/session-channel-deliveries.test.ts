@@ -101,6 +101,38 @@ describe('SessionChannelDeliveries', () => {
     ]);
   });
 
+  it.each([
+    { name: 'drops a split emoji', prefix: '😀', retained: '' },
+    { name: 'keeps an intact emoji', prefix: 'x😀', retained: '😀' },
+  ])(
+    '$name at the limit and keeps the reply offsets valid',
+    async ({ prefix, retained }) => {
+      const report = 'Verified 13 rows.';
+      const remark = 'Timer has ended.';
+      const suffix = `\n\n${report}\n\n${remark}`;
+      const padding = 'x'.repeat(
+        MAX_CHANNEL_DELIVERY_TEXT_LENGTH + 1 - prefix.length - suffix.length,
+      );
+      pending.add(CHAIN);
+      deliveries.submitScheduledRun(CHAIN, delivery, 'waiting');
+      deliveries.recordReply(CHAIN, prefix + padding);
+      deliveries.recordReply(CHAIN, report);
+      deliveries.recordReply(CHAIN, remark);
+      pending.clear();
+      deliveries.settleRuns();
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+
+      const { text, replyStarts } = submit.mock.calls[1]![0];
+      const expected = retained + padding + suffix;
+      expect(text).toHaveLength(expected.length);
+      expect(text).toBe(expected);
+      expect(replyStarts.map((start: number) => text.slice(start))).toEqual([
+        `${report}\n\n${remark}`,
+        remark,
+      ]);
+    },
+  );
+
   it('waits for the interim batch before submitting its final batch', async () => {
     let release!: () => void;
     submit.mockReturnValueOnce(
