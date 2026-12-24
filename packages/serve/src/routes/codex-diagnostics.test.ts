@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
+import express, { type Request } from 'express';
 import request from 'supertest';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createMutationGate } from '../auth.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -25,7 +26,11 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-function fixture(overrides: Partial<WorkspaceRuntime> = {}, trusted = true) {
+function setupFixture(
+  overrides: Partial<WorkspaceRuntime> = {},
+  trusted = true,
+  allowedOverride?: (req: Request, runtime: WorkspaceRuntime) => boolean,
+) {
   const app = express();
   const base = {
     workspaceId: 'first',
@@ -58,9 +63,19 @@ function fixture(overrides: Partial<WorkspaceRuntime> = {}, trusted = true) {
       requireAuth: false,
       trustedLoopbackMode: trusted,
     }),
-    allowed: (req, runtime) => canDiagnoseCodex(req, runtime, trusted),
+    allowed:
+      allowedOverride ??
+      ((req, runtime) => canDiagnoseCodex(req, runtime, trusted)),
   });
-  return request(app);
+  return {
+    client: request(app),
+    registry,
+    runtime: registry.getByWorkspaceId('second')!,
+  };
+}
+
+function fixture(overrides: Partial<WorkspaceRuntime> = {}, trusted = true) {
+  return setupFixture(overrides, trusted).client;
 }
 const route = '/workspaces/second/codex/diagnostics';
 it('checks only the selected runtime and does not mount collaboration', async () => {
@@ -92,4 +107,55 @@ it.each([
     .post(route)
     .expect(403);
   expect(diagnoseCodex).not.toHaveBeenCalled();
+});
+
+it('falls back to daemonEnv for a parent-process workspace', async () => {
+  await fixture()
+    .post('/workspaces/first/codex/diagnostics')
+    .expect(200, { status: 'missing' });
+  expect(diagnoseCodex).toHaveBeenCalledWith(
+    '/first',
+    { PATH: '/first' },
+    expect.any(Function),
+  );
+});
+
+it('returns 409 when the workspace generation closes while probing', async () => {
+  const guard = createWorkspaceGenerationGuard();
+  const { client } = setupFixture({ generationGuard: guard });
+  let resolveProbe!: (value: { status: string }) => void;
+  const probe = new Promise<{ status: string }>((resolve) => {
+    resolveProbe = resolve;
+  });
+  vi.mocked(diagnoseCodex).mockReturnValueOnce(probe as never);
+  const pending = client
+    .post(route)
+    .send({})
+    .then((response) => response);
+  await vi.waitFor(() => expect(diagnoseCodex).toHaveBeenCalledTimes(1));
+  guard.close();
+  resolveProbe({ status: 'missing' });
+  const response = await pending;
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({ error: 'workspace_changed' });
+});
+
+it('returns 409 when the workspace runtime is replaced while probing', async () => {
+  const { client, registry, runtime } = setupFixture({}, true, () => true);
+  let resolveProbe!: (value: { status: string }) => void;
+  const probe = new Promise<{ status: string }>((resolve) => {
+    resolveProbe = resolve;
+  });
+  vi.mocked(diagnoseCodex).mockReturnValueOnce(probe as never);
+  const pending = client
+    .post(route)
+    .send({})
+    .then((response) => response);
+  await vi.waitFor(() => expect(diagnoseCodex).toHaveBeenCalledTimes(1));
+  expect(registry.beginDrain(runtime)).toBe(true);
+  registry.completeDrain(runtime);
+  resolveProbe({ status: 'missing' });
+  const response = await pending;
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({ error: 'workspace_changed' });
 });

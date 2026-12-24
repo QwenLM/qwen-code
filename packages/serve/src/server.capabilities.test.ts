@@ -1010,6 +1010,35 @@ describe('createServeApp', () => {
       expect(ineligible.headers.etag).not.toBe(eligible.headers.etag);
     });
 
+    it('does not expose Codex diagnostics on a non-loopback daemon', async () => {
+      const bridge = fakeBridge();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp(nonTrustedEmbedOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+
+      const capabilities = await request(app).get('/capabilities');
+      expect(capabilities.status).toBe(200);
+      expect(capabilities.body.workspaces[0]).not.toHaveProperty(
+        'codexDiagnostics',
+      );
+
+      await request(app)
+        .post('/workspaces/primary-id/codex/diagnostics')
+        .expect(404);
+    });
+
     it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
       const invokeWorkspaceCommand = vi
         .fn()
