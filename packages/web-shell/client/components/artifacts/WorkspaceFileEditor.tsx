@@ -111,6 +111,7 @@ export function WorkspaceFileEditor({
     request.current = controller;
     setPhase('loading');
     setSaveError(undefined);
+    setConfirm(undefined);
     try {
       const snapshot = await edit.read(path, controller.signal);
       if (controller.signal.aborted) return;

@@ -1028,7 +1028,11 @@ export function ArtifactPanel({
       : undefined;
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
-    isFilesPreviewTab ? (activeFilesPreviewScope ?? null) : undefined,
+    isFilesPreviewTab
+      ? fileScope === undefined
+        ? undefined
+        : (activeFilesPreviewScope ?? null)
+      : undefined,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1540,43 +1544,41 @@ export function ArtifactPanel({
           ))}
         {tabs
           .filter((tab) => tab.kind === 'files')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <PreviewInsertScope
-                tab={
-                  fileScope && fileScope.id === tab.id
-                    ? { ...tab, workspaceCwd: fileScope.cwd }
-                    : tab
-                }
-                workspaceCwd={
-                  fileScope && fileScope.id === tab.id
-                    ? fileScope.cwd
-                    : workspaceCwd
-                }
-                onInsertContext={onInsertPreviewContext}
-              >
-                <WorkspaceFilesPane
-                  fileScope={
-                    fileScope &&
+          .map((tab) => {
+            const boundScope =
+              fileScope === undefined
+                ? undefined
+                : fileScope &&
                     (fileScope.id === tab.id ||
                       (tab.workspaceCwd === fileScope.workspaceCwd &&
                         tab.workspaceId === fileScope.workspaceId))
-                      ? fileScope
-                      : null
+                  ? fileScope
+                  : null;
+            return (
+              <div
+                key={tab.id}
+                className="h-full"
+                hidden={tab.id !== activeTab?.id}
+              >
+                <PreviewInsertScope
+                  tab={
+                    boundScope ? { ...tab, workspaceCwd: boundScope.cwd } : tab
                   }
-                  onClose={() => onCloseTab(tab.id)}
-                  tab={tab}
-                  workspaceCwd={workspaceCwd}
-                  onOpenFilePreview={onOpenFilePreview}
-                  onReferenceFile={onReferenceFile}
-                />
-              </PreviewInsertScope>
-            </div>
-          ))}
+                  workspaceCwd={boundScope ? boundScope.cwd : workspaceCwd}
+                  onInsertContext={onInsertPreviewContext}
+                >
+                  <WorkspaceFilesPane
+                    fileScope={boundScope}
+                    onClose={() => onCloseTab(tab.id)}
+                    tab={tab}
+                    workspaceCwd={workspaceCwd}
+                    onOpenFilePreview={onOpenFilePreview}
+                    onReferenceFile={onReferenceFile}
+                  />
+                </PreviewInsertScope>
+              </div>
+            );
+          })}
         {tabs
           .filter((tab) => tab.kind === 'terminal')
           .map((tab) => (
