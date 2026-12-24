@@ -1357,15 +1357,6 @@ export function createServeApp(
               !runtime.routeFileSystemFactory.sshWorkspace &&
               runtime.bridge.retireSessionIfIdle !== undefined,
           ),
-      turnSkillFileSnapshotAvailable: () =>
-        workspaceRegistry
-          .listAll()
-          .some(
-            (runtime) =>
-              runtime.trusted &&
-              !runtime.routeFileSystemFactory.sshWorkspace &&
-              typeof runtime.bridge.updateTurnSkillLease === 'function',
-          ),
       turnExtensionStoreLeaseAvailable: () =>
         supportsLocalExtensionTurnStore(
           path.join(Storage.getGlobalQwenDir(), 'extension-store'),

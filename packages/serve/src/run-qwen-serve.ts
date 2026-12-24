@@ -502,9 +502,27 @@ export function createBoundChannelDeliveryHandler(
   diagnosticRedaction: WorkerDiagnosticRedactionOptions = {
     workerEnv: {},
   },
+  runtimeBaseDir?: string,
 ): ChannelDeliveryHandler {
   return async (info): Promise<ChannelDeliveryHostResult> => {
-    const authorized = authorizations.consume(boundWorkspace, info);
+    // Another daemon or cron_delete can change the task outside this store.
+    const { sessionId, taskId } = info;
+    let taskAllowsFinal = true;
+    if (info.stage === 'final' && taskId) {
+      const core = await loadCoreRuntime();
+      taskAllowsFinal = await core.Storage.runWithResolvedRuntimeBaseDir(
+        runtimeBaseDir ?? core.Storage.getRuntimeBaseDir(),
+        () =>
+          core.isCronDeliveryCurrent(
+            boundWorkspace,
+            sessionId,
+            taskId,
+            'targets' in info ? info.targets : [info.target],
+          ),
+      );
+    }
+    const authorized =
+      taskAllowsFinal && authorizations.consume(boundWorkspace, info);
     const failed = (
       deliveryId: string,
       code: ChannelDeliveryErrorCode,
@@ -6566,6 +6584,7 @@ async function runQwenServeImpl(
           channelDeliveryAuthorizations,
           daemonLog,
           channelDeliveryDiagnosticRedaction,
+          primarySessionRuntimeBaseDir,
         ),
         maxSessions: opts.maxSessions,
         ...(opts.restoreAskUserQuestion === true
@@ -7230,6 +7249,7 @@ async function runQwenServeImpl(
           channelDeliveryAuthorizations,
           daemonLog,
           channelDeliveryDiagnosticRedaction,
+          secondaryEnv.sessionRuntimeBaseDir,
         ),
         maxSessions: opts.maxSessions,
         ...(opts.restoreAskUserQuestion === true
@@ -8019,6 +8039,7 @@ async function runQwenServeImpl(
             channelDeliveryAuthorizations,
             daemonLog,
             channelDeliveryDiagnosticRedaction,
+            wsEnv.sessionRuntimeBaseDir,
           ),
           maxSessions: opts.maxSessions,
           ...(opts.restoreAskUserQuestion === true
