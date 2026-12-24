@@ -16,6 +16,36 @@ import { useDaemonAvailabilityController } from '../../daemon/availability-conte
 import type { AgentStreamState } from './agent-events';
 import type { SessionAgentsApi } from './session-agents-api';
 
+export function useSessionRunStream(
+  api: SessionAgentsApi | undefined,
+  sessionId: string | undefined,
+  collaboration: boolean,
+) {
+  const [stream, setStream] = useState<{ api: SessionAgentsApi; id: string }>();
+  const activate = useCallback(
+    (id: string) => {
+      if (api && !collaboration) setStream({ api, id });
+    },
+    [api, collaboration],
+  );
+  useEffect(() => {
+    if (!api || !sessionId || collaboration) return;
+    let current = true;
+    void api
+      .listRuns(sessionId)
+      .then(({ frames }) => {
+        if (current && frames?.length) activate(sessionId);
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [api, sessionId, collaboration, activate]);
+  const active =
+    collaboration || (stream?.api === api && stream?.id === sessionId);
+  return { streamApi: active ? api : undefined, activate };
+}
+
 /** Snapshot polling cadence while the live stream is down. */
 const POLL_MS = 5_000;
 

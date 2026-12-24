@@ -18,6 +18,7 @@ import {
   pruneRunFrames,
   settledAgentRunKey,
   useSessionAgentRuns,
+  useSessionRunStream,
 } from './use-session-agent-runs';
 
 (
@@ -195,6 +196,29 @@ describe('useSessionAgentRuns', () => {
       setState: (next: AgentStreamState) => act(() => state?.(next)),
     };
   }
+
+  it('activates only the selected session and restores a live run after reload', async () => {
+    const root = createRoot(document.createElement('div'));
+    mounted.push({ root });
+    const { api } = fakeApi([]);
+    let current!: ReturnType<typeof useSessionRunStream>;
+    function Stream({ id }: { id: string }) {
+      current = useSessionRunStream(api, id, false);
+      return null;
+    }
+    await act(async () => root.render(<Stream id="s1" />));
+    expect(current.streamApi).toBeUndefined();
+    act(() => current.activate('s1'));
+    expect(current.streamApi).toBe(api);
+    await act(async () => root.render(<Stream id="s2" />));
+    expect(current.streamApi).toBeUndefined();
+    vi.mocked(api.listRuns).mockResolvedValue({
+      frames: [frame('r1')],
+      authoritative: true,
+    });
+    await act(async () => root.render(<Stream key="reload" id="s1" />));
+    expect(current.streamApi).toBe(api);
+  });
 
   function Probe(props: Parameters<typeof useSessionAgentRuns>[0]) {
     latest = useSessionAgentRuns(props);

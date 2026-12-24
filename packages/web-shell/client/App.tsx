@@ -483,7 +483,10 @@ import {
   useAgentChatEntry,
 } from './components/workspace-agents/useAgentChatEntry';
 import { createSessionAgentsHttpApi } from './components/workspace-agents/session-agents-api';
-import { useSessionAgentRuns } from './components/workspace-agents/use-session-agent-runs';
+import {
+  useSessionAgentRuns,
+  useSessionRunStream,
+} from './components/workspace-agents/use-session-agent-runs';
 import {
   StopAllAgentsButton,
   useSessionAgentSurfaces,
@@ -26691,32 +26694,13 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
-  const [codexStream, setCodexStream] = useState<{
-    api: typeof sessionAgentsApi;
-    id: string;
-  }>();
-  useEffect(() => {
-    const id = connection.sessionId;
-    if (!sessionAgentsApi || !id || collaborationAvailable) return;
-    let current = true;
-    void sessionAgentsApi
-      .listRuns(id)
-      .then(({ frames }) => {
-        if (current && frames?.length)
-          setCodexStream({ api: sessionAgentsApi, id });
-      })
-      .catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [connection.sessionId, sessionAgentsApi, collaborationAvailable]);
+  const { streamApi, activate } = useSessionRunStream(
+    sessionAgentsApi,
+    connection.sessionId,
+    collaborationAvailable,
+  );
   const sessionAgentRuns = useSessionAgentRuns({
-    api:
-      collaborationAvailable ||
-      (codexStream?.api === sessionAgentsApi &&
-        codexStream?.id === connection.sessionId)
-        ? sessionAgentsApi
-        : undefined,
+    api: streamApi,
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
   });
@@ -26848,12 +26832,11 @@ export function App({
   const handleAgentMentionAccepted = useCallback(
     (sessionId: string) => {
       if (connectionRef.current.sessionId !== sessionId) return;
-      if (!collaborationAvailable)
-        setCodexStream({ api: sessionAgentsApi, id: sessionId });
+      activate(sessionId);
       clearFollowup();
       dismissAutoRecap();
     },
-    [clearFollowup, dismissAutoRecap, collaborationAvailable, sessionAgentsApi],
+    [clearFollowup, dismissAutoRecap, activate],
   );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
