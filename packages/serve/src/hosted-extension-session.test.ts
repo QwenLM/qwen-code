@@ -80,6 +80,7 @@ async function fixture() {
   let rejectPrepare = false;
   let rejectActivation = false;
   let degradePackages = false;
+  let provisionerKind: string | undefined;
   const control = vi
     .spyOn(HostedWorkspaceBroker.prototype, 'extensionControl')
     .mockImplementation(async function (
@@ -87,6 +88,7 @@ async function fixture() {
       operation: ManagedExtensionRuntimeControl,
     ) {
       this.runtime = owners;
+      this.provisionerKind = provisionerKind;
       const common = {
         operationId: operation.operationId,
         executionMode: 'developer-process-group',
@@ -196,6 +198,12 @@ async function fixture() {
     },
     degrade: (value = true) => {
       degradePackages = value;
+    },
+    provider: (kind: string) => {
+      provisionerKind = kind;
+    },
+    restart: (operationId: string) => {
+      states.set(operationId, { state: 'prepared', revision: 1 });
     },
   };
 }
@@ -585,5 +593,47 @@ describe('Hosted extension Session configuration', () => {
     expect(
       readKinds.filter((kind) => kind === 'managed-extension-config-bundle'),
     ).toHaveLength(1);
+  });
+
+  it.each([
+    { provisionerKind: 'external-workspace', restored: true },
+    { provisionerKind: 'local-process', restored: false },
+  ])(
+    'loads packages again on a restarted $provisionerKind worker: $restored',
+    async ({ provisionerKind, restored }) => {
+      const context = await fixture();
+      const command = context.command();
+      await context.manager.submit(command);
+      const onRestarted = vi.fn();
+      const kinds = () =>
+        context.control.mock.calls.map(([operation]) => operation.kind);
+      context.provider(provisionerKind);
+
+      context.control.mockClear();
+      await context.manager.restoreRuntime(onRestarted);
+      expect(kinds()).not.toContain('extension-prepare');
+      expect(onRestarted).not.toHaveBeenCalled();
+
+      context.restart(command.operationId);
+      context.control.mockClear();
+      await context.manager.restoreRuntime(onRestarted);
+      expect(kinds()).toEqual(
+        restored
+          ? ['extension-status', 'extension-prepare', 'extension-activate']
+          : [],
+      );
+      expect(onRestarted).toHaveBeenCalledTimes(restored ? 1 : 0);
+    },
+  );
+
+  it('leaves the Turn running when the original worker cannot be asked', async () => {
+    const context = await fixture();
+    await context.manager.submit(context.command());
+    context.control.mockRejectedValue(new Error('owner unavailable'));
+    const onRestarted = vi.fn();
+    await expect(
+      context.manager.restoreRuntime(onRestarted),
+    ).resolves.toBeUndefined();
+    expect(onRestarted).not.toHaveBeenCalled();
   });
 });

@@ -46,8 +46,12 @@ const TEST_FILE_RE = /\.(test|spec)\.(d\.)?[mc]?[jt]s(\.map)?$/;
 // all nine acceptance cases. That is
 // first-party feature payload, not a dependency regression, and a worktree
 // build of the same tree measures 82,850 bytes lower, so the lane's absolute
-// number is what this constant tracks. 161 MiB leaves 989,539 bytes to the cap.
-const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 161 * 1024 * 1024;
+// number is what this constant tracks. 161 MiB left 989,539 bytes to the cap.
+// Web Shell precompressed .gz companions retained by host-runtime builds plus
+// continued renderer, Web Shell, and bundled asset growth pushed the 2026-12-23
+// Desktop checks run to 170,436,704 bytes; a worktree build of d8bf86d8b36e
+// measures 170,486,395 bytes. 164 MiB leaves 1,480,069 bytes to the cap.
+const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 164 * 1024 * 1024;
 const PACKAGE_TEXT_FILE_RE =
   /\.(?:[cm]?[jt]sx?|json|md|html|css|txt|ya?ml|sh|svg|map)$/i;
 const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
@@ -1315,7 +1319,7 @@ function assertPreparedPackageSize(distDir, maxUnpackedBytes) {
 }
 
 // Host-runtime builds (used by the desktop app) keep cross-platform vendor
-// binaries inside dist/vendor, leaving less headroom under the 161 MiB cap.
+// binaries inside dist/vendor, leaving less headroom under the 164 MiB cap.
 // Drop .br companions and keep .gz + raw files so every client (localhost and
 // plain-HTTP LAN) still receives precompressed assets while freeing ~7.4 MiB.
 function pruneHostRuntimeWebShellBrotli(distDir) {

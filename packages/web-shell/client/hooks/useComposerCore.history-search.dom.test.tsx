@@ -25,10 +25,12 @@ function Harness({
   atWorkspaceCwd,
   sessionId,
   onSubmit = noopSubmit,
+  onDraftReplaced,
 }: {
   atWorkspaceCwd: string;
   sessionId: string;
   onSubmit?: ReturnType<typeof vi.fn>;
+  onDraftReplaced?: () => void;
 }) {
   latest = useComposerCore({
     onSubmit,
@@ -36,6 +38,7 @@ function Harness({
     editorTheme: {},
     atWorkspaceCwd,
     sessionId,
+    onDraftReplaced,
   });
   return <div ref={latest.containerRef} />;
 }
@@ -56,6 +59,7 @@ function makeAltKeyEvent(key: string, code: string, shiftKey = false) {
 async function mount(
   workspaceCwd: string,
   onSubmit?: ReturnType<typeof vi.fn>,
+  onDraftReplaced?: () => void,
 ) {
   container = document.createElement('div');
   document.body.append(container);
@@ -68,6 +72,7 @@ async function mount(
             atWorkspaceCwd={workspaceCwd}
             sessionId="session-search-controls"
             onSubmit={onSubmit}
+            onDraftReplaced={onDraftReplaced}
           />
         </I18nProvider>
       </WebShellPortalRootContext.Provider>,
@@ -112,6 +117,49 @@ it('submits the active match on desktop Enter', async () => {
   expect(enter.preventDefault).toHaveBeenCalled();
   expect(onSubmit).toHaveBeenCalledTimes(1);
   expect(onSubmit.mock.calls[0][0]).toBe('desktop previous prompt');
+});
+
+it('notifies onDraftReplaced when a history match replaces the draft but not on Esc cancel', async () => {
+  const workspaceCwd = '/workspace/history-draft-replace';
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify(['other history prompt', 'older history prompt']),
+  );
+  const onSubmit = vi.fn();
+  const onDraftReplaced = vi.fn();
+  await mount(workspaceCwd, onSubmit, onDraftReplaced);
+  const makeKey = (key: string) =>
+    ({
+      key,
+      ctrlKey: false,
+      nativeEvent: { isComposing: false },
+      preventDefault: vi.fn(),
+    }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+  act(() => latest!.setText('tracked link draft'));
+  act(() => latest!.searchState.openHistorySearch());
+  const escape = makeKey('Escape');
+  act(() => latest!.searchState.handleSearchKeyDown(escape));
+  expect(escape.preventDefault).toHaveBeenCalled();
+  expect(onDraftReplaced).not.toHaveBeenCalled();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(latest!.getText()).toBe('tracked link draft');
+
+  act(() => latest!.searchState.openHistorySearch());
+  const selectedMatch = latest!.searchState.searchMatches[0]!;
+  const enter = makeKey('Enter');
+  act(() => latest!.searchState.handleSearchKeyDown(enter));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0][0]).toBe(selectedMatch);
+  expect(onDraftReplaced).toHaveBeenCalledTimes(1);
+
+  act(() => latest!.setText('tracked link draft 2'));
+  act(() => latest!.searchState.openHistorySearch());
+  const tab = makeKey('Tab');
+  act(() => latest!.searchState.handleSearchKeyDown(tab));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onDraftReplaced).toHaveBeenCalledTimes(2);
+  expect(latest!.getText()).toBe(selectedMatch);
 });
 
 it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {

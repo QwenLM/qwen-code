@@ -5,6 +5,7 @@
 - **Date:** 2026-12-10
 - **Status:** Proposed
 - **Replaces:** the Runtime read in [Hosted Workspace project context](2026-10-01-hosted-workspace-context.md) (#13168), and answers its open question on durable pinning
+- **Extended by:** [Hierarchical Workspace instructions for Hosted Sessions](2026-12-23-hosted-hierarchical-instructions.md), which proposes nested `QWEN.md` and `AGENTS.md` per working directory
 - **Related:** [Hosted Harness private protocol](2026-09-21-hosted-harness-private-protocol.md), [Managed Workspace binding contract](2026-09-25-managed-workspace-binding-contract.md), [External Hosted Workspace](2026-10-25-external-hosted-workspace.md)
 
 ## 1. Problem statement
@@ -78,7 +79,8 @@ Non-goals:
 - Following live edits of the files in the repository. That is a deliberate
   semantic change, covered in §4.
 - Instructions per working directory, hierarchical discovery, `@import`, and
-  rules directories.
+  rules directories. Per-directory hierarchical files are proposed in
+  [Hierarchical Workspace instructions](2026-12-23-hosted-hierarchical-instructions.md).
 - Web Shell UI for editing instructions. This is a follow-up.
 - Uploading a user's local `~/.qwen/QWEN.md`. This is a client follow-up.
 

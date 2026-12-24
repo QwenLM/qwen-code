@@ -60,7 +60,7 @@ import {
 } from '../commands/subscription-commands.js';
 import {
   CONTEXT_FILES_ANNOUNCEMENT_PREFIX,
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
 } from '../utils/commandUtils.js';
 import {
   getRuntimeContentGenerator,
@@ -274,9 +274,7 @@ vi.mock('./commands-dispatch.js', async (importOriginal) => {
       if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
-      return !(
-        trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed)
-      );
+      return !(trimmed.startsWith('/') && isSlashLedPlainText(trimmed));
     }
     cancel() {
       mocks.state.cancelCommand();

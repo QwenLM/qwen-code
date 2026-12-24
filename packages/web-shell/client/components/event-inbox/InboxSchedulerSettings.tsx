@@ -89,7 +89,8 @@ function Editor({
         }
       : view.settings,
   );
-  const { workspaceIds, session, limits, knowledge, policies } = draft;
+  const { workspaceIds, session, limits, knowledge, policies, learning } =
+    draft;
   const previewRefs = refs.filter(
     ({ workspaceId }) =>
       workspaceId &&
@@ -220,6 +221,18 @@ function Editor({
         ? k.text.trim().length > 0
         : k.path.trim().length > 0 && relativePath(k.path);
     }) &&
+    (!learning ||
+      (Number.isSafeInteger(learning.maxEpisodes) &&
+        learning.maxEpisodes >= 1 &&
+        learning.maxEpisodes <= 10000 &&
+        Number.isSafeInteger(learning.retentionDays) &&
+        learning.retentionDays >= 1 &&
+        learning.retentionDays <= 365 &&
+        Number.isSafeInteger(learning.minPatternSupport) &&
+        learning.minPatternSupport >= 3 &&
+        Number.isFinite(learning.minAgreementRate) &&
+        learning.minAgreementRate >= 0.5 &&
+        learning.minAgreementRate <= 1)) &&
     new Set(policies.map((p) => p.id)).size === policies.length &&
     policies.every((p) => {
       const kinds = p.eventKinds.map((id) => id.trim()).filter(Boolean);
@@ -318,6 +331,108 @@ function Editor({
           </div>
         </div>
       </details>
+      {learning && (
+        <details>
+          <summary className="cursor-pointer">{label('learning')}</summary>
+          <div className="mt-2 grid gap-2">
+            <div className={row}>
+              {check(label('learningEnabled'), learning.enabled, (enabled) =>
+                edit({ learning: { ...learning, enabled } }),
+              )}
+            </div>
+            <div className={grid}>
+              <label>
+                {label('maxEpisodes')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={
+                    Number.isNaN(learning.maxEpisodes)
+                      ? ''
+                      : learning.maxEpisodes
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        maxEpisodes: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {label('retentionDays')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={
+                    Number.isNaN(learning.retentionDays)
+                      ? ''
+                      : learning.retentionDays
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        retentionDays: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {label('minPatternSupport')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={3}
+                  value={
+                    Number.isNaN(learning.minPatternSupport)
+                      ? ''
+                      : learning.minPatternSupport
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        minPatternSupport: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                {label('minAgreementRate')}
+                <Input
+                  className="h-8"
+                  type="number"
+                  min={0.5}
+                  max={1}
+                  step={0.05}
+                  value={
+                    Number.isNaN(learning.minAgreementRate)
+                      ? ''
+                      : learning.minAgreementRate
+                  }
+                  onChange={(e) =>
+                    edit({
+                      learning: {
+                        ...learning,
+                        minAgreementRate: e.target.valueAsNumber,
+                      },
+                    })
+                  }
+                />
+              </label>
+            </div>
+          </div>
+        </details>
+      )}
       {knowledge.map((entry, i) => {
         const change = (v: typeof entry) =>
           edit({ knowledge: replace(knowledge, i, v) });
