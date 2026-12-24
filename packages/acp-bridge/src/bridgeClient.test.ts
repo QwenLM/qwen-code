@@ -66,10 +66,7 @@ import type {
   MidTurnQueueEntry,
   PendingPromptEntry,
 } from './bridgeTypes.js';
-import {
-  MID_TURN_RECONCILIATION_RING_SIZE,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-} from './bridgeTypes.js';
+import { MID_TURN_RECONCILIATION_RING_SIZE } from './bridgeTypes.js';
 import type {
   ClientMcpMessageSender,
   CurrentSessionScheduledTaskCreateInfo,
@@ -4306,7 +4303,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     },
   );
 
-  it('lets a background-only execution drain and claim its continuation', async () => {
+  it('lets a background-only execution drain its queue', async () => {
     const queue = [{ messageId: 'mid-1', text: 'Check the result' }];
     const settledMidTurnMessageIds: string[] = [];
     const client = makeClientWithEntry('sess:drain', {
@@ -4323,17 +4320,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       pendingPromptList: [],
       events: { publish: vi.fn().mockReturnValue(true) },
     });
-    await expect(
-      client.extMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 'sess:drain',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    await expect(
-      client.extMethod('craft/claimTodoStopGuardContinuation', {
-        sessionId: 'sess:drain',
-        promptId: 'old-auto',
-      }),
-    ).resolves.toEqual({ claimed: true, hasQueuedPrompt: false });
     const result = await client.extMethod('craft/drainMidTurnQueue', {
       sessionId: 'sess:drain',
       promptId: 'old-auto',
@@ -4446,7 +4432,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           content: [{ type: 'text', text: 'second' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     // Queue emptied so the same messages can't be re-injected on the next batch.
     expect(entry.midTurnMessageQueue).toEqual([]);
@@ -5013,7 +4998,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           queueOnly: true,
         },
       ],
-      hasQueuedPrompt: false,
     });
     expect(entry.settledMidTurnMessageIds).toEqual(['internal']);
     expect(publish).not.toHaveBeenCalled();
@@ -5069,7 +5053,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           content: [{ type: 'text', text: 'c' }],
         },
       ],
-      hasQueuedPrompt: false,
     });
     expect(entry.midTurnMessageQueue).toEqual([]);
     expect(entry.settledMidTurnMessageIds).toEqual(['mid-a', 'mid-b', 'mid-c']);
@@ -5124,7 +5107,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
             content: [{ type: 'text', text: 'still-delivered' }],
           },
         ],
-        hasQueuedPrompt: false,
       });
       expect(entry.midTurnMessageQueue).toEqual([]);
       // The ring records the handoff even when the echo is dropped — this is
@@ -5155,7 +5137,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     expect(result).toEqual({
       messages: [],
       items: [],
-      hasQueuedPrompt: false,
     });
     expect(publish).not.toHaveBeenCalled();
   });
@@ -5202,7 +5183,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     const result = await client.extMethod('craft/drainMidTurnQueue', {
       sessionId: 'sess:absent',
     });
-    expect(result).toEqual({ messages: [], items: [], hasQueuedPrompt: false });
+    expect(result).toEqual({ messages: [], items: [] });
   });
 
   it('short-circuits to an empty drain when no sessionId is supplied', async () => {
@@ -5222,7 +5203,7 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       Infinity,
     );
     const result = await client.extMethod('craft/drainMidTurnQueue', {});
-    expect(result).toEqual({ messages: [], items: [], hasQueuedPrompt: false });
+    expect(result).toEqual({ messages: [], items: [] });
   });
 
   it('does not drain a session not owned by this channel', async () => {
@@ -5246,188 +5227,10 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
     ).resolves.toEqual({
       messages: [],
       items: [],
-      hasQueuedPrompt: false,
     });
     expect(entry.midTurnMessageQueue).toHaveLength(1);
     expect(entry.settledMidTurnMessageIds).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
-  });
-
-  it('reports only complete, non-aborted queued prompts', async () => {
-    const publish = vi.fn().mockReturnValue(true);
-    const queued = {
-      promptId: 'queued',
-      queuedAt: Date.now(),
-      text: 'next',
-      state: 'queued' as const,
-      abortController: new AbortController(),
-    };
-    const running = {
-      promptId: 'running',
-      queuedAt: Date.now(),
-      text: 'current',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    const entry = {
-      sessionId: 'sess:queued',
-      midTurnMessageQueue: [] as MidTurnQueueEntry[],
-      settledMidTurnMessageIds: [] as string[],
-      pendingPromptList: [running, queued],
-      events: { publish },
-    };
-    const client = makeClientWithEntry('sess:queued', entry);
-
-    await expect(
-      client.extMethod('craft/drainMidTurnQueue', {
-        sessionId: 'sess:queued',
-      }),
-    ).resolves.toEqual({ messages: [], items: [], hasQueuedPrompt: true });
-
-    queued.abortController.abort();
-    await expect(
-      client.extMethod('craft/drainMidTurnQueue', {
-        sessionId: 'sess:queued',
-      }),
-    ).resolves.toEqual({ messages: [], items: [], hasQueuedPrompt: false });
-  });
-
-  it('claims only for the live running owner and reports queued competition', async () => {
-    const running = {
-      promptId: 'running',
-      queuedAt: Date.now(),
-      text: 'current',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    const queued = {
-      promptId: 'queued',
-      queuedAt: Date.now(),
-      text: 'next',
-      state: 'queued' as const,
-      abortController: new AbortController(),
-    };
-    const entry = {
-      sessionId: 'sess:claim',
-      activePromptId: 'running',
-      promptActive: true,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [running, queued],
-      events: { publish: vi.fn() },
-      todoStopGuardAwaitingQueuedPromptOwnerPromptId: undefined as
-        | string
-        | undefined,
-    };
-    const client = new BridgeClient(
-      ((sessionId: string) =>
-        sessionId === 'sess:claim' ? entry : undefined) as never,
-      thrower as never,
-      { request: thrower } as never,
-      0,
-      Infinity,
-    );
-
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'wrong-owner',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'running',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: true });
-
-    queued.abortController.abort();
-    const competing = {
-      promptId: 'competing',
-      queuedAt: Date.now(),
-      text: 'competing',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    entry.pendingPromptList.push(competing);
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'running',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    expect(entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId).toBe(
-      'running',
-    );
-
-    competing.abortController.abort();
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:claim',
-        promptId: 'running',
-      }),
-    ).resolves.toEqual({ claimed: true, hasQueuedPrompt: false });
-  });
-
-  it('allows ownerless automatic claims only while no bridge prompt is live', async () => {
-    const running = {
-      promptId: 'running',
-      queuedAt: Date.now(),
-      text: 'current',
-      state: 'running' as const,
-      abortController: new AbortController(),
-    };
-    const activeClient = makeClientWithEntry('sess:active', {
-      sessionId: 'sess:active',
-      activePromptId: 'running',
-      promptActive: true,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [running],
-      events: { publish: vi.fn() },
-    });
-    const idleClient = makeClientWithEntry('sess:idle', {
-      sessionId: 'sess:idle',
-      promptActive: false,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [],
-      events: { publish: vi.fn() },
-    });
-
-    await expect(
-      activeClient.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:active',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-    await expect(
-      idleClient.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:idle',
-      }),
-    ).resolves.toEqual({ claimed: true, hasQueuedPrompt: false });
-    await expect(
-      idleClient.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'missing',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-  });
-
-  it('rejects claims for sessions not owned by this ACP channel', async () => {
-    const entry = {
-      sessionId: 'sess:not-owned',
-      promptActive: false,
-      midTurnMessageQueue: [],
-      settledMidTurnMessageIds: [],
-      pendingPromptList: [],
-      events: { publish: vi.fn() },
-    };
-    const client = makeClientWithEntry('sess:not-owned', entry, () => false);
-
-    await expect(
-      client.extMethod(TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD, {
-        sessionId: 'sess:not-owned',
-      }),
-    ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
   });
 
   it('rejects an unknown ext-method with JSON-RPC methodNotFound (-32601)', async () => {

@@ -1987,9 +1987,7 @@ export interface BridgeHeartbeatState {
  * silently desync them into a runtime `-32601 methodNotFound` (which would
  * latch the drain off for the session). The desktop ACP client answers the same
  * method from its own in-memory queue; in `qwen serve` the daemon answers it
- * from `SessionEntry.midTurnMessageQueue`. Responses may also carry
- * `hasQueuedPrompt` so an armed daemon Todo guard yields to complete FIFO
- * prompts; older clients can omit it.
+ * from `SessionEntry.midTurnMessageQueue`.
  */
 export const MID_TURN_QUEUE_DRAIN_METHOD = 'craft/drainMidTurnQueue';
 // A drain with `userInputOnly: true` (sent for send-now) takes only messages
@@ -2013,39 +2011,6 @@ export const MID_TURN_GOAL_HANDOFF_METHOD = 'craft/waitForGoalHandoff';
  * Cap on each per-session mid-turn reconciliation ring.
  */
 export const MID_TURN_RECONCILIATION_RING_SIZE = 200;
-
-/**
- * Child-to-parent request that atomically assigns the next Todo Stop Guard
- * model send to the current daemon FIFO owner. `promptId`, when present, is
- * the trusted bridge invocation id or admitted background execution id,
- * rather than the provider-facing prompt id.
- */
-export const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
-
-export interface TodoStopGuardContinuationClaimRequest {
-  sessionId: string;
-  promptId?: string;
-}
-
-export interface TodoStopGuardContinuationClaimResponse {
-  claimed: boolean;
-  hasQueuedPrompt: boolean;
-}
-
-/**
- * Parent-to-agent request reporting that the daemon FIFO no longer contains the
- * complete prompt an active Todo Stop Guard yielded to. The child clears the
- * old guard instead of letting background work revive it or leaving unrelated
- * automatic turns blocked forever.
- */
-export const TODO_STOP_GUARD_QUEUE_RELEASE_METHOD =
-  'craft/todoStopGuardQueueReleased';
-
-export interface TodoStopGuardQueueReleasedRequest {
-  sessionId: string;
-  promptId: string;
-}
 
 /** Parent-to-agent request that acknowledges prompt cancellation handling. */
 export const PROMPT_CANCEL_METHOD = 'craft/cancelPendingPrompt';

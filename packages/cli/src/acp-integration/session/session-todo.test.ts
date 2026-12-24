@@ -439,7 +439,6 @@ describe('Session', () => {
       queuePendingTodoThenNaturalStops();
       vi.mocked(mockClient.extMethod).mockImplementation(async () => ({
         messages: ['new direction after the stopped tool'],
-        hasQueuedPrompt: false,
       }));
       const messageBus = {
         request: vi.fn().mockImplementation(async (request) => ({
