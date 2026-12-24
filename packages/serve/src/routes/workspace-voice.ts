@@ -97,6 +97,7 @@ type PersistSettings = (
   workspace: string,
   writes: WorkspaceSettingsWrites,
   assertGenerationOpen?: () => void,
+  snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
 ) => Promise<void>;
 
 export interface WorkspaceVoiceRouteDeps {
@@ -292,9 +293,15 @@ async function persistVoiceUpdate(
           deps.boundWorkspace,
           planWrites,
           assertGenerationOpen,
+          deps.env,
         );
       } else {
-        await deps.persistSettings(deps.boundWorkspace, planWrites);
+        await deps.persistSettings(
+          deps.boundWorkspace,
+          planWrites,
+          undefined,
+          deps.env,
+        );
       }
     } catch (err) {
       if (err instanceof WorkspaceSettingsPartialPersistError) {
