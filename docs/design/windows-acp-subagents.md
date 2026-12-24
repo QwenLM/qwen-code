@@ -1,0 +1,47 @@
+# External ACP subagents on Windows
+
+[English](windows-acp-subagents.md) | [简体中文](windows-acp-subagents.zh-CN.md)
+
+## Problem and scope
+
+[Issue #11512](https://github.com/QwenLM/qwen-code/issues/11512) tracks a
+Windows startup failure. The ACP executor rejects every command before the
+handshake, including a direct path to an executable. Simply removing the guard
+leaves npm adapters broken because Windows installs a batch launcher beside an
+extensionless shell script.
+
+Enable native Windows launches for `executor.kind: acp`, including the built-in
+`claude-code` agent. Keep the existing trust, safe mode, permission and time
+limit checks. The Codex app-server executor retains its own platform check.
+POSIX, including WSL, keeps its existing launch path.
+
+## Command resolution
+
+Resolve an explicit path against the target workspace. For a bare name, search
+absolute directories on the sanitized child `PATH` in order. Never implicitly
+search the workspace. Honor the order of supported extensions in `PATHEXT`
+and skip extensionless shell scripts. Use the first matching file so a broken
+launcher cannot silently select another installation.
+
+Spawn a native `.exe` or `.com` directly. For a standard npm or pnpm Node
+launcher, resolve the quoted JavaScript entry point relative to the launcher
+and pass its absolute path to the installation's JavaScript interpreter. A
+compiled CLI cannot run arbitrary scripts. Append the original arguments
+unchanged to preserve empty arguments, quotes, spaces and shell
+metacharacters without starting a command interpreter. Reject unsupported
+batch launchers with guidance to configure `node.exe` and an explicit script.
+
+## Lifetime and verification
+
+The adapter owns the stdio pipes directly. The existing process registry
+tracks the live root and uses Windows `taskkill /T /F` to terminate its tree
+during disposal. A failed tree kill remains visible. If the root exits before
+disposal, the executor reports that it could not verify cleanup. A detached
+descendant can outlive that root. Keep the adapter alive while it owns children.
+
+Check the Windows spawn arguments on every test platform. On Windows, run an
+ACP handshake and a prompt with both a native command and a generated npm
+launcher in a directory with spaces. Check that internal credentials are
+absent, arguments arrive literally, and disposal stops a live peer and its
+descendant. A missing command or an unsupported launcher must fail before
+spawning. Verify the Codex platform error separately.
