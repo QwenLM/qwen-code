@@ -226,6 +226,67 @@ describe('managed-local-worker-gateway', () => {
     });
   });
 
+  it('clears stale bare WORKER_GATEWAY_* env and keeps only resolved optional config', () => {
+    const baseConfig = {
+      enabled: true,
+      entryPath: process.execPath,
+      publicPort: 18780,
+      providerPort: 18781,
+      proxyPort: 18782,
+      providerToken: VALID_PROVIDER_TOKEN,
+    };
+    const stale = {
+      PATH: '/usr/bin',
+      WORKER_GATEWAY_MANAGEMENT_TOKEN: 'stale-mgmt',
+      WORKER_GATEWAY_JAVA_API_URL: 'http://127.0.0.1:18080',
+      WORKER_GATEWAY_JAVA_OPERATOR_TOKEN: 'stale-operator',
+      WORKER_GATEWAY_JAVA_OPERATOR_HEADER: 'X-Stale',
+      WORKER_GATEWAY_ALLOW_ANONYMOUS_PAIRING: 'false',
+      worker_gateway_management_token: 'stale-lowercase',
+    };
+    const minimal = resolveManagedLocalWorkerGatewayConfig(baseConfig, {});
+    if (minimal.mode !== 'spawn') {
+      throw new Error('Expected spawn config');
+    }
+    const stripped = buildManagedLocalWorkerGatewaySpawnEnv(minimal, stale);
+    expect(stripped['PATH']).toBe('/usr/bin');
+    expect(stripped['WORKER_GATEWAY_PROVIDER_TOKEN']).toBe(
+      VALID_PROVIDER_TOKEN,
+    );
+    for (const key of [
+      'WORKER_GATEWAY_MANAGEMENT_TOKEN',
+      'WORKER_GATEWAY_JAVA_API_URL',
+      'WORKER_GATEWAY_JAVA_OPERATOR_TOKEN',
+      'WORKER_GATEWAY_JAVA_OPERATOR_HEADER',
+      'WORKER_GATEWAY_ALLOW_ANONYMOUS_PAIRING',
+      'worker_gateway_management_token',
+    ]) {
+      expect(stripped[key]).toBeUndefined();
+    }
+
+    const configured = resolveManagedLocalWorkerGatewayConfig(
+      {
+        ...baseConfig,
+        managementToken: 'mgmt_secret_456',
+        javaApiUrl: 'https://java.example.test',
+        javaOperatorToken: 'operator-secret',
+        javaOperatorHeader: 'X-Operator',
+      },
+      {},
+    );
+    if (configured.mode !== 'spawn') {
+      throw new Error('Expected spawn config');
+    }
+    expect(
+      buildManagedLocalWorkerGatewaySpawnEnv(configured, stale),
+    ).toMatchObject({
+      WORKER_GATEWAY_MANAGEMENT_TOKEN: 'mgmt_secret_456',
+      WORKER_GATEWAY_JAVA_API_URL: 'https://java.example.test',
+      WORKER_GATEWAY_JAVA_OPERATOR_TOKEN: 'operator-secret',
+      WORKER_GATEWAY_JAVA_OPERATOR_HEADER: 'X-Operator',
+    });
+  });
+
   it('supervises a spawned child process: waits for /healthz, checks status, and stops cleanly on SIGTERM', async () => {
     const publicPort = await allocateFreePort();
     const providerPort = await allocateFreePort();
