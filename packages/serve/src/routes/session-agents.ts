@@ -63,7 +63,12 @@ import {
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
 import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
-import { probeAgentPrograms } from '../session-agents/program-probe.js';
+import {
+  localCodex,
+  probeLocalCodex,
+} from '../session-agents/codex-diagnostics.js';
+import { createCodexAppServerAdapter } from '../session-agents/adapters/codex-app-server.js';
+import { getAdapter } from '../session-agents/adapters/index.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -273,6 +278,16 @@ export function registerSessionAgentRoutes(
       workspaceCwd,
       bridge: runtime.bridge,
       codexCwd: (id) => codexCwd(runtime, id),
+      getAdapter(program, context) {
+        if (context.agentId !== BUILTIN_CODEX.id)
+          return getAdapter(program, context);
+        const localProgram = localCodex(
+          workspaceCwd,
+          runtime.env.effectiveEnv!,
+        );
+        if (!localProgram) throw new Error('Local Codex CLI is unavailable.');
+        return createCodexAppServerAdapter(localProgram);
+      },
       getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
       chainLimit: () => deps.agentChainLimitFor?.(workspaceCwd) ?? 0,
       ...(deps.agentTokenBudgetFor
@@ -552,16 +567,15 @@ export function registerSessionAgentRoutes(
   });
 
   const codexPath = `${prefix}/sessions/:sessionId/codex`;
-  const installed = async () =>
-    (await probeAgentPrograms()).some(
-      (p) => p.program === 'codex' && p.available,
-    );
   app.get(codexPath, async (req: Request, res: Response) => {
-    if (!runtimeFor(req, res, 'codex')) return;
+    const runtime = runtimeFor(req, res, 'codex');
+    if (!runtime) return;
     try {
-      res
-        .set('Cache-Control', 'no-store')
-        .json({ available: await installed() });
+      const program = localCodex(
+        runtime.workspaceCwd,
+        runtime.env.effectiveEnv!,
+      );
+      res.set('Cache-Control', 'no-store').json({ available: !!program });
     } catch (error) {
       fail(res, error);
     }
@@ -582,7 +596,14 @@ export function registerSessionAgentRoutes(
       try {
         // TODO(multi-agent): attachments on an @-mention are refused for now
         // (session-multi-agent design §8-6); the body carries text only.
-        if (builtin && !(await installed())) {
+        const program =
+          builtin &&
+          localCodex(runtime.workspaceCwd, runtime.env.effectiveEnv!);
+        if (
+          builtin &&
+          (!program ||
+            !(await probeLocalCodex(runtime.workspaceCwd, program)).available)
+        ) {
           res.status(409).json({
             error: 'codex_unavailable',
             message: 'Install or update the local Codex CLI.',

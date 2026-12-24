@@ -153,12 +153,13 @@ describe('session agent routes', () => {
   it('probes and dispatches only installed Codex for an owned live session', async () => {
     const app = setup({ local: true, enabled: false });
     const input = { text: '@codex hi', clientMessageId: 'abc' };
+    const diagnostics = await import('../session-agents/codex-diagnostics.js');
+    const resolve = vi
+      .spyOn(diagnostics, 'localCodex')
+      .mockReturnValue(undefined);
     const probe = vi
-      .spyOn(
-        await import('../session-agents/program-probe.js'),
-        'probeAgentPrograms',
-      )
-      .mockResolvedValue([]);
+      .spyOn(diagnostics, 'probeLocalCodex')
+      .mockResolvedValue({ program: 'codex', available: true });
     try {
       expect((await request(app).get(`${BASE}/codex`)).body).toEqual({
         available: false,
@@ -167,7 +168,21 @@ describe('session agent routes', () => {
         (await request(app).post(`${BASE}/codex`).send(input)).status,
       ).toBe(409);
       expect(orchestrator.mention).not.toHaveBeenCalled();
-      probe.mockResolvedValue([{ program: 'codex', available: true }]);
+      expect(resolve).toHaveBeenCalledWith('/work/ws', {});
+      const program = {
+        executable: '/work/ws/bin/codex',
+        env: { PATH: '/work/ws/bin' },
+      };
+      resolve.mockReturnValue(program);
+      expect((await request(app).get(`${BASE}/codex`)).body.available).toBe(
+        true,
+      );
+      expect(probe).not.toHaveBeenCalled();
+      probe.mockResolvedValueOnce({ program: 'codex', available: false });
+      expect(
+        (await request(app).post(`${BASE}/codex`).send(input)).status,
+      ).toBe(409);
+      expect(probe).toHaveBeenCalledWith('/work/ws', program);
       expect(
         (
           await request(app)
@@ -184,6 +199,7 @@ describe('session agent routes', () => {
         builtinCodex: true,
       });
     } finally {
+      resolve.mockRestore();
       probe.mockRestore();
     }
   });
