@@ -663,6 +663,83 @@ describe('usage-coverage-index', () => {
     ).toBe(true);
   });
 
+  it('rejects a stale window when the rewritten source keeps sessionId/project but shortens bounds', async () => {
+    const file = path.join(tmpDir, 'usage_record.jsonl');
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        startTime: 10,
+        timestamp: 20,
+      }) + '\n';
+    const tailLine =
+      makeRecordLine({
+        sessionId: 'tail-sess',
+        project: '/proj/a',
+        startTime: 30,
+        timestamp: 40,
+        requestExecutionIds: Array.from(
+          { length: 20 },
+          (_, i) => `tail-pad-${i}`,
+        ),
+      }) + '\n';
+    const oldWindow =
+      makeRecordLine({
+        sessionId: 'sess-window',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 1_000,
+        timestamp: 2_000,
+      }) + '\n';
+    const newWindow =
+      makeRecordLine({
+        sessionId: 'sess-window',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 1_000,
+        timestamp: 1_200,
+      }) + '\n';
+    expect(Buffer.byteLength(oldWindow)).toBe(Buffer.byteLength(newWindow));
+    const extraLine =
+      makeRecordLine({
+        sessionId: 'extra-sess',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 50,
+        timestamp: 60,
+      }) + '\n';
+    const target = {
+      sessionId: 'sess-window',
+      project: '/proj/a',
+      startTime: 1_000,
+      timestamp: 2_000,
+    };
+    const oldContent = headLine + oldWindow + tailLine;
+    const newContent = headLine + newWindow + tailLine + extraLine;
+    const future = new Date(Date.now() + 10_000);
+
+    fs.writeFileSync(file, oldContent);
+    expect(isUsageCoveredSync(file, target)).toBe(true);
+    fs.writeFileSync(file, newContent);
+    fs.utimesSync(file, future, future);
+    expect(isUsageCoveredSync(file, target)).toBe(false);
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'sess-window',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 1_200,
+      }),
+    ).toBe(true);
+
+    resetUsageCoverageIndexForTesting();
+    fs.writeFileSync(file, oldContent);
+    expect(await isUsageCoveredAsync(file, target)).toBe(true);
+    fs.writeFileSync(file, newContent);
+    fs.utimesSync(file, future, future);
+    expect(await isUsageCoveredAsync(file, target)).toBe(false);
+  });
+
   it('does not reuse an in-flight scan after the ledger path is replaced', async () => {
     const file = path.join(tmpDir, 'usage_record.jsonl');
     const replacement = path.join(tmpDir, 'replacement.jsonl');

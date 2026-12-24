@@ -764,6 +764,85 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
   });
 
+  it('salvages when a same-session window source is rewritten to shorter bounds', async () => {
+    const project = '/salvage/window-rewrite';
+    const sessionId = 'sess-window-rewrite';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    const startIso = '2026-07-01T00:00:00.000Z';
+    const endIso = '2026-07-01T00:10:00.000Z';
+    const startMs = Date.parse(startIso);
+    const endMs = Date.parse(endIso);
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      startIso,
+      endIso,
+      tokens: 888,
+    });
+
+    const headLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'head-sess', project })) +
+      '\n';
+    const oldWindow =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          runScoped: true,
+          startTime: startMs,
+          timestamp: endMs,
+        }),
+      ) + '\n';
+    const newWindow =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          runScoped: true,
+          startTime: startMs,
+          timestamp: startMs + 60_000,
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(oldWindow)).toBe(Buffer.byteLength(newWindow));
+    const tailLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'tail-sess',
+          project,
+          requestExecutionIds: Array.from(
+            { length: 20 },
+            (_, i) => `tail-pad-${i}`,
+          ),
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(tailLine)).toBeGreaterThan(256);
+    const extraLine =
+      JSON.stringify(
+        makeUsageRecord({ sessionId: 'extra-sess', project, runScoped: true }),
+      ) + '\n';
+
+    fs.writeFileSync(usagePath, headLine + oldWindow + tailLine);
+    expect(
+      await hasAuthoritativeLegacyCoverage(usagePath, 'head-sess', project),
+    ).toBe(true);
+
+    fs.writeFileSync(usagePath, headLine + newWindow + tailLine + extraLine);
+    const future = new Date(Date.now() + 10_000);
+    fs.utimesSync(usagePath, future, future);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.sessionId).toBe(sessionId);
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(888);
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+  });
+
   it('salvages after the ledger path is replaced while a scan is in flight', async () => {
     const project = '/salvage/replaced';
     const sessionId = 'sess-replaced';
@@ -985,6 +1064,73 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
     expect(readFileSyncSpy).not.toHaveBeenCalled();
     expect(syncBytesRead).toBeLessThan(64 * 1024);
+  });
+
+  it('skips salvage when a covering legacy record is appended during an async cold scan', async () => {
+    const project = '/salvage/grow-cover';
+    const sessionId = 'sess-grow-cover';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 333,
+    });
+    const padIds = Array.from(
+      { length: 1_500 },
+      (_, i) => `grow-cover-pad-${i}`,
+    );
+    const ledgerLines = Array.from({ length: 30 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `grow-cover-seed-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, ledgerLines.join('\n') + '\n');
+    expect(fs.statSync(usagePath).size).toBeGreaterThan(500 * 1024);
+    const coveringLine =
+      JSON.stringify(makeUsageRecord({ sessionId, project })) + '\n';
+
+    let appended = false;
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        const origRead = handle.read.bind(handle) as (
+          ...args: unknown[]
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        let wrapped = false;
+        handle.read = (async (...args: unknown[]) => {
+          const res = await origRead(...args);
+          if (!wrapped) {
+            wrapped = true;
+            if (!appended) {
+              appended = true;
+              fs.appendFileSync(usagePath, coveringLine);
+            }
+          }
+          return res;
+        }) as unknown as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(appended).toBe(true);
+    expect(prepared).toBeNull();
   });
 
   it('caches a symlinked ledger so commit does not perform a whole-file sync parse', async () => {
