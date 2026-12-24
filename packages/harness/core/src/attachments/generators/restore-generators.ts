@@ -17,7 +17,7 @@ import {
   type PlanFileReferenceAttachment,
 } from '../types.js';
 
-/** Maximum number of files to restore. */
+/** Maximum number of files to restore per recovery group. */
 export const POST_COMPACT_MAX_FILES = 5;
 
 /** Total token budget across all restored files. */
@@ -28,7 +28,7 @@ export function selectFilesWithinBudget(
 ): PostCompactRestoredFilesAttachment['files'] {
   const picked: PostCompactRestoredFilesAttachment['files'] = [];
   let used = 0;
-  for (const candidate of candidates.slice(0, POST_COMPACT_MAX_FILES)) {
+  for (const candidate of candidates) {
     const attachment = candidate.referenceOnly
       ? {
           type: 'compact_file_reference',
@@ -87,8 +87,8 @@ export function drainPostCompactRestoreAttachments(
  * One-shot: after draining, ctx.postCompactPlanAttachment is set back to null.
  * Returns [] if no plan attachment is pending.
  *
- * Called by get-attachments.ts on the turn after context compaction to restore
- * the approved plan content so the model does not need to re-read it.
+ * Called by get-attachments.ts to send the approved plan path once a pending
+ * tool call has finished.
  */
 export function drainPostCompactPlanAttachment(
   ctx: AttachmentToolUseContext,

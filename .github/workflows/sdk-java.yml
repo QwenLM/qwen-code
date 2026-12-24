@@ -15,6 +15,10 @@ on:
         required: false
         type: 'string'
         default: 'full'
+      linux_only:
+        description: 'Exclude macOS and Windows without reducing Linux test depth.'
+        type: 'boolean'
+        default: false
 
 permissions:
   contents: 'read'
@@ -60,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.tier == 'fast' && '[{"os":"ubuntu-latest","java":"21"}]' ||
+          ${{ fromJSON((inputs.tier == 'fast' || inputs.linux_only) && '[{"os":"ubuntu-latest","java":"21"}]' ||
           '[{"os":"ubuntu-latest","java":"21"},{"os":"macos-latest","java":"21"},{"os":"windows-latest","java":"21"}]') }}
     env:
       # The shared 2 GiB default is a build-sized floor for a light lane,
@@ -242,7 +246,37 @@ jobs:
 
       - name: 'Set up Maven (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
+        run: &sdk_java_setup_pool_maven_run |-
+          # Prefer a pool-provisioned Maven tree (installed via
+          # .github/scripts/ecs-runner/install-qwen-maven.sh) when its pinned
+          # SHA-512 marker matches MAVEN_SHA512 and it is not writable by a
+          # non-root runner user (these checks mirror the installer's
+          # --check). Degrade to the host cache + mirror download
+          # on unprovisioned hosts, partial trees, or version bumps.
+          preinstalled="${MAVEN_PREINSTALL_DIR:-/opt/maven/${MAVEN_VERSION}}"
+          core_jar="${preinstalled}/lib/maven-core-${MAVEN_VERSION}.jar"
+          # bin/mvn's classworlds launcher classpath. The pinned marker fixes
+          # this jar's name, so it needs no version variable of its own.
+          boot_jar="${preinstalled}/boot/plexus-classworlds-2.9.0.jar"
+          if [ -n "${MAVEN_VERSION:-}" ] && [ -n "${MAVEN_SHA512:-}" ] &&
+            [ ! -L "${preinstalled}" ] && [ -d "${preinstalled}" ] &&
+            [ ! -L "${preinstalled}/bin" ] && [ -d "${preinstalled}/bin" ] &&
+            [ ! -L "${preinstalled}/bin/mvn" ] && [ -f "${preinstalled}/bin/mvn" ] && [ -x "${preinstalled}/bin/mvn" ] &&
+            [ ! -L "${preinstalled}/lib" ] && [ -d "${preinstalled}/lib" ] &&
+            [ ! -L "${core_jar}" ] && [ -f "${core_jar}" ] &&
+            [ ! -L "${preinstalled}/boot" ] && [ -d "${preinstalled}/boot" ] &&
+            [ ! -L "${boot_jar}" ] && [ -f "${boot_jar}" ] &&
+            [ ! -L "${preinstalled}/.sha512" ] && [ -f "${preinstalled}/.sha512" ] &&
+            [ "$(tr -d '[:space:]' < "${preinstalled}/.sha512")" = "${MAVEN_SHA512}" ] &&
+            { [ "$(id -u)" -eq 0 ] ||
+              { [ ! -w "${preinstalled}" ] && [ ! -w "${preinstalled}/bin" ] &&
+                [ ! -w "${preinstalled}/bin/mvn" ] && [ ! -w "${preinstalled}/lib" ] &&
+                [ ! -w "${core_jar}" ] && [ ! -w "${preinstalled}/boot" ] &&
+                [ ! -w "${boot_jar}" ] && [ ! -w "${preinstalled}/.sha512" ]; }; }; then
+            echo "Using preinstalled Maven ${MAVEN_VERSION} at ${preinstalled}"
+            echo "${preinstalled}/bin" >> "${GITHUB_PATH}"
+            exit 0
+          fi
           archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
           # Maven Central rate-limits the pool's shared egress for minutes at a
           # time: 429 killed a lane before any test (run 40191430799), and a 2 s
@@ -253,14 +287,19 @@ jobs:
           cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
           if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
             echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
+            if ! { curl -fsL --connect-timeout 3 --max-time 60 \
+              "http://mirrors.cloud.aliyuncs.com/maven/repository/public/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}" 2>/dev/null &&
+              echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
+              for base in \
+                'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
+                'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
+                if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
+                  "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}" &&
+                  echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
+                  break
+                fi
+              done
+            fi
             if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
               echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
               exit 1
@@ -277,6 +316,25 @@ jobs:
           tar -xzf "${archive}" -C "${RUNNER_TEMP}"
           echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
 
+      - name: 'Restore shared CI lock cache'
+        id: 'ci_lock_cache'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        continue-on-error: true
+        env: &sdk_java_lock_cache_env
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        run: &sdk_java_lock_cache_run |-
+          # A release can check out an immutable tag older than this helper.
+          if [ "$(git rev-parse HEAD)" = "${WORKFLOW_SHA}" ]; then
+            python3 .github/scripts/restore-ci-lock-cache.py java
+          else
+            helper="$(mktemp "${RUNNER_TEMP}/ci-lock-cache.XXXXXX")"
+            trap 'rm -f -- "$helper"' EXIT
+            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+              "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${WORKFLOW_SHA}/.github/scripts/restore-ci-lock-cache.py" \
+              -o "$helper"
+            python3 "$helper" java
+          fi
+
       - name: 'Run Java SDK tests (self-hosted)'
         id: 'sdk_java_tests_self_hosted'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -285,6 +343,7 @@ jobs:
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
           MATRIX_JAVA: '${{ matrix.java }}'
           TIER: '${{ inputs.tier }}'
+          CI_LOCK_CACHE_OUTCOME: '${{ steps.ci_lock_cache.outcome }}'
         run: |-
           # Shared helper rebuilds the disposable job-local repo before
           # Maven. Current callers fail closed if it is unexpectedly absent.
@@ -377,6 +436,9 @@ jobs:
             mvn_report_failed_suite
             exit "${mvn_status}"
           }
+          if [ "${CI_LOCK_CACHE_OUTCOME:-}" = 'failure' ]; then
+            lock_setup_fault 'the shared CI lock cache could not be restored'
+          fi
           cache_dir="${HOME}/.cache/qwen-code-ci"
           if [ -f "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh" ]; then
             source "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh"
@@ -899,40 +961,14 @@ jobs:
 
       - name: 'Set up Maven (self-hosted)'
         if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
-        run: &sdk_java_setup_pool_maven_run |-
-          archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          # Maven Central rate-limits the pool's shared egress for minutes at a
-          # time: 429 killed a lane before any test (run 40191430799), and a 2 s
-          # retry and then a 15 s one, 2.5 minutes in all, answered 429 on every
-          # attempt here. So a host keeps one copy and a cold fetch falls back
-          # to the mirror that serves the same bytes -- the pinned SHA-512 below
-          # still decides what gets extracted, so a bad mirror only fails.
-          cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
-            echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
-            if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
-              echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
-              exit 1
-            fi
-            # Best-effort: the archive is already verified job-locally, so an
-            # unwritable shared cache must not abort the step before tar.
-            if ! { mkdir -p -- "$(dirname -- "${cached}")" &&
-              cp -- "${archive}" "${cached}.$$" &&
-              mv -- "${cached}.$$" "${cached}"; }; then
-              rm -f -- "${cached}.$$"
-              echo "::warning::Maven cache write-back skipped: the shared cache is not writable; the verified job-local archive is used instead"
-            fi
-          fi
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
+        run: *sdk_java_setup_pool_maven_run
+
+      - name: 'Restore shared CI lock cache'
+        id: 'ci_lock_cache'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' && runner.environment == 'self-hosted' }}"
+        continue-on-error: true
+        env: *sdk_java_lock_cache_env
+        run: *sdk_java_lock_cache_run
 
       # Pool hosts share one host-wide fs.aio-nr budget across concurrent
       # jobs, and a mysqld that reserves native AIO contexts can exhaust it
@@ -1039,6 +1075,7 @@ jobs:
           QWEN_O4_MYSQL_PASSWORD: 'runtime-broker'
           MYSQL_VALIDATION_MODE: '${{ steps.managed_validation.outputs.mode }}'
           MYSQL_SHARD: '${{ steps.managed_validation.outputs.shard }}'
+          CI_LOCK_CACHE_OUTCOME: '${{ steps.ci_lock_cache.outcome }}'
         run: |-
           set -o pipefail
           # Seed from the host-shared repo (cache-restored on hosted runners)
@@ -1153,6 +1190,9 @@ jobs:
             mvn_report_failed_suite
             exit "${mvn_status}"
           }
+          if [ "${CI_LOCK_CACHE_OUTCOME:-}" = 'failure' ]; then
+            lock_setup_fault 'the shared CI lock cache could not be restored'
+          fi
           cache_dir="${HOME}/.cache/qwen-code-ci"
           if [ -f "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh" ]; then
             source "${GITHUB_WORKSPACE}/.github/scripts/sdk-java-lock.sh"
@@ -1817,10 +1857,11 @@ jobs:
     # need only the bundled CLI, the server jar and a runner-private mysqld,
     # not its MySQL service. The rewritten-command arm delegates its own
     # cgroup root below. Each arm also runs when an earlier one failed.
-    # Ceilings: 30 arms × 10 + the capped cgroup delegation × 10 + the
-    # PR-watch bound-session rig × 10 + the managed-local serve smoke × 10 +
-    # MySQL setup × 10 = 340, plus 15 minutes for the remaining setup steps.
-    timeout-minutes: 355
+    # Ceilings: 30 arms × 10 + the before-first-attempt arm × 5 + the capped
+    # cgroup delegation × 10 + the PR-watch bound-session rig × 10 + the
+    # managed-local serve smoke × 10 + MySQL setup × 10 = 345, plus 15 minutes
+    # for the remaining setup steps. A GitHub-hosted job cannot exceed 360.
+    timeout-minutes: 360
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3-command-rewrite-${{ github.run_id }}-${{ github.run_attempt }}'
@@ -2058,6 +2099,13 @@ jobs:
         timeout-minutes: 10
         run: >-
           npm run test:e2e:managed-harness-restart-failover
+      # The replacement dies with a Turn admitted and no model attempt made; a
+      # third Harness must start that Turn from its prompt.
+      - name: 'Run Harness-restart before-first-attempt E2E'
+        if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
+        timeout-minutes: 5
+        run: >-
+          npm run test:e2e:managed-harness-restart-before-first-attempt
       - name: 'Run Harness-restart in-flight failover E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10
@@ -2389,40 +2437,7 @@ jobs:
 
       - name: 'Set up Maven (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          # Maven Central rate-limits the pool's shared egress for minutes at a
-          # time: 429 killed a lane before any test (run 40191430799), and a 2 s
-          # retry and then a 15 s one, 2.5 minutes in all, answered 429 on every
-          # attempt here. So a host keeps one copy and a cold fetch falls back
-          # to the mirror that serves the same bytes -- the pinned SHA-512 below
-          # still decides what gets extracted, so a bad mirror only fails.
-          cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
-            echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
-            if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
-              echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
-              exit 1
-            fi
-            # Best-effort: the archive is already verified job-locally, so an
-            # unwritable shared cache must not abort the step before tar.
-            if ! { mkdir -p -- "$(dirname -- "${cached}")" &&
-              cp -- "${archive}" "${cached}.$$" &&
-              mv -- "${cached}.$$" "${cached}"; }; then
-              rm -f -- "${cached}.$$"
-              echo "::warning::Maven cache write-back skipped: the shared cache is not writable; the verified job-local archive is used instead"
-            fi
-          fi
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
+        run: *sdk_java_setup_pool_maven_run
       - name: 'Install Managed Agent dependencies'
         id: 'managed_dependencies'
         env:
@@ -2675,40 +2690,7 @@ jobs:
 
       - name: 'Set up Maven (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          # Maven Central rate-limits the pool's shared egress for minutes at a
-          # time: 429 killed a lane before any test (run 40191430799), and a 2 s
-          # retry and then a 15 s one, 2.5 minutes in all, answered 429 on every
-          # attempt here. So a host keeps one copy and a cold fetch falls back
-          # to the mirror that serves the same bytes -- the pinned SHA-512 below
-          # still decides what gets extracted, so a bad mirror only fails.
-          cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
-            echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
-            if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
-              echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
-              exit 1
-            fi
-            # Best-effort: the archive is already verified job-locally, so an
-            # unwritable shared cache must not abort the step before tar.
-            if ! { mkdir -p -- "$(dirname -- "${cached}")" &&
-              cp -- "${archive}" "${cached}.$$" &&
-              mv -- "${cached}.$$" "${cached}"; }; then
-              rm -f -- "${cached}.$$"
-              echo "::warning::Maven cache write-back skipped: the shared cache is not writable; the verified job-local archive is used instead"
-            fi
-          fi
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
+        run: *sdk_java_setup_pool_maven_run
       - name: 'Set up Node.js (hosted)'
         if: "${{ runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0

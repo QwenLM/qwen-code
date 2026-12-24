@@ -47,6 +47,15 @@ import { rehypeFootnoteCards } from './rehype-footnote-cards';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
+  resolveImageProxyTarget,
+  useImageProxyConfig,
+} from './image-proxy-auth';
+import {
+  parseGitHubPrUrl,
+  shouldInterceptPrLinkClick,
+  usePrLinkOpener,
+} from '../pr-panel/pr-link';
+import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
   WebShellMarkdownChartProvider,
   createWebShellMarkdownChartPre,
@@ -799,8 +808,37 @@ const IsStreamingContext = createContext(false);
 
 function PlainMarkdownTable({ children }: { children?: ReactNode }) {
   const isStreaming = useContext(IsStreamingContext);
+  const interactive = useTranscriptRenderMode() === 'interactive';
+  const wrapper = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = wrapper.current;
+    if (
+      !el ||
+      isStreaming ||
+      !interactive ||
+      typeof ResizeObserver === 'undefined' ||
+      !window.CSS?.supports('content-visibility', 'auto')
+    ) {
+      return;
+    }
+    // A guessed placeholder would move the transcript when history loads.
+    // Wait for the first real size before skipping offscreen table cells.
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.contentRect.height;
+      if (!height) return;
+      observer.disconnect();
+      el.style.containIntrinsicBlockSize = `auto ${height}px`;
+      el.style.contentVisibility = 'auto';
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      el.style.removeProperty('contain-intrinsic-block-size');
+      el.style.removeProperty('content-visibility');
+    };
+  }, [interactive, isStreaming]);
   return (
-    <div className={styles.tableWrapper}>
+    <div ref={wrapper} className={styles.tableWrapper}>
       <table
         className={
           isStreaming
@@ -975,6 +1013,7 @@ function MarkdownLink({
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
   const openSessionHref = useSessionLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -1030,13 +1069,35 @@ function MarkdownLink({
     );
   }
   const safeHref = isSafeHref(href) ? href : undefined;
+  const parsedPr =
+    renderMode === 'interactive' && safeHref && openPrLink
+      ? parseGitHubPrUrl(safeHref)
+      : null;
   return (
     <a
       href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
       className={styles.link}
-      onClick={(event) => openExternalLink(event, safeHref)}
+      onClick={(event) => {
+        if (
+          parsedPr &&
+          openPrLink &&
+          shouldInterceptPrLinkClick(event) &&
+          openPrLink({
+            prNumber: parsedPr.number,
+            prUrl: parsedPr.url,
+            repo: parsedPr.repoSlug,
+            section: parsedPr.section,
+            ...(parsedPr.fragment ? { fragment: parsedPr.fragment } : {}),
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        openExternalLink(event, safeHref);
+      }}
     >
       {children}
     </a>
@@ -1063,28 +1124,143 @@ function safeDecodePath(value: string): string {
   }
 }
 
+type ProxiedBlobState =
+  | { key: string; kind: 'loaded'; objectUrl: string }
+  | { key: string; kind: 'failed' };
+
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const renderMode = useTranscriptRenderMode();
+  const proxyConfig = useImageProxyConfig();
   const { t } = useI18n();
   const [failedSrc, setFailedSrc] = useState<string>();
+  const [blobState, setBlobState] = useState<ProxiedBlobState>();
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
   // Live interactive chat served by the daemon cannot load remote images
   // directly because its CSP is `img-src 'self' data: blob:`. Relay them
-  // through the daemon's same-origin /image-proxy. Embedded readonly hosts do
-  // not serve /image-proxy and do not carry that CSP, so leave readonly URLs
-  // untouched.
+  // through the daemon's /image-proxy. Embedded readonly hosts do not serve
+  // /image-proxy and do not carry that CSP, so leave readonly URLs untouched.
   const proxied =
     renderMode === 'interactive' &&
     !localPath &&
     !!src &&
     /^https?:\/\//i.test(src);
+  const proxyTarget = proxied
+    ? resolveImageProxyTarget(src, proxyConfig)
+    : undefined;
+  const proxyToken = proxyTarget?.token;
+  const proxyRequestUrl = proxyTarget?.requestUrl;
+  const customFetch = proxyTarget?.fetch;
+  const fetchAsBlob = Boolean(proxyTarget?.fetchAsBlob);
+  const fetchKey =
+    fetchAsBlob && proxyRequestUrl
+      ? `${proxyRequestUrl}\0${proxyToken ?? ''}`
+      : undefined;
+
+  useEffect(() => {
+    if (!fetchAsBlob || !proxyRequestUrl || !fetchKey) return;
+    if (
+      (!customFetch && typeof globalThis.fetch !== 'function') ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      setBlobState({ key: fetchKey, kind: 'failed' });
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    let createdObjectUrl: string | undefined;
+    const headers = new Headers();
+    if (proxyToken) {
+      headers.set('Authorization', `Bearer ${proxyToken}`);
+    }
+    const fetchInit: RequestInit = {
+      headers,
+      credentials: 'same-origin',
+      signal: controller.signal,
+    };
+    void (async () => {
+      try {
+        const response = customFetch
+          ? await customFetch(proxyRequestUrl, fetchInit)
+          : await globalThis.fetch(proxyRequestUrl, fetchInit);
+        if (!response.ok) {
+          throw new Error(`image-proxy status ${response.status}`);
+        }
+        const contentType = (response.headers?.get?.('content-type') ?? '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        if (contentType && !contentType.startsWith('image/')) {
+          throw new Error(`unexpected image-proxy content-type ${contentType}`);
+        }
+        const blob = await response.blob();
+        if (cancelled || controller.signal.aborted) return;
+        const objectUrl = URL.createObjectURL(blob);
+        if (cancelled || controller.signal.aborted) {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(objectUrl);
+          }
+          return;
+        }
+        createdObjectUrl = objectUrl;
+        setFailedSrc(undefined);
+        setBlobState({ key: fetchKey, kind: 'loaded', objectUrl });
+      } catch {
+        if (cancelled || controller.signal.aborted) return;
+        setBlobState({ key: fetchKey, kind: 'failed' });
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (createdObjectUrl) {
+        const revoked = createdObjectUrl;
+        setBlobState((prev) =>
+          prev?.kind === 'loaded' && prev.objectUrl === revoked
+            ? undefined
+            : prev,
+        );
+        if (typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(revoked);
+        }
+      }
+    };
+  }, [customFetch, fetchAsBlob, fetchKey, proxyRequestUrl, proxyToken]);
+
+  const activeBlobState =
+    fetchAsBlob && blobState?.key === fetchKey ? blobState : undefined;
   const safeSrc = proxied
-    ? `/image-proxy?url=${encodeURIComponent(src)}`
+    ? fetchAsBlob
+      ? activeBlobState?.kind === 'loaded'
+        ? activeBlobState.objectUrl
+        : undefined
+      : proxyRequestUrl
     : !localPath && isSafeImageSrc(src, documentMode)
       ? src
       : undefined;
-  if (localPath || !safeSrc || failedSrc === src) {
+
+  if (fetchAsBlob && !activeBlobState) {
+    const loadingText = alt || t('common.loading');
+    return (
+      <span
+        className={styles.imageLoading}
+        role="img"
+        aria-label={loadingText}
+        aria-busy="true"
+        data-markdown-image-alt={alt || ''}
+        data-markdown-image-src={src}
+      >
+        {loadingText}
+      </span>
+    );
+  }
+
+  if (
+    localPath ||
+    !safeSrc ||
+    activeBlobState?.kind === 'failed' ||
+    failedSrc === safeSrc
+  ) {
     // The export builder rewrites remote images upstream, but urlTransform
     // passes https through and hidden copy sources render raw markdown in
     // document mode, so the chip itself must never echo src there. data:
@@ -1127,9 +1303,29 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
       alt={alt || ''}
       className={styles.image}
       data-markdown-image-src={documentMode ? undefined : src}
-      onError={documentMode ? undefined : () => setFailedSrc(src)}
+      onError={documentMode ? undefined : () => setFailedSrc(safeSrc)}
     />
   );
+}
+
+function DocumentMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const { t } = useI18n();
+  const localPath = isLocalFilePath(src);
+  const safeSrc = !localPath && isSafeImageSrc(src, true) ? src : undefined;
+  if (localPath || !safeSrc) {
+    const text = alt || t('common.failedToLoad');
+    return (
+      <span
+        className={styles.imageFallback}
+        role="img"
+        aria-label={alt || text}
+        data-markdown-image-alt={alt || ''}
+      >
+        {text}
+      </span>
+    );
+  }
+  return <img src={safeSrc} alt={alt || ''} className={styles.image} />;
 }
 
 /**
@@ -1216,7 +1412,10 @@ function createComponents(
     code: MarkdownCode,
     pre: MarkdownPre,
     a: MarkdownLink,
-    img: MarkdownImage,
+    img:
+      typeof __QWEN_HTML_EXPORT__ === 'undefined'
+        ? MarkdownImage
+        : DocumentMarkdownImage,
     sup: FootnoteSup,
     section: FootnoteSection,
     table({ children }: { children?: ReactNode }) {

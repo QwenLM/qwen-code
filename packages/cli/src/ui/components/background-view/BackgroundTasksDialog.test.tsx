@@ -549,6 +549,22 @@ describe('BackgroundTasksDialog', () => {
     }
   });
 
+  it('labels an MCP event subscription apart from a shell monitor', () => {
+    const h = setup([
+      monitorEntry({ monitorId: 'mon-1', description: 'watch app logs' }),
+      monitorEntry({
+        monitorId: 'sub-1',
+        description: 'new issues',
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      }),
+    ]);
+
+    h.call(() => h.probe.current!.actions.openDialog());
+
+    expect(h.lastFrame()).toContain('[monitor] watch app logs');
+    expect(h.lastFrame()).toContain('[mcp events] new issues');
+  });
+
   it('routes monitor cancel via monitorRegistry.cancel(monitorId)', () => {
     // Pin the monitor-cancel branch in `cancelSelected` — flipping it to
     // anything else (e.g. shell's `requestCancel`) would silently break,
@@ -1340,6 +1356,14 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('tail -f app.log');
     });
 
+    it('titles an MCP event subscription by its source', () => {
+      const f = openMonitorDetail({
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      } as Partial<DialogEntry>);
+      expect(f).toContain('MCP events › watch app logs');
+      expect(f).not.toContain('Monitor ›');
+    });
+
     it('renders pid when defined, omits when undefined', () => {
       expect(
         openMonitorDetail({ pid: 4242 } as Partial<DialogEntry>),
@@ -1424,6 +1448,31 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('memory consolidation');
       expect(f).toContain('reviewing 7 sessions');
     });
+
+    it.each([true, false])(
+      'only offers video download retry when allowed (%s)',
+      (canRetry) => {
+        const h = setup([
+          {
+            kind: 'video',
+            taskId: 'vid_1',
+            toolCallId: 'call',
+            sessionId: 's',
+            operation: 'text',
+            createdAt: 1,
+            startTime: 1,
+            status: 'failed',
+            phase: canRetry ? 'download_failed' : 'failed',
+            active: false,
+            canRetry,
+            outputs: [],
+          },
+        ]);
+        h.call(() => h.probe.current!.actions.openDialog());
+        h.call(() => h.probe.current!.actions.enterDetail());
+        expect(h.lastFrame()?.includes('/tasks retry vid_1')).toBe(canRetry);
+      },
+    );
 
     it('renders DreamDetailBody with sessions / progress / topics on detail view', () => {
       const h = setup([
@@ -1527,7 +1576,7 @@ describe('BackgroundTasksDialog', () => {
 
   // ── R2 #15: WorkflowDetailBody budget chip rendering ────────────────
 
-  function workflowEntry(overrides: Partial<WorkflowTask> = {}): DialogEntry {
+  function workflowEntry(overrides: Partial<WorkflowTask> = {}): WorkflowTask {
     const base = {
       id: 'wf_test1234',
       kind: 'workflow' as const,
@@ -1553,7 +1602,7 @@ describe('BackgroundTasksDialog', () => {
       script: '',
       isBackgrounded: true,
     };
-    return { ...base, ...overrides } as unknown as DialogEntry;
+    return { ...base, ...overrides } as unknown as WorkflowTask;
   }
 
   describe('WorkflowDetailBody budget chip (R2 #15)', () => {

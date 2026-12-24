@@ -16,6 +16,8 @@ import {
   ActivityIcon,
   AlertCircleIcon,
   ArrowLeftIcon,
+  CheckIcon,
+  CopyIcon,
   MessageSquareIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -27,6 +29,10 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
+import {
+  warnClipboardWriteFailure,
+  writeClipboardText,
+} from '../../utils/clipboard';
 import { extractErrorDetail } from '../../utils/errorDetail';
 import { workspaceLabel } from '../../utils/workspace';
 import { isSafeHref } from '../messages/Markdown';
@@ -98,6 +104,9 @@ const RECOVERY_REASONS = new Set([
   'watch_budget_recovered',
 ]);
 
+const SENDER_DENIED_REASONS = new Set(['sender_denied', 'group_sender_denied']);
+const COPY_FEEDBACK_MS = 1500;
+
 export function ChannelEventsPage({
   onClose,
   initialFocusRef,
@@ -145,7 +154,48 @@ export function ChannelEventsPage({
     () => initialChannel || ALL_CHANNELS,
   );
   const [type, setType] = useState<EventTypeFilter>('all');
+  const [copyState, setCopyState] = useState<{
+    key: string;
+    status: 'copied' | 'failed';
+  } | null>(null);
+  const copyTokenRef = useRef(0);
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
   const prevWorkspaceCwdRef = useRef<string | undefined>(workspaceCwd);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    copyTokenRef.current += 1;
+    window.clearTimeout(copyTimerRef.current);
+    setCopyState(null);
+  }, [workspaceCwd, channel, type]);
+
+  const handleCopyActor = useCallback(async (key: string, actor: string) => {
+    const token = ++copyTokenRef.current;
+    window.clearTimeout(copyTimerRef.current);
+    setCopyState(null);
+    try {
+      await writeClipboardText(actor);
+      if (!mountedRef.current || copyTokenRef.current !== token) return;
+      setCopyState({ key, status: 'copied' });
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current && copyTokenRef.current === token) {
+          setCopyState(null);
+        }
+      }, COPY_FEEDBACK_MS);
+    } catch (copyError: unknown) {
+      warnClipboardWriteFailure(copyError);
+      if (!mountedRef.current || copyTokenRef.current !== token) return;
+      setCopyState({ key, status: 'failed' });
+    }
+  }, []);
 
   useEffect(() => {
     if (prevWorkspaceCwdRef.current === workspaceCwd) return;
@@ -387,11 +437,22 @@ export function ChannelEventsPage({
                       targetUrl && isSafeHref(targetUrl)
                         ? targetUrl
                         : undefined;
+                    const rowKey = `${event.at}-${event.channel}-${index}`;
+                    const deniedActor =
+                      SENDER_DENIED_REASONS.has(event.reason ?? '') &&
+                      event.actor &&
+                      event.actor.trim().length > 0
+                        ? event.actor
+                        : undefined;
+                    const copyKey = deniedActor
+                      ? `${rowKey}:${deniedActor}`
+                      : undefined;
+                    const rowCopyState =
+                      copyKey && copyState?.key === copyKey
+                        ? copyState.status
+                        : undefined;
                     return (
-                      <li
-                        key={`${event.at}-${event.channel}-${index}`}
-                        className={styles.eventRow}
-                      >
+                      <li key={rowKey} className={styles.eventRow}>
                         <span className={styles.time}>
                           {Number.isNaN(at.getTime())
                             ? event.at
@@ -497,6 +558,41 @@ export function ChannelEventsPage({
                               })}
                             </span>
                           ) : null}
+                          {deniedActor && copyKey ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className={styles.sessionButton}
+                                data-copy-state={rowCopyState}
+                                aria-label={
+                                  rowCopyState === 'copied'
+                                    ? t('channelEvents.senderIdCopied')
+                                    : t('channelEvents.copySenderId')
+                                }
+                                title={
+                                  rowCopyState === 'copied'
+                                    ? t('channelEvents.senderIdCopied')
+                                    : t('channelEvents.copySenderId')
+                                }
+                                onClick={() =>
+                                  void handleCopyActor(copyKey, deniedActor)
+                                }
+                              >
+                                {rowCopyState === 'copied' ? (
+                                  <CheckIcon aria-hidden="true" />
+                                ) : (
+                                  <CopyIcon aria-hidden="true" />
+                                )}
+                              </Button>
+                              {rowCopyState === 'copied' ? (
+                                <span className="sr-only" role="status">
+                                  {t('channelEvents.senderIdCopied')}
+                                </span>
+                              ) : null}
+                            </>
+                          ) : null}
                           {event.sessionId ? (
                             <Button
                               variant="ghost"
@@ -527,6 +623,17 @@ export function ChannelEventsPage({
                             </Button>
                           ) : null}
                         </span>
+                        {rowCopyState === 'failed' && deniedActor ? (
+                          <span className={styles.copyError} role="status">
+                            {t('copy.failedFallback')}{' '}
+                            <code
+                              className={styles.copyFallbackValue}
+                              dir="ltr"
+                            >
+                              {deniedActor}
+                            </code>
+                          </span>
+                        ) : null}
                         {event.error ? (
                           <span className={styles.error}>{event.error}</span>
                         ) : null}

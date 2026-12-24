@@ -509,8 +509,6 @@ export function GitDialog({
           ) : (
             <GitHubPrsContent
               workspaceCwd={workspaceCwd}
-              gitCwd={gitCwd}
-              gitSessionId={gitSessionId}
               sessionId={sessionId}
               initialPrNumber={initialPrNumber}
               initialPrUrl={initialPrUrl}

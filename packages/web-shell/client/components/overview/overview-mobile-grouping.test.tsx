@@ -591,7 +591,14 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
   });
 
   it('localizes the mobile aggregate title through existing overview messages', () => {
-    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const language of [
+      'en',
+      'zh-CN',
+      'zh-TW',
+      'ru',
+      'ar',
+      'ja',
+    ] as const) {
       const t = getTranslator(language);
       mount(
         <I18nProvider language={language}>

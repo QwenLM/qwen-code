@@ -105,7 +105,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 - **Runtime 准备与认领截止时间。** 准入前的 Runtime 准备（`prepareRuntime`）保留独立的就绪超时窗口（`preparationTimeout`，超时报 `runtime_preparation_timeout`），并继续在 `attach` 之前执行，确保已取消或准备失败的 Turn 不占用认领槽位。纯 Pull 模式下，尚未提交的 Turn 在等待 warm 完成（或处于可重试 warm 退避）期间，每轮先复查 Turn 所有权（dispatch lease、属主与取消状态），再查询 `unclaimedDemandAgeMillis`——仅当 `harness_claim_requested_at` 已记录且当前没有活跃 pull holder 时返回其数据库时长。若存在未认领 demand 且按同一锚点 `max(TurnRecord.createdAt, demandSince) + claimDeadline` 计算的截止时间已到，Turn 立即以 `hosted_harness_capacity_unavailable` 失败且不取消共享 warm future，不再被 `preparationTimeout` 拖住。若尚未记录 demand、已有活跃 pull holder，或 `preparationTimeout` 到期时未认领 demand 仍在自己的窗口内，则仍报 `runtime_preparation_timeout`——绝不把 Runtime 准备超时当作没有 Harness 认领的证据。
 - 等待 churn 上限仍作为外层上限。
 - 其他调用方保持现有处理。wake recovery、决定、消息 / 子结果 / channel relay 和 automation 扫描器把该错误码当作没有终态的等待，因为它们的工作是持久的，有认领后就会继续。生命周期操作把它当作可自行消除的等待（§6）。Side query 以现有的中断结束（§7）。
-- Turn 在提交之前失败或被取消时，在结束它的同一个事务里清除该 Session 的 demand。候选按 demand 从旧到新处理，留下的 demand 会让 poller 去打开 Turn 已经结束的 Session，而较新的 Turn 则等到超时（#19580）。一个 Session 同时只有一个活动 Turn，等待同一 Session 的其他工作会在重试时重新记录 demand。已提交的 Turn 失败时保留 demand，因为它可能留下只有再次打开才能结清的状态。
+- Turn 在提交之前失败或被取消时，在结束它的同一个事务里清除该 Session 的 demand。候选按 demand 从旧到新处理，留下的 demand 会让 poller 去打开 Turn 已经结束的 Session，而较新的 Turn 则等到超时（#19580）。已为该 Turn 预留的认领仍留在 Session 上，但没有 demand 就不再计入 poller 的占用槽位，否则会一直占到 30 秒预留结束（#21906）。如果 poller 在 Turn 结束之前就把该 Session 读成了候选，它的认领会被拒绝，并继续处理下一个候选。一个 Session 同时只有一个活动 Turn，等待同一 Session 的其他工作会在重试时重新记录 demand。已提交的 Turn 失败时保留 demand，因为它可能留下只有再次打开才能结清的状态。
 - 截止时间必须长于部署补充容量所需的时间，在负载门槛中调整。
 - 公共 OpenAPI 合约没有枚举 Turn 错误码，所以新错误码不需要修改合约。README 与配置项一起说明它。
 

@@ -85,10 +85,15 @@ vi.mock('../config/settings-cache.js', async () => {
   };
 });
 
-vi.mock('../config/config.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../config/config.js')>()),
-  loadCliConfig: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/config/config.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >()),
+    loadCliConfig: vi.fn(),
+  }),
+);
 
 vi.mock('./session/Session.js', () => ({
   Session: vi.fn().mockImplementation((sessionId: string, config: Config) => ({
@@ -109,7 +114,7 @@ vi.mock('./session/Session.js', () => ({
 }));
 
 import { runAcpAgent } from './acpAgent.js';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 
 function makeMockConfig(cwd: string, sessionId: string) {
@@ -151,6 +156,7 @@ function makeMockConfig(cwd: string, sessionId: string) {
     setImageModel: vi.fn().mockResolvedValue(undefined),
     setFastModel: vi.fn(),
     setCompactionModel: vi.fn(),
+    setVisionModel: vi.fn(),
     getHookSystem: () => undefined,
     getDisableAllHooks: () => true,
     hasHooksForEvent: () => false,
@@ -203,6 +209,7 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
           experimental: {},
           fastModel: 'openai:qwen3-coder-flash',
           compactionModel: 'openai:qwen-plus',
+          visionModel: 'openai:qwen-vl',
         };
         return true;
       }),
@@ -235,9 +242,11 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
     expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(
       'openai:qwen-plus',
     );
+    expect(sessionConfig.setVisionModel).toHaveBeenCalledWith('openai:qwen-vl');
 
     bootstrapConfig.setFastModel.mockClear();
     bootstrapConfig.setCompactionModel.mockClear();
+    bootstrapConfig.setVisionModel.mockClear();
 
     const reloadResult = await agent.extMethod!(
       SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
@@ -253,6 +262,9 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
     expect(bootstrapConfig.setCompactionModel).toHaveBeenCalledWith(
       'openai:qwen-plus',
     );
+    expect(bootstrapConfig.setVisionModel).toHaveBeenCalledWith(
+      'openai:qwen-vl',
+    );
     expect(transport.reloadModelProvidersFromDisk).toHaveBeenCalledOnce();
 
     transport.close();
@@ -267,6 +279,7 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
         experimental: {},
         fastModel: 'openai:stale-flash',
         compactionModel: 'openai:stale-plus',
+        visionModel: 'openai:stale-vl',
       } as Record<string, unknown>,
       user: { path: join(cwd, 'user-settings.json'), settings: {} },
       isTrusted: true,
@@ -308,6 +321,7 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
 
     expect(sessionConfig.setFastModel).toHaveBeenCalledWith(undefined);
     expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(undefined);
+    expect(sessionConfig.setVisionModel).toHaveBeenCalledWith(undefined);
 
     transport.close();
     await agentPromise;

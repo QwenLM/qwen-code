@@ -307,6 +307,12 @@ function scoreDocument(
     if (useStructuredMetadata && usageScenarios.includes(token)) {
       lexicalScore += 3;
     }
+    // In structured mode, exclude CJK bigrams from body scoring as noise
+    // suppression: overlapping two-character bigrams collide frequently across
+    // body snippets and can otherwise flood lexical candidates or outscore
+    // validated metadata matches. Legacy mode retains CJK body scoring because
+    // files may lack structured metadata; structured sessions still have
+    // explicit-keyword CJK body fallback via `search_memory`.
     const cjkBigram = CJK_BIGRAM.test(token);
     if ((!useStructuredMetadata || !cjkBigram) && body.includes(token)) {
       lexicalScore += 1;

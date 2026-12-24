@@ -6,7 +6,7 @@
 # and keep using your existing `qwen` command.
 #
 # Usage:
-#   install-bun-aot-preview.sh --tag v0.30.8-preview.0 [--target TARGET] [--dir DIR]
+#   install-bun-aot-preview.sh --tag bun-aot-preview-v0.30.8 [--target TARGET] [--dir DIR]
 #   install-bun-aot-preview.sh --archive FILE [--sha256 HEX] [--target TARGET] [--dir DIR]
 #   install-bun-aot-preview.sh --rollback [--dir DIR]
 
@@ -26,12 +26,13 @@ into a separate directory without modifying PATH, shell profiles, or your
 existing Node.js installation.
 
 Options:
-  --tag TAG        Release tag, e.g. v0.30.8-preview.0. Required unless
-                   --archive or --rollback.
-  --target TARGET  linux-x64 | darwin-arm64. Defaults to, and must match, the
-                   current platform: the preview is activated and smoke-tested
-                   here. Public preview targets Linux x64 glibc; macOS arm64 is
-                   for local qualification. Windows remains on Node.js.
+  --tag TAG        Release tag, e.g. bun-aot-preview-v0.30.8 or
+                   v0.30.8-preview.0. Required unless --archive or --rollback.
+  --target TARGET  linux-x64 | linux-arm64 | darwin-arm64. Defaults to, and
+                   must match, the current platform: the preview is activated
+                   and smoke-tested here. Opt-in previews cover Linux x64,
+                   Linux arm64 (glibc), and signed/notarized macOS arm64.
+                   Windows remains on Node.js.
   --dir DIR        Install directory. Defaults to ~/.qwen-aot-preview.
   --archive FILE   Install a local archive instead of downloading one.
   --sha256 HEX     Verify --archive against this 64-char SHA-256 hex digest.
@@ -276,10 +277,10 @@ if [ "${rollback}" -eq 1 ]; then
     [ -z "${tag}" ] && [ -z "${archive}" ] && [ -z "${expected_sha256}" ] && [ -z "${target}" ] ||
         fail "--rollback cannot be combined with --tag, --archive, --sha256, or --target"
     case "${host_target}" in
-        linux-x64 | darwin-arm64) ;;
-        *) fail "unsupported platform: ${host_os} ${host_arch} (--rollback restores a preview built for linux-x64 or darwin-arm64; keep using the Node.js CLI)" ;;
+        linux-x64 | linux-arm64 | darwin-arm64) ;;
+        *) fail "unsupported platform: ${host_os} ${host_arch} (--rollback restores a preview built for linux-x64, linux-arm64, or darwin-arm64; keep using the Node.js CLI)" ;;
     esac
-    if [ "${host_os}" = "Linux" ] && [ "${host_target}" = "linux-x64" ]; then
+    if [ "${host_os}" = "Linux" ]; then
         check_linux_glibc
     fi
     acquire_lock
@@ -330,36 +331,62 @@ if [ -n "${expected_sha256}" ]; then
     [ "${#expected_sha256}" -eq 64 ] || fail "--sha256 must be a 64-character hex digest"
 fi
 
-case "${tag}" in
-    v[0-9A-Za-z.-]*) ;;
-    *) [ -n "${archive}" ] || fail "--tag must look like v0.30.8-preview.0 (required unless --archive)" ;;
-esac
+tag_shape="--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+matches() { printf '%s' "$1" | grep -qE -- "$2"; }
+
+# Contract shared with .github/workflows/bun-aot-preview-release.yml: a tag is
+# bun-aot-preview-v<version>[-r<revision>], and <version> never ends in
+# -r<digits> because that suffix is reserved for the revision. Without the
+# reservation one tag would have two readings.
+expected_version=""
+if [ -n "${tag}" ]; then
+    case "${tag}" in
+        *[!0-9A-Za-z.-]* | *..*)
+            fail "${tag_shape}"
+            ;;
+        bun-aot-preview-v*)
+            expected_version="${tag#bun-aot-preview-v}"
+            if matches "${expected_version}" '-r[1-9][0-9]*$'; then
+                expected_version="${expected_version%-r*}"
+            fi
+            matches "${expected_version}" '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
+                fail "${tag_shape}"
+            if matches "${expected_version}" '-r[0-9]*$'; then
+                fail "--tag revision suffix must be a positive integer (e.g. -r2), and a package version must not end in -r<digits>"
+            fi
+            ;;
+        v[0-9]*)
+            expected_version="${tag#v}"
+            ;;
+        *)
+            fail "${tag_shape}"
+            ;;
+    esac
+elif [ -z "${archive}" ]; then
+    fail "${tag_shape}"
+fi
 
 if [ -z "${target}" ]; then
     [ -n "${host_os_norm}" ] ||
-        fail "unsupported platform: ${host_os} (Bun AOT preview supports Linux x64 glibc and local macOS arm64; keep using the Node.js CLI)"
+        fail "unsupported platform: ${host_os} (Bun AOT preview supports Linux x64/arm64 glibc and local macOS arm64; keep using the Node.js CLI)"
     [ -n "${host_arch_norm}" ] ||
-        fail "unsupported architecture: ${host_arch} (Bun AOT preview supports linux-x64 and darwin-arm64; keep using the Node.js CLI)"
+        fail "unsupported architecture: ${host_arch} (Bun AOT preview supports linux-x64, linux-arm64, and darwin-arm64; keep using the Node.js CLI)"
     target="${host_target}"
 fi
 
 case "${target}" in
-    linux-x64 | darwin-arm64) ;;
-    *) fail "unsupported --target: ${target} (Bun AOT preview supports linux-x64 and darwin-arm64; keep using the Node.js CLI)" ;;
+    linux-x64 | linux-arm64 | darwin-arm64) ;;
+    *) fail "unsupported --target: ${target} (Bun AOT preview supports linux-x64, linux-arm64, and darwin-arm64; keep using the Node.js CLI)" ;;
 esac
 
 [ "${target}" = "${host_target}" ] ||
     fail "--target ${target} does not match this host (${host_target:-unknown}); the preview is activated and smoke-tested locally, so install the archive built for this platform"
 
-if [ "${host_os}" = "Linux" ] && [ "${target}" = "linux-x64" ]; then
+if [ "${host_os}" = "Linux" ]; then
     check_linux_glibc
 fi
 
 archive_name="qwen-code-${target}-bun-aot-preview.tar.gz"
-expected_version=""
-if [ -n "${tag}" ]; then
-    expected_version="${tag#v}"
-fi
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then

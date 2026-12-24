@@ -1,0 +1,861 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import { getDaemonToken } from '../../../config/daemon';
+import { createDaemonRestRequest } from '../../../daemon/rest-request.js';
+import { Badge } from '../../ui/badge';
+import { Button } from '../../ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '../../ui/card';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '../../ui/collapsible';
+import { Input } from '../../ui/input';
+import {
+  formatWorkerGatewayError,
+  useComputeNodesMessages,
+  type ComputeNodesMessages,
+} from './compute-nodes-messages';
+import {
+  createWorkerGatewayClient,
+  formatCapacityBytes,
+  isCandidateEligible,
+  isWorkerGatewayClientError,
+  type PersonalWorkspaceRecord,
+  type PlacementPreviewCandidate,
+  type PlacementPreviewResponse,
+  type WorkerGatewayClient,
+  type WorkerGatewayNode,
+  type WorkerGatewayRequester,
+} from './worker-gateway-client';
+import { WorkerPairingDialog } from './WorkerPairingDialog';
+import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
+
+export interface RemoteComputeNodesCardProps {
+  readonly client?: WorkerGatewayClient;
+  readonly request?: WorkerGatewayRequester;
+  readonly baseUrl?: string;
+  readonly gatewayOrigin?: string;
+  readonly refreshKey?: number;
+  readonly alwaysVisible?: boolean;
+  readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
+}
+
+type NodeDisplayState = 'ONLINE' | 'DRAINING' | 'OFFLINE' | 'REVOKED';
+
+function resolveNodeDisplayState(node: WorkerGatewayNode): NodeDisplayState {
+  if (node.status === 'REVOKED') return 'REVOKED';
+  if (node.draining === true) return 'DRAINING';
+  if (node.online || node.onlineState === 'ONLINE') return 'ONLINE';
+  return 'OFFLINE';
+}
+
+function nodeBadgeVariant(
+  state: NodeDisplayState,
+): 'default' | 'secondary' | 'destructive' | 'outline' {
+  if (state === 'ONLINE') return 'default';
+  if (state === 'DRAINING') return 'secondary';
+  if (state === 'OFFLINE') return 'destructive';
+  return 'outline';
+}
+
+function nodeStateLabel(
+  state: NodeDisplayState,
+  copy: ComputeNodesMessages,
+): string {
+  switch (state) {
+    case 'ONLINE':
+      return copy.statusOnline;
+    case 'DRAINING':
+      return copy.statusDraining;
+    case 'OFFLINE':
+      return copy.statusOffline;
+    default:
+      return copy.statusRevoked;
+  }
+}
+
+function buildCapacityParts(
+  node: WorkerGatewayNode,
+  copy: ComputeNodesMessages,
+): string[] {
+  const parts: string[] = [];
+  if (typeof node.cpuCores === 'number' && Number.isFinite(node.cpuCores)) {
+    parts.push(`${node.cpuCores}c`);
+  }
+  const freeRam = formatCapacityBytes(node.memoryFreeBytes);
+  if (freeRam) parts.push(`${freeRam} RAM`);
+  const freeDisk = formatCapacityBytes(node.diskFreeBytes);
+  if (freeDisk) parts.push(`${freeDisk} disk`);
+  if (typeof node.maxSessions === 'number' && node.maxSessions > 0) {
+    parts.push(copy.capacitySessions(node.activeSessions, node.maxSessions));
+  }
+  if (typeof node.maxTurns === 'number' && node.maxTurns > 0) {
+    parts.push(copy.capacityTurns(node.activeTurns, node.maxTurns));
+  }
+  if (typeof node.weight === 'number' && Number.isFinite(node.weight)) {
+    parts.push(copy.capacityWeight(node.weight));
+  }
+  return parts;
+}
+
+function buildCandidateMetrics(
+  candidate: PlacementPreviewCandidate,
+  copy: ComputeNodesMessages,
+): string[] {
+  const parts: string[] = [];
+  if (typeof candidate.maxSessions === 'number' && candidate.maxSessions > 0) {
+    parts.push(
+      copy.capacitySessions(candidate.activeSessions, candidate.maxSessions),
+    );
+  }
+  if (typeof candidate.maxTurns === 'number' && candidate.maxTurns > 0) {
+    parts.push(copy.capacityTurns(candidate.activeTurns, candidate.maxTurns));
+  }
+  if (typeof candidate.cpuCores === 'number') {
+    parts.push(`${candidate.cpuCores}c`);
+  }
+  const freeRam = formatCapacityBytes(candidate.memoryFreeBytes);
+  if (freeRam) parts.push(`${freeRam} RAM`);
+  if (typeof candidate.weight === 'number') {
+    parts.push(copy.capacityWeight(candidate.weight));
+  }
+  return parts;
+}
+
+export const RemoteComputeNodesCard = React.forwardRef<
+  HTMLDivElement,
+  RemoteComputeNodesCardProps
+>(function RemoteComputeNodesCard(props, ref) {
+  if (props.client || props.request || props.baseUrl !== undefined) {
+    return <RemoteComputeNodesDirectCard ref={ref} {...props} />;
+  }
+  return <RemoteComputeNodesDaemonCard ref={ref} {...props} />;
+});
+
+const RemoteComputeNodesDirectCard = React.forwardRef<
+  HTMLDivElement,
+  RemoteComputeNodesCardProps
+>(function RemoteComputeNodesDirectCard(
+  {
+    client: injectedClient,
+    request,
+    baseUrl,
+    gatewayOrigin,
+    refreshKey = 0,
+    alwaysVisible = false,
+    onWorkspaceCreated,
+  },
+  ref,
+) {
+  const client = useMemo(
+    () =>
+      injectedClient ??
+      createWorkerGatewayClient({
+        baseUrl,
+        request,
+      }),
+    [injectedClient, baseUrl, request],
+  );
+  const resolvedOrigin =
+    gatewayOrigin ??
+    (baseUrl ||
+      (typeof window !== 'undefined' ? window.location.origin : undefined));
+  return (
+    <RemoteComputeNodesCardBody
+      ref={ref}
+      client={client}
+      gatewayOrigin={resolvedOrigin}
+      refreshKey={refreshKey}
+      alwaysVisible={alwaysVisible}
+      onWorkspaceCreated={onWorkspaceCreated}
+    />
+  );
+});
+
+const RemoteComputeNodesDaemonCard = React.forwardRef<
+  HTMLDivElement,
+  RemoteComputeNodesCardProps
+>(function RemoteComputeNodesDaemonCard(
+  { gatewayOrigin, refreshKey = 0, alwaysVisible = false, onWorkspaceCreated },
+  ref,
+) {
+  const workspace = useWorkspace();
+  const daemonClient = (workspace as { client?: DaemonClient }).client;
+  const requester = useMemo(
+    () =>
+      createDaemonRestRequest(
+        workspace.baseUrl,
+        workspace.token || getDaemonToken(),
+        daemonClient,
+      ),
+    [workspace.baseUrl, workspace.token, daemonClient],
+  );
+  const client = useMemo(
+    () => createWorkerGatewayClient({ request: requester }),
+    [requester],
+  );
+  const resolvedOrigin =
+    gatewayOrigin ??
+    (workspace.baseUrl ||
+      (typeof window !== 'undefined' ? window.location.origin : undefined));
+
+  return (
+    <RemoteComputeNodesCardBody
+      ref={ref}
+      client={client}
+      gatewayOrigin={resolvedOrigin}
+      refreshKey={refreshKey}
+      alwaysVisible={alwaysVisible}
+      onWorkspaceCreated={onWorkspaceCreated}
+    />
+  );
+});
+
+interface RemoteComputeNodesCardBodyProps {
+  readonly client: WorkerGatewayClient;
+  readonly gatewayOrigin?: string;
+  readonly refreshKey: number;
+  readonly alwaysVisible: boolean;
+  readonly onWorkspaceCreated?: (workspace: PersonalWorkspaceRecord) => void;
+}
+
+const RemoteComputeNodesCardBody = React.forwardRef<
+  HTMLDivElement,
+  RemoteComputeNodesCardBodyProps
+>(function RemoteComputeNodesCardBody(
+  { client, gatewayOrigin, refreshKey, alwaysVisible, onWorkspaceCreated },
+  ref,
+) {
+  const copy = useComputeNodesMessages();
+  const [supported, setSupported] = useState<boolean | null>(
+    alwaysVisible ? true : null,
+  );
+  const [nodes, setNodes] = useState<readonly WorkerGatewayNode[]>([]);
+  const [workspaces, setWorkspaces] = useState<
+    readonly PersonalWorkspaceRecord[]
+  >([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<{
+    nodeId: string;
+    kind: 'probe' | 'drain' | 'enable' | 'remove';
+  } | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+
+  // Dialog states
+  const [pairingOpen, setPairingOpen] = useState(false);
+  const [bindNode, setBindNode] = useState<WorkerGatewayNode | null>(null);
+
+  // Collapsible placement preview state
+  const [placementOpen, setPlacementOpen] = useState(false);
+  const [placementWorkspaceId, setPlacementWorkspaceId] = useState('');
+  const [placementCapabilities, setPlacementCapabilities] = useState('');
+  const [placementBusy, setPlacementBusy] = useState(false);
+  const [placementUnsupported, setPlacementUnsupported] = useState(false);
+  const [placementError, setPlacementError] = useState<string | null>(null);
+  const [placementResult, setPlacementResult] =
+    useState<PlacementPreviewResponse | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const supportedRef = useRef(supported);
+  supportedRef.current = supported;
+
+  const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    setError(null);
+    try {
+      const nodeResult = await client.listNodes({ signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (!nodeResult.supported) {
+        setSupported(false);
+        setNodes([]);
+        setWorkspaces([]);
+        return;
+      }
+      setSupported(true);
+      setNodes(nodeResult.nodes);
+
+      try {
+        const wsResult = await client.listWorkspaces(controller.signal);
+        if (!controller.signal.aborted && wsResult.supported) {
+          setWorkspaces(wsResult.workspaces);
+        }
+      } catch {
+        // Workspaces list is supplemental; keep nodes visible if unavailable.
+      }
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+        setSupported(false);
+        setNodes([]);
+        return;
+      }
+      const knownGatewayError =
+        isWorkerGatewayClientError(failure) &&
+        failure.code !== 'network_error' &&
+        !failure.code.startsWith('http_');
+      if (alwaysVisible || supportedRef.current === true || knownGatewayError) {
+        setSupported(true);
+        setError(formatWorkerGatewayError(failure, copy, copy.loadFailed));
+      } else {
+        setSupported(false);
+      }
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [client, copy, alwaysVisible]);
+
+  useEffect(() => {
+    void loadData();
+    return () => abortRef.current?.abort();
+  }, [loadData, refreshKey]);
+
+  const updateSingleNode = useCallback((updated: WorkerGatewayNode) => {
+    setNodes((prev) =>
+      prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
+    );
+  }, []);
+
+  const handleProbe = async (nodeId: string) => {
+    setBusyAction({ nodeId, kind: 'probe' });
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = await client.probeNode(nodeId);
+      updateSingleNode(updated);
+    } catch (failure) {
+      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+        setNotice(copy.nodeActionUnsupported(copy.probe));
+      } else {
+        setError(formatWorkerGatewayError(failure, copy));
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleDrain = async (node: WorkerGatewayNode) => {
+    const isDraining = node.draining === true;
+    const actionKind = isDraining ? 'enable' : 'drain';
+    setBusyAction({ nodeId: node.nodeId, kind: actionKind });
+    setError(null);
+    setNotice(null);
+    try {
+      const updated = isDraining
+        ? await client.enableNode(node.nodeId)
+        : await client.drainNode(node.nodeId);
+      updateSingleNode(updated);
+    } catch (failure) {
+      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+        setNotice(
+          copy.nodeActionUnsupported(isDraining ? copy.enable : copy.drain),
+        );
+      } else {
+        setError(formatWorkerGatewayError(failure, copy));
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemove = async (nodeId: string) => {
+    setBusyAction({ nodeId, kind: 'remove' });
+    setError(null);
+    setNotice(null);
+    try {
+      await client.removeNode(nodeId);
+      setNodes((prev) => prev.filter((item) => item.nodeId !== nodeId));
+      setConfirmRemoveId((current) => (current === nodeId ? null : current));
+    } catch (failure) {
+      setError(formatWorkerGatewayError(failure, copy));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePreviewPlacement = async () => {
+    setPlacementBusy(true);
+    setPlacementError(null);
+    setPlacementUnsupported(false);
+    const caps = placementCapabilities
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    try {
+      const result = await client.previewPlacement({
+        ...(placementWorkspaceId.trim()
+          ? { workspaceId: placementWorkspaceId.trim() }
+          : {}),
+        ...(caps.length > 0 ? { requiredCapabilities: caps } : {}),
+      });
+      setPlacementResult(result);
+    } catch (failure) {
+      setPlacementResult(null);
+      if (isWorkerGatewayClientError(failure) && failure.isUnsupported) {
+        setPlacementUnsupported(true);
+      } else {
+        setPlacementError(formatWorkerGatewayError(failure, copy));
+      }
+    } finally {
+      setPlacementBusy(false);
+    }
+  };
+
+  if (supported !== true) {
+    return null;
+  }
+
+  const onlineCount = nodes.filter(
+    (node) => resolveNodeDisplayState(node) === 'ONLINE',
+  ).length;
+  const drainingCount = nodes.filter(
+    (node) => resolveNodeDisplayState(node) === 'DRAINING',
+  ).length;
+
+  return (
+    <div
+      ref={ref}
+      data-remote-compute-nodes="true"
+      data-testid="remote-compute-nodes-card"
+      className="mt-3"
+    >
+      <Card size="sm" className="border-border bg-card text-card-foreground">
+        <CardHeader className="flex flex-col gap-2 pb-2 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle className="text-sm font-semibold">
+                {copy.title}
+              </CardTitle>
+              {nodes.length > 0 && (
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {copy.summaryCounts(onlineCount, nodes.length, drainingCount)}
+                </span>
+              )}
+            </div>
+            <CardDescription className="text-xs text-muted-foreground">
+              {copy.subtitle}
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loading}
+              onClick={() => void loadData()}
+            >
+              {loading ? copy.refreshing : copy.refresh}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setPairingOpen(true)}
+            >
+              {copy.pairDevice}
+            </Button>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-3 pt-0">
+          {error && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+            >
+              {error}
+            </p>
+          )}
+
+          {notice && (
+            <p
+              role="status"
+              data-testid="compute-nodes-notice"
+              className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground"
+            >
+              {notice}
+            </p>
+          )}
+
+          {loading && nodes.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{copy.loading}</p>
+          ) : nodes.length === 0 ? (
+            <p className="text-xs text-muted-foreground">{copy.empty}</p>
+          ) : (
+            <div className="divide-y divide-border rounded-md border border-border">
+              {nodes.map((node) => {
+                const state = resolveNodeDisplayState(node);
+                const isBusy = busyAction?.nodeId === node.nodeId;
+                const isRevoked = state === 'REVOKED';
+                const canBind = state === 'ONLINE';
+                const isConfirmingRemove = confirmRemoveId === node.nodeId;
+                const capacityParts = buildCapacityParts(node, copy);
+                const metaParts = [
+                  node.platform || null,
+                  node.clientVersion ? `v${node.clientVersion}` : null,
+                ].filter((value): value is string => Boolean(value));
+
+                return (
+                  <div
+                    key={node.nodeId}
+                    data-testid={`compute-node-row-${node.nodeId}`}
+                    className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-start sm:justify-between"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="max-w-full truncate text-xs font-medium text-foreground">
+                          {node.displayName}
+                        </span>
+                        <code className="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                          {node.nodeId}
+                        </code>
+                        <Badge variant={nodeBadgeVariant(state)}>
+                          {nodeStateLabel(state, copy)}
+                        </Badge>
+                        {metaParts.length > 0 && (
+                          <span className="text-xs text-muted-foreground">
+                            {metaParts.join(' · ')}
+                          </span>
+                        )}
+                      </div>
+
+                      {capacityParts.length > 0 ? (
+                        <div
+                          data-testid={`compute-node-capacity-${node.nodeId}`}
+                          className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums"
+                        >
+                          {capacityParts.map((part, idx) => (
+                            <span key={part}>
+                              {idx > 0 ? `· ${part}` : part}
+                            </span>
+                          ))}
+                        </div>
+                      ) : node.allowedRoots.length > 0 ? (
+                        <p className="break-all text-xs text-muted-foreground">
+                          {copy.allowedRootsLabel(node.allowedRoots)}
+                        </p>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">
+                          {copy.noCapacityReported}
+                        </p>
+                      )}
+
+                      {capacityParts.length > 0 &&
+                        node.allowedRoots.length > 0 && (
+                          <p className="break-all text-xs text-muted-foreground">
+                            {copy.allowedRootsLabel(node.allowedRoots)}
+                          </p>
+                        )}
+                    </div>
+
+                    {!isRevoked && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => void handleProbe(node.nodeId)}
+                        >
+                          {isBusy && busyAction?.kind === 'probe'
+                            ? copy.probing
+                            : copy.probe}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => void handleToggleDrain(node)}
+                        >
+                          {isBusy && busyAction?.kind === 'drain'
+                            ? copy.drainingAction
+                            : isBusy && busyAction?.kind === 'enable'
+                              ? copy.enablingAction
+                              : node.draining
+                                ? copy.enable
+                                : copy.drain}
+                        </Button>
+                        {canBind && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => setBindNode(node)}
+                          >
+                            {copy.bindWorkspace}
+                          </Button>
+                        )}
+                        {isConfirmingRemove ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={isBusy}
+                              onClick={() => void handleRemove(node.nodeId)}
+                            >
+                              {copy.confirmRemove}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={isBusy}
+                              onClick={() => setConfirmRemoveId(null)}
+                            >
+                              {copy.cancel}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={isBusy}
+                            onClick={() => setConfirmRemoveId(node.nodeId)}
+                          >
+                            {copy.remove}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {workspaces.length > 0 && (
+            <div
+              data-testid="bound-external-workspaces"
+              className="space-y-1.5"
+            >
+              <div className="text-xs font-medium text-foreground">
+                {copy.workspacesTitle(workspaces.length)}
+              </div>
+              <div className="divide-y divide-border rounded-md border border-border">
+                {workspaces.map((ws) => (
+                  <div
+                    key={ws.workspaceId}
+                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-foreground">
+                        {ws.displayName}
+                      </span>
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono text-muted-foreground">
+                        {ws.nodeId}
+                      </code>
+                      <Badge variant="outline">
+                        {ws.isolationClass === 'workspace'
+                          ? copy.workspaceIsolationWorkspace
+                          : copy.workspaceIsolationSession}
+                      </Badge>
+                    </div>
+                    <span className="min-w-0 break-all font-mono text-muted-foreground">
+                      {ws.canonicalRoot}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <Collapsible open={placementOpen} onOpenChange={setPlacementOpen}>
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="placement-preview-toggle"
+                className="h-7 gap-1 px-2 text-xs text-muted-foreground"
+              >
+                {placementOpen ? (
+                  <ChevronDownIcon className="size-3.5" />
+                ) : (
+                  <ChevronRightIcon className="size-3.5" />
+                )}
+                <span>{copy.placementTitle}</span>
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent
+              data-testid="placement-preview-panel"
+              className="mt-2 space-y-2.5 rounded-md border border-border p-2.5"
+            >
+              <p className="text-xs text-muted-foreground">
+                {copy.placementDescription}
+              </p>
+              <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <Input
+                  value={placementWorkspaceId}
+                  onChange={(event) =>
+                    setPlacementWorkspaceId(event.target.value)
+                  }
+                  placeholder={copy.placementWorkspacePlaceholder}
+                  aria-label={copy.placementWorkspacePlaceholder}
+                  className="h-8 min-w-0 flex-1 text-xs sm:max-w-xs"
+                />
+                <Input
+                  value={placementCapabilities}
+                  onChange={(event) =>
+                    setPlacementCapabilities(event.target.value)
+                  }
+                  placeholder={copy.placementCapabilitiesPlaceholder}
+                  aria-label={copy.placementCapabilitiesPlaceholder}
+                  className="h-8 min-w-0 flex-1 text-xs sm:max-w-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={placementBusy}
+                  onClick={() => void handlePreviewPlacement()}
+                >
+                  {placementBusy
+                    ? copy.placementPreviewing
+                    : copy.placementPreviewButton}
+                </Button>
+              </div>
+
+              {placementUnsupported && (
+                <p
+                  role="status"
+                  data-testid="placement-preview-unsupported"
+                  className="rounded border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground"
+                >
+                  {copy.placementUnsupported}
+                </p>
+              )}
+
+              {placementError && (
+                <p
+                  role="alert"
+                  className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                >
+                  {placementError}
+                </p>
+              )}
+
+              {placementResult && (
+                <div
+                  data-testid="placement-preview-result"
+                  className="space-y-1.5 rounded border border-border bg-muted/30 p-2.5 text-xs"
+                >
+                  <div className="font-medium text-foreground">
+                    {placementResult.selectedNodeId
+                      ? copy.placementSelected(placementResult.selectedNodeId)
+                      : copy.placementNoSelection}
+                  </div>
+                  {placementResult.candidates.length === 0 ? (
+                    <p className="text-muted-foreground">
+                      {copy.placementEmptyCandidates}
+                    </p>
+                  ) : (
+                    <div className="space-y-1 text-muted-foreground">
+                      {placementResult.candidates.map((candidate) => {
+                        const eligible = isCandidateEligible(candidate);
+                        const metrics = buildCandidateMetrics(candidate, copy);
+                        const isSelected =
+                          placementResult.selectedNodeId === candidate.nodeId;
+                        return (
+                          <div
+                            key={candidate.nodeId}
+                            data-testid={`placement-candidate-${candidate.nodeId}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded bg-background/60 px-2 py-1"
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              <code className="font-mono text-foreground">
+                                {candidate.nodeId}
+                              </code>
+                              {candidate.displayName && (
+                                <span className="truncate">
+                                  {candidate.displayName}
+                                </span>
+                              )}
+                              {isSelected && (
+                                <Badge variant="default">
+                                  {copy.placementSelectedTag}
+                                </Badge>
+                              )}
+                              {metrics.length > 0 && (
+                                <span className="tabular-nums">
+                                  {metrics.join(' · ')}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={
+                                eligible
+                                  ? 'font-medium text-foreground tabular-nums'
+                                  : 'text-destructive'
+                              }
+                            >
+                              {eligible
+                                ? copy.placementScore(candidate.score ?? 0)
+                                : copy.placementIneligible(
+                                    candidate.ineligibleReason ?? 'unavailable',
+                                  )}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+        </CardContent>
+      </Card>
+
+      <WorkerPairingDialog
+        open={pairingOpen}
+        onOpenChange={setPairingOpen}
+        client={client}
+        gatewayOrigin={gatewayOrigin}
+        onPairingChanged={() => {
+          void loadData();
+        }}
+      />
+
+      <WorkerWorkspaceBindDialog
+        open={bindNode !== null}
+        onOpenChange={(next) => {
+          if (!next) setBindNode(null);
+        }}
+        node={bindNode}
+        client={client}
+        onWorkspaceCreated={(workspace) => {
+          setWorkspaces((prev) => [
+            workspace,
+            ...prev.filter(
+              (item) => item.workspaceId !== workspace.workspaceId,
+            ),
+          ]);
+          onWorkspaceCreated?.(workspace);
+        }}
+      />
+    </div>
+  );
+});

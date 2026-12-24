@@ -19,7 +19,7 @@ describe('classify-web-shell-smoke', () => {
       'packages/sdk-typescript/src/client.ts',
       'packages/channels/github/src/index.ts',
       'packages/serve/src/support/runtime/workspace-remember-errors.ts',
-      'packages/cli/src/serve/mcp-app-sandbox.ts',
+      'packages/serve/src/mcp-app-sandbox.ts',
       'packages/cli/src/ui/utils/export/formatters/html.ts',
       'integration-tests/chat-transcript-document.test.ts',
       'integration-tests/document-export-budget.ts',

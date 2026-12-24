@@ -57,14 +57,19 @@ public final class JdbcToolExecutionRepository
     private final JdbcToolExecutionPhaseTimings phaseTimings;
 
     public JdbcToolExecutionRepository(DataSource dataSource) {
-        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
-        this.holds = new JdbcToolExecutionHolds(this.dataSource);
-        this.phaseTimings = new JdbcToolExecutionPhaseTimings(this.dataSource);
+        this(dataSource, null, true);
     }
 
     public JdbcToolExecutionRepository(
             DataSource dataSource, JdbcRuntimeBindingRepository csiBindings) {
-        this(dataSource);
+        this(dataSource, csiBindings, true);
+    }
+
+    public JdbcToolExecutionRepository(DataSource dataSource,
+            JdbcRuntimeBindingRepository csiBindings, boolean phaseTimingsPersistenceEnabled) {
+        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this.holds = new JdbcToolExecutionHolds(this.dataSource);
+        this.phaseTimings = new JdbcToolExecutionPhaseTimings(this.dataSource, phaseTimingsPersistenceEnabled);
     }
 
     static void abandonByBinding(Connection connection, RuntimeBindingRecord binding)
@@ -727,6 +732,35 @@ public final class JdbcToolExecutionRepository
         }
         return JdbcRepositorySupport.read(dataSource, connection ->
                 hasActiveByBinding(connection, id, runtimeGeneration));
+    }
+
+    @Override
+    public boolean hasActiveNonTerminalByBinding(String bindingId,
+            long runtimeGeneration) {
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
+        if (runtimeGeneration <= 0) {
+            throw new IllegalArgumentException(
+                    "runtimeGeneration must be positive");
+        }
+        String sql = "SELECT binding_id FROM ma_tool_execution "
+                + "WHERE binding_id = ? AND runtime_generation = ? "
+                + "AND execution_state NOT IN ('SETTLED', 'ABANDONED') "
+                + "AND NOT (execution_state = 'PREPARED'"
+                + " AND execution_call_id LIKE 'terminal-attach:%:process')";
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                JdbcRepositorySupport.setIdentity(statement, 1, id);
+                statement.setLong(2, runtimeGeneration);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        if (id.equals(result.getString("binding_id"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        });
     }
 
     @Override
