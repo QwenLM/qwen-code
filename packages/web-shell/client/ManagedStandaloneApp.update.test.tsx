@@ -395,4 +395,63 @@ describe('ManagedStandaloneApp local self-update integration (--managed-only)', 
     await flush();
     expect(host.querySelector('[data-managed-local-update-error]')).toBeNull();
   });
+
+  it('moves focus to the update button before dismissing the error alert', async () => {
+    const readyStatus = {
+      state: 'ready',
+      currentVersion: '0.31.0',
+      latestVersion: '0.32.0',
+      canInstall: true,
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        if (input.endsWith('/managed/boot')) {
+          return Response.json({ ...BOOT, localUpdateAvailable: true });
+        }
+        if (input.endsWith('/daemon/update/restart')) {
+          return Response.json(
+            { error: 'Launcher verification failed' },
+            { status: 500 },
+          );
+        }
+        if (input.endsWith('/daemon/update')) {
+          return Response.json(readyStatus);
+        }
+        throw new Error(`Unexpected fetch: ${input}`);
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <ManagedStandaloneApp daemonToken="local-token">
+          {() => null}
+        </ManagedStandaloneApp>,
+      );
+    });
+    await flush();
+    const updateBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-update]',
+    );
+    expect(updateBtn).not.toBeNull();
+
+    await act(async () => {
+      updateBtn!.click();
+    });
+    await flush();
+    expect(
+      host.querySelector('[data-managed-local-update-error]'),
+    ).not.toBeNull();
+
+    const dismissBtn = host.querySelector<HTMLButtonElement>(
+      '[data-managed-local-update-error] button',
+    );
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => {
+      dismissBtn!.click();
+    });
+    await flush();
+    expect(host.querySelector('[data-managed-local-update-error]')).toBeNull();
+    expect(document.activeElement).toBe(updateBtn);
+  });
 });

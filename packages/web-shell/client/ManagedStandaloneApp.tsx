@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -109,9 +110,17 @@ function ManagedLocalUpdateSlot({
 }) {
   const { t } = useI18n();
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setErrorMessage(null);
   }, [client]);
+  const dismissError = useCallback(() => {
+    const anchor =
+      slotRef.current?.querySelector<HTMLElement>('[data-web-shell-update]') ??
+      slotRef.current;
+    anchor?.focus();
+    setErrorMessage(null);
+  }, []);
   const slotClient = useMemo<ManagedLocalUpdateClient>(
     () => ({
       daemonUpdateStatus: (refresh) => client.daemonUpdateStatus(refresh),
@@ -132,6 +141,8 @@ function ManagedLocalUpdateSlot({
   }, []);
   return (
     <div
+      ref={slotRef}
+      tabIndex={-1}
       className={
         collapsed
           ? 'flex flex-col items-center gap-1 pt-1 empty:hidden'
@@ -177,7 +188,7 @@ function ManagedLocalUpdateSlot({
                     className="size-5 shrink-0 p-0"
                     aria-label={t('common.close')}
                     title={t('common.close')}
-                    onClick={() => setErrorMessage(null)}
+                    onClick={dismissError}
                   >
                     <XIcon size={12} aria-hidden="true" />
                   </Button>
@@ -199,7 +210,7 @@ function ManagedLocalUpdateSlot({
               className="size-4 shrink-0 p-0 text-destructive"
               aria-label={t('common.close')}
               title={t('common.close')}
-              onClick={() => setErrorMessage(null)}
+              onClick={dismissError}
             >
               <XIcon size={12} aria-hidden="true" />
             </Button>

@@ -317,6 +317,48 @@ describe('managed-local pure gateway self-update routes', () => {
       expect(readyBody.state).toBe('ready');
     });
 
+    const restartRes = await fetch(`${gateway.url}/daemon/update/restart`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(restartRes.status).toBe(202);
+    expect((await restartRes.json()).state).toBe('restarting');
+
+    await vi.waitFor(() => {
+      expect(restartForUpdate).toHaveBeenCalledExactlyOnceWith(launcherFile);
+    });
+    expect(mocks.activate).toHaveBeenCalledTimes(1);
+    const cleanupCallsBeforeClose = mocks.cleanup.mock.calls.length;
+
+    await gateway.close();
+    gateway = undefined;
+    // Ordinary close after restartStarted must not run cleanup again.
+    expect(mocks.cleanup).toHaveBeenCalledTimes(cleanupCallsBeforeClose);
+    expect(mocks.releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a staged update owned by an in-flight restart when the gateway closes', async () => {
+    const restartForUpdate = vi.fn(async () => {});
+    gateway = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      restartForUpdate,
+    });
+    const auth = { Authorization: `Bearer ${BROWSER_TOKEN}` };
+    const prepRes = await fetch(`${gateway.url}/daemon/update/prepare`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect([200, 202]).toContain(prepRes.status);
+    const gwUrl = gateway.url;
+    await vi.waitFor(async () => {
+      const readyBody = await (
+        await fetch(`${gwUrl}/daemon/update`, { headers: auth })
+      ).json();
+      expect(readyBody.state).toBe('ready');
+    });
+
     let releaseActivate: () => void = () => {};
     mocks.activate.mockImplementationOnce(
       () =>
@@ -330,8 +372,6 @@ describe('managed-local pure gateway self-update routes', () => {
       body: '{}',
     });
     expect(restartRes.status).toBe(202);
-    expect((await restartRes.json()).state).toBe('restarting');
-
     await vi.waitFor(() => {
       expect(mocks.activate).toHaveBeenCalledTimes(1);
     });
@@ -471,6 +511,34 @@ describe('managed-local pure gateway self-update routes', () => {
     ).toBe(false);
   });
 
+  it('records an explicit processStartedAt option as original startedAt with serviceStartedAt when the env marker is unset', async () => {
+    delete process.env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV];
+    const originalStartMs = Date.now() - 25 * 60_000;
+    const originalStartIso = new Date(originalStartMs).toISOString();
+    gateway = await startManagedLocalGateway({
+      ...baseGatewayOptions(),
+      processStartedAt: originalStartIso,
+      restartForUpdate: vi.fn(async () => {}),
+    });
+
+    const { entries } = readDaemonDiscoveries(discoveryDir);
+    expect(entries).toHaveLength(1);
+    const record = entries[0]!.record;
+    expect(record.startedAt).toBe(originalStartIso);
+    expect(record.serviceStartedAt).toBeDefined();
+    expect(Date.parse(record.serviceStartedAt!)).toBeGreaterThan(
+      originalStartMs + 20 * 60_000,
+    );
+    expect(
+      listenerIdentityVerified(
+        record,
+        record.pidNamespace,
+        () => true,
+        () => originalStartMs,
+      ),
+    ).toBe(true);
+  });
+
   it('keeps close pending until the lazy image-proxy disposal settles', async () => {
     let releaseDispose: () => void = () => {};
     imageProxyMocks.dispose.mockReturnValueOnce(
@@ -508,12 +576,19 @@ describe('managed-local pure gateway self-update routes', () => {
       ...baseGatewayOptions(),
       restartForUpdate: vi.fn(async () => {}),
     });
-    await mkdir(daemonTokenFilePath(gateway.port, process.pid, discoveryDir), {
-      recursive: true,
-    });
+    const tokenPath = daemonTokenFilePath(
+      gateway.port,
+      process.pid,
+      discoveryDir,
+    );
+    await mkdir(tokenPath, { recursive: true });
     const handle = gateway;
     gateway = undefined;
-    await expect(handle.close()).rejects.toMatchObject({ code: 'EISDIR' });
+    await expect(handle.close()).rejects.toMatchObject({
+      code: expect.stringMatching(/^(EISDIR|EPERM)$/),
+      syscall: 'unlink',
+      path: tokenPath,
+    });
     expect(handle.server.listening).toBe(false);
     expect(mocks.releaseLease).toHaveBeenCalledTimes(1);
   });

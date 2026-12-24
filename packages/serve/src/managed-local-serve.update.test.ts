@@ -6,7 +6,7 @@
 
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,12 +41,28 @@ const mocks = vi.hoisted(() => ({
   startGateway: vi.fn(),
   loadModels: vi.fn(),
   execve: vi.fn(),
+  execTrackedGh: vi.fn(),
+  terminateGh: vi.fn(),
 }));
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   spawn: mocks.spawn,
 }));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+      >();
+    return {
+      ...actual,
+      execTrackedGhSubprocess: mocks.execTrackedGh,
+      terminateAndReapActiveGhSubprocesses: mocks.terminateGh,
+    };
+  },
+);
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
   readManagedLocalRuntimeMetadata: mocks.readRuntimeMetadata,
@@ -133,6 +149,13 @@ describe('runManagedLocalServe update restart wiring', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mocks.execTrackedGh.mockResolvedValue({
+      error: null,
+      stdout: '1.0.0\n',
+      stderr: '',
+      aborted: false,
+    });
+    mocks.terminateGh.mockResolvedValue(undefined);
     vi.spyOn(os, 'platform').mockReturnValue('darwin');
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'managed-local-upd-'));
     dataDir = path.join(tempDir, 'data');
@@ -317,13 +340,8 @@ describe('runManagedLocalServe update restart wiring', () => {
   });
 
   it('normal close during update launcher version validation does not preserve the token sidecar', async () => {
-    const marker = path.join(tempDir, 'version-check-started');
-    const slowLauncher = path.join(tempDir, 'slow-launcher.sh');
-    await writeFile(
-      slowLauncher,
-      `#!/usr/bin/env sh\nif [ "$1" = "--version" ]; then\n  touch "${marker}"\n  sleep 0.5\n  echo 1.0.0\n  exit 0\nfi\n`,
-      { mode: 0o755 },
-    );
+    const versionLauncher = path.join(tempDir, 'version-check.sh');
+    await writeFile(versionLauncher, '#!/usr/bin/env sh\n', { mode: 0o755 });
     const discoveryDir = path.join(tempDir, 'discovery');
     frontDoorClose.mockImplementation(
       async (closeOptions?: { preserveDaemonToken?: boolean }) => {
@@ -354,13 +372,31 @@ describe('runManagedLocalServe update restart wiring', () => {
     };
     writeDaemonToken(4174, process.pid, 'saved-token', discoveryDir);
 
-    const restartAttempt = gatewayOptions.restartForUpdate!(slowLauncher);
-    await vi.waitFor(() => expect(existsSync(marker)).toBe(true), {
-      timeout: 5000,
-    });
+    let resolveVersion: (result: {
+      error: null;
+      stdout: string;
+      stderr: string;
+      aborted: boolean;
+    }) => void = () => {};
+    mocks.execTrackedGh.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveVersion = resolve;
+      }),
+    );
+    const restartAttempt = gatewayOptions.restartForUpdate!(versionLauncher);
+    await vi.waitFor(() =>
+      expect(mocks.execTrackedGh).toHaveBeenCalledTimes(1),
+    );
     await handle.close();
     expect(frontDoorClose).toHaveBeenCalledWith(undefined);
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
+
+    resolveVersion({
+      error: null,
+      stdout: '1.0.0\n',
+      stderr: '',
+      aborted: false,
+    });
     await expect(restartAttempt).rejects.toThrow('already shutting down');
   });
 
