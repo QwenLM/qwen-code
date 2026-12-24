@@ -955,7 +955,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const { runManagedLocalServe } = await import(
           '../../managed-local-serve.js'
         );
-        const handle = await runManagedLocalServe(managedOptions);
+        const handle = await runManagedLocalServe(managedOptions, {
+          updateRestartArgv: process.argv.slice(2),
+        });
         await maybeOpenWebShellBrowser(
           handle,
           argv.open || argv['open-with-auth'],
