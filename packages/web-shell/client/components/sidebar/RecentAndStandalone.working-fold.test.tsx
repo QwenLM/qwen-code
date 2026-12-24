@@ -447,4 +447,91 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
     ).not.toBeNull();
     expect(visibleIds()).toEqual(['idle-1']);
   });
+
+  it('reveals a Recent editing row beyond the preview quota and syncs visible keys', async () => {
+    writeWorkspaceExpanded('recent-sessions', true);
+    const sessions: DaemonSessionSummary[] = [
+      ...Array.from({ length: SIDEBAR_SESSION_PREVIEW_LIMIT }, (_, i) =>
+        makeSession(`idle-${i + 1}`, {
+          updatedAt: `2026-12-22T0${6 - i}:00:00.000Z`,
+        }),
+      ),
+      makeSession('work-old', {
+        hasActivePrompt: true,
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      }),
+    ];
+    const client = {
+      listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
+      listStandaloneSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+    } as unknown as DaemonClient;
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-1', cwd: '/repo/demo', trusted: true, primary: true },
+    ];
+    const onVisibleRowsChange = vi.fn();
+    const renderRecent = (editing: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider locale="en">
+            <RecentSessions
+              client={client}
+              workspaces={workspaces}
+              includeStandalone={false}
+              sourceMetadataEnabled={false}
+              organizationEnabled={false}
+              refreshKey={0}
+              onNewSession={vi.fn()}
+              newSessionDisabled={false}
+              onVisibleRowsChange={onVisibleRowsChange}
+              foldWorking
+              isEditingSession={(session) =>
+                editing && session.sessionId === 'work-old'
+              }
+              renderSession={(entry) =>
+                entry.session.sessionId === 'work-old' && editing ? (
+                  <input
+                    key={entry.session.sessionId}
+                    data-testid="rename-input"
+                    value="Renaming"
+                    readOnly
+                  />
+                ) : (
+                  <div
+                    key={entry.session.sessionId}
+                    data-testid="recent-row"
+                    data-session-id={entry.session.sessionId}
+                  >
+                    {entry.session.displayName}
+                  </div>
+                )
+              }
+            />
+          </I18nProvider>,
+        );
+      });
+
+    await renderRecent(false);
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-web-shell-working-fold]'),
+    ).not.toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('[data-testid="recent-row"]')).map(
+        (node) => node.getAttribute('data-session-id'),
+      ),
+    ).toEqual(['idle-1', 'idle-2', 'idle-3', 'idle-4', 'idle-5']);
+
+    onVisibleRowsChange.mockClear();
+    await renderRecent(true);
+    await flushSidebar();
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="rename-input"]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain('Show 1 more');
+    const lastReportedKeys = JSON.parse(
+      onVisibleRowsChange.mock.calls.at(-1)?.[0] ?? '[]',
+    ) as string[];
+    expect(lastReportedKeys.some((key) => key.includes('work-old'))).toBe(true);
+  });
 });

@@ -1148,18 +1148,25 @@ export function WorkspaceSection({
       workingFoldActive,
     ],
   );
-  const visiblePartition = useMemo(
-    () => partitionWorkingSessions(visibleSessions, workingPartitionOptions),
-    [visibleSessions, workingPartitionOptions],
-  );
   const searchedPartition = useMemo(
     () => partitionWorkingSessions(searchedSessions, workingPartitionOptions),
     [searchedSessions, workingPartitionOptions],
   );
+  const visibleSessionIds = useMemo(
+    () => new Set(visibleSessions.map((session) => session.sessionId)),
+    [visibleSessions],
+  );
+  const visibleActiveSessions = useMemo(
+    () =>
+      searchedPartition.active.filter((session) =>
+        visibleSessionIds.has(session.sessionId),
+      ),
+    [searchedPartition.active, visibleSessionIds],
+  );
   // Untrusted secondary workspaces render their own read-only rows, which have
   // no hover actions and no chevron, so they keep the flat list.
   const directTreeRows = readOnly
-    ? visiblePartition.active.map((session) => ({
+    ? visibleActiveSessions.map((session) => ({
         session,
         depth: 0 as const,
         childCount: 0,
@@ -1167,7 +1174,7 @@ export function WorkspaceSection({
         isLastChild: false,
         childStatus: null,
       }))
-    : sessionTree.buildRows(visiblePartition.active);
+    : sessionTree.buildRows(visibleActiveSessions);
   const directPreview = resolveSessionTreePreview({
     rows: directTreeRows,
     baseRootLimit: visibleSessionCount,
@@ -1224,7 +1231,7 @@ export function WorkspaceSection({
       scheduledSections: [...scheduledSections.values()],
       // Pinned sessions without a group stay Pinned-section-only; they never
       // spill into Ungrouped.
-      ungrouped: visiblePartition.active.filter(
+      ungrouped: visibleActiveSessions.filter(
         (session) => !assigned.has(session.sessionId),
       ),
     };
@@ -1234,7 +1241,7 @@ export function WorkspaceSection({
     organizationEnabled,
     readOnly,
     searchedPartition.active,
-    visiblePartition.active,
+    visibleActiveSessions,
   ]);
 
   const ungroupedTree = groupedSessions
@@ -1245,24 +1252,20 @@ export function WorkspaceSection({
     () =>
       channelGroupingEnabled && channelCatalog
         ? groupSessionsByChannelType(
-            visiblePartition.active,
+            visibleActiveSessions,
             channelCatalog.catalog,
             channelCatalog.snapshot.instances,
             t('sidebar.channelType.other'),
           )
         : null,
-    [channelCatalog, channelGroupingEnabled, t, visiblePartition.active],
+    [channelCatalog, channelGroupingEnabled, t, visibleActiveSessions],
   );
   const rendersSessionBody =
     renderSessions && (expanded || searchActive) && !loadError;
 
-  const activeWorkingPartition =
-    groupedSessions && !channelGroupingEnabled
-      ? searchedPartition
-      : visiblePartition;
   const workingTree =
-    rendersSessionBody && activeWorkingPartition.working.length > 0
-      ? buildSessionTreeRows(activeWorkingPartition.working)
+    rendersSessionBody && searchedPartition.working.length > 0
+      ? buildSessionTreeRows(searchedPartition.working)
       : null;
 
   const resolveGroupTreePreview = (
@@ -1726,10 +1729,10 @@ export function WorkspaceSection({
         !loadError &&
         !emptyCondition &&
         workingTree &&
-        activeWorkingPartition.workingRootCount > 0 ? (
+        searchedPartition.workingRootCount > 0 ? (
           <WorkingSessionsFold
             scopeId={`ws:${storageId}`}
-            count={activeWorkingPartition.workingRootCount}
+            count={searchedPartition.workingRootCount}
             itemCount={workingTree.rootCount}
             forceExpanded={searchActive}
             limitSessions={limitSessions}

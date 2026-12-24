@@ -18,6 +18,8 @@ import {
   resolveWebShellSessions,
 } from '../../test/sidebarHarness';
 import { SESSION_FOLD_WORKING_STORAGE_KEY } from './session-display-options';
+import { COLLAPSED_SESSION_SECTIONS_STORAGE_KEY } from './collapsedSessionSections';
+import { writeWorkspaceExpanded } from './workspaceExpansion';
 import type { ActivityEntry } from './activity-model';
 
 const { connection, workspace, workspaceActions, active, activity } =
@@ -59,6 +61,12 @@ const { connection, workspace, workspaceActions, active, activity } =
           getWorkspaceOrder: vi.fn().mockResolvedValue({ cwds: [] }),
           setWorkspaceOrder: vi.fn().mockResolvedValue({ cwds: [] }),
           searchWorkspaceSessions: vi.fn().mockResolvedValue({ results: [] }),
+          listWorkspaceSessionsPage: vi.fn(() =>
+            Promise.resolve({ sessions: active.sessions }),
+          ),
+          listStandaloneSessionsPage: vi.fn(() =>
+            Promise.resolve({ sessions: [] }),
+          ),
           workspaceByCwd: vi.fn(() => ({
             listWorkspaceSessions: vi.fn().mockResolvedValue([]),
             workspaceGit: vi
@@ -176,6 +184,9 @@ function makeSession(
     clientCount: 0,
     hasActivePrompt: false,
     isArchived: false,
+    isPinned: false,
+    groupId: null,
+    color: null,
     ...overrides,
   };
 }
@@ -189,6 +200,10 @@ beforeEach(() => {
   connection.workspaceCwd = '/tmp/project';
   connection.capabilities = baseCapabilities;
   workspace.capabilities = baseCapabilities;
+  workspaceActions.listSessionGroups.mockResolvedValue({
+    groups: [],
+    colorOptions: [],
+  });
   active.sessions = [];
   active.data = [];
   active.loading = false;
@@ -566,5 +581,118 @@ describe('WebShellSidebar working fold integration', () => {
         .querySelector('[data-web-shell-working-fold]')
         ?.getAttribute('data-expanded'),
     ).toBe('false');
+  });
+
+  it('keeps Ungrouped and color sections expanded when a folded session wakes for approval', async () => {
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    const orgCapabilities = {
+      ...baseCapabilities,
+      features: [...baseCapabilities.features, 'session_organization'],
+    };
+    connection.capabilities = orgCapabilities;
+    workspace.capabilities = orgCapabilities;
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [{ id: 'group-1', name: 'Work', color: 'blue' }],
+      colorOptions: ['blue'],
+    });
+    active.sessions = [
+      makeSession('group-idle', {
+        displayName: 'Group idle',
+        groupId: 'group-1',
+      }),
+      makeSession('ungrouped-running', {
+        displayName: 'Ungrouped running',
+        hasActivePrompt: true,
+      }),
+      makeSession('blue-running', {
+        displayName: 'Blue running',
+        color: 'blue',
+        hasActivePrompt: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-web-shell-working-fold] button')
+        ?.textContent,
+    ).toBe('Working· 2');
+
+    active.sessions = active.sessions.map((session) =>
+      session.hasActivePrompt
+        ? {
+            ...session,
+            hasActivePrompt: false,
+            isWaitingForPermission: true,
+          }
+        : session,
+    );
+    active.data = active.sessions;
+    await renderSidebar();
+
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+    expect(container.textContent).toContain('Ungrouped running');
+    expect(container.textContent).toContain('Blue running');
+    const findSectionHeader = (label: string) =>
+      Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes(label),
+      );
+    expect(findSectionHeader('Ungrouped')?.getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+    expect(findSectionHeader('Blue')?.getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+    const collapsed = JSON.parse(
+      window.localStorage.getItem(COLLAPSED_SESSION_SECTIONS_STORAGE_KEY) ??
+        '[]',
+    ) as string[];
+    expect(collapsed).not.toContain('recent');
+    expect(collapsed).not.toContain('color:blue');
+  });
+
+  it('suspends the Recent Working fold during bulk selection mode through WebShellSidebar', async () => {
+    const caps = {
+      ...baseCapabilities,
+      features: [
+        ...baseCapabilities.features,
+        'session_organization',
+        'workspace_qualified_rest_core',
+      ],
+    };
+    connection.capabilities = caps;
+    workspace.capabilities = caps;
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    writeWorkspaceExpanded('recent-sessions', true);
+    active.sessions = [
+      makeSession('recent-idle', { displayName: 'Recent idle' }),
+      makeSession('recent-work', {
+        displayName: 'Recent work',
+        hasActivePrompt: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+    const recent = container.querySelector('[data-testid="recent-sessions"]');
+    expect(recent).not.toBeNull();
+    expect(
+      recent?.querySelector('[data-web-shell-working-fold] button')
+        ?.textContent,
+    ).toBe('Working· 1');
+
+    const selectButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select sessions"]',
+    );
+    expect(selectButton).not.toBeNull();
+    await pointerClick(selectButton!);
+    await flushSidebar();
+    expect(
+      container.querySelector(
+        '[data-testid="recent-sessions"] [data-web-shell-working-fold]',
+      ),
+    ).toBeNull();
   });
 });

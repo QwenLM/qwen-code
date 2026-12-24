@@ -71,6 +71,9 @@ Additional invariants:
 - **No false "No sessions" notice**: When every session in a list is currently folded into **Working**, the list must not show the empty `"No sessions"` message.
 - **Search auto-expansion (component surfaces with a search query)**: Whenever a session list surface receives an active search query through its existing search prop (`WorkspaceSection.searchQuery` or active `StandaloneRecents.searchQuery`), `WorkingSessionsFold` forces expansion (`forceExpanded`) without overwriting the user's persisted fold state; clearing the query restores the stored state. In the shipped Web Shell, global search is a dedicated `SessionSearchDialog` with its own result list and the sidebar lists are not given an inline search query; Recent and Activity Date likewise have no inline search input.
 - **Active preview quota**: The main list's `SIDEBAR_SESSION_PREVIEW_LIMIT` applies only to active sessions so folded working sessions never crowd actionable sessions behind `"Show more"`.
+- **Single family classification in grouped workspaces**: `WorkspaceSection` partitions the full searched catalog once (pinned sessions included) and then filters visible active sessions for flat rows, Uungrouped, and channel groups, so a pinned parent's running child stays visible exactly once instead of being split across two partitions.
+- **Stable section registration**: The primary sidebar registers existing section ids from the pre-fold catalog so a section that was empty only because its sessions were folded does not auto-collapse (or persist a collapsed preference) when a session wakes for approval/error.
+- **Editing preview inclusion**: When an exempt session beyond the preview quota (for example an inline rename in Recent) returns to the active list, the preview expands to include that row and `visibleKeys` stays synchronized.
 
 ## UI, Persistence & Space Discipline
 

@@ -1158,7 +1158,20 @@ export function RecentSessions({
   );
   const activeRows = partitionedRows.active;
   const workingRows = partitionedRows.working;
-  const rows = activeRows.slice(0, visibleCount);
+  const editingRowIndex = isEditingSession
+    ? activeRows.findIndex((row) => {
+        const entry = row.entry;
+        const session =
+          entry.workspaceCwd === undefined ||
+          entry.session.workspaceCwd === entry.workspaceCwd
+            ? entry.session
+            : { ...entry.session, workspaceCwd: entry.workspaceCwd };
+        return isEditingSession(session, session.workspaceCwd);
+      })
+    : -1;
+  const previewLimit =
+    editingRowIndex >= visibleCount ? editingRowIndex + 1 : visibleCount;
+  const rows = activeRows.slice(0, previewLimit);
   const showEmpty = expanded && !loading && !failed && entries.length === 0;
   const visibleWorkingRows = workingFold.expanded
     ? workingRows.slice(0, workingVisibleCount)
@@ -1241,18 +1254,23 @@ export function RecentSessions({
           {rows.map((row) => (
             <Fragment key={row.key}>{row.node}</Fragment>
           ))}
-          {activeRows.length > visibleCount && (
+          {activeRows.length > rows.length && (
             <button
               type="button"
               className={styles.showAllSessions}
               onClick={() =>
-                setVisibleCount((count) => count + SIDEBAR_SESSION_EXPAND_STEP)
+                setVisibleCount((count) =>
+                  Math.max(
+                    count + SIDEBAR_SESSION_EXPAND_STEP,
+                    rows.length + SIDEBAR_SESSION_EXPAND_STEP,
+                  ),
+                )
               }
             >
               {t('sidebar.showMoreSessions', {
                 count: Math.min(
                   SIDEBAR_SESSION_EXPAND_STEP,
-                  activeRows.length - visibleCount,
+                  activeRows.length - rows.length,
                 ),
               })}
             </button>

@@ -426,4 +426,23 @@ describe('WorkspaceSection working fold', () => {
     expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
     expect(visibleRowIds()).toEqual(['idle-1', 'work-1']);
   });
+
+  it('keeps a running child of a pinned parent visible once in a grouped workspace', () => {
+    catalogState.sessions = [
+      makeSession('blue-1', { color: 'blue' }),
+      makeSession('pinned-parent', { isPinned: true }),
+      makeSession('child-running', {
+        parentSessionId: 'pinned-parent',
+        hasActivePrompt: true,
+      }),
+    ];
+    renderSection({
+      foldWorking: true,
+      organizationEnabled: true,
+      excludePinned: true,
+      isPinnedSectionMember: (session) => Boolean(session.isPinned),
+    });
+    expect(visibleRowIds().sort()).toEqual(['blue-1', 'child-running']);
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+  });
 });
