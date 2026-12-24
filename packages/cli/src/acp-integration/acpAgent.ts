@@ -459,6 +459,7 @@ import {
 } from './child-heap-probe.js';
 import {
   captureReasoningSnapshot,
+  hasGenericEffortMapping,
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { getDeepSeekReasoningState } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
@@ -469,6 +470,8 @@ import {
   buildModelReasoningRoutePreview,
   clearReasoningRequestOverrides,
   getConfiguredModelReasoning,
+  getDeclaredEffortState,
+  restoreFixedReasoningSelection,
   getThinkingStrengthForConfig,
   getReasoningEffortForDisplay,
   getDefaultReasoningConfig,
@@ -478,6 +481,7 @@ import {
   isReasoningSelectionSupported,
   PERSIST_REASONING_SELECTION_META_KEY,
   parseReasoningSelection,
+  validateReasoningSelection,
   REASONING_SELECTION_PERSISTED_META_KEY,
   SEED_REASONING_DEFAULT_META_KEY,
   REASONING_EFFORT_DEFAULT,
@@ -493,6 +497,7 @@ import {
   installManagedSkill,
   setManagedSkillEnabled,
 } from './skill-management.js';
+import { handleSessionTeamStatusExtMethod } from './session-team-status.js';
 import { buildSessionAgentsStatus } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -7765,35 +7770,13 @@ class QwenAgent implements Agent {
             (candidate) => candidate.id === 'reasoning_effort',
           );
           const modelReasoning = this.getModelReasoningConfiguration(config);
-          const selected = parseReasoningSelection(value);
-          const choices =
-            option?.options.flatMap((choice) =>
-              'value' in choice
-                ? [choice.value]
-                : choice.options.map((nested) => nested.value),
-            ) ?? [];
-          if (
-            !option ||
-            !selected ||
-            (selected !== REASONING_EFFORT_DEFAULT &&
-              !choices.includes(selected))
-          ) {
-            const allowedChoices = modelReasoning
-              ? choices
-              : [
-                  REASONING_EFFORT_DEFAULT,
-                  ...choices.filter(
-                    (choice) => choice !== REASONING_EFFORT_DEFAULT,
-                  ),
-                ];
-            throw RequestError.invalidParams(
-              undefined,
-              option
-                ? `Unknown reasoning effort: ${String(value)}. Choose one of: ${allowedChoices.join(', ')}`
-                : 'Reasoning is not supported by the current model',
-            );
-          }
-
+          const { selected, raw, fixed } = validateReasoningSelection(
+            value,
+            option,
+            modelReasoning,
+            generation,
+            resolveReasoningForModel(config, generation),
+          );
           const persist =
             params._meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
           const tierSelected =
@@ -7823,10 +7806,19 @@ class QwenAgent implements Agent {
             config.getModelsConfig?.()?.getGenerationConfigSources?.(),
           ].map((sources) => [sources, sources?.['reasoning']] as const);
           try {
-            if (modelReasoning && !modelReasoning.toggleOnly) {
+            if (
+              (raw === undefined || (!fixed && tierSelected)) &&
+              modelReasoning &&
+              !modelReasoning.toggleOnly
+            ) {
               clearReasoningRequestOverrides(generation, config);
             }
-            applyReasoningSelection(config, selected, defaultReasoning);
+            // Restore the nested input on the wire, but persist the requested tier.
+            applyReasoningSelection(
+              config,
+              fixed && tierSelected ? REASONING_EFFORT_DEFAULT : selected,
+              defaultReasoning,
+            );
             if (!modelReasoning && selected !== REASONING_EFFORT_NONE) {
               config.setReasoningEffort?.(
                 selected === REASONING_EFFORT_DEFAULT
@@ -9591,11 +9583,19 @@ class QwenAgent implements Agent {
         const isCurrent =
           currentAuth === model.authType && currentAcpModelId === modelId;
         const resolved = resolvedModels.get(model);
+        const live =
+          isCurrent && model.authType === AuthType.USE_OPENAI
+            ? config.getContentGeneratorConfig?.()
+            : undefined;
+        const activeUrl =
+          live?.model === model.id && live.authType === model.authType
+            ? live.baseUrl
+            : undefined;
         const generation: ContentGeneratorConfig = {
           ...resolved?.generationConfig,
           model: model.id,
           authType: model.authType,
-          baseUrl: resolved?.baseUrl,
+          baseUrl: activeUrl ?? resolved?.baseUrl,
           reasoningSnapshot,
           reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
         };
@@ -11423,6 +11423,13 @@ class QwenAgent implements Agent {
         }
         return (await this.buildSessionAgentsStatus(
           sessionId,
+        )) as unknown as Record<string, unknown>;
+      }
+      case SERVE_STATUS_EXT_METHODS.sessionTeam: {
+        return (await handleSessionTeamStatusExtMethod(
+          params,
+          (id) => this.sessionOrThrow(id),
+          (id) => this.activePromptCalls.has(id),
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionAgentTrace: {
@@ -18506,12 +18513,12 @@ class QwenAgent implements Agent {
     ) {
       return;
     }
+    if (restoreFixedReasoningSelection(config, settings, sessionSelection))
+      return;
+    const resolved = generation && resolveReasoningForModel(config, generation);
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
     }
-    const resolved = generation
-      ? resolveReasoningForModel(config, generation)
-      : undefined;
     if (
       selection === REASONING_EFFORT_NONE ||
       (generation &&
@@ -19473,17 +19480,15 @@ class QwenAgent implements Agent {
     const thinkingMandatory =
       reasoningModel === (generation?.model ?? rawCurrentModelId) &&
       generation?.thinkingMandatory === true;
+    const resolved = generation && resolveReasoningForModel(config, generation);
     const deepSeekState =
-      generation &&
-      getDeepSeekReasoningState(
-        generation,
-        resolveReasoningForModel(config, generation),
-      );
+      generation && getDeepSeekReasoningState(generation, resolved);
     if (
       activeRuntimeSnapshot ||
       (currentModelId.startsWith(ACP_ROUTE_ID_PREFIX) &&
         currentAuthType !== AuthType.QWEN_SUBSCRIPTION &&
         !modelReasoning?.profile &&
+        !(generation && hasGenericEffortMapping(generation, resolved)) &&
         !deepSeekState &&
         !hasTieredManifestReasoning(reasoningModel)) ||
       !isReasoningSelectionSupported(
@@ -19583,6 +19588,11 @@ class QwenAgent implements Agent {
             enabled: reasoningEnabled,
             effort: effectiveModelEffort,
             ...deepSeekState,
+            ...getDeclaredEffortState(
+              generation,
+              resolved,
+              defaultReasoning === false,
+            ),
             ...(gptEnableOverride?.blocksTierChange
               ? gptEnableOverride.enabled && defaultReasoning !== false
                 ? { enableValue: REASONING_EFFORT_DEFAULT }

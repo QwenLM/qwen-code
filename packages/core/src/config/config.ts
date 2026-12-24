@@ -33,7 +33,7 @@ import {
 } from '../models/model-preferences.js';
 import {
   captureReasoningSnapshot,
-  validateReasoningCapabilities,
+  validateReasoningRow,
   resolveReasoningForModel,
   type ReasoningSnapshot,
 } from '../core/reasoning-overrides.js';
@@ -5663,9 +5663,12 @@ export class Config {
   }
 
   getReasoningSnapshot(): ReasoningSnapshot {
-    return (this.reasoningSnapshot ??= captureReasoningSnapshot(
+    if (this.reasoningSnapshot) return this.reasoningSnapshot;
+    const { snapshot } = this.captureValidatedReasoning(
       this.getAllConfiguredModels(),
-    ));
+    );
+    this.latestReasoningSnapshot ??= snapshot;
+    return (this.reasoningSnapshot = snapshot);
   }
 
   stageReasoningOverrides(
@@ -5708,19 +5711,40 @@ export class Config {
     return this.captureLatestReasoning(models);
   }
 
+  private captureValidatedReasoning(models: readonly AvailableModel[]) {
+    const previous = this.latestReasoningSnapshot ?? this.reasoningSnapshot;
+    const warnings: string[] = [];
+    const snapshot = captureReasoningSnapshot(models).flatMap((row) => {
+      try {
+        validateReasoningRow(row);
+        return [row];
+      } catch (error) {
+        warnings.push(getErrorMessage(error));
+        // Keep only this route's last valid declaration. Other routes can advance.
+        const prior = previous?.find(
+          (item) =>
+            item.id === row.id &&
+            item.authType === row.authType &&
+            item.registryBaseUrl === row.registryBaseUrl &&
+            item.baseUrl === row.baseUrl,
+        );
+        return prior ? [prior] : [];
+      }
+    });
+    const warning = warnings.length
+      ? `Ignoring invalid capabilities.reasoning. ${warnings.join(' ')}`
+      : undefined;
+    // eslint-disable-next-line no-console -- malformed user settings must be visible without --debug
+    if (warning) console.warn(warning);
+    return { snapshot: Object.freeze(snapshot), warning };
+  }
+
   private captureLatestReasoning(
     models = this.getAllConfiguredModels(),
   ): string | undefined {
     try {
-      const next = captureReasoningSnapshot(models);
-      for (const row of next) {
-        if (row.authType !== AuthType.QWEN_OAUTH || row.reasoning?.profile) {
-          validateReasoningCapabilities(
-            { model: row.id, authType: row.authType, baseUrl: row.baseUrl },
-            row.reasoning,
-          );
-        }
-      }
+      const { snapshot: next, warning } =
+        this.captureValidatedReasoning(models);
       const generation = this.getContentGeneratorConfig();
       if (generation)
         resolveReasoningForModel(
@@ -5733,7 +5757,7 @@ export class Config {
           true,
         );
       this.latestReasoningSnapshot = next;
-      return undefined;
+      return warning;
     } catch (error) {
       const message = `Reasoning settings not applied; keeping the previous configuration. ${getErrorMessage(error)}`;
       // eslint-disable-next-line no-console -- configuration rejection must be visible without debug logging
