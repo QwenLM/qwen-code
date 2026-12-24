@@ -151,11 +151,11 @@ Only the representation changes. Every event stays in the process, complete. The
 
 **Reads that must not decode**
 
-- `eventOutline(throughSequence)` returns the log reduced to six kinds of event (accepted inputs, settled Turns, messages, compactions, checkpoints and cleanups) and to the payload fields a Turn reads from them. Old events have a small copy with only those fields.
+- `eventOutline(throughSequence)` returns the log reduced to six kinds of event (accepted inputs, settled Turns, messages, compactions, checkpoints and cleanups) and to the payload fields a Turn reads from them. The body reference of an input is not kept; the wake pump reads it by sequence for the one input it starts. Old events have a small copy with only those fields.
 - The outline has its own type. Reading a kind or a field that it does not keep fails to compile, so a reader cannot silently miss data.
 - `findLastEvent(matches)` searches from the newest event. Looking up the current Turn's intent, input or selection ends before it reaches a block.
 - `committedReceipt` maps an execution call to a sequence instead of an event.
-- Everything that runs on each Turn or tool call uses these three. Rare paths still read complete events and may decode: recovery, hook and wake continuation, plan mode, loops and automations.
+- Reads that repeat use these: those of every Turn and tool call, hook batches, the wake pump and the approval classifier. Paths that run once per action still read complete events and may decode, for example recovery, acquiring a hook Runtime, `todo_write`, loops and automations. Plan mode does so on each tool batch until the plan is approved.
 
 The outline replaces the answers per question that an earlier version of this design planned, such as a set of unsettled inputs. The readers keep their existing logic, so there is no second copy of it that could disagree with the log.
 
@@ -202,6 +202,7 @@ When recovery images are enabled, their tracker holds a second compressed copy, 
 | A frequent path still decodes old blocks                                               | A test fails when a second plain Turn reads from the start of the log; decodes were counted for plain and file-tool Turns |
 | The first settlement after opening a long Session compresses its whole history at once | Accepted: 15 µs per old Turn, so 15 ms for 1,000 Turns                                                                    |
 | Publishing a recovery image decodes the whole log                                      | Accepted: 15 µs per old Turn, once per publication or per 1,024 transactions                                              |
+| Checking a new event ID compares it with the hashes of every block                     | Accepted: 0.7 µs per event at 100 Turns and 9 µs at 2,000. The cloud run reached about 105 Turns per Session in an hour   |
 | An unsettled Turn with deltas blocks compression                                       | Accepted: events stay as objects, as today                                                                                |
 
 ## Validation
@@ -216,7 +217,7 @@ Phase 2:
 - On randomized logs, every read of a compressed log equals the same read of an uncompressed one. A compressed Session equals the same journal opened cold.
 - Core and Hosted suites pass with every event compressed after every commit, apart from tests that pin object identity, the block size or when compression happens.
 - A recovery image built from compressed events equals a full replay.
-- Plain and file-tool Turns decode no block. Shell, hook, MCP and monitor Turns were not counted: their frequent reads were converted from reading the code, and a missed one would cost CPU, not correctness.
+- Plain and file-tool Turns decode no block in the packaged Harness. For Shell, hook, wake, MCP and monitor Turns, the callers that decode were recorded while their test suites ran with every event compressed; the ones that repeat were converted, except for plan mode.
 - Still to do: a 60-minute cloud run of the final code, reporting heap after full collections and CPU per thread next to a baseline. Compare up to minute 50 only, because of the unexplained rise near minute 55.
 
 ## Open questions

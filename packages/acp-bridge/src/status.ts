@@ -135,8 +135,6 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceSkills: 'qwen/status/workspace/skills',
   workspaceTools: 'qwen/status/workspace/tools',
   workspaceProviders: 'qwen/status/workspace/providers',
-  workspaceMemory: 'qwen/status/workspace/memory',
-  workspaceAgents: 'qwen/status/workspace/agents',
   workspacePreflight: 'qwen/status/workspace/preflight',
   sessionContext: 'qwen/status/session/context',
   sessionContextUsage: 'qwen/status/session/context_usage',
