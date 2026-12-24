@@ -365,4 +365,76 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('probes only one earliest-thaw slot per retry when all upstreams are cooling', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-cooling-probe-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(
+        join(dir, 'upstream.js'),
+        [
+          "const http = require('node:http');",
+          "const fs = require('node:fs');",
+          'const id = process.argv[2];',
+          'const portFile = process.argv[3];',
+          'const logFile = process.argv[4];',
+          'const okOnHit = Number(process.argv[5] || 0);',
+          'let hits = 0;',
+          'const s = http.createServer((req, res) => {',
+          '  req.resume();',
+          '  req.on("end", () => {',
+          '    hits++;',
+          '    fs.appendFileSync(logFile, id + "\\n");',
+          '    if (okOnHit > 0 && hits >= okOnHit) { res.writeHead(200); res.end("ok"); return; }',
+          '    res.writeHead(429); res.end("rate limit");',
+          '  });',
+          '});',
+          's.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(s.address().port)));',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'node "$1/upstream.js" s1 "$1/p1.port" "$1/hits.log" 0 & U1=$!',
+        'node "$1/upstream.js" s2 "$1/p2.port" "$1/hits.log" 2 & U2=$!',
+        'node "$1/upstream.js" s3 "$1/p3.port" "$1/hits.log" 0 & U3=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p1.port" ] && [ -s "$1/p2.port" ] && [ -s "$1/p3.port" ] && break; sleep 0.2; done',
+        'P1="$(cat "$1/p1.port")"; P2="$(cat "$1/p2.port")"; P3="$(cat "$1/p3.port")"',
+        'printf \'[{"id":"s1","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k1","weight":10},{"id":"s2","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k2","weight":10},{"id":"s3","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k3","weight":10}]\' "$P1" "$P2" "$P3" > "$1/pool.json"',
+        'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=0 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  OPENAI_PROXY_COOLDOWN_MS=60000 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
+        'P="$(cat "$1/px.port")"',
+        // Turn 1: all 3 ready -> fails over s1 -> s2 -> s3 (3 hits, all enter cooldown).
+        'echo "c1=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        // Turn 2: all 3 cooling -> probes only s1 (1 hit, not 3), rotates s1 cooldown to back.
+        'sleep 0.05',
+        'echo "c2=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        // Turn 3: all 3 cooling -> probes only s2 (1 hit), s2 recovers with 200 and clears cooldown.
+        'sleep 0.05',
+        'echo "c3=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        // Turn 4: s2 is now ready and sticky -> stays on s2.
+        'echo "c4=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        'kill $U1 $U2 $U3 $PX 2>/dev/null || true',
+      ].join('\n');
+      const out = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 30000,
+      }).stdout;
+      expect(out).toContain('c1=429');
+      expect(out).toContain('c2=429');
+      expect(out).toContain('c3=200');
+      expect(out).toContain('c4=200');
+      const hits = readFileSync(join(dir, 'hits.log'), 'utf8')
+        .trim()
+        .split('\n');
+      expect(hits).toEqual(['s1', 's2', 's3', 's1', 's2', 's2']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
