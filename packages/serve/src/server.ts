@@ -171,6 +171,10 @@ import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
 } from './inbox/runtime-adapter.js';
+import {
+  createRestrictedModelSettingsReader,
+  restrictedModelFingerprint,
+} from './inbox/restricted-runtime.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
 import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
@@ -647,6 +651,9 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
   restartForUpdate?: (launcher: string) => Promise<void>;
+  daemonUpdateManualOnlyInstructions?: (
+    latestVersion: string,
+  ) => readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
   /** Optional worktree standby pool manager (tests/embeds may inject). */
@@ -1954,6 +1961,10 @@ export function createServeApp(
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
     }).merged;
+  const readRestrictedModelSettings = createRestrictedModelSettingsReader(
+    primaryBoundWorkspace,
+    deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+  );
   const loadedSettingsAtBoot = (() => {
     try {
       return loadSettings(primaryBoundWorkspace, {
@@ -3193,6 +3204,7 @@ export function createServeApp(
     hostedHarness: Boolean(hostedHarness),
     isPrimaryWorkspaceTrusted,
     restartForUpdate: deps.restartForUpdate,
+    daemonUpdateManualOnlyInstructions: deps.daemonUpdateManualOnlyInstructions,
     mutate,
     serveAppLifecycle,
     startInbox: enableInbox,
@@ -3266,13 +3278,15 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const { modelProviders, providerProtocol, fastModel } =
-          loadLiveSettings();
+        const live = loadLiveSettings();
+        const { modelProviders, providerProtocol, fastModel } = live;
+        const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
           modelProviders,
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
-          env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+          env,
+          restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
     };
@@ -3323,6 +3337,8 @@ export function createServeApp(
         executor: inboxAgentHandle.executor,
         adapters: deps.inboxAgentAdapters,
         isClosing: () => runtimeStopsClosing,
+        requestedSessionIdAdmission,
+        userSettings: readRestrictedModelSettings,
         bootLayers: loadedSettingsAtBoot,
         env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
       });
