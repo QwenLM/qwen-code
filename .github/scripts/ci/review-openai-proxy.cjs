@@ -136,22 +136,49 @@ function loadUpstreams() {
   if (poolFile) {
     try {
       const parsed = JSON.parse(fs.readFileSync(poolFile, 'utf8'));
-      if (Array.isArray(parsed)) {
+      if (!Array.isArray(parsed)) {
+        console.error(
+          '[openai-proxy] ignoring UPSTREAM_POOL_FILE (expected JSON array)',
+        );
+      } else {
         for (let i = 0; i < parsed.length; i++) {
           const entry = parsed[i];
-          if (!entry || typeof entry !== 'object') continue;
+          if (!entry || typeof entry !== 'object') {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} reason=invalid_entry`,
+            );
+            continue;
+          }
+          const id = sanitizeSlotId(entry.id, `slot-${i + 1}`);
           if (entry.selfHostedOnly === true && runnerEnv !== 'self-hosted') {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=self_hosted_only`,
+            );
             continue;
           }
           const rawUrl =
             typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
           const rawKey =
             typeof entry.apiKey === 'string' ? entry.apiKey.trim() : '';
-          if (!rawUrl || !rawKey) continue;
+          if (!rawUrl || !rawKey) {
+            const reason =
+              !rawUrl && !rawKey
+                ? 'missing_baseUrl_and_apiKey'
+                : !rawUrl
+                  ? 'missing_baseUrl'
+                  : 'missing_apiKey';
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=${reason}`,
+            );
+            continue;
+          }
           let parsedUrl;
           try {
             parsedUrl = new URL(rawUrl);
           } catch {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=invalid_baseUrl`,
+            );
             continue;
           }
           if (
@@ -159,9 +186,11 @@ function loadUpstreams() {
               parsedUrl.protocol !== 'https:') ||
             !parsedUrl.host
           ) {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=invalid_baseUrl_protocol`,
+            );
             continue;
           }
-          const id = sanitizeSlotId(entry.id, `slot-${i + 1}`);
           let weight =
             typeof entry.weight === 'number' &&
             Number.isFinite(entry.weight) &&
@@ -173,7 +202,12 @@ function loadUpstreams() {
           } else if (i < overrides.positional.length) {
             weight = overrides.positional[i];
           }
-          if (weight <= 0) continue;
+          if (weight <= 0) {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=non_positive_weight`,
+            );
+            continue;
+          }
           upstreams.push({
             id,
             origin: parsedUrl.origin,
@@ -326,10 +360,13 @@ function buildAttemptOrder() {
       cooling.push(idx);
     }
   }
+  if (ready.length > 0) {
+    return ready;
+  }
   cooling.sort(
     (a, b) => upstreams[a].cooldownUntil - upstreams[b].cooldownUntil,
   );
-  return [...ready, ...cooling];
+  return cooling.slice(0, 1);
 }
 
 function parseRetryAfterMs(headerValue) {
@@ -487,6 +524,7 @@ const server = http.createServer(async (req, res) => {
         upstream.status < 300
       ) {
         stickyIndex = idx;
+        slot.cooldownUntil = 0;
       }
 
       const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
@@ -545,12 +583,14 @@ const server = http.createServer(async (req, res) => {
       return;
     } catch {
       clearTimeout(timer);
-      if (upstreams.length > 1 && hasNext && !clientClosed) {
+      if (upstreams.length > 1 && !clientClosed) {
         slot.cooldownUntil = Date.now() + cooldownMs;
-        console.error(
-          `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'} upstream=${slot.id} failover_to=${nextSlot.id} cooldown_ms=${cooldownMs}`,
-        );
-        continue;
+        if (hasNext) {
+          console.error(
+            `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'} upstream=${slot.id} failover_to=${nextSlot.id} cooldown_ms=${cooldownMs}`,
+          );
+          continue;
+        }
       }
       const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
       console.error(

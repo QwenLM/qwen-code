@@ -7,6 +7,7 @@ on:
       - 'packages/core/**'
       - 'packages/cli/**'
       - 'packages/acp-bridge/**'
+      - 'packages/acp-protocol/**'
       - 'packages/serve/**'
       - 'packages/settings/**'
       - 'packages/sdk-typescript/**'

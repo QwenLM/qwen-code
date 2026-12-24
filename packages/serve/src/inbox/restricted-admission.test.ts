@@ -114,6 +114,15 @@ it('binds the receipt to the actual transcript, project and exact operation acro
   });
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect(await stock.lookup(workspaceId, key)).toEqual(proof);
+  expect(stock.boundSource(op.runtime, key, op.caseId, sessionId)).toBe(
+    proof.id,
+  );
+  expect(() =>
+    stock.boundSource(op.runtime, key, randomUUID(), sessionId),
+  ).toThrow();
+  expect(() =>
+    stock.boundSource(op.runtime, key, op.caseId, randomUUID()),
+  ).toThrow();
   expect(await open().admit(op)).toEqual(proof);
   await expect(open().admit({ ...op, head: 'b'.repeat(40) })).rejects.toThrow();
   await expect(
