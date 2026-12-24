@@ -1080,6 +1080,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {
