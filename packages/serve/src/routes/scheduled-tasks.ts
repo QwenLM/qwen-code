@@ -942,7 +942,10 @@ export function registerScheduledTaskDelivery(
 ): void {
   if (!store || !task.sessionId) return;
   const deliveries = getCronTaskDeliveries(task);
-  if (deliveries.length === 0) return;
+  if (deliveries.length === 0) {
+    store.revokeScheduledTask(workspaceCwd, task.sessionId, task.id);
+    return;
+  }
   store.registerScheduledTask(workspaceCwd, {
     sessionId: task.sessionId,
     taskId: task.id,
@@ -2172,13 +2175,6 @@ function registerScheduledTaskCrudRoutes(
         workspaceCwd,
         updated,
       );
-      if (deliveries?.length === 0 && updated.sessionId) {
-        channelDeliveryAuthorizations?.revokeScheduledTask(
-          workspaceCwd,
-          updated.sessionId,
-          updated.id,
-        );
-      }
       res.status(200).json(toView(updated));
     }),
   );

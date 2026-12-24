@@ -26,10 +26,36 @@ export interface SessionSource extends SessionSourceInput {
   updatedAt: string;
 }
 
+type SessionReferenceLocator =
+  | { type: 'session'; scope: 'local'; workspaceCwd: string; sessionId: string }
+  | {
+      type: 'session';
+      scope: 'remote';
+      daemonLink: string;
+      workspaceId: string;
+      workspaceGeneration: string;
+      sessionId: string;
+    }
+  | {
+      type: 'session';
+      scope: 'external';
+      targetKey: string;
+      sessionId: string;
+    };
+
+interface SessionReference
+  extends Omit<SessionSource, 'kind' | 'locator' | 'workspaceCwd'> {
+  kind: 'session';
+  locator: SessionReferenceLocator;
+  acceptedAt?: string;
+}
+
+type StoredSource = SessionSource | SessionReference;
+
 export interface SessionSourcesSnapshot {
-  version: 1;
+  version: 1 | 2;
   revision: number;
-  sources: SessionSource[];
+  sources: StoredSource[];
 }
 
 export interface SessionSourcesResult {
@@ -65,11 +91,11 @@ const invalid = (message: string): never => {
   throw new SessionSourceError('invalid_source', message);
 };
 
-function object(value: unknown, fields: string[]): Record<string, unknown> {
+function object(value: unknown, fields?: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return invalid('Source must be an object');
   }
-  if (Object.keys(value).some((key) => !fields.includes(key))) {
+  if (fields && Object.keys(value).some((key) => !fields.includes(key))) {
     return invalid('Unknown source field');
   }
   return value as Record<string, unknown>;
@@ -90,6 +116,72 @@ function text(
     return invalid(`Invalid ${field} length (maximum ${limit})`);
   }
   return normalized;
+}
+
+function isTimestamp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString() === value
+  );
+}
+
+function sessionLocator(value: unknown): SessionReferenceLocator {
+  const raw = object(value);
+  if (raw['type'] !== 'session') return invalid('Expected a session locator');
+  const sessionId = text(raw['sessionId'], 'sessionId', 128, false, false);
+  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return invalid('Invalid sessionId');
+  const keys = ['type', 'scope', 'sessionId'];
+  switch (raw['scope']) {
+    case 'local': {
+      object(raw, [...keys, 'workspaceCwd']);
+      const workspaceCwd = raw['workspaceCwd'];
+      // Join controls can distinguish two directory names on disk.
+      if (
+        typeof workspaceCwd !== 'string' ||
+        workspaceCwd.length > 4096 ||
+        /(?!\p{Join_Control})[\p{Cc}\p{Cf}]/u.test(workspaceCwd) ||
+        !path.isAbsolute(workspaceCwd) ||
+        path.normalize(workspaceCwd) !== workspaceCwd
+      ) {
+        return invalid('Invalid session workspace');
+      }
+      return { type: 'session', scope: 'local', workspaceCwd, sessionId };
+    }
+    case 'remote': {
+      object(raw, [
+        ...keys,
+        'daemonLink',
+        'workspaceId',
+        'workspaceGeneration',
+      ]);
+      const daemonLink = text(raw['daemonLink'], 'daemonLink', 64);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(daemonLink))
+        return invalid('Invalid daemon link');
+      return {
+        type: 'session',
+        scope: 'remote',
+        daemonLink,
+        workspaceId: text(raw['workspaceId'], 'workspaceId', 256),
+        workspaceGeneration: text(
+          raw['workspaceGeneration'],
+          'workspaceGeneration',
+          256,
+        ),
+        sessionId,
+      };
+    }
+    case 'external':
+      object(raw, [...keys, 'targetKey']);
+      return {
+        type: 'session',
+        scope: 'external',
+        targetKey: text(raw['targetKey'], 'targetKey', 512),
+        sessionId,
+      };
+    default:
+      return invalid('Unknown session source scope');
+  }
 }
 
 export function validateSessionSourceInput(value: unknown): SessionSourceInput {
@@ -186,15 +278,25 @@ export function validateSessionSourceInput(value: unknown): SessionSourceInput {
 
 export function sessionSourceId(
   sessionId: string,
-  locator: SessionSourceLocator,
+  locator: SessionSourceLocator | SessionReferenceLocator,
   workspaceCwd?: string,
 ): string {
+  // A new remote runtime issues a fresh generation for the same workspace.
+  const identity =
+    locator.type === 'session' && locator.scope === 'remote'
+      ? [
+          locator.scope,
+          locator.daemonLink,
+          locator.workspaceId,
+          locator.sessionId,
+        ]
+      : locator;
   return createHash('sha256')
-    .update(JSON.stringify([sessionId, locator, workspaceCwd ?? null]))
+    .update(JSON.stringify([sessionId, identity, workspaceCwd ?? null]))
     .digest('hex');
 }
 
-function ordered(sources: SessionSource[]): SessionSource[] {
+function ordered(sources: StoredSource[]): StoredSource[] {
   return sources.sort(
     (a, b) =>
       b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
@@ -207,7 +309,7 @@ export function parseSessionSourcesSnapshot(
 ): SessionSourcesSnapshot {
   const raw = object(value, ['version', 'revision', 'sources']);
   if (
-    raw['version'] !== 1 ||
+    (raw['version'] !== 1 && raw['version'] !== 2) ||
     !Number.isSafeInteger(raw['revision']) ||
     (raw['revision'] as number) < 0 ||
     !Array.isArray(raw['sources']) ||
@@ -216,7 +318,7 @@ export function parseSessionSourcesSnapshot(
     return invalid('Unsupported or malformed sources snapshot');
   }
   const ids = new Set<string>();
-  const sources = raw['sources'].map((value: unknown) => {
+  const sources = raw['sources'].map((value: unknown): StoredSource => {
     const source = object(value, [
       'id',
       'kind',
@@ -226,7 +328,47 @@ export function parseSessionSourcesSnapshot(
       'title',
       'description',
       'locator',
+      'acceptedAt',
     ]);
+    const createdAt = source['createdAt'];
+    const updatedAt = source['updatedAt'];
+    const id = source['id'];
+    if (
+      typeof id !== 'string' ||
+      ids.has(id) ||
+      !isTimestamp(createdAt) ||
+      !isTimestamp(updatedAt) ||
+      updatedAt < createdAt
+    )
+      return invalid('Invalid stored source');
+    ids.add(id);
+    if (source['kind'] === 'session') {
+      const locator = sessionLocator(source['locator']);
+      const acceptedAt = source['acceptedAt'];
+      const title = text(source['title'], 'title', 200);
+      const description =
+        source['description'] === undefined
+          ? undefined
+          : text(source['description'], 'description', 1000, true);
+      if (
+        source['workspaceCwd'] !== undefined ||
+        id !== sessionSourceId(sessionId, locator) ||
+        (acceptedAt !== undefined && !isTimestamp(acceptedAt)) ||
+        source['title'] !== title ||
+        source['description'] !== description
+      )
+        return invalid('Invalid stored session reference');
+      return {
+        id,
+        kind: 'session',
+        title,
+        locator,
+        createdAt,
+        updatedAt,
+        ...(description !== undefined ? { description } : {}),
+        ...(acceptedAt !== undefined ? { acceptedAt } : {}),
+      };
+    }
     const input = validateSessionSourceInput({
       title: source['title'],
       locator: source['locator'],
@@ -244,31 +386,21 @@ export function parseSessionSourcesSnapshot(
     ) {
       return invalid('Invalid source workspace binding');
     }
-    const id = sessionSourceId(
+    const expectedId = sessionSourceId(
       sessionId,
       input.locator,
       workspaceCwd as string | undefined,
     );
     const kind = input.locator.type === 'url' ? 'link' : 'file';
-    const createdAt = source['createdAt'];
-    const updatedAt = source['updatedAt'];
-    const isTimestamp = (value: unknown): value is string =>
-      typeof value === 'string' &&
-      Number.isFinite(Date.parse(value)) &&
-      new Date(value).toISOString() === value;
     if (
-      source['id'] !== id ||
-      ids.has(id) ||
+      id !== expectedId ||
+      source['acceptedAt'] !== undefined ||
       source['kind'] !== kind ||
-      !isTimestamp(createdAt) ||
-      !isTimestamp(updatedAt) ||
-      updatedAt < createdAt ||
       source['title'] !== input.title ||
       source['description'] !== input.description
     ) {
       return invalid('Invalid stored source');
     }
-    ids.add(id);
     return {
       ...input,
       id,
@@ -278,8 +410,13 @@ export function parseSessionSourcesSnapshot(
       updatedAt,
     } satisfies SessionSource;
   });
+  if (
+    sources.some((source) => source.kind === 'session') !==
+    (raw['version'] === 2)
+  )
+    return invalid('Invalid sources snapshot version');
   return {
-    version: 1,
+    version: raw['version'],
     revision: raw['revision'] as number,
     sources: ordered(sources),
   };
@@ -364,9 +501,21 @@ export class SessionSourceService {
     return result;
   }
 
+  private visibleSources(): SessionSource[] {
+    return this.snapshot.sources.filter((source) => source.kind !== 'session');
+  }
+
   private async commit(sources: SessionSource[]): Promise<void> {
+    // Legacy clients can replace the visible list without losing hidden references.
+    const references = this.snapshot.sources.filter(
+      (source) => source.kind === 'session',
+    );
     const next = parseSessionSourcesSnapshot(
-      { version: 1, revision: this.snapshot.revision + 1, sources },
+      {
+        version: this.snapshot.version,
+        revision: this.snapshot.revision + 1,
+        sources: [...sources, ...references],
+      },
       this.options.sessionId,
     );
     try {
@@ -388,7 +537,7 @@ export class SessionSourceService {
     return this.serial(async () =>
       structuredClone({
         revision: this.snapshot.revision,
-        sources: this.snapshot.sources,
+        sources: this.visibleSources(),
       }),
     );
   }
@@ -405,7 +554,8 @@ export class SessionSourceService {
         input.locator,
         workspaceCwd,
       );
-      const previous = this.snapshot.sources.find((source) => source.id === id);
+      const visible = this.visibleSources();
+      const previous = visible.find((source) => source.id === id);
       const description = input.description ?? previous?.description;
       if (
         previous &&
@@ -433,10 +583,7 @@ export class SessionSourceService {
         createdAt: previous?.createdAt ?? now,
         updatedAt: now,
       };
-      await this.commit([
-        ...this.snapshot.sources.filter((item) => item.id !== id),
-        source,
-      ]);
+      await this.commit([...visible.filter((item) => item.id !== id), source]);
       return {
         revision: this.snapshot.revision,
         source: structuredClone(source),
@@ -447,10 +594,9 @@ export class SessionSourceService {
 
   remove(sourceId: string): Promise<SessionSourceRemoveResult> {
     return this.serial(async () => {
-      const sources = this.snapshot.sources.filter(
-        (source) => source.id !== sourceId,
-      );
-      const removed = sources.length !== this.snapshot.sources.length;
+      const visible = this.visibleSources();
+      const sources = visible.filter((source) => source.id !== sourceId);
+      const removed = sources.length !== visible.length;
       if (removed) await this.commit(sources);
       return { revision: this.snapshot.revision, removed };
     });
