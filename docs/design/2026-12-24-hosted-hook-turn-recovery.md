@@ -78,7 +78,7 @@ Three steps, each a separate PR, in this order.
 On a cancellation load for a Session with Hooks:
 
 1. Stop every pending Hook, as a cancel of a running Turn does, and watch it for at most 5 s. No Hook is started. A `Prompt` Hook of the lost Harness is recorded as cancelled: it ran inside that Harness, which can no longer save a result.
-2. If a Hook has not ended by then, answer as today. The control plane repeats the load every 5 s, so the cancel finishes once the Hook has ended.
+2. If a Hook has not ended by then, answer as today. The control plane repeats the load, so the cancel finishes after the Hook has ended. The next repeat comes after 5 s while a Harness holds the Turn, with the next lease renewal while the control plane holds it (every 20 s by default), and otherwise with the next dispatch retry, which is at most 1 minute away.
 3. If the Turn waits for an approval, end the approval as `cancelled`, as the recovery of a wake Turn already does.
 4. If no tool is in flight, settle the Turn as `cancelled` with the function that Sessions without Hooks use, and lift the block.
 5. If a tool is in flight, report it as for other Sessions. The control plane then calls the existing cancel route, which stops the tool under its original id. The route accepts a Session with Hooks only for the Turn that this load named.
@@ -130,7 +130,7 @@ Hooks that ran before the request do not run again, because their effect is alre
 
 Acceptance for each step, in unit tests and in one integration test with real processes:
 
-- **Step 1.** For each blocked row in §1 except the running Shell command, a cancel ends the Turn as `cancelled`, and the next message completes. Measured with the Hook still running at the time of the cancel, this took 0.5 s or less. A tool that cannot be interrupted keeps the cancel open until it ends; one of the next repeats then finishes it. No Hook and no tool runs again. A repeated cancel gets the same answer. The refused report is sent once.
+- **Step 1.** For each blocked row in §1 except the running Shell command, a cancel ends the Turn as `cancelled`, and the next message completes. Measured with the Hook still running at the time of the cancel, this took 0.5 s or less. A tool that cannot be interrupted keeps the cancel open until it ends; the next repeat then finishes it, at most about a minute later (§4.1). No Hook and no tool runs again. A repeated cancel gets the same answer. The refused report is sent once.
 - **Step 2.** Both reply rows for Hooks, the Stop continuation and the first reply with MCP complete with one reply and no old text. A Turn whose `Stop` or `MessageDisplay` Hook had started is not requested again.
 - **Step 3.** A Turn with a running `UserPromptSubmit` Hook completes, each Hook runs once, and the request contains the context of `SessionStart` and `UserPromptSubmit`.
 - **All steps.** The rows that complete today still do, after SIGKILL and after a drain that reaches its limit. The number of transactions per Turn does not change.
