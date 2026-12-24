@@ -103,6 +103,7 @@ import {
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../support/runtime/scheduled-task-run.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 // The per-file create cap, shared with the scheduler's MAX_JOBS. The scheduler
 // caps DURABLE loads against a durable-only budget of MAX_JOBS (independent of
@@ -699,7 +700,7 @@ async function dispatchTaskToFreshSession(
       child.sessionId,
       {
         sessionId: child.sessionId,
-        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+        _meta: { [META_KEYS.followupSuggestionCount]: 0 },
         prompt: [
           {
             type: 'text',
@@ -941,7 +942,10 @@ export function registerScheduledTaskDelivery(
 ): void {
   if (!store || !task.sessionId) return;
   const deliveries = getCronTaskDeliveries(task);
-  if (deliveries.length === 0) return;
+  if (deliveries.length === 0) {
+    store.revokeScheduledTask(workspaceCwd, task.sessionId, task.id);
+    return;
+  }
   store.registerScheduledTask(workspaceCwd, {
     sessionId: task.sessionId,
     taskId: task.id,
@@ -2171,13 +2175,6 @@ function registerScheduledTaskCrudRoutes(
         workspaceCwd,
         updated,
       );
-      if (deliveries?.length === 0 && updated.sessionId) {
-        channelDeliveryAuthorizations?.revokeScheduledTask(
-          workspaceCwd,
-          updated.sessionId,
-          updated.id,
-        );
-      }
       res.status(200).json(toView(updated));
     }),
   );

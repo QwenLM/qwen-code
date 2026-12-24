@@ -19,7 +19,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetServeHost, setServeHost } from './host.js';
-import { resolveManagedLocalRuntime } from './managed-local-runtime.js';
+import {
+  readManagedLocalRuntimeMetadata,
+  resolveManagedLocalRuntime,
+} from './managed-local-runtime.js';
 
 describe.skipIf(process.platform === 'win32')(
   'Managed local packaged runtime',
@@ -123,6 +126,7 @@ describe.skipIf(process.platform === 'win32')(
         serverSha256: manifest['serverSha256'],
         runtimeVersion: '0.25.3',
         protocolVersion: 1,
+        source: 'explicit',
       });
     });
     it('verifies system Java 21 via its JDK release file without spawning java', async () => {
@@ -462,15 +466,31 @@ describe.skipIf(process.platform === 'win32')(
         serverSha256: manifest['serverSha256'],
         runtimeVersion: '0.25.3',
         protocolVersion: 1,
+        source: 'installed',
+      });
+    });
+    it('keeps an installed runtime with a bundled JRE usable without system Java and reports javaSource bundled', async () => {
+      const installed = await installHome();
+      vi.stubEnv('PATH', path.join(directory, 'empty'));
+      vi.stubEnv('JAVA_HOME', path.join(directory, 'missing'));
+      const runtime = await resolveManagedLocalRuntime(
+        path.join(directory, 'cli.js'),
+      );
+      expect(runtime).toMatchObject({
+        java: path.join(installed, 'jre', 'bin', 'java'),
+        source: 'installed',
+      });
+      expect(await readManagedLocalRuntimeMetadata(runtime)).toMatchObject({
+        javaSource: 'bundled',
       });
     });
     it('keeps a colocated payload authoritative even when it becomes invalid', async () => {
       await installHome();
       const colocated = await install(path.join(directory, 'managed-runtime'));
       const entry = path.join(directory, 'cli.js');
-      expect((await resolveManagedLocalRuntime(entry)).serverJar).toBe(
-        path.join(colocated, 'server.jar'),
-      );
+      const runtime = await resolveManagedLocalRuntime(entry);
+      expect(runtime.serverJar).toBe(path.join(colocated, 'server.jar'));
+      expect(runtime.source).toBe('colocated');
       await rm(path.join(colocated, 'manifest.json'));
       await expect(resolveManagedLocalRuntime(entry)).rejects.toThrow(
         `invalid at ${colocated}`,

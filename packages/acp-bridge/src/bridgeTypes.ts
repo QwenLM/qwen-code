@@ -98,6 +98,8 @@ import type {
   SessionStartupConfigApplied,
 } from './session/session-startup-config.js';
 
+import { PROMPT_CANCEL_REASON_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
+
 export {
   ACTIVE_WORK_NOTIFICATION_METHOD,
   MID_TURN_GOAL_HANDOFF_METHOD,
@@ -677,38 +679,62 @@ export type BridgeStandaloneRestoreSessionRequest = Omit<
   'sourceType' | 'sourceId' | 'mcpServers' | 'initialCwd'
 >;
 
-export const LOAD_REPLAY_MODE_META_KEY = 'qwen.session.loadReplayMode';
-export const LOAD_REPLAY_META_KEY = 'qwen.session.loadReplay';
-export const LOAD_REPLAY_PAGE_SIZE_META_KEY = 'qwen.session.loadReplayPageSize';
-export const LOAD_REPLAY_HIDE_INHERITED_META_KEY =
-  'qwen.session.loadReplayHideInherited';
+export {
+  ACTIVE_WORK_HEARTBEAT_META_KEY,
+  CHANNEL_LIVENESS_META_KEY,
+  CHANNEL_OUTPUT_MODE_META_KEY,
+  CHANNEL_PROMPT_META_KEY,
+  CHANNEL_STARTUP_PROFILE_META_KEY,
+  CHANNEL_WORKFLOW_ORIGIN_META_KEY,
+  DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
+  DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
+  DAEMON_ATTACHMENT_REFERENCES_META_KEY,
+  DAEMON_CHANNEL_DELIVERY_META_KEY,
+  DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY,
+  DAEMON_EXPECTED_APPROVAL_MODE_META_KEY,
+  DAEMON_INPUT_ANNOTATIONS_META_KEY,
+  DAEMON_MODEL_PROMPT_META_KEY,
+  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
+  DAEMON_PROMPT_SOURCE_META_KEY,
+  DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY,
+  DAEMON_SUBMITTED_PROMPT_META_KEY,
+  DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
+  DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
+  DAEMON_USER_PROMPT_META_KEY,
+  DESKTOP_PROJECT_CAPABILITY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  LOAD_REPLAY_HIDE_INHERITED_META_KEY,
+  LOAD_REPLAY_META_KEY,
+  LOAD_REPLAY_MODE_META_KEY,
+  LOAD_REPLAY_PAGE_SIZE_META_KEY,
+  MODEL_ROUTE_HEALTH_META_KEY,
+  PROMPT_CANCEL_REASON_META_KEY,
+  REQUESTED_SESSION_ID_META_KEY,
+  SESSION_INITIALIZATION_DEADLINE_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+  SESSION_MODEL_SWITCH_ROUTE_META_KEY,
+  SESSION_RETIREMENT_RECEIPT_META_KEY,
+  SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
+  TURN_SKILL_LEASE_META_KEY,
+  WORKTREE_MCP_DEFER_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+
 export const LOAD_REPLAY_BULK_MODE = 'bulk';
 export const LOAD_REPLAY_VERSION = 1 as const;
 export const LOAD_REPLAY_MAX_BYTES = 32 * 1024 * 1024;
 export const LOAD_REPLAY_MAX_UPDATES = 10_000;
 
-export const REQUESTED_SESSION_ID_META_KEY = 'qwen-code/sessionId';
 export const MANAGED_SESSION_STORE_META_KEY = 'qwen.managedSessionStore.v1';
-export const SESSION_INITIALIZATION_DEADLINE_META_KEY =
-  'qwen.daemon.sessionInitializationDeadlineMs';
 export const SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND =
   'session_initialization_timeout';
-export const SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY =
-  'qwen.session.startupSubscriptionModel';
-export const SESSION_MODEL_PERSIST_DEFAULT_META_KEY =
-  'qwen.session.modelPersistDefault';
-export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
 export const MODEL_SWITCH_GUARD_META_KEY = 'qwenModelSwitchGuard';
 
-export const CHANNEL_STARTUP_PROFILE_META_KEY =
-  'qwen.daemon.channelStartupProfile';
 export const CHANNEL_STARTUP_PROFILE_VERSION = 1 as const;
-export const CHANNEL_LIVENESS_META_KEY = 'qwen.daemon.channelLiveness';
 export const CHANNEL_LIVENESS_VERSION = 1 as const;
-export const ACTIVE_WORK_HEARTBEAT_META_KEY = 'qwen.daemon.activeWorkHeartbeat';
 export const ACTIVE_WORK_HEARTBEAT_VERSION = 1 as const;
-/** Advertises that the daemon bridge ingests route-health notifications. */
-export const MODEL_ROUTE_HEALTH_META_KEY = 'qwen.daemon.modelRouteHealth';
 /** Reporting cadence the daemon asks for; the child may choose another value
  *  inside [MIN, MAX] and the daemon clamps whatever comes back. */
 export const ACTIVE_WORK_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -782,8 +808,6 @@ export const ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS = 1024;
 /** Shared per-Session hold bound. Oversized snapshots are discarded whole;
  *  oversized close refusals retain the Session without replacing its cache. */
 export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
-export const WORKTREE_MCP_DEFER_META_KEY = 'qwen.session.deferMcpDiscovery';
-export const SESSION_INITIAL_CWD_META_KEY = 'qwen.session.initialCwd';
 
 /**
  * Work categories a child reports holds for. The category travels on every
@@ -1873,34 +1897,12 @@ export interface BridgeClientRequestContext {
   deadlineMs?: number;
 }
 
-export const TURN_SKILL_LEASE_META_KEY = 'qwen.daemon.turnSkillLease';
-export const SESSION_RETIREMENT_RECEIPT_META_KEY =
-  'qwen.dev/sessionRetirementReceipt';
-export const DAEMON_MODEL_PROMPT_META_KEY = 'qwen.daemon.modelPrompt';
-export const DAEMON_EXPECTED_APPROVAL_MODE_META_KEY =
-  'qwen.daemon.expectedApprovalMode';
-export const DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY =
-  'qwen.daemon.approvalModeBeforeStart';
-export const DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY =
-  'qwen.daemon.restoreAskUserQuestion';
 export const DAEMON_RESTORE_MANAGED_APPROVAL_META_KEY =
   'qwen.daemon.restoreManagedApproval';
 export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
   'qwen.daemon.managedRuntimeRecovery';
-/**
- * Response `_meta` key on `session/request_permission` cancellations telling
- * the child WHY the bridge resolved a cancel (`timeout` / `agent_cancelled`
- * / `session_closed`). The ACP wire frame itself only carries
- * `{outcome:'cancelled'}`; the child uses this to avoid persisting a
- * fabricated "canceled by the user" tool result when an unattended restore
- * prompt's permission wait timed out or the session closed.
- */
-export const DAEMON_PERMISSION_CANCEL_REASON_META_KEY =
-  'qwen.daemon.permissionCancelReason';
 
-export const DESKTOP_PROJECT_CAPABILITY = 'qwen.desktopProject';
 export const CREATE_PROJECT_TOOL_NAME = 'create_project';
-export const DESKTOP_PROJECT_RESULT_META_KEY = 'qwen.desktopProjectResult';
 
 export interface DesktopProjectRequest {
   kind: 'empty' | 'existing';
@@ -1911,26 +1913,8 @@ export interface DesktopProjectRequest {
 export type DesktopProjectResult =
   | { cwd: string; displayName?: string }
   | { error: string };
-/**
- * Request `_meta` key on the child-bound `session/load` / `session/resume`
- * telling the child NOT to emit the restore hint and NOT to skip finalizing
- * the trailing ask_user_question during replay. The daemon sets it when it
- * already knows it will decline the re-hang (no attached client, fork
- * restore) — keeping the replay skip and the re-hang decision in lockstep.
- */
-export const DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY =
-  'qwen.daemon.suppressRestoreAskUserQuestion';
-export const DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY =
-  'qwen.daemon.suppressWorktreeContextRestore';
-export const DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY =
-  'qwen.daemon.deferAutomaticWorkUntilCwdRestore';
 export const DAEMON_PASSIVE_MANAGED_RUNTIME_RECOVERY_META_KEY =
   'qwen.daemon.passiveManagedRuntimeRecovery';
-export const DAEMON_ATTACHMENT_REFERENCES_META_KEY =
-  'qwen.daemon.attachmentReferences';
-export const DAEMON_ATTACHMENT_CONTEXT_META_KEY =
-  'qwen.daemon.attachmentContext';
-export const DAEMON_ATTACHMENT_PATH_META_KEY = 'qwen.daemon.attachmentPath';
 export const MAX_TRUSTED_MODEL_PROMPT_CHARS = 64 * 1024;
 
 export function isValidTrustedModelPrompt(value: unknown): value is string {
@@ -1941,24 +1925,8 @@ export function isValidTrustedModelPrompt(value: unknown): value is string {
   );
 }
 
-export const DAEMON_CHANNEL_DELIVERY_META_KEY = 'qwen.daemon.channelDelivery';
 export const SUBMITTED_PROMPT_META_KEY = 'qwen.submittedPrompt';
-export const DAEMON_SUBMITTED_PROMPT_META_KEY = 'qwen.daemon.submittedPrompt';
-export const DAEMON_USER_PROMPT_META_KEY = 'qwen.daemon.userPrompt';
-export const DAEMON_PROMPT_SOURCE_META_KEY = 'qwen.daemon.promptSource';
-export const DAEMON_PROMPT_DISPLAY_TEXT_META_KEY =
-  'qwen.daemon.promptDisplayText';
 export const IMAGE_ONLY_PROMPT_TEXT = '[image]';
-// Bare (unprefixed) key by contract: the SDK wire type
-// (`sdk-typescript/src/daemon/ui/types.ts`) and already-written transcripts
-// pin the value, so it must stay `inputAnnotations`.
-export const DAEMON_INPUT_ANNOTATIONS_META_KEY = 'inputAnnotations';
-// Wire twins of channel-base's keys of the same names; the packages have no
-// dependency path between them, so a cross-package test
-// (`channel-prompt-wire-key.test.ts`) pins all three values.
-export const CHANNEL_PROMPT_META_KEY = 'qwen.channel.prompt';
-export const CHANNEL_OUTPUT_MODE_META_KEY = 'qwen.channel.outputMode';
-export const CHANNEL_WORKFLOW_ORIGIN_META_KEY = 'qwen.channel.workflowOrigin';
 
 /**
  * Returned from `recordHeartbeat`. `lastSeenAt` is the server-side
@@ -1990,7 +1958,6 @@ export interface BridgeHeartbeatState {
  */
 export const MID_TURN_RECONCILIATION_RING_SIZE = 200;
 
-export const PROMPT_CANCEL_REASON_META_KEY = 'qwen.cancelReason';
 export const USER_CANCEL_ABORT_REASON = 'qwen:user-cancel';
 export const INTERRUPTED_PROMPT_ABORT_REASON = 'qwen:prompt-interrupted';
 
@@ -3240,18 +3207,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   ): Promise<McpAppToolResult>;
 
   readonly supportsTurnExtensionStoreLease?: true;
-  /** Reserve or release native skill files and optional extension generation before prompt admission. */
+  /** Reserve or release a managed extension generation before prompt admission. */
   updateTurnSkillLease?(
     sessionId: string,
     key: string,
-    action: 'prepare' | 'release',
-    expectedDigest?: string,
+    action: 'prepareExtensions' | 'release',
     expectedExtensionGeneration?: number,
   ): Promise<{
-    digest?: string;
     extensionGeneration?: number;
     unsupportedExtensionComponent?: true;
-    sessionSkillEffectsCompatible?: boolean;
   }>;
   /** Read sanitized Skill and MCP snapshots for a live session. */
   getSessionResourcesStatus(

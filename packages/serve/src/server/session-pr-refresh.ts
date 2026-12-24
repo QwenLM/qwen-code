@@ -2087,7 +2087,12 @@ export async function refreshBoundSessionPr(
       'The committed pull request snapshot could not be read back.',
     );
   }
-  if (updated && location === 'active' && committed.status === 'ok') {
+  if (
+    updated &&
+    location === 'active' &&
+    committed.status === 'ok' &&
+    !runtime.generationGuard?.closed
+  ) {
     options.observePrs?.(
       runtime,
       sessionId,

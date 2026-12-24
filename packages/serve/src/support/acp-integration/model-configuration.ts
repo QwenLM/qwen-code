@@ -58,6 +58,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { ACP_ROUTE_ID_PREFIX } from '../utils/acpModelUtils.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export type ModelReasoningConfiguration = (
   | {
@@ -139,11 +140,11 @@ export type ReasoningSelection =
   | typeof REASONING_EFFORT_NONE
   | typeof REASONING_EFFORT_DEFAULT;
 
-export const PERSIST_REASONING_SELECTION_META_KEY =
-  'qwenCode/persistReasoningSelection';
-export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
-export const REASONING_SELECTION_PERSISTED_META_KEY =
-  'qwenCode/reasoningSelectionPersisted';
+export {
+  PERSIST_REASONING_SELECTION_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  SEED_REASONING_DEFAULT_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export const REASONING_EFFORT_NAMES: Record<ReasoningEffort, string> = {
   low: 'Low',
@@ -896,7 +897,7 @@ export function buildModelReasoningConfigOption(
             ]),
     ],
     _meta: {
-      'qwenCode/reasoning': toggleOnly
+      [META_KEYS.reasoning]: toggleOnly
         ? {
             toggleOnly: true,
             ...(state.canEnable === false ? { canEnable: false } : {}),

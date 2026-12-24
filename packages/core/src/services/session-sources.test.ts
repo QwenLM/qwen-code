@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import {
   SessionSourceService,
+  parseSessionSourcesSnapshot,
   restoreSessionSources,
+  sessionSourceId,
   validateSessionSourceInput,
   type SessionSourcesSnapshot,
 } from './session-sources.js';
@@ -49,6 +51,144 @@ function fixture(
     });
   return { service, persist, notify, load, restart };
 }
+
+describe('session reference snapshot compatibility', () => {
+  const local = {
+    type: 'session',
+    scope: 'local',
+    workspaceCwd: path.resolve('/review/👩‍💻'),
+    sessionId: 'child',
+  } as const;
+  const remote = {
+    type: 'session',
+    scope: 'remote',
+    daemonLink: 'build',
+    workspaceId: 'tests',
+    workspaceGeneration: 'current',
+    sessionId: 'child',
+  } as const;
+  const external = {
+    type: 'session',
+    scope: 'external',
+    targetKey: 'review',
+    sessionId: 'child',
+  } as const;
+  const time = '2026-01-01T00:00:00.000Z';
+  const reference = (
+    locator: typeof local | typeof remote | typeof external,
+  ) => ({
+    id: sessionSourceId('session', locator),
+    kind: 'session' as const,
+    title: 'Review',
+    description: 'Notes',
+    acceptedAt: time,
+    createdAt: time,
+    updatedAt: time,
+    locator,
+  });
+  const references = [local, remote, external].map(reference);
+
+  it('preserves hidden references through edits, deletion and reload without enabling writes', async () => {
+    const { service, load, persist, restart, notify } = fixture();
+    const original = (await fixture().service.upsert(link())).source;
+    const snapshot = parseSessionSourcesSnapshot(
+      { version: 2, revision: 4, sources: [original, ...references] },
+      'session',
+    );
+    load.mockResolvedValueOnce({ sourcesSnapshot: snapshot });
+    expect(await service.list()).toEqual({ revision: 4, sources: [original] });
+    for (const { id, title, locator } of references) {
+      await expect(service.upsert({ title, locator })).rejects.toMatchObject({
+        code: 'invalid_source',
+      });
+      expect(await service.remove(id)).toEqual({ removed: false, revision: 4 });
+    }
+    expect(persist).not.toHaveBeenCalled();
+    const edited = await service.upsert({ ...link(), title: 'Edited' });
+    expect(edited.change).toBe('updated');
+    expect(await restart().list()).toEqual({
+      revision: 5,
+      sources: [edited.source],
+    });
+    const fork = fixture('fork');
+    await fork.service.copyFrom((await service.list()).sources, []);
+    expect(fork.persist.mock.calls[0][0].version).toBe(1);
+    await service.remove(original.id);
+    expect(await restart().list()).toEqual({ revision: 6, sources: [] });
+    for (const [saved] of persist.mock.calls) {
+      expect(saved.version).toBe(2);
+      expect(saved.sources.filter((s) => s.kind === 'session')).toEqual(
+        expect.arrayContaining(references),
+      );
+    }
+    expect(notify.mock.calls).toEqual([[5], [6]]);
+  });
+
+  it('counts hidden entries towards the limit and permits ordinary edits at capacity', async () => {
+    const { service, load, persist } = fixture();
+    const original = (await fixture().service.upsert(link())).source;
+    const sources = Array.from({ length: 199 }, (_, i) => {
+      const locator = { ...external, sessionId: String(i) };
+      return {
+        ...reference(external),
+        locator,
+        id: sessionSourceId('session', locator),
+      };
+    });
+    load.mockResolvedValueOnce({
+      sourcesSnapshot: parseSessionSourcesSnapshot(
+        { version: 2, revision: 200, sources: [original, ...sources] },
+        'session',
+      ),
+    });
+    await expect(service.upsert(file())).rejects.toMatchObject({
+      code: 'source_limit_reached',
+    });
+    expect(
+      (await service.upsert({ ...link(), title: 'Edited' })).revision,
+    ).toBe(201);
+    expect(persist.mock.calls[0][0].sources).toHaveLength(200);
+  });
+
+  it('rejects invalid references and mismatched versions without falling back to v1', () => {
+    const valid = { version: 2, revision: 2, sources: references };
+    const record = (systemPayload: unknown) => ({
+      type: 'system',
+      subtype: 'session_sources_snapshot',
+      systemPayload,
+    });
+    const prior = record({ version: 1, revision: 1, sources: [] });
+    const relative = { ...local, workspaceCwd: 'relative' };
+    for (const snapshot of [
+      { ...valid, version: 1 },
+      { ...valid, version: 3 },
+      { ...valid, sources: [...references, references[0]] },
+      ...[
+        { ...reference(local), id: 'wrong' },
+        { ...reference(local), acceptedAt: 'yesterday' },
+        {
+          ...reference(local),
+          locator: relative,
+          id: sessionSourceId('session', relative),
+        },
+        {
+          ...reference(remote),
+          locator: { ...remote, workspaceGeneration: '' },
+        },
+        {
+          ...reference(external),
+          locator: { ...external, url: 'https://example.com' },
+        },
+      ].map((source) => ({ ...valid, sources: [source] })),
+    ]) {
+      expect(
+        restoreSessionSources([prior, record(snapshot)], 'session'),
+      ).toEqual({
+        sourcesUnavailable: true,
+      });
+    }
+  });
+});
 
 describe('session sources', () => {
   it('normalizes relative files lexically and keeps distinct URL fragments', async () => {

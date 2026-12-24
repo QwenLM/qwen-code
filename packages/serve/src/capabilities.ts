@@ -31,7 +31,6 @@ export {
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
   requireAuth?: boolean;
-  turnSkillFileSnapshotAvailable?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
   /**
@@ -168,12 +167,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
-    'turn_skill_file_snapshot',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
-  ],
-  [
-    'turn_skill_session_effects_check',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+    'turn_extension_lease_only',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
   ],
   [
     'turn_extension_store_lease',
@@ -500,7 +495,6 @@ function applyExecutionSandboxFeatureToggles(
   if (toggles.executionSandboxEnabled !== true) return toggles;
   return {
     ...toggles,
-    turnSkillFileSnapshotAvailable: false,
     turnExtensionStoreLeaseAvailable: false,
     mcpPoolActive: false,
     externalToolGuardActive: false,
