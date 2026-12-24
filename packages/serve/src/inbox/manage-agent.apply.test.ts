@@ -26,6 +26,7 @@ import { createInboxExperienceStore } from './experience-store.js';
 import {
   MAX_MANAGE_PROPOSAL_TTL_MS,
   createInboxManageAgent,
+  type InboxManagementProposal,
 } from './manage-agent.js';
 import {
   createInboxPolicyProposalService,
@@ -198,6 +199,9 @@ function createApplyHarness(options?: {
       if (res.kind !== 'proposal') throw new Error('Expected proposal');
       return res.proposal;
     },
+    apply({ id: proposalId, settingsRevision }: InboxManagementProposal) {
+      return agent.apply({ proposalId, settingsRevision });
+    },
   };
 }
 
@@ -212,22 +216,14 @@ describe('createInboxManageAgent - apply phase', () => {
       summary: 'Switch to observe',
       payload: { mode: 'observe' },
     });
-    expect(
-      h.agent.apply({
-        proposalId: pMode.id,
-        settingsRevision: pMode.settingsRevision,
-      }).settingsView?.settings.mode,
-    ).toBe('observe');
+    expect(h.apply(pMode).settingsView?.settings.mode).toBe('observe');
     const pAssist = await h.propose({
       kind: 'proposal',
       operation: 'patch_mode',
       summary: 'Back to assist',
       payload: { mode: 'assist' },
     });
-    h.agent.apply({
-      proposalId: pAssist.id,
-      settingsRevision: pAssist.settingsRevision,
-    });
+    h.apply(pAssist);
 
     // 2. upsert_policy
     const pUpsert = await h.propose({
@@ -248,11 +244,8 @@ describe('createInboxManageAgent - apply phase', () => {
       },
     });
     expect(
-      h.agent
-        .apply({
-          proposalId: pUpsert.id,
-          settingsRevision: pUpsert.settingsRevision,
-        })
+      h
+        .apply(pUpsert)
         .settingsView?.settings.policies.some((p) => p.id === 'pol-diag'),
     ).toBe(true);
 
@@ -264,11 +257,8 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { policyId: 'pol-diag' },
     });
     expect(
-      h.agent
-        .apply({
-          proposalId: pDisable.id,
-          settingsRevision: pDisable.settingsRevision,
-        })
+      h
+        .apply(pDisable)
         .settingsView?.settings.policies.find((p) => p.id === 'pol-diag')
         ?.enabled,
     ).toBe(false);
@@ -288,12 +278,7 @@ describe('createInboxManageAgent - apply phase', () => {
         status: 'active',
       },
     });
-    expect(
-      h.agent.apply({
-        proposalId: pExp.id,
-        settingsRevision: pExp.settingsRevision,
-      }),
-    ).toEqual({ applied: true });
+    expect(h.apply(pExp)).toEqual({ applied: true });
     expect(h.experienceStore.list({ workspaceId: 'ws-a' })).toHaveLength(1);
 
     const mined = await h.proposalService.mine();
@@ -341,10 +326,7 @@ describe('createInboxManageAgent - apply phase', () => {
       },
     });
     expect(pApplyProp.replayReport?.workspaceIds).toEqual(['ws-b']);
-    const propApplied = h.agent.apply({
-      proposalId: pApplyProp.id,
-      settingsRevision: pApplyProp.settingsRevision,
-    });
+    const propApplied = h.apply(pApplyProp);
     expect(propApplied.proposal?.status).toBe('accepted');
     expect(
       propApplied.settingsView?.settings.policies.find(
@@ -362,10 +344,7 @@ describe('createInboxManageAgent - apply phase', () => {
     expect(pRollback.diffPreview).toContain(
       `- policy ${policyProp.draftPolicy!.id}`,
     );
-    const rollbackApplied = h.agent.apply({
-      proposalId: pRollback.id,
-      settingsRevision: pRollback.settingsRevision,
-    });
+    const rollbackApplied = h.apply(pRollback);
     expect(rollbackApplied.proposal?.status).toBe('rolled_back');
     expect(
       rollbackApplied.settingsView?.settings.policies.some(
@@ -381,10 +360,7 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { proposalId: expProp.id },
     });
     expect(pDismiss.replayReport).toBeUndefined();
-    const dismissApplied = h.agent.apply({
-      proposalId: pDismiss.id,
-      settingsRevision: pDismiss.settingsRevision,
-    });
+    const dismissApplied = h.apply(pDismiss);
     expect(dismissApplied.proposal?.status).toBe('dismissed');
     expect(dismissApplied.settingsView).toBeUndefined();
   });
@@ -412,18 +388,10 @@ describe('createInboxManageAgent - apply phase', () => {
         settingsRevision: p1.settingsRevision - 1,
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
-    expect(
-      h.agent.apply({
-        proposalId: p1.id,
-        settingsRevision: p1.settingsRevision,
-      }).applied,
-    ).toBe(true);
-    expect(() =>
-      h.agent.apply({
-        proposalId: p1.id,
-        settingsRevision: p1.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.apply(p1).applied).toBe(true);
+    expect(() => h.apply(p1)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
 
     const p2 = await h.propose({
       kind: 'proposal',
@@ -432,12 +400,9 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { mode: 'observe' },
     });
     h.state.revision++;
-    expect(() =>
-      h.agent.apply({
-        proposalId: p2.id,
-        settingsRevision: p2.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(() => h.apply(p2)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
 
     const p3 = await h.propose({
       kind: 'proposal',
@@ -446,12 +411,9 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { mode: 'assist' },
     });
     h.state.nowMs += MAX_MANAGE_PROPOSAL_TTL_MS;
-    expect(() =>
-      h.agent.apply({
-        proposalId: p3.id,
-        settingsRevision: p3.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(() => h.apply(p3)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
   });
 
   it('re-checks live authorization at apply time (403), recovers from downstream 503, and enforces bounded capacity', async () => {
@@ -464,12 +426,9 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { policy: makePolicy({ id: 'pol-revoked' }) },
     });
     h.state.visible.delete('ws-a');
-    expect(() =>
-      h.agent.apply({
-        proposalId: pUpsert.id,
-        settingsRevision: pUpsert.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(() => h.apply(pUpsert)).toThrowError(
+      expect.objectContaining({ status: 403 }),
+    );
     h.state.visible.add('ws-a');
 
     const pMode = await h.propose({
@@ -479,22 +438,14 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { mode: 'observe' },
     });
     h.state.modelServiceIds = [];
-    expect(() =>
-      h.agent.apply({
-        proposalId: pMode.id,
-        settingsRevision: pMode.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(() => h.apply(pMode)).toThrowError(
+      expect.objectContaining({ status: 403 }),
+    );
     h.state.modelServiceIds = ['model-1'];
 
     // Downstream error returns sanitized 503 without marking proposal applied
     h.state.failNextSettingsUpdate = true;
-    expect(() =>
-      h.agent.apply({
-        proposalId: pMode.id,
-        settingsRevision: pMode.settingsRevision,
-      }),
-    ).toThrowError(
+    expect(() => h.apply(pMode)).toThrowError(
       expect.objectContaining({
         status: 503,
         message: 'Inbox management unavailable',
@@ -509,26 +460,15 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { mode: 'off' },
     });
     expect(h.agent.pendingCount()).toBe(2);
-    expect(() =>
-      h.agent.apply({
-        proposalId: pUpsert.id,
-        settingsRevision: pUpsert.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 404 }));
+    expect(() => h.apply(pUpsert)).toThrowError(
+      expect.objectContaining({ status: 404 }),
+    );
 
     // pMode succeeds after downstream recovery; p3 then hits 409 because revision advanced
-    expect(
-      h.agent.apply({
-        proposalId: pMode.id,
-        settingsRevision: pMode.settingsRevision,
-      }).applied,
-    ).toBe(true);
-    expect(() =>
-      h.agent.apply({
-        proposalId: p3.id,
-        settingsRevision: p3.settingsRevision,
-      }),
-    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.apply(pMode).applied).toBe(true);
+    expect(() => h.apply(p3)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
   });
 
   it('rechecks evidence and rejects stale experience edits even at the same settings revision', async () => {
@@ -586,11 +526,9 @@ describe('createInboxManageAgent - apply phase', () => {
       kind: 'proposal',
       summary: 'Disable',
     };
-    const { id: proposalId, settingsRevision } = await h.propose(draft);
+    const proposal = await h.propose(draft);
     h.state.visible.delete('ws-b');
-    expect(h.agent.apply({ proposalId, settingsRevision })).toEqual({
-      applied: true,
-    });
+    expect(h.apply(proposal)).toEqual({ applied: true });
   });
 
   it('rejects rollback_policy when previousPolicy.mode exceeds downgraded global mode', async () => {
