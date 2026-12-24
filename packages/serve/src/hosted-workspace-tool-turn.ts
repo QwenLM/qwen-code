@@ -9607,6 +9607,7 @@ export class HostedWorkspaceToolTurn {
         `Background Shell settled with an unexpected result shape (${result.executionStatus}).`,
       );
     }
+    this.hooks?.recordBackgroundShell(this.broker.runtimeSessionId);
     const authority = this.session.authority;
     let receipt = authority.committedReceipt(executionCallId);
     if (receipt === undefined) {
