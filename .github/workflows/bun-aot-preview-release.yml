@@ -212,10 +212,18 @@ jobs:
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-darwin-aarch64@1.5.0)
           assets_dir="$RUNNER_TEMP/release-assets"
           node scripts/create-standalone-package.js --runtime bun --bun-aot --target darwin-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
+      - name: 'Sign macOS arm64 AOT preview (ad-hoc dry run)'
+        if: 'inputs.dry_run != false'
+        shell: 'bash'
+        run: |
+          bash .github/scripts/sign-bun-aot-macos.sh \
+            --archive "$RUNNER_TEMP/release-assets/qwen-code-darwin-arm64-bun-aot-preview.tar.gz" \
+            --out-dir "$RUNNER_TEMP/release-assets" \
+            --mode adhoc
       - name: 'Sign and notarize macOS arm64 AOT preview'
+        if: 'inputs.dry_run == false'
         shell: 'bash'
         env:
-          SIGN_MODE: "${{ inputs.dry_run == false && 'release' || 'adhoc' }}"
           MAC_CSC_LINK: '${{ secrets.MAC_CSC_LINK }}'
           MAC_CSC_KEY_PASSWORD: '${{ secrets.MAC_CSC_KEY_PASSWORD }}'
           APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
@@ -226,7 +234,7 @@ jobs:
           bash .github/scripts/sign-bun-aot-macos.sh \
             --archive "$RUNNER_TEMP/release-assets/qwen-code-darwin-arm64-bun-aot-preview.tar.gz" \
             --out-dir "$RUNNER_TEMP/release-assets" \
-            --mode "$SIGN_MODE"
+            --mode release
       - name: 'Qualify signed macOS arm64 AOT preview'
         run: |
           set -euo pipefail

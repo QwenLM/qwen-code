@@ -5741,6 +5741,9 @@ describe('ChatEditor model picker host content', () => {
       '[data-testid="custom-model-header"]',
     )!;
     expect(
+      document.querySelector('[data-desktop-model-list]')!.contains(header),
+    ).toBe(false);
+    expect(
       header.compareDocumentPosition(row(modelA.id)) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -5756,6 +5759,33 @@ describe('ChatEditor model picker host content', () => {
     );
     act(() => row(modelA.id).focus());
     expect(update.mock.lastCall?.[0].currentModelId).toBe(modelB.id);
+
+    const searchable = {
+      ...props,
+      availableModels: [modelA, modelB, ...extraModels],
+    };
+    rerenderChatEditor(container, searchable);
+    const search = document.querySelector('input[type="search"]')!;
+    const list = document.querySelector('[data-desktop-model-list]')!;
+    expect(list.contains(header)).toBe(false);
+    expect(
+      header.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    open(container);
+    const restore = mockCoarsePointerMedia();
+    try {
+      open(renderChatEditor(searchable));
+      const sheet = document.querySelector(
+        '[data-web-shell-model-sheet-list]',
+      )!;
+      const sh = sheet.querySelector('[data-testid="custom-model-header"]')!;
+      const ss = sheet.querySelector('input[type="search"]')!;
+      expect(
+        ss.compareDocumentPosition(sh) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      restore();
+    }
   });
 
   it('opens the model picker as a bottom sheet on coarse pointers', async () => {
