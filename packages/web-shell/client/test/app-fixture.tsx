@@ -434,6 +434,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  modelPolicyHint?: string;
   onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
@@ -593,6 +594,18 @@ function sessionWorkflowSetting(): DaemonSettingDescriptor {
     label: 'Session Workflow Plan & Review',
     category: 'Experimental',
     requiresRestart: false,
+    default: false,
+    values: { effective: true },
+  };
+}
+
+function goalStagesSetting(): DaemonSettingDescriptor {
+  return {
+    key: 'experimental.goalStages',
+    type: 'boolean',
+    label: 'Goal Stages Workflow',
+    category: 'Experimental',
+    requiresRestart: true,
     default: false,
     values: { effective: true },
   };
@@ -906,6 +919,8 @@ const {
     getGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
+    getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
+    acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
@@ -5147,6 +5162,8 @@ beforeEach(() => {
   mockSessionActions.getGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
+  mockSessionActions.getGoalStages.mockResolvedValue({ stages: [] });
+  mockSessionActions.acknowledgeGoalStage.mockResolvedValue({ stages: [] });
   mockSessionActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
@@ -5407,6 +5424,7 @@ export {
   voiceSetting,
   voiceWorkspaceStatus,
   sessionWorkflowSetting,
+  goalStagesSetting,
   mockCollectSystemInfo,
   mockConnection,
   mockPaneSessionActions,

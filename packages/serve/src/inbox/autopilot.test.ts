@@ -69,7 +69,9 @@ describe('createInboxAutopilot', () => {
     archiveSession?: (
       rt: unknown,
       sessionId: string,
-    ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+    ) => Promise<
+      { ok: true; maintenanceError?: string } | { ok: false; reason: string }
+    >;
     inspect?: Parameters<typeof createInboxAutopilot>[0]['inspect'];
     revalidateAutopilotCandidate?: Parameters<
       typeof createInboxActionExecutor
@@ -151,6 +153,50 @@ describe('createInboxAutopilot', () => {
       },
     };
   }
+
+  it('records sanitized maintenance detail on a succeeded autopilot archive audit', async () => {
+    const events = [
+      mkEvent({
+        id: 'maint-1',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-maint',
+        occurredAt: 100_000,
+      }),
+    ];
+    const { autopilot, executor } = setup({
+      events,
+      archiveSession: vi.fn(async () => ({
+        ok: true as const,
+        maintenanceError: 'scheduled task update failed',
+      })),
+      inspect: async ({ workspaceId, sessionId }) =>
+        mkEv({
+          workspaceId,
+          sessionId,
+          hasWorktree: false,
+          prs: [
+            mkPr('maint-1', {
+              number: 700,
+              url: gh(700),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        }),
+    });
+    const results = await autopilot.runTick();
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      status: 'succeeded',
+      detail: 'scheduled task update failed',
+    });
+    expect(executor.listAudit()[0]).toMatchObject({
+      status: 'succeeded',
+      canUndo: true,
+      detail: 'scheduled task update failed',
+    });
+  });
 
   it('does nothing when disabled, respects settleMs cooldown, and enforces all Layer 0 safety gates', async () => {
     const events: TriageEvent[] = [

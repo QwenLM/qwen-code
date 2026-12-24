@@ -36,6 +36,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_RU } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_RU } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_RU } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_RU } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_RU } from './components/messages/markdown-table-controls-messages.js';
@@ -55,7 +56,9 @@ import { MONITOR_MESSAGES_RU } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_RU } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_RU } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_RU } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_RU } from './components/dialogs/portable-session-messages.js';
+import { GOAL_STAGES_MESSAGES_RU } from './components/workflow/goal-stages-messages.js';
 import { EVENT_INBOX_MESSAGES_RU } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_RU } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_RU } from './components/workspaces/workspace-removal-messages.js';
@@ -115,6 +118,7 @@ export const RU: Messages = {
   ...DAEMON_STATUS_MESSAGES_RU,
   ...DAEMON_CLEANUP_MESSAGES_RU,
   ...FONT_SCALE_MESSAGES_RU,
+  ...CHAT_NOISE_MODE_MESSAGES_RU,
   ...CARE_MODE_MESSAGES_RU,
   ...SPREADSHEET_MESSAGES_RU,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
@@ -134,7 +138,9 @@ export const RU: Messages = {
   ...WORKTREE_LOCK_MESSAGES_RU,
   ...LIVE_COMMAND_MESSAGES.ru,
   ...TASK_OBSERVABILITY_MESSAGES_RU,
+  ...NEW_SESSION_POLICY_MESSAGES_RU,
   ...PORTABLE_SESSION_MESSAGES_RU,
+  ...GOAL_STAGES_MESSAGES_RU,
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,

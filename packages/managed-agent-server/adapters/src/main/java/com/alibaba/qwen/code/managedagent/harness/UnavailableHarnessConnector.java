@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessDisabledExcep
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 public class UnavailableHarnessConnector implements HarnessConnector {
     @Override
@@ -27,14 +28,8 @@ public class UnavailableHarnessConnector implements HarnessConnector {
     @Override
     public Admission submit(String tenantId, String sessionId,
             String promptId,
-            List<Map<String, Object>> input, String payloadDigest) {
-        throw unavailable();
-    }
-
-    @Override
-    public SourceStream stream(String tenantId, String sessionId,
-            long lastEventId,
-            String eventEpoch) {
+            List<Map<String, Object>> input, String payloadDigest,
+            String ingestTurnId, BooleanSupplier dispatchLeased) {
         throw unavailable();
     }
 

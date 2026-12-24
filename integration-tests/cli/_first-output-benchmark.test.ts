@@ -204,14 +204,6 @@ describe('classifyFirstOutputEvent', () => {
       }),
       sessionUpdate('prompt-1', {
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'status' },
-        _meta: {
-          source: 'todo_stop_guard',
-          qwenDiscreteMessage: true,
-        },
-      }),
-      sessionUpdate('prompt-1', {
-        sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: 'future local status' },
         _meta: {
           source: 'future_local_status',

@@ -4,20 +4,33 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
   type SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  getCronFilePath,
+  updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  SessionWriterLostError,
+  type SessionWriterLease,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PrRepairModelRouter } from '../server/pr-repair-model-router.js';
 import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
-import type { SessionArchiveCoordinator } from '../server/session-archive.js';
+import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
   createWorkspaceGenerationGuard,
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import type { InboxModelRoute } from './conversation-model.js';
 import type { InboxEvent } from './events.js';
 import * as fx from './inbox-fixtures.test-helper.js';
@@ -487,6 +500,188 @@ describe('createInboxRuntimeExecutorDeps', () => {
     ];
     eq(r, [false, false, false]);
     expect(rt.bridge.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps archive admission assertions valid after close moves the target offline', async () => {
+    const rows: Array<ReturnType<typeof mkSum>> = [];
+    const f = await mkColdChats('inbox-archive-', { sessions: rows });
+    try {
+      const sid = randomUUID();
+      await f.write(
+        `${sid}.jsonl`,
+        `${JSON.stringify({
+          uuid: 'record-1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2024-01-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+          cwd: f.ws,
+          version: '1.0.0',
+        })}\n`,
+      );
+      rows.push(mkSum({ sessionId: sid, workspaceCwd: f.ws }));
+      let closed = false;
+      (f.rt.bridge as unknown as Record<string, unknown>)['closeSession'] =
+        vi.fn(async () => {
+          closed = true;
+          rows.length = 0;
+        });
+      const rt = f.rt;
+      const registry = mkReg(rt, {
+        resolveLiveSessionOwner: (id: string) =>
+          id === sid && rows.length > 0
+            ? { kind: 'found' as const, runtime: rt }
+            : { kind: 'not_found' as const },
+      });
+      const deps = mkD(rt, {
+        workspaceRegistry: registry,
+        archiveCoordinator: new SessionArchiveCoordinator(),
+      });
+      const phases: string[] = [];
+      const result = await deps.archiveSession(rt, sid, (phase) => {
+        phases.push(phase);
+        if (phase === 'before_close') {
+          if (closed) throw new Error('target closed before admission');
+        } else if (!closed) {
+          throw new Error('expected target to be closed');
+        }
+      });
+      eq(result, { ok: true });
+      expect(phases[0]).toBe('before_close');
+      expect(phases).toContain('verify_after_close');
+      expect(phases.at(-1)).toBe('after_close');
+      expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
+      expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
+        true,
+      );
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an applied archive result when follow-up maintenance fails', async () => {
+    const rows: Array<ReturnType<typeof mkSum>> = [];
+    const f = await mkColdChats('inbox-archive-maint-', { sessions: rows });
+    try {
+      const sid = randomUUID();
+      await f.write(
+        `${sid}.jsonl`,
+        `${JSON.stringify({
+          uuid: 'record-1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2024-01-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+          cwd: f.ws,
+          version: '1.0.0',
+        })}\n`,
+      );
+      rows.push(mkSum({ sessionId: sid, workspaceCwd: f.ws }));
+      await runWithWorkspaceRuntimeStorage(f.rt, async () => {
+        await updateCronTasks(f.ws, () => [
+          {
+            id: 'bound',
+            cron: '0 9 * * *',
+            prompt: 'p',
+            recurring: true,
+            createdAt: 1_700_000_000_000,
+            lastFiredAt: null,
+            sessionId: sid,
+          },
+        ]);
+        const cronFile = getCronFilePath(f.ws);
+        rmSync(cronFile);
+        mkdirSync(cronFile);
+      });
+      (f.rt.bridge as unknown as Record<string, unknown>)['closeSession'] =
+        vi.fn(async () => {
+          rows.length = 0;
+        });
+      const rt = f.rt;
+      const registry = mkReg(rt, {
+        resolveLiveSessionOwner: (id: string) =>
+          id === sid && rows.length > 0
+            ? { kind: 'found' as const, runtime: rt }
+            : { kind: 'not_found' as const },
+      });
+      const deps = mkD(rt, {
+        workspaceRegistry: registry,
+        archiveCoordinator: new SessionArchiveCoordinator(),
+      });
+      const result = await deps.archiveSession(rt, sid, () => {});
+      expect(result).toMatchObject({
+        ok: true,
+        maintenanceError: expect.any(String),
+      });
+      expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
+      expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
+        true,
+      );
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
+    }
+  });
+
+  it('treats an applied archive as succeeded when lease release fails', async () => {
+    const rows: Array<ReturnType<typeof mkSum>> = [];
+    const f = await mkColdChats('inbox-archive-release-', { sessions: rows });
+    try {
+      const sid = randomUUID();
+      await f.write(
+        `${sid}.jsonl`,
+        `${JSON.stringify({
+          uuid: 'record-1',
+          parentUuid: null,
+          sessionId: sid,
+          timestamp: '2024-01-01T00:00:00.000Z',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'hello' }] },
+          cwd: f.ws,
+          version: '1.0.0',
+        })}\n`,
+      );
+      rows.push(mkSum({ sessionId: sid, workspaceCwd: f.ws }));
+      (f.rt.bridge as unknown as Record<string, unknown>)['closeSession'] =
+        vi.fn(async () => {
+          rows.length = 0;
+        });
+      const rt = f.rt;
+      const registry = mkReg(rt, {
+        resolveLiveSessionOwner: (id: string) =>
+          id === sid && rows.length > 0
+            ? { kind: 'found' as const, runtime: rt }
+            : { kind: 'not_found' as const },
+      });
+      const deps = mkD(rt, {
+        workspaceRegistry: registry,
+        archiveCoordinator: new SessionArchiveCoordinator(),
+      });
+      const release = vi.fn(async () => {
+        throw new SessionWriterLostError();
+      });
+      vi.spyOn(
+        SessionService.prototype,
+        'acquireSessionWriterLease',
+      ).mockResolvedValue({
+        assertOwnedAndUnchanged: vi.fn().mockResolvedValue(undefined),
+        assertCleanupOwned: vi.fn(),
+        release,
+      } as unknown as SessionWriterLease);
+      const result = await deps.archiveSession(rt, sid, () => {});
+      expect(result).toMatchObject({
+        ok: true,
+        maintenanceError: expect.stringMatching(/writer|lost/i),
+      });
+      expect(existsSync(join(f.chatsDir, `${sid}.jsonl`))).toBe(false);
+      expect(existsSync(join(f.chatsDir, 'archive', `${sid}.jsonl`))).toBe(
+        true,
+      );
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(f.base, { recursive: true, force: true });
+    }
   });
 
   it('rejects dispatchPrompt for internal/standalone runtimes and non-live sessions, and restores cold active sessions', async () => {

@@ -249,7 +249,7 @@ export async function runAgentsJoin(
     return 1;
   }
   if (!response.ok || !result.connected) {
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
       deps.err(
         `The daemon at ${baseUrl} refused the request; pass --token or set ${QWEN_SERVER_TOKEN_ENV}.`,
       );

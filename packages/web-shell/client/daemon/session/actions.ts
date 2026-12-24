@@ -132,6 +132,7 @@ import {
   withActionTimeout,
   type TimerRef,
 } from '../timing.js';
+import { createGoalStageSessionActions } from './actions-goal-stages.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -514,6 +515,7 @@ export function getConnectionAfterSessionClear(
       delete next.planExecutionMode;
       delete next.contextWindow;
       delete next.providers;
+      delete next.newSessionPolicy;
       delete next.gitBranch;
       delete next.gitStatus;
     }
@@ -2740,8 +2742,19 @@ export function createDaemonSessionActions({
       } else {
         const providers = await workspace.workspaceProviders();
         if (!isCurrent()) return;
-        const { models, currentModel, contextWindow } =
-          mapProviderStatus(providers);
+        const {
+          models,
+          currentModel,
+          policyModel,
+          newSessionPolicy,
+          contextWindow,
+        } = mapProviderStatus(providers);
+        const welcomeModel = policyModel ?? currentModel;
+        const welcomeContextWindow =
+          welcomeModel && welcomeModel !== currentModel
+            ? (models.find((model) => model.id === welcomeModel)
+                ?.contextWindow ?? contextWindow)
+            : contextWindow;
         if (
           !providers.initialized ||
           (models.length === 0 &&
@@ -2760,14 +2773,15 @@ export function createDaemonSessionActions({
                 ...current,
                 providers,
                 models,
+                newSessionPolicy,
                 ...(readOnly
                   ? {
                       currentModel: providers.current?.authType
-                        ? currentModel
+                        ? welcomeModel
                         : undefined,
                       contextWindow: providers.current?.authType
-                        ? (contextWindow ??
-                          (current.currentModel === currentModel
+                        ? (welcomeContextWindow ??
+                          (current.currentModel === welcomeModel
                             ? current.contextWindow
                             : undefined))
                         : undefined,
@@ -4624,6 +4638,8 @@ export function createDaemonSessionActions({
         );
       }
     },
+
+    ...createGoalStageSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>
