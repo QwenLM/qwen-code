@@ -1202,7 +1202,8 @@ export class McpTransportPool {
       }
       this.entries.delete(id);
       try {
-        await client.disconnect();
+        // forceShutdown has published the status, siblings included.
+        await client.disconnect({ suppressStatusUpdate: true });
       } catch {
         /* best effort */
       }
@@ -1400,17 +1401,32 @@ export class McpTransportPool {
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
         );
       }
-      entry.markActive(snap.tools, snap.prompts, snap.resources);
+      // The session may be connected to this server by now. That connection
+      // can have running tool calls, so it stays and the new one is closed.
+      const inUse = [...this.entries.values()].find(
+        (other) =>
+          other.transportId === entry.transportId &&
+          other.refs.has(sessionId) &&
+          other.currentState === 'active' &&
+          other.getLocalStatus() === MCPServerStatus.CONNECTED,
+      );
+      if (inUse) {
+        this.indexDetach(sessionId, id);
+        void entry.forceShutdown('manual');
+      } else {
+        entry.markActive(snap.tools, snap.prompts, snap.resources);
+        this.releaseOtherEntries(serverName, id, sessionId);
+      }
       // Unpooled handle: snapshot replay through `view.applyTools` /
       // `applyPrompts` applies per-session `includeTools` / `excludeTools`
       // filtering and the per-session trust copy (fix). Release
       // callback runs `forceShutdown` directly — no pool refcount
       // accounting for unpooled entries since they're per-session.
-      this.releaseOtherEntries(serverName, id, sessionId);
-      const conn = entry.attach(sessionId, view, {
+      const kept = inUse ?? entry;
+      const conn = kept.attach(sessionId, view, {
         release: () => {
-          this.indexDetach(sessionId, id);
-          void entry.forceShutdown('manual');
+          this.indexDetach(sessionId, kept.id);
+          void kept.forceShutdown('manual');
         },
       });
       return conn;

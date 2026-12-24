@@ -141,7 +141,7 @@ sequenceDiagram
 
 `acquire` also accepts an abort signal. The session aborts it when the server is disconnected, removed or replaced, or when the session stops. An acquire that finishes after that rejects without registering anything: a connection that no other session uses is closed, a shared one stays with the other sessions.
 
-A session holds one connection per server name. Registrations are removed by name, so the pool releases an older connection of the session before it registers a new one with the same name.
+A session holds one connection per server name. Registrations are removed by name, so the pool releases an older connection of the session before it registers a new one with the same name. If the session is already connected to the same target, that connection stays, because it can have running tool calls, and the new one is closed.
 
 A cancelled runtime add reports an error and keeps the runtime config, so the server can be enabled later. Only an explicit removal deletes it.
 

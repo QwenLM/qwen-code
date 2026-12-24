@@ -64,9 +64,11 @@ const isConnected = () =>
   getMCPServerStatus('srv') === MCPServerStatus.CONNECTED;
 
 /** Holds the next connection attempt until the returned function is called. */
-function holdNextConnect(): () => void {
-  let finish!: () => void;
-  const held = new Promise<void>((resolve) => (finish = resolve));
+function holdNextConnect(): (error?: Error) => void {
+  let finish!: (error?: Error) => void;
+  const held = new Promise<void>((resolve, reject) => {
+    finish = (error) => (error ? reject(error) : resolve());
+  });
   connect.mockImplementationOnce(() => held);
   return finish;
 }
@@ -286,6 +288,44 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       expect(session.hasTool()).toBe(false);
     });
 
+    it('keeps the connection in use when the same server is added again', async () => {
+      const session = openSession();
+      const [finishFirst, finishSecond] = [
+        holdNextConnect(),
+        holdNextConnect(),
+      ];
+      const [first, second] = [
+        session.add(target('same')),
+        session.add(target('same')),
+      ];
+      finishFirst();
+      await first;
+      finishSecond();
+      await second;
+      await settle();
+
+      expect(connections[0].open).toBe(true);
+      expect(openConnections()).toBe(1);
+      expect(session.hasTool()).toBe(true);
+      expect(isConnected()).toBe(true);
+    });
+
+    it('stays connected when the server it replaced fails to connect', async () => {
+      const session = openSession();
+      const finish = holdNextConnect();
+      const first = session.add(target('old'));
+      first.catch(() => undefined);
+      await session.add(target('new'));
+      finish(new Error('server is down'));
+      await expect(first).rejects.toThrow();
+      await settle();
+
+      expect(session.hasTool()).toBe(true);
+      expect(session.server()).toEqual(target('new'));
+      expect(isConnected()).toBe(true);
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+    });
+
     it('lets two adds of the same server succeed', async () => {
       const session = openSession();
       const finish = holdNextConnect();
@@ -297,6 +337,25 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
       await settle();
       expect(openConnections()).toBe(1);
     });
+  });
+
+  it('uses the new connection when the first one is restarting', async () => {
+    const session = openSession();
+    const [finishFirst, finishSecond] = [holdNextConnect(), holdNextConnect()];
+    const adds = [session.add(http('same')), session.add(http('same'))];
+    finishFirst();
+    await adds[0];
+    const finishRestart = holdNextConnect();
+    const restart = pool.restartByName('srv', { entryIndex: 0 });
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(3));
+    finishSecond();
+    await adds[1];
+    finishRestart();
+    await restart;
+    await settle();
+
+    expect(openConnections()).toBe(1);
+    expect(session.hasTool()).toBe(true);
   });
 
   it('leaves a shared connection to the other session', async () => {
