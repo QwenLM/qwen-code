@@ -43,6 +43,7 @@ describe('ProxyInstance', () => {
       settingsService: settingsService(),
     });
     expect(instance.resolve()).toBe('http://argv-proxy.test:8080');
+    expect(instance.isActive()).toBe(true);
   });
 
   it('falls back to the environment when the settings gate is on', () => {
@@ -61,6 +62,7 @@ describe('ProxyInstance', () => {
       ),
     });
     expect(instance.resolve()).toBeUndefined();
+    expect(instance.isActive()).toBe(false);
   });
 
   it('网络出口使用补全协议后的环境代理', () => {
@@ -77,13 +79,23 @@ describe('ProxyInstance', () => {
     expect(instance.resolve()).toBe('http://env-proxy.test:3128');
   });
 
+  it('NO_PROXY 绕过不改变代理配置的启用状态', () => {
+    vi.stubEnv('NO_PROXY', 'example.test');
+    const instance = new ProxyInstance({ settingsService: settingsService() });
+
+    expect(instance.bypass('https://example.test')).toBe(true);
+    expect(instance.isActive()).toBe(true);
+  });
+
   it('replaces and clears the resolved proxy through set', () => {
     const instance = new ProxyInstance({
       settingsService: settingsService(),
     });
     instance.set('http://runtime-proxy.test:9090');
     expect(instance.resolve()).toBe('http://runtime-proxy.test:9090');
+    expect(instance.isActive()).toBe(true);
     instance.set(undefined);
     expect(instance.resolve()).toBeUndefined();
+    expect(instance.isActive()).toBe(false);
   });
 });

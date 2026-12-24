@@ -26,6 +26,7 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'Enabled',
   'workspaceHooks.disabled': 'Disabled',
   'workspaceHooks.allDisabled': 'Disable all hooks',
+  'workspaceHooks.showLegacyTimeoutWarnings': 'Show legacy timeout warnings',
   'workspaceHooks.restartNote':
     'Restart the daemon for changes to this setting to take effect in existing sessions.',
   'workspaceHooks.systemLocked': 'Managed by system settings. Read-only.',
@@ -89,6 +90,7 @@ export const WORKSPACE_HOOKS_MESSAGES_JA: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '有効',
   'workspaceHooks.disabled': '無効',
   'workspaceHooks.allDisabled': 'すべてのフックを無効化',
+  'workspaceHooks.showLegacyTimeoutWarnings': '旧形式のタイムアウト警告を表示',
   'workspaceHooks.restartNote':
     'この設定の変更を既存のセッションに反映するには、デーモンを再起動してください。',
   'workspaceHooks.systemLocked':
@@ -155,6 +157,7 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '已启用',
   'workspaceHooks.disabled': '已禁用',
   'workspaceHooks.allDisabled': '禁用全部 Hooks',
+  'workspaceHooks.showLegacyTimeoutWarnings': '显示旧版超时警告',
   'workspaceHooks.restartNote':
     '更改此设置后，需重启守护进程才会对现有会话生效。',
   'workspaceHooks.systemLocked': '由系统设置控制，仅供查看。',
@@ -216,6 +219,7 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': '已啟用',
   'workspaceHooks.disabled': '已禁用',
   'workspaceHooks.allDisabled': '停用全部 Hooks',
+  'workspaceHooks.showLegacyTimeoutWarnings': '顯示舊版逾時警告',
   'workspaceHooks.restartNote':
     '變更此設定後，需重新啟動守護行程才會對現有工作階段生效。',
   'workspaceHooks.systemLocked': '由系統設定控制，僅供檢視。',
@@ -277,6 +281,8 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'Включено',
   'workspaceHooks.disabled': 'Отключено',
   'workspaceHooks.allDisabled': 'Отключить все хуки',
+  'workspaceHooks.showLegacyTimeoutWarnings':
+    'Показывать предупреждения об устаревших тайм-аутах',
   'workspaceHooks.restartNote':
     'Чтобы изменения вступили в силу в текущих сеансах, перезапустите демон.',
   'workspaceHooks.systemLocked':
@@ -342,6 +348,8 @@ export const WORKSPACE_HOOKS_MESSAGES_AR: Record<string, MessageEntry> = {
   'workspaceHooks.enabled': 'مفعّل',
   'workspaceHooks.disabled': 'معطّل',
   'workspaceHooks.allDisabled': 'تعطيل جميع الخطافات',
+  'workspaceHooks.showLegacyTimeoutWarnings':
+    'عرض تحذيرات المهلة بالتنسيق القديم',
   'workspaceHooks.restartNote':
     'أعد تشغيل الخدمة لتطبيق هذا التغيير على الجلسات الحالية.',
   'workspaceHooks.systemLocked':

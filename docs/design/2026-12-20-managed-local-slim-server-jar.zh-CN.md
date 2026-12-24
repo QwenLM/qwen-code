@@ -6,11 +6,11 @@
 
 ## 背景与问题
 
-此前 `qwen serve --managed` 分发的是云端全功能可执行 JAR（`packages/managed-agent-server/server/target/qwen-managed-agent-server-<version>-exec.jar`，约 92.87 MiB，`BOOT-INF/lib/` 含 127 个嵌套 JAR）。其中两个纯云端 SDK 依赖闭包与三个非本地运行时提供者在 `managed-local` Spring profile 下永远不会启用，却占用了 **40.13 MiB（43.2%）** 的体积：
+此前 `qwen serve --managed` 分发的是云端全功能可执行 JAR（`packages/managed-agent-server/server/target/qwen-managed-agent-server-<version>-exec.jar`，约 92.87 MiB，`BOOT-INF/lib/` 含 127 个嵌套 JAR）。其中两个纯云端 SDK 依赖闭包与非本地运行时提供者占用了 **40.13 MiB（43.2%）** 的体积：
 
 - `org.apache.rocketmq:rocketmq-client-java`（26.52 MiB，单个 shaded uber-JAR）——仅在多节点事件传输（`qwen.managed-agent.event-transport.enabled=true`）或云端 MySQL 会话资源回收（`qwen.managed-agent.session-resource-gc.enabled=true`）启用时使用。
 - `com.aliyun.oss:aliyun-sdk-oss` 及其 27 个传递依赖（合计 13.48 MiB、28 个 JAR，包含 8.18 MiB 的 `bcprov-jdk18on`、`jaxb-*`、`httpclient`/`httpcore`、`jdom2`/`dom4j`/`jettison`、`gson`、`aliyun-java-sdk-*` 与 `opentracing-*`）——仅在 `qwen.managed-agent.object-storage.enabled=true` 时使用。
-- `qwen-managed-agent-runtime-external`、`qwen-managed-agent-runtime-ssh` 与 `qwen-managed-agent-runtime-static`（0.09 MiB、3 个 JAR）——`managed-local` 强制仅使用 `provisioner=local-process`。
+- `qwen-managed-agent-runtime-external`、`qwen-managed-agent-runtime-ssh` 与 `qwen-managed-agent-runtime-static`（0.09 MiB、3 个 JAR）——最初在 `managed-local` 强制仅使用 `provisioner=local-process` 时被剔除；现在精简包保留 `runtime-external` 以支持可选的外部工作区 companion 提供者（`QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED=true`），并继续剔除 `runtime-ssh` 与 `runtime-static`。
 
 这些多余体积拖慢了首次运行时下载、`jarmode=tools extract` 解压与 AppCDS 训练，并放大了本机数据目录中的解压缓存占用。
 
@@ -18,7 +18,7 @@
 
 **目标**
 
-1. 为 `qwen serve --managed` 提供专用的精简可执行 JAR，剔除云端专属的 RocketMQ、Aliyun OSS（及其含 BouncyCastle 在内的完整传递闭包）以及非本地运行时提供者（`external`、`ssh`、`static`）。
+1. 为 `qwen serve --managed` 提供专用的精简可执行 JAR，剔除云端专属的 RocketMQ、Aliyun OSS（及其含 BouncyCastle 在内的完整传递闭包）以及非本地运行时提供者（`ssh`、`static`），同时保留 `runtime-local` 与 `runtime-external`（外部工作区 companion 提供者）。
 2. 保持默认云端可执行 JAR（`server/target/qwen-managed-agent-server-<version>-exec.jar`）、Docker 镜像、参考部署发行包以及 Maven Central 发布产物 **100% 不变**。
 3. 完整保留 `managed-local` 已支持与规划内的全部能力：
    - 嵌入式 H2（默认）**及**可选 MySQL 8+（保留 `mysql-connector-j` 与 `flyway-mysql`）。
@@ -48,7 +48,7 @@
 
 1. **打包与云端非回归（`ManagedAgentPackagingIT`）**：
    - 云端 `server/target/qwen-managed-agent-server-<version>-exec.jar` 继续包含 RocketMQ、Aliyun OSS、BouncyCastle 以及全部 4 个运行时提供者注册。
-   - 精简 `server-local/target/qwen-managed-agent-server-local-<version>-exec.jar` 剔除全部 32 个云端专属 JAR，保留本地运行时 / H2 / MySQL / Flyway / Actuator / OTel / `spring-boot-jarmode-tools`，内嵌 `BOOT-INF/lib/qwen-managed-agent-server-<version>.jar` 与最新构建的 `server` 库 JAR 逐字节一致，体积比云端包至少减少 35 MiB，支持 `-Djarmode=tools extract` 解压，并在真实 `managed-local` 子进程下无 `ClassNotFoundException` / `NoClassDefFoundError` / `TypeNotPresentException` / `ERROR` 日志干净启动与优雅退出。
+   - 精简 `server-local/target/qwen-managed-agent-server-local-<version>-exec.jar` 剔除云端专属 JAR 与 SSH/static 提供者，保留本地运行时、外部工作区 companion 提供者（`runtime-external`）、H2 / MySQL / Flyway / Actuator / OTel / `spring-boot-jarmode-tools`，内嵌 `BOOT-INF/lib/qwen-managed-agent-server-<version>.jar` 与最新构建的 `server` 库 JAR 逐字节一致，体积比云端包至少减少 35 MiB，支持 `-Djarmode=tools extract` 解压，并在真实 `managed-local` 子进程下无 `ClassNotFoundException` / `NoClassDefFoundError` / `TypeNotPresentException` / `ERROR` 日志干净启动与优雅退出。
 2. **配置守卫（`ManagedLocalConfigurationTest`）**：
    - 在 `managed-local` 下开启 `event-transport.enabled=true`、`object-storage.enabled=true` 或 `session-resource-gc.enabled=true` 均被 fail-closed 拒绝，且不创建 `<dataDir>/database/`。
 3. **静态与架构门禁**：

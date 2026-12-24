@@ -244,6 +244,8 @@ export async function handleSubmitted(ctx: ConversationContext): Promise<void> {
         preProjectedMessageCount: options.preProjectedMessages
           ? priorHistory.length
           : undefined,
+        preProjectedProjectInstructionRemainingBytes:
+          options.preProjectedProjectInstructionRemainingBytes,
         stopHookActive: options.stopHookActive,
       })
     : createInitialQueryRuntimeState({
@@ -257,6 +259,8 @@ export async function handleSubmitted(ctx: ConversationContext): Promise<void> {
         preProjectedMessageCount: options.preProjectedMessages
           ? priorHistory.length
           : undefined,
+        preProjectedProjectInstructionRemainingBytes:
+          options.preProjectedProjectInstructionRemainingBytes,
         stopHookActive: options.stopHookActive,
       });
 
