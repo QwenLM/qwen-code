@@ -313,6 +313,8 @@ import type {
   GoalStateResponse,
   DaemonSessionGoalStageAckRequest,
   DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -861,12 +863,6 @@ export interface PromptRequest {
   /** Per-prompt projection for all subscribers and ring replay; defaults to full. */
   eventDetailMode?: 'full' | 'summary';
   prompt: PromptContentBlock[];
-  /** Opt in when the daemon advertises `turn_skill_file_snapshot`. */
-  pinSkills?: boolean;
-  /** Decline before admission if a captured skill could require unsupported session effects. Requires pinSkills. */
-  requireSessionSkillEffects?: boolean;
-  /** Lowercase SHA-256 of the intended skill material. Requires pinSkills. */
-  expectedSkillDigest?: string;
   pinExtensions?: boolean;
   expectedExtensionGeneration?: number;
   /** Deliver the successful final answer directly through a channel worker. */
@@ -904,9 +900,6 @@ export interface PromptRequest {
  */
 export interface NonBlockingPromptAccepted {
   promptId: string;
-  /** The admitted skill-file digest, present when pinSkills was accepted. */
-  skillDigest?: string;
-  sessionSkillEffectsChecked?: true;
   extensionGeneration?: number;
   lastEventId: number;
   /**
@@ -5273,6 +5266,26 @@ export class DaemonClient {
     );
   }
 
+  sessionTeam(
+    sessionId: string,
+    query?: DaemonSessionTeamQuery,
+    clientId?: string,
+  ): Promise<DaemonSessionTeamResponse> {
+    const params = new URLSearchParams();
+    if (query?.teamName) {
+      params.set('teamName', query.teamName);
+    }
+    if (query?.createdAt !== undefined) {
+      params.set('createdAt', String(query.createdAt));
+    }
+    const qs = params.toString();
+    return this.jsonRequest<DaemonSessionTeamResponse>(
+      `/session/${urlEncode(sessionId)}/team${qs ? `?${qs}` : ''}`,
+      'GET /session/:id/team',
+      { clientId },
+    );
+  }
+
   acknowledgeSessionGoalStage(
     sessionId: string,
     request: DaemonSessionGoalStageAckRequest = {},
@@ -8036,9 +8049,9 @@ export class DaemonClient {
           sessionId,
         );
       }
-      if (req.pinSkills) {
+      if (req.pinExtensions) {
         void discardResponseBody(res);
-        throw new Error('Expected a skill snapshot admission receipt');
+        throw new Error('Expected an extension generation admission receipt');
       }
       return (await res.json()) as PromptResult;
     } finally {
@@ -8089,9 +8102,9 @@ export class DaemonClient {
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
-    if (req.pinSkills) {
+    if (req.pinExtensions) {
       void discardResponseBody(res);
-      throw new Error('Expected a skill snapshot admission receipt');
+      throw new Error('Expected an extension generation admission receipt');
     }
     return (await res.json()) as PromptResult;
   }
@@ -8111,34 +8124,39 @@ export class DaemonClient {
     signal?: AbortSignal,
   ): Promise<void> | undefined {
     signal?.throwIfAborted();
-    if (
-      req.expectedSkillDigest !== undefined &&
-      (!req.pinSkills ||
-        typeof req.expectedSkillDigest !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(req.expectedSkillDigest))
-    )
-      throw new Error(
-        'expectedSkillDigest requires pinSkills and a lowercase SHA-256 digest',
-      );
+    // JavaScript and structurally typed callers can still pass removed options.
+    for (const field of [
+      'pinSkills',
+      'requireSessionSkillEffects',
+      'expectedSkillDigest',
+    ] as const) {
+      const value: unknown = Reflect.get(req, field);
+      if (
+        value !== undefined &&
+        (field === 'expectedSkillDigest' || value !== false)
+      ) {
+        throw new Error(
+          'Skill snapshots are no longer supported. Remove ' + field,
+        );
+      }
+    }
     const generation = req.expectedExtensionGeneration;
     if (
       req.pinExtensions
-        ? !req.pinSkills ||
-          typeof generation !== 'number' ||
+        ? typeof generation !== 'number' ||
           !Number.isSafeInteger(generation) ||
           generation < 0
         : generation !== undefined
     )
       throw new Error(
-        'pinExtensions requires pinSkills and a nonnegative safe expectedExtensionGeneration',
+        'pinExtensions requires a nonnegative safe expectedExtensionGeneration',
       );
-    if (req.requireSessionSkillEffects && !req.pinSkills)
-      throw new Error('requireSessionSkillEffects requires pinSkills');
-    if (!req.pinSkills) return undefined;
-    const features = ['turn_skill_file_snapshot'];
-    if (req.pinExtensions) features.push('turn_extension_store_lease');
-    if (req.requireSessionSkillEffects)
-      features.push('turn_skill_session_effects_check');
+    if (!req.pinExtensions) return undefined;
+    const features = [
+      'turn_extension_lease_only',
+      'turn_extension_store_lease',
+    ];
+
     return this.capabilities().then((caps) => {
       signal?.throwIfAborted();
       for (const feature of features) {
@@ -8158,7 +8176,7 @@ export class DaemonClient {
   ): Promise<NonBlockingPromptAccepted> {
     const accepted = (await res.json()) as NonBlockingPromptAccepted;
     if (
-      req.pinSkills &&
+      req.pinExtensions &&
       (!accepted ||
         typeof accepted.promptId !== 'string' ||
         !accepted.promptId ||
@@ -8166,22 +8184,6 @@ export class DaemonClient {
         accepted.lastEventId < 0)
     )
       throw new Error('Daemon did not return a usable pinned prompt receipt');
-    if (
-      req.requireSessionSkillEffects &&
-      accepted.sessionSkillEffectsChecked !== true
-    )
-      throw new Error(
-        'Daemon did not confirm the requested skill session effects check',
-      );
-    if (
-      req.pinSkills &&
-      (typeof accepted.skillDigest !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(accepted.skillDigest) ||
-        (req.expectedSkillDigest &&
-          accepted.skillDigest !== req.expectedSkillDigest))
-    ) {
-      throw new Error('Daemon did not confirm the requested skill snapshot');
-    }
     if (
       req.pinExtensions &&
       (req.expectedExtensionGeneration === undefined ||
