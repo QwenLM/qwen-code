@@ -4610,6 +4610,8 @@ Use `workspace_session_transfer_v1` on a trusted local source workspace. These r
 
 3. After a disconnect, use `GET /workspaces/:workspace/session-transfers/:operationId` or `getSessionTransferStatus`. A query never removes source data. Repeat the POST with the original selection and operation ID to resume. Refresh workspace generations after a restart. If no receipt exists, the sender checks the identities of the destination workspace directory and its transfer journal directory before uploading again. The active chats directory can be recreated within that workspace before receipt. After delivery the receiver verifies the published transcript, bookmarks and restored files on every confirmation. The result identifies the operation, session, source workspace, link, receiver and resolved destination `workspaceId`. Each artifact reports its destination status and whether its source was retained, released or is still pending.
 
+A move requires `moveVerificationVersion: 1` in both the receiver's preflight and successful receipt. Preflight returns `409 target_move_unsupported` for a move to an older receiver. If a pending move receives an old receipt, it stays at `awaiting_confirmation` and preserves the source. Upgrade the receiver and retry the same operation. Copy transfers continue to work with older receivers.
+
 | Status                               | Meaning                                                                                      |
 | ------------------------------------ | -------------------------------------------------------------------------------------------- |
 | `awaiting_confirmation`              | The destination has not been confirmed. Keep the source and check again.                     |

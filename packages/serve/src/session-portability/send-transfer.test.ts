@@ -142,6 +142,21 @@ async function setup(
   ]);
   const app = express();
   const traffic = { uploads: 0, checks: 0 };
+  const moveVerification = { supported: true };
+  app.use((_req, res, next) => {
+    const json = res.json.bind(res);
+    res.json = (body) =>
+      json(
+        moveVerification.supported
+          ? body
+          : {
+              ...body,
+              moveVerificationVersion: undefined,
+              workspaceIdentity: undefined,
+            },
+      );
+    next();
+  });
   const url = '/daemon-link/session-transfers/:workspace';
   app.get(url + '/:operation', (_req, res, next) => {
     if (disconnect === 'failed-receipt') {
@@ -228,6 +243,7 @@ async function setup(
     source,
     target,
     traffic,
+    moveVerification,
     transcript,
     sourceFile,
     recoveryFile: moveRecoveryBundlePath(
@@ -544,6 +560,75 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it('refuses to move to a legacy receiver before uploading but can still copy', async () => {
+    const {
+      move,
+      send,
+      moveVerification,
+      traffic,
+      checkSource,
+      targetHistory,
+    } = await setupMove(false);
+    moveVerification.supported = false;
+
+    expect((await move().expect(409)).body.code).toBe(
+      'target_move_unsupported',
+    );
+    expect(traffic.uploads).toBe(0);
+    await checkSource();
+
+    expect((await send()).status).toBe('confirmed');
+    expect(traffic.uploads).toBe(1);
+    expect(await readFile(targetHistory, 'utf8')).toContain('answer');
+    await checkSource();
+  });
+
+  it('waits for a supported receipt before retrying source cleanup', async () => {
+    const { move, status, moveVerification, traffic, checkSource, transcript } =
+      await setupMove(false, 'after-commit');
+    expect((await move().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+
+    moveVerification.supported = false;
+    expect((await status().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    expect((await move().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    await checkSource();
+
+    moveVerification.supported = true;
+    expect((await move().expect(200)).body.status).toBe('completed');
+    await expect(readFile(transcript)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(traffic.uploads).toBe(1);
+  });
+
+  it('restores the parked source when the final receipt lacks move verification', async () => {
+    const { move, moveVerification, transcript, traffic, checkSource } =
+      await setupMove(false);
+    const confirm = transferClient.confirm;
+    const finalReceipt = vi
+      .spyOn(transferClient, 'confirm')
+      .mockImplementation(async (...args) => {
+        if (!existsSync(transcript)) moveVerification.supported = false;
+        return confirm(...args);
+      });
+    try {
+      expect((await move().expect(200)).body.status).toBe(
+        'awaiting_confirmation',
+      );
+    } finally {
+      finalReceipt.mockRestore();
+    }
+    expect(moveVerification.supported).toBe(false);
+    await checkSource();
+    expect(traffic.uploads).toBe(1);
+  });
+
   it('keeps a title between two long messages', async () => {
     const { move, transcript, source, target } = await setupMove(false);
     const [user, reply] = history(sessionId, source.workspaceCwd, 'prompt')
@@ -891,8 +976,8 @@ describe('cross-daemon moves', () => {
     const confirm = transferClient.confirm;
     const lateAdmission = vi
       .spyOn(transferClient, 'confirm')
-      .mockImplementation(async (item) => {
-        const receipt = await confirm(item);
+      .mockImplementation(async (...args) => {
+        const receipt = await confirm(...args);
         if (receipt === 'confirmed' && !existsSync(transcript))
           appendPromptLedgerRecord(ledger, pending);
         return receipt;

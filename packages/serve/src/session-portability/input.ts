@@ -47,6 +47,7 @@ function limit(ok: boolean) {
 }
 
 export const operationKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+export const MOVE_VERIFICATION_VERSION = 1;
 const content = z.object({
   sizeBytes: z.number().int().nonnegative(),
   digest: z.string().regex(/^[0-9a-f]{64}$/),

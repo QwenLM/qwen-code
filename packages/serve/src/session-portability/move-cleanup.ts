@@ -270,7 +270,7 @@ export async function finishMove(
   };
   const assertTarget = async () => {
     assertAccess();
-    const receipt = await confirm(record.item);
+    const receipt = await confirm(record.item, 'move');
     if (receipt === 'awaiting_confirmation')
       throw new PortabilityError(
         502,

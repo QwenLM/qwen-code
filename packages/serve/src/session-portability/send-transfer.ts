@@ -44,6 +44,7 @@ import {
   upload,
   type TransferSnapshot,
   type TransferInput,
+  type TransferPurpose,
 } from './transfer-client.js';
 
 type Status =
@@ -208,7 +209,7 @@ async function query(
     status =
       record.move && record.move.link !== linkVersion(record.item.linkName)
         ? 'target_changed'
-        : await confirm(record.item);
+        : await confirm(record.item, record.move ? 'move' : 'copy');
   } catch (error) {
     if (error instanceof PortabilityError && error.code === 'target_changed')
       status = 'target_changed';
@@ -271,7 +272,7 @@ export async function getTransferStatus(
 export async function sendTransfer(
   deps: PortabilityDeps,
   input: TransferInput,
-  purpose: 'copy' | 'move' = 'copy',
+  purpose: TransferPurpose = 'copy',
 ) {
   const { sessionId, sourceWorkspaceId, sourceGeneration, operationId } = input;
   sessionIdSchema.parse(sessionId);
@@ -326,7 +327,7 @@ export async function sendTransfer(
         'The source changed. Start a new transfer.',
         409,
       );
-      const { link, targetIdentity } = await preflight(item);
+      const { link, targetIdentity } = await preflight(item, purpose);
       ctx.assertCurrent();
       check(
         !previous?.item.targetIdentity ||

@@ -30,7 +30,12 @@ import {
   verifyImport,
   type ImportRecord,
 } from './import-session.js';
-import { operationKey, receiveImport, withStaging } from './input.js';
+import {
+  MOVE_VERIFICATION_VERSION,
+  operationKey,
+  receiveImport,
+  withStaging,
+} from './input.js';
 import {
   portableContext,
   portableRoute,
@@ -122,6 +127,9 @@ function receipt(record: ImportRecord) {
     workspaceId,
     sessionId,
     status,
+    ...(status === 'succeeded' && {
+      moveVerificationVersion: MOVE_VERIFICATION_VERSION,
+    }),
     artifacts: artifacts.map(({ artifactId, status }) => ({
       artifactId,
       status,
@@ -256,6 +264,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         workspaceId: runtime.workspaceId,
         sessionId,
         workspaceIdentity: workspaceStorageIdentity(runtime, directory),
+        moveVerificationVersion: MOVE_VERIFICATION_VERSION,
       });
     }),
   );

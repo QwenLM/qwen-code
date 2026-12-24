@@ -14,7 +14,7 @@ import {
   sessionTransferLinksPath,
 } from '../daemon-links.js';
 import { check, PortabilityError, sessionIdSchema } from './bundle.js';
-import { operationKey } from './input.js';
+import { MOVE_VERIFICATION_VERSION, operationKey } from './input.js';
 
 const workspaceId = z.string().regex(/^[a-f0-9]{16}$/);
 const receiver = z.object({
@@ -33,6 +33,7 @@ const targets = receiver.extend({
 const destination = receiver.extend({
   workspaceId,
   sessionId: sessionIdSchema,
+  moveVerificationVersion: z.number().optional(),
 });
 const preflightResult = destination.extend({
   workspaceIdentity: z
@@ -48,6 +49,8 @@ const receipt = destination.extend({
   code: z.string().optional(),
   artifacts: z.array(z.object({ artifactId: z.string(), status: z.string() })),
 });
+
+export type TransferPurpose = 'copy' | 'move';
 
 export type TransferInput = {
   sourceWorkspaceId: string;
@@ -174,7 +177,10 @@ function matches(target: z.infer<typeof destination>, item: TransferSnapshot) {
   );
 }
 
-export async function preflight(item: TransferSnapshot) {
+export async function preflight(
+  item: TransferSnapshot,
+  purpose: TransferPurpose,
+) {
   const link = configuredLink(item.linkName);
   const reply = await request(
     link,
@@ -186,6 +192,13 @@ export async function preflight(item: TransferSnapshot) {
     target.success && matches(target.data, item),
     'target_changed',
     'The destination changed.',
+    409,
+  );
+  check(
+    purpose !== 'move' ||
+      target.data.moveVerificationVersion === MOVE_VERIFICATION_VERSION,
+    'target_move_unsupported',
+    'Upgrade the destination daemon to move sessions.',
     409,
   );
   return { link, targetIdentity: target.data.workspaceIdentity };
@@ -213,7 +226,10 @@ export async function upload(
   await request(checked, '/' + item.workspaceId, form, item.operationId);
 }
 
-export async function confirm(item: TransferSnapshot) {
+export async function confirm(
+  item: TransferSnapshot,
+  purpose: TransferPurpose,
+) {
   const reply = await request(
     configuredLink(item.linkName),
     '/' +
@@ -232,7 +248,12 @@ export async function confirm(item: TransferSnapshot) {
     return 'target_changed';
   if (saved.status === 'failed')
     return saved.code === 'target_changed' ? 'target_changed' : 'failed';
-  if (saved.status === 'pending') return 'awaiting_confirmation';
+  if (
+    saved.status === 'pending' ||
+    (purpose === 'move' &&
+      saved.moveVerificationVersion !== MOVE_VERIFICATION_VERSION)
+  )
+    return 'awaiting_confirmation';
   if (
     saved.artifacts.length !== item.artifacts.length ||
     !saved.artifacts.every(({ artifactId, status }, index) => {
