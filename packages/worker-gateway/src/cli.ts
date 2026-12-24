@@ -5,17 +5,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createWorkerGateway } from './gateway-server.js';
 import type { WorkerGatewayConfig } from './types.js';
 
-function envString(name: string, fallback?: string): string | undefined {
-  const val = process.env[name]?.trim();
+function envString(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback?: string,
+): string | undefined {
+  const val = env[name]?.trim();
   return val && val.length > 0 ? val : fallback;
 }
 
-function envPort(name: string, fallback: number): number {
-  const raw = envString(name);
+function envPort(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+): number {
+  const raw = envString(env, name);
   if (raw === undefined) {
     return fallback;
   }
@@ -26,8 +36,11 @@ function envPort(name: string, fallback: number): number {
   return parsed;
 }
 
-function envPositiveInt(name: string): number | undefined {
-  const raw = envString(name);
+function envPositiveInt(
+  env: NodeJS.ProcessEnv,
+  name: string,
+): number | undefined {
+  const raw = envString(env, name);
   if (raw === undefined) {
     return undefined;
   }
@@ -38,38 +51,54 @@ function envPositiveInt(name: string): number | undefined {
   return parsed;
 }
 
-function buildConfigFromEnv(): WorkerGatewayConfig {
-  const providerToken = envString('WORKER_GATEWAY_PROVIDER_TOKEN');
+export function buildConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): WorkerGatewayConfig {
+  const providerToken = envString(env, 'WORKER_GATEWAY_PROVIDER_TOKEN');
   if (!providerToken) {
     throw new Error(
       'WORKER_GATEWAY_PROVIDER_TOKEN environment variable is required.',
     );
   }
   const dbPath =
-    envString('WORKER_GATEWAY_DB_PATH') ??
+    envString(env, 'WORKER_GATEWAY_DB_PATH') ??
     path.resolve(process.cwd(), 'worker-gateway.db');
 
-  const javaBaseUrl = envString('WORKER_GATEWAY_JAVA_API_URL');
-  const javaOperatorToken = envString('WORKER_GATEWAY_JAVA_OPERATOR_TOKEN');
-  const javaOperatorHeader = envString('WORKER_GATEWAY_JAVA_OPERATOR_HEADER');
+  const javaBaseUrl = envString(env, 'WORKER_GATEWAY_JAVA_API_URL');
+  const javaOperatorToken = envString(
+    env,
+    'WORKER_GATEWAY_JAVA_OPERATOR_TOKEN',
+  );
+  const javaOperatorHeader = envString(
+    env,
+    'WORKER_GATEWAY_JAVA_OPERATOR_HEADER',
+  );
+  if (Boolean(javaBaseUrl) !== Boolean(javaOperatorToken)) {
+    throw new Error(
+      'WORKER_GATEWAY_JAVA_API_URL and WORKER_GATEWAY_JAVA_OPERATOR_TOKEN must either both be set or both be omitted.',
+    );
+  }
 
   return {
     dbPath,
     providerToken,
-    providerId: envString('WORKER_GATEWAY_PROVIDER_ID', 'worker-gateway'),
-    managementToken: envString('WORKER_GATEWAY_MANAGEMENT_TOKEN'),
-    publicHost: envString('WORKER_GATEWAY_PUBLIC_HOST', '127.0.0.1'),
-    publicPort: envPort('WORKER_GATEWAY_PUBLIC_PORT', 8780),
-    providerHost: envString('WORKER_GATEWAY_PROVIDER_HOST', '127.0.0.1'),
-    providerPort: envPort('WORKER_GATEWAY_PROVIDER_PORT', 8781),
-    proxyHost: envString('WORKER_GATEWAY_PROXY_HOST', '127.0.0.1'),
-    proxyPort: envPort('WORKER_GATEWAY_PROXY_PORT', 8782),
-    proxyPublicOrigin: envString('WORKER_GATEWAY_PROXY_PUBLIC_ORIGIN'),
+    providerId: envString(env, 'WORKER_GATEWAY_PROVIDER_ID', 'worker-gateway'),
+    managementToken: envString(env, 'WORKER_GATEWAY_MANAGEMENT_TOKEN'),
+    publicHost: envString(env, 'WORKER_GATEWAY_PUBLIC_HOST', '127.0.0.1'),
+    publicPort: envPort(env, 'WORKER_GATEWAY_PUBLIC_PORT', 8780),
+    providerHost: envString(env, 'WORKER_GATEWAY_PROVIDER_HOST', '127.0.0.1'),
+    providerPort: envPort(env, 'WORKER_GATEWAY_PROVIDER_PORT', 8781),
+    proxyHost: envString(env, 'WORKER_GATEWAY_PROXY_HOST', '127.0.0.1'),
+    proxyPort: envPort(env, 'WORKER_GATEWAY_PROXY_PORT', 8782),
+    proxyPublicOrigin: envString(env, 'WORKER_GATEWAY_PROXY_PUBLIC_ORIGIN'),
     allowAnonymousDevicePairing:
-      envString('WORKER_GATEWAY_ALLOW_ANONYMOUS_PAIRING') !== 'false',
-    minProtocolVersion: envPositiveInt('WORKER_GATEWAY_MIN_PROTOCOL_VERSION'),
-    minClientVersion: envString('WORKER_GATEWAY_MIN_CLIENT_VERSION'),
-    maxPayloadBytes: envPositiveInt('WORKER_GATEWAY_MAX_PAYLOAD_BYTES'),
+      envString(env, 'WORKER_GATEWAY_ALLOW_ANONYMOUS_PAIRING') !== 'false',
+    minProtocolVersion: envPositiveInt(
+      env,
+      'WORKER_GATEWAY_MIN_PROTOCOL_VERSION',
+    ),
+    minClientVersion: envString(env, 'WORKER_GATEWAY_MIN_CLIENT_VERSION'),
+    maxPayloadBytes: envPositiveInt(env, 'WORKER_GATEWAY_MAX_PAYLOAD_BYTES'),
     ...(javaBaseUrl && javaOperatorToken
       ? {
           javaWorkspaceApi: {
@@ -113,9 +142,26 @@ async function main(): Promise<void> {
   process.once('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-void main().catch((error: unknown) => {
-  process.stderr.write(
-    `[worker-gateway] fatal: ${error instanceof Error ? error.message : String(error)}\n`,
-  );
-  process.exit(1);
-});
+export function isDirectCliEntry(
+  argv1: string | undefined = process.argv[1],
+  moduleUrl: string = import.meta.url,
+): boolean {
+  if (typeof argv1 !== 'string' || argv1.length === 0) {
+    return false;
+  }
+  const modulePath = fileURLToPath(moduleUrl);
+  try {
+    return fs.realpathSync(argv1) === fs.realpathSync(modulePath);
+  } catch {
+    return path.resolve(argv1) === path.resolve(modulePath);
+  }
+}
+
+if (isDirectCliEntry()) {
+  void main().catch((error: unknown) => {
+    process.stderr.write(
+      `[worker-gateway] fatal: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    process.exit(1);
+  });
+}

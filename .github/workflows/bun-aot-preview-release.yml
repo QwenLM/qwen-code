@@ -1,4 +1,4 @@
-name: 'Bun AOT Linux Preview Release'
+name: 'Bun AOT Preview Release'
 
 on:
   workflow_dispatch:
@@ -15,6 +15,11 @@ on:
         type: 'string'
       include_arm64:
         description: 'Also build, qualify, and attach the Linux arm64 (glibc) AOT preview archive.'
+        required: false
+        default: false
+        type: 'boolean'
+      include_darwin_arm64:
+        description: 'Also build, sign/notarize (when dry_run is false), qualify, and attach the macOS arm64 AOT preview archive.'
         required: false
         default: false
         type: 'boolean'
@@ -177,12 +182,98 @@ jobs:
           overwrite: true
           path: '${{ runner.temp }}/release-assets/'
 
+  build_and_qualify_darwin_arm64:
+    name: 'Build, sign, and qualify macOS arm64 AOT preview'
+    if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.include_darwin_arm64 == true"
+    runs-on: 'macos-15'
+    timeout-minutes: 45
+    permissions:
+      contents: 'read'
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
+        with:
+          persist-credentials: false
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: 'Build the release bundle'
+        run: |
+          corepack enable
+          QWEN_SKIP_PREPARE=1 corepack pnpm install --frozen-lockfile
+          npm run build
+          npm run bundle
+          npm run prepare:package
+      - name: 'Package macOS arm64 AOT preview'
+        env:
+          QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1'
+        run: |
+          set -euo pipefail
+          archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-darwin-aarch64@1.5.0)
+          assets_dir="$RUNNER_TEMP/release-assets"
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --target darwin-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$assets_dir"
+      - name: 'Sign macOS arm64 AOT preview (ad-hoc dry run)'
+        if: 'inputs.dry_run != false'
+        shell: 'bash'
+        run: |
+          bash .github/scripts/sign-bun-aot-macos.sh \
+            --archive "$RUNNER_TEMP/release-assets/qwen-code-darwin-arm64-bun-aot-preview.tar.gz" \
+            --out-dir "$RUNNER_TEMP/release-assets" \
+            --mode adhoc
+      - name: 'Sign and notarize macOS arm64 AOT preview'
+        if: 'inputs.dry_run == false'
+        shell: 'bash'
+        env:
+          MAC_CSC_LINK: '${{ secrets.MAC_CSC_LINK }}'
+          MAC_CSC_KEY_PASSWORD: '${{ secrets.MAC_CSC_KEY_PASSWORD }}'
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
+          APPLE_NOTARY_ISSUER_ID: '${{ secrets.APPLE_NOTARY_ISSUER_ID }}'
+          APPLE_NOTARY_KEY_ID: '${{ secrets.APPLE_NOTARY_KEY_ID }}'
+          APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
+        run: |
+          bash .github/scripts/sign-bun-aot-macos.sh \
+            --archive "$RUNNER_TEMP/release-assets/qwen-code-darwin-arm64-bun-aot-preview.tar.gz" \
+            --out-dir "$RUNNER_TEMP/release-assets" \
+            --mode release
+      - name: 'Qualify signed macOS arm64 AOT preview'
+        run: |
+          set -euo pipefail
+          expected_version=$(node -p "require('./package.json').version")
+          assets_dir="$RUNNER_TEMP/release-assets"
+          (cd "$assets_dir" && shasum -a 256 --check SHA256SUMS)
+          archive_name="qwen-code-darwin-arm64-bun-aot-preview.tar.gz"
+          archive_sha=$(awk -v n="$archive_name" '$2 == n || $2 == "*" n { print $1 }' "$assets_dir/SHA256SUMS")
+          [ -n "$archive_sha" ]
+          install_dir="$RUNNER_TEMP/aot-install"
+          clean_home="$RUNNER_TEMP/clean-home"
+          mkdir -p "$clean_home"
+          HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --archive "$assets_dir/$archive_name" --sha256 "$archive_sha" --target darwin-arm64 --dir "$install_dir"
+          HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --archive "$assets_dir/$archive_name" --sha256 "$archive_sha" --target darwin-arm64 --dir "$install_dir"
+          HOME="$clean_home" sh scripts/installation/install-bun-aot-preview.sh --rollback --dir "$install_dir"
+          cli="$install_dir/qwen-code/bin/qwen"
+          actual_version=$(env -i HOME="$clean_home" PATH=/usr/bin:/bin "$cli" --version)
+          echo "installed --version: '$actual_version', expected: '$expected_version'"
+          [ "$actual_version" = "$expected_version" ]
+          PATH=/usr/bin:/bin "$(command -v node)" "$GITHUB_WORKSPACE/scripts/startup-benchmark/installed-acp.mjs" --bin "$cli" --turns 20 --single-process | tee "$RUNNER_TEMP/replay.jsonl"
+      - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+        with:
+          name: 'qwen-code-darwin-arm64-bun-aot-preview'
+          if-no-files-found: 'error'
+          retention-days: 7
+          overwrite: true
+          path: '${{ runner.temp }}/release-assets/'
+
   # Always a draft: the checks above are build sanity checks, not the #21268
   # qualification plan, which no single workflow run can complete.
   publish:
-    name: 'Create isolated Linux AOT draft prerelease'
-    needs: ['build_and_qualify', 'build_and_qualify_arm64']
-    if: "always() && !cancelled() && github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.dry_run == false && needs.build_and_qualify.result == 'success' && (inputs.include_arm64 != true || needs.build_and_qualify_arm64.result == 'success')"
+    name: 'Create isolated Bun AOT draft prerelease'
+    needs:
+      [
+        'build_and_qualify',
+        'build_and_qualify_arm64',
+        'build_and_qualify_darwin_arm64',
+      ]
+    if: "always() && !cancelled() && github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.dry_run == false && needs.build_and_qualify.result == 'success' && (inputs.include_arm64 != true || needs.build_and_qualify_arm64.result == 'success') && (inputs.include_darwin_arm64 != true || needs.build_and_qualify_darwin_arm64.result == 'success')"
     runs-on: 'ubuntu-24.04'
     timeout-minutes: 15
     permissions:
@@ -197,6 +288,11 @@ jobs:
         with:
           name: 'qwen-code-linux-arm64-bun-aot-preview'
           path: '${{ runner.temp }}/release-assets-arm64'
+      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c'
+        if: 'inputs.include_darwin_arm64 == true'
+        with:
+          name: 'qwen-code-darwin-arm64-bun-aot-preview'
+          path: '${{ runner.temp }}/release-assets-darwin-arm64'
       - name: 'Create isolated GitHub draft prerelease'
         env:
           GH_TOKEN: '${{ github.token }}'
@@ -204,6 +300,7 @@ jobs:
           RELEASE_VERSION: '${{ needs.build_and_qualify.outputs.version }}'
           TARGET_SHA: '${{ github.sha }}'
           INCLUDE_ARM64: '${{ inputs.include_arm64 }}'
+          INCLUDE_DARWIN_ARM64: '${{ inputs.include_darwin_arm64 }}'
         run: |
           set -euo pipefail
           case "$RELEASE_TAG" in
@@ -216,7 +313,7 @@ jobs:
           cd "$RUNNER_TEMP/release-assets"
           sha256sum --check --strict SHA256SUMS
           asset_files=(qwen-code-linux-x64-bun-aot-preview.tar.gz)
-          platform_label="Linux x64 (glibc)"
+          platforms=("Linux x64 (glibc)")
           if [[ "$INCLUDE_ARM64" == "true" ]]; then
             (cd "$RUNNER_TEMP/release-assets-arm64" && sha256sum --check --strict SHA256SUMS)
             mv "$RUNNER_TEMP/release-assets-arm64/qwen-code-linux-arm64-bun-aot-preview.tar.gz" "$RUNNER_TEMP/release-assets/"
@@ -224,8 +321,21 @@ jobs:
             mv SHA256SUMS.combined SHA256SUMS
             sha256sum --check --strict SHA256SUMS
             asset_files+=(qwen-code-linux-arm64-bun-aot-preview.tar.gz)
-            platform_label="Linux x64 and arm64 (glibc)"
+            platforms+=("Linux arm64 (glibc)")
           fi
+          if [[ "$INCLUDE_DARWIN_ARM64" == "true" ]]; then
+            (cd "$RUNNER_TEMP/release-assets-darwin-arm64" && sha256sum --check --strict SHA256SUMS)
+            mv "$RUNNER_TEMP/release-assets-darwin-arm64/qwen-code-darwin-arm64-bun-aot-preview.tar.gz" "$RUNNER_TEMP/release-assets/"
+            cat SHA256SUMS "$RUNNER_TEMP/release-assets-darwin-arm64/SHA256SUMS" | LC_ALL=C sort -k2 > SHA256SUMS.combined
+            mv SHA256SUMS.combined SHA256SUMS
+            sha256sum --check --strict SHA256SUMS
+            asset_files+=(qwen-code-darwin-arm64-bun-aot-preview.tar.gz)
+            platforms+=("macOS arm64 (signed and notarized)")
+          fi
+          platform_label=""
+          for p in "${platforms[@]}"; do
+            platform_label="${platform_label:+${platform_label}, }${p}"
+          done
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::GitHub release $RELEASE_TAG already exists." >&2
             exit 1
