@@ -223,6 +223,7 @@ export function PrReviewGuideSection({
       const controller = new AbortController();
       postAbortRef.current = controller;
       const gen = ++genRef.current;
+      const requestHeadSha = headShaRef.current;
       setLoading(false);
       setGenerating(true);
       setLastGenerateForce(force);
@@ -251,8 +252,20 @@ export function PrReviewGuideSection({
         ) {
           return;
         }
+        const latestHeadSha = headShaRef.current;
+        const responseHeadSha = res.currentHeadSha ?? res.guide?.headSha;
+        const propAdvancedDuringGenerate = Boolean(
+          requestHeadSha && latestHeadSha && latestHeadSha !== requestHeadSha,
+        );
         setResponse(res);
-        setPropHeadOverride(null);
+        setPropHeadOverride(
+          propAdvancedDuringGenerate &&
+            responseHeadSha &&
+            latestHeadSha &&
+            responseHeadSha !== latestHeadSha
+            ? latestHeadSha
+            : null,
+        );
         setActiveStopIndex(0);
         setStopListOpen(false);
       } catch (err) {

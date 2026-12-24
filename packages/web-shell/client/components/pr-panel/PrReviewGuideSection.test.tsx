@@ -502,6 +502,55 @@ describe('PrReviewGuideSection', () => {
     expect(byId('pr-guide-stale-banner')).not.toBeNull();
   });
 
+  it('keeps a stale banner when headSha advances during generation and POST returns the older head', async () => {
+    let resolveGenerate!: (value: DaemonGitHubPrReviewGuideResponse) => void;
+    const generateGuide = vi.fn(
+      () =>
+        new Promise<DaemonGitHubPrReviewGuideResponse>((resolve) => {
+          resolveGenerate = resolve;
+        }),
+    );
+    const fetchGuide = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'empty',
+      stale: false,
+      cached: false,
+      inFlight: false,
+      currentHeadSha: HEAD_SHA_1,
+      guide: null,
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+
+    mount({
+      fetchGuide,
+      generateGuide,
+      currentHeadSha: HEAD_SHA_1,
+      refreshSeq: 0,
+    });
+    await flush();
+    await act(async () => byId('pr-guide-generate-btn')!.click());
+
+    rerender({
+      fetchGuide,
+      generateGuide,
+      currentHeadSha: HEAD_SHA_2,
+      refreshSeq: 0,
+    });
+    await flush();
+
+    await act(async () => {
+      resolveGenerate(SAMPLE_GUIDE_RESPONSE);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(byId('pr-guide-active-stop')).not.toBeNull();
+    const banner = byId('pr-guide-stale-banner');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('1111111');
+    expect(banner?.textContent).toContain('2222222');
+  });
+
   it('localizes the deterministic fallback stop title and summary in non-English locales', async () => {
     const fallbackResponse: DaemonGitHubPrReviewGuideResponse = {
       ...SAMPLE_GUIDE_RESPONSE,
