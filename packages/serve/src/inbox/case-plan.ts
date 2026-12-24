@@ -72,6 +72,13 @@ export interface InboxCasePlanInput {
   signal: AbortSignal;
 }
 
+export const INBOX_ACTIONABLE_PR_SIGNALS: ReadonlySet<string> = new Set([
+  'failingCi',
+  'conflict',
+  'changesRequested',
+  'unresolvedThreads',
+]);
+
 export function supportsInboxPlaybook(fact: InboxFact, playbook: string) {
   const kind = fact.event.kind;
   if (playbook === 'retry_transient_error')
@@ -83,12 +90,7 @@ export function supportsInboxPlaybook(fact: InboxFact, playbook: string) {
   switch (playbook) {
     case 'maintain_pr':
     case 'diagnose_pr_readonly':
-      return [
-        'failingCi',
-        'conflict',
-        'changesRequested',
-        'unresolvedThreads',
-      ].includes(pr.signal ?? '');
+      return INBOX_ACTIONABLE_PR_SIGNALS.has(pr.signal ?? '');
     case 'investigate_pr_ci':
       return pr.signal === 'failingCi';
     case 'address_pr_review':

@@ -31,6 +31,17 @@ export interface InboxPrSnapshot {
   closed?: true;
 }
 
+export function verifiedReviewReadyAllowed(c: InboxCase, verified: boolean) {
+  if (!verified) return false;
+  return (
+    c.state === 'pending' ||
+    c.state === 'analyzing' ||
+    ((c.state === 'ready' || c.state === 'dispatching') &&
+      (c.decision?.action === 'archive_session' ||
+        c.decision?.action === 'complete_case'))
+  );
+}
+
 export function inspectCaseResult(
   c: InboxCase,
   snapshot: InboxPrSnapshot,

@@ -12,11 +12,16 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { InboxAgentWork, InboxRunnerOptions } from './agent-runner.js';
 import {
+  INBOX_ACTIONABLE_PR_SIGNALS,
   planInboxCase,
   supportsInboxPlaybook,
   type InboxCasePlanInput,
 } from './case-plan.js';
-import { inspectCaseResult, type InboxPrSnapshot } from './case-result.js';
+import {
+  inspectCaseResult,
+  verifiedReviewReadyAllowed,
+  type InboxPrSnapshot,
+} from './case-result.js';
 import type { InboxCase, InboxCaseStore } from './case-store.js';
 import type {
   InboxAgentExecutor,
@@ -110,7 +115,6 @@ export interface InboxExecutionDeps
       action: Operation['action'],
       sessionId?: string,
       playbookIdOrOptions?: string | { reserved?: boolean },
-      options?: { reserved?: boolean },
     ): boolean;
     admit(operation: Operation): Promise<Proof>;
     lookup(workspaceId: string, key: string): Promise<Proof | undefined>;
@@ -272,13 +276,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const journal = store.journal(c.id);
     const snapshot = suppliedSnapshot ?? deps.snapshot(c);
     check(snapshot);
-    const archiveReview =
-      !!journal.verified &&
-      (c.state === 'pending' ||
-        c.state === 'analyzing' ||
-        ((c.state === 'ready' || c.state === 'dispatching') &&
-          (c.decision?.action === 'archive_session' ||
-            c.decision?.action === 'complete_case')));
+    const archiveReview = verifiedReviewReadyAllowed(c, !!journal.verified);
     const result = inspectCaseResult(
       c,
       snapshot,
@@ -1026,12 +1024,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       (isReadOnlyDiagnosis &&
         value.current &&
         value.evidence.signals.some((signal) =>
-          [
-            'failingCi',
-            'conflict',
-            'changesRequested',
-            'unresolvedThreads',
-          ].includes(signal),
+          INBOX_ACTIONABLE_PR_SIGNALS.has(signal),
         ));
     if (!acceptable(result)) return;
     const latest = deps.snapshot(c);

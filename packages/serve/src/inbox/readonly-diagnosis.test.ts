@@ -5,7 +5,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  link,
+  mkdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -510,6 +517,74 @@ describe('transcript summary reader & case-store backward compatibility', () => 
         sessionId: linkSid,
         promptId,
         turnId,
+      }),
+    ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
+
+    const hardSid = randomUUID();
+    const hardPromptId = randomUUID();
+    const hardTurnId = `turn-${randomUUID().slice(0, 8)}`;
+    await writeTurnTranscript(f.rt, hardSid, {
+      promptId: hardPromptId,
+      turnId: hardTurnId,
+      assistantText: 'must not read hardlinked transcript',
+    });
+    const hardPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
+      createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
+        hardSid,
+      ),
+    );
+    await link(hardPath, join(f.base, 'hardlink.jsonl'));
+    expect(
+      readVerifiedReadOnlyDiagnosisSummary(f.rt, {
+        sessionId: hardSid,
+        promptId: hardPromptId,
+        turnId: hardTurnId,
+      }),
+    ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
+
+    const overSid = randomUUID();
+    const overPromptId = randomUUID();
+    const overTurnId = `turn-${randomUUID().slice(0, 8)}`;
+    await writeTurnTranscript(f.rt, overSid, {
+      promptId: overPromptId,
+      turnId: overTurnId,
+      assistantText: 'must not read oversized transcript',
+    });
+    const overPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
+      createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
+        overSid,
+      ),
+    );
+    const validOver = await readFile(overPath, 'utf8');
+    await writeFile(overPath, `${' '.repeat(4 * 1024 * 1024)}${validOver}`);
+    expect(
+      readVerifiedReadOnlyDiagnosisSummary(f.rt, {
+        sessionId: overSid,
+        promptId: overPromptId,
+        turnId: overTurnId,
+      }),
+    ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
+
+    const nulSid = randomUUID();
+    const nulPromptId = randomUUID();
+    const nulTurnId = `turn-${randomUUID().slice(0, 8)}`;
+    await writeTurnTranscript(f.rt, nulSid, {
+      promptId: nulPromptId,
+      turnId: nulTurnId,
+      assistantText: 'must not read transcript with NUL',
+    });
+    const nulPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
+      createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
+        nulSid,
+      ),
+    );
+    const validNul = await readFile(nulPath, 'utf8');
+    await writeFile(nulPath, `${validNul}\0`);
+    expect(
+      readVerifiedReadOnlyDiagnosisSummary(f.rt, {
+        sessionId: nulSid,
+        promptId: nulPromptId,
+        turnId: nulTurnId,
       }),
     ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
   });

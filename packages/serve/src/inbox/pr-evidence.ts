@@ -6,7 +6,11 @@
 
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxExecutionDeps } from './case-execution.js';
-import { inspectCaseResult, type InboxPrSnapshot } from './case-result.js';
+import {
+  inspectCaseResult,
+  verifiedReviewReadyAllowed,
+  type InboxPrSnapshot,
+} from './case-result.js';
 import type { InboxCase } from './case-store.js';
 import type { InboxPrEvidence } from './cluster.js';
 import type { DaemonInbox } from './collector.js';
@@ -95,14 +99,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
     } catch {
       return false;
     }
-    if (!verified) return false;
-    return (
-      c.state === 'pending' ||
-      c.state === 'analyzing' ||
-      ((c.state === 'ready' || c.state === 'dispatching') &&
-        (c.decision?.action === 'archive_session' ||
-          c.decision?.action === 'complete_case'))
-    );
+    return verifiedReviewReadyAllowed(c, verified);
   }
   function prIdentity(c: InboxCase) {
     try {
