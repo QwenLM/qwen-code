@@ -947,4 +947,59 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       container.querySelectorAll('section [data-slot="field"]').length,
     ).toBe(1);
   });
+
+  it('searches workspace Codex diagnostics and hides the action on the User tab', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
+    try {
+      const container = renderPanel(
+        makeState(multiCategorySettings(), vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          codexDiagnostics: (
+            <div data-testid="codex-diagnostics">Codex diagnostics fixture</div>
+          ),
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const card = () =>
+        container.querySelector('[data-testid="codex-diagnostics"]');
+      const section = container.querySelector('section');
+      expect(card()).not.toBeNull();
+
+      setSearchValue(container, 'Codex CLI');
+      expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+        '1 matching setting',
+      );
+      expect(card()).not.toBeNull();
+
+      setSearchValue(container, 'Test connection');
+      expect(card()).not.toBeNull();
+
+      setSearchValue(container, 'zzzz');
+      expect(card()).toBeNull();
+      expect(section?.textContent).toContain('No settings match');
+
+      setSearchValue(container, '');
+      clickUserTab(container);
+      expect(card()).toBeNull();
+      setSearchValue(container, 'Codex CLI');
+      expect(card()).toBeNull();
+      expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+        '0 matching settings',
+      );
+      expect(section?.textContent).toContain('No settings match');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

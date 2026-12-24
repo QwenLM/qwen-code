@@ -61,6 +61,7 @@ import {
   collectPendingRestartLabels,
   countFilteredCategoryItems,
   isHttpUnsupportedStatus,
+  matchesCodexDiagnosticsQuery,
 } from './settings-search';
 import { CategoryIcon } from './settings/SettingsRow';
 import { SettingsCategoryNav } from './settings/SettingsCategoryNav';
@@ -756,10 +757,17 @@ export function SettingsMessage({
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
-  const showCodex =
-    activeGroup?.id === 'Daemon' &&
+  const codexAvailable =
+    scope === 'workspace' &&
     Boolean(codexDiagnostics) &&
     isItemVisible('builtin:local-control', presentation);
+  const showCodex = activeGroup?.id === 'Daemon' && codexAvailable;
+  const codexSearchMatch =
+    codexAvailable &&
+    !modifiedOnly &&
+    normalizedQuery.length > 0 &&
+    matchesCodexDiagnosticsQuery(normalizedQuery, t);
+  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
     showCodex ||
@@ -910,7 +918,7 @@ export function SettingsMessage({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
-                      count: filteredTotalCount,
+                      count: searchResultCount,
                     })}
                   </span>
                   <Button
@@ -926,7 +934,7 @@ export function SettingsMessage({
                     {t('settings.search.clearFilters')}
                   </Button>
                 </div>
-                {filteredCategories.length === 0 ? (
+                {filteredCategories.length === 0 && !codexSearchMatch ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -959,51 +967,61 @@ export function SettingsMessage({
                     </EmptyContent>
                   </Empty>
                 ) : (
-                  filteredCategories.map((group) => {
-                    const rowItems = group.items.filter(
-                      (item) => item.type !== 'model-management',
-                    );
-                    const hasModelMgmt = rowItems.length !== group.items.length;
-                    return (
-                      <div key={group.id} className="space-y-4">
-                        {hasModelMgmt && modelManagementSectionProps && (
-                          <ModelManagementSection
-                            {...modelManagementSectionProps}
-                            workspaceSettings={
-                              modelManagementSectionProps.workspaceSettings ??
-                              settingsState.settings
-                            }
-                            defaults={modelDefaults.defaultsState}
-                            defaultsController={modelDefaults.controller}
-                            externalQuery={
-                              modelDefaults.filterMatch?.kind === 'model'
-                                ? searchQuery
-                                : undefined
-                            }
-                            modifiedOnly={modifiedOnly}
-                          />
-                        )}
-                        {rowItems.length > 0 && (
-                          <Card>
-                            <CardHeader>
-                              <CardTitle className="flex items-center gap-2">
-                                <CategoryIcon category={group.id} />
-                                <span>{group.label}</span>
-                                <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                                  {rowItems.length}
-                                </span>
-                              </CardTitle>
-                            </CardHeader>
-                            <CardContent className="-mb-(--card-spacing) p-0">
-                              <FieldGroup className="gap-0">
-                                {rowItems.map(renderRow)}
-                              </FieldGroup>
-                            </CardContent>
-                          </Card>
-                        )}
-                      </div>
-                    );
-                  })
+                  <>
+                    {filteredCategories.map((group) => {
+                      const rowItems = group.items.filter(
+                        (item) => item.type !== 'model-management',
+                      );
+                      const hasModelMgmt =
+                        rowItems.length !== group.items.length;
+                      return (
+                        <div key={group.id} className="space-y-4">
+                          {hasModelMgmt && modelManagementSectionProps && (
+                            <ModelManagementSection
+                              {...modelManagementSectionProps}
+                              workspaceSettings={
+                                modelManagementSectionProps.workspaceSettings ??
+                                settingsState.settings
+                              }
+                              defaults={modelDefaults.defaultsState}
+                              defaultsController={modelDefaults.controller}
+                              externalQuery={
+                                modelDefaults.filterMatch?.kind === 'model'
+                                  ? searchQuery
+                                  : undefined
+                              }
+                              modifiedOnly={modifiedOnly}
+                            />
+                          )}
+                          {rowItems.length > 0 && (
+                            <Card>
+                              <CardHeader>
+                                <CardTitle className="flex items-center gap-2">
+                                  <CategoryIcon category={group.id} />
+                                  <span>{group.label}</span>
+                                  <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                                    {rowItems.length}
+                                  </span>
+                                </CardTitle>
+                              </CardHeader>
+                              <CardContent className="-mb-(--card-spacing) p-0">
+                                <FieldGroup className="gap-0">
+                                  {rowItems.map(renderRow)}
+                                </FieldGroup>
+                              </CardContent>
+                            </Card>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {codexSearchMatch && (
+                      <Card>
+                        <CardContent className="p-4">
+                          {codexDiagnostics}
+                        </CardContent>
+                      </Card>
+                    )}
+                  </>
                 )}
               </div>
             )}
