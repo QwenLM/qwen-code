@@ -839,6 +839,74 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it.each([{ enabled: false }, { effort: 'low' }])(
+    'rejects conflicts and only persists an applicable tier over %j',
+    async (reasoning) => {
+      const sessionId = 'generic-static-reasoning';
+      const innerConfig = await setupSessionMocks(sessionId);
+      const generation = {
+        model: 'qwen3-27b',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://proxy.example/v1',
+        extra_body: { reasoning },
+      };
+      const original = structuredClone(generation);
+      Object.assign(innerConfig, {
+        getModel: () => generation.model,
+        getContentGeneratorConfig: () => generation,
+        getResolvedModelConfig: () => ({
+          generationConfig: {},
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              disableField: 'enable_thinking',
+              efforts: ['low', 'high'],
+              defaultEffort: 'high',
+            },
+          },
+        }),
+      });
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const persist = (value: string) =>
+          agent.setSessionConfigOption({
+            sessionId,
+            configId: 'reasoning_effort',
+            value,
+            _meta: { 'qwenCode/persistReasoningSelection': true },
+          });
+        await expect(persist('high')).rejects.toThrow(
+          'Remove the reasoning override',
+        );
+        expect(generation).toEqual(original);
+        expect(
+          lastSessionMock?.persistReasoningSelection,
+        ).not.toHaveBeenCalled();
+        if ('effort' in reasoning) {
+          await persist('low');
+          expect(
+            lastSessionMock?.persistReasoningSelection,
+          ).toHaveBeenCalledWith('low');
+          expect(generation.extra_body).toEqual(original.extra_body);
+        } else {
+          await expect(persist('default')).rejects.toThrow(
+            'Unknown reasoning effort',
+          );
+          expect(
+            lastSessionMock?.persistReasoningSelection,
+          ).not.toHaveBeenCalled();
+          expect(
+            lastSessionMock?.setSessionReasoningSelection,
+          ).not.toHaveBeenCalled();
+        }
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it('makes qwen3.8-max effort mutable over a static request override', async () => {
     const sessionId = 'qwen38-static-reasoning-override';
     const innerConfig = await setupSessionMocks(sessionId);

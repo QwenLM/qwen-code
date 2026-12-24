@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
+import * as metaKeys from '../../packages/acp-protocol/src/child/meta-keys.js';
 import * as methods from '../../packages/acp-protocol/src/child/methods.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -50,13 +51,6 @@ const COPIES = {
 // contract; see "The 29 names outside the contract" in
 // docs/design/2026-12-24-acp-protocol-package.md.
 const OUTSIDE_THE_CONTRACT = {
-  'packages/acp-bridge/src/bridgeTypes.ts': [
-    'craft/claimTodoStopGuardContinuation',
-    'craft/todoStopGuardQueueReleased',
-  ],
-  'packages/channels/base/src/AcpBridge.ts': [
-    'craft/claimTodoStopGuardContinuation',
-  ],
   'packages/cli/src/acp-integration/acpAgent.ts': [
     'qwen/permissions/getSettings',
     'qwen/providers/connect',
@@ -100,10 +94,11 @@ function methodNamesIn(file, text) {
   return [...names].sort();
 }
 
-function spelledOutsideThePackage() {
+// Every production file that `git grep` matches, with what `find` sees in it.
+function scan(grepArgs, paths, find) {
   const files = execFileSync(
     'git',
-    ['grep', '-lE', `['"\`]${PREFIX}`, '--', 'packages'],
+    ['grep', '-l', ...grepArgs, '--', ...paths],
     { cwd: root, encoding: 'utf8' },
   )
     .split('\n')
@@ -115,12 +110,35 @@ function spelledOutsideThePackage() {
     );
   return Object.fromEntries(
     files
-      .map((file) => [
-        file,
-        methodNamesIn(file, readFileSync(join(root, file), 'utf8')),
-      ])
+      .map((file) => [file, find(file, readFileSync(join(root, file), 'utf8'))])
       .filter(([, names]) => names.length > 0),
   );
+}
+
+// The private `_meta` keys. Those without the prefix are also ordinary field
+// names, which a scan cannot tell apart.
+const META_KEYS = Object.values(metaKeys)
+  .flatMap((value) =>
+    typeof value === 'string' ? [value] : Object.values(value),
+  )
+  .filter((key) => key.startsWith('qwen'));
+
+function metaKeysIn(file, text) {
+  const keys = new Set();
+  const visit = (node) => {
+    const name = ts.isStringLiteralLike(node)
+      ? node
+      : ts.isPropertyAccessExpression(node) ||
+          ts.isPropertyAssignment(node) ||
+          ts.isPropertySignature(node) ||
+          ts.isShorthandPropertyAssignment(node)
+        ? node.name
+        : undefined;
+    if (name && META_KEYS.includes(name.text)) keys.add(name.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, text, ts.ScriptTarget.Latest));
+  return [...keys].sort();
 }
 
 it('spells a private method name only in the protocol package', () => {
@@ -131,7 +149,9 @@ it('spells a private method name only in the protocol package', () => {
     }
   }
   // An extra name here belongs in packages/acp-protocol/src/child/methods.ts.
-  expect(spelledOutsideThePackage()).toEqual(expected);
+  expect(scan(['-E', `['"\`]${PREFIX}`], ['packages'], methodNamesIn)).toEqual(
+    expected,
+  );
 });
 
 it('keeps the copies equal to the protocol and the other names out of it', () => {
@@ -161,5 +181,33 @@ it('sees every kind of string literal and skips comments and prefixes', () => {
     'qwen/control/type',
     'qwen/notify/a/b',
     'qwen/status/key',
+  ]);
+});
+
+it('spells no private meta key in the daemon or its child', () => {
+  // A key found here comes from packages/acp-protocol/src/child/meta-keys.ts.
+  expect(
+    scan(
+      ['-F', ...META_KEYS.flatMap((key) => ['-e', key])],
+      ['packages/acp-bridge/src', 'packages/cli/src', 'packages/serve/src'],
+      metaKeysIn,
+    ),
+  ).toEqual({});
+});
+
+it('sees a meta key as a literal and as a property name', () => {
+  expect(
+    metaKeysIn(
+      'probe.ts',
+      `// 'qwen.daemon.retry'
+      meta['qwen.branchPoint']; const a = { qwenTranscript: 1 };
+      meta.qwenQuestions; interface B { qwenModelSwitch?: string }
+      const qwenStagedWrite = 1; call('qwen.daemon.retryLater');`,
+    ),
+  ).toEqual([
+    'qwen.branchPoint',
+    'qwenModelSwitch',
+    'qwenQuestions',
+    'qwenTranscript',
   ]);
 });
