@@ -257,6 +257,49 @@ describe('WebShellSidebar session tree enhancements', () => {
     ).toBeTruthy();
   });
 
+  it('previews a large family, keeps live children and resets full disclosure', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 54 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+          hasActivePrompt: i >= 52,
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const toggle = () => toggleOf('Parent session')!;
+    const more = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-child-preview]',
+      )!;
+    const children = () =>
+      container.querySelectorAll('[data-session-tree-depth="1"]');
+    expect(toggle().textContent).toBe('2/54');
+    act(() => click(toggle()));
+    expect(children()).toHaveLength(5);
+    expect(rowOf('Task 52')).toBeDefined();
+    expect(rowOf('Task 53')).toBeDefined();
+    expect(more().textContent).toContain('49');
+    more().focus();
+    act(() => click(more()));
+    expect(children()).toHaveLength(54);
+    expect(document.activeElement).toBe(more());
+    act(() => click(more()));
+    expect(children()).toHaveLength(5);
+    expect(document.activeElement).toBe(more());
+    act(() => click(more()));
+    act(() => click(toggle()));
+    act(() => click(toggle()));
+    expect(children()).toHaveLength(5);
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
@@ -282,10 +325,10 @@ describe('WebShellSidebar session tree enhancements', () => {
       '[data-web-shell-session-tree-count]',
     );
     expect(badge?.tagName).toBe('BUTTON');
-    expect(badge?.textContent).toBe('2');
+    expect(badge?.textContent).toBe('1/2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
-      '2 sub-sessions · Waiting for approval',
+      '2 sub-sessions · Waiting for approval: 1',
     );
     // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
     // and reserve hover-action width so the inline toggle pill never shifts on hover.

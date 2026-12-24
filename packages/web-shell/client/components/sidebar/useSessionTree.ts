@@ -17,6 +17,7 @@ import {
 import { deriveSessionStacks } from './session-stack';
 
 export interface SessionTreeControllers {
+  toggleAll: (parentId: string) => void;
   /** Rows for one surface (a flat list or one group section). */
   buildRows: (sessions: readonly DaemonSessionSummary[]) => SessionTreeRow[];
   /** Per-row state to hand to the session row renderer. */
@@ -24,6 +25,8 @@ export interface SessionTreeControllers {
 }
 
 export interface UseSessionTreeOptions {
+  isTouchActions?: boolean;
+  editingSessionId?: string;
   /** Active session id in this surface; auto-expands its parent when it is a child. */
   activeSessionId?: string;
   /** Reports whether a child session has an unread completed turn. */
@@ -53,7 +56,23 @@ export function useSessionTree(
   searchActive: boolean,
   options: UseSessionTreeOptions = {},
 ): SessionTreeControllers {
-  const { activeSessionId, isSessionUnread, stackPageSessions } = options;
+  const {
+    activeSessionId,
+    editingSessionId,
+    isTouchActions,
+    isSessionUnread,
+    stackPageSessions,
+  } = options;
+  const [showAllParentIds, setShowAllParentIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleAll = useCallback((parentId: string) => {
+    setShowAllParentIds((current) => {
+      const next = new Set(current);
+      if (!next.delete(parentId)) next.add(parentId);
+      return next;
+    });
+  }, []);
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     readSessionTreeExpanded(storageId),
   );
@@ -80,6 +99,7 @@ export function useSessionTree(
     if (previousStorageIdRef.current === storageId) return;
     previousStorageIdRef.current = storageId;
     setExpandedParentIds(readSessionTreeExpanded(storageId));
+    setShowAllParentIds(new Set());
   }, [storageId]);
 
   useEffect(() => {
@@ -142,6 +162,7 @@ export function useSessionTree(
       const isSearchForced =
         !isSearchDismissed && searchForced.parentIds.has(parentId);
       if (isStored || isAutoExpanded || isSearchForced) {
+        if (showAllParentIds.has(parentId)) toggleAll(parentId);
         if (
           activeSessionId &&
           (isStored || (!isSearchForced && activeChildParentId === parentId))
@@ -213,6 +234,8 @@ export function useSessionTree(
       dismissedAutoExpand,
       searchDismissedParentIds,
       searchForced,
+      showAllParentIds,
+      toggleAll,
       storageId,
     ],
   );
@@ -239,6 +262,10 @@ export function useSessionTree(
     (sessions: readonly DaemonSessionSummary[]) => {
       const treeOptions: SessionTreeOptions = {
         expandedParentIds,
+        activeSessionId,
+        editingSessionId,
+        showAllParentIds,
+        childLimit: searchActive ? undefined : isTouchActions ? 3 : 5,
         ...(forcedExpandedParentIds
           ? { forceExpandedParentIds: forcedExpandedParentIds }
           : {}),
@@ -247,7 +274,17 @@ export function useSessionTree(
       };
       return buildSessionTree(sessions, treeOptions);
     },
-    [expandedParentIds, forcedExpandedParentIds, isSessionUnread, stacks],
+    [
+      activeSessionId,
+      editingSessionId,
+      expandedParentIds,
+      forcedExpandedParentIds,
+      isSessionUnread,
+      isTouchActions,
+      searchActive,
+      showAllParentIds,
+      stacks,
+    ],
   );
 
   const renderOptions = useCallback(
@@ -257,6 +294,7 @@ export function useSessionTree(
       expanded: row.expanded,
       isLastChild: row.isLastChild,
       childStatus: row.childStatus,
+      childStatusCount: row.childStatusCount,
       ...(row.stack ? { stack: row.stack } : {}),
       onToggle: () => toggle(row.session.sessionId),
     }),
@@ -264,7 +302,7 @@ export function useSessionTree(
   );
 
   return useMemo(
-    () => ({ buildRows, renderOptions }),
-    [buildRows, renderOptions],
+    () => ({ buildRows, renderOptions, toggleAll }),
+    [buildRows, renderOptions, toggleAll],
   );
 }

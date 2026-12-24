@@ -21,6 +21,7 @@ import {
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { RunningRingIcon } from './SessionStatusIcon';
+import styles from './WebShellSidebar.module.css';
 import {
   getSessionCatalogStore,
   isSessionCatalogDeleted,
@@ -148,10 +149,12 @@ export function SessionTreeToggleButton({
   const { t } = useI18n();
   if (!tree || tree.childCount <= 0) return null;
   const collapsedStatus = !tree.expanded ? tree.childStatus : null;
+  const statusCount =
+    collapsedStatus && tree.childCount > 1 ? tree.childStatusCount : undefined;
   const statusText = sessionTreeChildStatusLabel(collapsedStatus, t);
   const countLabel = t('sidebar.subSessions', { count: tree.childCount });
   const accessibleLabel = statusText
-    ? `${countLabel} · ${statusText}`
+    ? `${countLabel} · ${statusText}${statusCount ? `: ${statusCount}` : ''}`
     : countLabel;
   return (
     <button
@@ -181,7 +184,10 @@ export function SessionTreeToggleButton({
           {collapsedStatus === 'running' ? <RunningRingIcon /> : null}
         </span>
       ) : null}
-      <span aria-hidden="true">{tree.childCount}</span>
+      <span aria-hidden="true">
+        {statusCount ? `${statusCount}/` : ''}
+        {tree.childCount}
+      </span>
       {tree.expanded ? (
         <ChevronDownIcon size={11} strokeWidth={2} aria-hidden="true" />
       ) : (
@@ -192,6 +198,31 @@ export function SessionTreeToggleButton({
           aria-hidden="true"
         />
       )}
+    </button>
+  );
+}
+
+function SessionChildDisclosure({
+  disclosure,
+  onToggle,
+}: {
+  disclosure: NonNullable<SessionTreeRow['disclosure']>;
+  onToggle: (parentId: string) => void;
+}) {
+  const { t } = useI18n();
+  const { hidden, parentId, status, count } = disclosure;
+  return (
+    <button
+      type="button"
+      className={styles.showAllSessions}
+      data-web-shell-child-preview=""
+      aria-expanded={!hidden}
+      onClick={() => onToggle(parentId)}
+    >
+      {hidden
+        ? t('sidebar.showMoreSessions', { count: hidden })
+        : t('sidebar.collapse')}
+      {status && ` · ${sessionTreeChildStatusLabel(status, t)}: ${count}`}
     </button>
   );
 }
@@ -675,6 +706,8 @@ export function useSessionStackDetails(options: {
  */
 export function useSidebarSessionTree(options: {
   storageId: string;
+  editingSessionId?: string;
+  isTouchActions?: boolean;
   sessions: readonly DaemonSessionSummary[];
   connection: { sessionId?: string; workspaceCwd?: string };
   primaryWorkspaceCwd: string | undefined;
@@ -694,6 +727,8 @@ export function useSidebarSessionTree(options: {
   );
   const tree = useSessionTree(storageId, sessions, false, {
     activeSessionId: primaryActiveSessionId,
+    editingSessionId: options.editingSessionId,
+    isTouchActions: options.isTouchActions,
     isSessionUnread,
   });
   const activeSessionIdFor = useCallback(
@@ -851,12 +886,35 @@ export function buildSessionTreeSection<Extra = undefined>(
     limit?: number,
     getExtra?: (row: SessionTreeRow) => Extra,
   ) =>
-    (limit === undefined ? rows : sliceSessionTreeRows(rows, limit)).map(
-      (row) => (
-        <Fragment key={row.session.sessionId}>
-          {renderRow(row, sessionTree.renderOptions(row), getExtra?.(row))}
-        </Fragment>
-      ),
+    renderSessionTreeRows(
+      sessionTree,
+      limit === undefined ? rows : sliceSessionTreeRows(rows, limit),
+      (row, tree) => renderRow(row, tree, getExtra?.(row)),
     );
   return { rows, rootCount, renderNodes };
+}
+
+export function renderSessionTreeRows(
+  sessionTree: SessionTreeControllers,
+  rows: readonly SessionTreeRow[],
+  renderRow: (row: SessionTreeRow, tree: SessionTreeRenderOptions) => ReactNode,
+) {
+  const nodes: ReactNode[] = [];
+  for (const row of rows) {
+    nodes.push(
+      <Fragment key={row.session.sessionId}>
+        {renderRow(row, sessionTree.renderOptions(row))}
+      </Fragment>,
+    );
+    // Keep focus on the same button when the last visible sibling changes.
+    if (row.disclosure)
+      nodes.push(
+        <SessionChildDisclosure
+          key={`more:${row.disclosure.parentId}`}
+          disclosure={row.disclosure}
+          onToggle={sessionTree.toggleAll}
+        />,
+      );
+  }
+  return nodes;
 }

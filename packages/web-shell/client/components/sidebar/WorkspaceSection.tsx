@@ -4,7 +4,6 @@ import {
 } from '../../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -70,7 +69,10 @@ import {
   type SessionTreeRenderOptions,
 } from './sessionTree';
 import { useSessionTree } from './useSessionTree';
-import { buildSessionTreeSection } from './SessionTreeControls';
+import {
+  buildSessionTreeSection,
+  renderSessionTreeRows,
+} from './SessionTreeControls';
 import {
   collectScheduledTaskSession,
   type ScheduledTaskSessionSection,
@@ -1068,6 +1070,8 @@ export function WorkspaceSection({
     searchActive,
     {
       activeSessionId,
+      editingSessionId,
+      isTouchActions,
       isSessionUnread,
       stackPageSessions,
     },
@@ -1858,19 +1862,11 @@ export function WorkspaceSection({
             )}
         </>
       ) : (
-        <>
-          {directSessions.map((row) => {
-            if (readOnly) return renderReadOnlySessionRow(row.session);
-            return (
-              <Fragment key={row.session.sessionId}>
-                {renderSessionWithSnippet(
-                  row.session,
-                  sessionTree.renderOptions(row),
-                )}
-              </Fragment>
-            );
-          })}
-        </>
+        renderSessionTreeRows(sessionTree, directSessions, (row, tree) =>
+          readOnly
+            ? renderReadOnlySessionRow(row.session)
+            : renderSessionWithSnippet(row.session, tree),
+        )
       )}
       {canShowLoadMoreServerPage && pagedWorkspaceSessions.loadMoreError && (
         <div className={styles.error} role="status">

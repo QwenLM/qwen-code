@@ -210,6 +210,7 @@ import {
 } from './sessionTree';
 import {
   SessionTreeToggleButton,
+  renderSessionTreeRows,
   buildSessionTreeSection,
   resolveParentNavigationWorkspaceFacts,
   useParentSessionDetails,
@@ -6412,6 +6413,8 @@ export function WebShellSidebar({
     sessions: sourceScopedSessions,
     connection,
     primaryWorkspaceCwd,
+    editingSessionId: editingSession?.sessionId,
+    isTouchActions,
     isSessionUnread,
   });
   const channelCatalogLoaded = channelCatalogData !== undefined;
@@ -8184,13 +8187,9 @@ export function WebShellSidebar({
       return {
         primaryVisibleSessions: displayedRows.map((row) => row.session),
         body: withLoadMore(
-          displayedRows.map((row) => (
-            <Fragment key={row.session.sessionId}>
-              {renderSessionRow(row.session, {
-                tree: sessionTree.renderOptions(row),
-              })}
-            </Fragment>
-          )),
+          renderSessionTreeRows(sessionTree, displayedRows, (row, tree) =>
+            renderSessionRow(row.session, { tree }),
+          ),
           { previewLimited, rootCount, visibleCount },
         ),
       };

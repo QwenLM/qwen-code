@@ -107,7 +107,7 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   const firstBadge = row('Release Coordination').locator(
     '[data-web-shell-session-tree-count]',
   );
-  await expect(firstBadge).toHaveText('2');
+  await expect(firstBadge).toHaveText('1/2');
   await expect(firstBadge).toHaveAttribute('data-child-status', 'approval');
   await expect(page.locator('[data-activity-attention]')).toBeVisible();
 

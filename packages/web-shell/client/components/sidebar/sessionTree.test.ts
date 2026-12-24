@@ -141,6 +141,49 @@ describe('buildSessionTree', () => {
     );
   });
 
+  it('reserves navigation and editing slots and summarizes only hidden work', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        session('idle', 'p'),
+        session('unread', 'p'),
+        session('running', 'p', { hasActivePrompt: true }),
+        session('bg', 'p', { hasRunningBackgroundTasks: true }),
+        session('error', 'p', { hasTurnError: true }),
+        session('question', 'p', { isWaitingForUserQuestion: true }),
+        session('approval', 'p', { isWaitingForPermission: true }),
+        session('editing', 'p'),
+        session('active', 'p'),
+        session('next'),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        activeSessionId: 'active',
+        editingSessionId: 'editing',
+        isSessionUnread: (child) => child.sessionId === 'unread',
+      },
+    );
+    expect(ids(rows)).toEqual([
+      'p:0',
+      'error:1',
+      'question:1',
+      'approval:1',
+      'editing:1',
+      'active:1',
+      'next:0',
+    ]);
+    expect(rows[0]).toMatchObject({
+      childCount: 9,
+      childStatus: 'approval',
+      childStatusCount: 1,
+    });
+    expect(rows[5]).toMatchObject({
+      isLastChild: true,
+      disclosure: { hidden: 4, status: 'running', count: 2 },
+    });
+  });
+
   it('summarizes child status with precedence approval > input > error > running > unread > null', () => {
     const unread = (s: DaemonSessionSummary) => s.sessionId === 'unread-child';
     const idleChild = session('idle', 'p');
@@ -157,24 +200,30 @@ describe('buildSessionTree', () => {
       isWaitingForPermission: true,
     });
 
-    expect(summarizeSessionTreeChildStatus([idleChild], unread)).toBeNull();
     expect(
-      summarizeSessionTreeChildStatus([idleChild, unreadChild], unread),
+      summarizeSessionTreeChildStatus([idleChild], unread).status,
+    ).toBeNull();
+    expect(
+      summarizeSessionTreeChildStatus([idleChild, unreadChild], unread).status,
     ).toBe('unread');
     expect(
-      summarizeSessionTreeChildStatus([unreadChild, bgRunningChild], unread),
+      summarizeSessionTreeChildStatus([unreadChild, bgRunningChild], unread)
+        .status,
     ).toBe('running');
     expect(
-      summarizeSessionTreeChildStatus([unreadChild, runningChild], unread),
+      summarizeSessionTreeChildStatus([unreadChild, runningChild], unread)
+        .status,
     ).toBe('running');
     expect(
-      summarizeSessionTreeChildStatus([runningChild, errorChild], unread),
+      summarizeSessionTreeChildStatus([runningChild, errorChild], unread)
+        .status,
     ).toBe('error');
     expect(
-      summarizeSessionTreeChildStatus([errorChild, inputChild], unread),
+      summarizeSessionTreeChildStatus([errorChild, inputChild], unread).status,
     ).toBe('input');
     expect(
-      summarizeSessionTreeChildStatus([inputChild, approvalChild], unread),
+      summarizeSessionTreeChildStatus([inputChild, approvalChild], unread)
+        .status,
     ).toBe('approval');
 
     const rows = buildSessionTree([session('p'), unreadChild, inputChild], {
