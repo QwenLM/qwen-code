@@ -254,12 +254,25 @@ describe('InboxAgent Copilot UI', () => {
 
   it('resets an unavailable manual model after agent state refresh', async () => {
     const client = mkClient();
-    client.analyzeInbox.mockResolvedValueOnce(mkAnalysis());
+    client.analyzeInbox
+      .mockResolvedValueOnce(mkAnalysis())
+      .mockResolvedValueOnce(mkAnalysis({ answer: 'Fresh model B plan' }));
+    client.executeInboxActions.mockResolvedValueOnce({
+      results: [mkAudit()],
+    });
     const { rerender } = render(
       wrap(client, mkInit({ defaultModelId: 'model-a' })),
     );
     const sel = screen.getByRole('combobox') as HTMLSelectElement;
     expect(sel.value).toBe('model-a');
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-action-plan');
+    click(cb('act-playbook'));
+    expect(stOf(cb('act-playbook'))).toBe('checked');
+    click(btnById('inbox-agent-approve-run'));
+    await waitFor(() => expect(out('act-clean').textContent).toBe('Succeeded'));
+    expect(cb('act-clean').disabled).toBe(true);
+
     rerender(
       wrap(
         client,
@@ -270,12 +283,16 @@ describe('InboxAgent Copilot UI', () => {
       ),
     );
     expect(sel.value).toBe('model-b');
+    expect(qId('inbox-agent-action-plan')).toBeNull();
+    expect(qId('inbox-action-checkbox-act-clean')).toBeNull();
+    expect(qId('inbox-action-outcome-act-clean')).toBeNull();
     fireEvent.change(screen.getByLabelText('Ask about these events…'), {
       target: { value: 'Use refreshed model' },
     });
     click(btn('Ask'));
     await screen.findByTestId('inbox-agent-action-plan');
-    expect(client.analyzeInbox).toHaveBeenCalledWith(
+    expect(client.analyzeInbox).toHaveBeenCalledTimes(2);
+    expect(client.analyzeInbox).toHaveBeenLastCalledWith(
       { modelServiceId: 'model-b', question: 'Use refreshed model' },
       expect.any(AbortSignal),
     );

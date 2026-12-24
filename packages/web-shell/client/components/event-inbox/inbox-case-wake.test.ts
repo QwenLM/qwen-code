@@ -21,6 +21,7 @@ import {
   computeTomorrowMorning,
   evaluateCaseWake,
   getCaseEventVersions,
+  isCaseAtLeastAsNew,
   isValidCustomWakeTime,
   partitionSnoozedCases,
   readCaseWakeMap,
@@ -594,6 +595,46 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
     }
   });
 
+  it('uses updatedAt when same-revision event versions are equal', () => {
+    const eventRefs = [{ id: 'event-a', version: 'v1' }];
+    const olderRow = makeCase({
+      id: 'dup-updated',
+      revision: 3,
+      updatedAt: 2_000,
+      title: 'Old time',
+      eventRefs,
+    });
+    const newerRow = makeCase({
+      id: 'dup-updated',
+      revision: 3,
+      updatedAt: 5_000,
+      title: 'New time',
+      eventRefs,
+    });
+    expect(isCaseAtLeastAsNew(newerRow, olderRow)).toBe(true);
+    expect(isCaseAtLeastAsNew(olderRow, newerRow)).toBe(false);
+    setCaseWake(
+      newerRow,
+      {
+        kind: 'case_updated',
+        updatedAt: newerRow.updatedAt,
+        eventVersions: getCaseEventVersions(newerRow),
+      },
+      10_000,
+    );
+    const wakeMap = readCaseWakeMap();
+    for (const items of [
+      [olderRow, newerRow],
+      [newerRow, olderRow],
+    ]) {
+      const partitioned = partitionSnoozedCases(items, wakeMap);
+      expect(partitioned.active).toEqual([]);
+      expect(partitioned.snoozed).toHaveLength(1);
+      expect(partitioned.snoozed[0]!.item.title).toBe('New time');
+      expect(partitioned.resolvedWakes).toEqual([]);
+    }
+  });
+
   it('keeps a reminder from a newer detail while an older snapshot catches up', () => {
     const oldItem = makeCase({
       id: 'catchup',
@@ -849,10 +890,15 @@ describe('inbox-case-wake storage, safety, and evaluation', () => {
     ).toHaveLength(1);
 
     // 30-day reminder exceeds 32-bit signed setTimeout limit (~24.85d) and must not wake early.
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     const thirtyDaysLater = Date.now() + MAX_CUSTOM_WAKE_HORIZON_MS;
     act(() => {
       setCaseWake(itemB, { kind: 'until', until: thirtyDaysLater }, Date.now());
     });
+    expect(
+      setTimeoutSpy.mock.calls.some((call) => call[1] === 2_147_483_647),
+    ).toBe(true);
+    setTimeoutSpy.mockRestore();
     act(() => {
       vi.advanceTimersByTime(25 * 24 * 60 * 60 * 1000);
     });

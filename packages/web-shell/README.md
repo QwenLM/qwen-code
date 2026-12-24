@@ -915,6 +915,14 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 隐藏后，Sidebar 的会话目录固定查询 `sourceType: "default"`；独立 WebShell 和未配置
 该选项的宿主仍默认展示来源切换。
 
+### 钩子统计
+
+嵌入宿主可通过 `showHookStatisticsManageButton` 控制每轮对话的「钩子统计」弹窗底部是否显示「管理 Hooks」。该按钮默认显示。
+
+```tsx
+<WebShellWithProviders showHookStatisticsManageButton={false} />
+```
+
 ### 方向键历史寻回
 
 用户可在 **设置 → 界面** 中关闭**用上下键寻回历史消息**。浏览器会保存选择，默认开启。
@@ -1188,7 +1196,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。设置本身被删除时，它的别名会一并从 `WebShellSettingItemId` 中移除，TypeScript 宿主需要同时从 `includeItems` 和 `excludeItems` 中删掉该 ID。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:chat-noise-mode`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:markdown-selection-actions`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1272,6 +1280,10 @@ mount 成功则使用宿主内容；省略、返回 `null`/`undefined` 或同步
 上半区注入模型详情。宿主控制名称、图标、价格等内容，并自行决定是否提供
 hover。Web Shell 保留搜索、选择、禁用状态、原生选中/禁用标记以及卡片下半区的思考强度控制。该配置同时适用于
 主输入框、分屏、侧边任务和托管会话的输入框选择器。
+
+原生 Web Shell 的「模型管理」按钮位于可滚动列表下方，点击后打开当前工作区的「设置 → 模型」。
+嵌入宿主传入 `modelPicker.onManageModels` 即可显示该按钮并自行决定点击行为，省略时隐藏。
+点击会关闭选择器并保留当前模型。回调接收当前输入框的 `WebShellModelPickerContext`，其中不含临时的 `overlayContainer`。
 
 ```ts
 import type { WebShellModelPickerOptions } from '@qwen-code/web-shell';

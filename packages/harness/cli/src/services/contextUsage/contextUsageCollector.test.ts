@@ -90,6 +90,11 @@ function makeConfig(options: ConfigFixtureOptions = {}): Config {
     ),
     listModels: vi.fn(async () => []),
   };
+  const toolRegistry = {
+    getFunctionDeclarations: vi.fn(() => [
+      { name: 'Read', description: 'Read a file' },
+    ]),
+  };
   return {
     getModel: vi.fn(() => 'test-model'),
     getModelProviderManager: () => manager,
@@ -100,11 +105,7 @@ function makeConfig(options: ConfigFixtureOptions = {}): Config {
     getPromptAssembler: vi.fn(() => ({})),
     getCustomSystemPrompt: vi.fn(() => undefined),
     getAppendSystemPrompt: vi.fn(() => undefined),
-    getToolRegistry: vi.fn(() => ({
-      getFunctionDeclarations: vi.fn(() => [
-        { name: 'Read', description: 'Read a file' },
-      ]),
-    })),
+    getToolRegistry: () => toolRegistry,
     getSkillManager: vi.fn(() => ({
       getSkills: vi.fn(() => [
         { name: 'hidden-skill', description: 'must not be included' },
@@ -424,6 +425,10 @@ describe('collectContextUsage', () => {
       listed,
       100_000,
     );
+    // Tool descriptions depend on the model, so the fallback must name it.
+    expect(
+      config.getToolRegistry().getFunctionDeclarations,
+    ).toHaveBeenCalledWith('test-model');
   });
 
   it('propagates main-model lookup errors without falling back to the request snapshot', async () => {

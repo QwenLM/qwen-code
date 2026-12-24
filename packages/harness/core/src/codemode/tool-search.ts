@@ -14,6 +14,8 @@ export interface SearchableTool {
   name: string;
   description?: string;
   definition?: { description?: string; inputSchema: unknown };
+  /** 仅供本地全文检索索引使用的未截断原始描述。 */
+  searchDescription?: string;
   /** Owning MCP server. */
   namespace?: string;
 }
@@ -176,7 +178,13 @@ export class ToolSearchIndex<T extends SearchableTool> {
       // Weighted term frequency: the tool's action and purpose distinguish
       // siblings that share parameters and every word in the server description.
       indexField(parsed.toolName ?? tool.name, 5);
-      indexField(tool.definition?.description ?? tool.description ?? '', 2);
+      indexField(
+        tool.searchDescription ??
+          tool.definition?.description ??
+          tool.description ??
+          '',
+        2,
+      );
       indexField(schemaSearchText(tool.definition?.inputSchema), 1);
       return { tool, counts, serverTerms, length, namespace: serverName };
     });

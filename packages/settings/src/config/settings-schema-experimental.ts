@@ -9,6 +9,16 @@ import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.j
 /** Experimental settings declared outside `settingsSchema.ts`. */
 export const EXPERIMENTAL_FEATURE_SETTINGS = {
   ...AGENT_LOOP_EXPERIMENTAL_SETTINGS,
+  goalStages: {
+    type: 'boolean' as const,
+    label: 'Goal Stages Workflow',
+    category: 'Experimental',
+    requiresRestart: true,
+    default: false,
+    description:
+      'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.',
+    showInDialog: true,
+  },
   mcpEvents: {
     type: 'boolean' as const,
     label: 'MCP Events',

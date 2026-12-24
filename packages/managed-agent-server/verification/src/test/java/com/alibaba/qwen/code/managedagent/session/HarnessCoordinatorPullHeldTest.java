@@ -51,9 +51,10 @@ class HarnessCoordinatorPullHeldTest {
                 .thenReturn(true);
         when(harness.isAvailable()).thenReturn(true);
         when(harness.createOrLoad("tenant", "session", false)).thenReturn(new Attachment("boot-1", null, null, null));
-        when(harness.submit("tenant", "session", "prompt", INPUT, DIGEST)).thenReturn(new Admission(4, "epoch-1"));
+        when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), eq(INPUT), eq(DIGEST), eq("turn"), any()))
+                .thenReturn(new Admission(4, "epoch-1"));
         when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
-        coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(), mock(RuntimeWarmer.class),
+        coordinator = new HarnessCoordinator(store, harness, mock(RuntimeWarmer.class),
                 CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
     }
 
@@ -77,7 +78,6 @@ class HarnessCoordinatorPullHeldTest {
         order.verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"),
                 eq("epoch-1"), eq(4L), anyLong());
         verify(store, never()).releaseTurnLease(anyString(), anyString(), anyString(), anyString());
-        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -92,7 +92,6 @@ class HarnessCoordinatorPullHeldTest {
         dispatch();
 
         verify(store, never()).releaseTurnLease(anyString(), anyString(), anyString(), anyString());
-        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -105,7 +104,6 @@ class HarnessCoordinatorPullHeldTest {
                 eq("harness:boot-1"), any(Duration.class));
         verify(harness, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyLong());
-        verify(harness, never()).stream(anyString(), anyString(), anyLong(), anyString());
     }
 
     @Test
@@ -122,7 +120,6 @@ class HarnessCoordinatorPullHeldTest {
 
         verify(harness).pushEvents(eq("tenant"), eq("session"), eq("boot-1"), eq("turn"), eq("prompt"), eq("epoch-1"),
                 eq(7L), anyLong());
-        verify(harness, never()).observeStream(anyString(), anyString(), any(), anyLong(), anyString());
         verify(store, never()).markTurnRecoveryBlocked(anyString(), anyString(), anyString(), anyString(),
                 anyString(), anyString());
     }

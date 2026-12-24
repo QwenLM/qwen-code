@@ -11,7 +11,6 @@ import type {
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
   DaemonInboxEvent,
-  DaemonInboxProposedAction,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { isRtlLanguage, useI18n } from '../../i18n';
@@ -26,7 +25,13 @@ import {
 } from '../ui/drawer';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
-import { SourcePreview, canInspectInboxSource } from './InboxAgent';
+import {
+  SourcePreview,
+  canInspectInboxSource,
+  isExecutableAction,
+  resolveDefaultModelId,
+  riskBadgeVariant,
+} from './InboxAgent';
 import {
   buildInboxAskContextKey,
   buildInboxAskPrompt,
@@ -37,6 +42,7 @@ import {
   type InboxAskScope,
   type InboxAskTarget,
 } from './inbox-ask-context';
+import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
 import styles from './InboxAskDrawer.module.css';
 
 export interface InboxAskDrawerProps {
@@ -85,31 +91,6 @@ function formatTimestamp(at: number, language: string): string {
     dateTimeFormatters.set(language, formatter);
   }
   return formatter ? formatter.format(date) : date.toLocaleString(language);
-}
-
-function resolveDefaultModelId(
-  state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
-): string {
-  if (
-    state.defaultModelId &&
-    state.models.some((m) => m.id === state.defaultModelId)
-  ) {
-    return state.defaultModelId;
-  }
-  return '';
-}
-
-function isExecutableAction(action: DaemonInboxProposedAction): boolean {
-  return (
-    action.executable &&
-    (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
-  );
-}
-
-function riskBadgeVariant(
-  risk: DaemonInboxProposedAction['risk'],
-): 'secondary' | 'outline' {
-  return risk === 'low' ? 'secondary' : 'outline';
 }
 
 function resolveInitialScope(
@@ -352,9 +333,19 @@ export function InboxAskDrawer({
       setFailed(false);
 
       try {
-        const reply = await client.analyzeInbox(
+        const reply = await analyzeInboxWithBusyRetry(
+          client,
           { modelServiceId: submittedModel, question: prompt },
           controller.signal,
+          {
+            canRetry: () =>
+              requestGenRef.current === gen &&
+              contextKeyRef.current === submittedContextKey &&
+              mountedRef.current &&
+              openRef.current &&
+              (requestToken === undefined ||
+                analysisRequestGate?.isCurrent(requestToken) !== false),
+          },
         );
         if (
           controller.signal.aborted ||
