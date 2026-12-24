@@ -294,7 +294,12 @@ export function EventInboxPanel({
     if (watermarkScopeRef.current === scope) return;
     const existing = readBriefingWatermark(scope);
     if (!existing) {
-      if (decisions === mountSnapshotRef.current) return;
+      if (
+        decisions === mountSnapshotRef.current ||
+        decisions.reason === 'failed'
+      ) {
+        return;
+      }
       watermarkScopeRef.current = scope;
       const baseline = writeBriefingWatermark(scope, decisions.cases);
       setBriefingWatermark(baseline);
@@ -335,6 +340,7 @@ export function EventInboxPanel({
   const rootRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!retryFocusRef.current || !decisions.available) return;
+    if (decisions.reason === 'failed') return;
     if (scope && !briefingWatermark) return;
     if (!showingAgent && agentOpen !== false) return;
     retryFocusRef.current = false;
@@ -352,7 +358,14 @@ export function EventInboxPanel({
         ) ??
         root.querySelector<HTMLElement>('[data-testid="event-inbox-refresh"]'));
     target?.focus();
-  }, [agentOpen, briefingWatermark, decisions.available, scope, showingAgent]);
+  }, [
+    agentOpen,
+    briefingWatermark,
+    decisions.available,
+    decisions.reason,
+    scope,
+    showingAgent,
+  ]);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
