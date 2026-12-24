@@ -1193,8 +1193,16 @@ export class SkillManager {
               `Extension "${extension.name}" skill "${skill.name}" has invalid priority (${typeof skill.priority}: ${String(skill.priority)}); treating as 0.`,
             );
           }
+          const extensionPackageRoot =
+            skill.extensionPackageRoot ??
+            (extension.installMetadata &&
+            extension.installMetadata.type !== 'link' &&
+            extension.artifactGeneration !== undefined
+              ? extension.path
+              : undefined);
           skills.push({
             ...skill,
+            ...(extensionPackageRoot ? { extensionPackageRoot } : {}),
             // The registry identity carries the owner, so two extensions
             // shipping `pdf` contribute two names and a reader can tell where
             // a skill came from. The manifest and the workspace

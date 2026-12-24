@@ -10917,8 +10917,20 @@ class QwenAgent implements Agent {
                       skill.level !== 'bundled' &&
                       sessionConfig.isSkillEnabled(skill),
                   );
+                  const pinExtensionPackages =
+                    typeof expectedGeneration === 'number';
                   const lease = await prepareTurnSkillSnapshot(enabled, {
                     baseDirectory: sessionConfig.storage.getProjectTempDir(),
+                    ...(pinExtensionPackages
+                      ? {
+                          pinExtensionPackages: true,
+                          packageCacheDirectory: path.join(
+                            sessionConfig.storage.getRuntimeBaseDir(),
+                            'tmp',
+                            'turn-extension-packages',
+                          ),
+                        }
+                      : {}),
                     skillManager: manager,
                     expectedDigest,
                   });

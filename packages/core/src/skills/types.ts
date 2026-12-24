@@ -96,6 +96,13 @@ export interface SkillConfig {
    */
   extensionName?: string;
 
+  /**
+   * For managed, non-linked extension skills: the installed extension root
+   * directory eligible for shared immutable package snapshotting during pinned
+   * turns.
+   */
+  extensionPackageRoot?: string;
+
   /** Discovery parser used for an Agent Plugins v1 Skill. */
   extensionSkillFormat?: 'agent-plugins-v1';
 

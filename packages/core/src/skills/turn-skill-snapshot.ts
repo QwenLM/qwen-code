@@ -16,6 +16,11 @@ import { parseAgentPluginSkill } from '../extension/agent-plugins-v1/skills.js';
 import { parseSkillContent } from './skill-load.js';
 import { SkillActivationRegistry } from './skill-activation.js';
 import type { SkillManager } from './skill-manager.js';
+import {
+  acquireSharedExtensionPackage,
+  UnsupportedExtensionPackageError,
+  type SharedExtensionPackageLease,
+} from './turn-extension-package-cache.js';
 import type { SkillConfig } from './types.js';
 
 const MAX_ENTRIES = 4096;
@@ -82,21 +87,54 @@ export function getSkillSource(skill: SkillConfig): SkillConfig {
   return skill;
 }
 
+interface PackagePermissionAlias {
+  readonly targetRoot: string;
+  readonly sourceRoot: string;
+  readonly disabledSkillDirs: ReadonlySet<string>;
+}
+
+// Scope shared package permission aliases to the exact snapshot that leased them.
+const packageAliases = new WeakMap<
+  TurnSkillSnapshot,
+  readonly PackagePermissionAlias[]
+>();
+
+function relativeWithin(parent: string, target: string): string | undefined {
+  const relative = path.relative(parent, target);
+  if (
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  ) {
+    return relative;
+  }
+  return undefined;
+}
+
 /** Treat a staged copy as an alias of its source in file permission rules. */
 export function getTurnSkillSourcePath(filePath: string): string | undefined {
   const snapshot = getTurnSkillSnapshot();
-  for (const skill of snapshot?.skills ?? []) {
-    const relative = path.relative(path.dirname(skill.filePath), filePath);
-    if (
-      relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative)
-    ) {
+  if (!snapshot) return undefined;
+  for (const skill of snapshot.skills) {
+    const relative = relativeWithin(path.dirname(skill.filePath), filePath);
+    if (relative !== undefined) {
       // Staging creates regular files under a canonical root. If the actual
       // destination changed, evaluate it under the usual file policy instead
       // of transferring the original Skill's access to a different file.
       if (realpathNearestExisting(filePath) !== filePath) return undefined;
       return path.join(path.dirname(skill.sourceFilePath), relative);
+    }
+  }
+  for (const alias of packageAliases.get(snapshot) ?? []) {
+    const relative = relativeWithin(alias.targetRoot, filePath);
+    if (relative !== undefined) {
+      if (realpathNearestExisting(filePath) !== filePath) return undefined;
+      for (const disabledDir of alias.disabledSkillDirs) {
+        if (relativeWithin(disabledDir, filePath) !== undefined) {
+          return undefined;
+        }
+      }
+      return path.join(alias.sourceRoot, relative);
     }
   }
   return undefined;
@@ -168,6 +206,11 @@ export async function prepareTurnSkillSnapshot(
     signal?: AbortSignal;
     expectedDigest?: string;
     baseDirectory?: string;
+    packageCacheDirectory?: string;
+    pinExtensionPackages?: boolean;
+    maxPackageBytes?: number;
+    maxPackageEntries?: number;
+    maxRetainedPackages?: number;
     skillManager?: Pick<SkillManager, 'parseSkillContent'>;
   },
 ): Promise<TurnSkillSnapshotLease> {
@@ -183,6 +226,106 @@ export async function prepareTurnSkillSnapshot(
   const sourceStamps = new Map<string, FileStamp>();
   let entries = 0;
   let bytes = 0;
+  const acquiredPackages = new Map<
+    string,
+    SharedExtensionPackageLease | null
+  >();
+  const packageEnabledSkillDirs = new Map<string, Set<string>>();
+
+  async function releaseAcquiredPackages(): Promise<void> {
+    const releases: Array<Promise<void>> = [];
+    for (const lease of acquiredPackages.values()) {
+      if (lease) releases.push(lease.release());
+    }
+    acquiredPackages.clear();
+    const results = await Promise.allSettled(releases);
+    const rejected = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (rejected) throw rejected.reason;
+  }
+
+  async function resolveDirectSkillRelativePath(
+    declaredPackageRoot: string,
+    realPackageRoot: string,
+    originalDirectory: string,
+  ): Promise<string | undefined> {
+    const lexicalRel = relativeWithin(
+      path.resolve(declaredPackageRoot),
+      path.resolve(originalDirectory),
+    );
+    if (!lexicalRel) return undefined;
+    // Reject any symlinked segment between the package root and skill dir
+    // (including a legacy linked `skills/` directory, even when internal).
+    let cursor = realPackageRoot;
+    for (const segment of lexicalRel.split(path.sep)) {
+      cursor = path.join(cursor, segment);
+      const info = await fs.lstat(cursor);
+      if (info.isSymbolicLink() || !info.isDirectory()) return undefined;
+    }
+    if (
+      (await fs.realpath(cursor)) !== (await fs.realpath(originalDirectory))
+    ) {
+      return undefined;
+    }
+    return lexicalRel;
+  }
+
+  async function tryAcquirePackageLease(
+    original: SkillConfig,
+    originalDirectory: string,
+  ): Promise<
+    { lease: SharedExtensionPackageLease; relSkillDir: string } | undefined
+  > {
+    if (
+      !options?.pinExtensionPackages ||
+      original.level !== 'extension' ||
+      !original.extensionPackageRoot
+    ) {
+      return undefined;
+    }
+    let realPackageRoot: string;
+    let relSkillDir: string | undefined;
+    try {
+      const rootInfo = await fs.lstat(original.extensionPackageRoot);
+      if (rootInfo.isSymbolicLink()) return undefined;
+      realPackageRoot = await fs.realpath(original.extensionPackageRoot);
+      relSkillDir = await resolveDirectSkillRelativePath(
+        original.extensionPackageRoot,
+        realPackageRoot,
+        originalDirectory,
+      );
+    } catch {
+      return undefined;
+    }
+    if (!relSkillDir) return undefined;
+
+    if (!acquiredPackages.has(realPackageRoot)) {
+      const cacheDirectory =
+        options.packageCacheDirectory ??
+        path.join(base, 'turn-extension-packages');
+      try {
+        const lease = await acquireSharedExtensionPackage(realPackageRoot, {
+          cacheDirectory,
+          signal,
+          maxPackageBytes: options.maxPackageBytes,
+          maxPackageEntries: options.maxPackageEntries,
+          maxRetainedPackages: options.maxRetainedPackages,
+        });
+        acquiredPackages.set(realPackageRoot, lease);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof UnsupportedExtensionPackageError) {
+          acquiredPackages.set(realPackageRoot, null);
+        } else {
+          throw error;
+        }
+      }
+    }
+    const lease = acquiredPackages.get(realPackageRoot);
+    if (!lease) return undefined;
+    return { lease, relSkillDir };
+  }
 
   async function copyTree(
     source: string,
@@ -283,11 +426,46 @@ export async function prepareTurnSkillSnapshot(
     for (const original of selected) {
       signal?.throwIfAborted();
       const originalDirectory = path.dirname(original.filePath);
-      const parent = await fs.realpath(path.dirname(originalDirectory));
-      const source = path.join(parent, path.basename(originalDirectory));
-      const target = path.join(directory, String(captured.length));
-      const files = new Map<string, string>();
-      await copyTree(source, target, source, files, 0);
+      const sharedPackage = await tryAcquirePackageLease(
+        original,
+        originalDirectory,
+      );
+      let target: string;
+      let files: Map<string, string>;
+      let sharedPackageMeta:
+        | { relSkillPosix: string; packageDigest: string }
+        | undefined;
+      if (sharedPackage) {
+        const { lease, relSkillDir } = sharedPackage;
+        const relSkillPosix = relSkillDir.split(path.sep).join('/');
+        target = path.join(
+          lease.pkg.targetRoot,
+          ...relSkillDir.split(path.sep),
+        );
+        files = new Map<string, string>();
+        const prefix = `${relSkillPosix}/`;
+        for (const [relFile, hash] of lease.pkg.files) {
+          if (relFile.startsWith(prefix)) {
+            files.set(relFile.slice(prefix.length), hash);
+          }
+        }
+        sharedPackageMeta = {
+          relSkillPosix,
+          packageDigest: lease.pkg.packageDigest,
+        };
+        let enabledDirs = packageEnabledSkillDirs.get(lease.pkg.targetRoot);
+        if (!enabledDirs) {
+          enabledDirs = new Set();
+          packageEnabledSkillDirs.set(lease.pkg.targetRoot, enabledDirs);
+        }
+        enabledDirs.add(target);
+      } else {
+        const parent = await fs.realpath(path.dirname(originalDirectory));
+        const source = path.join(parent, path.basename(originalDirectory));
+        target = path.join(directory, String(captured.length));
+        files = new Map<string, string>();
+        await copyTree(source, target, source, files, 0);
+      }
 
       const filePath = path.join(target, path.basename(original.filePath));
       const contents = await fs.readFile(filePath, 'utf8');
@@ -323,6 +501,9 @@ export async function prepareTurnSkillSnapshot(
           original.level,
           original.extensionName,
           original.authoredName,
+          ...(sharedPackageMeta
+            ? [sharedPackageMeta.relSkillPosix, sharedPackageMeta.packageDigest]
+            : []),
           [...files].sort(([first], [second]) =>
             first < second ? -1 : first > second ? 1 : 0,
           ),
@@ -354,17 +535,48 @@ export async function prepareTurnSkillSnapshot(
         'The active skill revision differs from the expected digest',
       );
     }
+    const snapshot: TurnSkillSnapshot = {
+      version: 1,
+      id: path.basename(directory),
+      digest,
+      skills: captured,
+    };
+    const aliases: PackagePermissionAlias[] = [];
+    for (const lease of acquiredPackages.values()) {
+      if (!lease) continue;
+      const enabledDirs =
+        packageEnabledSkillDirs.get(lease.pkg.targetRoot) ?? new Set<string>();
+      const disabledSkillDirs = new Set<string>();
+      for (const candidate of lease.pkg.disabledCandidateSkillDirs) {
+        if (!enabledDirs.has(candidate)) {
+          disabledSkillDirs.add(candidate);
+        }
+      }
+      aliases.push({
+        targetRoot: lease.pkg.targetRoot,
+        sourceRoot: lease.pkg.sourceRoot,
+        disabledSkillDirs,
+      });
+    }
+    if (aliases.length > 0) {
+      packageAliases.set(snapshot, aliases);
+    }
     return {
-      snapshot: {
-        version: 1,
-        id: path.basename(directory),
-        digest,
-        skills: captured,
+      snapshot,
+      dispose: async () => {
+        try {
+          await fs.rm(directory, { recursive: true, force: true });
+        } finally {
+          await releaseAcquiredPackages();
+        }
       },
-      dispose: () => fs.rm(directory, { recursive: true, force: true }),
     };
   } catch (error) {
-    await fs.rm(directory, { recursive: true, force: true });
+    try {
+      await fs.rm(directory, { recursive: true, force: true });
+    } finally {
+      await releaseAcquiredPackages().catch(() => {});
+    }
     throw error;
   }
 }

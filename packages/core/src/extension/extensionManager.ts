@@ -1695,6 +1695,21 @@ export class ExtensionManager {
           snapshot,
           this.workspaceDir,
         ).effective === 'enabled';
+      const packageRoot =
+        extension.installMetadata &&
+        extension.installMetadata.type !== 'link' &&
+        extension.artifactGeneration !== undefined
+          ? extension.path
+          : undefined;
+      if (extension.skills) {
+        for (const skill of extension.skills) {
+          if (packageRoot) {
+            skill.extensionPackageRoot = packageRoot;
+          } else {
+            delete skill.extensionPackageRoot;
+          }
+        }
+      }
     }
     this.workspaceManifestDiagnostics =
       workspaceManifest.collectWorkspaceManifestDiagnostics(
