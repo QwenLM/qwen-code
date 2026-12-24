@@ -66,6 +66,12 @@ export class WorkspaceMcpBudget {
   private readonly reservedSlots = new Set<string>();
 
   /**
+   * Each tells whether it still uses a server name: the pool, and every
+   * session that has SDK servers, which live outside the pool.
+   */
+  readonly users = new Set<(serverName: string) => boolean>();
+
+  /**
    * Server names refused during the most recent
    * `beginBulkPass`/`endBulkPass` window. Drained on `endBulkPass`
    * (where the coalesced `refused_batch` event fires); persists into
@@ -176,11 +182,16 @@ export class WorkspaceMcpBudget {
     return 'reserved';
   }
 
+  /** Releases the slot of a server name, unless something still uses it. */
+  releaseUnused(serverName: string): void {
+    for (const uses of this.users) if (uses(serverName)) return;
+    this.release(serverName);
+  }
+
   /**
    * Release a server's slot. Idempotent — returns `true` if the slot
-   * was actually held (parity with `Set.delete`'s return). Called by
-   * the pool when an entry transitions to `closed` / `failed` AND
-   * no other entry shares the same name.
+   * was actually held (parity with `Set.delete`'s return). Does not
+   * check whether the name is still in use, see `releaseUnused`.
    */
   release(serverName: string): boolean {
     const had = this.reservedSlots.delete(serverName);

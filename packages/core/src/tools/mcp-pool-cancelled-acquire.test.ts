@@ -12,10 +12,12 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import {
+  addMCPStatusChangeListener,
   getAllMCPServerStatuses,
   getMCPServerStatus,
   MCPServerStatus,
   removeMCPServerStatus,
+  removeMCPStatusChangeListener,
 } from './mcp-status.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
 import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
@@ -24,6 +26,7 @@ import { ToolRegistry } from './tool-registry.js';
 /** Every connection made, oldest first. */
 const connections: Array<{ open: boolean }> = [];
 const connect = vi.fn();
+const close = vi.fn();
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
@@ -36,6 +39,7 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
         connections.push(connection);
       }),
       close: vi.fn(async () => {
+        await close();
         if (connection) connection.open = false;
       }),
       registerCapabilities: vi.fn(),
@@ -58,6 +62,7 @@ vi.mock('@google/genai', async (importOriginal) => ({
 const http = (path: string) =>
   ({ httpUrl: `http://127.0.0.1:9/${path}` }) as MCPServerConfig;
 const stdio = (command: string) => ({ command }) as MCPServerConfig;
+const sdk = { type: 'sdk' } as MCPServerConfig;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const openConnections = () => connections.filter(({ open }) => open).length;
 const isConnected = () =>
@@ -80,6 +85,7 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
   beforeEach(() => {
     connections.length = 0;
     connect.mockReset();
+    close.mockReset();
     vi.mocked(GenAiLib.mcpToTool).mockImplementation(
       () =>
         ({
@@ -107,7 +113,7 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
   function openSession(sessionId = 'a', servers = {}) {
     const config = makeFakeConfig({ mcpServers: servers, sessionId });
     config.setMcpTransportPool(pool);
-    const registry = new ToolRegistry(config);
+    const registry = new ToolRegistry(config, undefined, vi.fn());
     const prompts = new PromptRegistry();
     const resources = new ResourceRegistry();
     Object.assign(config, {
@@ -356,6 +362,80 @@ describe('a pooled MCP connection attempt that is no longer wanted', () => {
 
     expect(openConnections()).toBe(1);
     expect(session.hasTool()).toBe(true);
+  });
+
+  it('stays connected while the unused connection is closing', async () => {
+    const session = openSession();
+    const adds = [session.add(http('same')), session.add(http('same'))];
+    let finishClose!: () => void;
+    close.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishClose = resolve)),
+    );
+    const statuses: unknown[] = [];
+    const listener = (name: string, status: unknown) =>
+      name === 'srv' && statuses.push(status);
+    await Promise.race(adds);
+    addMCPStatusChangeListener(listener);
+    await Promise.all(adds);
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+
+    expect(isConnected()).toBe(true);
+    finishClose();
+    await settle();
+    removeMCPStatusChangeListener(listener);
+    expect(isConnected()).toBe(true);
+    expect(statuses).not.toContain(MCPServerStatus.DISCONNECTED);
+  });
+
+  describe('when an SDK server uses the name', () => {
+    it.each(['connecting', 'connected'])(
+      'keeps the slot after it replaced a %s stdio server',
+      async (state) => {
+        const session = openSession();
+        const finish = holdNextConnect();
+        const first = session.add(stdio('old'));
+        first.catch(() => undefined);
+        await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+        if (state === 'connected') {
+          finish();
+          await first;
+        }
+        await session.add(sdk);
+        finish();
+        await first.catch(() => undefined);
+        await settle();
+
+        expect(session.hasTool()).toBe(true);
+        expect(openConnections()).toBe(1);
+        expect(budget.getReservedSlots()).toEqual(['srv']);
+        await session.remove();
+        expect(budget.getReservedSlots()).toEqual([]);
+      },
+    );
+
+    it('keeps the slot until the last session is done with it', async () => {
+      const [a, b] = [openSession('a'), openSession('b')];
+      await a.add(sdk);
+      await b.add(sdk);
+      await a.remove();
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      await b.registry.disableMcpServer('srv');
+      await b.manager.stop();
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
+
+    it('releases the slot when a pending server of another session fails last', async () => {
+      const [a, b] = [openSession('a'), openSession('b')];
+      await a.add(sdk);
+      const finish = holdNextConnect();
+      const pending = b.add(stdio('other'));
+      pending.catch(() => undefined);
+      await a.remove();
+      expect(budget.getReservedSlots()).toEqual(['srv']);
+      finish(new Error('server is down'));
+      await expect(pending).rejects.toThrow();
+      expect(budget.getReservedSlots()).toEqual([]);
+    });
   });
 
   it('leaves a shared connection to the other session', async () => {

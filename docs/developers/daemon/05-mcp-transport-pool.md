@@ -14,7 +14,7 @@ It is the main mechanism that prevents a multi-session daemon from forking one c
 - Reference-count sessions in a reverse index (`sessionToEntries`) so `releaseSession(sessionId)` is O(refs) rather than O(entries).
 - Restart entries on demand (`restartByName`) — single-entry returns `{restarted, durationMs}`, multi-entry returns `{entries: RestartResult[]}` (F2 multi-entry contract).
 - Drain the entire pool on daemon shutdown with a configurable timeout; refuse new acquires while draining.
-- Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; release the slot on entry close when no sibling entry holds the same name.
+- Consult `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)) on `acquire` to enforce per-name reservation caps; release the slot on entry close when nothing else uses the same name.
 - Produce per-session filtered tool/prompt snapshots via `SessionMcpView` so a discovery in one session does not register tools into other sessions.
 
 ## Architecture
@@ -169,7 +169,7 @@ sequenceDiagram
     E->>SRV: disconnect transport
     E->>P: emit 'closed'
     P->>P: entries.delete(id)
-    P->>P: if !hasNameSibling(name) → BDG.release(name)
+    P->>BDG: releaseUnused(name)
 ```
 
 `hasNameSibling(name)` (`mcp-transport-pool.ts`) iterates both `entries.values()` and `spawnInFlight.keys()` parsing the latter with `parseConnectionId` (server names can legitimately contain `::`, so `startsWith` would false-positive on a sibling name beginning with `${name}::`).
@@ -491,7 +491,7 @@ one or two fields stay one line.
 
 These helpers are internal, but source readers may see them:
 
-- `McpTransportPool.acquire()` uses `attachPooledSession` and `rollbackReservationOnSpawnFailure` to share fast-path attach, post-spawn attach, and pooled spawn-in-flight catch behavior. Runtime behavior is unchanged; race-window invariants still live at the call sites.
+- `McpTransportPool.acquire()` uses `attachPooledSession` to share fast-path attach and post-spawn attach behavior. Runtime behavior is unchanged; race-window invariants still live at the call sites.
 - `SessionMcpView.applyTools` / `applyPrompts` compile `includeTools` / `excludeTools` once via `compileNameFilter(cfg)` and check each tool with `compiledFilterAccepts(compiled, name)`. Exported `passesSessionFilter` / `passesSessionPromptFilter` use the same compiled path. `excludeTools` is exact-match; `includeTools` strips the first `(...)` suffix so `toolName(args)` matches `toolName`.
 
 Design document: [`../../design/f2-mcp-transport-pool.md`](../../design/f2-mcp-transport-pool.md) §6 covers the transport pool state machine, reconnect, drain, and descendant sweep paths.

@@ -10,6 +10,7 @@ The legacy `McpClientManager` budget machinery stays for standalone qwen and SDK
 
 - Track `reservedSlots: Set<string>` of currently-held server NAMES (slot key is per-NAME, matching PR 14 v1).
 - `tryReserve(name) → 'reserved' | 'already_held' | 'refused'` — atomic and synchronous so concurrent `Promise.all` acquires cannot pass the cap at an await boundary.
+- `releaseUnused(name)` — releases the slot unless something still uses the name. The pool answers for its entries and in-flight spawns, and each session that has added an SDK server at runtime answers for its own servers. A slot is therefore kept until the last user of the name is gone, whichever kind it is.
 - `release(name) → boolean` — idempotent (`Set.delete` semantics).
 - Fire `mcp_budget_warning` once on upward 75% crossing of `reservedSlots.size / clientBudget`; re-arm only after a 37.5% downward crossing.
 - Coalesce per-server refusals across a bulk discovery pass — `beginBulkPass()` / `endBulkPass()` brackets accumulate refusals into a single `mcp_child_refused_batch` event.

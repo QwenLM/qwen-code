@@ -853,6 +853,7 @@ export class PoolEntry {
     // helper unifies the sweep+disconnect pattern across
     // `forceShutdown` AND `doRestart` (both pre- and failure-
     // paths) so future changes to either step happen in one place.
+    this.updateGlobalStatus();
     await this.sweepAndDisconnect(reason);
     // state + localStatus already set synchronously above.
     // Just propagate the now-stable status into
@@ -915,7 +916,10 @@ export class PoolEntry {
       );
     }
     try {
-      await this.client.disconnect();
+      // A closed entry has published the status, siblings included.
+      await this.client.disconnect({
+        suppressStatusUpdate: this.isTerminated(),
+      });
     } catch (err) {
       // Disconnect failure is rare (usually a transport bug worth
       // surfacing) and gets a structured error log here. No

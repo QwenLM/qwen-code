@@ -167,6 +167,7 @@ export class McpTransportPool {
       entryOptions: options.entryOptions ?? defaultPoolEntryOptions,
       budget: options.budget,
     };
+    options.budget?.users.add((name) => this.hasNameSibling(name));
   }
 
   /**
@@ -180,7 +181,7 @@ export class McpTransportPool {
 
   cleanupCancelledAcquire(serverName: string, clearStatus: boolean): void {
     if (this.hasNameSibling(serverName)) return;
-    this.opts.budget?.release(serverName);
+    this.opts.budget?.releaseUnused(serverName);
     if (clearStatus) removeMCPServerStatus(serverName);
   }
 
@@ -350,19 +351,6 @@ export class McpTransportPool {
     // both branches; refusal under enforce mode throws
     // BudgetExhaustedError so the caller's catch translates to
     // `refused_batch` in the snapshot.
-    //
-    // hoist `reservationResult` into outer scope so the catch blocks
-    // below can distinguish `'reserved'` (THIS acquire actually
-    // consumed a slot, must roll back on failure) from
-    // `'already_held'` (a same-name sibling held the slot, this
-    // acquire reserved nothing, must NOT release on failure). Pre-
-    // R24 the catches called `budget.release(serverName)` whenever
-    // `!hasNameSibling()` was true — a sibling concurrently evicted
-    // between this acquire's `tryReserve` and the catch would cause
-    // a phantom release of a slot this acquire never reserved,
-    // drifting the budget counter (false-positive
-    // `BudgetExhaustedError` refusals or under-counted over-spawn).
-    let reservationResult: 'reserved' | 'already_held' | undefined;
     if (this.opts.budget !== undefined) {
       const reservation = this.opts.budget.tryReserve(serverName);
       if (reservation === 'refused') {
@@ -374,10 +362,6 @@ export class McpTransportPool {
           this.opts.budget.getReservedCount(),
         );
       }
-      // 'reserved' or 'already_held' both proceed — `already_held`
-      // means same-name divergent-fingerprint or a reconnect-after-
-      // drain. Either way no slot is newly consumed.
-      reservationResult = reservation;
     }
 
     // SDK MCP / non-pooled HTTP go through the per-session bypass.
@@ -393,10 +377,7 @@ export class McpTransportPool {
           options,
         );
       } catch (err) {
-        // Only release if THIS acquire actually reserved a new slot.
-        // `'already_held'` means the sibling holds it; not ours to
-        // release.
-        this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
+        this.opts.budget?.releaseUnused(serverName);
         throw err;
       }
     }
@@ -428,15 +409,7 @@ export class McpTransportPool {
           // roll back the slot reservation on
           // spawn failure so a transient connect failure
           // doesn't leak the slot until daemon restart.
-          //
-          // Contract (codified as `rollbackReservationOnSpawnFailure`
-          // helper): only release if THIS acquire actually
-          // reserved a new slot (`reservationResult === 'reserved'`).
-          // `'already_held'` means a sibling holds the slot — phantom-
-          // releasing here would decrement the counter if the sibling
-          // were concurrently evicted between `tryReserve` and this
-          // catch.
-          this.rollbackReservationOnSpawnFailure(reservationResult, serverName);
+          this.opts.budget?.releaseUnused(serverName);
           throw err;
         });
       this.spawnInFlight.set(id, inFlight);
@@ -968,33 +941,6 @@ export class McpTransportPool {
   }
 
   /**
-   * Roll back THIS acquire's slot reservation on
-   * spawn failure. Used by both the unpooled-spawn catch and the
-   * pooled-spawn-in-flight catch — both decisions are identical:
-   *   - `'reserved'` → THIS acquire newly held the slot; release
-   *                        if no sibling holds it
-   *   - `'already_held'` → sibling holds it; never release here (the
-   *                        sibling's own onClosed / evictEntry will
-   *                        handle it). Pre-R24 the bare
-   *                        `!hasNameSibling()` check would phantom-
-   *                        release a slot this acquire never reserved
-   *                        when the sibling was concurrently evicted.
-   *   - `undefined` → no budget configured; nothing to do.
-   */
-  private rollbackReservationOnSpawnFailure(
-    reservationResult: 'reserved' | 'already_held' | undefined,
-    serverName: string,
-  ): void {
-    if (
-      this.opts.budget !== undefined &&
-      reservationResult === 'reserved' &&
-      !this.hasNameSibling(serverName)
-    ) {
-      this.opts.budget.release(serverName);
-    }
-  }
-
-  /**
    *
    * Single source of truth for evicting a pooled entry from
    * `this.entries` AND releasing its budget slot. Used by:
@@ -1027,11 +973,7 @@ export class McpTransportPool {
     const current = this.entries.get(id);
     if (current !== entry) return;
     this.entries.delete(id);
-    if (this.opts.budget !== undefined) {
-      if (!this.hasNameSibling(entry.serverName)) {
-        this.opts.budget.release(entry.serverName);
-      }
-    }
+    this.opts.budget?.releaseUnused(entry.serverName);
   }
 
   private async spawnEntry(
@@ -1308,11 +1250,7 @@ export class McpTransportPool {
       (closedId) => {
         this.entries.delete(closedId);
         this.unpooledIds.delete(closedId);
-        if (this.opts.budget !== undefined) {
-          if (!this.hasNameSibling(serverName)) {
-            this.opts.budget.release(serverName);
-          }
-        }
+        this.opts.budget?.releaseUnused(serverName);
       },
       // Another connection with this name can outlive this one.
       (name) => this.aggregateStatusByName(name),

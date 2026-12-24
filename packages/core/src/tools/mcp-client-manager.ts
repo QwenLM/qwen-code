@@ -63,6 +63,7 @@ import {
   redactMcpServerError,
   setMCPServerExpandedSecrets,
 } from './mcp-status.js';
+import type { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
@@ -613,6 +614,9 @@ export class McpClientManager {
    * session, where a newer server may already use the same name.
    */
   private readonly poolAttempts = new Map<string, AbortController>();
+  private readonly usesSdkServer = (name: string) => this.clients.has(name);
+  /** The workspace budget, once an SDK server of this session uses it. */
+  private sdkBudget?: WorkspaceMcpBudget;
   /** Set by `stop()`; the next discovery pass clears it. */
   private poolStopped = false;
   private bundledLazyRegistered = false;
@@ -2248,6 +2252,11 @@ export class McpClientManager {
 
     await Promise.all(disconnectionPromises);
     this.clients.clear();
+    if (this.sdkBudget?.users.delete(this.usesSdkServer)) {
+      for (const name of Object.keys(this.cliConfig.getRuntimeMcpServers())) {
+        this.sdkBudget.releaseUnused(name);
+      }
+    }
     this.connectedConfigKeys.clear();
     this.consecutiveFailures.clear();
     this.isReconnecting.clear();
@@ -3709,6 +3718,8 @@ export class McpClientManager {
           sdkCallback,
         );
         this.clients.set(name, client);
+        this.sdkBudget = budget;
+        budget?.users.add(this.usesSdkServer);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         await client.connect();
         await client.discover(this.cliConfig);
@@ -3744,11 +3755,7 @@ export class McpClientManager {
       }
       // Spawn failed — roll back Config overlay + budget reservation
       this.cliConfig.removeRuntimeMcpServer(name);
-      if (budget) {
-        budget.release(name);
-      } else if (this.budgetMode !== 'off') {
-        this.releaseSlotName(name);
-      }
+      if (!budget && this.budgetMode !== 'off') this.releaseSlotName(name);
       // Clean up any partial state (including tools/prompts/resources from a
       // partial discover) so a failed runtime add leaves nothing behind.
       this.purgeServerRegistries(name);
@@ -3763,6 +3770,7 @@ export class McpClientManager {
         }
       }
       this.clients.delete(name);
+      budget?.releaseUnused(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -3857,7 +3865,7 @@ export class McpClientManager {
     // Release budget slot
     const budget = this.pool?.getBudget();
     if (budget) {
-      budget.release(name);
+      budget.releaseUnused(name);
     } else if (this.budgetMode !== 'off') {
       this.releaseSlotName(name);
     }
