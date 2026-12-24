@@ -187,6 +187,14 @@ import {
   type ServeWorkspaceSkillsRefreshResult,
 } from '../status.js';
 import {
+  GENERATED_UI_STATE_GET_METHOD,
+  GENERATED_UI_STATE_SET_METHOD,
+  MCP_APP_METHODS,
+  PERMISSIONS_SET_RULES_METHOD,
+  SESSION_LOAD_UPDATES_METHOD,
+  SESSION_SOURCES_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
 } from './session-status-read-cache.js';
@@ -4260,7 +4268,7 @@ export function createSessionControlPlane(
     params: Record<string, unknown> | undefined,
   ): WorkspaceChange | undefined {
     switch (method) {
-      case 'qwen/permissions/setRules':
+      case PERMISSIONS_SET_RULES_METHOD:
         return {
           kind: 'permissions',
           tightening: true,
@@ -13483,7 +13491,7 @@ export function createSessionControlPlane(
                 // Let the child release the target writer before restore, even
                 // if copying sources exceeds the normal request timeout.
                 const copied = (await raceLongLived(
-                  entry.connection.extMethod('qwen/session/sources/copy', {
+                  entry.connection.extMethod(SESSION_SOURCES_METHODS.copy, {
                     sessionId,
                     targetSessionId: result.newSessionId,
                     targetCwd: boundWorkspace,
@@ -14566,7 +14574,7 @@ export function createSessionControlPlane(
     async getSessionSources(sessionId, context) {
       resolveSessionSourcesEntry(sessionId, context?.clientId, false);
       return statusCache.read(sessionId, 'sources', () =>
-        requestSessionSources(sessionId, 'qwen/session/sources/list'),
+        requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list),
       );
     },
 
@@ -14590,14 +14598,14 @@ export function createSessionControlPlane(
           });
         }
       }
-      return requestSessionSources(sessionId, 'qwen/session/sources/upsert', {
+      return requestSessionSources(sessionId, SESSION_SOURCES_METHODS.upsert, {
         input: validated,
       });
     },
 
     async removeSessionSource(sessionId, sourceId, context) {
       resolveSessionSourcesEntry(sessionId, context.clientId, true);
-      return requestSessionSources(sessionId, 'qwen/session/sources/remove', {
+      return requestSessionSources(sessionId, SESSION_SOURCES_METHODS.remove, {
         sourceId,
       });
     },
@@ -15371,7 +15379,7 @@ export function createSessionControlPlane(
     async getGeneratedUiState(sessionId, cardId, context) {
       return requestGeneratedUiState(
         sessionId,
-        'qwen/session/generated-ui/state/get',
+        GENERATED_UI_STATE_GET_METHOD,
         { cardId },
         context.clientId,
       );
@@ -15380,7 +15388,7 @@ export function createSessionControlPlane(
     async setGeneratedUiState(sessionId, cardId, write, context) {
       return requestGeneratedUiState(
         sessionId,
-        'qwen/session/generated-ui/state/set',
+        GENERATED_UI_STATE_SET_METHOD,
         { cardId, baseRevision: write.baseRevision, value: write.value },
         context.clientId,
       );
@@ -15400,10 +15408,7 @@ export function createSessionControlPlane(
         calls.delete(callId);
         permissionMediator.cancelForPrompt(sessionId, callId);
         void entry.connection
-          .extMethod('qwen/session/mcp-app/cancel', {
-            sessionId,
-            callId,
-          })
+          .extMethod(MCP_APP_METHODS.cancel, { sessionId, callId })
           .catch(() => undefined);
       };
       calls.set(callId, { clientId, cancel });
@@ -15411,12 +15416,7 @@ export function createSessionControlPlane(
       try {
         return await requestSessionStatus<
           import('../bridgeTypes.js').BridgeMcpAppToolResult
-        >(
-          sessionId,
-          'qwen/session/mcp-app/call',
-          { ...request, callId },
-          300_000,
-        );
+        >(sessionId, MCP_APP_METHODS.call, { ...request, callId }, 300_000);
       } finally {
         signal.removeEventListener('abort', cancel);
         cancel();
@@ -17524,7 +17524,7 @@ export function createSessionControlPlane(
         const replayStartEventId = entry.events.lastEventId;
         try {
           const replay = (await raceLongLived(
-            entry.connection.extMethod('qwen/session/loadUpdates', {
+            entry.connection.extMethod(SESSION_LOAD_UPDATES_METHOD, {
               sessionId,
             }),
             getTransportClosedReject(entry),

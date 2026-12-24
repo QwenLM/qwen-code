@@ -49,6 +49,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.9.0",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/acp-protocol": "file:../acp-protocol",
     "@qwen-code/audio-capture": "file:../audio-capture",
     "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/channel-dingtalk": "file:../channels/dingtalk",
