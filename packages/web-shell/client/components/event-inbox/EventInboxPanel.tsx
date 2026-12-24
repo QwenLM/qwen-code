@@ -36,6 +36,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
+  type DaemonInboxCase,
   type DaemonSessionClient,
   type DaemonSessionSummary,
   type DaemonStandaloneSessionSummary,
@@ -107,6 +108,13 @@ import type {
   EventInboxTab,
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
+import { InboxAskDrawer } from './InboxAskDrawer';
+import type {
+  InboxAnalysisRequestGate,
+  InboxAskManualHandoff,
+  InboxAskScope,
+  InboxAskTarget,
+} from './inbox-ask-context';
 import {
   EventInboxMergedList,
   useMergedCleanupBatchArchive,
@@ -203,17 +211,68 @@ export function EventInboxPanel({
   const revalidateDecisions = decisions.revalidate;
   const [agentOpen, setAgentOpen] = useState<Bucket | false>();
   const [autoOpened, setAutoOpened] = useState(false);
+  const [askOpen, setAskOpen] = useState(false);
+  const [manualTrigger, setManualTrigger] = useState(0);
+  const [manualHandoff, setManualHandoff] = useState<
+    InboxAskManualHandoff & { seq: number }
+  >();
+  const manualHandoffSeqRef = useRef(0);
+  const analysisSequenceRef = useRef(0);
+  const [analysisSequence, setAnalysisSequence] = useState(0);
+  const advanceAnalysisSequence = useCallback(() => {
+    analysisSequenceRef.current += 1;
+    setAnalysisSequence(analysisSequenceRef.current);
+    return analysisSequenceRef.current;
+  }, []);
+  const analysisRequestGate = useMemo<InboxAnalysisRequestGate>(() => {
+    let latest = 0;
+    const active = new Set<AbortController>();
+    return {
+      begin: (controller) => {
+        for (const previous of active) previous.abort();
+        active.clear();
+        active.add(controller);
+        latest += 1;
+        return latest;
+      },
+      end: (token) => {
+        if (token === latest) active.clear();
+      },
+      isCurrent: (token) => token === latest,
+    };
+  }, []);
+  const [selectedCase, setSelectedCase] = useState<DaemonInboxCase>();
+  const [agentViewContext, setAgentViewContext] = useState<{
+    bucket: Bucket;
+    visibleCount: number;
+  }>({ bucket: 'decisions', visibleCount: 0 });
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
   useEffect(() => {
     setAgentOpen(undefined);
     setAutoOpened(false);
+    setAskOpen(false);
+    setManualTrigger(0);
+    setManualHandoff(undefined);
+    analysisSequenceRef.current = 0;
+    setAnalysisSequence(0);
+    setSelectedCase(undefined);
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
     setAutoOpened(true);
     setAgentOpen('decisions');
   }, [hasAgent, decisions.available, agentOpen]);
+  const handleViewContextChange = useCallback(
+    (bucket: Bucket, visibleCount: number) => {
+      setAgentViewContext((prev) =>
+        prev.bucket === bucket && prev.visibleCount === visibleCount
+          ? prev
+          : { bucket, visibleCount },
+      );
+    },
+    [],
+  );
   useEffect(() => {
     if (!autoOpened || agentOpen !== 'decisions' || decisions.reason !== 'off')
       return;
@@ -881,7 +940,7 @@ export function EventInboxPanel({
   // Capture phase lets the panel claim Escape before App's bubble-phase
   // full-view panel Escape listener tears down the entire workbench.
   useEffect(() => {
-    if (showingAgent) return;
+    if (showingAgent || askOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.composedPath()[0] ?? event.target;
       if (
@@ -922,6 +981,7 @@ export function EventInboxPanel({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
+    askOpen,
     showingAgent,
     handleDoneAndNext,
     navigation.nextId,
@@ -1065,6 +1125,84 @@ export function EventInboxPanel({
         : [],
     [showingAgent, watches],
   );
+  const askScopeDefault = useMemo<InboxAskScope>(() => {
+    if (showingAgent) return selectedCase ? 'selected' : 'view';
+    return selectedItem ? 'selected' : 'view';
+  }, [selectedCase, selectedItem, showingAgent]);
+  const askTarget = useMemo<InboxAskTarget>(() => {
+    if (showingAgent) {
+      const viewName =
+        agentViewContext.bucket === 'done'
+          ? t('eventInbox.scheduler.completed')
+          : t(`eventInbox.home.${agentViewContext.bucket}`);
+      return {
+        view: viewName,
+        visibleCount: agentViewContext.visibleCount,
+        ...(selectedCase
+          ? {
+              selected: {
+                kind: 'case' as const,
+                id: selectedCase.id,
+                title: selectedCase.title,
+                summary: selectedCase.summary,
+                state: selectedCase.state,
+                workspaceId: selectedCase.workspaceId,
+                sessionId: selectedCase.sessionId,
+                eventIds: selectedCase.eventRefs.map((ref) => ref.id),
+              },
+            }
+          : {}),
+      };
+    }
+    const viewWorkspaceId =
+      workspaceFilter !== ALL_WORKSPACES_FILTER &&
+      workspaceFilter !== STANDALONE_WORKSPACE_FILTER
+        ? registeredWorkspaces?.find((entry) => entry.cwd === workspaceFilter)
+            ?.id
+        : undefined;
+    const selectedWorkspaceId = selectedItem?.card?.workspaceCwd
+      ? registeredWorkspaces?.find(
+          (entry) => entry.cwd === selectedItem.card?.workspaceCwd,
+        )?.id
+      : undefined;
+    return {
+      view: t(`eventInbox.tab.${activeTab}`),
+      filter,
+      binding,
+      ...(viewWorkspaceId ? { workspaceId: viewWorkspaceId } : {}),
+      searchQuery: searchQuery.trim() || undefined,
+      visibleCount: visibleItems.length,
+      ...(selectedItem
+        ? {
+            selected: {
+              kind: 'event' as const,
+              eventKind: selectedItem.kind,
+              title: formatEventHeadline(selectedItem, t),
+              summary:
+                selectedItem.card?.label ?? selectedItem.daemonIssue?.message,
+              ...(selectedWorkspaceId
+                ? { workspaceId: selectedWorkspaceId }
+                : {}),
+              sessionId: selectedItem.card?.sessionId,
+            },
+          }
+        : {}),
+    };
+  }, [
+    activeTab,
+    agentViewContext.bucket,
+    agentViewContext.visibleCount,
+    binding,
+    filter,
+    registeredWorkspaces,
+    searchQuery,
+    selectedCase,
+    selectedItem,
+    showingAgent,
+    t,
+    visibleItems.length,
+    workspaceFilter,
+  ]);
   const showSideOverlay = isNarrow && selectedItem !== undefined;
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
   const restoreOverlayFocus = useRef<HTMLElement | null>(null);
@@ -1107,8 +1245,16 @@ export function EventInboxPanel({
             decisions={decisions}
             start={agentOpen}
             onExitInbox={onClose}
+            onOpenAsk={() => setAskOpen(true)}
             wakeContext={wakeContext}
             onRefreshSessions={handleRefreshAll}
+            onSelectedCaseChange={setSelectedCase}
+            onViewContextChange={handleViewContextChange}
+            manualTrigger={manualTrigger}
+            manualHandoff={manualHandoff}
+            analysisSequence={analysisSequence}
+            advanceAnalysisSequence={advanceAnalysisSequence}
+            analysisRequestGate={analysisRequestGate}
             attention={
               alerts.length || prAlerts.length ? (
                 <details className="max-h-48 overflow-y-auto rounded-md border p-2">
@@ -1155,16 +1301,45 @@ export function EventInboxPanel({
             }
             onEvents={() => {
               setAutoOpened(false);
+              setManualTrigger(0);
+              setManualHandoff(undefined);
               setAgentOpen(false);
               selectEventById(undefined);
               setActiveTab('all');
             }}
             onClose={() => {
               setAutoOpened(false);
+              setManualTrigger(0);
+              setManualHandoff(undefined);
               setAgentOpen(false);
             }}
           />
         </div>
+      )}
+      {agent && (
+        <InboxAskDrawer
+          open={askOpen}
+          onClose={() => setAskOpen(false)}
+          client={workspace.client}
+          initial={agent}
+          workspaces={registeredWorkspaces}
+          scopeDefault={askScopeDefault}
+          target={askTarget}
+          narrow={isNarrow}
+          analysisSequence={analysisSequence}
+          advanceAnalysisSequence={advanceAnalysisSequence}
+          analysisRequestGate={analysisRequestGate}
+          onOpenManual={(handoff) => {
+            setAskOpen(false);
+            setAgentOpen('decisions');
+            manualHandoffSeqRef.current += 1;
+            setManualHandoff({
+              ...handoff,
+              seq: manualHandoffSeqRef.current,
+            });
+            setManualTrigger((value) => value + 1);
+          }}
+        />
       )}
       <div
         className={`${styles.leftColumn} ${isNarrow ? styles.leftColumnFull : ''}`}
@@ -1211,21 +1386,36 @@ export function EventInboxPanel({
 
           <div className={styles.inboxHeaderActions}>
             {agent && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t('eventInbox.agent.title')}
-                title={t('eventInbox.agent.title')}
-                onClick={() => {
-                  setAutoOpened(false);
-                  void agent.refresh();
-                  revalidateDecisions();
-                  setAgentOpen('decisions');
-                }}
-              >
-                <BotIcon size={16} aria-hidden="true" />
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  data-testid={
+                    showingAgent ? undefined : 'event-inbox-ask-ai-button'
+                  }
+                  onClick={() => setAskOpen(true)}
+                >
+                  {t('eventInbox.ask.title')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t('eventInbox.agent.title')}
+                  title={t('eventInbox.agent.title')}
+                  onClick={() => {
+                    setAutoOpened(false);
+                    setManualTrigger(0);
+                    setManualHandoff(undefined);
+                    void agent.refresh();
+                    revalidateDecisions();
+                    setAgentOpen('decisions');
+                  }}
+                >
+                  <BotIcon size={16} aria-hidden="true" />
+                </Button>
+              </>
             )}
             {(activeTab !== 'resolved' || batch.selecting) && batch.menu}
             {!batch.selecting && ackableVisibleCount > 0 ? (
@@ -1266,6 +1456,8 @@ export function EventInboxPanel({
               onEvents={() => setActiveTab('all')}
               onSelect={(key) => {
                 setAutoOpened(false);
+                setManualTrigger(0);
+                setManualHandoff(undefined);
                 revalidateDecisions();
                 setAgentOpen(key);
               }}

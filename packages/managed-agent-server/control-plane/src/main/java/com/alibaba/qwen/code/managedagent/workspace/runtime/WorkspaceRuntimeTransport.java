@@ -30,6 +30,8 @@ import com.alibaba.qwen.code.runtimebroker.transport.ManagedMonitorProtocol;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedShellProtocol;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedTerminalProtocol;
 
+import java.net.ConnectException;
+import java.net.http.HttpConnectTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,6 +40,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -45,6 +48,9 @@ import java.util.function.Function;
 import static com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest;
 
 public final class WorkspaceRuntimeTransport implements RuntimeTransport {
+    private static final String UNREACHABLE = "managed_runtime_unreachable";
+    private static final String UNSTARTED = "The Runtime worker restarted or is not reachable, so this tool was not started.";
+
     private final WorkspacePhysicalTransport delegate;
     private final WorkspaceRuntimeResolver resolver;
     private final Function<String, ContextBinding> savedBindings;
@@ -183,10 +189,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             return verifyExternalAcquisition.apply(context.runtime()).thenCompose(ignored -> {
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
                 try {
-                    return delegate.installContext(context.runtime(), context.session(),
-                            UUID.nameUUIDFromBytes(session.getRuntimeSessionId().getBytes(StandardCharsets.UTF_8)).toString(),
-                            context.binding())
-                            .thenCompose(installed -> delegate.activateWorkspace(context.runtime(), context.session(), context.binding(), true))
+                    return installAndActivate(context)
                             .thenCompose(activated -> verifyExternalAcquisition.apply(context.runtime()))
                             .thenAccept(verified -> {
                                 context(lease, session, true);
@@ -217,11 +220,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         ownership.claim(context.binding(), context.session());
         // Failure retains ownership: a missing response cannot prove the worker did nothing.
         try {
-            return delegate.installContext(context.runtime(), context.session(),
-                    UUID.nameUUIDFromBytes(session.getRuntimeSessionId().getBytes(StandardCharsets.UTF_8))
-                            .toString(), context.binding())
-                    .thenCompose(ignored -> delegate.activateWorkspace(context.runtime(), context.session(),
-                            context.binding(), true))
+            return installAndActivate(context)
                     .thenAccept(ignored -> {
                         context(lease, session, true);
                         assertHeld(context);
@@ -234,6 +233,14 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         }
     }
 
+    private CompletionStage<Void> installAndActivate(Context context) {
+        return delegate.installContext(context.runtime(), context.session(),
+                UUID.nameUUIDFromBytes(context.session().getSession().getRuntimeSessionId()
+                        .getBytes(StandardCharsets.UTF_8)).toString(), context.binding())
+                .thenCompose(installed -> delegate.activateWorkspace(context.runtime(), context.session(),
+                        context.binding(), true));
+    }
+
     private static RuntimeBrokerException acquireUncertain(Throwable cause) {
         return new RuntimeBrokerException(503, "runtime_session_acquire_failed",
                 "Workspace acquisition failed after storage was claimed.", false, cause);
@@ -243,9 +250,11 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     public CompletionStage<Map<String, Object>> execute(RuntimeLease lease, RuntimeSession session,
             Map<String, Object> reference) {
         Context captureContext = null;
+        boolean external = false;
         if (managed(session)) {
             try {
                 Context context = context(lease, session, true);
+                external = external(context);
                 requireExternalFile(context, reference);
                 if (confined(session) && !WorkspaceExecutionProfile.allowsConfinedShell(
                         reference.get("toolName"), reference.get("input"))) {
@@ -261,15 +270,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 }
             } catch (RuntimeException error) {
                 // These checks precede HTTP dispatch, so no tool could have started.
-                String code = error instanceof RuntimeBrokerException refusal
-                        ? refusal.getCode() : "workspace_unavailable";
-                Map<String, Object> result = new LinkedHashMap<>(Map.of("executionStatus", "not_started",
-                        "responseParts", List.of(), "error", Map.of("type", code,
-                                "message", "Workspace execution was refused before dispatch.")));
-                if (v3(reference)) {
-                    result.put("capture", null);
-                }
-                return CompletableFuture.completedFuture(result);
+                return CompletableFuture.completedFuture(refusedBeforeDispatch(error, v3(reference)));
             }
         }
         if (v3(reference)) {
@@ -281,7 +282,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                     "executionCallId", reference.get("executionCallId"),
                     "bindingGeneration", Long.toString(captureContext.runtime().getGeneration()),
                     "capturePolicy", "complete_required");
-            return delegate.executeV3(lease, session, wireReference(reference), capture).thenApply(answer -> {
+            var call = delegate.executeV3(lease, session, wireReference(reference), capture).thenApply(answer -> {
                 if (!"settled".equals(answer.get("state")) || !(answer.get("result") instanceof Map<?, ?>)) {
                     throw WorkspaceExecutionStore.unavailable();
                 }
@@ -289,8 +290,11 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 Map<String, Object> result = (Map<String, Object>) answer.get("result");
                 return result;
             });
+            return external ? settleUnstarted(call, code -> notStarted(code, UNSTARTED, true)) : call;
         }
-        return delegate.execute(lease, session, reference);
+        var call = delegate.execute(lease, session, reference);
+        return external && !ProviderRuntimeProtocol.isReference(reference)
+                ? settleUnstarted(call, code -> notStarted(code, UNSTARTED, false)) : call;
     }
 
     @Override
@@ -311,18 +315,61 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     public CompletionStage<Map<String, Object>> executeV3(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference,
             Map<String, Object> payload, Map<String, Object> capture) {
+        Context context;
         try {
-            requireOwnedWorkspace(lease, session);
+            context = requireOwnedWorkspace(lease, session);
         } catch (RuntimeException error) {
-            String code = error instanceof RuntimeBrokerException refusal
-                    ? refusal.getCode() : "workspace_unavailable";
-            Map<String, Object> result = new LinkedHashMap<>(Map.of("executionStatus", "not_started",
-                    "responseParts", List.of(), "error", Map.of("type", code,
-                            "message", "Workspace execution was refused before dispatch.")));
-            result.put("capture", null);
-            return CompletableFuture.completedFuture(Map.of("state", "settled", "result", result));
+            return CompletableFuture.completedFuture(
+                    Map.of("state", "settled", "result", refusedBeforeDispatch(error, true)));
         }
-        return delegate.executeV3(lease, session, reference, payload, capture);
+        var call = delegate.executeV3(lease, session, reference, payload, capture);
+        return external(context) ? settleUnstarted(call, code -> Map.of("state", "settled",
+                "result", notStarted(code, UNSTARTED, true))) : call;
+    }
+
+    private static Map<String, Object> refusedBeforeDispatch(RuntimeException error, boolean capture) {
+        return notStarted(error instanceof RuntimeBrokerException refusal ? refusal.getCode() : "workspace_unavailable",
+                "Workspace execution was refused before dispatch.", capture);
+    }
+
+    private static Map<String, Object> notStarted(String code, String message, boolean capture) {
+        Map<String, Object> result = new LinkedHashMap<>(Map.of("executionStatus", "not_started",
+                "responseParts", List.of(), "error", Map.of("type", code, "message", message)));
+        if (capture) {
+            result.put("capture", null);
+        }
+        return result;
+    }
+
+    // An external worker can restart or be down while its binding stays valid. A call is sent once, a worker
+    // refuses an unknown context before it records the call, and a connection that never opened carried nothing:
+    // these two prove that no tool started. Every other failure leaves the outcome unknown.
+    private static CompletionStage<Map<String, Object>> settleUnstarted(CompletionStage<Map<String, Object>> call,
+            Function<String, Map<String, Object>> settled) {
+        return call.exceptionallyCompose(error -> {
+            String code = neverConnected(error) ? UNREACHABLE
+                    : unwrap(error) instanceof RuntimeBrokerException refusal
+                            && "managed_context_unavailable".equals(refusal.getCode()) ? refusal.getCode() : null;
+            return code == null ? CompletableFuture.failedFuture(error)
+                    : CompletableFuture.completedFuture(settled.apply(code));
+        });
+    }
+
+    // The Harness may refuse a file change only when its preparation provably did not reach the worker.
+    private static CompletionStage<Object> namingUnreachable(CompletionStage<Object> answer) {
+        return answer.exceptionallyCompose(error -> CompletableFuture.failedFuture(neverConnected(error)
+                ? new RuntimeBrokerException(503, UNREACHABLE, "The Runtime worker is not reachable.", true, unwrap(error))
+                : error));
+    }
+
+    private static boolean neverConnected(Throwable error) {
+        return unwrap(error) instanceof RuntimeBrokerException failure
+                && (failure.getCause() instanceof ConnectException
+                        || failure.getCause() instanceof HttpConnectTimeoutException);
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        return error instanceof CompletionException && error.getCause() != null ? unwrap(error.getCause()) : error;
     }
 
     @Override
@@ -421,8 +468,10 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         return delegate.acknowledgeV3(lease, session, reference, receipt);
     }
 
-    private void requireOwnedWorkspace(RuntimeLease lease, RuntimeSession session) {
-        assertHeld(requireOwnedContext(lease, session));
+    private Context requireOwnedWorkspace(RuntimeLease lease, RuntimeSession session) {
+        Context context = requireOwnedContext(lease, session);
+        assertHeld(context);
+        return context;
     }
 
     private Context requireOwnedContext(RuntimeLease lease, RuntimeSession session) {
@@ -596,7 +645,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                     ownership.requireExternalExecution(original.binding());
                     assertHeld(original);
                 }
-                return delegate.control(lease, session, operation);
+                return namingUnreachable(delegate.control(lease, session, operation));
             }
             boolean extensionControl = ManagedExtensionExecutionProfile.admits(session.getScope().getCapabilityDigest())
                     && (ManagedMcpProtocol.isOperation(operation) || ManagedHookProtocol.isOperation(operation)
@@ -660,7 +709,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 });
             }
         }
-        return delegate.control(lease, session, operation);
+        var answer = delegate.control(lease, session, operation);
+        return selected != null && external(selected) && "raw-file-history".equals(operation.get("kind"))
+                ? namingUnreachable(answer) : answer;
     }
 
     @Override
@@ -799,19 +850,24 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             //    requires binding READY && !isDrainRequested(), and enforces held()/member(..., acquiring=true).
             // Thus this path can never admit an owner or binding state the strict path would refuse.
             if (session.getScope().getLifecycleAuthority() != null) {
-                return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
+                return verifyExternalAcquisition.apply(context.runtime()).thenCompose(ignored -> {
                     Context refreshed = context(lease, session, false);
                     if (!isHeld(refreshed)) {
                         ownership.claim(refreshed.binding(), refreshed.session(), refreshed.runtime(), bindings);
                     }
+                    // A draining worker refuses to activate; its Sessions only have to be released.
+                    return refreshed.runtime().isDrainRequested()
+                            ? CompletableFuture.completedFuture(null) : installAndActivate(refreshed);
                 });
             }
             ownership.requireExternalExecution(context.binding());
-            return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
+            // The worker keeps contexts in memory only, and one restarted on its original boot attests like
+            // the original, so every reclaim installs the context again. Both requests are idempotent.
+            return verifyExternalAcquisition.apply(context.runtime()).thenCompose(ignored -> {
                 context(lease, session, true);
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
-                assertHeld(context);
-            });
+                return installAndActivate(context);
+            }).thenRun(() -> assertHeld(context));
         }
         return reclaimLocalMount(context);
     }

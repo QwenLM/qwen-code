@@ -237,6 +237,10 @@ import {
 } from './session-catalog.js';
 import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
 import {
+  archiveHistorySessions,
+  unarchiveHistorySessions,
+} from './session/history-archive.js';
+import {
   resolveUsePersistedForSessionList,
   sendSessionListWithEtag,
 } from '../server/session-list-etag.js';
@@ -2399,7 +2403,7 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const archiveSessions = (
+  const archiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
@@ -2407,6 +2411,12 @@ export function registerSessionRoutes(
     resolveConflicts = false,
     requireIdle = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return archiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -2439,13 +2449,19 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const unarchiveSessions = (
+  const unarchiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
     sessionIds: string[],
     resolveConflicts = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return unarchiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
