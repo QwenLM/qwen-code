@@ -55,6 +55,7 @@ describe('Managed loop CI coverage', () => {
         'integration-tests/vitest.managed-loop.config.ts',
         'package.json',
         'packages/acp-bridge/**',
+        'packages/acp-protocol/**',
         'packages/cli/**',
         'packages/core/**',
         'packages/sdk-typescript/**',

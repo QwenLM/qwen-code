@@ -149,7 +149,7 @@ export function operationPath(
   );
 }
 
-async function readOperation<T>(file: string): Promise<T | undefined> {
+export async function readOperation<T>(file: string): Promise<T | undefined> {
   try {
     return JSON.parse(await readFile(file, 'utf8')) as T;
   } catch (e) {
@@ -158,14 +158,14 @@ async function readOperation<T>(file: string): Promise<T | undefined> {
   }
 }
 
-async function recordOperation(file: string, state: unknown) {
+export async function recordOperation(file: string, state: unknown) {
   await atomicWriteFile(file, JSON.stringify(state), {
     mode: 0o600,
     flush: true,
   });
 }
 
-async function withOperation<T>(
+export async function withOperation<T>(
   file: string,
   run: () => Promise<T>,
   busy?: () => Promise<T>,
