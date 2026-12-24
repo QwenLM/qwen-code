@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sessionSourceSessionsEnabled } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
@@ -249,6 +250,12 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_sources',
     (toggles) => toggles.sessionArtifactsPersistenceAvailable === true,
+  ],
+  [
+    'session_source_sessions',
+    (toggles) =>
+      toggles.sessionArtifactsPersistenceAvailable === true &&
+      sessionSourceSessionsEnabled(),
   ],
   [
     'generated_ui_state',
