@@ -13,6 +13,17 @@ import type { Session } from './Session.js';
 
 const logger = createDebugLogger('ACP_SHELL_RESTORE');
 
+function launchedShellId(output: string): string | undefined {
+  return (
+    /^Background shell started\.\r?\nid: (bg_[0-9a-f]{8})(?:\r?\n|$)/.exec(
+      output,
+    )?.[1] ??
+    /^Foreground command "[\s\S]*?" (?:was moved to the background as|promoted to background as) (bg_[0-9a-f]{8})[.,]/.exec(
+      output,
+    )?.[1]
+  );
+}
+
 export async function reportInterruptedShells(
   config: Config,
   session: Session,
@@ -61,10 +72,17 @@ export async function reportInterruptedShells(
           if (record.type === 'tool_result') {
             const callId = record.toolCallResult?.callId;
             if (typeof callId === 'string') launchedCalls.add(callId);
-            for (const match of JSON.stringify(record.message ?? '').matchAll(
-              /\bbg_[0-9a-f]{8}\b/g,
-            )) {
-              launched.add(match[0]);
+            for (const part of record.message?.parts ?? []) {
+              const response = part.functionResponse;
+              if (!response) continue;
+              if (typeof response.id === 'string')
+                launchedCalls.add(response.id);
+              const output = (
+                response.response as { output?: unknown } | undefined
+              )?.output;
+              if (typeof output !== 'string') continue;
+              const id = launchedShellId(output);
+              if (id) launched.add(id);
             }
           } else if (record.type === 'assistant') {
             for (const part of record.message?.parts ?? []) {

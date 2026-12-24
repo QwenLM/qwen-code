@@ -142,6 +142,20 @@ describe('interrupted shell restore', () => {
     recorder.recordBackgroundTaskCompleted.mockClear();
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       { type: 'assistant', message: { parts: [{ text: 'After rewind' }] } },
+      {
+        type: 'tool_result',
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-echo',
+                name: 'run_shell_command',
+                response: { output: 'bg_aaaa0001\n' },
+              },
+            },
+          ],
+        },
+      },
     ]);
     await reportInterruptedShells(mockConfig, session);
     expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
