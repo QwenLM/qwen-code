@@ -133,12 +133,6 @@ export class ChannelDeliveryAuthorizationStore {
         ? authorization.targets
         : [authorization.target];
     const keys = targets.map(targetKey);
-    // A consumed one-shot can still owe a final after its registration is gone.
-    const previousTargets =
-      current?.targetKeys ?? this.#owedFinals.get(key)?.values().next().value;
-    if (previousTargets && !isExactTargetSet(keys, previousTargets)) {
-      this.#owedFinals.delete(key);
-    }
     this.#scheduledTasks.set(key, {
       targetKeys: new Set(keys),
       oneShotAfter: authorization.recurring
@@ -146,15 +140,6 @@ export class ChannelDeliveryAuthorizationStore {
         : (authorization.lastFiredAt ?? 0),
       lastConsumedAt: current?.lastConsumedAt ?? authorization.lastFiredAt ?? 0,
     });
-  }
-
-  hasScheduledTask(
-    workspaceCwd: string,
-    sessionId: string,
-    taskId: string,
-  ): boolean {
-    const key = authorizationKey(workspaceCwd, sessionId, taskId);
-    return this.#scheduledTasks.has(key);
   }
 
   revokeScheduledTask(
@@ -204,13 +189,8 @@ export class ChannelDeliveryAuthorizationStore {
     if (request.stage === 'final') {
       const owed = this.#owedFinals.get(key);
       const owedTargets = owed?.get(request.firedAt);
-      // A later fire may already have been delivered, and a one-shot is no
-      // longer registered; an edit made since still decides the targets.
-      if (
-        !owed ||
-        !owedTargets ||
-        !isExactTargetSet(targetKeys, authorization?.targetKeys ?? owedTargets)
-      ) {
+      // The caller checks the targets against the task as it is on disk now.
+      if (!owed || !owedTargets || !isExactTargetSet(targetKeys, owedTargets)) {
         return false;
       }
       owed.delete(request.firedAt);

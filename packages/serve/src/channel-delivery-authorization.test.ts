@@ -268,16 +268,14 @@ describe('ChannelDeliveryAuthorizationStore', () => {
     };
     const setup = (recurring: boolean) => {
       const store = new ChannelDeliveryAuthorizationStore();
-      const register = (to = target) =>
-        store.registerScheduledTask(workspace, {
-          sessionId: 'session-1',
-          taskId: 'task-1',
-          target: to,
-          recurring,
-          lastFiredAt: 1_000,
-        });
-      register();
-      return { store, register };
+      store.registerScheduledTask(workspace, {
+        sessionId: 'session-1',
+        taskId: 'task-1',
+        target,
+        recurring,
+        lastFiredAt: 1_000,
+      });
+      return { store };
     };
 
     it.each([true, false])(
@@ -328,65 +326,32 @@ describe('ChannelDeliveryAuthorizationStore', () => {
       expect(store.consume(workspace, final)).toBe(true);
     });
 
-    it.each(['before edit', 'after edit', 'consumed one-shot'])(
-      'does not restore old targets after a replacement one-shot fires (%s)',
-      (order) => {
-        const { store } = setup(order !== 'consumed one-shot');
-        if (order === 'after edit') {
-          store.registerScheduledTask(workspace, {
-            sessionId: interim.sessionId,
-            taskId: interim.taskId,
-            recurring: false,
-            target,
-            lastFiredAt: interim.firedAt,
-          });
-        }
-        expect(store.consume(workspace, interim)).toBe(true);
-        if (order === 'after edit') {
-          expect(
-            store.hasScheduledTask(
-              workspace,
-              interim.sessionId,
-              interim.taskId,
-            ),
-          ).toBe(true);
-        }
-        store.registerScheduledTask(workspace, {
-          sessionId: interim.sessionId,
-          taskId: interim.taskId,
-          recurring: false,
-          target: otherTarget,
-        });
-        expect(
-          store.consume(workspace, {
-            ...interim,
-            deliveryId: 'task-1:3000',
-            firedAt: 3_000,
-            target: otherTarget,
-          }),
-        ).toBe(true);
-        expect(store.consume(workspace, final)).toBe(false);
-        expect(
-          store.consume(workspace, {
-            ...final,
-            deliveryId: 'task-1:3000:final',
-            firedAt: 3_000,
-            target: otherTarget,
-          }),
-        ).toBe(true);
-      },
-    );
+    it('keeps the one-shot that replaced the task registered while an earlier fire delivers', () => {
+      const { store } = setup(true);
+      store.registerScheduledTask(workspace, {
+        sessionId: interim.sessionId,
+        taskId: interim.taskId,
+        recurring: false,
+        target,
+        lastFiredAt: interim.firedAt,
+      });
+      const next = { ...interim, deliveryId: 'task-1:3000', firedAt: 3_000 };
+      expect(store.consume(workspace, interim)).toBe(true);
+      expect(store.consume(workspace, next)).toBe(true);
+      expect(
+        store.consume(workspace, {
+          ...next,
+          deliveryId: 'task-1:4000',
+          firedAt: 4_000,
+        }),
+      ).toBe(false);
+    });
 
-    it('refuses it after delivery is turned off or moved elsewhere', () => {
+    it('refuses it after delivery is turned off', () => {
       const off = setup(true);
       expect(off.store.consume(workspace, interim)).toBe(true);
       off.store.revokeScheduledTask(workspace, 'session-1', 'task-1');
       expect(off.store.consume(workspace, final)).toBe(false);
-
-      const moved = setup(true);
-      expect(moved.store.consume(workspace, interim)).toBe(true);
-      moved.register(otherTarget as unknown as typeof target);
-      expect(moved.store.consume(workspace, final)).toBe(false);
     });
   });
 });

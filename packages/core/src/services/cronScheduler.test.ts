@@ -3013,13 +3013,13 @@ describe('CronScheduler', () => {
       }
       expectOnly(fired, { prompt: 'report' });
       await waitForEmptyDisk();
-      const at = fired[0]!.lastFiredAt!;
-      const targets = [dingtalk().target];
-      const recorded = (owner: string, t: number) =>
-        cronTasksFile.isCronDeliveryCurrent(tmpDir, owner, task.id, t, targets);
-      expect(await recorded('session-1', at)).toBe(true);
-      expect(await recorded('session-1', at + 60000)).toBe(false);
-      expect(await recorded('session-2', at)).toBe(false);
+      const recorded = (owner: string, target = dingtalk().target) =>
+        cronTasksFile.isCronDeliveryCurrent(tmpDir, owner, task.id, [target]);
+      expect(await recorded('session-1')).toBe(true);
+      expect(await recorded('session-2')).toBe(false);
+      expect(
+        await recorded('session-1', { ...dingtalk().target, id: 'other' }),
+      ).toBe(false);
     });
 
     it('fires an aged overdue recurring task one final time at load and deletes it', async () => {

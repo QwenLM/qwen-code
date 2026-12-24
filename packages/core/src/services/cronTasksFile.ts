@@ -763,62 +763,46 @@ async function acquireUpdateLock(
   }
 }
 
-// Match destinations regardless of order, without retaining raw recipients
-// in the deletion log after the task itself is gone.
-function deliveryTargetKey(
+// Hashed so the deletion log keeps no recipients once the task is gone.
+function autoRemovalKey(
+  sessionId: string,
+  taskId: string,
   targets: ReadonlyArray<CronTaskDelivery['target']>,
 ): string {
   const keys = targets
     .map(({ channelName, type, id }) => JSON.stringify([channelName, type, id]))
     .sort();
-  return createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+  return JSON.stringify(['auto-removed', sessionId, taskId, hash]);
 }
 
-// Natural expiry removes the row while earlier fires may still be running.
-// The daemon separately requires an unused interim for the exact fire.
-export function cronTaskExpiryId(
-  task: DurableCronTask,
-  expiredAt: number | undefined,
-): string | undefined {
-  if (expiredAt === undefined || !task.sessionId) return undefined;
+/**
+ * Recorded when the scheduler itself removes a task (a one-shot that fired, or
+ * an expiry), which tells it apart from one a user deleted.
+ */
+export function cronTaskAutoRemovalId(task: DurableCronTask): string[] {
   const targets = getCronTaskDeliveries(task).map(({ target }) => target);
-  if (!targets.length) return undefined;
-  const key = JSON.stringify([
-    task.sessionId,
-    task.id,
-    deliveryTargetKey(targets),
-  ]);
-  return `${key}:${task.createdAt}:${expiredAt}`;
+  return task.sessionId && targets.length > 0
+    ? [autoRemovalKey(task.sessionId, task.id, targets)]
+    : [];
 }
 
+/** Whether these are still the task's destinations, or were when it ended. */
 export async function isCronDeliveryCurrent(
   projectRoot: string,
   sessionId: string,
   taskId: string,
-  firedAt: number,
   targets: ReadonlyArray<CronTaskDelivery['target']>,
 ): Promise<boolean> {
-  const tasks = await readCronTasks(projectRoot);
-  const task = tasks.find((t) => t.id === taskId && t.sessionId === sessionId);
-  const requested = deliveryTargetKey(targets);
-  if (task) {
-    const current = getCronTaskDeliveries(task).map(({ target }) => target);
-    return current.length > 0 && deliveryTargetKey(current) === requested;
-  }
+  const requested = autoRemovalKey(sessionId, taskId, targets);
+  const task = (await readCronTasks(projectRoot)).find(
+    (t) => t.id === taskId && t.sessionId === sessionId,
+  );
+  if (task) return cronTaskAutoRemovalId(task).includes(requested);
   const state = await readTaskDeletionGenerationsOrUnknown(
     getCronFilePath(projectRoot),
   );
-  if (!state) return false;
-  const prefix = JSON.stringify([sessionId, taskId, requested]) + ':';
-  for (const key of state.generations.keys()) {
-    if (!key.startsWith(prefix)) continue;
-    const [createdAt, expiredAt] = key
-      .slice(prefix.length)
-      .split(':')
-      .map(Number);
-    if (createdAt <= firedAt && firedAt <= expiredAt) return true;
-  }
-  return false;
+  return state?.generations.has(requested) === true;
 }
 
 export function cronTaskLegacyDeletionId(taskId: string): string {

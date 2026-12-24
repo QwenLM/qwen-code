@@ -45,7 +45,14 @@ The daemon accepts one delivery per fire. A scheduled delivery request now may c
 | `interim` | `<taskId>:<firedAt>`       | once per fire; allows one `final` for it |
 | `final`   | `<taskId>:<firedAt>:final` | once, only after `interim` for that fire |
 
-A final message is accepted after a later fire of the same task was delivered, and after a one-shot task is gone. Its targets must equal the task's current targets. Turning delivery off, deleting the task, or changing its targets while the run is waiting stops the final message.
+A final message is accepted after a later fire of the same task was delivered, and after a one-shot task is gone. Turning delivery off, deleting the task, or changing its targets while the run is waiting stops the final message.
+
+The daemon's own registration of the task cannot decide this. Another daemon or a tool may have edited or deleted the task since, and a registration follows only on the next refresh. Every final message is therefore judged by the saved schedule at the moment it arrives:
+
+- The task is there: the message's targets must equal its current targets, in any order.
+- The task is gone: the scheduler must have removed it itself, because it was a one-shot that fired or because it expired, with the same targets. The scheduler records each such removal together with a hash of the targets. A task a user deleted leaves no such record.
+
+The kind of task, the kind it was registered as, and the order of edits and fires do not matter.
 
 ## Limits
 
@@ -59,4 +66,5 @@ A final message is accepted after a later fire of the same task was delivered, a
 - Interim at once, then the last reply once after all work of the run has settled, for a background shell and for a loop wakeup.
 - Replies to other work in the session are not delivered; a failed later turn adds nothing.
 - The daemon refuses a final message without an interim one, a repeated one, and one with another id, target, session or workspace.
+- After edits by another daemon that this one has not seen, including a change between one-shot and recurring, a final message reaches only the current targets, and is not lost when the scheduler removed the task.
 - End to end: a real daemon, a cron fire, a real model and a webhook Channel; the receiver gets both messages.

@@ -25,7 +25,7 @@ import type {
 import {
   addCronTask,
   annotateCronRunSession,
-  cronTaskExpiryId,
+  cronTaskAutoRemovalId,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   isCronTaskDeletionObservationIntact,
@@ -1348,14 +1348,7 @@ export class CronScheduler {
             delivery: undefined,
             deliveries: undefined,
           });
-          this.removeMissedFromDisk(
-            new Map(
-              runnable.map((task) => [
-                durableTaskKey(task.id, task.sessionId),
-                undefined,
-              ]),
-            ),
-          );
+          this.removeMissedFromDisk(runnable);
         }
         break;
       }
@@ -1382,7 +1375,7 @@ export class CronScheduler {
         break;
       }
       case 'final': {
-        const fired = new Map<string, number | undefined>();
+        const fired: Array<Pick<DurableCronTask, 'id' | 'sessionId'>> = [];
         for (const job of pending.jobs) {
           if (job.durable && !this.#shouldFireDurable(job)) {
             this.pendingRemoval.delete(runtimeJobKey(job));
@@ -1401,7 +1394,7 @@ export class CronScheduler {
             continue;
           }
           this.fire(job, onFire);
-          fired.set(runtimeJobKey(job), job.lastFiredAt);
+          fired.push({ id: job.id, sessionId: job.boundSessionId });
         }
         this.removeMissedFromDisk(fired);
         break;
@@ -1489,19 +1482,25 @@ export class CronScheduler {
 
   /** Launches the on-disk removal of missed/final tasks just delivered. */
   private removeMissedFromDisk(
-    delivered: ReadonlyMap<string, number | undefined>,
+    delivered: Array<Pick<DurableCronTask, 'id' | 'sessionId'>>,
   ): void {
-    if (!this.projectRoot || delivered.size === 0) return;
+    if (!this.projectRoot || delivered.length === 0) return;
+    const selected = delivered.map(
+      (task) => [task.id, task.sessionId] as const,
+    );
     const deletionIds: string[] = [];
     this.trackPersist(
       updateCronTasks(
         this.projectRoot,
         (tasks) =>
           tasks.filter((task) => {
-            const key = durableTaskKey(task.id, task.sessionId);
-            const expiryId = cronTaskExpiryId(task, delivered.get(key));
-            if (expiryId) deletionIds.push(expiryId);
-            return !delivered.has(key);
+            const isRemoved = selected.some(
+              ([id, sessionId]) =>
+                task.id === id &&
+                (task.sessionId ?? null) === (sessionId ?? null),
+            );
+            if (isRemoved) deletionIds.push(...cronTaskAutoRemovalId(task));
+            return !isRemoved;
           }),
         { deletionIds },
       ),
@@ -2180,8 +2179,7 @@ export class CronScheduler {
 
     const firedAt = new Map<string, number>(); // durable recurring fires
     const firedRunIds = new Map<string, string>();
-    // Durable removals keyed by owner and task, with the final fire time for expiries.
-    const removed = new Map<string, number | undefined>();
+    const removedIds: string[] = []; // durable one-shot fires / expiries
     const removedOneShotSessionIds = new Map<string, string | null>();
     // Gated recurring fires book their run when the gate settles, not here;
     // the tick persist only moves their stamp and the status summary, kept
@@ -2214,10 +2212,7 @@ export class CronScheduler {
       const key = runtimeJobKey(job);
       if (job.runId) firedRunIds.set(key, job.runId);
       if (result === 'fired-final' || !job.recurring) {
-        removed.set(
-          key,
-          result === 'fired-final' ? job.lastFiredAt : undefined,
-        );
+        removedIds.push(key);
         if (!job.recurring && job.sessionMode === 'per_run') {
           removedOneShotSessionIds.set(key, job.boundSessionId ?? null);
         }
@@ -2231,11 +2226,12 @@ export class CronScheduler {
 
     // Persist durable changes in one write so the lastFiredAt update and
     // the removals can't clobber each other's read-modify-write cycle.
-    if (this.projectRoot && (firedAt.size > 0 || removed.size > 0)) {
-      for (const id of removed.keys()) {
+    if (this.projectRoot && (firedAt.size > 0 || removedIds.length > 0)) {
+      for (const id of removedIds) {
         this.pendingRemoval.add(id);
         this.armedDurableOneShots.delete(id);
       }
+      const removed = new Set(removedIds);
       const deletionIds: string[] = [];
       const removedByFire = new Set<string>();
       let removalGenerations: ReadonlyMap<string, number> = new Map();
@@ -2282,8 +2278,7 @@ export class CronScheduler {
                 const key = durableTaskKey(t.id, t.sessionId);
                 if (!removed.has(key)) return true;
                 removedByFire.add(key);
-                const expiryId = cronTaskExpiryId(t, removed.get(key));
-                if (expiryId) deletionIds.push(expiryId);
+                deletionIds.push(...cronTaskAutoRemovalId(t));
                 const snapshot = this.restorablePerRunOneShots.get(key);
                 if (snapshot) {
                   snapshot.task = {
@@ -2294,7 +2289,7 @@ export class CronScheduler {
                 return false;
               })
               // A recurring fire also appends a bounded run record. One-shots
-              // were routed to removed above and filtered out here, so they
+              // were routed to removedIds above and filtered out here, so they
               // never accrue history — they're deleted the moment they fire.
               .map((t) => {
                 const key = durableTaskKey(t.id, t.sessionId);
@@ -2350,7 +2345,7 @@ export class CronScheduler {
           {
             deletionIds,
             observeDeletionIds: (tasks) => [
-              ...removed.keys(),
+              ...removedIds,
               ...tasks.flatMap((task) => {
                 const owner = removedOneShotSessionIds.get(
                   durableTaskKey(task.id, task.sessionId),

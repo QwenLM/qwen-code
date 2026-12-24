@@ -498,15 +498,9 @@ export function createBoundChannelDeliveryHandler(
 ): ChannelDeliveryHandler {
   return async (info): Promise<ChannelDeliveryHostResult> => {
     // Another daemon or cron_delete can change the task outside this store.
-    // A consumed one-shot has no registration and is normally absent on disk.
-    const { sessionId, taskId, firedAt } = info;
+    const { sessionId, taskId } = info;
     let taskAllowsFinal = true;
-    if (
-      info.stage === 'final' &&
-      taskId &&
-      firedAt !== undefined &&
-      authorizations.hasScheduledTask(boundWorkspace, sessionId, taskId)
-    ) {
+    if (info.stage === 'final' && taskId) {
       const core = await loadCoreRuntime();
       taskAllowsFinal = await core.Storage.runWithResolvedRuntimeBaseDir(
         runtimeBaseDir ?? core.Storage.getRuntimeBaseDir(),
@@ -515,7 +509,6 @@ export function createBoundChannelDeliveryHandler(
             boundWorkspace,
             sessionId,
             taskId,
-            firedAt,
             'targets' in info ? info.targets : [info.target],
           ),
       );
