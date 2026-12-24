@@ -27,7 +27,7 @@ daemon（`qwen serve`，`packages/serve`）经 `packages/acp-bridge` 和每个�
 |                       | 现状                                                                                                                                                                                                                                                                                                            |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 名字总数              | 生产代码里出现的私有方法和通知名共 174 个（另有 10 个只在测试里出现，5 个是前缀字符串）。【测量】                                                                                                                                                                                                               |
-| 属于本协议的          | 145 个：daemon → 子进程的请求 106 个；子进程 → daemon 的请求 17 个、通知 21 个；`_qwencode/start_turn` 既作请求也作通知。两端在仓库里都有实现。【测量】                                                                                                                                                         |
+| 属于本协议的          | 145 个：daemon → 子进程的请求 106 个；子进程 → daemon 有 17 个名字只作请求、21 个只作通知；`_qwencode/start_turn` 既作请求也作通知。两端在仓库里都有实现。【测量】                                                                                                                                              |
 | 不属于本协议的        | 29 个，分四类，见“清单与归属”。【测量】                                                                                                                                                                                                                                                                         |
 | `SERVE_*_EXT_METHODS` | 29 + 77 = 106 个条目，其中 104 个在用，2 个只有声明。注意这 106 和上面“daemon → 子进程 106 个”只是数字相同：表里有 13 个是子进程 → daemon 方向的，而 daemon → 子进程方向另有 15 个名字不在表里。【测量】                                                                                                        |
 | `_meta` 和能力键      | daemon 一侧和子进程一侧都提到的键 74 个，其中 8 个有两处以上定义，9 个没有常量。这是 grep 级的上界。【测量】                                                                                                                                                                                                    |
@@ -160,7 +160,7 @@ export type ChildRequestHandlers = {
 - **旧子进程一端。** 只做两件事：私有方法返回处的 `as unknown as Record<string, unknown>` 换成带类型的小函数 `childResult(method, value)`，它要求 `value` 是 `ResultOf<...>`，返回 `Record<string, unknown>`，唯一一处转换在它里面（只写 `satisfies` 不行：接口类型没有索引签名，不能赋给 `Record<string, unknown>`，这也是现在到处要转换的原因）【核实，最小样例】；发通知和反向请求的地方改用带类型的小包装 `notifyDaemon(method, params)`、`requestDaemon(method, params)`。参数的手写校验（`acpAgent.ts` 里有 293 处 `RequestError.invalidParams`）不动，分发函数的签名不动。`acpAgent.ts` 超过 5000 行，按规定不能变长；这些改动不增加行数，新的包装放在新模块里。
 - **新子进程一端。** 用 `Partial<ChildRequestHandlers>` 写处理表，参数和返回值都有类型；没写的键就是不支持。
 - **bridge 处理子进程发来的请求和通知。** 参数继续按不可信输入手写解析（现在就是这样），返回值加 `satisfies`。
-- **完整性。** 包里一条类型层测试：`Exclude<全部名字, keyof 三张表>` 必须是 `never`。迁移期间它是一个逐步变短的名单，就是工作进度。
+- **完整性。** 步骤 2 按附录 A 的三列分别记录预期名字。每张方法表的键必须与对应列完全一致，迁移期间分别跟踪各表还缺哪些键。类型测试依次从子进程发出的请求表、通知表中删去 `_qwencode/start_turn`，两次都必须能发现对应表少了一项。
 
 **不重复定义标准 ACP。** `initialize`、`session/new`、`session/prompt`、`session/update` 等标准方法的类型来自 ACP SDK，本包不再声明，只给挂在它们上面的私有 `_meta` 定类型。ACP SDK 升级到 0.22.1（#4227，已完成）改的只是标准方法名，和本包定义的私有名字没有交集。
 
@@ -170,7 +170,7 @@ export type ChildRequestHandlers = {
 
 规则只有一条：**线上形状以协议包为准，协议包永远不 import 旧 core；旧 core 本身不改；两者是否一致，由同时依赖两者的 `acp-bridge` 里的一个文件钉住。**
 
-- 类型：`acp-bridge/src/protocol-core-parity.ts` 只有类型，每个类型一行互相可赋值的断言。旧 core 的 enum（`ApprovalMode`、`HookEventName`）在协议包里是字符串字面量联合，用 `` `${ApprovalMode}` `` 比对。
+- 类型：`acp-bridge/src/protocol-core-parity.ts` 逐个比较协议类型与旧 core 类型中实际通过协议传输的部分。字段名、字段是否可选、值类型都必须一致，嵌套对象和联合类型的各个分支也要检查。类型测试从协议侧的 `GoalSnapshotV2` 删去 `clearedGoal` 后，比对必须报错。旧 core 的字符串枚举（`ApprovalMode`、`HookEventName`）按字面量值比对，例如 `` `${ApprovalMode}` ``。
 - 值（定义在旧 core 里的 `_meta` 键，例如 `PRIVATE_PARENT_CAPABILITY_META_KEY`）：`acp-bridge` 里一个单元测试逐个比对字符串。
 - 旧 core 改了某个形状，`acp-bridge` 的类型检查会失败并指出是哪个类型；改的人要么同步改协议（这时一致性用例会说明线上是否真的变了），要么撤回。
 - 旧 core 退役时，删掉这个文件和这个测试即可。
@@ -188,7 +188,7 @@ daemon 今天收到 `-32601` 时的行为【核实】：
 
 - `craft/cancelPendingPrompt`：退回到标准的 `session/cancel`（`session-control-plane.ts` 4572–4580 行）。这是 bridge 里唯一一处专门处理。
 - 其他请求：错误原样向上抛。路由层的通用错误处理（`serve/src/server/error-response.ts`）没有针对 `-32601` 的分支，最后返回 HTTP 500。个别路由有自己的错误处理，没有逐个看。
-- 通知：bridge 不认识的通知直接丢弃（`bridgeClient.ts` 3941 行）。子进程不发某个通知，后果只是 daemon 不发布对应的事件。
+- 通知：bridge 会丢弃不认识的通知。已知通知会改变会话状态，例如 Goal 的 `_qwencode/start_turn` 会设置 `goalTurnActive`，匹配的 `_qwencode/end_turn` 会清掉它并通知队列可以继续执行。这个标记还在时，空闲回收会跳过该会话。
 - 反方向也有同样的用法：子进程向 daemon 请求 `craft/drainMidTurnQueue` 得到 `-32601` 时，在这个会话里不再排空轮中队列（据 bridge 和 `qwen-live` 里的注释，没有读子进程一侧的实现）；bridge 在宿主没有接上对应功能时，对子会话、Live 等反向请求也回 `-32601`（`bridgeClient.ts` 的 `extMethod`）。`qwen-live` 的适配器请求 `qwen/control/session/live-conversation` 得到 `-32601` 时保持关闭。
 
 daemon 对客户端通告的能力（`serve/src/capabilities.ts`）是 daemon 自己的静态表，不看子进程支持什么。所以新子进程缺一个方法时，客户端仍会看到对应能力，调用后得到 500。按子进程裁剪能力通告属于“选择拉起哪个子进程”那一侧的工作，本设计只提供输入：一致性用例里每个子进程的“不支持”清单。
@@ -217,7 +217,13 @@ export interface ChildUnderTest {
     Record<ConformanceAction, (input: ActionInput) => ToolCall>
   >;
   /** 还没实现的方法和通知，值是原因或跟踪链接。 */
-  unsupported: Partial<Record<ContractMethodName, string>>;
+  unsupported: {
+    daemonToChildRequests?: Partial<Record<DaemonToChildRequestName, string>>;
+    childToDaemonRequests?: Partial<Record<ChildToDaemonRequestName, string>>;
+    childToDaemonNotifications?: Partial<
+      Record<ChildToDaemonNotificationName, string>
+    >;
+  };
 }
 ```
 
@@ -233,23 +239,26 @@ export interface ChildUnderTest {
 
 ```ts
 // cases/lifecycle.conformance.ts
-conformance(SERVE_STATUS_EXT_METHODS.channelPing, async ({ daemon }) => {
-  const reply = await daemon.request(SERVE_STATUS_EXT_METHODS.channelPing, {
-    v: CHANNEL_LIVENESS_VERSION,
-    nonce: 42,
-  });
-  expect(reply).toEqual({ v: CHANNEL_LIVENESS_VERSION, nonce: 42 });
+conformance.daemonToChildRequest(
+  SERVE_STATUS_EXT_METHODS.channelPing,
+  async ({ daemon }) => {
+    const reply = await daemon.request(SERVE_STATUS_EXT_METHODS.channelPing, {
+      v: CHANNEL_LIVENESS_VERSION,
+      nonce: 42,
+    });
+    expect(reply).toEqual({ v: CHANNEL_LIVENESS_VERSION, nonce: 42 });
 
-  await expect(
-    daemon.requestRaw(SERVE_STATUS_EXT_METHODS.channelPing, {
-      v: 0,
-      nonce: -1,
-    }),
-  ).rejects.toMatchObject({ code: -32602 });
-});
+    await expect(
+      daemon.requestRaw(SERVE_STATUS_EXT_METHODS.channelPing, {
+        v: 0,
+        nonce: -1,
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+  },
+);
 
 // cases/turn.conformance.ts
-conformance(
+conformance.childToDaemonNotification(
   CHILD_NOTIFICATIONS.sessionLastUserPrompt,
   async ({ daemon, model }) => {
     model.script([reply('ok')]);
@@ -268,17 +277,19 @@ conformance(
 );
 ```
 
-**断言什么。** 每个用例断言 bridge 实际读取的字段，依据是 bridge 一侧的读取代码，而不是子进程一侧的实现：必填字段存在且类型正确；回显的标识一致；非法参数得到 `-32602`；通知满足 bridge 接收时的校验条件（不满足的通知会被 bridge 丢弃，等于没发）。场景类用例只覆盖生命周期和一轮对话：握手及其回显、建会话、一轮带假模型回复的对话、取消、关闭。跨方法的顺序和时序不做穷举。
+**断言什么。** 每个用例检查 bridge 读取的字段、回显的标识，以及 bridge 对收到的通知所做的校验。非法输入按各方法实际的协议响应来断言。非法的 channel ping 会以 `-32602` 拒绝请求。有来源服务的有效会话调用 `qwen/session/sources/remove` 时，如果 `sourceId` 为空，请求会正常返回 `{ sourceError: { code: 'invalid_source', message } }`。方法表的结果类型要包含这种返回值，用例要在 bridge 将它转成本地错误前检查原始响应。
+
+场景用例覆盖握手及其回显、建会话、一轮带假模型回复的对话、取消和关闭。Goal 场景触发一轮自主执行，依次检查 `_qwencode/start_turn` 和 `_qwencode/end_turn` 两条通知，两者的 `source` 都是 `'goal'`，会话 ID 和轮次 ID 也必须相同。一旦收到开始通知，即使 `unsupported` 里列了结束通知，结束通知缺失或不匹配仍会让用例失败。子进程不支持 Goal 轮次时，两条 Goal 通知都不能发。后台任务的准入请求另有独立用例。
 
 **怎样证明用例会失败。** 包里带两个“坏子进程”，都只实现握手、建会话和对话：一个对所有私有方法回 `-32601`，一个对所有私有方法回空对象 `{}`（`packages/serve/src/host.integration.test.ts` 里的假子进程正是这样回的【核实】）。一个元测试对这两个子进程各跑一遍全部用例，除生命周期用例外，任何在它们身上通过的用例都算无效，元测试失败。新增用例时这道检查自动覆盖。
 
-**怎样记录不支持的方法。** 沿用 `packages/qwen/e2e/helpers/pending.ts` 的约定：列在 `unsupported` 里的方法，对应用例只有在子进程回 `-32601` 时才通过；子进程哪天实现了它，或者失败方式变了，用例变红，提示把这一项从清单里删掉。子进程 → daemon 方向没有 `-32601` 可看，规则是：列在清单里的请求或通知，在触发动作完成后的等待时间内没有收到，用例才算通过；收到了就变红。子进程没有对应工具时同样列入清单。旧子进程的清单必须为空。这样清单始终和实际一致，也可以直接作为裁剪能力通告的输入。`serve/src/capability-parity.ts` 的 Legacy/Managed 对照矩阵是同一思路的先例。
+**怎样记录不支持的方法。** 每个用例按方向和消息种类到 `unsupported` 的对应分组里查名字。三组名字的类型来自步骤 2 记录的清单。沿用 `packages/qwen/e2e/helpers/pending.ts` 的约定：列在 `unsupported` 里的方法，对应用例只有在子进程回 `-32601` 时才通过；子进程哪天实现了它，或者失败方式变了，用例变红，提示把这一项从清单里删掉。子进程 → daemon 方向没有 `-32601` 可看，规则是：列在清单里的请求或通知，在触发动作完成后的等待时间内没有收到，用例才算通过；收到了就变红。子进程没有对应工具时同样列入清单。旧子进程的清单必须为空。这样清单始终和实际一致，也可以直接作为裁剪能力通告的输入。`serve/src/capability-parity.ts` 的 Legacy/Managed 对照矩阵是同一思路的先例。
 
 **用例对 daemon 的模拟不能走样。** 用例自己构造握手请求，为防它和真正的 bridge 分叉，`acp-bridge` 里加一个单元测试，断言 `createChannelInitializeRequest()` 的结果和用例导出的握手请求相等。另外保留现有的经过真 daemon 的冒烟（`host.integration.test.ts` 和 Serve A/B）。
 
 **CI。** 对旧子进程的运行加一个根脚本 `test:acp-conformance`，放进 `ci.yml` 的 `Integration Tests (no-AK)` 任务：那里已有构建产物，用的也是假模型，不需要密钥。对新子进程的运行由负责新子进程的团队加进 `harness-ci.yml`。两个坏子进程的元测试不需要构建产物，随包自己的单测运行。
 
-**规模。**【假设】夹具约 400–500 行（含复制来的假模型和沙箱）；145 个名字每个一个用例，表驱动，每个 10–15 行，加上生命周期场景，合计约 2,000–2,500 行，随家族分批到位。全部用例的运行时间目标是 5 分钟以内，取决于旧子进程的启动时间，第一批落地时测。
+**规模。**【假设】夹具约 400–500 行（含复制来的假模型和沙箱）；三张方法表合计 146 项，每项一个表驱动用例，每个 10–15 行，再加上场景用例，合计约 2,000–2,500 行，随家族分批到位。全部用例的运行时间目标是 5 分钟以内，取决于旧子进程的启动时间，第一批落地时测。
 
 ### 为客户端层留的位置
 
@@ -291,15 +302,15 @@ conformance(
 
 顺序是：名字 → 一致性夹具 → 按家族交付参数、返回值和用例。和 issue 里“名字、参数和返回值、事件”的顺序相比，这里把一致性夹具提到了类型之前，并让每个家族的类型和用例在同一个 PR 里落地。理由：参数和返回值的类型是读旧子进程的代码写出来的，只有对旧子进程跑通对应用例，才能证明类型描述的是它真正发出的东西。
 
-| 步骤 | 内容                                                                                                                                                                                                                                           | 检查                                                                                                                                                                       | 落地后负责新子进程的团队可以开始              |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| 0    | 本设计文档（中英文）进 `docs/design/`。单独一个小 PR 删掉两个只有声明的键。                                                                                                                                                                    | 文档格式和链接；删除的键全仓库无引用。                                                                                                                                     | 评审协议范围和“不属于协议”的名单。            |
-| 1    | 建包和全部接线；把 `SERVE_STATUS_EXT_METHODS`、`SERVE_CONTROL_EXT_METHODS` 两张表连同注释原样搬进 `child/methods.ts`，`status.ts` 在原处 re-export。依赖边界的 lint 规则和 manifest 测试。                                                     | `git diff --color-moved` 只有移动；构建、类型检查；SDK 的 `typecheck:public-surface` 和构建断言；`check:serve-fast-path-bundle` 的输入只多出被搬的文件；Serve A/B 无变化。 | 从不带旧 core 的包引用 104 个名字。           |
-| 2    | 其余 41 个名字进协议包：21 个通知、`craft/*`、`_qwencode/*`、`qwen/session/*` 等。已有常量保持原标识符并在原处 re-export，没有常量的通知名进一张新表 `CHILD_NOTIFICATIONS`；子进程和 bridge 里的字面量换成常量。加“名字只有一个出处”的检查。   | 改动只是把字面量换成值相同的常量；新检查通过；执行到的测试文件和用例数不变。                                                                                               | 145 个名字全部可引用。                        |
-| 3    | 74 个 `_meta` 键和能力键进 `child/meta-keys.ts`，原处 re-export；定义在旧 core 里的键由 `acp-bridge` 的比对测试钉住。                                                                                                                          | 同上；比对测试通过。                                                                                                                                                       | 握手和每个标准方法上要带、要认的 `_meta` 键。 |
-| 4    | 一致性夹具、两个坏子进程和元测试、旧子进程的启动描述、握手请求的比对测试；生命周期场景用例。接入 CI。                                                                                                                                          | 旧子进程通过；两个坏子进程上除生命周期外没有用例通过；CI 任务运行时间。                                                                                                    | 写自己的启动描述，对新子进程跑生命周期用例。  |
-| 5–13 | 每批一个 PR（大的批次拆两个）：各家族的线上类型进 `child/families/`，原处 re-export；方法表加条目；bridge 和 serve 的调用点改用带类型的调用；旧子进程的返回处改用 `childResult`；需要时在 `protocol-core-parity.ts` 加断言；家族的一致性用例。 | 类型定义只有移动，附录 B 里要重新定义的类型除外；类型检查；家族用例对旧子进程通过、对坏子进程失败；Serve A/B 无变化；`Exclude<全部名字, keyof 方法表>` 变短。              | 这个家族的方法可以照类型实现并自测。          |
-| 14   | 收尾：删掉 bridge 里不再使用的泛型调用函数；检查名单清空；包的 README（附录 D 的约定）。                                                                                                                                                       | 见“验收”。                                                                                                                                                                 |                                               |
+| 步骤 | 内容                                                                                                                                                                                                                                                                                   | 检查                                                                                                                                                                       | 落地后负责新子进程的团队可以开始              |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| 0    | 本设计文档（中英文）进 `docs/design/`。单独一个小 PR 删掉两个只有声明的键。                                                                                                                                                                                                            | 文档格式和链接；删除的键全仓库无引用。                                                                                                                                     | 评审协议范围和“不属于协议”的名单。            |
+| 1    | 建包和全部接线；把 `SERVE_STATUS_EXT_METHODS`、`SERVE_CONTROL_EXT_METHODS` 两张表连同注释原样搬进 `child/methods.ts`，`status.ts` 在原处 re-export。依赖边界的 lint 规则和 manifest 测试。                                                                                             | `git diff --color-moved` 只有移动；构建、类型检查；SDK 的 `typecheck:public-surface` 和构建断言；`check:serve-fast-path-bundle` 的输入只多出被搬的文件；Serve A/B 无变化。 | 从不带旧 core 的包引用 104 个名字。           |
+| 2    | 其余 41 个名字进协议包：21 个通知、`craft/*`、`_qwencode/*`、`qwen/session/*` 等。已有常量保持原标识符并在原处 re-export，没有常量的通知名进一张新表 `CHILD_NOTIFICATIONS`；子进程和 bridge 里的字面量换成常量。按方向和消息种类记录各表应当覆盖的名字，并加“名字只有一个出处”的检查。 | 改动只是把字面量换成值相同的常量；新检查通过；执行到的测试文件和用例数不变。                                                                                               | 145 个名字全部可引用。                        |
+| 3    | 74 个 `_meta` 键和能力键进 `child/meta-keys.ts`，原处 re-export；定义在旧 core 里的键由 `acp-bridge` 的比对测试钉住。                                                                                                                                                                  | 同上；比对测试通过。                                                                                                                                                       | 握手和每个标准方法上要带、要认的 `_meta` 键。 |
+| 4    | 一致性夹具、两个坏子进程和元测试、旧子进程的启动描述、握手请求的比对测试；生命周期场景用例。接入 CI。                                                                                                                                                                                  | 旧子进程通过；两个坏子进程上除生命周期外没有用例通过；CI 任务运行时间。                                                                                                    | 写自己的启动描述，对新子进程跑生命周期用例。  |
+| 5–13 | 每批一个 PR（大的批次拆两个）：各家族的线上类型进 `child/families/`，原处 re-export；方法表加条目；bridge 和 serve 的调用点改用带类型的调用；旧子进程的返回处改用 `childResult`；需要时在 `protocol-core-parity.ts` 加断言；家族的一致性用例。                                         | 类型定义只有移动，附录 B 里要重新定义的类型除外；类型检查；家族用例对旧子进程通过、对坏子进程失败；Serve A/B 无变化；随着各家族迁入，对应方法表缺少的键逐步减少。          | 这个家族的方法可以照类型实现并自测。          |
+| 14   | 收尾：删掉 bridge 里不再使用的泛型调用函数；检查名单清空；包的 README（附录 D 的约定）。                                                                                                                                                                                               | 见“验收”。                                                                                                                                                                 |                                               |
 
 **家族的分批和顺序**（数量是属于协议的名字数，合计 145）：【测量】
 
@@ -325,7 +336,7 @@ conformance(
 - 定义原样搬；途中发现的问题先单独提 PR 修。
 - 未合 PR 改了被搬的定义时，会在旧文件上冲突，由 PR 作者把改动移到新文件。冲突是预期行为：它避免留下两份各自演变的定义。
 - 每个家族的 PR 开之前，列出改了该家族定义的未合 PR，在 #21209 里公告；接近合入的先等它合。
-- “名字只有一个出处”的检查（步骤 2）是 `scripts/tests/` 里的一个测试：生产代码里，匹配私有方法名模式的字符串字面量只能出现在协议包里。例外名单两类：对外发布、不能依赖 workspace 私有包的 `channels/base` 和 `qwen-live`，它们保留自己的副本，检查断言副本的值都在协议包的表里；以及“不属于协议”的那 29 个名字所在的位置。PR 的 CI 在和 main 试合并后的树上运行【假设】，所以在名字搬走之前切出的分支新加字面量，也会在下一次 CI 运行时被拦住。已经跑完 CI 的 PR 不会自动重跑，合入后可能让 main 变红，所以这道检查合入前后要各扫一遍未合 PR。
+- “名字只有一个出处”的检查（步骤 2）是 `scripts/tests/` 里的一个测试：生产代码里，匹配私有方法名模式的字符串字面量只能出现在协议包里。对外发布的 `channels/base` 和 `qwen-live` 保留自己的副本，检查时逐个与协议表比对。另外只放行两处指定文件里的指定名字：`packages/vscode-ide-companion/src/services/acpConnection.ts` 里的 `_qwencode/end_turn`，以及 `packages/core/src/agents/session-agents/contract.ts` 里的 `qwen/control/session/external_record`。检查要确认各处保留的字面量存在，且与协议表对应项的值相同。其余例外是协议外 29 个名字所在的位置。PR 的 CI 在和 main 试合并后的树上运行【假设】，所以在名字搬走之前切出的分支新加字面量，也会在下一次 CI 运行时被拦住。已经跑完 CI 的 PR 不会自动重跑，合入后可能让 main 变红，所以这道检查合入前后要各扫一遍未合 PR。
 
 ## 决策与理由
 
@@ -389,16 +400,16 @@ conformance(
 
 全部完成时：
 
-|          | 标准                                                                                                                                                                            |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 依赖     | `@qwen-code/acp-protocol` 的 `dependencies` 为空；`src/` 没有对 `@qwen-code/*` 和 `node:*` 的引用；lint 规则和 manifest 测试在 CI 里运行。                                      |
-| 名字     | 145 个名字各只有一处定义。“名字只有一个出处”的检查通过，例外名单里只剩对外发布包的副本和不属于协议的名字。                                                                      |
-| 类型     | `Exclude<全部名字, keyof 三张方法表>` 为 `never`。bridge、serve 里没有绕过带类型调用的 `extMethod` 调用；旧子进程的私有方法返回处没有 `as unknown as Record<string, unknown>`。 |
-| 旧 core  | `protocol-core-parity.ts` 和 `_meta` 键比对测试通过。                                                                                                                           |
-| 一致性   | 旧子进程通过全部用例，`unsupported` 为空。两个坏子进程上，除生命周期用例外没有用例通过。用例在 CI 的 `Integration Tests (no-AK)` 任务里运行。                                   |
-| 新子进程 | 在 `packages/qwen` 里只依赖协议包和 ACP SDK，就能写出 `Partial<ChildRequestHandlers>` 并运行一致性用例。协议包的测试里有一个这样的编译样例。                                    |
-| 线上     | CLI、hosted、SDK 三套集成测试通过；Serve A/B 无变化。                                                                                                                           |
-| 文档     | 中英文设计文档一致；包的 README 记录附录 D 的约定。                                                                                                                             |
+|          | 标准                                                                                                                                                            |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 依赖     | `@qwen-code/acp-protocol` 的 `dependencies` 为空；`src/` 没有对 `@qwen-code/*` 和 `node:*` 的引用；lint 规则和 manifest 测试在 CI 里运行。                      |
+| 名字     | 145 个名字各只有一处定义。“名字只有一个出处”的检查通过，例外名单里只剩步骤 2 列明保留的副本和协议外的名字。                                                     |
+| 类型     | 每张方法表的键与各自清单完全一致。bridge、serve 里没有绕过带类型调用的 `extMethod` 调用；旧子进程的私有方法返回处没有 `as unknown as Record<string, unknown>`。 |
+| 旧 core  | `protocol-core-parity.ts` 和 `_meta` 键比对测试通过。                                                                                                           |
+| 一致性   | 旧子进程通过全部用例，`unsupported` 为空。两个坏子进程上，除生命周期用例外没有用例通过。用例在 CI 的 `Integration Tests (no-AK)` 任务里运行。                   |
+| 新子进程 | 在 `packages/qwen` 里只依赖协议包和 ACP SDK，就能写出 `Partial<ChildRequestHandlers>` 并运行一致性用例。协议包的测试里有一个这样的编译样例。                    |
+| 线上     | CLI、hosted、SDK 三套集成测试通过；Serve A/B 无变化。                                                                                                           |
+| 文档     | 中英文设计文档一致；包的 README 记录附录 D 的约定。                                                                                                             |
 
 ## 已定事项
 
@@ -429,8 +440,8 @@ conformance(
 | 生产代码里的名字                | 174  |
 | 属于协议                        | 145  |
 | 　daemon → 子进程，请求         | 106  |
-| 　子进程 → daemon，请求         | 17   |
-| 　子进程 → daemon，通知         | 21   |
+| 　子进程 → daemon，仅作请求     | 17   |
+| 　子进程 → daemon，仅作通知     | 21   |
 | 　子进程 → daemon，请求兼通知   | 1    |
 | 只有别的客户端用                | 6    |
 | 仓库里没有调用方                | 18   |
@@ -444,7 +455,7 @@ conformance(
 | 家族                    | daemon → 子进程，请求                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | 子进程 → daemon，请求                                                                                                                                                                                                                        | 子进程 → daemon，通知                                                                                                                                                                                                                                 |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 生命周期（10）          | `qwen/control/session/cd`<br>`qwen/control/session/close`<br>`qwen/control/session/parent`<br>`qwen/control/session/source`<br>`qwen/control/workspace/change`<br>`qwen/control/workspace/directories`<br>`qwen/control/workspace/reload`<br>`qwen/status/channel/ping`<br>`qwen/status/workspace/resource`                                                                                                                                                                                                                  | —                                                                                                                                                                                                                                            | `qwen/notify/channel/active-work`                                                                                                                                                                                                                     |
-| 轮次控制（17）          | `_qwencode/skip_retry_delay`<br>`craft/cancelPendingPrompt`<br>`craft/midTurnSendNow`<br>`qwen/control/session/continue`<br>`qwen/control/session/restrictedTurn`<br>`qwen/control/session/turnSkillLease`<br>`qwen/control/session/turn_status`                                                                                                                                                                                                                                                                             | `_qwencode/publish_video_artifact`<br>`craft/drainMidTurnQueue`<br>`craft/waitForGoalHandoff`                                                                                                                                                | `_qwencode/end_turn`<br>`_qwencode/start_turn`<br>`qwen/notify/session/last-user-prompt`<br>`qwen/notify/session/prompt-suggestion`<br>`qwen/notify/session/recency`<br>`qwen/notify/session/retry-status`<br>`qwen/notify/session/terminal-sequence` |
+| 轮次控制（17）          | `_qwencode/skip_retry_delay`<br>`craft/cancelPendingPrompt`<br>`craft/midTurnSendNow`<br>`qwen/control/session/continue`<br>`qwen/control/session/restrictedTurn`<br>`qwen/control/session/turnSkillLease`<br>`qwen/control/session/turn_status`                                                                                                                                                                                                                                                                             | `_qwencode/start_turn`<br>`_qwencode/publish_video_artifact`<br>`craft/drainMidTurnQueue`<br>`craft/waitForGoalHandoff`                                                                                                                      | `_qwencode/end_turn`<br>`_qwencode/start_turn`<br>`qwen/notify/session/last-user-prompt`<br>`qwen/notify/session/prompt-suggestion`<br>`qwen/notify/session/recency`<br>`qwen/notify/session/retry-status`<br>`qwen/notify/session/terminal-sequence` |
 | 上下文和状态（8）       | `qwen/control/session/shell_history`<br>`qwen/status/session/context`<br>`qwen/status/session/context_usage`<br>`qwen/status/session/lsp`<br>`qwen/status/session/stats`<br>`qwen/status/session/supported_commands`<br>`qwen/status/workspace/preflight`<br>`qwen/status/workspace/tools`                                                                                                                                                                                                                                   | —                                                                                                                                                                                                                                            | —                                                                                                                                                                                                                                                     |
 | 模式和模型（10）        | `qwen/control/session/approval_mode`<br>`qwen/control/session/language`<br>`qwen/control/session/model-usage`<br>`qwen/control/user/language`<br>`qwen/control/workspace/model-providers/reload`<br>`qwen/permissions/setRules`<br>`qwen/status/workspace/providers`                                                                                                                                                                                                                                                         | —                                                                                                                                                                                                                                            | `qwen/notify/daemon/model-route-health`<br>`qwen/notify/session/mode-update`<br>`qwen/notify/session/model-update`                                                                                                                                    |
 | 历史（9）               | `qwen/control/session/branch`<br>`qwen/control/session/messages_delete`<br>`qwen/control/session/rewind`<br>`qwen/session/loadUpdates`<br>`qwen/status/session/message_groups`<br>`qwen/status/session/rewind_snapshots`<br>`qwen/status/session/transcript`<br>`qwen/status/session/turn_index`                                                                                                                                                                                                                             | —                                                                                                                                                                                                                                            | `qwen/notify/session/recording-degraded`                                                                                                                                                                                                              |
@@ -462,7 +473,7 @@ conformance(
 | channel（1）            | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `qwen/control/channel-delivery`                                                                                                                                                                                                              | —                                                                                                                                                                                                                                                     |
 | 外部工具守卫（1）       | —                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `qwen/control/external_tool_guard/prepare`                                                                                                                                                                                                   | —                                                                                                                                                                                                                                                     |
 
-`_qwencode/start_turn` 同时作为请求和通知使用，上表列在通知一栏。
+`_qwencode/start_turn` 在子进程发往 daemon 的请求列和通知列各占一项。按不同名字统计时它只算一次，共 145 个名字；按三张方法表的条目统计时两项都算，共 146 项。
 
 ### 不属于协议的 29 个名字
 
