@@ -300,6 +300,41 @@ describe('persisted Changes tab migration and deduplication', () => {
     });
   });
 
+  it('keeps an explicit Turn scope when a legacy change_overview tab folds into it', () => {
+    const migratedOverview = {
+      id: 'review',
+      kind: 'review',
+      initialScope: 'uncommitted' as const,
+    };
+    const turnReview = {
+      id: 'review',
+      kind: 'review',
+      initialScope: 'turn' as const,
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-1'],
+      changes: [{ toolCallId: 'tc-1', path: 'src/one.ts' }],
+    };
+
+    const existingTurn = dedupeRestoredChangesTabs(
+      [turnReview, migratedOverview],
+      'change_overview',
+    );
+    expect(existingTurn.activeTabId).toBe('review');
+    expect(existingTurn.tabs[0]).toMatchObject({
+      sourceTurnId: 'turn-1',
+      initialScope: 'turn',
+    });
+
+    const incomingTurn = dedupeRestoredChangesTabs(
+      [migratedOverview, turnReview],
+      'change_overview',
+    );
+    expect(incomingTurn.tabs[0]).toMatchObject({
+      sourceTurnId: 'turn-1',
+      initialScope: 'turn',
+    });
+  });
+
   it('keeps a persisted review turn when a migrated overview was hydrated with latest changes', () => {
     const persistedReview = {
       id: 'review',
@@ -336,7 +371,7 @@ describe('persisted Changes tab migration and deduplication', () => {
     expect(activeOverview.tabs[0]).toMatchObject({
       sourceTurnId: 'turn-1',
       sourceToolCallIds: ['tc-1'],
-      initialScope: 'uncommitted',
+      initialScope: 'turn',
       changes: [{ toolCallId: 'tc-1', path: 'src/one.ts' }],
     });
   });

@@ -244,7 +244,7 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
     if (reviewIndex === -1) {
       reviewIndex = result.length;
       result.push(
-        activeTabId === 'change_overview'
+        activeTabId === 'change_overview' && tab.initialScope === undefined
           ? { ...tab, initialScope: 'uncommitted' }
           : tab,
       );
@@ -260,8 +260,9 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
       tab.sourceTurnId || tab.sourceToolCallIds?.length,
     );
     const base = !existingHasTurn && incomingHasTurn ? tab : existing;
+    const hasTurnIdentity = existingHasTurn || incomingHasTurn;
     const initialScope =
-      activeTabId === 'change_overview'
+      activeTabId === 'change_overview' && !hasTurnIdentity
         ? 'uncommitted'
         : (base.initialScope ?? existing.initialScope ?? tab.initialScope);
     result[reviewIndex] = {

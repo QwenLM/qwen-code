@@ -252,6 +252,8 @@ export interface UnifiedChangesPanelProps {
   scopeRequestId?: number;
   renderTurnChanges: () => ReactNode;
   onOpenFilePreviewPath?: (path: string) => void;
+  /** Verifies the workspace root is the git root before mapping git paths. */
+  probeWorkspaceGitRoot?: () => Promise<boolean>;
 }
 
 export function UnifiedChangesPanel({
@@ -263,6 +265,7 @@ export function UnifiedChangesPanel({
   scopeRequestId,
   renderTurnChanges,
   onOpenFilePreviewPath,
+  probeWorkspaceGitRoot,
 }: UnifiedChangesPanelProps) {
   const { t, isRtl } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -379,12 +382,39 @@ export function UnifiedChangesPanel({
     tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   };
 
-  // Only offer workspace file preview when the resolved git directory matches
-  // the registered workspace root; worktree files live outside that root and
-  // readWorkspaceFile would otherwise open the primary checkout's copy.
-  const canPreviewWorkspaceFiles = Boolean(
-    onOpenFilePreviewPath && workspaceCwd && gitCwd === workspaceCwd,
+  // Git diff paths are repo-root-relative while workspace preview resolves
+  // against the registered workspace root. Match only when the resolved git
+  // directory equals that root AND the root is confirmed as the git root
+  // (a workspace that is a subdirectory of the repo would otherwise double the
+  // prefix or read a same-named file); worktrees already differ in gitCwd.
+  const previewCandidate = Boolean(
+    onOpenFilePreviewPath &&
+      workspaceCwd &&
+      gitCwd === workspaceCwd &&
+      probeWorkspaceGitRoot &&
+      (selectedScope?.kind === 'uncommitted' ||
+        selectedScope?.kind === 'commit'),
   );
+  const [workspaceGitRootConfirmed, setWorkspaceGitRootConfirmed] =
+    useState(false);
+  useEffect(() => {
+    setWorkspaceGitRootConfirmed(false);
+    if (!previewCandidate || !probeWorkspaceGitRoot) return;
+    let active = true;
+    probeWorkspaceGitRoot().then(
+      (confirmed) => {
+        if (active) setWorkspaceGitRootConfirmed(confirmed === true);
+      },
+      () => {
+        if (active) setWorkspaceGitRootConfirmed(false);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [previewCandidate, probeWorkspaceGitRoot, workspaceCwd, gitCwd]);
+  const canPreviewWorkspaceFiles =
+    previewCandidate && workspaceGitRootConfirmed;
   const previewHandler = canPreviewWorkspaceFiles
     ? onOpenFilePreviewPath
     : undefined;

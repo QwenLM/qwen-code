@@ -458,9 +458,11 @@ describe('UnifiedChangesPanel', () => {
     expect(container.textContent).toContain('Failed to load this diff');
   });
 
-  it('offers Preview on non-deleted Uncommitted and Commit rows only when gitCwd matches workspaceCwd', () => {
+  it('offers Preview only when gitCwd matches workspaceCwd and the workspace is the git root', async () => {
     const onOpenFilePreviewPath = vi.fn();
-    renderPanel({ onOpenFilePreviewPath });
+    const probeWorkspaceGitRoot = vi.fn().mockResolvedValue(true);
+    renderPanel({ onOpenFilePreviewPath, probeWorkspaceGitRoot });
+    await flush();
 
     const previewButtons = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),
@@ -488,11 +490,33 @@ describe('UnifiedChangesPanel', () => {
 
     // Worktree session: gitCwd differs from workspaceCwd -> Preview hidden.
     mock.state = { ...mock.state, gitCwd: '/work/.qwen/worktrees/wt-1' };
-    renderPanel({ onOpenFilePreviewPath });
+    renderPanel({ onOpenFilePreviewPath, probeWorkspaceGitRoot });
+    await flush();
     const wtPreviewButtons = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),
     ).filter((btn) => btn.textContent === 'Preview');
     expect(wtPreviewButtons).toHaveLength(0);
+  });
+
+  it('hides Preview when the workspace git root cannot be confirmed', async () => {
+    const onOpenFilePreviewPath = vi.fn();
+    const probeWorkspaceGitRoot = vi.fn().mockResolvedValue(false);
+    renderPanel({ onOpenFilePreviewPath, probeWorkspaceGitRoot });
+    await flush();
+    expect(
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).filter((btn) => btn.textContent === 'Preview'),
+    ).toHaveLength(0);
+
+    // Missing probe also hides Preview (e.g. workspace actions unavailable).
+    renderPanel({ onOpenFilePreviewPath });
+    await flush();
+    expect(
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).filter((btn) => btn.textContent === 'Preview'),
+    ).toHaveLength(0);
   });
 
   it('returns to Uncommitted when git overview becomes available after a transient review-only mount', () => {

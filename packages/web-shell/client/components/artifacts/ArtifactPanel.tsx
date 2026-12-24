@@ -956,8 +956,7 @@ export function ArtifactPanel({
     Boolean(onOpenChangeOverview);
   const hasChangesEntry = hasTurnChangesItem || hasGitChangesItem;
   const showChangesMenuItem =
-    hasChangesEntry &&
-    !tabs.some((tab) => getArtifactPanelTabKind(tab) === 'review');
+    hasChangesEntry && !tabs.some((tab) => tab.id === 'review');
   const openChangesHandler = hasGitChangesItem
     ? onOpenChangeOverview
     : onOpenLatestReview;
@@ -1011,6 +1010,17 @@ export function ArtifactPanel({
       activeWorkspaceIdentity?.workspaceId === undefined)
       ? activeWorkspaceTarget?.actions
       : undefined;
+  const probeWorkspaceGitRoot = useMemo(() => {
+    if (!activeWorkspaceActions) return undefined;
+    return async () => {
+      try {
+        const stat = await activeWorkspaceActions.stat('.git');
+        return stat.type === 'file' || stat.type === 'directory';
+      } catch {
+        return false;
+      }
+    };
+  }, [activeWorkspaceActions]);
   const activeTabArtifact =
     activeTab?.kind === 'artifact'
       ? artifacts.find((item) => item.id === activeTab.artifactId)
@@ -1626,6 +1636,7 @@ export function ArtifactPanel({
                       )
                   : undefined
               }
+              probeWorkspaceGitRoot={probeWorkspaceGitRoot}
               renderTurnChanges={() =>
                 hasTurnChangesItem ? (
                   <ReviewChanges

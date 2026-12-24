@@ -24,8 +24,10 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
 3. 复用现成只读 daemon 路由，让 git 范围具备真实可操作性：
    - `Uncommitted` 列表每行可点击展开语法高亮的逐行 diff（调用
      `workspaceGitDiffFile`），并与 `GitDiffDialog` 共享高亮渲染组件。
-   - 当会话运行在已注册的工作区根目录（`gitCwd === workspaceCwd`）时，为
-     `Uncommitted`（非删除文件）与 `Commit` 行提供工作区文件预览按钮。
+   - 当会话运行在已注册的工作区根目录（`gitCwd === workspaceCwd`）且该根目录被
+     确认为 Git 根目录（通过 stat 确认 `.git` 存在于工作区根）时，为
+     `Uncommitted`（非删除文件）与 `Commit` 行提供工作区文件预览按钮；不为仓库
+     子目录工作区猜测 git 根相对路径。
 4. 保持对宿主定制（`WebShellRightPanelItem`）、对话流 `TurnOutputs` 跳转、非 git
    工作区、worktree 会话以及浏览器 `localStorage` 中既有 `change_overview` 页签
    的向后兼容。
@@ -95,11 +97,12 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
   `workspaceGitDiffFile(file.path, file.oldPath, gitCwd, sessionId)` 并展开
   `GitDiffHunks`（二进制、截断、失败均给出明确提示）。点击刷新按钮会递增
   `refreshGeneration`，使单文件 diff 缓存失效并驱动已展开行重新拉取最新内容。
-- **worktree 文件预览安全边界**：`readWorkspaceFile` 相对路径绑定在已注册的主
-  工作区根目录，而非会话 worktree 目录。因此 `Uncommitted`（非删除文件）与
-  `Commit` 的行内 `Preview` 按钮仅在提供 `onOpenFilePreview` 且
-  `gitCwd === workspaceCwd` 时显示；worktree 会话下 `Uncommitted`
-  仍通过 `workspaceGitDiffFile` 准确展开 worktree 逐行 diff，避免误开主仓库旧文件。
+- **worktree 与子目录工作区文件预览安全边界**：`readWorkspaceFile` 相对路径绑定在
+  已注册的主工作区根目录，而 git diff 路径相对仓库根目录。因此 `Uncommitted`
+  （非删除文件）与 `Commit` 的行内 `Preview` 按钮仅在提供 `onOpenFilePreview`、
+  `gitCwd === workspaceCwd` 且工作区根被确认为 Git 根目录（通过 stat 确认该根
+  存在 `.git`）时显示；worktree 与仓库子目录工作区仍通过
+  `workspaceGitDiffFile` 准确展开懒加载 diff，避免错误路径预览。
 
 ### 工作区信任边界与持久化迁移
 
@@ -139,7 +142,7 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` 与 `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
   - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
-  - `packages/web-shell/client/App.test.tsx`、`App.changes-restore.test.tsx` 与 `AppTasksAndWorkflows.test.tsx`
+  - `packages/web-shell/client/App.test.tsx`、`App.changes-restore.test.tsx`、`App.changes-entry.test.tsx` 与 `AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` 与 `packages/web-shell/client/styles/secondary-typography.test.ts`
 - 构建、typecheck、lint、文件行数棘轮（`scripts/ts-file-size-ratchet.mjs`）与目录
   形状检查（`scripts/check-folder-shape.mjs`）。

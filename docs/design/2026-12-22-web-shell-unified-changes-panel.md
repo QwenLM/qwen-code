@@ -33,7 +33,10 @@ the delivery-unit view has broad scope but no diffs.
      `workspaceGitDiffFile`, sharing the highlighter renderer with
      `GitDiffDialog`.
    - File preview action on `Uncommitted` (non-deleted) and `Commit` rows when
-     the session runs in the registered workspace root (`gitCwd === workspaceCwd`).
+     the session runs in the registered workspace root (`gitCwd === workspaceCwd`)
+     and that root is confirmed as the git root (`.git` present at the
+     workspace root via stat); git-root-relative paths are never guessed for
+     subdirectory workspaces.
 4. Preserve backward compatibility for host customization (`WebShellRightPanelItem`),
    per-turn `TurnOutputs` navigation, non-git workspaces, worktree sessions, and
    previously persisted `change_overview` tabs in `localStorage`.
@@ -116,13 +119,14 @@ Fallback and chrome rules:
   `GitDiffHunks` (or a binary/error/truncated note). Clicking Refresh increments
   `refreshGeneration` and invalidates cached per-file hunks so expanded rows
   re-fetch fresh diffs.
-- **Worktree preview safety**: `readWorkspaceFile` resolves relative paths
-  against the registered primary workspace root, not a session worktree path.
-  Therefore the inline `Preview` button on `Uncommitted` (non-deleted) and
-  `Commit` rows is shown only when `onOpenFilePreview` is provided and
-  `gitCwd === workspaceCwd`. In worktree sessions, `Uncommitted`
-  still expands accurate worktree diffs via `workspaceGitDiffFile` without
-  risking opening a stale file from the primary checkout.
+- **Worktree and subdirectory preview safety**: `readWorkspaceFile` resolves
+  relative paths against the registered primary workspace root, while git
+  diff paths are repository-root-relative. Therefore the inline `Preview`
+  button on `Uncommitted` (non-deleted) and `Commit` rows is shown only when
+  `onOpenFilePreview` is provided, `gitCwd === workspaceCwd`, and the workspace
+  root is confirmed as the git root (`.git` present at that root via stat).
+  Worktree sessions and subdirectory workspaces keep accurate lazy git diffs
+  via `workspaceGitDiffFile` without risking a wrong-path preview.
 
 ### Workspace trust boundary and persistence migration
 
@@ -168,7 +172,7 @@ Fallback and chrome rules:
   - `packages/web-shell/client/components/artifacts/ArtifactPanel.test.tsx` & `ArtifactPanel.shell-fidelity.test.tsx`
   - `packages/web-shell/client/components/dialogs/GitDiffDialog.test.tsx`
   - `packages/web-shell/client/components/rtl-code-direction.css.test.ts`
-  - `packages/web-shell/client/App.test.tsx`, `App.changes-restore.test.tsx` & `AppTasksAndWorkflows.test.tsx`
+  - `packages/web-shell/client/App.test.tsx`, `App.changes-restore.test.tsx`, `App.changes-entry.test.tsx` & `AppTasksAndWorkflows.test.tsx`
   - `packages/web-shell/client/i18n.test.ts` & `packages/web-shell/client/styles/secondary-typography.test.ts`
 - Build, typecheck, lint, ratchet (`scripts/ts-file-size-ratchet.mjs`), and
   folder shape (`scripts/check-folder-shape.mjs`).

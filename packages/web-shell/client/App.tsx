@@ -3926,6 +3926,9 @@ export function App({
   const contextUsageHeaderItemVisible =
     supportsContextUsage && chatHeaderItems.includes('contextUsage');
   const rightPanelItems = rightPanel?.items ?? DEFAULT_RIGHT_PANEL_ITEMS;
+  const hostHandlesReviewOpen = Boolean(onRightPanelOpen || onFileReviewOpen);
+  const turnFileOutputsAllowed =
+    rightPanelItems.includes('review') || hostHandlesReviewOpen;
   // Workspace-scoped entries are the only ones usable before a session
   // exists; the empty new-task page offers just those.
   const emptyStateRightPanelItems = rightPanelItems.filter((item) =>
@@ -5674,9 +5677,19 @@ export function App({
     latestReviewChanges,
     scheduledTasksByTurn,
   };
+  const effectiveMessageTurnOutputs = useMemo(
+    () =>
+      turnFileOutputsAllowed
+        ? messageTurnOutputs
+        : (messageTurnOutputs ?? TURN_OUTPUT_KINDS).filter(
+            (kind) => kind !== 'file',
+          ),
+    [messageTurnOutputs, turnFileOutputsAllowed],
+  );
   const visibleTurnOutputKinds = useMemo(
-    () => new Set<TurnOutputKind>(messageTurnOutputs ?? TURN_OUTPUT_KINDS),
-    [messageTurnOutputs],
+    () =>
+      new Set<TurnOutputKind>(effectiveMessageTurnOutputs ?? TURN_OUTPUT_KINDS),
+    [effectiveMessageTurnOutputs],
   );
   // The artifact panel's open state and restorable tabs survive reloads per
   // session; tab content itself re-fetches from the daemon where possible.
@@ -6879,6 +6892,7 @@ export function App({
       sourceSessionId?: string,
       unfilteredChanges?: readonly TurnOutputFileChange[],
     ) => {
+      if (!rightPanelItems.includes('review')) return;
       const sourceMessages =
         artifactPanelRestoreInputsRef.current.getDisplayMessages();
       const sourceCwd =
@@ -6933,6 +6947,7 @@ export function App({
       connection.workspaceCwd,
       connection.standaloneSession?.projectlessOutputDirectory,
       getDefaultReviewPanelWidth,
+      rightPanelItems,
       t,
     ],
   );
@@ -8458,6 +8473,29 @@ export function App({
                     !rightPanelItems.includes('changeOverview')
                       ? undefined
                       : tab.initialScope;
+                  const uncommittedFallback =
+                    normalizedScope === 'uncommitted' &&
+                    rightPanelItems.includes('changeOverview')
+                      ? (() => {
+                          const cwd =
+                            tab.workspaceCwd ?? connection.workspaceCwd;
+                          if (!cwd) return undefined;
+                          return restoreUncommittedChangesTab({
+                            id: tab.id,
+                            title: tab.title,
+                            workspaceCwd: cwd,
+                            workspaceId:
+                              tab.workspaceId ??
+                              resolveArtifactWorkspaceOwner(
+                                workspace.capabilities,
+                                cwd,
+                              )?.id,
+                            sessionId: reviewSessionId,
+                            latestReviewChanges:
+                              restoreInputs.latestReviewChanges,
+                          });
+                        })()
+                      : undefined;
                   if (reviewSessionId === connection.sessionId) {
                     const cwd =
                       connection.workspaceCwd ||
@@ -8505,6 +8543,7 @@ export function App({
                         ),
                       };
                   }
+                  if (uncommittedFallback) return uncommittedFallback;
                   return {
                     ...tab,
                     kind: 'pending',
@@ -28049,7 +28088,7 @@ export function App({
     registerContextUsageControls,
     onBeforeContextCompress: preparePaneContextCompression,
     onOpenContextUsage: openPaneContextUsagePanel,
-    messageTurnOutputs,
+    messageTurnOutputs: effectiveMessageTurnOutputs,
     restartSseOnPrompt,
     historyPageSize,
     voiceUserRevision,
@@ -28468,7 +28507,7 @@ export function App({
               registerContextUsageControls,
               onBeforeContextCompress: preparePaneContextCompression,
               onOpenContextUsage: openPaneContextUsagePanel,
-              messageTurnOutputs,
+              messageTurnOutputs: effectiveMessageTurnOutputs,
               restartSseOnPrompt,
               historyPageSize,
               sessionWorkflowEnabled,

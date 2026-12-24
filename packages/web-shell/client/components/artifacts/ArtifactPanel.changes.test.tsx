@@ -8,6 +8,7 @@ import type { ChangeOverviewState } from './useChangeOverview';
 const mock = vi.hoisted(() => ({
   hookArgs: [] as unknown[][],
   state: {} as Partial<ChangeOverviewState>,
+  workspaceStat: vi.fn(),
 }));
 
 vi.mock('./useChangeOverview', () => ({
@@ -38,7 +39,7 @@ vi.mock('./useArtifactWorkspaceTarget', () => ({
           actions: {
             readWorkspaceFile: vi.fn(),
             readFileBytes: vi.fn(),
-            stat: vi.fn(),
+            stat: mock.workspaceStat,
             listDirectory: vi.fn(),
             listScheduledTasks: vi.fn(),
             updateScheduledTask: vi.fn(),
@@ -97,6 +98,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   mock.hookArgs = [];
+  mock.workspaceStat.mockReset();
   mock.state = {
     gitAvailable: true,
     loading: false,
@@ -132,6 +134,17 @@ afterEach(async () => {
   await act(async () => root.unmount());
   document.body.replaceChildren();
 });
+
+function openAddMenu(container: HTMLElement) {
+  const add = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  );
+  act(() => {
+    add?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+}
 
 describe('ArtifactPanel unified Changes boundaries', () => {
   it('resets selected scope when switching sessions that both keep a singleton review tab', () => {
@@ -268,6 +281,99 @@ describe('ArtifactPanel unified Changes boundaries', () => {
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain('src/edited.ts');
     expect(mock.hookArgs.at(-1)).toEqual(['/removed', 's1', false]);
+  });
+
+  it('shows Uncommitted Preview only after confirming the workspace is the git root', async () => {
+    mock.workspaceStat.mockResolvedValue({
+      kind: 'stat',
+      path: '.git',
+      type: 'directory',
+      sizeBytes: 0,
+      modifiedMs: 0,
+    });
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            items={['review', 'changeOverview']}
+            currentSessionId="s1"
+            tabs={[
+              {
+                id: 'review',
+                kind: 'review',
+                title: 'Changes',
+                workspaceCwd: '/primary',
+                workspaceId: 'primary-id',
+                sourceSessionId: 's1',
+                initialScope: 'uncommitted',
+              },
+            ]}
+            activeTabId="review"
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            changeOverviewAvailable
+            onOpenChangeOverview={vi.fn()}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mock.workspaceStat).toHaveBeenCalledWith('.git');
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          'button[title="Preview pending.ts"]',
+        ),
+      ).not.toBeNull();
+    });
+  });
+
+  it('keeps the main Changes menu entry available when a nested review tab is open', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            items={['review', 'changeOverview']}
+            currentSessionId="s1"
+            tabs={[
+              {
+                id: 'review:side-1:turn-1',
+                kind: 'review',
+                title: 'Nested review',
+                sourceSessionId: 'side-1',
+                sourceTurnId: 'turn-1',
+                workspaceCwd: '/primary',
+                workspaceId: 'primary-id',
+              },
+            ]}
+            activeTabId="review:side-1:turn-1"
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            latestReviewAvailable
+            changeOverviewAvailable
+            onOpenLatestReview={vi.fn()}
+            onOpenChangeOverview={vi.fn()}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    openAddMenu(container);
+    expect(document.body.querySelector('[role="menu"]')?.textContent).toContain(
+      'Changes',
+    );
   });
 
   it('disables git overview fetches when showing recorded diffs for a removed workspace', () => {

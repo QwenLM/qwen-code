@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { mockWorkspace, renderApp, flush } from './test/app-fixture';
+import { mockWorkspace, renderApp, flush, testState } from './test/app-fixture';
 
 describe('App unified Changes restore', () => {
   it('preserves an Uncommitted initial scope through pending review hydration', async () => {
@@ -147,6 +147,83 @@ describe('App unified Changes restore', () => {
           tab.id === 'review:historical-session:user-old',
       );
       expect(savedReview?.initialScope).toBe('uncommitted');
+    });
+  });
+
+  it('keeps Uncommitted usable when a saved turn tool call no longer exists', async () => {
+    const baseWorkspace = mockWorkspace.client.workspaceByCwd();
+    const workspaceGitDiff = vi.fn().mockResolvedValue({
+      available: true,
+      filesCount: 1,
+      linesAdded: 1,
+      linesRemoved: 0,
+      hiddenCount: 0,
+      files: [
+        {
+          path: 'pending.ts',
+          added: 1,
+          removed: 0,
+          isBinary: false,
+          isUntracked: false,
+          isDeleted: false,
+        },
+      ],
+    });
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...baseWorkspace,
+      workspaceGitDiff,
+    });
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    testState.messages = [];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review',
+          tabs: [
+            {
+              id: 'review',
+              kind: 'review',
+              title: 'Changes',
+              sourceSessionId: 'session-1',
+              sourceTurnId: 'gone-turn',
+              sourceToolCallIds: ['gone-tool-call'],
+              initialScope: 'uncommitted',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+
+    await vi.waitFor(async () => {
+      await flush();
+      expect(workspaceGitDiff).toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Failed to restore panel');
+      const uncommitted = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.includes('Uncommitted'));
+      expect(uncommitted).toBeDefined();
+      expect(uncommitted?.getAttribute('aria-selected')).toBe('true');
+      expect(
+        container.querySelector('button[aria-label="Refresh"]'),
+      ).not.toBeNull();
     });
   });
 });

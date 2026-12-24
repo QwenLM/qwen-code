@@ -148,9 +148,29 @@ export function useChangeOverview(
         return;
       }
       if (diff.available === false) {
+        // `available: false` covers both a non-repo and a repo in a
+        // transient git operation (merge/rebase, unborn HEAD). Probe git
+        // status once so only a confirmed non-repo loses the retry/Refresh
+        // entry; an in-progress operation stays retryable and can fall back
+        // to Turn while keeping Refresh reachable.
+        const gitStatus = await ws
+          .workspaceGit({ cwd: gitCwd, sessionId })
+          .catch(() => undefined);
+        if (!active) return;
+        if (gitStatus && gitStatus.branch === null && !gitStatus.operation) {
+          setState({
+            gitAvailable: false,
+            loadFailed: false,
+            loading: false,
+            units: [],
+            commitsTruncated: false,
+            gitCwd: undefined,
+          });
+          return;
+        }
         setState({
-          gitAvailable: false,
-          loadFailed: false,
+          gitAvailable: true,
+          loadFailed: true,
           loading: false,
           units: [],
           commitsTruncated: false,
