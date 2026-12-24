@@ -3749,6 +3749,10 @@ export class LlmClient {
         sessionId,
         history,
         config: this.config,
+        // The curated window is a closure, not a snapshot: the stable-window
+        // experiment (#15493) materializes it only at extraction execution
+        // time, and only while its flag is on. `history` above stays RAW.
+        getCuratedHistory: () => this.getHistoryShallow(true),
         ...(getExtractNoopSkipTurns() > 0 && {
           // The next prompt's known base; see isBelowCompactionWarn.
           belowCompactionWarn: isBelowCompactionWarn(

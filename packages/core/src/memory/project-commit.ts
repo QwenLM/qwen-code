@@ -20,7 +20,11 @@ import {
   type ProjectMemoryOwner,
 } from './paths.js';
 import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
-import type { AutoMemoryExtractCursor, AutoMemoryMetadata } from './types.js';
+import type {
+  AutoMemoryExtractCursor,
+  AutoMemoryExtractWindowCursor,
+  AutoMemoryMetadata,
+} from './types.js';
 
 const pending = new Map<string, Promise<unknown>>();
 const debugLogger = createDebugLogger('PROJECT_MEMORY_COMMIT');
@@ -108,6 +112,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isCuratedIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function decodeProjectMemoryCursor(value: unknown): {
   cursor: AutoMemoryExtractCursor;
   needsRepair: boolean;
@@ -118,9 +126,24 @@ function decodeProjectMemoryCursor(value: unknown): {
     processedOffset,
     projectIndexRebuildPending,
     sessions,
+    windows,
     updatedAt: rawUpdatedAt,
-    ...extra
+    ...rest
   } = raw;
+  // An earlier revision of the unshipped stable-window experiment wrote its
+  // pin fields at the top level as well as in `windows`. They are not cursor
+  // fields and never shipped, so drop them rather than pass them through as
+  // unknown state.
+  const extra = { ...rest };
+  for (const key of [
+    'epoch',
+    'windowStartCurated',
+    'coveredCurated',
+    'windowHeadHash',
+    'windowEpochId',
+  ]) {
+    delete extra[key];
+  }
   const updatedAt =
     typeof rawUpdatedAt === 'string' ? rawUpdatedAt : EMPTY_CURSOR_TIMESTAMP;
   let needsRepair =
@@ -168,6 +191,41 @@ function decodeProjectMemoryCursor(value: unknown): {
       }),
     );
   } else if (sessions !== undefined) {
+    needsRepair = true;
+  }
+  if (isRecord(windows)) {
+    const decoded: Record<string, AutoMemoryExtractWindowCursor> = {};
+    for (const [id, window] of Object.entries(windows)) {
+      if (!isRecord(window)) {
+        needsRepair = true;
+        continue;
+      }
+      const { epoch, windowStartCurated, coveredCurated, windowHeadHash } =
+        window;
+      const windowEpochId = window['windowEpochId'];
+      if (
+        !isCuratedIndex(epoch) ||
+        !isCuratedIndex(windowStartCurated) ||
+        !isCuratedIndex(coveredCurated) ||
+        typeof windowHeadHash !== 'string' ||
+        windowHeadHash.length === 0 ||
+        typeof window['updatedAt'] !== 'string' ||
+        (windowEpochId !== undefined && typeof windowEpochId !== 'string')
+      ) {
+        needsRepair = true;
+        continue;
+      }
+      decoded[id] = {
+        epoch,
+        windowStartCurated,
+        coveredCurated,
+        windowHeadHash,
+        ...(windowEpochId !== undefined && { windowEpochId }),
+        updatedAt: window['updatedAt'],
+      };
+    }
+    cursor.windows = decoded;
+  } else if (windows !== undefined) {
     needsRepair = true;
   }
   return { cursor, needsRepair };

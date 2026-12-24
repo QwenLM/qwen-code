@@ -4768,7 +4768,11 @@ describe('MemoryManager', () => {
 
       first.resolve(extractResult('A', [], 2));
       await a;
-      expect(extract).toHaveBeenLastCalledWith(revised);
+      // The manager augments the queued params with this run's stable-window
+      // epoch identity (#15493); everything the caller passed is unchanged.
+      expect(extract).toHaveBeenLastCalledWith(
+        expect.objectContaining(revised),
+      );
       expect(extract).toHaveBeenCalledTimes(2);
       second.resolve(extractResult('B', [], 2));
       await Promise.all(managers.map((manager) => manager.drain()));

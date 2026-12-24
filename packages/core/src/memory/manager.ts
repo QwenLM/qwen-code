@@ -212,6 +212,13 @@ export interface ScheduleExtractParams {
    * its cursor write must not move that project cursor backwards.
    */
   flushReplay?: boolean;
+  /**
+   * Opt-in stable extraction window (#15493): returns the parent's CURATED
+   * history. Stored as a closure so the per-turn schedule path never
+   * materializes it; `runAutoMemoryExtract` calls it once at extraction
+   * execution time and only while the experiment flag is on.
+   */
+  getCuratedHistory?: () => Content[];
 }
 
 export interface ScheduleSkillReviewParams {
@@ -766,6 +773,25 @@ export class MemoryManager {
     string,
     { pending: ScheduleExtractParams; run: Promise<boolean> }
   >();
+  // Stable extraction window epoch identity (#15493), in memory only. It is
+  // persisted with the extraction cursor: the process token changes on
+  // restart and the per-session generation is bumped by every boundary that
+  // rewrites that session's curated history in place, so a later run compares
+  // identities instead of trusting a start index the live history may no
+  // longer have. Generation is per session because the project cursor is
+  // shared: a subagent or another live session compacting its own chat must
+  // not force this session to rebase.
+  private extractWindowToken = randomUUID();
+  private readonly extractWindowGenerations = new Map<string, number>();
+  private getExtractWindowEpochId(sessionId: string): string {
+    return `${this.extractWindowToken}:${this.extractWindowGenerations.get(sessionId) ?? 0}`;
+  }
+  private bumpExtractWindowGeneration(sessionId: string): void {
+    this.extractWindowGenerations.set(
+      sessionId,
+      (this.extractWindowGenerations.get(sessionId) ?? 0) + 1,
+    );
+  }
 
   // ── Skill-review in-flight dedup ─────────────────────────────────────────────
   private readonly skillReviewInFlightByProject = new Map<string, string>();
@@ -1668,7 +1694,13 @@ export class MemoryManager {
    */
   discardExtractCadence(...sessionIds: string[]): void {
     this.cadenceDiscardEpoch += 1;
-    for (const sessionId of sessionIds) this.extractCadence.delete(sessionId);
+    for (const sessionId of new Set(sessionIds)) {
+      this.extractCadence.delete(sessionId);
+      // A switch starts a new extraction window epoch too (#15493): `/resume`
+      // restores a session id this manager saw before, so the id alone cannot
+      // tell a stale window from a live one.
+      this.bumpExtractWindowGeneration(sessionId);
+    }
   }
 
   /**
@@ -1679,22 +1711,32 @@ export class MemoryManager {
    * shrink guard that deletes observed shrinks. Unlike
    * {@link discardExtractCadence} this does not bump the discard epoch, so
    * other sessions' in-flight cadence outcomes in this manager survive it.
+   *
+   * It also bumps this session's stable-extraction-window generation (#15493):
+   * the boundary that calls it is rewriting the history in place (compaction,
+   * `/clear`, a restore or rewind), so the next windowed run must start a new
+   * epoch instead of reusing a prefix the live history no longer holds. It
+   * bumps even without a cadence entry — a history rewrite can happen with no
+   * parked snapshot to drop — and the owner check gates both effects: a
+   * subagent's derived Config compacts its own chat under the same session id,
+   * and must neither drop this session's snapshot nor rebase its window.
    */
   invalidatePendingExtract(sessionId: string, owner?: Config): void {
     const state = this.extractCadence.get(sessionId);
-    if (!state) return;
     // Ownership: the snapshot was cut from the history of the Config that
     // scheduled it. A subagent's derived Config shares this manager and the
     // base Config's session id while compacting a chat of its own, so its
-    // shrink says nothing about that history and must not drop the snapshot.
+    // shrink says nothing about that history and must not drop the snapshot or
+    // rotate the window generation.
     if (
       owner !== undefined &&
-      state.pending?.config !== undefined &&
+      state?.pending?.config !== undefined &&
       state.pending.config !== owner
     ) {
       return;
     }
-    delete state.pending;
+    delete state?.pending;
+    this.bumpExtractWindowGeneration(sessionId);
   }
 
   /**
@@ -1962,7 +2004,14 @@ export class MemoryManager {
         };
       }
 
-      const result = await runAutoMemoryExtract(params);
+      // The stable-window epoch identity is stamped where the run actually
+      // starts, not where it was scheduled: a history-rewriting boundary that
+      // landed while this request waited must rebase it rather than let it
+      // reuse a window the live history no longer has (#15493).
+      const result = await runAutoMemoryExtract({
+        ...params,
+        extractWindowEpochId: this.getExtractWindowEpochId(params.sessionId),
+      });
       this.recordCadenceOutcome(params, result, cadenceEpoch);
       if (result.touchedUserScope && params.config) {
         await this.recordUserMutation(
@@ -3397,6 +3446,12 @@ export class MemoryManager {
     // reset holds the old value and would otherwise pass the guard and re-arm
     // an id this helper just cleared.
     this.cadenceDiscardEpoch += 1;
+    // Same reasoning for the stable-window identity (#15493): a run holding
+    // the pre-reset token must rebase rather than reuse a window this helper's
+    // caller is pretending was never computed. Rotating the token is stronger
+    // than bumping one generation, because every session id is reset at once.
+    this.extractWindowToken = randomUUID();
+    this.extractWindowGenerations.clear();
   }
 
   /** Reset all dream scheduling state. */

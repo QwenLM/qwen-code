@@ -115,10 +115,38 @@ export interface UserAutoMemoryMetadata {
   pendingReason?: 'dirty_mutations' | 'document_limit';
 }
 
+/**
+ * One session's pinned stable extraction window (#15493). The project cursor is
+ * shared by every live session of the same project — a QQ channel runs two at
+ * once — so each pin is stored per session instead of once per project.
+ */
+export interface AutoMemoryExtractWindowCursor {
+  epoch: number;
+  windowStartCurated: number;
+  coveredCurated: number;
+  windowHeadHash: string;
+  windowEpochId?: string;
+  updatedAt: string;
+}
+
 export interface AutoMemoryExtractCursor {
   sessionId?: string;
+  /**
+   * RAW-history index covered by extraction. Never compare this with the
+   * curated-window offsets in `windows` below: curation merges and drops
+   * entries, so raw and curated index spaces are not interchangeable.
+   */
   processedOffset?: number;
   projectIndexRebuildPending?: true;
   sessions?: Record<string, { processedOffset?: number; updatedAt: string }>;
   updatedAt: string;
+  /**
+   * Opt-in stable extraction window state (#15493,
+   * `QWEN_CODE_MEMORY_EXTRACT_STABLE_WINDOW`), keyed by session id. Every
+   * offset inside a pin is a CURATED history index. Absent unless the
+   * experiment has run for this project, so a pre-experiment cursor stays
+   * readable. Two active sessions must not overwrite each other's window, so
+   * the pins live per session instead of once at the cursor's top level.
+   */
+  windows?: Record<string, AutoMemoryExtractWindowCursor>;
 }

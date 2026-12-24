@@ -10612,6 +10612,7 @@ Other open files:
         sessionId: 'test-session-id',
         history: recordedHistory,
         config: mockConfig,
+        getCuratedHistory: expect.any(Function),
       });
       expect(mockMemoryManager.scheduleMetadataMigration).toHaveBeenCalledTimes(
         2,
