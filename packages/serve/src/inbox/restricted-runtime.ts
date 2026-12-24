@@ -346,6 +346,7 @@ interface CreatingEntry {
 
 interface TrackedThread {
   sessionId: string;
+  sourceId: string;
   workspaceId: string;
   runtime: WorkspaceRuntime;
   generationId?: string;
@@ -597,6 +598,7 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
       check(!handle.isClosed());
       const entry: TrackedThread = {
         sessionId,
+        sourceId,
         workspaceId,
         runtime,
         generationId,
@@ -727,9 +729,11 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
       if (existing) {
         check(
           existing.runtime === request.runtime &&
+            existing.sourceId === request.sourceId &&
             isEntryStillAuthorized(existing) &&
             !existing.handle.isClosed(),
         );
+        request.assertCurrent();
         armIdleTimer(existing);
         return existing.handle;
       }

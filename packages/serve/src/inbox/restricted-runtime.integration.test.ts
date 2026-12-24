@@ -156,6 +156,68 @@ describe('restart reconciliation and default daemon-agent integration', () => {
     );
   });
 
+  it('rejects a cold create whose transcript has a conflicting later source but allows matching duplicates', async () => {
+    const admitted = async () => {
+      const fixture = await createReconcileFixture();
+      await fixture.f.admission.admit({
+        workspaceId: fixture.f.workspaceId,
+        key: fixture.reserved.key,
+        runtime: fixture.f.rt,
+        cwd: fixture.f.ws,
+        sessionScope: 'thread',
+        action: 'create_session',
+        sessionId: fixture.sessionId,
+        caseId: fixture.caseId,
+        decisionId: fixture.ready.decision!.id,
+        head: 'a'.repeat(40),
+        prNumber: 7,
+        assertCurrent: () => {},
+      });
+      await fixture.f.runtime.closeAll();
+      const transcript = join(fixture.f.chatsDir, `${fixture.sessionId}.jsonl`);
+      const first = JSON.parse((await readFile(transcript, 'utf8')).trim()) as {
+        systemPayload: { sourceId: string };
+      };
+      return { ...fixture, transcript, sourceId: first.systemPayload.sourceId };
+    };
+    const sourceLine = (
+      fixture: Awaited<ReturnType<typeof admitted>>,
+      sourceId: string,
+    ) =>
+      JSON.stringify({
+        sessionId: fixture.sessionId,
+        cwd: fixture.f.ws,
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'inbox-agent', sourceId },
+      }) + '\n';
+
+    const duplicate = await admitted();
+    await writeFile(
+      duplicate.transcript,
+      (await readFile(duplicate.transcript, 'utf8')) +
+        sourceLine(duplicate, duplicate.sourceId),
+    );
+    await duplicate.execution.reconcile(duplicate.caseId);
+    expect(duplicate.store.get(duplicate.caseId).case.state).toBe('pending');
+
+    const conflicting = await admitted();
+    await writeFile(
+      conflicting.transcript,
+      (await readFile(conflicting.transcript, 'utf8')) +
+        sourceLine(conflicting, randomUUID()),
+    );
+    await expect(
+      conflicting.execution.reconcile(conflicting.caseId),
+    ).rejects.toThrow();
+    expect(conflicting.store.get(conflicting.caseId).case.state).toBe(
+      'awaiting_user',
+    );
+    expect(
+      conflicting.store.get(conflicting.caseId).case.sessionId,
+    ).toBeUndefined();
+  });
+
   it('holds dangling in_flight claim, foreign owner, ambiguous owner, or tampered cold transcript conservatively in awaiting_user', async () => {
     const a = await createReconcileFixture();
     mkdirSync(join(a.f.stateDir, 'restricted-admission'), {

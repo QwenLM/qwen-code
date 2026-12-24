@@ -210,30 +210,46 @@ async function connectRestrictedThreadImpl(
           GIT_CONFIG_VALUE_0: 'false',
         },
       });
-      onSpawn();
-      child.stderr!.resume();
       let closed = false;
       let active = false;
       let finished = false;
+      let spawnError: Error | undefined;
+      let resolveSpawn!: () => void;
+      let rejectSpawn!: (error: Error) => void;
+      const spawned = new Promise<void>((resolve, reject) => {
+        resolveSpawn = resolve;
+        rejectSpawn = reject;
+      });
       const exited = new Promise<void>((resolve) => {
-        const finish = () => {
+        const finish = (error?: Error) => {
           if (finished) return;
           finished = true;
           closed = true;
           slot.release();
           if (home) rmSync(home, { recursive: true, force: true });
+          if (error) rejectSpawn(error);
           resolve();
         };
-        child.once('error', () => {
+        child.on('error', (error) => {
+          spawnError = error;
           child.kill('SIGKILL');
-          finish();
+          finish(error);
         });
-        child.once('close', finish);
+        child.once('spawn', () => {
+          onSpawn();
+          resolveSpawn();
+        });
+        child.once('close', () => {
+          finish(
+            spawnError ?? new Error('Restricted worker exited before spawn'),
+          );
+        });
       });
       stop = async () => {
         if (!closed) {
           closed = true;
-          child.stdin!.end();
+          spawnError ??= new Error('Restricted worker closed before spawn');
+          child.stdin?.end();
           const timer = setTimeout(() => child.kill('SIGKILL'), 3000);
           timer.unref();
           await exited;
@@ -249,56 +265,68 @@ async function connectRestrictedThreadImpl(
         throw new Error('Restricted thread aborted');
       }
       signal?.addEventListener('abort', onAbort, { once: true });
-      const client = new ClientSideConnection(
-        () => ({
-          async sessionUpdate() {},
-          async extNotification() {},
-          async requestPermission() {
-            throw new Error('Permission unavailable');
-          },
-          async extMethod(method, params) {
-            check(
-              !closed &&
-                method === 'inbox/authorize' &&
-                params['sessionId'] === sessionId,
-            );
-            guard();
-            return {};
-          },
-        }),
-        ndJsonStream(
-          Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
-          Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
-        ),
-      );
-      const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
-      timer.unref();
-      let reply;
+      let client: ClientSideConnection | undefined;
+      let reply: Record<string, unknown> | undefined;
       try {
-        guard();
-        reply = await client.extMethod('inbox/open', {
-          cwd,
-          runtimeBaseDir,
-          sessionId,
-          sourceId,
-          restore,
-          contextWindowSize,
-          model,
-          apiKey,
-          baseUrl,
-        });
+        await spawned;
+        const stdin = child.stdin;
+        const stdout = child.stdout;
+        const stderr = child.stderr;
+        check(!closed && stdin && stdout && stderr);
+        stderr.resume();
+        client = new ClientSideConnection(
+          () => ({
+            async sessionUpdate() {},
+            async extNotification() {},
+            async requestPermission() {
+              throw new Error('Permission unavailable');
+            },
+            async extMethod(method, params) {
+              check(
+                !closed &&
+                  method === 'inbox/authorize' &&
+                  params['sessionId'] === sessionId,
+              );
+              guard();
+              return {};
+            },
+          }),
+          ndJsonStream(
+            Writable.toWeb(stdin) as WritableStream<Uint8Array>,
+            Readable.toWeb(stdout) as ReadableStream<Uint8Array>,
+          ),
+        );
+        const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+        timer.unref();
+        try {
+          guard();
+          reply = await client.extMethod('inbox/open', {
+            cwd,
+            runtimeBaseDir,
+            sessionId,
+            sourceId,
+            restore,
+            contextWindowSize,
+            model,
+            apiKey,
+            baseUrl,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
       } finally {
-        clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
       }
       const stat = lstatSync(service.getSessionTranscriptPath(sessionId));
       check(
         !closed &&
-          reply['sessionId'] === sessionId &&
+          reply?.['sessionId'] === sessionId &&
           stat.isFile() &&
           stat.size > 0,
       );
       guard();
+      check(client);
+      const activeClient = client;
       slot.publish(sourceId, stat.birthtime.toISOString(), () => active);
       return {
         close: stop,
@@ -310,7 +338,7 @@ async function connectRestrictedThreadImpl(
           active = true;
           slot.markActivityChanged();
           try {
-            return await operation(client);
+            return await operation(activeClient);
           } finally {
             active = false;
             slot.markActivityChanged();
