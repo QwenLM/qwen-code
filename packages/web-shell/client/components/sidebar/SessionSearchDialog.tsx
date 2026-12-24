@@ -9,6 +9,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -64,6 +65,23 @@ type UnifiedFlatItem =
   | { kind: 'local'; item: LocalPaletteItem; sectionId: string }
   | { kind: 'daemon-session'; entry: SearchEntry }
   | { kind: 'managed-session'; candidate: ManagedSidebarSearchCandidate };
+
+function flatEntryKey(entry: UnifiedFlatItem | undefined): string | undefined {
+  if (!entry) return undefined;
+  if (entry.kind === 'local') return `local:${entry.item.id}`;
+  if (entry.kind === 'daemon-session') {
+    return [
+      'daemon',
+      entry.entry.workspaceCwd,
+      entry.entry.session.sessionId,
+    ].join(':');
+  }
+  return [
+    'managed',
+    entry.candidate.workspaceId,
+    entry.candidate.sessionId,
+  ].join(':');
+}
 
 interface LocalSectionRender {
   id: string;
@@ -176,7 +194,22 @@ export function SessionSearchDialog({
   const { t } = useI18n();
   const pt = useCommandPaletteI18n();
   const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState(0);
+  const [selected, setSelectedState] = useState(0);
+  const selectedRef = useRef(0);
+  const selectionAnchorRef = useRef<{ index: number; key?: string }>({
+    index: 0,
+  });
+  const setSelected = useCallback((next: number) => {
+    if (selectedRef.current === next) return;
+    selectedRef.current = next;
+    selectionAnchorRef.current = { index: next };
+    setSelectedState(next);
+  }, []);
+  const resetSelected = useCallback(() => {
+    selectedRef.current = 0;
+    selectionAnchorRef.current = { index: 0 };
+    setSelectedState(0);
+  }, []);
   const [scope, setScope] = useState<SessionSearchScope>('all');
   const [filter, setFilter] = useState<CommandPaletteFilter>('all');
   const unifiedPaletteEnabled =
@@ -463,6 +496,25 @@ export function SessionSearchDialog({
   const activeIndex = Math.min(selected, totalCount - 1);
   const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
 
+  useLayoutEffect(() => {
+    const currentKey = flatEntryKey(flatItems[activeIndex]);
+    const previous = selectionAnchorRef.current;
+    if (previous.index === activeIndex) {
+      if (previous.key !== undefined && previous.key !== currentKey) {
+        const nextIndex = flatItems.findIndex(
+          (entry) => flatEntryKey(entry) === previous.key,
+        );
+        if (nextIndex >= 0 && nextIndex !== activeIndex) {
+          selectionAnchorRef.current = { index: nextIndex, key: previous.key };
+          selectedRef.current = nextIndex;
+          setSelectedState(nextIndex);
+          return;
+        }
+      }
+    }
+    selectionAnchorRef.current = { index: activeIndex, key: currentKey };
+  }, [activeIndex, flatItems]);
+
   useEffect(() => {
     if (activeId)
       document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
@@ -701,7 +753,7 @@ export function SessionSearchDialog({
       query={query}
       onQueryChange={(value) => {
         setQuery(value);
-        setSelected(0);
+        resetSelected();
         onQueryChange(value);
       }}
       onClose={onClose}
@@ -732,7 +784,7 @@ export function SessionSearchDialog({
             activeFilter={filter}
             onSelectFilter={(next) => {
               setFilter(next);
-              setSelected(0);
+              resetSelected();
             }}
             counts={filterCounts}
             showCounts={Boolean(trimmed)}
@@ -873,7 +925,7 @@ export function SessionSearchDialog({
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
                           setFilter(section.viewAllFilter!);
-                          setSelected(0);
+                          resetSelected();
                         }}
                         className="rounded px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
@@ -925,7 +977,7 @@ export function SessionSearchDialog({
                         aria-pressed={scope === value}
                         onClick={() => {
                           setScope(value);
-                          setSelected(0);
+                          resetSelected();
                         }}
                         className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
                           scope === value

@@ -26522,7 +26522,7 @@ export function App({
     onOpenSettingTarget: handleOpenSettingTarget,
     projectFeaturesAvailable,
     onSelectWorkspace: handleSelectComposerWorkspace,
-    selectedWorkspaceCwd: activeWorkspaceCwd,
+    selectedWorkspaceCwd: workspaceContextActive ? activeWorkspaceCwd : null,
     setPluginInitialTab,
     openPanel,
     onOpenTokenUsage: connection.sessionId ? openComposerUsagePanel : undefined,

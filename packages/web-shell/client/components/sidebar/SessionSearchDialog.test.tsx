@@ -13,6 +13,7 @@ import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { isEditableTarget } from '../../utils/dom';
 import { DialogShell } from '../dialogs/DialogShell';
+import { clearPaletteStore } from './command-palette-frecency';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useSessionSearch } from './use-session-search';
 
@@ -132,6 +133,7 @@ afterEach(async () => {
   container.remove();
   portal.remove();
   trigger.remove();
+  clearPaletteStore();
   vi.clearAllMocks();
 });
 
@@ -269,6 +271,98 @@ it.each([
     expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
   },
 );
+
+it('marks the primary workspace current when the selected workspace is omitted and switches with undefined', async () => {
+  const onSelectWorkspace = vi.fn();
+  props.workspaces = [
+    { cwd: '/repo-a', displayName: 'Repo A', primary: true },
+    { cwd: '/repo-b', displayName: 'Repo B', primary: false },
+  ];
+  await render({
+    commandPalette: { onSelectWorkspace },
+  });
+  await type('Repo');
+  const primary = portal.querySelector<HTMLElement>(
+    '[data-palette-item-id="action:switch-workspace:/repo-a"]',
+  );
+  const secondary = portal.querySelector<HTMLElement>(
+    '[data-palette-item-id="action:switch-workspace:/repo-b"]',
+  );
+  expect(primary?.textContent).toContain('Current workspace');
+  expect(secondary?.textContent).not.toContain('Current workspace');
+  await act(async () => primary!.click());
+  expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith(undefined);
+});
+
+it('marks no workspace current when workspace context is explicitly absent', async () => {
+  props.workspaces = [
+    { cwd: '/repo-a', displayName: 'Repo A', primary: true },
+    { cwd: '/repo-b', displayName: 'Repo B', primary: false },
+  ];
+  await render({
+    commandPalette: {
+      onSelectWorkspace: vi.fn(),
+      selectedWorkspaceCwd: null,
+    },
+  });
+  await type('Repo');
+  const rows = portal.querySelectorAll(
+    '[data-palette-item-id^="action:switch-workspace:"]',
+  );
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.textContent).not.toContain('Current workspace');
+  }
+});
+
+it('keeps the pinned item selected when pinning reorders the list', async () => {
+  const actionMocks: Record<string, ReturnType<typeof vi.fn>> = {
+    'action:open-skills': vi.fn(),
+    'action:open-scheduled-tasks': vi.fn(),
+    'action:open-event-inbox': vi.fn(),
+    'action:open-token-usage': vi.fn(),
+  };
+  await render({
+    commandPalette: {
+      onNewSession: vi.fn(() => true),
+      onOpenSkills: actionMocks['action:open-skills'],
+      onOpenScheduledTasks: actionMocks['action:open-scheduled-tasks'],
+      onOpenEventInbox: actionMocks['action:open-event-inbox'],
+      onOpenTokenUsage: actionMocks['action:open-token-usage'],
+    },
+  });
+  const rows = () =>
+    Array.from(portal.querySelectorAll<HTMLElement>('[role="option"]'));
+  const target = rows()[2];
+  const targetId = target.getAttribute('data-palette-item-id')!;
+  const targetAction = actionMocks[targetId];
+  expect(targetAction).toBeDefined();
+  await act(async () => {
+    const event = new MouseEvent('pointermove', { bubbles: true });
+    Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+    target.dispatchEvent(event);
+  });
+  expect(target.getAttribute('aria-selected')).toBe('true');
+
+  const pin = target.querySelector<HTMLButtonElement>('[data-palette-pin]')!;
+  await act(async () => {
+    const event = new MouseEvent('pointermove', { bubbles: true });
+    Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+    pin.dispatchEvent(event);
+  });
+  await act(async () => pin.click());
+  expect(
+    portal
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.getAttribute('data-palette-item-id'),
+  ).toBe(targetId);
+
+  await key('Enter');
+  expect(targetAction).toHaveBeenCalledOnce();
+  for (const [id, mock] of Object.entries(actionMocks)) {
+    if (id !== targetId) expect(mock).not.toHaveBeenCalled();
+  }
+});
 
 it('resets the highlight to the first result when the query changes', async () => {
   await render();

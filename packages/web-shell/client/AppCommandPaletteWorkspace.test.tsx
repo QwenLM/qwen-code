@@ -85,4 +85,17 @@ describe('App command palette workspace wiring', () => {
       '/work/secondary',
     );
   });
+
+  it('passes null when a standalone session has no active workspace context', async () => {
+    mockConnection.sessionId = 'standalone-1';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.sessionContext = { kind: 'standalone' };
+    mockWorkspace.capabilities = {
+      workspaces: WORKSPACES,
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    await flush();
+
+    expect(testState.latestCommandPalette?.selectedWorkspaceCwd).toBeNull();
+  });
 });

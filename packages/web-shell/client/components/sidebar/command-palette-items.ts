@@ -43,6 +43,7 @@ export interface CommandPaletteSettingTarget {
 export interface CommandPaletteWorkspaceOption {
   cwd: string;
   displayName?: string;
+  primary?: boolean;
   trusted?: boolean;
 }
 
@@ -59,8 +60,8 @@ export interface CommandPaletteContextProps {
   onRunCommand?: (command: CommandInfo, mode: 'insert' | 'execute') => void;
   onNewSession?: (workspaceCwd?: string) => Promise<boolean> | boolean;
   overloadPaused?: boolean;
-  onSelectWorkspace?: (workspaceCwd: string) => void;
-  selectedWorkspaceCwd?: string;
+  onSelectWorkspace?: (workspaceCwd: string | undefined) => void;
+  selectedWorkspaceCwd?: string | null;
   onOpenSettings?: () => void;
   onOpenSkills?: () => void;
   onOpenPlugins?: () => void;
@@ -641,7 +642,13 @@ export function buildActionAndCommandPaletteItems(
     const selectWorkspace = context.onSelectWorkspace;
     for (const ws of switchableWorkspaces) {
       const label = workspaceLabel(ws);
-      const isCurrent = ws.cwd === context.selectedWorkspaceCwd;
+      const isCurrent =
+        context.selectedWorkspaceCwd === null
+          ? false
+          : context.selectedWorkspaceCwd
+            ? ws.cwd === context.selectedWorkspaceCwd
+            : ws.primary === true;
+      const targetCwd = ws.primary ? undefined : ws.cwd;
       items.push({
         kind: 'action',
         id: `action:switch-workspace:${ws.cwd}`,
@@ -662,7 +669,7 @@ export function buildActionAndCommandPaletteItems(
         defaultPriority: isCurrent ? 40 : 56,
         pinnable: true,
         icon: 'workspace',
-        run: () => selectWorkspace(ws.cwd),
+        run: () => selectWorkspace(targetCwd),
       });
     }
   }

@@ -65,8 +65,8 @@ export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
   openPanel: (panel: 'plugins') => void;
   onOpenTokenUsage: (() => void) | undefined;
   onOpenContextUsage: (() => void) | undefined;
-  onSelectWorkspace?: (workspaceCwd: string) => void;
-  selectedWorkspaceCwd?: string;
+  onSelectWorkspace?: (workspaceCwd: string | undefined) => void;
+  selectedWorkspaceCwd?: string | null;
   shortcutDisabled: boolean;
 }
 
@@ -160,8 +160,8 @@ export function useAppCommandPalette({
 export interface SidebarPaletteBridge {
   onNewSession: (workspaceCwd?: string) => Promise<boolean> | boolean;
   overloadPaused?: boolean;
-  onSelectWorkspace?: (workspaceCwd: string) => void;
-  selectedWorkspaceCwd?: string;
+  onSelectWorkspace?: (workspaceCwd: string | undefined) => void;
+  selectedWorkspaceCwd?: string | null;
   onOpenSettings?: () => void;
   canOpenSettings?: boolean;
   onOpenPlugins?: () => void;
