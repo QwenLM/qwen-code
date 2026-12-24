@@ -14,6 +14,7 @@ import type {
 } from '../tools/tool-registry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getFolderStructure } from '../utils/getFolderStructure.js';
+import { isLazyWorktree } from '../services/lazy-worktree.js';
 import {
   getShellConfiguration,
   getShellDisplayName,
@@ -230,6 +231,12 @@ export async function getDirectoryContextString(
   }
   const workspaceContext = config.getWorkspaceContext();
   const workspaceDirectories = workspaceContext.getDirectories();
+  if (
+    workspaceDirectories.length === 1 &&
+    (await isLazyWorktree(workspaceDirectories[0]))
+  ) {
+    return `I'm currently working in the directory: ${workspaceDirectories[0]}\nThis isolated checkout is deferred. Workspace tools automatically populate it from the session's starting commit.`;
+  }
 
   const permissionManager = config.getPermissionManager?.();
   const folderStructures = await Promise.all(

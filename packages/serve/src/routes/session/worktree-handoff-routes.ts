@@ -20,6 +20,7 @@ import {
   worktreeBranchForSlug,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { ParsedWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import type { WorkspaceRuntime } from '../../workspace-registry.js';
 import { WorktreeResetInvalidStateError } from '../../server/worktree-reset-errors.js';
@@ -370,6 +371,7 @@ export function registerSessionWorktreeHandoffRoutes(
               const wtService = new GitWorktreeService(workspaceCwd, {
                 worktreeRoot: localHandoffRoot.normalized,
               });
+              await materializeLazyWorktree(realTarget);
               const wtCheckoutService = new GitWorktreeService(realTarget);
               // gateBase describes originalCwd's checkout (the local HEAD
               // the gate compares against); base is the commit the worktree

@@ -3069,7 +3069,16 @@ export function registerSessionRoutes(
         // Standby worktrees only serve the default detached-at-HEAD flow:
         // an explicit baseRef must not carry dirty state, and an explicit
         // branch name cannot come from the pool's slug-derived branch.
+        const lazy =
+          wtReq['lazy'] === true &&
+          Object.keys(wtReq).length === 1 &&
+          runtime.trusted &&
+          worktreeRootParsed.isDefault &&
+          source.sourceType === 'default' &&
+          source.sourceId === undefined &&
+          !runtime.routeFileSystemFactory.sshWorkspace;
         const canUseStandby =
+          !lazy &&
           worktreeStandbyPools !== undefined &&
           worktreeStandbyPools.size > 0 &&
           runtime.trusted &&
@@ -3089,10 +3098,11 @@ export function registerSessionRoutes(
           ? { success: true as const, ...claimed }
           : await wtService.createUserWorktree(
               slug,
-              createOptions.baseRef !== undefined
-                ? createOptions.resolvedBaseCommit
-                : baseBranch,
+              lazy
+                ? worktreeBaseCommit
+                : (createOptions.resolvedBaseCommit ?? baseBranch),
               {
+                ...(lazy ? { lazy: true } : {}),
                 carryDirtyState: createOptions.baseRef === undefined,
                 detached: createOptions.branch === undefined,
                 ...(createOptions.branch !== undefined

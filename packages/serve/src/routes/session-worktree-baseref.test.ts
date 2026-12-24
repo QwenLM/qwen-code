@@ -204,6 +204,57 @@ function makeFixture(worktreeStandbyPools?: WorktreeStandbyPoolManager) {
 }
 
 describe('POST /session worktree baseRef and branch selection', () => {
+  it.runIf(process.platform === 'linux')(
+    'defers only the automatic request and leaves standby untouched',
+    async () => {
+      const fixture = makeFixture({
+        size: 1,
+        claimForWorkspace: async () => {
+          throw new Error('unexpected claim');
+        },
+      } as unknown as WorktreeStandbyPoolManager);
+      git(
+        fixture.repoRoot,
+        'config',
+        'core.hooksPath',
+        path.join(fixture.repoRoot, '.git/hooks'),
+      );
+      const created = await request(fixture.app)
+        .post('/session')
+        .send({ sourceType: 'default', worktree: { lazy: true } });
+      expect(created.status).toBe(200);
+      const cwd = created.body.worktree.path as string;
+      expect(existsSync(path.join(cwd, 'README.md'))).toBe(false);
+      expect(git(cwd, 'rev-parse', 'HEAD')).toBe(fixture.headCommit);
+      expect(git(cwd, 'status', '--porcelain')).toBe('');
+    },
+  );
+
+  it.each([
+    {},
+    { slug: 'named', lazy: true },
+    { baseRef: 'HEAD', lazy: true },
+    { branch: 'explicit', lazy: true },
+  ])('keeps explicit creation eager: %j', async (worktree) => {
+    const fixture = makeFixture();
+    git(
+      fixture.repoRoot,
+      'config',
+      'core.hooksPath',
+      path.join(fixture.repoRoot, '.git/hooks'),
+    );
+    const created = await request(fixture.app)
+      .post('/session')
+      .send({ sourceType: 'default', worktree });
+    expect(created.status).toBe(200);
+    expect(
+      readFileSync(
+        path.join(created.body.worktree.path as string, 'README.md'),
+        'utf8',
+      ),
+    ).toBe('head\n');
+  });
+
   it('creates a detached worktree at an explicit baseRef without carrying dirty state', async () => {
     const fixture = makeFixture();
     writeFileSync(path.join(fixture.repoRoot, 'README.md'), 'dirty\n');

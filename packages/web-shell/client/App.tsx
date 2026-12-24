@@ -494,7 +494,10 @@ import { AuthMessage } from './components/messages/AuthMessage';
 import { ToolsDialog } from './components/dialogs/ToolsDialog';
 import { GitDialog, type GitDialogView } from './components/dialogs/GitDialog';
 import { resolveDaemonStatusWorktreesWorkspaceCwd } from './components/dialogs/GitWorktreesWorkspaceSwitcher';
-import { buildWorktreeCreateRequest } from './components/dialogs/worktree-create-request';
+import {
+  automaticWorktreeIntent,
+  buildWorktreeCreateRequest,
+} from './components/dialogs/worktree-create-request';
 import {
   BranchSessionDialog,
   type BranchSessionIsolation,
@@ -13889,6 +13892,7 @@ export function App({
         const worktreeRequest = buildWorktreeCreateRequest(
           requestsWorktree,
           gitModeIntentRef.current,
+          !managedModeRef.current,
         );
         let sidebarCreation:
           | ReturnType<typeof beginSidebarCreation>
@@ -16918,8 +16922,8 @@ export function App({
       !gitModeIntentTouchedRef.current &&
       gitModeIntentRef.current.mode === 'current'
     ) {
-      gitModeIntentRef.current = { mode: 'worktree' };
-      setGitModeIntent({ mode: 'worktree' });
+      gitModeIntentRef.current = automaticWorktreeIntent;
+      setGitModeIntent(automaticWorktreeIntent);
     }
     gitModeDefaultConditionRef.current = condition;
   }, [gitModeEligible, defaultWorktreeForNewSessions, gitDraftGeneration]);

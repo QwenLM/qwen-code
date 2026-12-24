@@ -7,6 +7,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   Glob,
   Ignore as GlobIgnore,
@@ -874,6 +875,25 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
   async resolve(input: string, intent: Intent): Promise<ResolvedPath> {
     try {
       this.deps.generationGuard?.assertOpen();
+      if (
+        this.deps.trusted &&
+        typeof input === 'string' &&
+        input.includes('.qwen')
+      ) {
+        const absolute = path.resolve(this.deps.primaryWorkspace, input);
+        const workspace = this.workspaceForPath(absolute);
+        if (workspace) {
+          const [dir, trees, slug] = path
+            .relative(workspace.path, absolute)
+            .split(path.sep);
+          if (dir === '.qwen' && trees === 'worktrees' && slug) {
+            await materializeLazyWorktree(
+              path.join(workspace.path, dir, trees, slug),
+            );
+            this.deps.generationGuard?.assertOpen();
+          }
+        }
+      }
       const resolved = await resolveWithinWorkspace(
         input,
         this.deps.workspaces.map((workspace) => workspace.path),

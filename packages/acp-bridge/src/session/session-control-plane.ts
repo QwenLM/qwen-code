@@ -12,6 +12,7 @@ import {
   type PendingInitialTitle,
 } from './session-initial-title.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   clearLiveSessionPromptTime,
   prefetchRestorePromptTime,
@@ -17296,6 +17297,13 @@ export function createSessionControlPlane(
       }
       assertSessionAdmitsSideRequest(entry);
       const cwd = entry.effectiveCwd;
+      await materializeLazyWorktree(cwd);
+      if (signal?.aborted) {
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
+      }
+      assertSessionAdmitsSideRequest(entry);
+      if (entry.effectiveCwd !== cwd)
+        throw new Error('Session directory changed');
       const executionId = context.shellExecutionId?.trim() || randomUUID();
 
       entry.events.publish({

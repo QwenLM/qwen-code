@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   assertWorktreeRootContainment,
@@ -1038,6 +1039,13 @@ export async function resolveSessionManagedGitCwd(
       path.join(worktreeRoot, '.git'),
     );
     if (actualGitFile !== expectedGitFile) return null;
+    if (
+      runtime.trusted &&
+      req.method &&
+      !['GET', 'HEAD'].includes(req.method)
+    ) {
+      await materializeLazyWorktree(worktreeRoot);
+    }
     return requested;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;

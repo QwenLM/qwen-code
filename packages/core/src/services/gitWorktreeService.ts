@@ -27,6 +27,12 @@ import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
 import { GitRepoLayout } from './git-repo-layout.js';
+import {
+  planLazyCheckout,
+  initializeLazyCheckout,
+  materializeLazyWorktree,
+  matchesLazyIndex,
+} from './lazy-worktree.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -354,7 +360,8 @@ export async function carriedOverlayStillHeldBySource(
  * an assume-unchanged (lowercase tag) or skip-worktree (`S`) bit. Such a bit
  * lets a session edit read clean, so a predicate gating a destructive sink
  * must refuse it — except for paths legitimately omitted by
- * `git sparse-checkout`. Those omissions are verified against Git's own
+ * a verified pending lazy index or `git sparse-checkout`. Sparse omissions
+ * are verified against Git's own
  * current rules, not inferred from core.sparseCheckout=true alone: an
  * unexpected S on an included path can hide a tracked deletion. An exempt
  * path must also be genuinely absent, so a materialized S path is never
@@ -550,7 +557,9 @@ export async function hasHiddenIndexBit(
       ])
         .then(({ stdout: out }) => out.trim())
         .catch(() => 'false');
-      if (sparse !== 'true') return true;
+      const lazy =
+        sparse !== 'true' && (await matchesLazyIndex(worktreePath, stdout));
+      if (!lazy && sparse !== 'true') return true;
       // A materialized S path is never a legitimate omission, even when
       // sparse.expectFilesOutsideOfPatterns=true keeps it out of status.
       // Only an ENOENT leaf below a directory ancestor may be waived.
@@ -562,6 +571,7 @@ export async function hasHiddenIndexBit(
         }
         omitted.push(rel);
       }
+      if (lazy) return false;
       // Git's rules, not merely core.sparseCheckout=true, decide whether an
       // omitted path is legitimate. A hand-set S on an included path can
       // hide a tracked deletion from status and both cleanup digests.
@@ -3972,6 +3982,7 @@ export class GitWorktreeService {
     baseBranch?: string,
     options?: {
       symlinkDirectories?: readonly string[];
+      lazy?: boolean;
       /** Cancel before starting Git creation. Once started, finish setup. */
       signal?: AbortSignal;
       /** The caller owns the pr-<N> shape (PR-backed startup). */
@@ -4115,13 +4126,30 @@ export class GitWorktreeService {
       customExcludeRuleAdded = await this.ensureWorktreesGitignored(slug);
       signal?.throwIfAborted();
 
+      const lazy =
+        options?.lazy &&
+        detached &&
+        this.userWorktreeRoot.isDefault &&
+        !options.symlinkDirectories?.length &&
+        !options.dirtyStateSource
+          ? await planLazyCheckout(this.sourceRepoPath, base)
+          : undefined;
+      signal?.throwIfAborted();
       gitAddStarted = true;
       await git.raw(
         detached
-          ? ['worktree', 'add', '--detach', worktreePath, base]
+          ? [
+              'worktree',
+              'add',
+              '--detach',
+              ...(lazy ? ['--no-checkout'] : []),
+              worktreePath,
+              base,
+            ]
           : ['worktree', 'add', '-b', branchName, worktreePath, base],
       );
       checkoutCreatedByThisCall = true;
+      if (lazy) await initializeLazyCheckout(worktreePath, base, lazy);
 
       // Configure core.hooksPath so commits inside the worktree run the
       // main repo's hooks (the new worktree's .git directory has no hooks
@@ -4152,7 +4180,7 @@ export class GitWorktreeService {
 
       let carriedPaths: string[] | undefined;
       let carriedEntries: CarriedEntry[] | undefined;
-      if (options?.carryDirtyState === true) {
+      if (!lazy && options?.carryDirtyState === true) {
         const carryOutcome = await this.carryDirtyStateToWorktree(
           worktreePath,
           {
@@ -4631,6 +4659,7 @@ export class GitWorktreeService {
     if (await this.localBranchExists(branchName)) {
       throw new Error(`Branch ${branchName} already exists`);
     }
+    await materializeLazyWorktree(worktreePath);
     try {
       await wtGit.raw(['switch', '-c', branchName]);
     } catch (error) {

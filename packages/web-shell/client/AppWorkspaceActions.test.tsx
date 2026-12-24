@@ -4230,7 +4230,7 @@ describe('App session callbacks', () => {
     });
 
     const request = mockSessionActions.createSession.mock.calls[0][0];
-    expect(request.worktree).toEqual({});
+    expect(request.worktree).toEqual({ lazy: true });
     expect(request.branch).toBeUndefined();
   });
 

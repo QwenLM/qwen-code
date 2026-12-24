@@ -32,6 +32,10 @@ import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  isLazyWorktree,
+  materializeLazyWorktree,
+} from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { MAX_SUBAGENT_DEPTH_LIMIT } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
 import {
   findOutputStyle,
@@ -1539,6 +1543,35 @@ export async function loadCliConfig(
     } else if (fs.existsSync(globalOutputLanguagePath)) {
       outputLanguageFilePath = globalOutputLanguagePath;
     }
+  }
+
+  if (
+    workingDir !== cwd &&
+    (await isLazyWorktree(workingDir)) &&
+    (lspEnabled ||
+      settings.context?.fileName ||
+      settings.context?.fileFiltering?.customIgnoreFiles ||
+      settings.context?.includeDirectories?.length ||
+      argv.includeDirectories?.length ||
+      settings.memory?.mem0 ||
+      argv.mcpConfig ||
+      argv.extensions?.length ||
+      overrideExtensions?.length ||
+      (fs.existsSync(Storage.getUserExtensionsDir()) &&
+        fs
+          .readdirSync(Storage.getUserExtensionsDir())
+          .some((name) => name !== 'extension-enablement.json')) ||
+      fs.existsSync(path.join(cwd, '.mcp.json')) ||
+      [
+        settings.hooks,
+        hooksConfig?.projectHooks,
+        hooksConfig?.userHooks,
+        hooksConfig?.systemHooks,
+        settings.mcpServers,
+        sessionMcpServers,
+      ].some((value) => Object.keys(value ?? {}).length > 0))
+  ) {
+    await materializeLazyWorktree(workingDir);
   }
 
   const fileService = provisionalWorkspace
