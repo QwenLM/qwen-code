@@ -28,6 +28,8 @@ import type {
   DaemonInboxEvent,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { useDaemonTargetOptional } from '../../config/daemon-target';
+import { useOptionalDaemonWorkspace } from '../../daemon/workspace/DaemonWorkspaceProvider';
 import { Button } from '../ui/button';
 import { groupInboxCases } from './inbox-case-groups';
 import {
@@ -258,7 +260,10 @@ export function InboxScheduler({
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.scheduler.${key}`);
   const wakeMap = useCaseWakeMap();
-  const preferenceState = usePreferenceStoreState(open);
+  const daemonTarget = useDaemonTargetOptional();
+  const daemonWorkspace = useOptionalDaemonWorkspace();
+  const daemonOrigin = daemonTarget?.activeOrigin ?? daemonWorkspace?.baseUrl;
+  const preferenceState = usePreferenceStoreState(open, daemonOrigin);
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
@@ -679,14 +684,17 @@ export function InboxScheduler({
                 snapshot ?? fallbackEvents,
               );
               if (!eventKind) return;
-              recordPreferenceApproval({
-                workspaceId: trackedApproval.item.workspaceId,
-                caseId: trackedApproval.item.id,
-                decisionId: trackedApproval.proposal.id,
-                action: trackedApproval.proposal.action,
-                playbookId: trackedApproval.proposal.playbookId,
-                eventKind,
-              });
+              recordPreferenceApproval(
+                {
+                  workspaceId: trackedApproval.item.workspaceId,
+                  caseId: trackedApproval.item.id,
+                  decisionId: trackedApproval.proposal.id,
+                  action: trackedApproval.proposal.action,
+                  playbookId: trackedApproval.proposal.playbookId,
+                  eventKind,
+                },
+                daemonOrigin,
+              );
             });
           }
           if (!signal.aborted) await load(signal, filter, selected);
@@ -1152,7 +1160,13 @@ export function InboxScheduler({
                       onOpen(true);
                       setEditing(true);
                     }}
-                    onDismiss={dismissPreferenceSuggestion}
+                    onDismiss={(patternKey) =>
+                      dismissPreferenceSuggestion(
+                        patternKey,
+                        Date.now(),
+                        daemonOrigin,
+                      )
+                    }
                   />
                 )}
               {bucket === 'decisions' ? (

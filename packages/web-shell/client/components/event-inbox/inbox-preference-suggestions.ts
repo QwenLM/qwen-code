@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type {
   DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
@@ -18,6 +18,19 @@ export const INBOX_PREFERENCE_SIGNALS_CHANGED_EVENT =
 export const MAX_PREFERENCE_EVENTS = 200;
 export const MAX_DISMISSED_PATTERNS = 100;
 export const MIN_PREFERENCE_APPROVALS = 3;
+
+export function preferenceStorageKey(daemonOrigin?: string): string {
+  const trimmed = daemonOrigin?.trim();
+  if (!trimmed) return PREFERENCE_SIGNALS_STORAGE_KEY;
+  let normalized = trimmed;
+  try {
+    const origin = new URL(trimmed).origin;
+    if (origin && origin !== 'null') normalized = origin;
+  } catch {
+    // Non-URL scopes stay as explicit labels.
+  }
+  return `${PREFERENCE_SIGNALS_STORAGE_KEY}:${encodeURIComponent(normalized)}`;
+}
 
 const STORAGE_VERSION = 1;
 const MAX_ID_LENGTH = 512;
@@ -129,14 +142,34 @@ const EMPTY_PREFERENCE_STORE_STATE: PreferenceStoreState = Object.freeze({
   dismissed: Object.freeze([]),
 });
 
-let cachedRaw: string | null | undefined = undefined;
-let cachedSnapshot: PreferenceStoreState = EMPTY_PREFERENCE_STORE_STATE;
-let memoryFallback: {
-  storageRef: Storage | undefined;
-  baseRaw: string | null | undefined;
-} | null = null;
+interface PreferenceScopeState {
+  storageKey: string;
+  cachedRaw: string | null | undefined;
+  cachedSnapshot: PreferenceStoreState;
+  memoryFallback: {
+    storageRef: Storage | undefined;
+    baseRaw: string | null | undefined;
+  } | null;
+  subscriberCount: number;
+}
+
+const scopeStates = new Map<string, PreferenceScopeState>();
 let dispatchingInternal = false;
-let subscriberCount = 0;
+
+function getScopeState(storageKey: string): PreferenceScopeState {
+  let scope = scopeStates.get(storageKey);
+  if (!scope) {
+    scope = {
+      storageKey,
+      cachedRaw: undefined,
+      cachedSnapshot: EMPTY_PREFERENCE_STORE_STATE,
+      memoryFallback: null,
+      subscriberCount: 0,
+    };
+    scopeStates.set(storageKey, scope);
+  }
+  return scope;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -401,7 +434,10 @@ function getLocalStorage(): Storage | undefined {
   }
 }
 
-function readRawFromStorage(storage: Storage | undefined): {
+function readRawFromStorage(
+  storage: Storage | undefined,
+  storageKey: string,
+): {
   ok: boolean;
   raw: string | null;
 } {
@@ -409,47 +445,49 @@ function readRawFromStorage(storage: Storage | undefined): {
   try {
     return {
       ok: true,
-      raw: storage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY),
+      raw: storage.getItem(storageKey),
     };
   } catch {
     return { ok: false, raw: null };
   }
 }
 
-function syncPreferenceStoreCache(): PreferenceStoreState {
-  if (typeof window === 'undefined') return cachedSnapshot;
+function syncPreferenceStoreCache(storageKey: string): PreferenceStoreState {
+  const scope = getScopeState(storageKey);
+  if (typeof window === 'undefined') return scope.cachedSnapshot;
   const storage = getLocalStorage();
-  const read = readRawFromStorage(storage);
+  const read = readRawFromStorage(storage, storageKey);
 
-  if (memoryFallback) {
-    if (!read.ok) return cachedSnapshot;
+  if (scope.memoryFallback) {
+    if (!read.ok) return scope.cachedSnapshot;
     if (
-      memoryFallback.storageRef === storage &&
-      read.raw === memoryFallback.baseRaw
+      scope.memoryFallback.storageRef === storage &&
+      read.raw === scope.memoryFallback.baseRaw
     ) {
-      return cachedSnapshot;
+      return scope.cachedSnapshot;
     }
-    memoryFallback = null;
-    cachedRaw = undefined;
+    scope.memoryFallback = null;
+    scope.cachedRaw = undefined;
   }
 
-  if (!read.ok) return cachedSnapshot;
-  if (read.raw === cachedRaw) return cachedSnapshot;
+  if (!read.ok) return scope.cachedSnapshot;
+  if (read.raw === scope.cachedRaw) return scope.cachedSnapshot;
 
-  cachedRaw = read.raw;
-  cachedSnapshot = parseStoreState(read.raw);
-  return cachedSnapshot;
+  scope.cachedRaw = read.raw;
+  scope.cachedSnapshot = parseStoreState(read.raw);
+  return scope.cachedSnapshot;
 }
 
-function getPreferenceStoreSnapshot(): PreferenceStoreState {
+function getPreferenceStoreSnapshot(storageKey: string): PreferenceStoreState {
+  const scope = getScopeState(storageKey);
   if (
     typeof window === 'undefined' ||
-    memoryFallback !== null ||
-    cachedRaw !== undefined
+    scope.memoryFallback !== null ||
+    scope.cachedRaw !== undefined
   ) {
-    return cachedSnapshot;
+    return scope.cachedSnapshot;
   }
-  return syncPreferenceStoreCache();
+  return syncPreferenceStoreCache(storageKey);
 }
 
 function getServerPreferenceStoreSnapshot(): PreferenceStoreState {
@@ -457,13 +495,15 @@ function getServerPreferenceStoreSnapshot(): PreferenceStoreState {
 }
 
 function writePreferenceStoreState(
+  storageKey: string,
   events: PreferenceApprovalEvent[],
   dismissed: PreferenceDismissedPattern[],
 ): void {
+  const scope = getScopeState(storageKey);
   const prunedEvents = pruneEvents(events);
   const prunedDismissed = pruneDismissed(dismissed);
   const nextSnapshot = freezeState(prunedEvents, prunedDismissed);
-  cachedSnapshot = nextSnapshot;
+  scope.cachedSnapshot = nextSnapshot;
 
   if (typeof window === 'undefined') return;
 
@@ -474,8 +514,8 @@ function writePreferenceStoreState(
   if (storage) {
     try {
       if (isEmpty) {
-        storage.removeItem(PREFERENCE_SIGNALS_STORAGE_KEY);
-        cachedRaw = null;
+        storage.removeItem(storageKey);
+        scope.cachedRaw = null;
       } else {
         const payload: StoredPreferencePayload = {
           version: STORAGE_VERSION,
@@ -483,10 +523,10 @@ function writePreferenceStoreState(
           dismissed: prunedDismissed,
         };
         const serialized = JSON.stringify(payload);
-        storage.setItem(PREFERENCE_SIGNALS_STORAGE_KEY, serialized);
-        cachedRaw = serialized;
+        storage.setItem(storageKey, serialized);
+        scope.cachedRaw = serialized;
       }
-      memoryFallback = null;
+      scope.memoryFallback = null;
       persisted = true;
     } catch {
       persisted = false;
@@ -494,12 +534,12 @@ function writePreferenceStoreState(
   }
 
   if (!persisted) {
-    const base = readRawFromStorage(storage);
-    memoryFallback = {
+    const base = readRawFromStorage(storage, storageKey);
+    scope.memoryFallback = {
       storageRef: storage,
       baseRaw: base.ok ? base.raw : undefined,
     };
-    cachedRaw = undefined;
+    scope.cachedRaw = undefined;
   }
 
   dispatchingInternal = true;
@@ -512,44 +552,51 @@ function writePreferenceStoreState(
 
 export function recordPreferenceApproval(
   input: PreferenceApprovalInput,
+  daemonOrigin?: string,
 ): boolean {
   const normalized = normalizeApprovalEvent(input, Date.now());
   if (!normalized) return false;
 
-  const current = syncPreferenceStoreCache();
+  const storageKey = preferenceStorageKey(daemonOrigin);
+  const current = syncPreferenceStoreCache(storageKey);
   if (current.events.some((event) => event.dedupKey === normalized.dedupKey)) {
     return false;
   }
 
   const nextEvents = [...current.events.map(cloneEvent), normalized];
   const nextDismissed = current.dismissed.map(cloneDismissed);
-  writePreferenceStoreState(nextEvents, nextDismissed);
+  writePreferenceStoreState(storageKey, nextEvents, nextDismissed);
   return true;
 }
 
 export function dismissPreferenceSuggestion(
   patternKey: string,
   now = Date.now(),
+  daemonOrigin?: string,
 ): boolean {
   const normalizedKey = normalizeId(patternKey, MAX_PATTERN_KEY_LENGTH);
   if (!normalizedKey) return false;
   const dismissedAt = isValidTimestamp(now) ? now : Date.now();
 
-  const current = syncPreferenceStoreCache();
+  const storageKey = preferenceStorageKey(daemonOrigin);
+  const current = syncPreferenceStoreCache(storageKey);
   const nextEvents = current.events.map(cloneEvent);
   const nextDismissed = current.dismissed
     .filter((entry) => entry.patternKey !== normalizedKey)
     .map(cloneDismissed);
   nextDismissed.push({ patternKey: normalizedKey, dismissedAt });
-  writePreferenceStoreState(nextEvents, nextDismissed);
+  writePreferenceStoreState(storageKey, nextEvents, nextDismissed);
   return true;
 }
 
-export function clearDismissedPreferenceSuggestions(): void {
-  const current = syncPreferenceStoreCache();
+export function clearDismissedPreferenceSuggestions(
+  daemonOrigin?: string,
+): void {
+  const storageKey = preferenceStorageKey(daemonOrigin);
+  const current = syncPreferenceStoreCache(storageKey);
   if (current.dismissed.length === 0) return;
   const nextEvents = current.events.map(cloneEvent);
-  writePreferenceStoreState(nextEvents, []);
+  writePreferenceStoreState(storageKey, nextEvents, []);
 }
 
 function isPatternCoveredByEnabledPolicy(
@@ -590,6 +637,7 @@ function isPatternCoveredByEnabledPolicy(
 export function derivePreferenceSuggestions(
   settings: DaemonInboxAgentSettings | undefined,
   state?: PreferenceStoreState,
+  daemonOrigin?: string,
 ): InboxPreferenceSuggestion[] {
   if (
     !settings ||
@@ -600,7 +648,8 @@ export function derivePreferenceSuggestions(
   }
 
   const policies = Array.isArray(settings.policies) ? settings.policies : [];
-  const source = state ?? syncPreferenceStoreCache();
+  const source =
+    state ?? syncPreferenceStoreCache(preferenceStorageKey(daemonOrigin));
   const authorizedWorkspaces = new Set(settings.workspaceIds);
   const dismissedKeys = new Set<string>();
   for (const entry of source.dismissed) {
@@ -774,37 +823,41 @@ export function buildDraftPolicyFromSuggestion(
   };
 }
 
-function subscribePreferenceStore(listener: () => void): () => void {
+function subscribePreferenceStore(
+  storageKey: string,
+  listener: () => void,
+): () => void {
   if (typeof window === 'undefined') return () => {};
-  if (subscriberCount === 0 && memoryFallback === null) {
-    const prev = cachedSnapshot;
-    cachedRaw = undefined;
-    if (syncPreferenceStoreCache() !== prev) listener();
+  const scope = getScopeState(storageKey);
+  if (scope.subscriberCount === 0 && scope.memoryFallback === null) {
+    const prev = scope.cachedSnapshot;
+    scope.cachedRaw = undefined;
+    if (syncPreferenceStoreCache(storageKey) !== prev) listener();
   }
-  subscriberCount += 1;
+  scope.subscriberCount += 1;
 
   const onChange = () => {
-    if (!dispatchingInternal && memoryFallback === null) {
-      cachedRaw = undefined;
-      syncPreferenceStoreCache();
+    if (!dispatchingInternal && scope.memoryFallback === null) {
+      scope.cachedRaw = undefined;
+      syncPreferenceStoreCache(storageKey);
     }
     listener();
   };
 
   const onStorage = (event: StorageEvent) => {
-    if (event.key !== null && event.key !== PREFERENCE_SIGNALS_STORAGE_KEY) {
+    if (event.key !== null && event.key !== storageKey) {
       return;
     }
-    memoryFallback = null;
-    cachedRaw = undefined;
-    syncPreferenceStoreCache();
+    scope.memoryFallback = null;
+    scope.cachedRaw = undefined;
+    syncPreferenceStoreCache(storageKey);
     listener();
   };
 
   window.addEventListener(INBOX_PREFERENCE_SIGNALS_CHANGED_EVENT, onChange);
   window.addEventListener('storage', onStorage);
   return () => {
-    subscriberCount = Math.max(0, subscriberCount - 1);
+    scope.subscriberCount = Math.max(0, scope.subscriberCount - 1);
     window.removeEventListener(
       INBOX_PREFERENCE_SIGNALS_CHANGED_EVENT,
       onChange,
@@ -817,10 +870,28 @@ function subscribeNoop(): () => void {
   return () => {};
 }
 
-export function usePreferenceStoreState(enabled = true): PreferenceStoreState {
+export function usePreferenceStoreState(
+  enabled = true,
+  daemonOrigin?: string,
+): PreferenceStoreState {
+  const storageKey = preferenceStorageKey(daemonOrigin);
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      enabled
+        ? subscribePreferenceStore(storageKey, listener)
+        : subscribeNoop(),
+    [enabled, storageKey],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      enabled
+        ? getPreferenceStoreSnapshot(storageKey)
+        : getServerPreferenceStoreSnapshot(),
+    [enabled, storageKey],
+  );
   return useSyncExternalStore(
-    enabled ? subscribePreferenceStore : subscribeNoop,
-    enabled ? getPreferenceStoreSnapshot : getServerPreferenceStoreSnapshot,
+    subscribe,
+    getSnapshot,
     getServerPreferenceStoreSnapshot,
   );
 }
