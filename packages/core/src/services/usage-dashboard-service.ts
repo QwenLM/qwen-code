@@ -20,9 +20,24 @@ import {
   withTranscriptScope,
   type TimeRange,
   type TranscriptScope,
+  type UsageHistoryScanProgress,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import {
+  createMultiRootScanProgressTracker,
+  type UsageDashboardProgress,
+  type UsageDashboardProgressStage,
+} from './usage-dashboard-progress.js';
+
+export type { UsageDashboardProgress, UsageDashboardProgressStage };
+import {
+  canonicalizeWorktreePersistedRecords,
+  hasProjectOrWorktreeTranscriptInRoot,
+  worktreeAncestorProjects,
+} from './usage-worktree-paths.js';
+import {
+  clearTokenUsageCache,
+  copyLedgerMonths,
   getTokenUsageExecutionRecords,
   getTokenUsageSessionIds,
   getTokenUsageUnidentifiedSessionIds,
@@ -44,6 +59,9 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { Storage } from '../config/storage.js';
 import { SessionService } from './sessionService.js';
 import { outputIncludesThoughts } from '../telemetry/gen-ai-usage.js';
+import { aggregateHourly, type UsageHourly } from './usage-hourly.js';
+
+export type { UsageHourly } from './usage-hourly.js';
 
 const debugLogger = createDebugLogger('USAGE_DASHBOARD');
 
@@ -145,6 +163,7 @@ export interface UsageDashboard {
   range: TimeRange;
   /** Explicit local day selected instead of the default today. */
   date?: string;
+  hourly?: UsageHourly;
   summary: UsageDashboardTotals;
   /** Per-model token share for the range, sorted by tokens desc. */
   models: UsageModelShare[];
@@ -985,18 +1004,32 @@ function ledgerCoversModel(
       if (transcripts && transcripts.size > 1) return false;
       if (record.runScoped === true || record.transcriptRebuild === true) {
         try {
-          const serviceKey = `${scope.root}\0${record.project}`;
-          let sessionService = sessionServices?.get(serviceKey);
-          if (!sessionService) {
-            sessionService = new SessionService(record.project, {
-              runtimeBaseDir: scope.root,
-            });
-            sessionServices?.set(serviceKey, sessionService);
-          }
-          const expectedTranscript = sessionService.getSessionTranscriptPath(
-            record.sessionId,
-          );
-          if (transcripts?.size !== 1 || !transcripts.has(expectedTranscript)) {
+          const matchesProjectTranscript = (project: string): boolean => {
+            const serviceKey = `${scope.root}\0${project}`;
+            let sessionService = sessionServices?.get(serviceKey);
+            if (!sessionService) {
+              sessionService = new SessionService(project, {
+                runtimeBaseDir: scope.root,
+              });
+              sessionServices?.set(serviceKey, sessionService);
+            }
+            const activePath = sessionService.getSessionTranscriptPath(
+              record.sessionId,
+            );
+            if (transcripts?.has(activePath)) return true;
+            const archivedPath = path.join(
+              sessionService.getChatsDirForArchiveState('archived'),
+              `${record.sessionId}.jsonl`,
+            );
+            return transcripts?.has(archivedPath) === true;
+          };
+          if (
+            transcripts?.size !== 1 ||
+            (!matchesProjectTranscript(record.project) &&
+              !worktreeAncestorProjects(record.project).some(
+                matchesProjectTranscript,
+              ))
+          ) {
             return false;
           }
         } catch {
@@ -1265,6 +1298,11 @@ function dayTokens(byModel: Map<string, TokenUsageDayModelTotals>): {
   return { tokens, input, cached };
 }
 
+/** Clamp a cached-token share to the 0..1 range promised by the dashboard contract. */
+function clampCacheReadRate(rate: number): number {
+  return Math.max(0, Math.min(1, rate));
+}
+
 function buildHeatmap(
   table: UsageDayModelTable,
   startKey: string,
@@ -1274,7 +1312,10 @@ function buildHeatmap(
   for (const [day, byModel] of table) {
     if (day < startKey || day > endKey) continue;
     const { tokens, input, cached } = dayTokens(byModel);
-    heatmap[day] = { tokens, cacheReadRate: input > 0 ? cached / input : 0 };
+    heatmap[day] = {
+      tokens,
+      cacheReadRate: input > 0 ? clampCacheReadRate(cached / input) : 0,
+    };
   }
   return heatmap;
 }
@@ -1514,14 +1555,18 @@ export function buildUsageDashboard(
     toolCalls: report.tools.totalCalls,
     linesAdded: report.files.linesAdded,
     linesRemoved: report.files.linesRemoved,
-    cacheReadRate: inputTokens > 0 ? cachedTokens / inputTokens : 0,
+    cacheReadRate:
+      inputTokens > 0 ? clampCacheReadRate(cachedTokens / inputTokens) : 0,
   };
 
   const models: UsageModelShare[] = [...windowModels]
     .map(([model, m]) => ({
       model,
       totalTokens: modelTokens(m),
-      cacheReadRate: m.inputTokens > 0 ? m.cachedTokens / m.inputTokens : 0,
+      cacheReadRate:
+        m.inputTokens > 0
+          ? clampCacheReadRate(m.cachedTokens / m.inputTokens)
+          : 0,
       share: totalTokens > 0 ? modelTokens(m) / totalTokens : 0,
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
@@ -1603,9 +1648,13 @@ export async function loadLedgerOrEmpty(
     debugLogger.warn(
       `usage ledger unreadable, falling back to session-record attribution: ${error}`,
     );
-    return new Map();
+    const empty: TokenUsageDailyByModel = new Map();
+    unreadableLedgers.add(empty);
+    return empty;
   }
 }
+
+const unreadableLedgers = new WeakSet<TokenUsageDailyByModel>();
 
 function collectLedgerRequiredExecutionIdSessions(
   ledgers: Iterable<TokenUsageDailyByModel>,
@@ -1645,7 +1694,7 @@ function trimDashboardCompletedMonthCache(rootCount: number): void {
 
 /** Test-only: clear cached completed-month ledger aggregates between cases. */
 export function _resetDashboardCompletedMonthCacheForTest(): void {
-  dashboardCompletedMonthCache.clear();
+  clearTokenUsageCache(dashboardCompletedMonthCache);
 }
 
 export interface LoadUsageDashboardSourcesOptions {
@@ -1655,6 +1704,8 @@ export interface LoadUsageDashboardSourcesOptions {
    * request critical path.
    */
   persistCacheInBackground?: boolean;
+  /** Optional progress callback invoked across history, ledgers, discovery, and scanning. */
+  onProgress?: (progress: UsageDashboardProgress) => void;
 }
 
 /**
@@ -1675,7 +1726,9 @@ export async function loadUsageDashboardSources(
   const sinceLocalDate = localDateKey(readAt - LEDGER_WINDOW_DAYS * MS_PER_DAY);
   const completedMonthCache = dashboardCompletedMonthCache;
   const persistCacheInBackground = options?.persistCacheInBackground ?? false;
+  const onProgress = options?.onProgress;
   if (!ledgerRuntimeBaseDirs) {
+    onProgress?.({ stage: 'ledgers', completedRoots: 0, totalRoots: 1 });
     let ledgerDaily: TokenUsageDailyByModel;
     try {
       ledgerDaily = await loadLedgerOrEmpty(
@@ -1685,6 +1738,10 @@ export async function loadUsageDashboardSources(
     } finally {
       trimDashboardCompletedMonthCache(1);
     }
+    onProgress?.({ stage: 'ledgers', completedRoots: 1, totalRoots: 1 });
+    const scanTracker = onProgress
+      ? createMultiRootScanProgressTracker(1, onProgress)
+      : undefined;
     const requiredExecutionIdSessions =
       collectLedgerRequiredExecutionIdSessions([ledgerDaily]);
     const records = await loadUsageHistoryWithLive({
@@ -1692,7 +1749,11 @@ export async function loadUsageDashboardSources(
       omitUnneededExecutionIds: true,
       requiredExecutionIdSessions,
       persistCacheInBackground,
+      onProgress: scanTracker
+        ? (p) => scanTracker.onRootProgress(0, p)
+        : undefined,
     });
+    scanTracker?.markRootDone(0);
     setLedgerTranscriptScope(ledgerDaily, getTranscriptScope(records));
     return { records, ledgerDaily };
   }
@@ -1734,6 +1795,8 @@ export async function loadUsageDashboardSources(
     rootsByIdentity.set(key, representative);
   }
   const historyRoots = [...new Set(rootsByInput.values())];
+  const totalRoots = historyRoots.length;
+  onProgress?.({ stage: 'history', totalRoots });
   const uniqueLedgerRoots = new Set(
     ledgerRoots.map((root) => rootsByInput.get(root)!),
   );
@@ -1744,8 +1807,15 @@ export async function loadUsageDashboardSources(
   );
   if (historyRoots.length === 1) {
     // Only one history root exists (canonicalGlobalRoot), so every persisted
-    // record resolves to it without stat-ing thousands of transcript paths.
-    recordsByRoot.get(canonicalGlobalRoot)!.push(...persisted);
+    // record resolves to it without stat-ing non-worktree transcript paths.
+    recordsByRoot
+      .get(canonicalGlobalRoot)!
+      .push(
+        ...(await canonicalizeWorktreePersistedRecords(
+          persisted,
+          canonicalGlobalRoot,
+        )),
+      );
   } else {
     const candidatesByRecording = new Map<string, Set<string>>();
     const uniqueRecordings: Array<{
@@ -1764,19 +1834,6 @@ export async function loadUsageDashboardSources(
         });
       }
     }
-    const sessionServicesByRootAndProject = new Map<string, SessionService>();
-    const getSessionService = (
-      project: string,
-      root: string,
-    ): SessionService => {
-      const serviceKey = `${root}\0${project}`;
-      let service = sessionServicesByRootAndProject.get(serviceKey);
-      if (!service) {
-        service = new SessionService(project, { runtimeBaseDir: root });
-        sessionServicesByRootAndProject.set(serviceKey, service);
-      }
-      return service;
-    };
     let nextRecordingIndex = 0;
     const workerCount = Math.min(
       ROOT_ASSIGNMENT_STAT_CONCURRENCY,
@@ -1788,17 +1845,15 @@ export async function loadUsageDashboardSources(
           const recording = uniqueRecordings[nextRecordingIndex++]!;
           const candidates = candidatesByRecording.get(recording.key)!;
           for (const root of historyRoots) {
-            try {
-              const transcript = getSessionService(
+            if (
+              await hasProjectOrWorktreeTranscriptInRoot(
+                recording.sessionId,
                 recording.project,
                 root,
-              ).getSessionTranscriptPath(recording.sessionId);
-              if ((await fs.promises.stat(transcript)).isFile()) {
-                candidates.add(root);
-                if (candidates.size > 1) break;
-              }
-            } catch {
-              // Missing or stale paths cannot assign a durable record to a root.
+              )
+            ) {
+              candidates.add(root);
+              if (candidates.size > 1) break;
             }
           }
         }
@@ -1811,9 +1866,20 @@ export async function loadUsageDashboardSources(
         candidates.size === 1 ? [...candidates][0]! : canonicalGlobalRoot;
       recordsByRoot.get(owner)!.push(record);
     }
+    await Promise.all(
+      historyRoots.map(async (root) => {
+        const normalized = await canonicalizeWorktreePersistedRecords(
+          recordsByRoot.get(root)!,
+          root,
+        );
+        recordsByRoot.set(root, normalized);
+      }),
+    );
   }
 
   const ledgerDailyByRoot = new Map<string, TokenUsageDailyByModel>();
+  let completedLedgers = 0;
+  onProgress?.({ stage: 'ledgers', completedRoots: 0, totalRoots });
   try {
     await Promise.all(
       historyRoots.map(async (root) => {
@@ -1823,6 +1889,14 @@ export async function loadUsageDashboardSources(
             )
           : new Map();
         ledgerDailyByRoot.set(root, ledgerDaily);
+        if (onProgress) {
+          completedLedgers += 1;
+          onProgress({
+            stage: 'ledgers',
+            completedRoots: completedLedgers,
+            totalRoots,
+          });
+        }
       }),
     );
   } finally {
@@ -1836,6 +1910,7 @@ export async function loadUsageDashboardSources(
   const loadRootScope = async (
     root: string,
     requiredSessions: ReadonlySet<string>,
+    onRootScanProgress?: (progress: UsageHistoryScanProgress) => void,
   ): Promise<UsageDashboardSources> => {
     const futureRecords = recordsByRoot
       .get(root)!
@@ -1875,12 +1950,14 @@ export async function loadUsageDashboardSources(
     const rebuiltRecords = await loadUsageHistoryWithLive({
       qwenHomeDir: root,
       persistedRecords: recordsByRoot.get(root),
+      persistedRecordsCanonicalized: true,
       includePersistedRecords: false,
       hasPersistedHistory: persisted.length > 0,
       readAt,
       omitUnneededExecutionIds: true,
       requiredExecutionIdSessions: requiredSessions,
       persistCacheInBackground,
+      onProgress: onRootScanProgress,
     });
     const ledgerDaily = ledgerDailyByRoot.get(root)!;
     const inputRecords = [...rebuiltRecords, ...endedDurableRecords];
@@ -1912,10 +1989,21 @@ export async function loadUsageDashboardSources(
     return { records, ledgerDaily };
   };
 
+  const scanTracker = onProgress
+    ? createMultiRootScanProgressTracker(totalRoots, onProgress)
+    : undefined;
   let runtimeScopes = await Promise.all(
-    historyRoots.map((root) =>
-      loadRootScope(root, requiredExecutionIdSessions),
-    ),
+    historyRoots.map(async (root, rootIndex) => {
+      const scope = await loadRootScope(
+        root,
+        requiredExecutionIdSessions,
+        scanTracker
+          ? (p) => scanTracker.onRootProgress(rootIndex, p)
+          : undefined,
+      );
+      scanTracker?.markRootDone(rootIndex);
+      return scope;
+    }),
   );
   if (historyRoots.length > 1) {
     const rootsBySessionId = new Map<string, Set<number>>();
@@ -1966,6 +2054,9 @@ export async function loadUsageDashboardSources(
   }
   const deduplicatedScopes = deduplicateScopedLedgers(runtimeScopes);
   const ledgerDaily: TokenUsageDailyByModel = new Map();
+  if (runtimeScopes.some((scope) => unreadableLedgers.has(scope.ledgerDaily))) {
+    unreadableLedgers.add(ledgerDaily);
+  }
   for (const scope of deduplicatedScopes) {
     mergeTokenUsageSessionIds(ledgerDaily, scope.ledgerDaily);
     mergeLedgerExecutionEvidence(ledgerDaily, scope.ledgerDaily);
@@ -2005,6 +2096,20 @@ export async function loadUsageDashboardSources(
     ledgerDaily,
     runtimeScopes: deduplicatedScopes,
   };
+}
+
+export async function loadUsageHourly(
+  sources: UsageDashboardSources,
+  dashboard: UsageDashboard,
+): Promise<UsageHourly> {
+  const result = await aggregateHourly(
+    sources,
+    dashboard,
+    localDateKey,
+    scopedLedgerFingerprint,
+  );
+  if (unreadableLedgers.has(sources.ledgerDaily)) result.partial = true;
+  return result;
 }
 
 function scopedLedgerFingerprint(record: TokenUsageRecord): string | undefined {
@@ -2138,6 +2243,7 @@ function deduplicateScopedLedgers(
   return scopes.map((scope) => {
     const deduplicated: TokenUsageDailyByModel = new Map();
     mergeLedgerExecutionEvidence(deduplicated, scope.ledgerDaily);
+    copyLedgerMonths(scope.ledgerDaily, deduplicated);
     for (const [day, models] of scope.ledgerDaily) {
       const dayModels = new Map<string, TokenUsageDayModelTotals>();
       deduplicated.set(day, dayModels);

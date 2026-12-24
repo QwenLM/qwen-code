@@ -7760,7 +7760,7 @@ describe('runNonInteractive', () => {
       label: 'a call denied for approval',
       approvalRequired: true as const,
       reason:
-        'Qwen Code requires permission to use "run_shell_command", but that permission was declined (non-interactive mode cannot prompt for confirmation).',
+        'Tool "run_shell_command" was not run: it needs the user\'s confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.',
       expected: 'use the -y flag (YOLO mode)',
       unexpected: 'was not run',
     },
@@ -8685,7 +8685,7 @@ describe('runNonInteractive', () => {
     },
   );
 
-  describe('event-bus agent loop opt-in', () => {
+  describe('event-bus agent loop', () => {
     const answerStream = () =>
       createStreamFromEvents([
         { type: LlmEventType.Content, value: 'Answer' },
@@ -8695,42 +8695,23 @@ describe('runNonInteractive', () => {
         },
       ]);
 
-    it.each([false, true])(
-      'runs the shared loop on the bus only when the flag is on (bus=%s)',
-      async (bus) => {
-        setupMetricsMock();
-        Object.assign(mockConfig, {
-          isEventBusAgentLoopEnabled: vi.fn(() => bus),
-        });
-        // Execution marker: the bus path publishes loop events, the
-        // procedural shared loop never touches the bus.
-        const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
-        mockLlmClient.sendMessageStream.mockReturnValueOnce(answerStream());
+    it('runs the shared loop on the event bus', async () => {
+      setupMetricsMock();
+      // Execution marker: the loop publishes its events on the bus.
+      const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(answerStream());
 
-        await expect(
-          runNonInteractive(mockConfig, mockSettings, 'Hello', 'prompt-bus'),
-        ).resolves.toBe(0);
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'Hello', 'prompt-bus'),
+      ).resolves.toBe(0);
 
-        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
-        // Headless must resolve the bus switch for the 'headless' surface.
-        expect(
-          (
-            mockConfig as unknown as {
-              isEventBusAgentLoopEnabled: ReturnType<typeof vi.fn>;
-            }
-          ).isEventBusAgentLoopEnabled,
-        ).toHaveBeenCalledWith('headless');
-        if (bus) {
-          expect(publishSpy).toHaveBeenCalled();
-        } else {
-          expect(publishSpy).not.toHaveBeenCalled();
-        }
-        const stdout = processStdoutSpy.mock.calls
-          .map(([chunk]) => String(chunk))
-          .join('');
-        expect(stdout).toContain('Answer');
-      },
-    );
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+      expect(publishSpy).toHaveBeenCalled();
+      const stdout = processStdoutSpy.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join('');
+      expect(stdout).toContain('Answer');
+    });
 
     it.each(STREAMING_DISPATCH_GATE_ROWS)(
       '$label',
@@ -9809,7 +9790,6 @@ describe('runNonInteractive', () => {
     async (disabled) => {
       setupMetricsMock();
       const fireStopFailureEvent = mockStopFailureHook();
-      mockConfig.isEventBusAgentLoopEnabled = () => true;
       mockConfig.getDisableAllHooks = () => disabled;
       const failure = new UnauthorizedError('Token expired');
       mockLlmClient.sendMessageStream.mockImplementation(() => {

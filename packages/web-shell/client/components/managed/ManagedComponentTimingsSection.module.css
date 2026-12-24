@@ -1,0 +1,380 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.metaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.scopeTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  font-family: ui-monospace, monospace;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.refreshButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  cursor: pointer;
+}
+
+.refreshButton:hover:not(:disabled),
+.refreshButton:focus-visible {
+  background: var(--muted);
+}
+
+.refreshButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+}
+
+.noticeIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.warningNotice {
+  background: var(
+    --warning-bg,
+    color-mix(in srgb, var(--warning-color) 12%, var(--card))
+  );
+  color: var(--warning-color);
+}
+
+.errorBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--destructive);
+  border-radius: 8px;
+  color: var(--destructive);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.retryButton {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 6px;
+  background: var(--destructive);
+  color: var(--primary-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  cursor: pointer;
+}
+
+.statusMessage {
+  margin: 0;
+  padding: 12px 4px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.blockHeading {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+}
+
+.rowList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.rowItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.rowItem:last-child {
+  border-bottom: none;
+}
+
+.rowTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rowEnd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rowMetricPrimary {
+  font-family: ui-monospace, monospace;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.rowSubMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  min-width: 0;
+}
+
+.groupName {
+  font-weight: 600;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: ui-monospace, monospace;
+}
+
+.errorCount {
+  color: var(--error-color, var(--destructive));
+  font-weight: 600;
+}
+
+.phaseList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  white-space: normal;
+}
+
+.phaseChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-family: ui-monospace, monospace;
+}
+
+.spanCell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+
+.routeCell {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+}
+
+.turnIdText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+}
+
+.outcomeBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.outcomeBadge[data-tone='ok'] {
+  background: var(
+    --success-bg,
+    color-mix(in srgb, var(--success-color) 14%, var(--card))
+  );
+  color: var(--success-color);
+}
+
+.outcomeBadge[data-tone='running'] {
+  background: var(
+    --warning-bg,
+    color-mix(in srgb, var(--warning-color) 14%, var(--card))
+  );
+  color: var(--warning-color);
+}
+
+.outcomeBadge[data-tone='error'] {
+  background: var(
+    --error-bg,
+    color-mix(in srgb, var(--error-color, var(--destructive)) 14%, var(--card))
+  );
+  color: var(--error-color, var(--destructive));
+}
+
+.traceCell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.traceIdCode {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, monospace;
+  color: var(--muted-foreground);
+}
+
+.iconAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.iconAction:hover,
+.iconAction:focus-visible {
+  background: var(--muted);
+}
+
+.iconAction[data-copy-state='copied'] {
+  border-color: var(--success-color);
+  color: var(--success-color);
+}
+
+.iconAction[data-copy-state='failed'] {
+  border-color: var(--error-color, var(--destructive));
+  color: var(--error-color, var(--destructive));
+}
+
+.copyFeedback {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.refreshButton:focus-visible,
+.retryButton:focus-visible,
+.iconAction:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
+}

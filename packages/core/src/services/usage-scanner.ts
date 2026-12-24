@@ -1114,6 +1114,7 @@ export function buildTranscriptSummaryFromRustData(
   projectKey: string | undefined,
   afterMs?: number,
   excludedRequestIds?: ReadonlySet<string>,
+  canonicalProject?: string,
 ): {
   sessionId: string;
   projectKey?: string;
@@ -1124,11 +1125,12 @@ export function buildTranscriptSummaryFromRustData(
   record: UsageSummaryRecord | null;
   supplements?: UsageSummaryRecord[];
 } {
+  const project = canonicalProject ?? data.cwd;
   const excludedRequestIdsKey =
     computeExcludedRequestIdsKey(excludedRequestIds);
   const supplements = buildSupplementsFromPostRunEvents(
     data.sessionId,
-    data.cwd,
+    project,
     data.postRunApiEvents,
     excludedRequestIds,
   );
@@ -1201,7 +1203,7 @@ export function buildTranscriptSummaryFromRustData(
     sessionId: data.sessionId,
     timestamp: endTime,
     startTime,
-    project: data.cwd,
+    project,
     durationMs: endTime - startTime,
     totalLatencyMs,
     models,
@@ -1269,9 +1271,15 @@ export interface RustUsageCandidate {
   readonly incrementalBase?: RustUsageIncrementalBase;
 }
 
+export interface RustUsageScanProgress {
+  readonly scannedFiles: number;
+  readonly totalFiles: number;
+}
+
 export interface SummarizeUsageTranscriptsOptions {
   readonly omitExecutionIds?: boolean;
   readonly completingDiscovery?: boolean;
+  readonly onProgress?: (progress: RustUsageScanProgress) => void;
 }
 
 export async function summarizeUsageTranscriptsWithRust(
@@ -1408,6 +1416,8 @@ export async function summarizeUsageTranscriptsWithRust(
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
     const results = new Map<string, RustUsageFileOutcome>();
+    const onScanProgress = options?.onProgress;
+    let resolvedCount = 0;
     let timedOut = false;
 
     const child =
@@ -1460,7 +1470,16 @@ export async function summarizeUsageTranscriptsWithRust(
 
     const stream = createSessionScanNdjsonMachine<RustUsageFileOutcome>({
       parseFrame: parseUsageFileFrame,
-      onRecord: (key, record) => results.set(key, record),
+      onRecord: (key, record) => {
+        results.set(key, record);
+        if (onScanProgress && record.status !== 'fallback') {
+          resolvedCount += 1;
+          onScanProgress({
+            scannedFiles: resolvedCount,
+            totalFiles: eligible.length,
+          });
+        }
+      },
       onViolation: failProtocol,
       seenKeys: new Set<string>(),
       isStopped: () => settled,
@@ -1539,6 +1558,14 @@ export interface RustUsageCachedFingerprint {
   readonly ctimeNs?: string;
 }
 
+export interface RustUsageDiscoveryProgress {
+  readonly phase: 'discovering' | 'scanning';
+  readonly scannedFiles: number;
+  readonly totalFiles?: number;
+  readonly cachedFiles: number;
+  readonly skippedFiles: number;
+}
+
 export interface RustUsageDiscoveryOptions {
   readonly projectsDir: string;
   readonly sinceMs?: number;
@@ -1550,6 +1577,7 @@ export interface RustUsageDiscoveryOptions {
   readonly afterMsByPath?: ReadonlyMap<string, number>;
   readonly cachedFingerprints?: ReadonlyMap<string, RustUsageCachedFingerprint>;
   readonly incrementalBases?: ReadonlyMap<string, RustUsageIncrementalBase>;
+  readonly onProgress?: (progress: RustUsageDiscoveryProgress) => void;
 }
 
 export interface RustUsageDiscoveredMeta {
@@ -1757,6 +1785,7 @@ export async function discoverAndSummarizeUsageWithRust(
     const dirErrors: Array<{ readonly dir: string; readonly error: string }> =
       [];
     let expectedDiscovered = -1;
+    let invalidPlanCount = 0;
     let timedOut = false;
 
     const child =
@@ -1809,6 +1838,8 @@ export async function discoverAndSummarizeUsageWithRust(
 
     type UsageDiscoverRecord =
       | { kind: 'dir_err'; dir: string; error: string }
+      | { kind: 'plan'; discovered: number; toScan: number }
+      | { kind: 'invalid_plan' }
       | { kind: 'entry'; idx: number; entry: RustUsageDiscoveredEntry };
 
     const parseDiscoverFrame = (
@@ -1843,6 +1874,31 @@ export async function discoverAndSummarizeUsageWithRust(
         }
         expectedDiscovered = discovered;
         return { kind: 'done' };
+      }
+      if (type === 'plan') {
+        const discovered = obj['discovered'];
+        const toScan = obj['toScan'];
+        const valid =
+          typeof discovered === 'number' &&
+          Number.isSafeInteger(discovered) &&
+          discovered >= 0 &&
+          typeof toScan === 'number' &&
+          Number.isSafeInteger(toScan) &&
+          toScan >= 0 &&
+          toScan <= discovered;
+        // A malformed plan frame only disables the exact denominator; it must
+        // never fail protocol and discard an otherwise healthy native pass.
+        return valid
+          ? {
+              kind: 'record',
+              key: 'plan',
+              record: { kind: 'plan', discovered, toScan },
+            }
+          : {
+              kind: 'record',
+              key: `invalid_plan:${invalidPlanCount++}`,
+              record: { kind: 'invalid_plan' },
+            };
       }
       if (type === 'dir_err') {
         if (typeof obj['dir'] !== 'string' || typeof obj['err'] !== 'string') {
@@ -1965,14 +2021,50 @@ export async function discoverAndSummarizeUsageWithRust(
       return undefined;
     };
 
+    const onDiscoveryProgress = options.onProgress;
+    let discoveredScanned = 0;
+    let discoveredCached = 0;
+    let discoveredSkipped = 0;
+    let plannedTotal: number | undefined;
+    let discoveryPhase: 'discovering' | 'scanning' = 'discovering';
+    const emitDiscoveryProgress = () =>
+      onDiscoveryProgress?.({
+        phase: discoveryPhase,
+        scannedFiles: discoveredScanned,
+        ...(plannedTotal !== undefined && { totalFiles: plannedTotal }),
+        cachedFiles: discoveredCached,
+        skippedFiles: discoveredSkipped,
+      });
     const stream = createSessionScanNdjsonMachine<UsageDiscoverRecord>({
       parseFrame: parseDiscoverFrame,
       onRecord: (_key, record) => {
         if (record.kind === 'dir_err') {
           dirErrors.push({ dir: record.dir, error: record.error });
-        } else {
-          entriesByIdx.set(record.idx, record.entry);
+          return;
         }
+        if (record.kind === 'plan') {
+          plannedTotal = record.toScan;
+          discoveryPhase = 'scanning';
+          emitDiscoveryProgress();
+          return;
+        }
+        if (record.kind === 'invalid_plan') {
+          return;
+        }
+        entriesByIdx.set(record.idx, record.entry);
+        if (!onDiscoveryProgress) return;
+        const { entry } = record;
+        if (entry.kind === 'scanned' && entry.outcome.status !== 'fallback') {
+          discoveryPhase = 'scanning';
+          discoveredScanned += 1;
+        } else if (entry.kind === 'unchanged') {
+          discoveredCached += 1;
+        } else if (entry.kind === 'old' || entry.kind === 'deferred') {
+          discoveredSkipped += 1;
+        } else {
+          return;
+        }
+        emitDiscoveryProgress();
       },
       onViolation: failProtocol,
       seenKeys: new Set<string>(),

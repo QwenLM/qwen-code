@@ -33,7 +33,7 @@
  * unknown update kinds remain ignored.
  *
  * Ext-method name constants are duplicated from
- * packages/acp-bridge/src/status.ts by design: qwen-live must not depend
+ * packages/acp-protocol/src/child/methods.ts by design: qwen-live must not depend
  * on acp-bridge or the channels packages.
  */
 
@@ -89,7 +89,7 @@ const KILL_GRACE_MS = 2_000;
 const MAX_PENDING_PROMPTS = 8;
 const DRAIN_BATCH = 10;
 
-// Duplicated from packages/acp-bridge/src/status.ts (see header note).
+// Duplicated from packages/acp-protocol/src/child/methods.ts (see header note).
 const DRAIN_MID_TURN_QUEUE_METHOD = 'craft/drainMidTurnQueue';
 const LIVE_CONVERSATION_METHOD = 'qwen/control/session/live-conversation';
 const SPEAK_TO_USER_METHOD = 'qwen/control/live/speak-to-user';
@@ -941,6 +941,13 @@ export class AcpAdaptor implements BackendAdaptor {
       resolve({ outcome: { outcome: 'cancelled' } });
       return;
     }
+    // A spoken "allow" cannot identify which answer the user wants.
+    const toolCall = params['toolCall'];
+    const meta = isRecord(toolCall) && toolCall['_meta'];
+    if (isRecord(meta) && meta['qwenInteractionKind'] === 'user_question') {
+      resolve({ outcome: { outcome: 'cancelled' } });
+      return;
+    }
     const rawOptions = Array.isArray(params['options'])
       ? params['options']
       : [];
@@ -990,12 +997,8 @@ export class AcpAdaptor implements BackendAdaptor {
         typeof sessionId === 'string'
           ? this.sessions.get(sessionId)
           : undefined;
-      if (!state) return { messages: [], hasQueuedPrompt: false };
-      const messages = state.steerQueue.splice(0, DRAIN_BATCH);
-      return {
-        messages,
-        hasQueuedPrompt: state.pendingPrompts.length > 0,
-      };
+      if (!state) return { messages: [] };
+      return { messages: state.steerQueue.splice(0, DRAIN_BATCH) };
     }
     if (method === SPEAK_TO_USER_METHOD) {
       const sessionId = params['callerSessionId'];

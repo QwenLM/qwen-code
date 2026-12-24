@@ -25,7 +25,7 @@ export interface WebShellModelPickerItemContext
   readonly rowElement: HTMLElement;
   /** True when the desktop picker provides the unified side hover card. */
   readonly hoverCardManaged?: boolean;
-  /** Localized current reasoning effort label for this model row when supported. */
+  /** Localized reasoning effort label, omitted when thinking is off. */
   readonly reasoningLabel?: string;
 }
 
@@ -54,6 +54,10 @@ export type WebShellModelPickerMount<TContext> = (
   | undefined;
 
 export interface WebShellModelPickerOptions {
+  /** Show Manage models in the picker footer and let the host open its own UI. */
+  readonly onManageModels?: (
+    context: Omit<WebShellModelPickerContext, 'overlayContainer'>,
+  ) => void;
   readonly mountHeader?: WebShellModelPickerMount<WebShellModelPickerContext>;
   readonly displayContentByModelId?: Readonly<
     Partial<

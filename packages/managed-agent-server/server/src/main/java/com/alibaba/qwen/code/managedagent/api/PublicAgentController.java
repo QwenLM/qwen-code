@@ -4,7 +4,9 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CompressSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ConfirmExternalReattachRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ExternalReattachResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContextCompressionOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
@@ -21,6 +23,7 @@ import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ContextCompressionService;
+import com.alibaba.qwen.code.managedagent.session.ExternalOwnerRecoveryService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.SessionMutationResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedEventStreamService;
@@ -48,6 +51,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.concurrent.CompletionStage;
+
 @RestController
 @RequestMapping("/v1/agents/sessions")
 public class PublicAgentController {
@@ -58,6 +63,12 @@ public class PublicAgentController {
     private final ManagedTaskCancelService taskCancels;
     private final SessionRecoveryService recovery;
     private ContextCompressionService compressions;
+    private ExternalOwnerRecoveryService externalOwnerRecovery;
+
+    @Autowired(required = false)
+    void setExternalOwnerRecovery(ExternalOwnerRecoveryService externalOwnerRecovery) {
+        this.externalOwnerRecovery = externalOwnerRecovery;
+    }
 
     @Autowired
     void setCompressions(ContextCompressionService compressions) {
@@ -158,6 +169,31 @@ public class PublicAgentController {
             @Valid @RequestBody RecoveryRecheckRequest request) {
         return ResponseEntity.accepted().body(recovery.recheck(tenant.tenantId(),
                 tenant.actorId(), sessionId, request.turnId()));
+    }
+
+    @PostMapping("/{sessionId}/recovery/confirm-reattach")
+    public ResponseEntity<ExternalReattachResult> confirmExternalReattach(TenantContext tenant,
+            @PathVariable String sessionId,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @Valid @RequestBody(required = false) ConfirmExternalReattachRequest request) {
+        if (externalOwnerRecovery == null) {
+            throw new ManagedAgentException(409, "external_owner_recovery_unavailable",
+                    "Owner-confirmed external recovery is unavailable.");
+        }
+        ExternalReattachResult result = externalOwnerRecovery.confirmReattach(
+                tenant.tenantId(), tenant.actorId(), sessionId, idempotencyKey,
+                request == null ? null : request.reason());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("X-Qwen-Idempotent-Replay", Boolean.toString(result.replayed()))
+                .body(result);
+    }
+
+    @PostMapping("/{sessionId}/runtime/retry")
+    public CompletionStage<ResponseEntity<Void>> retryInitialWorkspaceRuntime(TenantContext tenant,
+            @PathVariable String sessionId) {
+        return service.retryInitialWorkspaceRuntime(tenant.tenantId(), tenant.requireActorId(), sessionId)
+                .thenApply(ignored -> ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build());
     }
 
     @PatchMapping("/{sessionId}")

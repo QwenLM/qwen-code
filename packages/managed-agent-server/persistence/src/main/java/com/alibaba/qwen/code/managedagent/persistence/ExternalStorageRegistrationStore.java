@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
@@ -32,6 +33,7 @@ import java.util.Set;
 @Component
 public final class ExternalStorageRegistrationStore implements ExternalStorageRegistry {
     private static final ReceiptNamespace NAMESPACE = ReceiptNamespace.EXTERNAL_STORAGE;
+    private static final int LOOKUP_BATCH = 500;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     // Strict parsing (duplicate/unknown/trailing rejection) lives at the controller
@@ -56,16 +58,31 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             throw new RuntimeBrokerException(400, "invalid_external_storage_registration",
                     "Invalid external storage registration.", false);
         }
+        if (registration.alias().privateOwnerActorId() != null) {
+            try {
+                ManagedWorkspaceRegistry.actorKey(tenant, registration.alias().privateOwnerActorId());
+            } catch (IllegalArgumentException invalidActor) {
+                throw new RuntimeBrokerException(400, "invalid_external_storage_registration",
+                        "Invalid external storage private owner actor.", false);
+            }
+        }
         WorkspaceStorageKindGuard.requireFreshTransaction();
         String encoded = encode(registration);
         String digest = ManagedSchemaKeys.key(encoded);
         String workspace = registration.alias().tenantWorkspaceId();
         String physical = registration.identity().ownerKey();
+        String aliasPathHash = ManagedSchemaKeys.key("external-storage-alias-path/1",
+                registration.alias().aliasPath());
+        var fastReplay = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
+                tenant, idempotencyKey, false);
+        if (fastReplay != null) {
+            if (!digest.equals(fastReplay.requestDigest())) {
+                throw conflict("idempotency_conflict");
+            }
+            return decode(fastReplay.resultJson(), Receipt.class);
+        }
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
-            // Operator registration is infrequent. Serialize its cross-tenant alias check with a
-            // deliberate GLOBAL lock row (not a tenant) in tenant-keyed ma_tenant_guard.
-            WorkspaceStorageKindGuard.lockDomain(jdbc, "external-storage-registration/1", 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
                     tenant, idempotencyKey, false);
             if (prior != null) {
@@ -74,45 +91,33 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 }
                 return decode(prior.resultJson(), Receipt.class);
             }
-            if (!jdbc.queryForList("SELECT 1 FROM ma_storage WHERE tenant_id = ? AND storage_id = ?",
-                    tenant, workspace).isEmpty()
-                    || !jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?)",
+            if (!jdbc.queryForList("SELECT 1 FROM ma_workspace WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?) LIMIT 1",
                     tenant, workspace, workspace).isEmpty()
-                    || !jdbc.queryForList("SELECT binding_id FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?",
-                    tenant, workspace).isEmpty()
-                    || !jdbc.queryForList("SELECT physical_id FROM ma_storage_owner WHERE physical_id = ?",
-                    ManagedSchemaKeys.identity(physical)).isEmpty()) {
+                    || !jdbc.queryForList("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ? LIMIT 1",
+                    tenant, workspace).isEmpty()) {
                 throw conflict("alias_conflict");
             }
-            for (String saved : jdbc.queryForList("SELECT registration_json FROM ma_storage WHERE storage_kind = 'EXTERNAL'", String.class)) {
-                var other = decode(saved, ExternalStorageRegistration.class);
-                if (registration.alias().aliasPath().equals(other.alias().aliasPath())) {
-                    throw conflict("alias_conflict");
-                }
-            }
+            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
             try {
                 jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id,"
                         + " storage_kind, mount_root, mount_revision) VALUES (?, ?, ?, 'EXTERNAL', ?, ?)",
                         ManagedSchemaKeys.identity(physical), tenant, workspace,
                         registration.alias().mountRoot(), registration.identity().registrationRevision());
-                jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
+                jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id, alias_path_hash,"
                         + " storage_kind, registration_state, registration_revision, registration_json, gmt_create, gmt_modified)"
-                        + " VALUES (?, ?, ?, 'EXTERNAL', 'REGISTERED', ?, ?, " + ManagedSchemaTime.SQL_NOW
-                        + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                        tenant, workspace, ManagedSchemaKeys.identity(physical),
-                        registration.identity().registrationRevision(), encoded);
+                        + " VALUES (?, ?, ?, ?, 'EXTERNAL', 'REGISTERED', ?, ?, ?, ?)",
+                        tenant, workspace, ManagedSchemaKeys.identity(physical), aliasPathHash,
+                        registration.identity().registrationRevision(), encoded, now, now);
             } catch (DuplicateKeyException duplicate) {
-                // The global lock serializes registration, so the pre-checks above
-                // win first; translate any residual duplicate-key race (or a lock
-                // bypass) into the contract 409 instead of leaking a 500.
+                // Concurrent or duplicate tenant/storage, alias_path_hash, or physical_id
+                // registrations hit unique constraints; roll back and translate to 409.
                 throw conflict("alias_conflict");
             }
-            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
             String receiptKey = ManagedSchemaKeys.receiptKey(NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey);
             Receipt receipt = new Receipt(receiptKey, "EXTERNAL", registration, now);
             ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
-                    digest, "REGISTER_EXTERNAL_STORAGE", null, null, null, "COMPLETED", null, null, now);
-            jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?", encode(receipt), receiptKey);
+                    digest, "REGISTER_EXTERNAL_STORAGE", null, null, null, "COMPLETED", null, null,
+                    encode(receipt), now);
             return receipt;
         });
     }
@@ -134,6 +139,14 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         String digest = ManagedSchemaKeys.key("ephemeral-workspace-registration/1", tenant,
                 registration.providerId(), workspace, registration.mountRoot(),
                 Long.toString(registration.registrationRevision()));
+        var fastReplay = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
+                tenant, idempotencyKey, false);
+        if (fastReplay != null) {
+            if (!digest.equals(fastReplay.requestDigest())) {
+                throw conflict("idempotency_conflict");
+            }
+            return;
+        }
         transaction.executeWithoutResult(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
             var prior = ManagedReceipts.find(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT,
@@ -144,30 +157,29 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 }
                 return;
             }
-            if (!jdbc.queryForList("SELECT 1 FROM ma_storage WHERE tenant_id = ? AND storage_id = ?",
-                            tenant, workspace).isEmpty()
-                    || !jdbc.queryForList("SELECT workspace_id FROM ma_workspace WHERE tenant_id = ?"
-                            + " AND (storage_id = ? OR workspace_id = ?)",
+            if (!jdbc.queryForList("SELECT 1 FROM ma_workspace WHERE tenant_id = ?"
+                            + " AND (storage_id = ? OR workspace_id = ?) LIMIT 1",
                             tenant, workspace, workspace).isEmpty()
-                    || !jdbc.queryForList("SELECT binding_id FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?",
-                            tenant, workspace).isEmpty()
-                    || !jdbc.queryForList("SELECT physical_id FROM ma_storage_owner WHERE physical_id = ?",
-                            ManagedSchemaKeys.identity(ownerKey)).isEmpty()) {
+                    || !jdbc.queryForList("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ? LIMIT 1",
+                            tenant, workspace).isEmpty()) {
                 throw conflict("alias_conflict");
             }
-            jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id,"
-                            + " storage_kind, mount_root, mount_revision)"
-                            + " VALUES (?, ?, ?, 'EPHEMERAL', ?, ?)",
-                    ManagedSchemaKeys.identity(ownerKey), tenant, workspace, registration.mountRoot(),
-                    registration.registrationRevision());
-            jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
-                            + " storage_kind, registration_state, registration_revision,"
-                            + " registration_json, gmt_create, gmt_modified)"
-                            + " VALUES (?, ?, ?, 'EPHEMERAL', 'REGISTERED', ?, ?, "
-                            + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                    tenant, workspace, ManagedSchemaKeys.identity(ownerKey),
-                    registration.registrationRevision(), encoded);
             long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+            try {
+                jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id,"
+                                + " storage_kind, mount_root, mount_revision)"
+                                + " VALUES (?, ?, ?, 'EPHEMERAL', ?, ?)",
+                        ManagedSchemaKeys.identity(ownerKey), tenant, workspace, registration.mountRoot(),
+                        registration.registrationRevision());
+                jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
+                                + " storage_kind, registration_state, registration_revision,"
+                                + " registration_json, gmt_create, gmt_modified)"
+                                + " VALUES (?, ?, ?, 'EPHEMERAL', 'REGISTERED', ?, ?, ?, ?)",
+                        tenant, workspace, ManagedSchemaKeys.identity(ownerKey),
+                        registration.registrationRevision(), encoded, now, now);
+            } catch (DuplicateKeyException duplicate) {
+                throw conflict("alias_conflict");
+            }
             ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant,
                     idempotencyKey, digest, "REGISTER_EPHEMERAL_WORKSPACE", null, null,
                     null, "COMPLETED", null, null, now);
@@ -222,6 +234,71 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         if (rows.isEmpty()) {
             return Optional.empty();
         }
+        return Optional.of(validateRegistration(tenant, tenantWorkspaceId, rows));
+    }
+
+    /**
+     * Batch form of {@link #find(String, String)} with the same validation and
+     * failure semantics so one read can serve every external binding on a page.
+     */
+    public Map<String, RegisteredExternalStorage> findAll(String tenant,
+            Collection<String> tenantWorkspaceIds) {
+        if (tenant == null || tenant.isEmpty()) {
+            throw new RuntimeBrokerException(400,
+                    "invalid_external_storage_registration",
+                    "Invalid external storage registration lookup.", false);
+        }
+        List<String> ids = tenantWorkspaceIds == null ? List.of()
+                : tenantWorkspaceIds.stream().distinct().toList();
+        for (String id : ids) {
+            if (id == null || id.isEmpty()) {
+                throw new RuntimeBrokerException(400,
+                        "invalid_external_storage_registration",
+                        "Invalid external storage registration lookup.", false);
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, RegisteredExternalStorage> result = new HashMap<>();
+        for (int from = 0; from < ids.size(); from += LOOKUP_BATCH) {
+            List<String> batch = ids.subList(from, Math.min(ids.size(), from + LOOKUP_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() + 1);
+            arguments.add(tenant);
+            arguments.addAll(batch);
+            List<Map<String, Object>> rows;
+            try {
+                rows = jdbc.queryForList(
+                        "SELECT s.storage_id, s.registration_json, s.registration_revision,"
+                                + " s.physical_id, s.storage_kind, o.mount_root"
+                                + " FROM ma_storage s JOIN ma_storage_owner o"
+                                + " ON o.physical_id = s.physical_id"
+                                + " WHERE s.tenant_id = ? AND s.storage_id IN ("
+                                + String.join(",", Collections.nCopies(batch.size(), "?"))
+                                + ") AND s.storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
+                                + " AND s.registration_state = 'REGISTERED'",
+                        arguments.toArray());
+            } catch (RuntimeException failure) {
+                throw unavailable();
+            }
+            Map<String, List<Map<String, Object>>> grouped = new HashMap<>();
+            for (Map<String, Object> row : rows) {
+                if (row.get("storage_id") instanceof String storageId) {
+                    grouped.computeIfAbsent(storageId, ignored -> new ArrayList<>()).add(row);
+                }
+            }
+            for (String id : batch) {
+                List<Map<String, Object>> matches = grouped.get(id);
+                if (matches != null && !matches.isEmpty()) {
+                    result.put(id, validateRegistration(tenant, id, matches));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static RegisteredExternalStorage validateRegistration(String tenant,
+            String tenantWorkspaceId, List<Map<String, Object>> rows) {
         if (rows.size() != 1) {
             throw registrationMismatch();
         }
@@ -247,7 +324,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 || !registration.mountRoot().equals(row.get("mount_root"))) {
             throw registrationMismatch();
         }
-        return Optional.of(registration);
+        return registration;
     }
 
     /**
@@ -325,7 +402,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 continue;
             }
             result.put(storage, new RegistrationState(true, registered.providerId(),
-                    registered.tenantWorkspaceId()));
+                    registered.tenantWorkspaceId(), registered.isolationClass()));
         }
         return result;
     }
@@ -334,7 +411,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             Number registrationRevision, String physicalKey, String mountRoot, String storageKind) {
     }
 
-    record RegistrationState(boolean current, String providerId, String tenantWorkspaceId) {
+    record RegistrationState(boolean current, String providerId, String tenantWorkspaceId, String isolationClass) {
     }
 
     private static String text(Object value) {

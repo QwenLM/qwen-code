@@ -28,6 +28,7 @@ import {
   type WebShellCustomization,
 } from '../customization';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import type { SlashMenuState } from '../hooks/useComposerCore';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import {
@@ -176,6 +177,8 @@ const composerCoreState = vi.hoisted(() => ({
   hasContent: false,
   pendingImageBatchCount: 0,
   shellMode: false,
+  shellHistoryQuickItems: [] as string[],
+  fillShellHistoryCommand: vi.fn(),
   setShellMode: vi.fn(),
   toggleShellMode: vi.fn(),
   submitText: vi.fn(),
@@ -300,6 +303,8 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         retryLast: vi.fn(),
         replaceEditorText: vi.fn(),
         shellMode: composerCoreState.shellMode,
+        shellHistoryQuickItems: composerCoreState.shellHistoryQuickItems,
+        fillShellHistoryCommand: composerCoreState.fillShellHistoryCommand,
         setShellMode: composerCoreState.setShellMode,
         toggleShellMode: composerCoreState.toggleShellMode,
         currentMode: 'default',
@@ -458,6 +463,8 @@ afterEach(() => {
   composerCoreState.clearImageDragState.mockReset();
   composerCoreState.addTags.mockReset();
   composerCoreState.setShellMode.mockReset();
+  composerCoreState.shellHistoryQuickItems = [];
+  composerCoreState.fillShellHistoryCommand.mockReset();
   composerCoreState.toggleShellMode.mockReset();
   composerCoreState.submitText.mockReset();
   composerCoreState.submitPreparing = false;
@@ -547,7 +554,7 @@ interface ChatEditorRenderProps
   currentModel?: string;
   modelControlsDisabled?: boolean;
   modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: Array<{ id: string; label?: string; channelKey?: string }>;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   sessionWorkflowEnabled?: boolean;
@@ -627,15 +634,17 @@ function renderChatEditorInto(
           }}
         >
           <I18nProvider language={language}>
-            <ChatEditor
-              onSubmit={() => undefined}
-              commands={[]}
-              showChatWidthToggle={false}
-              currentMode="default"
-              currentModel="qwen"
-              {...chatEditorProps}
-              composerIntegrations={resolvedIntegrations}
-            />
+            <ModelChannelsEnabledContext.Provider value={true}>
+              <ChatEditor
+                onSubmit={() => undefined}
+                commands={[]}
+                showChatWidthToggle={false}
+                currentMode="default"
+                currentModel="qwen"
+                {...chatEditorProps}
+                composerIntegrations={resolvedIntegrations}
+              />
+            </ModelChannelsEnabledContext.Provider>
           </I18nProvider>
         </WebShellCustomizationProvider>
       </WebShellPortalRootContext.Provider>,
@@ -976,7 +985,39 @@ describe('ChatEditor mobile sheet and context placement', () => {
     }
   });
 
-  it('closes slash and at menus when a model shortcut selects', () => {
+  it('mounts the shell history quick strip and fills a command on click', () => {
+    composerCoreState.shellMode = true;
+    composerCoreState.shellHistoryQuickItems = ['ls -la', 'npm test'];
+    const container = renderChatEditor({});
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-shell-history-quick-command]',
+      ),
+    );
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      '!ls -la',
+      '!npm test',
+    ]);
+
+    act(() => buttons[1]!.click());
+    expect(composerCoreState.fillShellHistoryCommand).toHaveBeenCalledWith(
+      'npm test',
+    );
+    expect(composerCoreState.submitText).not.toHaveBeenCalled();
+  });
+
+  it('hides the shell history quick strip while the composer is disabled', () => {
+    composerCoreState.shellMode = true;
+    composerCoreState.shellHistoryQuickItems = ['ls -la'];
+    const container = renderChatEditor({ disabled: true });
+    expect(
+      container.querySelectorAll(
+        '[data-web-shell-shell-history-quick-command]',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it('keeps pinned models in the picker without a composer strip', () => {
     const key = 'qwen:model-shortcuts:test';
     const onSelectModel = vi.fn();
     const container = renderChatEditor({
@@ -997,15 +1038,60 @@ describe('ChatEditor mobile sheet and context placement', () => {
         '[data-model-favorite]',
       )!;
     act(() => star.click());
+    expect(star.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-model-shortcuts]')).toBeNull();
     composerCoreState.closeSlashMenu.mockClear();
     composerCoreState.closeAtMenu.mockClear();
     act(() =>
-      container
-        .querySelector<HTMLButtonElement>('[data-model-shortcuts] button')!
+      document
+        .querySelector<HTMLButtonElement>('[data-model-id="model-b"]')!
         .click(),
     );
-    expect(onSelectModel).toHaveBeenCalledWith('model-b');
+    expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('model-b');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
     expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+  });
+
+  it('cancels alias editing with Escape without closing the mobile model sheet', () => {
+    const restoreMedia = mockCoarsePointerMedia();
+    const channelKey = 'd'.repeat(64);
+    localStorage.clear();
+    try {
+      const container = renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: 'model-a',
+        availableModels: [{ id: 'model-a', label: 'Studio', channelKey }],
+        onSelectModel: vi.fn(),
+      });
+      const click = (root: ParentNode, selector: string) =>
+        act(() => root.querySelector<HTMLButtonElement>(selector)!.click());
+      click(container, '[data-web-shell-model-button]');
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-model-sheet]',
+      )!;
+      click(sheet, '[data-channel-alias]');
+      const input = sheet.querySelector<HTMLInputElement>(
+        '[data-channel-input]',
+      )!;
+      act(() =>
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      );
+      expect(sheet.querySelector('[data-channel-input]')).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-model-sheet]'),
+      ).not.toBeNull();
+      expect(
+        localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`),
+      ).toBeNull();
+    } finally {
+      localStorage.clear();
+      restoreMedia();
+    }
   });
 });

@@ -21,7 +21,6 @@ import { RewindDialog } from './components/RewindDialog.js';
 import { UnifiedTaskPanel } from './components/UnifiedTaskPanel.js';
 import { TaskRegistryProvider } from './contexts/TaskRegistryContext.js';
 import { InputStateProvider } from './contexts/InputStateProvider.js';
-
 import type { AppContainerProps } from './AppContainerProps.js';
 import { createStartupModelApplier } from '../startup/applyStartupModel.js';
 import {
@@ -128,6 +127,7 @@ import {
   TaskRegistry,
   ExecutionLifecycleService,
   bridgeExecutionLifecycleToRegistry,
+  routeBackgroundShellNotifications,
   isAgentSessionsEnabled,
   isBashTask,
   isInternalAgentTask,
@@ -162,7 +162,11 @@ import { useAgentsMdSizeWarning } from './hooks/useAgentsMdSizeWarning.js';
 import { useModelViewState } from './hooks/useModelViewState.js';
 import { useSessionRegistryStatus } from './hooks/useSessionRegistryStatus.js';
 import { usePendingHints } from './hooks/usePendingHints.js';
-import { useUserMessageQueue } from './hooks/useUserMessageQueue.js';
+import {
+  formatQueuedPromptPreview,
+  isQueuedUserPrompt,
+  useUserMessageQueue,
+} from './hooks/useUserMessageQueue.js';
 import { useAgentDialogs } from './hooks/useAgentDialogs.js';
 import { useBrowserDialogs } from './hooks/useBrowserDialogs.js';
 import { useFeedbackEvents } from './hooks/useFeedbackEvents.js';
@@ -220,6 +224,7 @@ import { useExecutionLifecycle } from './hooks/useExecutionLifecycle.js';
 import { useFocus } from './hooks/useFocus.js';
 import { type Key } from './hooks/useKeypress.js';
 import { useRegisterActionHandlers } from './contexts/ActionHandlerRegistry.js';
+import { useRegisterKeyboardContext } from './contexts/KeyboardContextRegistry.js';
 import { useContextRouting } from './hooks/useContextRouting.js';
 import {
   useAppFocusContextSync,
@@ -306,6 +311,8 @@ import {
   toMainProgramStatus,
   toSubagentProgramStatuses,
 } from './utils/programStatus.js';
+import { useProgramResume } from './hooks/useProgramResume.js';
+import { clearProgramResumeOnUserQuit } from '../ink/program-resume.js';
 import { isNotificationsEnabled } from '../utils/terminalNotifications.js';
 import {
   isToolExecuting,
@@ -416,18 +423,6 @@ function toStartupInitializationError(error: unknown): Error {
 
 // Stable noops for an externally supplied session —
 // hoisted to module scope so they don't bust downstream useMemo deps.
-/** Predicate: is this a user-submitted prompt rather than an internal command. */
-const isUserPrompt = (cmd: {
-  commandMode: string;
-  targetAgentId?: string;
-  isMeta?: boolean;
-  origin?: { kind: string };
-}) =>
-  cmd.commandMode === 'prompt' &&
-  cmd.targetAgentId === undefined &&
-  cmd.isMeta !== true &&
-  (cmd.origin === undefined || cmd.origin.kind === 'human');
-
 const NOOP_QUEUE_HOOK_CONTEXT = (
   _context: string,
   _hookEventName?: HookEventName,
@@ -593,16 +588,22 @@ export const AppContainer = (props: AppContainerProps) => {
   const focusMachine = useAppFocusMachine();
   useAppFocusContextSync(); // syncs machine → KeyboardContextRegistry
 
-  const [showDebugProfiler, setShowDebugProfiler] = useState(false);
-
   // ── Unified Task Registry ──
   const taskRegistry = useMemo(() => new TaskRegistry(), []);
   useEffect(() => {
     config.taskRegistry = taskRegistry;
+    const wakeAbortController = new AbortController();
     const cleanup = bridgeExecutionLifecycleToRegistry(taskRegistry, {
       config,
     });
+    const stopRouting = routeBackgroundShellNotifications(
+      config,
+      taskRegistry,
+      { signal: wakeAbortController.signal },
+    );
     return () => {
+      wakeAbortController.abort('ui-unmount');
+      stopRouting();
       config.taskRegistry = undefined;
       cleanup();
     };
@@ -616,6 +617,7 @@ export const AppContainer = (props: AppContainerProps) => {
         : unifiedTasks.filter(
             (task) =>
               isBashTask(task) ||
+              task.type === 'monitor_ws' ||
               isWorkflowTask(task) ||
               isInternalAgentTask(task),
           ),
@@ -760,6 +762,7 @@ export const AppContainer = (props: AppContainerProps) => {
   const [conversationKey, setConversationKey] = useState(0);
   const [conversationScreen, setConversationScreen] =
     useState<ConversationScreen>('prompt');
+  const [showAllInTranscript, setShowAllInTranscript] = useState(false);
   const [settingsNonce, setSettingsNonce] = useState(0);
   const activeHooks = useHookDisplayState();
   const [updateInfo, setUpdateInfo] = useState<UpdateObject | null>(null);
@@ -923,11 +926,6 @@ export const AppContainer = (props: AppContainerProps) => {
     name: string;
     query: string;
   } | null>(null);
-
-  const toggleDebugProfiler = useCallback(
-    () => setShowDebugProfiler((prev) => !prev),
-    [],
-  );
 
   const {
     currentModel,
@@ -1124,6 +1122,7 @@ export const AppContainer = (props: AppContainerProps) => {
         markStartupMilestone('tui_first_turn_ready', undefined, {
           start_mode: startMode,
         });
+
       })
       .catch((err: unknown) => {
         if (!cancelled) {
@@ -1454,18 +1453,30 @@ export const AppContainer = (props: AppContainerProps) => {
   }, [app]);
 
   const replaceConversation = useCallback(() => {
+    setShowAllInTranscript(false);
     setConversationKey((prev) => prev + 1);
     requestViewportReset();
   }, [requestViewportReset]);
 
+  const pendingTranscriptReplacementRef = useRef(false);
   const replaceTranscriptConversation = useCallback(() => {
+    setShowAllInTranscript(false);
+    pendingTranscriptReplacementRef.current = true;
     setConversationKey((prev) => prev + 1);
+  }, []);
+
+  // Trigger native transcript replacement only after React commits the new
+  // conversationKey and history, avoiding a pre-commit clear that flashes a
+  // blank screen while large resumed histories are still mounting.
+  useLayoutEffect(() => {
+    if (!pendingTranscriptReplacementRef.current) return;
+    pendingTranscriptReplacementRef.current = false;
     if (app.requestTranscriptReplacement) {
       app.requestTranscriptReplacement();
     } else {
       requestViewportReset();
     }
-  }, [app, requestViewportReset]);
+  }, [conversationKey, app, requestViewportReset]);
 
   const commitItem = historyManager.addItem;
 
@@ -1816,6 +1827,7 @@ export const AppContainer = (props: AppContainerProps) => {
           setIsWorktreeExitDialogOpen(true);
           return;
         }
+        clearProgramResumeOnUserQuit();
         setQuittingMessages(messages);
         setTimeout(async () => {
           sessionLogger.setExitContext({
@@ -1834,7 +1846,6 @@ export const AppContainer = (props: AppContainerProps) => {
 
           return enabled;
         }),
-      toggleDebugProfiler,
       dispatchExtensionStateUpdate,
       addConfirmUpdateExtensionRequest,
       toggleShortcutsHelp: () => setShortcutsHelpVisible((visible) => !visible),
@@ -1859,7 +1870,6 @@ export const AppContainer = (props: AppContainerProps) => {
       dispatchExtensionStateUpdate,
       openWorktreeExitDialog,
       addConfirmUpdateExtensionRequest,
-      toggleDebugProfiler,
       setShortcutsHelpVisible,
       stableSetText,
       viewWorkflowSessions,
@@ -2136,13 +2146,14 @@ export const AppContainer = (props: AppContainerProps) => {
         items.length > 0
           ? {
               id: ++modelNextActionSuggestionIdRef.current,
+              sessionId: config.getSessionId(),
               promptId,
               items,
             }
           : null,
       );
     },
-    [clearModelNextActionSuggestions, promptSuggestionEnabled],
+    [clearModelNextActionSuggestions, config, promptSuggestionEnabled],
   );
   const visibleModelNextActionSuggestions = promptSuggestionEnabled
     ? modelNextActionSuggestions
@@ -2597,7 +2608,7 @@ export const AppContainer = (props: AppContainerProps) => {
           commands.map((c) => `${c.commandMode}`).join(', '),
       );
       const textParts = commands
-        .map((cmd) => (typeof cmd.prompt === 'string' ? cmd.prompt : ''))
+        .map((cmd) => formatQueuedPromptPreview(cmd.prompt))
         .filter(Boolean);
       if (textParts.length === 0) {
         runLogger.debug('[executeQueuedInput] no text parts, skipping');
@@ -2608,10 +2619,11 @@ export const AppContainer = (props: AppContainerProps) => {
         `[executeQueuedInput] submitting query, textLen=${combinedText.length}`,
       );
 
-      // User prompts go through submitUserInput — renders the User Message
-      // bubble and triggers permission checks (matching pre-unification behavior).
-      // Internal commands (task-notification, etc.) stay hidden from the UI.
-      if (commands[0] && isUserPrompt(commands[0])) {
+      // User prompts (local human and external bridge) go through
+      // submitUserInput — renders per-command User Message bubbles and triggers
+      // permission checks. Internal commands (task-notification, etc.) stay
+      // hidden from the UI.
+      if (commands[0] && isQueuedUserPrompt(commands[0])) {
         await submitUserInput(combinedText, {
           queuedCommands: commands,
         });
@@ -3046,7 +3058,10 @@ export const AppContainer = (props: AppContainerProps) => {
     clearQueue,
     getQueuedMessagesText,
     popAllMessages,
-  } = useUserMessageQueue(shouldSkipSlashCommandsForQueuedPrompt);
+  } = useUserMessageQueue(
+    shouldSkipSlashCommandsForQueuedPrompt,
+    config.getSessionId(),
+  );
 
   // Send-now: InputPrompt has already queued the draft (synchronously) and
   // only calls this while a local model turn is responding. Read the live
@@ -3054,7 +3069,7 @@ export const AppContainer = (props: AppContainerProps) => {
   // behind that enqueue. cancelOngoingRequest keeps the queue intact, so it
   // drains as the next turn once the stream goes idle.
   const sendQueuedNow = useCallback(() => {
-    if (!getCommandQueueSnapshot().some(isUserPrompt)) return;
+    if (!getCommandQueueSnapshot().some(isQueuedUserPrompt)) return;
     cancelOngoingRequest?.('send_now', 'user');
   }, [cancelOngoingRequest]);
 
@@ -3462,6 +3477,7 @@ export const AppContainer = (props: AppContainerProps) => {
     const pending = getPendingProjectMcpServers(
       settings,
       config.storage.getProjectRoot(),
+      config.isSettingSourceAllowed('project'),
       config.getProcessMcpManager(),
     );
     if (Object.keys(pending).length > 0) {
@@ -3631,6 +3647,7 @@ export const AppContainer = (props: AppContainerProps) => {
       },
       'app:showMoreLines': (_key: Key) => {
         triggerExpandHint(null);
+        setShowAllInTranscript(false);
         setConversationScreen((screen) =>
           screen === 'transcript' ? 'prompt' : 'transcript',
         );
@@ -3654,6 +3671,27 @@ export const AppContainer = (props: AppContainerProps) => {
       },
     },
     true, // always active
+  );
+
+  // ─── Detailed Transcript Action Handlers ───
+  // On main screen, `ctrl+o` opens a bounded recent transcript; `ctrl+e`
+  // toggles between the recent window and the full main-screen safety cap.
+  const isTranscriptKeyboardActive =
+    conversationScreen === 'transcript' &&
+    !shouldUseAlternateScreen &&
+    !viewedAgentTaskId &&
+    !fullScreenDialog &&
+    !showErrorDetails;
+  useRegisterKeyboardContext('Transcript', isTranscriptKeyboardActive);
+  useRegisterActionHandlers(
+    'Transcript',
+    {
+      'transcript:toggleShowAll': (_key: Key) => {
+        setShowAllInTranscript((prev) => !prev);
+        return true;
+      },
+    },
+    isTranscriptKeyboardActive,
   );
 
   // ─── Fullscreen Action Handlers ───
@@ -4057,6 +4095,20 @@ export const AppContainer = (props: AppContainerProps) => {
     toSubagentProgramStatuses(visibleUnifiedTasks),
   );
 
+  useProgramResume({
+    sessionId: config.getSessionId(),
+    transcriptPath: config.getActiveSessionTranscriptPath?.(),
+    cwd: config.getSessionArtifactProjectRoot?.() ?? config.getProjectRoot?.(),
+    disabled:
+      hasSessionBinding ||
+      Boolean(
+        startupInitializationError &&
+          (!props.onInitialResumeComplete ||
+            initialSessionStartSettledRef.current),
+      ),
+    revision: `${historyManager.history.length}:${streamingState}`,
+  });
+
   useRunEventNotifications({
     notificationsEnabled,
     isFocused,
@@ -4246,6 +4298,7 @@ export const AppContainer = (props: AppContainerProps) => {
       currentWittyPhrase,
       conversationKey,
       conversationScreen,
+      showAllInTranscript,
       activeHooks,
       messageQueue,
       queueErrorMessage,
@@ -4274,7 +4327,6 @@ export const AppContainer = (props: AppContainerProps) => {
       updateInfo,
       extensionsUpdateState,
       activeShellId: activeShellId ?? undefined,
-      showDebugProfiler,
       customDialog,
       fullScreenDialog,
       transientMessage,
@@ -4348,6 +4400,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isTrustedFolder,
       constrainHeight,
       conversationScreen,
+      showAllInTranscript,
       showErrorDetails,
       showFullTodos,
       renderMarkdown,
@@ -4391,7 +4444,6 @@ export const AppContainer = (props: AppContainerProps) => {
       extensionsUpdateState,
       activeShellId,
       historyManager,
-      showDebugProfiler,
       customDialog,
       fullScreenDialog,
       transientMessage,

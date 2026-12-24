@@ -132,6 +132,11 @@ describe('Managed workspace navigation', () => {
       5,
     );
     expect(provider.listSessions).not.toHaveBeenCalled();
+    expect(
+      group('b').querySelector(
+        '[data-workspace-actions][class*="workspaceHeaderActions"]',
+      ),
+    ).not.toBeNull();
     await act(async () =>
       group('b')
         .querySelector<HTMLButtonElement>('button[title="New session"]')!
@@ -189,7 +194,7 @@ describe('Managed workspace navigation', () => {
         Boolean(row.querySelector('[data-web-shell-session-running]')),
       ).toBe(running);
       expect(
-        Boolean(row.querySelector('[role="status"][aria-label="Running"]')),
+        Boolean(row.querySelector('[role="img"][aria-label="Running"]')),
       ).toBe(running);
       expect(row.getAttribute('aria-current')).toBeNull();
       await act(async () => (row as HTMLElement).click());
@@ -209,7 +214,7 @@ describe('Managed workspace navigation', () => {
       group('a').querySelector('[data-web-shell-session-running]'),
     ).toBeNull();
     expect(
-      group('a').querySelector('[role="status"][aria-label="Running"]'),
+      group('a').querySelector('[role="img"][aria-label="Running"]'),
     ).toBeNull();
     expect(container.querySelector('[aria-current="page"]')?.textContent).toBe(
       'Task one',

@@ -16,6 +16,7 @@ import {
   getAutoMemoryIndexPath,
   getAutoMemoryRoot,
 } from './paths.js';
+import { extractIncrementally } from './incremental-extract.js';
 import { runAutoMemoryExtract } from './extract.js';
 import { runAutoMemoryExtractionByAgent } from './extractionAgentPlanner.js';
 import { ensureAutoMemoryScaffold } from './store.js';
@@ -27,7 +28,12 @@ import {
 import { refreshMemoryInstruction } from './refresh.js';
 import { getCacheSafeParamsSessionId } from '../agents/forkedAgent.js';
 
-vi.mock('./extractionAgentPlanner.js', () => ({
+// 模拟增量提取器将旧主题交回原提取器，保留真实的暂存历史去重逻辑。
+vi.mock('./incremental-extract.js', () => ({
+  extractIncrementally: vi.fn(),
+}));
+vi.mock('./extractionAgentPlanner.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./extractionAgentPlanner.js')>()),
   runAutoMemoryExtractionByAgent: vi.fn(),
 }));
 
@@ -104,6 +110,71 @@ describe('auto-memory extraction', () => {
       maxRetries: 3,
       retryDelay: 10,
     });
+  });
+
+  it('consumes a valid incremental no-op and retries an unconfirmed tail', async () => {
+    const execute = vi.mocked(extractIncrementally);
+    const params = {
+      projectRoot,
+      sessionId: 'session-1',
+      config: mockConfig,
+      history: [{ role: 'user', parts: [{ text: 'only this time' }] }],
+    };
+    const empty = {
+      touchedTopics: [],
+      touchedProjectScope: false,
+      touchedUserScope: false,
+      hasToolActivity: false,
+    };
+    execute.mockResolvedValueOnce(empty);
+    expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(1);
+    await runAutoMemoryExtract(params);
+    expect(execute).toHaveBeenCalledTimes(1);
+    const update = { role: 'user', parts: [{ text: 'new rule' }] };
+    params.history.push(update);
+    execute.mockRejectedValueOnce(new Error('invalid proposal'));
+    await expect(runAutoMemoryExtract(params)).rejects.toThrow(
+      'invalid proposal',
+    );
+    execute.mockResolvedValueOnce(empty);
+    expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(2);
+    expect(execute.mock.lastCall?.[3]).toEqual([update]);
+    expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
+  });
+
+  it('passes the uncovered parked prefix exactly once and leaves an aborted batch retryable', async () => {
+    const controller = new AbortController();
+    const prefix = { role: 'user', parts: [{ text: 'Earlier rule' }] };
+    const overlap = { role: 'user', parts: [{ text: 'Overlapping rule' }] };
+    const next = { role: 'user', parts: [{ text: 'Next rule' }] };
+    const params = {
+      projectRoot,
+      sessionId: 'session-1',
+      config: mockConfig,
+      history: [overlap, next],
+      skippedHistory: [prefix, overlap],
+    };
+    const execute = vi.mocked(extractIncrementally);
+    const empty = {
+      touchedTopics: [],
+      touchedProjectScope: false,
+      touchedUserScope: false,
+      hasToolActivity: false,
+      extractorEngaged: true,
+    };
+    execute.mockImplementationOnce(async () => {
+      controller.abort(new Error('cancelled'));
+      return empty;
+    });
+    await expect(
+      runAutoMemoryExtract({ ...params, abortSignal: controller.signal }),
+    ).rejects.toThrow('cancelled');
+    expect(execute.mock.lastCall?.[3]).toEqual([prefix, overlap, next]);
+    execute.mockResolvedValueOnce(empty);
+    expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.lastCall?.[3]).toEqual([prefix, overlap, next]);
+    expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
   });
 
   it('updates cursor and avoids duplicate writes for repeated extraction', async () => {

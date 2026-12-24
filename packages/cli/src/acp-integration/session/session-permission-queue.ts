@@ -6,14 +6,18 @@
 
 import type {
   AgentSideConnection,
+  CreateElicitationRequest,
+  CreateElicitationResponse,
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
+import { createElicitationWithAbort } from './ask-user-elicitation.js';
 import { requestPermissionWithAbort } from './permissionUtils.js';
 
 /**
- * Serializes permission prompts so a later prompt never overtakes an earlier
- * one, while an aborted caller still releases the queue.
+ * Serializes interactive prompts (permissions and form elicitations) so a later
+ * prompt never overtakes an earlier one, while an aborted caller still releases
+ * the queue.
  */
 export class SessionPermissionQueue {
   #tail: Promise<void> = Promise.resolve();
@@ -23,12 +27,15 @@ export class SessionPermissionQueue {
     return this.#pendingCount > 0;
   }
 
-  run(
-    client: Pick<AgentSideConnection, 'requestPermission'>,
-    params: RequestPermissionRequest,
+  #enqueue<T>(
+    start: () => Promise<T>,
+    runWithAbort: (
+      deferred: () => Promise<T>,
+      signal: AbortSignal,
+    ) => Promise<T>,
     signal: AbortSignal,
     onSettled: () => void,
-  ): Promise<RequestPermissionResponse> {
+  ): Promise<T> {
     this.#pendingCount += 1;
     let decremented = false;
     const decrementPending = (): void => {
@@ -38,33 +45,83 @@ export class SessionPermissionQueue {
     };
     const prior = this.#tail;
     const transportRequest = prior.then(() =>
-      signal.aborted
-        ? requestPermissionWithAbort(client, params, signal)
-        : client.requestPermission(params),
+      signal.aborted ? runWithAbort(start, signal) : start(),
     );
-    // Advance the queue when the transport settles OR when the caller's
-    // signal aborts — an orphaned RPC must not wedge later requests.
+    const transportSettled = transportRequest.then(
+      () => undefined,
+      () => undefined,
+    );
     let abortListener: (() => void) | undefined;
-    const tail = Promise.race([
-      transportRequest.then(
-        () => undefined,
-        () => undefined,
-      ),
-      new Promise<void>((resolve) => {
-        if (signal.aborted) return resolve();
-        abortListener = () => resolve();
-        signal.addEventListener('abort', abortListener, { once: true });
-      }),
-    ]).finally(() => {
+    const aborted = new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      abortListener = () => resolve();
+      signal.addEventListener('abort', abortListener, { once: true });
+    });
+    // Release the caller when its transport settles OR when its signal aborts —
+    // an orphaned RPC must not wedge later requests.
+    const released = Promise.race([transportSettled, aborted]).finally(() => {
       decrementPending();
       onSettled();
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
-    this.#tail = tail;
-    return requestPermissionWithAbort(
-      { requestPermission: () => transportRequest },
-      params,
+    // The queue, unlike the caller, only honours an abort once the predecessor
+    // has finished; otherwise a request queued behind an active prompt would
+    // let the next one overlap that prompt. Either way a successor starts only
+    // after this release is booked, so a prompt answered by a closing session
+    // aborts its queued successors instead of starting them.
+    this.#tail = Promise.race([
+      transportSettled,
+      prior.then(() => aborted),
+    ]).then(() => released);
+    return runWithAbort(() => transportRequest, signal).finally(
+      decrementPending,
+    );
+  }
+
+  run(
+    client: Pick<AgentSideConnection, 'requestPermission'>,
+    params: RequestPermissionRequest,
+    signal: AbortSignal,
+    onSettled: () => void,
+  ): Promise<RequestPermissionResponse> {
+    return this.#enqueue(
+      () => client.requestPermission(params),
+      (deferred, abortSignal) =>
+        requestPermissionWithAbort(
+          { requestPermission: deferred },
+          params,
+          abortSignal,
+        ),
       signal,
-    ).finally(decrementPending);
+      onSettled,
+    );
+  }
+
+  runElicitation(
+    client: Partial<Pick<AgentSideConnection, 'unstable_createElicitation'>>,
+    params: CreateElicitationRequest,
+    signal: AbortSignal,
+    onSettled: () => void,
+  ): Promise<CreateElicitationResponse> {
+    return this.#enqueue(
+      () => {
+        if (typeof client.unstable_createElicitation !== 'function') {
+          return Promise.reject(
+            new Error(
+              'ACP client does not implement unstable_createElicitation.',
+            ),
+          );
+        }
+        return client.unstable_createElicitation(params);
+      },
+      (deferred, abortSignal) =>
+        createElicitationWithAbort(
+          { unstable_createElicitation: deferred },
+          params,
+          abortSignal,
+        ),
+      signal,
+      onSettled,
+    );
   }
 }

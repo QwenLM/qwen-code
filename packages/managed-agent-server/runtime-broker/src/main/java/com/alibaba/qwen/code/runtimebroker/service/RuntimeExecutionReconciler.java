@@ -165,8 +165,7 @@ final class RuntimeExecutionReconciler {
                 "harnessSessionId");
         String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapFailure(safeStage(() -> reconcile(harnessId, runtimeId,
                 executionId)), "runtime_execution_reconcile_failed",
                 "Runtime execution reconciliation failed");
@@ -188,8 +187,7 @@ final class RuntimeExecutionReconciler {
                 "harnessSessionId");
         String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapFailure(safeStage(() -> reconcile(harnessId, runtimeId,
                 executionId, true)), "runtime_execution_reconcile_failed",
                 "Runtime execution reconciliation failed");
@@ -276,7 +274,7 @@ final class RuntimeExecutionReconciler {
             throw evidenceUnavailable();
         }
         if (isPublicationV3(unknown.getReference())
-                && WorkspaceExecutionProfile.isExternalShellRequest(
+                && WorkspaceExecutionProfile.usesExternalBrokerPull(
                         context.binding().getRequest())) {
             Map<String, Object> durable = publicationVerifier == null
                     ? null : publicationVerifier.finished(unknown);

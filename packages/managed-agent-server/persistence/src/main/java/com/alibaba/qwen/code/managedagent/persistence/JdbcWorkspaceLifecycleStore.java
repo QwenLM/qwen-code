@@ -1,14 +1,17 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHookRecords;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.RetiredWorkspace;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
@@ -58,6 +61,45 @@ public class JdbcWorkspaceLifecycleStore
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) {
         this.packs = packs;
+    }
+
+    /** Called under the tenant placement lock. A migration fence or a released alias alone proves no retirement. */
+    void requireRetiredWorkspace(SessionRecord session, RetiredWorkspace retired) {
+        String tenant = session.tenantId();
+        String storage = retired.workspaceId();
+        if (session.workspace() == null || !storage.equals(session.workspace().getStorageId())
+                || !storage.equals(session.workspace().getWorkspaceId()) || retired.generation() != session.workspace().getWorkspaceGeneration()
+                || !retired.storageFenceOperationId().equals(WorkspaceMigrationAdmission.owner(jdbc, tenant, storage))
+                || jdbc.queryForList("SELECT 1 FROM ma_storage WHERE tenant_id = ? AND storage_id = ? AND storage_kind = 'EXTERNAL'"
+                        + " AND registration_state = 'REGISTERED'", Integer.class, tenant, storage).isEmpty()) {
+            throw WorkspaceLifecycleStore.blocked("workspace_close_identity_unverified");
+        }
+        WorkspaceMigrationAdmission.requirePhysicalOpen(jdbc, tenant, storage);
+        if (!(bindings.getIfAvailable() instanceof JdbcRuntimeBindingRepository original)) {
+            throw WorkspaceLifecycleStore.blocked("workspace_close_identity_unverified");
+        }
+        String cursor = null;
+        boolean originalGeneration = false;
+        List<RuntimeBindingRecord> page;
+        do {
+            String after = cursor;
+            page = jdbc.execute((ConnectionCallback<List<RuntimeBindingRecord>>) connection ->
+                    original.findByStorage(connection, tenant, storage, after, 100));
+            for (var binding : page) {
+                var request = binding.getRequest();
+                if (!WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(request)
+                        || !tenant.equals(request.getScope().getTenantId()) || !storage.equals(request.getStorageId())
+                        || binding.getState() != RuntimeBindingRecord.State.RELEASED
+                        || (binding.getDrainReceipt() == null || !binding.getDrainReceipt().matches(binding)) && !binding.hasStoppedWriters()) {
+                    throw WorkspaceLifecycleStore.blocked("workspace_close_identity_unverified");
+                }
+                originalGeneration |= Long.toString(retired.generation()).equals(request.getScope().getWorkspaceGeneration());
+                cursor = binding.getBindingId();
+            }
+        } while (page.size() == 100);
+        if (!originalGeneration) {
+            throw WorkspaceLifecycleStore.blocked("workspace_close_identity_unverified");
+        }
     }
 
     Set<String> requireIdleJournalWithPacks(String tenant, String session,
@@ -155,16 +197,17 @@ public class JdbcWorkspaceLifecycleStore
                 + " WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'"
                 + JdbcLockClauses.share(jdbc),
                 tenant, session);
-        if (!heads.isEmpty()) {
-            var head = heads.getFirst();
-            if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
-                    && "DELETED".equals(head.get("state"))
-                    && ((Number) head.get("compacted_through_revision")).longValue()
-                            >= ((Number) head.get("journal_revision")).longValue()) {
-                return;
-            }
+        if (heads.isEmpty()) {
+            return;
         }
-        requireIdleJournal(jdbc, json, tenant, session, false, false, null, LockMode.SHARE);
+        var head = heads.getFirst();
+        if (tenant.equals(head.get("tenant_id")) && session.equals(head.get("session_id"))
+                && "DELETED".equals(head.get("state"))
+                && ((Number) head.get("compacted_through_revision")).longValue()
+                        >= ((Number) head.get("journal_revision")).longValue()) {
+            return;
+        }
+        requireIdleJournalWithHead(jdbc, json, tenant, session, head, false, false, null, LockMode.SHARE);
     }
 
     public static Set<String> requireIdleJournal(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session, boolean allowCleanup, boolean v2, JdbcJournalPacks packs) {
@@ -181,11 +224,16 @@ public class JdbcWorkspaceLifecycleStore
         if (heads.isEmpty()) {
             return Set.of();
         }
-        if (!tenant.equals(heads.getFirst().get("tenant_id")) || !session.equals(heads.getFirst().get("session_id"))
-                || ((Number) heads.getFirst().get("compacted_through_revision")).longValue() != 0) {
+        return requireIdleJournalWithHead(jdbc, json, tenant, session, heads.getFirst(), allowCleanup, v2, packs, lock);
+    }
+
+    private static Set<String> requireIdleJournalWithHead(JdbcTemplate jdbc, ObjectMapper json, String tenant, String session,
+            Map<String, Object> head, boolean allowCleanup, boolean v2, JdbcJournalPacks packs, LockMode lock) {
+        if (!tenant.equals(head.get("tenant_id")) || !session.equals(head.get("session_id"))
+                || ((Number) head.get("compacted_through_revision")).longValue() != 0) {
             throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_journal_unverified");
         }
-        long headRevision = ((Number) heads.getFirst().get("journal_revision")).longValue();
+        long headRevision = ((Number) head.get("journal_revision")).longValue();
         // The head row locked above is the per-Session fence: writers append
         // revisions only behind it, so the ordered scan first runs without a
         // lock of its own, and a lifecycle settle does not pin every revision

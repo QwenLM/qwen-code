@@ -72,6 +72,8 @@ export interface McpClientConnectRequest {
 
 /** Everything a pooled, session-agnostic connection needs at construction. */
 export interface McpClientInit {
+  /** Ends new and in-flight connection attempts when the shared pool shuts down. */
+  readonly poolShutdownSignal?: AbortSignal;
   readonly serverKey: McpServerKey;
   readonly serverName: string;
   readonly serverConfig: MCPServerConfig;
