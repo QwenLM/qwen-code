@@ -51,6 +51,7 @@ import {
   inboxExperienceStatusSchema,
   type InboxExperienceStore,
 } from './experience-store.js';
+import { hasEffectiveAccessEscalation } from './policy-proposal-scope.js';
 import {
   INBOX_REPLAY_READONLY_PLAYBOOK_ID,
   MAX_INBOX_REPLAY_SAMPLES,
@@ -81,7 +82,7 @@ const DAY_MS = 86_400_000;
 const MAX_PROPOSAL_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_EPISODE_PAGES = 200;
 const HAS_CC_RE = /\p{Cc}/u;
-const STRIP_CC_RE = /\p{Cc}/gu;
+const STRIP_CC_RE = /[\p{Cc}\p{Cf}]/gu;
 const WS_RE = /\s+/g;
 
 const SENSITIVE_PATTERNS: readonly RegExp[] = [
@@ -248,7 +249,7 @@ export const inboxPolicyProposalSchema = z
     updatedAt: countSchema,
   })
   .refine((p) => p.updatedAt >= p.createdAt)
-  .refine((p) => p.snoozeUntil === undefined || p.status === 'snoozed')
+  .refine((p) => (p.snoozeUntil === undefined) === (p.status !== 'snoozed'))
   .refine((p) =>
     p.kind === 'experience_candidate'
       ? p.draftExperience !== undefined && p.draftPolicy === undefined
@@ -556,6 +557,13 @@ export function assertDraftPolicyNoEscalation(
       'Tighten policy cannot widen prSignals',
     );
   }
+
+  if (
+    t &&
+    (kind === 'tighten_policy' || kind === 'update_policy') &&
+    hasEffectiveAccessEscalation(kind, cur, ws, t, d)
+  )
+    throw new InboxProposalError(403, 'Draft policy cannot broaden access');
 
   const policies =
     kind === 'create_policy'

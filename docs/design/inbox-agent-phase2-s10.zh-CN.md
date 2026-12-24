@@ -7,7 +7,7 @@
 ## 范围与边界
 
 - **新增模块**：
-  - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
+  - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposal-scope.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
   - `packages/serve/src/routes/inbox-agent-learning-proposals.ts` + `inbox-agent-learning-proposals.test.ts`
   - `docs/design/inbox-agent-phase2-s10.md` + `docs/design/inbox-agent-phase2-s10.zh-CN.md`
 - **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts`、`policy.ts`、`packages/settings/`、`packages/sdk-typescript/` 与 `packages/web-shell/` 保持零修改，确保第二阶段并行切片文件写边界完全互斥。
@@ -43,7 +43,7 @@
 `assertDraftPolicyNoEscalation` 在提案落盘前以及采纳 `draftPolicy` 或 `editedPolicy` 前强制执行，违例一律抛 `403`：
 
 1. **工作区严格绑定**：`draftPolicy` 必须通过 `inboxAgentSettingsSchema` 策略校验，`draftPolicy.workspaceIds` 严格等于 `[proposal.workspaceId]`，且 `proposal.workspaceId` 同时可见并属于当前全局 `currentSettings.workspaceIds`。
-2. **模式上限约束**：`draftPolicy.mode` 不得高于当前全局 `currentSettings.mode`。逐事件、逐 `pr_attention` 信号核对同工作区已有授权。每个作用域都必须有匹配规则，且所有匹配的启用规则均须允许 `automatic` 及提议的全部动作和剧本，否则 `draftPolicy.mode` 最高为 `'assist'`。限定信号的规则不能授权不限定信号的草案。对 `tighten_policy`，`draftPolicy` 绝不允许提高 `mode` 或扩大 `allowedActions`、`allowedPlaybooks`、`eventKinds` 或 `prSignals`。
+2. **模式上限约束**：`draftPolicy.mode` 不得高于当前全局 `currentSettings.mode`。逐事件、逐 `pr_attention` 信号核对同工作区已有授权。每个作用域都必须有匹配规则，且所有匹配的启用规则均须允许 `automatic` 及提议的全部动作和剧本，否则 `draftPolicy.mode` 最高为 `'assist'`。限定信号的规则不能授权不限定信号的草案。对 `tighten_policy`，`draftPolicy` 绝不允许提高 `mode` 或扩大 `allowedActions`、`allowedPlaybooks`、`eventKinds` 或 `prSignals`。替换或停用目标策略时，也不得因移除该规则的覆盖范围，而通过与其他已启用策略的交集解锁更高的有效模式、额外的动作或剧本，或解除原先阻止执行的指令冲突。
 3. **生产能力集合求交**：`allowedActions` 仅允许 `defer`、`escalate_human`、`dismiss_event`、`archive_session`，以及仅在 `session.allowCreate === true && session.useWorktree === false` 时允许的 `create_session`。`allowedPlaybooks` 取 Settings 的 `INBOX_AGENT_PLAYBOOK_IDS` 与 S11 模拟标识 `diagnose_pr_readonly` 的交集。当前交集为空，拒绝所有 `dispatch_playbook`（包括空剧本列表）；未来只有显式注册并指定该只读剧本时才可提议派发。严禁 `resume_session`、`complete_case` 及全部修改型/未支持剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）。
 
 ## 原子 CAS 采纳与一键回滚
