@@ -28,10 +28,12 @@ import {
   withHistoryMaintenance,
 } from './history-ownership.js';
 import { readSessionArchiveGeneration } from './session-archive-write-fence.js';
+import { upsertSessionPr } from './session-pr-service.js';
 import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
+import { SessionTransferPrBindingsError } from './session-transfer-cleanup.js';
 import {
   getSessionWriterLockPath,
   SessionTranscriptChangedError,
@@ -164,6 +166,24 @@ describe('SessionService.removeTransferredSession', () => {
     await expect(
       source.removeTransferredSession(SESSION_ID, vi.fn()),
     ).resolves.toBe(false);
+  });
+
+  it('keeps the transcript when source removal finds a PR binding', async () => {
+    const file = writeTranscript();
+    const prFile = source.getPrSessionPathForArchiveState(SESSION_ID, 'active');
+    await upsertSessionPr(prFile, {
+      number: 42,
+      url: 'https://github.com/example/project/pull/42',
+      role: 'review',
+    });
+    const transcript = readFileSync(file);
+    const bindings = readFileSync(prFile);
+
+    await expect(
+      source.removeTransferredSession(SESSION_ID, vi.fn()),
+    ).rejects.toBeInstanceOf(SessionTransferPrBindingsError);
+    expect(readFileSync(file)).toEqual(transcript);
+    expect(readFileSync(prFile)).toEqual(bindings);
   });
 
   it('rejects a competing writer and an archived copy without changing either history', async () => {

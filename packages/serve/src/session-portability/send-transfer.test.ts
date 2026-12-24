@@ -30,6 +30,10 @@ import {
   readSessionBookmarksSidecar,
   sessionBookmarksSidecarPathForTranscript,
 } from '@qwen-code/qwen-code-core/services/session-bookmarks-sidecar.js';
+import {
+  removeSessionPr,
+  upsertSessionPr,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import * as snapshots from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import {
   stableSessionArtifactId,
@@ -523,6 +527,51 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it.each(['before upload', 'after confirmation'] as const)(
+    'keeps PR bindings added %s until they are removed',
+    async (when) => {
+      const confirmed = when === 'after confirmation';
+      const { move, status, source, transcript, targetHistory, traffic } =
+        await setupMove(false, confirmed ? 'after-commit' : undefined);
+      if (confirmed) {
+        expect((await move().expect(200)).body.status).toBe(
+          'awaiting_confirmation',
+        );
+        expect((await status().expect(200)).body.status).toBe(
+          'cleanup_pending',
+        );
+      }
+      const binding = {
+        number: 42,
+        url: 'https://github.com/example/project/pull/42',
+        role: 'review',
+      } as const;
+      const service = createWorkspaceRuntimeSessionService(source);
+      const prFile = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      expect(await upsertSessionPr(prFile, binding)).toMatchObject([binding]);
+      const original = await readFile(transcript);
+      const originalBinding = await readFile(prFile);
+
+      expect((await move().expect(409)).body.code).toBe(
+        'session_pr_bindings_unsupported',
+      );
+      expect(traffic.uploads).toBe(confirmed ? 1 : 0);
+      expect(await readFile(transcript)).toEqual(original);
+      expect(await readFile(prFile)).toEqual(originalBinding);
+      if (!confirmed)
+        await expect(readFile(targetHistory)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+
+      expect((await removeSessionPr(prFile, binding)).removed).toBe(true);
+      expect((await move().expect(200)).body.status).toBe('completed');
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
   it('preserves a paused Goal and lets the session move after it is cleared', async () => {
     const { move, source, transcript, targetHistory, traffic } =
       await setupMove(false);

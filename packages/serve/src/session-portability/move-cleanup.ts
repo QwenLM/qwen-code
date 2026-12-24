@@ -6,7 +6,11 @@
 
 import { linkSync, lstatSync, renameSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { withTransferCleanup } from '@qwen-code/qwen-code-core/services/session-transfer-cleanup.js';
+import {
+  assertSessionPrBindingsEmpty,
+  SessionTransferPrBindingsError,
+  withTransferCleanup,
+} from '@qwen-code/qwen-code-core/services/session-transfer-cleanup.js';
 import { releaseArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
@@ -63,6 +67,16 @@ function unchanged(same: unknown): asserts same {
     'The original session or its files changed.',
     409,
   );
+}
+
+function rethrowPrBindingsError(error: unknown): never {
+  if (error instanceof SessionTransferPrBindingsError)
+    throw new PortabilityError(
+      409,
+      'session_pr_bindings_unsupported',
+      error.message,
+    );
+  throw error;
 }
 
 export function moveRecoveryBundlePath(journal: string) {
@@ -127,6 +141,9 @@ export async function assertMovable(
     'Finish or clear the Goal before moving this session.',
     409,
   );
+  await assertSessionPrBindingsEmpty(
+    service.getPrSessionPathForArchiveState(id, 'active'),
+  ).catch(rethrowPrBindingsError);
 }
 
 export async function finishMove(
@@ -486,6 +503,8 @@ export async function finishMove(
       ),
     );
   } catch (error) {
+    if (error instanceof SessionTransferPrBindingsError)
+      rethrowPrBindingsError(error);
     if (
       error instanceof SessionTranscriptChangedError ||
       (error instanceof PortabilityError && error.code === 'source_changed')
@@ -500,7 +519,8 @@ export async function finishMove(
       return { ...record, status: 'awaiting_confirmation' as const };
     else if (
       error instanceof PortabilityError &&
-      error.code === 'session_goal_unsupported'
+      (error.code === 'session_goal_unsupported' ||
+        error.code === 'session_pr_bindings_unsupported')
     )
       throw error;
     else return record;

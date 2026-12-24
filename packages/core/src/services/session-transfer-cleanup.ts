@@ -12,6 +12,10 @@ import {
   advanceSessionArchiveGeneration,
 } from './session-archive-write-fence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import {
+  readSessionPrsDetailed,
+  withSessionPrSidecarLock,
+} from './session-pr-service.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import type {
   RemoveSessionOptions,
@@ -26,6 +30,20 @@ export interface TransferTranscriptRemoval {
     saveUsage: () => void,
   ) => Promise<void>;
   resume?: boolean;
+}
+
+export class SessionTransferPrBindingsError extends Error {}
+
+export async function assertSessionPrBindingsEmpty(file: string) {
+  const bindings = await readSessionPrsDetailed(file);
+  if (bindings.status === 'invalid')
+    throw new SessionTransferPrBindingsError(
+      'Could not verify the source session PR bindings.',
+    );
+  if (bindings.status === 'ok' && bindings.prs.length)
+    throw new SessionTransferPrBindingsError(
+      'Remove the PR bindings before moving this session.',
+    );
 }
 
 export function runTransferredSessionRemoval(params: {
@@ -48,30 +66,33 @@ export function runTransferredSessionRemoval(params: {
 }): Promise<boolean> {
   const { service, root, sessionId, assertCurrent, transfer, remove, cleanup } =
     params;
+  const prFile = service.getPrSessionPathForArchiveState(sessionId, 'active');
   return withTransferCleanup(
     service,
     root,
     sessionId,
     assertCurrent,
-    async (options, parent) => {
-      if (transfer.resume) {
-        options.assertCanMutate?.();
-        options.assertCleanupOwned?.();
-        await transfer.commit?.(
-          () => options.assertCleanupOwned?.(),
-          () =>
-            service.confirmSessionTranscriptDeletionForLifecycle(
-              'active',
-              parent,
-            ),
-          () => {},
-        );
-      } else if (!(await remove(options, 'active', parent, transfer))) {
-        return false;
-      }
-      await cleanup(options, true, true);
-      return true;
-    },
+    (options, parent) =>
+      withSessionPrSidecarLock(prFile, async () => {
+        await assertSessionPrBindingsEmpty(prFile);
+        if (transfer.resume) {
+          options.assertCanMutate?.();
+          options.assertCleanupOwned?.();
+          await transfer.commit?.(
+            () => options.assertCleanupOwned?.(),
+            () =>
+              service.confirmSessionTranscriptDeletionForLifecycle(
+                'active',
+                parent,
+              ),
+            () => {},
+          );
+        } else if (!(await remove(options, 'active', parent, transfer))) {
+          return false;
+        }
+        await cleanup(options, true, true);
+        return true;
+      }),
     { allowMissing: transfer.resume },
   );
 }
