@@ -899,6 +899,19 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(
       badCtx.store.journal(badCtx.initial.id).diagnosedHead,
     ).toBeUndefined();
+    await badCtx
+      .makeExecution(badCtx.store, {
+        ...badCtx.admission,
+        lookup: async (ws, k) => {
+          const found = await badCtx.admission.lookup(ws, k);
+          return found ? { ...found, caseId: randomUUID() } : undefined;
+        },
+      })
+      .reconcile(badCtx.initial.id);
+    expect(badCtx.store.get(badCtx.initial.id).case.state).toBe('running');
+    expect(
+      badCtx.store.journal(badCtx.initial.id).diagnosedHead,
+    ).toBeUndefined();
   });
 
   it('records a verified cancelled terminal as a failure and frees the slot', async () => {

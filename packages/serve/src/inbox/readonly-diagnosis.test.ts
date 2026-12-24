@@ -375,6 +375,44 @@ describe('restricted supports matrix & admission/lookup boundaries', () => {
     expect(await admission.lookup(f.workspaceId, key)).toEqual(proof);
   });
 
+  it('rechecks authorization after the read-only RPC before issuing a receipt', async () => {
+    const turnGate = deferred<void>();
+    const turnEntered = deferred<void>();
+    const { f, admission } = await createTurnFixture({
+      onRpc: async () => {
+        turnEntered.resolve();
+        await turnGate.promise;
+      },
+    });
+    const { sessionId } = await admission.admit(f.makeOp());
+    const caseId = randomUUID();
+    const decisionId = randomUUID();
+    const key = randomUUID();
+    const pending = admission.admit({
+      action: 'dispatch_playbook',
+      workspaceId: f.workspaceId,
+      sessionId,
+      caseId,
+      decisionId,
+      key,
+      head: HEAD_A,
+      prNumber: 42,
+      playbookId: 'diagnose_pr_readonly',
+      prompt: 'Inspect repo read-only.',
+      assertCurrent: () => {},
+    });
+    await turnEntered.promise;
+    f.setClosing(true);
+    turnGate.resolve();
+    await expect(pending).rejects.toThrow(
+      'Restricted Inbox admission unavailable',
+    );
+    expect(await admission.lookup(f.workspaceId, key)).toMatchObject({
+      caseId,
+      decisionId,
+    });
+  });
+
   it('rejects non-readonly playbooks in admit and returns undefined for error/cancelled/deny-all-tools turns in lookup', async () => {
     let nextTerminal: 'completed' | 'error' | 'cancelled' = 'error';
     const { f, admission } = await createTurnFixture({

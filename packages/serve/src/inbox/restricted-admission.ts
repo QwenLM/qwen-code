@@ -195,6 +195,8 @@ export function createInboxRestrictedAdmission({
         turnId: string;
         promptId: string;
         ceiling: RestrictedTurnCeiling;
+        caseId: string;
+        decisionId: string;
         action: 'dispatch_playbook';
         durable: true;
       }
@@ -222,6 +224,8 @@ export function createInboxRestrictedAdmission({
       turnId: row.turnId,
       promptId: row.promptId,
       ceiling: row.ceiling,
+      caseId: row.caseId,
+      decisionId: row.decisionId,
       action: 'dispatch_playbook',
       durable: true,
     };
@@ -238,6 +242,8 @@ export function createInboxRestrictedAdmission({
         key: string;
         promptId: string;
         ceiling: RestrictedTurnCeiling;
+        caseId: string;
+        decisionId: string;
         action: 'dispatch_playbook';
         terminal: 'error' | 'cancelled';
         durable: true;
@@ -264,6 +270,8 @@ export function createInboxRestrictedAdmission({
       key: row.key,
       promptId: row.promptId,
       ceiling: row.ceiling,
+      caseId: row.caseId,
+      decisionId: row.decisionId,
       action: 'dispatch_playbook',
       terminal: row.terminal,
       durable: true,
@@ -354,7 +362,7 @@ export function createInboxRestrictedAdmission({
         check(owner.kind === 'found' && owner.runtime === runtime);
         check(supportsReadOnlyDispatch(workspaceId, sessionId));
         const expectedStorage = storage(runtime);
-        const guard = () => {
+        const assertAuthorized = () => {
           const cur = current(workspaceId);
           const curOwner = registry.resolveLiveSessionOwner(sessionId);
           check(
@@ -365,6 +373,9 @@ export function createInboxRestrictedAdmission({
               supportsReadOnlyDispatch(workspaceId, sessionId),
           );
           runtime.generationGuard?.assertOpen();
+        };
+        const guard = () => {
+          assertAuthorized();
           assertCurrent();
         };
         guard();
@@ -380,6 +391,7 @@ export function createInboxRestrictedAdmission({
           op.prompt,
           guard,
         );
+        assertAuthorized();
         const verified = toReadOnlyProof(workspaceId, key, completed);
         check(verified && verified.sessionId === sessionId);
         return verified;

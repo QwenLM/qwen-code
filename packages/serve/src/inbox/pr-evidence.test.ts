@@ -1320,3 +1320,47 @@ it('refreshes a verified complete_case decision on the same ready event', async 
     evidence: { head },
   });
 });
+
+it('drops an invalidated closed confirmation without keeping its cooldown', async () => {
+  const {
+    reader,
+    store,
+    c,
+    binding,
+    inbox,
+    rt,
+    sessionId,
+    workspaceId,
+    remote,
+  } = await setupRunningReadOnly();
+  inbox.observePrs(rt, sessionId, [{ ...binding, state: 'closed' }]);
+  const updated = store.get(c.id).case;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = vi
+    .spyOn(github, 'readInboxPullRequestState')
+    .mockImplementation(async () => {
+      await gate;
+      return {
+        state: 'CLOSED' as const,
+        url: remote.pr.url,
+        number: remote.pr.number,
+        head,
+      };
+    });
+  try {
+    const inflight = reader.refresh(updated);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    reader.invalidate(workspaceId);
+    release();
+    expect(await inflight).toBe(false);
+    expect(reader.snapshot(updated)).toBeUndefined();
+    expect(await reader.refresh(updated)).toBe(true);
+    expect(reader.snapshot(updated)?.closed).toBe(true);
+  } finally {
+    release();
+    read.mockRestore();
+  }
+});

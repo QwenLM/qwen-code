@@ -64,6 +64,8 @@ type Proof = NonNullable<Intent['receipt']> & {
   durable: true;
   promptId?: string;
   ceiling?: 'deny-all-tools' | 'read-only-workspace';
+  caseId?: string;
+  decisionId?: string;
 };
 type FailureProof = {
   key: string;
@@ -73,6 +75,8 @@ type FailureProof = {
   action: Intent['action'];
   promptId?: string;
   ceiling?: 'deny-all-tools' | 'read-only-workspace';
+  caseId?: string;
+  decisionId?: string;
   terminal: 'error' | 'cancelled';
   durable: true;
 };
@@ -172,6 +176,8 @@ function validateProof(c: InboxCase, intent: Intent, proof: Proof) {
   ) {
     check(
       proof.ceiling === 'read-only-workspace' &&
+        proof.caseId === c.id &&
+        proof.decisionId === intent.decisionId &&
         typeof proof.promptId === 'string' &&
         proof.promptId.trim().length > 0 &&
         proof.promptId !== proof.turnId,
@@ -192,7 +198,12 @@ function validateFailure(c: InboxCase, intent: Intent, proof: FailureProof) {
       (proof.terminal === 'error' || proof.terminal === 'cancelled'),
   );
   if (intent.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID)
-    check(proof.ceiling === 'read-only-workspace' && proof.promptId?.trim());
+    check(
+      proof.ceiling === 'read-only-workspace' &&
+        proof.caseId === c.id &&
+        proof.decisionId === intent.decisionId &&
+        proof.promptId?.trim(),
+    );
   return {
     id: proof.id,
     sessionId: proof.sessionId,
