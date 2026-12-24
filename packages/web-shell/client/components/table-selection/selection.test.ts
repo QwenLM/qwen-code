@@ -199,6 +199,59 @@ describe('table selection snapshot', () => {
       null,
     )!;
     expect(replaced.dataRevision).not.toBe(first.dataRevision);
+    const boundaryRows = [row('1', '23')];
+    const boundary = markdownSelection(
+      { rows: boundaryRows, columnCount: 2, headers: row('A', 'B').cells },
+      boundaryRows,
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    const movedRows = [row('12', '3')];
+    const moved = markdownSelection(
+      { rows: movedRows, columnCount: 2, headers: row('A', 'B').cells },
+      movedRows,
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(moved.dataRevision).not.toBe(boundary.dataRevision);
+    const visible = row('East', '8');
+    const hidden = row('Hidden', '1');
+    const inserted = row('Inserted', '2');
+    const before = markdownSelection(
+      {
+        rows: [hidden, visible],
+        columnCount: 2,
+        headers: row('City', 'Sales').cells,
+      },
+      [visible],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    const after = markdownSelection(
+      {
+        rows: [hidden, inserted, visible],
+        columnCount: 2,
+        headers: row('City', 'Sales').cells,
+      },
+      [visible],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(before.sourceRow(0)).toBe(2);
+    expect(after.sourceRow(0)).toBe(3);
+    expect(after.dataRevision).not.toBe(before.dataRevision);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {

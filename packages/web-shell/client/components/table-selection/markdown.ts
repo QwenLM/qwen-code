@@ -29,12 +29,19 @@ function contentRevision(
     first = Math.imul(first ^ 0, 16777619);
     second = Math.imul(second ^ 0, 2246822519);
   };
-  for (const header of table.headers) mix(header.text);
+  const mixText = (text: string) => {
+    mix(String(text.length));
+    mix(':');
+    mix(text);
+  };
+  const rowOrder = new Map(table.rows.map((row, index) => [row, index]));
+  for (const header of table.headers) mixText(header.text);
   for (const row of rows) {
-    for (const cell of row.cells) mix(cell.text);
+    mixText(String(rowOrder.get(row) ?? -1));
+    for (const cell of row.cells) mixText(cell.text);
     mix('\0');
   }
-  return `${table.columnCount}:${rows.length}:${first >>> 0}:${second >>> 0}`;
+  return `${table.columnCount}:${rows.length}:${table.rows.length}:${first >>> 0}:${second >>> 0}`;
 }
 
 export function markdownSelection(
