@@ -598,13 +598,14 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           resolveCompact = resolve;
         }),
     );
+    const fill = vi.fn(() => true);
     const submit = vi.fn((_prompt: string, commit?: () => void) => {
       commit?.();
       return true;
     });
     const options: PrSuggestionOptions = {
       watch: null,
-      fill: vi.fn(() => true),
+      fill,
       submit,
       clear: vi.fn(),
       sessionTarget: {
@@ -648,6 +649,10 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       expect(compactSession).toHaveBeenCalledTimes(1);
       expect(screen.getByText('Resolving…')).toBeTruthy();
     });
+    const resolvingButton = screen.getByText('Resolving…').closest('button');
+    expect(resolvingButton?.disabled).toBe(true);
+    fireEvent.click(resolvingButton!);
+    expect(fill).not.toHaveBeenCalled();
     expect(
       screen.getByTestId('details').querySelectorAll('button'),
     ).toHaveLength(0);
@@ -674,36 +679,37 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           }),
       );
       const submit = vi.fn(() => false);
-      render(
+      const buildOptions = (): PrSuggestionOptions => ({
+        watch: null,
+        fill: vi.fn(() => true),
+        submit,
+        clear: vi.fn(),
+        sessionTarget: {
+          sessionId: 'sess-conflict-int',
+          workspaceCwd: '/repo/qwen-code',
+        },
+        conflictPreflight: {
+          status: 'conflicting',
+          headSha: '91c4e2b156ed',
+          behindCount: 1,
+          conflictedFiles: ['a.ts'],
+          totalConflictedFiles: 1,
+          truncated: false,
+        },
+        precompress: {
+          sessionId: 'sess-conflict-int',
+          workspaceCwd: '/repo/qwen-code',
+          tokenCount: 329_118,
+          contextWindow: 400_000,
+          cooldownStore: new Map(),
+          compactSession,
+        },
+      });
+      const { rerender } = render(
         <Harness
           session={makeConflictSession()}
           language="en"
-          options={{
-            watch: null,
-            fill: vi.fn(() => true),
-            submit,
-            clear: vi.fn(),
-            sessionTarget: {
-              sessionId: 'sess-conflict-int',
-              workspaceCwd: '/repo/qwen-code',
-            },
-            conflictPreflight: {
-              status: 'conflicting',
-              headSha: '91c4e2b156ed',
-              behindCount: 1,
-              conflictedFiles: ['a.ts'],
-              totalConflictedFiles: 1,
-              truncated: false,
-            },
-            precompress: {
-              sessionId: 'sess-conflict-int',
-              workspaceCwd: '/repo/qwen-code',
-              tokenCount: 329_118,
-              contextWindow: 400_000,
-              cooldownStore: new Map(),
-              compactSession,
-            },
-          }}
+          options={buildOptions()}
         />,
       );
       const detailButton = Array.from(
@@ -723,6 +729,17 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+      expect(submit).toHaveBeenCalledTimes(1);
+
+      for (let index = 0; index < 4; index += 1) {
+        rerender(
+          <Harness
+            session={makeConflictSession()}
+            language="en"
+            options={buildOptions()}
+          />,
+        );
+      }
       expect(submit).toHaveBeenCalledTimes(1);
 
       await act(async () => {
@@ -747,6 +764,75 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('aborts in-flight pre-compression and clears the busy state when precompress disappears', async () => {
+    let compactSignal: AbortSignal | undefined;
+    const compactSession = vi.fn((ctx: { signal: AbortSignal }) => {
+      compactSignal = ctx.signal;
+      return new Promise<void>(() => {});
+    });
+    const options: PrSuggestionOptions = {
+      watch: null,
+      fill: vi.fn(() => true),
+      submit: vi.fn(() => true),
+      clear: vi.fn(),
+      sessionTarget: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+      },
+      conflictPreflight: {
+        status: 'conflicting',
+        headSha: '91c4e2b156ed',
+        behindCount: 1,
+        conflictedFiles: ['a.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      },
+      precompress: {
+        sessionId: 'sess-conflict-int',
+        workspaceCwd: '/repo/qwen-code',
+        tokenCount: 329_118,
+        contextWindow: 400_000,
+        cooldownStore: new Map(),
+        compactSession,
+      },
+    };
+    const { rerender } = render(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={options}
+      />,
+    );
+    const detailButton = Array.from(
+      screen.getByTestId('details').querySelectorAll('button'),
+    ).find((btn) =>
+      btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+    );
+    expect(detailButton).toBeTruthy();
+    fireEvent.click(detailButton!);
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Resolving…')).toBeTruthy();
+    });
+
+    const withoutPrecompress: PrSuggestionOptions = { ...options };
+    delete withoutPrecompress.precompress;
+    rerender(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={withoutPrecompress}
+      />,
+    );
+    await waitFor(() => {
+      expect(compactSignal?.aborted).toBe(true);
+      expect(screen.queryByText('Resolving…')).toBeNull();
+    });
+    expect(
+      screen.getByTestId('details').querySelectorAll('button').length,
+    ).toBeGreaterThan(0);
   });
 
   it('precompresses non-read-only changes requested fix actions before dispatch', async () => {

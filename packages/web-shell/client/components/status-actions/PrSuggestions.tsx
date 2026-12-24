@@ -1105,6 +1105,7 @@ export function usePrSuggestions(
     ReturnType<typeof setTimeout> | undefined
   >(undefined);
   const pendingDispatchAttemptsRef = useRef(0);
+  const pendingAttemptedVersionRef = useRef(-1);
   const [pendingDispatchVersion, setPendingDispatchVersion] = useState(0);
   const mountedRef = useRef(true);
   const hookOpenPrLink = usePrLinkOpener();
@@ -1138,6 +1139,7 @@ export function usePrSuggestions(
   const clearPendingDispatch = useCallback(() => {
     pendingDispatchRef.current = undefined;
     pendingDispatchAttemptsRef.current = 0;
+    pendingAttemptedVersionRef.current = -1;
     if (pendingRetryTimerRef.current !== undefined) {
       clearTimeout(pendingRetryTimerRef.current);
       pendingRetryTimerRef.current = undefined;
@@ -1225,6 +1227,8 @@ export function usePrSuggestions(
     ) {
       return;
     }
+    if (pendingAttemptedVersionRef.current === pendingDispatchVersion) return;
+    pendingAttemptedVersionRef.current = pendingDispatchVersion;
     let accepted = false;
     let dispatchCommit = pending.commit;
     if (pending.conflictHead) {
