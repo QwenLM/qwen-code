@@ -14,6 +14,7 @@
  * Abstracts all permission logic from the session manager to keep it clean.
  */
 
+import type { AgentApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import type { TeammateApprovalRequestEvent } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
 import type { WorkflowApproval } from '@qwen-code/qwen-code-core/agents/workflow-run-registry.js';
 import type { WaitingToolCall } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
@@ -333,8 +334,37 @@ export class PermissionController extends BaseController {
   async handleTeammateApproval(
     event: TeammateApprovalRequestEvent,
   ): Promise<void> {
+    await this.askHostForAgent(
+      event,
+      `teammate-${event.teammateName}-${event.timestamp}`,
+      undefined,
+      this.context.abortSignal,
+    );
+  }
+
+  /** Handle a call that a foreground subagent waits to have approved. */
+  async handleSubagentApproval(
+    event: AgentApprovalRequestEvent,
+  ): Promise<void> {
+    await this.askHostForAgent(
+      { ...event, toolName: event.name, toolInput: event.args },
+      event.callId,
+      this.context.sdkCanUseToolTimeoutMs ?? DEFAULT_CAN_USE_TOOL_TIMEOUT_MS,
+      this.getTurnRequestAbortSignal(),
+    );
+  }
+
+  private async askHostForAgent(
+    event: Pick<
+      TeammateApprovalRequestEvent,
+      'toolName' | 'toolInput' | 'confirmationDetails' | 'respond'
+    >,
+    toolUseId: string,
+    timeoutMs: number | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
     try {
-      if (this.context.abortSignal.aborted) {
+      if (signal.aborted) {
         await event.respond(ToolConfirmationOutcome.Cancel, {
           cancelMessage: `The host approval request for "${event.toolName}" was aborted.`,
         });
@@ -352,20 +382,19 @@ export class PermissionController extends BaseController {
       }
 
       // Stream-json mode: ask SDK for permission.
-      const callId = `teammate-${event.teammateName}-${event.timestamp}`;
       const response = await this.sendControlRequest(
         {
           subtype: 'can_use_tool',
           tool_name: event.toolName,
-          tool_use_id: callId,
+          tool_use_id: toolUseId,
           input: event.toolInput,
           permission_suggestions: buildPermissionSuggestions(
             event.confirmationDetails,
           ),
           blocked_path: null,
         } as CLIControlPermissionRequest,
-        undefined,
-        this.context.abortSignal,
+        timeoutMs,
+        signal,
       );
 
       if (response.subtype !== 'success') {
@@ -380,13 +409,13 @@ export class PermissionController extends BaseController {
 
       if (behavior === 'allow') {
         // Forward `updatedInput` (the SDK's sanitised tool args)
-        // to the teammate's scheduler so a host that approves a
+        // to the agent's scheduler so a host that approves a
         // command-with-stripped-flag, or a write-with-rewritten-
         // path, actually runs the sanitised version. Without
-        // this, the teammate runs the original (un-sanitised)
+        // this, the agent runs the original (un-sanitised)
         // args and the host's policy is silently bypassed. The
         // leader's same-process path mutates `request.args`
-        // directly; teammates can't reach across process so the
+        // directly; an agent can't be reached that way so the
         // payload carries the override instead. For
         // `ask_user_question` this same payload also carries the
         // user's answers, mirroring the leader path.
@@ -410,12 +439,12 @@ export class PermissionController extends BaseController {
       }
     } catch (error) {
       this.debugLogger.error(
-        '[PermissionController] Teammate approval failed:',
+        '[PermissionController] Agent approval failed:',
         error,
       );
-      // Best-effort: respond() can itself reject (the teammate's
-      // scheduler re-throws, or the teammate terminated mid-request).
-      // Swallow it so handleTeammateApproval never rejects out of its
+      // Best-effort: respond() can itself reject (the agent's
+      // scheduler re-throws, or the agent terminated mid-request).
+      // Swallow it so this method never rejects out of its
       // own error path — call sites fire-and-forget this method, and
       // an escaped rejection here is an unhandledRejection that can
       // take down an SDK session.
@@ -427,7 +456,7 @@ export class PermissionController extends BaseController {
         });
       } catch (cancelError) {
         this.debugLogger.error(
-          '[PermissionController] Teammate approval cancel failed:',
+          '[PermissionController] Agent approval cancel failed:',
           cancelError,
         );
       }
