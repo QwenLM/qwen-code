@@ -1285,6 +1285,7 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
 
   it.each([
     ['evidence', 'pending'],
+    ['redirect', 'pending'],
     ['pr_ready_to_merge', 'awaiting_user'],
   ] as const)(
     'stops showing the old not-delivered card after recheck sees %s (%s)',

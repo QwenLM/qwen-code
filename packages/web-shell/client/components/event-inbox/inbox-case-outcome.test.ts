@@ -567,6 +567,17 @@ describe('classifyInboxCaseOutcome', () => {
     expect(afterReady.kind).toBe('none');
     expect(afterReady.isAnomaly).toBe(false);
 
+    const afterRedirect = classifyInboxCaseOutcome(
+      makeCase({ state: 'pending', decision: undefined, attempts: 1 }),
+      [...notDelivered, entry('pending', 'redirect', 40_000)],
+    );
+    expect(afterRedirect).toMatchObject({
+      kind: 'in_progress',
+      severity: 'info',
+      isAnomaly: false,
+      latestReason: 'redirect',
+    });
+
     const afterMerged = classifyInboxCaseOutcome(
       makeCase({ state: 'awaiting_user', decision: undefined, attempts: 1 }),
       [

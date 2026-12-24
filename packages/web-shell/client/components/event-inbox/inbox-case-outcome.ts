@@ -144,6 +144,7 @@ function resolveRelevantDelivery(
     if (!entry) continue;
     if (
       entry.reason === 'retry' ||
+      entry.reason === 'redirect' ||
       NEW_EVENT_BOUNDARY_REASONS.has(entry.reason)
     )
       return undefined;
