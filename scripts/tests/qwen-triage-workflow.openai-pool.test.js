@@ -677,4 +677,55 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('closes stalled slowloris header connections promptly in multi-tenant per-request-seed mode', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'fork-host-slowloris-test-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(
+        join(dir, 'probe.js'),
+        [
+          "const net = require('node:net');",
+          'const port = Number(process.argv[2]);',
+          'const start = Date.now();',
+          'const sock = net.createConnection({ host: "127.0.0.1", port }, () => {',
+          '  sock.write("POST /v1/chat/completions HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n");',
+          '});',
+          'let data = "";',
+          'sock.on("data", (c) => { data += c.toString("utf8"); });',
+          'sock.on("close", () => {',
+          '  console.log(JSON.stringify({ elapsedMs: Date.now() - start, statusLine: data.split("\\r\\n")[0] || "" }));',
+          '  process.exit(0);',
+          '});',
+          'setTimeout(() => { console.log("TIMED_OUT"); process.exit(1); }, 4000);',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_PER_REQUEST_SEED=1 OPENAI_PROXY_HEADERS_TIMEOUT_MS=250 \\',
+        '  OPENAI_PROXY_KEEP_ALIVE_TIMEOUT_MS=100 OPENAI_PROXY_PORT=0 \\',
+        '  OPENAI_PROXY_PORT_FILE="$1/px.port" node "$1/proxy.js" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.1; done',
+        'P="$(cat "$1/px.port")"',
+        'node "$1/probe.js" "$P"',
+        'kill $PX 2>/dev/null || true',
+      ].join('\n');
+      const res = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      expect(res.status).toBe(0);
+      const parsed = JSON.parse(res.stdout.trim());
+      expect(parsed.elapsedMs).toBeLessThan(3000);
+      expect(parsed.statusLine).toContain('408');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
