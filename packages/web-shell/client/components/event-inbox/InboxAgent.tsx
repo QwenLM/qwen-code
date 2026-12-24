@@ -42,6 +42,7 @@ import type {
   InboxAnalysisRequestGate,
   InboxAskManualHandoff,
 } from './inbox-ask-context';
+import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
 import { InboxScheduler, type Bucket } from './InboxScheduler';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
@@ -576,9 +577,19 @@ export function InboxAgent({
     setFailed(false);
     const text = question.trim();
     try {
-      const reply = await client.analyzeInbox(
-        { modelServiceId: selectedModel, ...(text ? { question: text } : {}) },
+      const reply = await analyzeInboxWithBusyRetry(
+        client,
+        {
+          modelServiceId: selectedModel,
+          ...(text ? { question: text } : {}),
+        },
         controller.signal,
+        {
+          canRetry: () =>
+            pending.current === controller &&
+            (requestToken === undefined ||
+              analysisRequestGate?.isCurrent(requestToken) !== false),
+        },
       );
       if (controller.signal.aborted) return;
       if (

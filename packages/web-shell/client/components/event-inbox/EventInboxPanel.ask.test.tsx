@@ -584,6 +584,52 @@ describe('EventInboxPanel Ask AI integration', () => {
     expect(mockClient.executeInboxActions).not.toHaveBeenCalled();
   });
 
+  it('retries the latest drawer question when it supersedes busy manual analysis', async () => {
+    mocks.scopedSessions = [makeSession()];
+    const manual = Promise.withResolvers<DaemonInboxAnalysis>();
+    const busyError = Object.assign(
+      new Error('POST /daemon/inbox/agent: Inbox analysis in progress'),
+      {
+        status: 429,
+        body: { error: 'Inbox analysis in progress' },
+      },
+    );
+    mockClient.analyzeInbox
+      .mockReturnValueOnce(manual.promise)
+      .mockRejectedValueOnce(busyError)
+      .mockResolvedValueOnce(
+        makeAnalysis({
+          answer: 'Drawer retried answer',
+          actions: [action('act-drawer-retry')],
+        }),
+      );
+
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox Agent' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Analyze' }));
+    const manualSignal = mockClient.analyzeInbox.mock
+      .calls[0]?.[1] as AbortSignal;
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Latest drawer question' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+
+    expect(manualSignal.aborted).toBe(true);
+    await waitFor(
+      () =>
+        expect(screen.getByTestId('inbox-ask-answer').textContent).toContain(
+          'Drawer retried answer',
+        ),
+      { timeout: 1000 },
+    );
+    expect(mockClient.analyzeInbox).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('inbox-ask-open-manual')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('sends registered workspace ids and event kinds for selected queue events without local paths', async () => {
     mocks.scopedSessions = [
       makeSession({

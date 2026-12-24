@@ -69,6 +69,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const inboxBusyError = () =>
+  Object.assign(
+    new Error('POST /daemon/inbox/agent: Inbox analysis in progress'),
+    {
+      status: 429,
+      body: { error: 'Inbox analysis in progress' },
+    },
+  );
+
 describe('InboxAskDrawer', () => {
   it('makes zero requests on open and renders nothing when closed', () => {
     const { client, rerenderDrawer } = renderDrawer({ open: false });
@@ -561,6 +570,70 @@ describe('InboxAskDrawer', () => {
     expect(signals[4]!.aborted).toBe(false);
     unmount();
     expect(signals[4]!.aborted).toBe(true);
+  });
+
+  it('retries the latest question when the cancelled request still holds the daemon busy', async () => {
+    const first = Promise.withResolvers<DaemonInboxAnalysis>();
+    const seen: string[] = [];
+    const signals: AbortSignal[] = [];
+    const client = makeClient({
+      analyzeInbox: vi.fn(
+        (request: { question?: string }, signal?: AbortSignal) => {
+          seen.push(request.question ?? '');
+          if (signal) signals.push(signal);
+          if (seen.length === 1) return first.promise;
+          if (seen.length === 2) return Promise.reject(inboxBusyError());
+          return Promise.resolve(
+            makeAnalysis({ answer: 'Latest retried answer' }),
+          );
+        },
+      ),
+    });
+    renderDrawer({ client: client as unknown as DaemonClient });
+
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'First question' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Latest question' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+
+    expect(signals[0]?.aborted).toBe(true);
+    await waitFor(
+      () => expect(screen.getByText('Latest retried answer')).toBeTruthy(),
+      { timeout: 1000 },
+    );
+    expect(seen).toHaveLength(3);
+    expect(seen[1]).toContain('Latest question');
+    expect(seen[2]).toBe(seen[1]);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('cancels a busy retry wait when the drawer stops', async () => {
+    const client = makeClient({
+      analyzeInbox: vi
+        .fn()
+        .mockRejectedValueOnce(inboxBusyError())
+        .mockResolvedValue(makeAnalysis({ answer: 'Late retry answer' })),
+    });
+    renderDrawer({ client: client as unknown as DaemonClient });
+
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'Stop during backoff' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() => expect(client.analyzeInbox).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-stop'));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(client.analyzeInbox).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Late retry answer')).toBeNull();
+    expect(screen.queryByTestId('inbox-ask-loading')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('closes only the drawer on Escape without leaving the inbox and ignores IME Escape', () => {

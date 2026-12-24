@@ -37,6 +37,7 @@ import {
   type InboxAskScope,
   type InboxAskTarget,
 } from './inbox-ask-context';
+import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
 import styles from './InboxAskDrawer.module.css';
 
 export interface InboxAskDrawerProps {
@@ -352,9 +353,19 @@ export function InboxAskDrawer({
       setFailed(false);
 
       try {
-        const reply = await client.analyzeInbox(
+        const reply = await analyzeInboxWithBusyRetry(
+          client,
           { modelServiceId: submittedModel, question: prompt },
           controller.signal,
+          {
+            canRetry: () =>
+              requestGenRef.current === gen &&
+              contextKeyRef.current === submittedContextKey &&
+              mountedRef.current &&
+              openRef.current &&
+              (requestToken === undefined ||
+                analysisRequestGate?.isCurrent(requestToken) !== false),
+          },
         );
         if (
           controller.signal.aborted ||
