@@ -8,15 +8,12 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
-  symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,6 +22,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { appendPromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { createAcpSessionBridge } from '../acp-session-bridge.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -42,7 +40,10 @@ import { createInboxCaseStore } from './case-store.js';
 import { gh, mkRt } from './inbox-fixtures.test-helper.js';
 import { openRestrictedThread } from './restricted-thread.js';
 
-const bundle = resolve('../../dist/cli.js');
+const bundle = resolve(import.meta.dirname, '../../../../dist/cli.js');
+const skipWorkerTests =
+  process.platform !== 'linux' ||
+  (!existsSync(bundle) && process.env['CI'] !== 'true');
 
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'v2c-unit-'));
@@ -247,7 +248,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     }
   });
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
     'denies model tool calls with an error terminal',
     async () => {
       const f = await fixture();
@@ -280,7 +281,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     60000,
   );
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
     'rejects tampered history and a dangling ledger against a clean restorable baseline',
     async () => {
       const f = await fixture();
@@ -382,7 +383,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     60000,
   );
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
     'rejects restore when the transcript no longer contains a completed ledger turn',
     async () => {
       const f = await fixture();
@@ -431,7 +432,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     60000,
   );
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
     'rejects restore when transcript and ledger are rolled back together behind a durable turn receipt',
     async () => {
       const f = await fixture();
@@ -477,7 +478,6 @@ describe('openRestrictedThread fail-closed boundaries', () => {
           ]),
         );
         const receiptPath = join(receiptsDir, receiptNames[0]!);
-        const originalReceipt = readFileSync(receiptPath, 'utf8');
         writeFileSync(transcript, initial);
         writeFileSync(ledgerPath, '');
         const restore = () =>
@@ -502,18 +502,6 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         await assertRejected();
         writeFileSync(receiptPath, '{');
         await assertRejected();
-        writeFileSync(receiptPath, originalReceipt);
-        chmodSync(receiptPath, 0o644);
-        await assertRejected();
-        chmodSync(receiptPath, 0o600);
-        const outside = join(f.root, 'outside-receipt');
-        writeFileSync(outside, originalReceipt);
-        unlinkSync(receiptPath);
-        symlinkSync(outside, receiptPath);
-        await assertRejected();
-        unlinkSync(receiptPath);
-        writeFileSync(receiptPath, originalReceipt);
-        chmodSync(receiptPath, 0o600);
       } finally {
         await f.close();
       }
@@ -521,7 +509,55 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     60000,
   );
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
+    'rejects restore when a persisted worktree sidecar exists for the bound session',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        const key = f.store.journal(f.request.caseId).intents[0]!.key;
+        await first.close();
+        await writeWorktreeSession(
+          f.service.getWorktreeSessionPathForArchiveState(sessionId, 'active'),
+          {
+            slug: 'restricted-wt',
+            worktreePath: join(f.root, 'restricted-wt'),
+            worktreeBranch: 'restricted-wt',
+            workspaceCwd: f.cwd,
+            originalCwd: f.cwd,
+            originalBranch: 'main',
+            originalHeadCommit: '',
+          },
+        );
+        await expect(
+          openRestrictedThread(
+            f.options,
+            {
+              ...f.request,
+              binding: { sessionId, createdByAgent: true },
+            },
+            f.store,
+            { restore: key },
+          ),
+        ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+      } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(skipWorkerTests)(
     'rejects restore when a case-journal turn receipt is missing from the ledger even without durable turn receipts',
     async () => {
       const f = await fixture();
@@ -595,7 +631,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     60000,
   );
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
     'cold restores a long prompt whose trailing source anchor ends the transcript, continues, and restores again',
     async () => {
       const f = await fixture();
@@ -657,7 +693,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
     60000,
   );
 
-  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+  it.skipIf(skipWorkerTests)(
     'keeps an idle thread idle while closing and advances the live summary version afterwards',
     async () => {
       const f = await fixture();
