@@ -163,6 +163,7 @@ jobs:
             qwen-managed-agent-server
             qwen-managed-agent-server-local
             qwen-managed-agent-verification
+            qwen-managed-agent-example
             qwen-managed-agent-spring-boot-starter
             acp-sdk
           )
