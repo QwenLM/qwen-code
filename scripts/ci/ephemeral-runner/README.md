@@ -586,10 +586,11 @@ service listening only on the Docker bridge IP (`172.17.0.1:17892`):
   with `LoadCredential=` reading root-only `0600` credential files, accepts
   connections only from `br+` bridges (all non-`br+` traffic is rejected by
   `iptables`), caps per-container concurrent connections at 32 (`xt_connlimit`),
-  enforces `10s` header / `5s` keep-alive timeouts against Slowloris stalls,
-  rejects unauthenticated requests (including non-review fork jobs on the same
-  host) with `401` before reading the request body, and allows only
-  `/chat/completions` and `/responses` (`403` otherwise).
+  enforces a `10s` header timeout (with a `5s` sweep interval, closing stalled
+  partial-header connections within ~`15s`) and a `5s` keep-alive timeout
+  against Slowloris stalls, rejects unauthenticated requests (including
+  non-review fork jobs on the same host) with `401` before reading the request
+  body, and allows only `/chat/completions` and `/responses` (`403` otherwise).
 
 ### Install the host-side pool service
 
@@ -619,12 +620,18 @@ OPENAI_PROXY_TIMEOUT_MS=240000
 OPENAI_PROXY_COOLDOWN_MS=60000
 ```
 
-Install `/etc/systemd/system/qwen-hz15-openai-pool.service` (`0644`):
+Install `/etc/systemd/system/qwen-hz15-openai-pool.service` (`0644`). If the
+host runs an optional persistent network-isolation unit (such as a local
+`qwen-ephemeral-network-guard.service` that inserts the catch-all
+`INPUT -i br+ -j REJECT` rule), keep `Wants=`/`After=` ordered after it so the
+bridge `ACCEPT` rule stays above the catch-all `REJECT`; on a fresh host without
+that unit, the unit below starts cleanly with only `docker.service`:
 
 ```ini
 [Unit]
 Description=Zero-key multi-upstream OpenAI pool proxy for Qwen ephemeral runners
-Requires=docker.service qwen-ephemeral-network-guard.service
+Requires=docker.service
+Wants=qwen-ephemeral-network-guard.service
 After=docker.service qwen-ephemeral-network-guard.service
 PartOf=docker.service
 

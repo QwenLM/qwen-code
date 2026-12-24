@@ -724,6 +724,50 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       const parsed = JSON.parse(res.stdout.trim());
       expect(parsed.elapsedMs).toBeLessThan(3000);
       expect(parsed.statusLine).toContain('408');
+
+      // Clamps oversized OPENAI_PROXY_HEADERS_TIMEOUT_MS (> Node's 300s requestTimeout)
+      // instead of crashing with RangeError on startup, and keeps single-run mode untouched.
+      const guardDriver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        // 1. Oversized headersTimeout (> 300000ms) must clamp + warn + start cleanly
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_PER_REQUEST_SEED=1 OPENAI_PROXY_HEADERS_TIMEOUT_MS=300001 \\',
+        '  OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/clamp.port" \\',
+        '  node "$1/proxy.js" 2>"$1/clamp.err" & P1=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/clamp.port" ] && break; sleep 0.1; done',
+        'C_PORT="$(cat "$1/clamp.port" 2>/dev/null || true)"',
+        'echo "clamp_health=$(curl -fsS "http://127.0.0.1:$C_PORT/__health")"',
+        'kill $P1 2>/dev/null || true; wait $P1 2>/dev/null || true',
+        // 2. Keep-alive timeout clamped below a sub-second headersTimeout without explicit keepAlive override
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_PER_REQUEST_SEED=1 OPENAI_PROXY_HEADERS_TIMEOUT_MS=250 \\',
+        '  OPENAI_PROXY_PORT=0 OPENAI_PROXY_PORT_FILE="$1/ka.port" \\',
+        '  node "$1/proxy.js" & P2=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/ka.port" ] && break; sleep 0.1; done',
+        'KA_PORT="$(cat "$1/ka.port")"',
+        'echo "ka_probe=$(node "$1/probe.js" "$KA_PORT")"',
+        'kill $P2 2>/dev/null || true; wait $P2 2>/dev/null || true',
+        // 3. Single-run mode (without OPENAI_PROXY_PER_REQUEST_SEED=1) ignores headersTimeout override
+        'PROXY_TOKEN=t1 UPSTREAM_API_KEY=k1 UPSTREAM_BASE_URL=http://127.0.0.1:9/v1 \\',
+        '  OPENAI_PROXY_HEADERS_TIMEOUT_MS=250 OPENAI_PROXY_PORT=0 \\',
+        '  OPENAI_PROXY_PORT_FILE="$1/single.port" node "$1/proxy.js" & P3=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/single.port" ] && break; sleep 0.1; done',
+        'S_PORT="$(cat "$1/single.port")"',
+        'node -e \'const net=require("node:net");const s=net.createConnection({host:"127.0.0.1",port:Number(process.argv[1])},()=>{s.write("POST /v1/chat/completions HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n");});let closed=false;s.on("close",()=>{closed=true;});setTimeout(()=>{console.log("single_open="+(!closed));s.destroy();process.exit(0);},600);\' "$S_PORT"',
+        'kill $P3 2>/dev/null || true; wait $P3 2>/dev/null || true',
+      ].join('\n');
+      const guardRes = spawnSync('bash', ['-c', guardDriver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      expect(guardRes.status).toBe(0);
+      expect(guardRes.stdout).toContain('clamp_health=ok');
+      expect(guardRes.stdout).toContain('single_open=true');
+      expect(guardRes.stdout).toContain('"statusLine":"HTTP/1.1 408');
+      expect(readFileSync(join(dir, 'clamp.err'), 'utf8')).toContain(
+        'clamping OPENAI_PROXY_HEADERS_TIMEOUT_MS=300001 to 300000',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

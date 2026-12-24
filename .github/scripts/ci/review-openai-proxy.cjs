@@ -485,6 +485,7 @@ async function readRequestBody(req, limitBytes) {
 }
 
 let requestSeq = 0;
+const MAX_HEADERS_TIMEOUT_MS = 300_000;
 const serverOptions = {};
 if (perRequestSeed) {
   const configuredHeadersTimeout = Number(
@@ -497,10 +498,17 @@ if (perRequestSeed) {
     Number.isFinite(configuredHeadersTimeout) &&
     configuredHeadersTimeout > 0
   ) {
-    serverOptions.headersTimeout = configuredHeadersTimeout;
+    let clampedHeadersTimeout = configuredHeadersTimeout;
+    if (clampedHeadersTimeout > MAX_HEADERS_TIMEOUT_MS) {
+      console.error(
+        `[openai-proxy] clamping OPENAI_PROXY_HEADERS_TIMEOUT_MS=${configuredHeadersTimeout} to ${MAX_HEADERS_TIMEOUT_MS}`,
+      );
+      clampedHeadersTimeout = MAX_HEADERS_TIMEOUT_MS;
+    }
+    serverOptions.headersTimeout = clampedHeadersTimeout;
     serverOptions.connectionsCheckingInterval = Math.min(
       30_000,
-      Math.max(100, Math.floor(configuredHeadersTimeout / 2)),
+      Math.max(100, Math.floor(clampedHeadersTimeout / 2)),
     );
   }
   if (
