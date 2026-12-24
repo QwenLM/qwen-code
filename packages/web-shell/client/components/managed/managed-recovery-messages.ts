@@ -97,6 +97,8 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     'Could not confirm device restart and reattach. Check the details below before retrying.',
   'managed.recovery.externalReattach.error.unconfirmed':
     'Confirmation was not acknowledged in time. Check the Session state before retrying; retrying is safe and reuses the same idempotency key.',
+  'managed.recovery.externalReattach.error.unconfirmedChanged':
+    'Confirmation was not acknowledged in time. The reason changed, so retrying will send a new confirmation.',
 } as const;
 export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   keyof typeof MANAGED_RECOVERY_MESSAGES_EN,
@@ -199,6 +201,8 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     'デバイス再起動と再接続の確定に失敗しました。下の詳細を確認してください。',
   'managed.recovery.externalReattach.error.unconfirmed':
     '確認結果を時間内に受け取れませんでした。再試行する前にセッションの状態を確認してください。再試行は安全で、同じ冪等キーを再利用します。',
+  'managed.recovery.externalReattach.error.unconfirmedChanged':
+    '確認結果を時間内に受け取れませんでした。理由が変更されたため、再試行すると新しい確認として送信されます。',
 };
 
 export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
@@ -295,6 +299,8 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     '确认设备重启并重新挂载失败，请先查看下方错误信息。',
   'managed.recovery.externalReattach.error.unconfirmed':
     '确认结果未及时收到。请先查看会话状态再重试；重试是安全的，并会复用同一个幂等键。',
+  'managed.recovery.externalReattach.error.unconfirmedChanged':
+    '确认结果未及时收到。原因已修改，重试将作为一次新的确认发送。',
 };
 
 const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
@@ -391,6 +397,8 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     '確認裝置重啟並重新掛載失敗，請先檢視下方錯誤訊息。',
   'managed.recovery.externalReattach.error.unconfirmed':
     '確認結果未及時收到。請先查看會話狀態再重試；重試是安全的，並會重用同一個冪等鍵。',
+  'managed.recovery.externalReattach.error.unconfirmedChanged':
+    '確認結果未及時收到。原因已修改，重試將作為一次新的確認傳送。',
 };
 
 export const MANAGED_RECOVERY_MESSAGES_RU: Record<
@@ -497,6 +505,8 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
     'Не удалось подтвердить перезапуск устройства и переподключение. Проверьте сведения ниже.',
   'managed.recovery.externalReattach.error.unconfirmed':
     'Подтверждение не получено вовремя. Проверьте состояние сессии перед повтором; повтор безопасен и использует тот же ключ идемпотентности.',
+  'managed.recovery.externalReattach.error.unconfirmedChanged':
+    'Подтверждение не получено вовремя. Причина изменена, поэтому повтор отправит новое подтверждение.',
 };
 
 export const MANAGED_RECOVERY_MESSAGES_AR: Record<
@@ -597,6 +607,8 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     'تعذّر تأكيد إعادة تشغيل الجهاز وإعادة الربط. راجع التفاصيل أدناه قبل المحاولة مجدداً.',
   'managed.recovery.externalReattach.error.unconfirmed':
     'لم يتم تأكيد النتيجة في الوقت المحدد. تحقق من حالة الجلسة قبل إعادة المحاولة؛ إعادة المحاولة آمنة وتعيد استخدام نفس مفتاح عدم التكرار.',
+  'managed.recovery.externalReattach.error.unconfirmedChanged':
+    'لم يتم تأكيد النتيجة في الوقت المحدد. تم تغيير السبب، لذا ستؤدي إعادة المحاولة إلى إرسال تأكيد جديد.',
 };
 import { useI18n } from '../../i18n';
 

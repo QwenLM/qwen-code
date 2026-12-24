@@ -9,47 +9,38 @@ import type { ManagedRequestClock } from './use-managed-session';
 const RECOVERY_POLL_MS = 5_000;
 const RECOVERY_POLL_MAX_MS = 30_000;
 
-function summaryTurnId(
-  summary: ManagedAgentSessionSummary | undefined,
-): string | undefined {
-  if (!summary) return undefined;
-  if (
-    summary.lifecycleStatus === 'closed' ||
-    summary.recovery?.reasonCode === 'session_not_active'
-  )
-    return 'closed';
-  return summary.recovery?.turnId ?? summary.activeTurnId;
+type RecoveryScope = 'uninitialized' | 'no-turn' | 'closed' | `turn:${string}`;
+
+function turnScope(turnId: string | undefined): RecoveryScope {
+  return turnId === undefined ? 'no-turn' : `turn:${turnId}`;
 }
 
-function nextSummaryTurnId(
+function summaryScopeFor(
   summary: ManagedAgentSessionSummary | undefined,
-  previous: string | undefined,
-): string | undefined {
+  previous: RecoveryScope,
+): RecoveryScope {
   if (!summary) return previous;
   if (
     summary.lifecycleStatus === 'closed' ||
     summary.recovery?.reasonCode === 'session_not_active'
   )
     return 'closed';
-  if (
-    previous !== undefined &&
-    summary.activeTurnId !== undefined &&
-    summary.activeTurnId !== previous
-  )
-    return summary.activeTurnId;
-  if (
-    previous !== undefined &&
-    summary.recovery?.turnId !== undefined &&
-    summary.recovery.turnId !== previous
-  )
-    return summary.recovery.turnId;
-  return summaryTurnId(summary) ?? previous;
+  const activeTurnId = summary.activeTurnId;
+  const recoveryTurnId = summary.recovery?.turnId;
+  if (previous.startsWith('turn:')) {
+    const previousTurnId = previous.slice('turn:'.length);
+    if (activeTurnId !== undefined && activeTurnId !== previousTurnId)
+      return turnScope(activeTurnId);
+    if (recoveryTurnId !== undefined && recoveryTurnId !== previousTurnId)
+      return turnScope(recoveryTurnId);
+  }
+  return turnScope(activeTurnId ?? recoveryTurnId);
 }
 
-function recoveryTurnId(recovery: ManagedSessionRecovery): string | undefined {
+function queryScopeFor(recovery: ManagedSessionRecovery): RecoveryScope {
   return recovery.reasonCode === 'session_not_active'
     ? 'closed'
-    : recovery.turnId;
+    : turnScope(recovery.turnId);
 }
 
 interface ActionAvailabilityBlock {
@@ -110,7 +101,7 @@ export function useManagedRecovery(
     summaryRevisionRef.current += 1;
   }
   const latestAcceptedOrderRef = useRef(0);
-  const latestAcceptedTurnRef = useRef<string | undefined>(undefined);
+  const latestAcceptedScopeRef = useRef<RecoveryScope>('uninitialized');
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
@@ -145,7 +136,7 @@ export function useManagedRecovery(
     actionBlockRef.current = undefined;
     setActionBlock(undefined);
     latestAcceptedOrderRef.current = 0;
-    latestAcceptedTurnRef.current = undefined;
+    latestAcceptedScopeRef.current = 'uninitialized';
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -234,32 +225,32 @@ export function useManagedRecovery(
   useEffect(() => {
     if (!summary) return;
     const block = actionBlockRef.current;
-    const summaryTurn = nextSummaryTurnId(
-      summary,
-      latestAcceptedTurnRef.current,
-    );
+    const currentScope = latestAcceptedScopeRef.current;
+    const summaryScope = summaryScopeFor(summary, currentScope);
+    const scopeChanged =
+      currentScope !== 'uninitialized' && summaryScope !== currentScope;
+    // Closing is one-way: an older active summary must not reopen a session,
+    // while a closed/new-turn summary still wins over an older turn result.
+    const scopeBypass = scopeChanged && currentScope !== 'closed';
     if (summaryRequestSeq !== undefined) {
-      const scopeChanged =
-        latestAcceptedTurnRef.current !== undefined &&
-        summaryTurn !== latestAcceptedTurnRef.current;
       if (
-        !scopeChanged &&
+        !scopeBypass &&
         (summaryRequestSeq <= latestAcceptedOrderRef.current ||
           (block && summaryRequestSeq <= block.requestSeq))
       ) {
         return;
       }
-      latestAcceptedOrderRef.current = scopeChanged
+      latestAcceptedOrderRef.current = scopeBypass
         ? Math.max(latestAcceptedOrderRef.current, summaryRequestSeq)
         : summaryRequestSeq;
-      latestAcceptedTurnRef.current = summaryTurn;
-      if (block && (!scopeChanged || summaryRequestSeq > block.requestSeq))
+      latestAcceptedScopeRef.current = summaryScope;
+      if (block && (!scopeBypass || summaryRequestSeq > block.requestSeq))
         clearActionBlock();
     } else {
       if (block && summaryRevisionRef.current > block.summaryRevision) {
         clearActionBlock();
       }
-      latestAcceptedTurnRef.current = summaryTurn;
+      latestAcceptedScopeRef.current = summaryScope;
     }
     const decision = accept(summary.recovery);
     if (decision.held) {
@@ -291,7 +282,11 @@ export function useManagedRecovery(
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
-      if (next.turnId !== summaryRef.current?.activeTurnId) {
+      const queryScope = queryScopeFor(next);
+      if (
+        queryScope !== 'closed' &&
+        next.turnId !== summaryRef.current?.activeTurnId
+      ) {
         await refreshRef.current();
         return;
       }
@@ -302,18 +297,20 @@ export function useManagedRecovery(
         return;
       const block = actionBlockRef.current;
       if (block && querySeq <= block.requestSeq) return;
-      const queryTurn = recoveryTurnId(next);
-      if (
-        hasSummaryRequestSeq &&
-        latestAcceptedTurnRef.current !== undefined &&
-        queryTurn !== 'closed' &&
-        queryTurn !== latestAcceptedTurnRef.current
-      )
-        return;
+      const currentScope = latestAcceptedScopeRef.current;
+      if (hasSummaryRequestSeq) {
+        if (currentScope === 'closed' && queryScope !== 'closed') return;
+        if (
+          currentScope.startsWith('turn:') &&
+          queryScope !== 'closed' &&
+          queryScope !== currentScope
+        )
+          return;
+      }
       if (querySeq <= latestAcceptedOrderRef.current) return;
       const decision = accept(next);
       latestAcceptedOrderRef.current = querySeq;
-      latestAcceptedTurnRef.current = queryTurn;
+      latestAcceptedScopeRef.current = queryScope;
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
@@ -429,30 +426,40 @@ export function useManagedRecovery(
         latestSummary !== refreshedSummary
       )
         return;
-      if (querySeq <= latestAcceptedOrderRef.current) return;
-      const queryTurn = recoveryTurnId(next);
-      const nextSummaryTurn = nextSummaryTurnId(
-        refreshedSummary ?? latestSummary,
-        latestAcceptedTurnRef.current,
-      );
+      const acceptedScope = latestAcceptedScopeRef.current;
+      const queryScope = queryScopeFor(next);
       if (
         hasSummaryRequestSeq &&
-        nextSummaryTurn !== undefined &&
-        queryTurn !== 'closed' &&
-        queryTurn !== nextSummaryTurn
+        acceptedScope === 'closed' &&
+        queryScope !== 'closed'
       )
         return;
+      if (querySeq <= latestAcceptedOrderRef.current) return;
       const latestTurnId = latestSummary?.activeTurnId;
+      const scopeSummary =
+        latestTurnId !== startingTurnId
+          ? latestSummary
+          : (refreshedSummary ?? latestSummary);
+      const expectedScope = scopeSummary
+        ? summaryScopeFor(scopeSummary, acceptedScope)
+        : acceptedScope;
+      if (
+        hasSummaryRequestSeq &&
+        queryScope !== 'closed' &&
+        expectedScope !== 'uninitialized' &&
+        queryScope !== expectedScope
+      )
+        return;
       const expectedTurnId =
         latestTurnId !== startingTurnId
           ? latestTurnId
           : refreshedSummary
             ? refreshedSummary.activeTurnId
             : latestTurnId;
-      if (next.turnId !== expectedTurnId) return;
+      if (queryScope !== 'closed' && next.turnId !== expectedTurnId) return;
       const decision = accept(next);
       latestAcceptedOrderRef.current = querySeq;
-      latestAcceptedTurnRef.current = queryTurn;
+      latestAcceptedScopeRef.current = queryScope;
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);

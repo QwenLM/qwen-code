@@ -405,6 +405,49 @@ test.describe('reattach on a short touch viewport', () => {
   });
 });
 
+test.describe('reattach on a portrait touch viewport', () => {
+  test.use({
+    viewport: { width: 375, height: 667 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the touch textarea send button reachable with five lines and recovery feedback @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, { reattach: true });
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(trigger).toBeVisible();
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await textarea.fill('Line one\nLine two\nLine three\nLine four\nLine five');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    const bannerBox = await submit.boundingBox();
+    expect(bannerBox).not.toBeNull();
+    expect(bannerBox!.y).toBeGreaterThanOrEqual(0);
+    expect(bannerBox!.y + bannerBox!.height).toBeLessThanOrEqual(667);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+
+    await trigger.click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+    const successBox = await submit.boundingBox();
+    expect(successBox).not.toBeNull();
+    expect(successBox!.y).toBeGreaterThanOrEqual(0);
+    expect(successBox!.y + successBox!.height).toBeLessThanOrEqual(667);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
 test('refresh tracks the original cancel operation until cancellation is confirmed @smoke', async ({
   page,
 }) => {

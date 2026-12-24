@@ -292,12 +292,29 @@ export function ConfirmExternalReattachDialog({
       ].filter(Boolean)
     : [];
 
+  const normalizedReason = normalizeExternalReattachReason(reason);
+  const reusesPendingKey = Boolean(
+    pendingKeyRef.current &&
+      pendingKeyRef.current.sessionId === sessionId &&
+      pendingKeyRef.current.normalizedReason === normalizedReason,
+  );
+  const timeoutRequestChanged =
+    submitError?.messageKey ===
+      'managed.recovery.externalReattach.error.unconfirmed' &&
+    !reusesPendingKey;
+  const displayedErrorKey =
+    submitError?.messageKey ===
+      'managed.recovery.externalReattach.error.unconfirmed' &&
+    timeoutRequestChanged
+      ? 'managed.recovery.externalReattach.error.unconfirmedChanged'
+      : submitError?.messageKey;
+
   const confirmDisabled =
     submitting || !interactive || Boolean(validationError) || nonRetryableError;
 
   const confirmLabel = submitting
     ? recoveryText('managed.recovery.externalReattach.submitting')
-    : submitError?.retryable
+    : submitError?.retryable && !timeoutRequestChanged
       ? recoveryText('managed.recovery.externalReattach.retry')
       : recoveryText('managed.recovery.externalReattach.confirm');
 
@@ -400,7 +417,9 @@ export function ConfirmExternalReattachDialog({
           >
             <AlertCircleIcon aria-hidden="true" />
             <AlertDescription className="flex flex-col gap-1">
-              <span>{recoveryText(submitError.messageKey)}</span>
+              <span>
+                {displayedErrorKey ? recoveryText(displayedErrorKey) : null}
+              </span>
               {errorMetaParts.length > 0 && (
                 <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-destructive/80">
                   {errorMetaParts.map((part, index) => (

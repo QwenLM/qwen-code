@@ -400,9 +400,23 @@ describe('ManagedExternalReattachBanner resilience', () => {
     await act(async () => {
       setInputValue(input, 'restart');
     });
+    const changedError = portalContainer.querySelector(
+      '[data-web-shell-external-reattach-error]',
+    );
+    expect(changedError?.textContent).not.toContain(
+      'reuses the same idempotency key',
+    );
+    expect(changedError?.textContent).toContain('reason changed');
+    expect(confirmBtn().textContent).toContain('Confirm and reattach');
+
     await act(async () => {
       setInputValue(input, '');
     });
+    expect(
+      portalContainer.querySelector('[data-web-shell-external-reattach-error]')
+        ?.textContent,
+    ).toContain('reuses the same idempotency key');
+    expect(confirmBtn().textContent).toContain('Retry confirmation');
     await act(async () => {
       confirmBtn().click();
     });
