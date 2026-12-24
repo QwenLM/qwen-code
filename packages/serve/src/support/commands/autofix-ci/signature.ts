@@ -1645,13 +1645,11 @@ function hasNamedContextSkipAccess(
   return false;
 }
 
-function hasScopedNamedContextSkipAccess(
+function getVisibleCallbackContextNames(
   scopes: Array<{ names: string[]; shadows?: string[]; depth: number }>,
   lineNames: string[],
   lineShadows: string[],
-  line: string,
-  insideAssertion = false,
-): boolean {
+): Set<string> {
   const hidden = new Set<string>(lineShadows);
   const visible = new Set<string>();
   for (let i = scopes.length - 1; i >= 0; i--) {
@@ -1666,6 +1664,21 @@ function hasScopedNamedContextSkipAccess(
   for (const name of lineNames) {
     if (!hidden.has(name)) visible.add(name);
   }
+  return visible;
+}
+
+function hasScopedNamedContextSkipAccess(
+  scopes: Array<{ names: string[]; shadows?: string[]; depth: number }>,
+  lineNames: string[],
+  lineShadows: string[],
+  line: string,
+  insideAssertion = false,
+): boolean {
+  const visible = getVisibleCallbackContextNames(
+    scopes,
+    lineNames,
+    lineShadows,
+  );
   return (
     visible.size > 0 &&
     hasNamedContextSkipAccess(visible, line, insideAssertion)
@@ -1842,32 +1855,224 @@ function isObjectUnclosedFrom(line: string, braceIndex: number): boolean {
 function findOptionObjectOpen(
   line: string,
   currentFunctionVar: string | null,
-): { owner: string | null; braceIndex: number } | null {
+): {
+  owner: string | null;
+  braceIndex: number;
+  kind: 'assign' | 'return' | 'arrow';
+} | null {
   const assign =
-    /(?:^|[;{}])\s*(?:(?:const|let|var)\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*\{/.exec(
+    /(?:^|[;{}])\s*(?:(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*[^;{}]*?\{/.exec(
       line,
     );
   if (assign) {
     return {
       owner: assign[1]!,
       braceIndex: assign.index + assign[0].lastIndexOf('{'),
+      kind: 'assign',
     };
   }
-  const ret = /\breturn\s*\{/.exec(line);
+  const ret = /\breturn\s*[^;{}]*?\{/.exec(line);
   if (ret) {
     return {
       owner: currentFunctionVar,
       braceIndex: ret.index + ret[0].lastIndexOf('{'),
+      kind: 'return',
     };
   }
   const arrowParen =
-    /^\s*(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\(\s*\{/.exec(
+    /^\s*(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\(?\s*(?:[A-Za-z_$][\w$.]*\s*\()?\s*\{/.exec(
       line,
     );
   if (arrowParen) {
-    return { owner: arrowParen[1]!, braceIndex: line.lastIndexOf('{') };
+    return {
+      owner: arrowParen[1]!,
+      braceIndex: line.lastIndexOf('{'),
+      kind: 'arrow',
+    };
   }
   return null;
+}
+
+type OptionBinding = { tainted: boolean; added: boolean; depth: number };
+type OptionBindingRestore = {
+  name: string;
+  prev: OptionBinding | null;
+  scopeDepth: number;
+};
+type OptionBindingState = {
+  bindings: Map<string, OptionBinding>;
+  restores: OptionBindingRestore[];
+};
+
+function createOptionBindingState(): OptionBindingState {
+  return { bindings: new Map(), restores: [] };
+}
+
+function clearOptionBindingState(state: OptionBindingState): void {
+  state.bindings.clear();
+  state.restores.length = 0;
+}
+
+function restoreOptionBindingsToDepth(
+  state: OptionBindingState,
+  targetDepth: number,
+): void {
+  for (const [name, binding] of [...state.bindings]) {
+    if (binding.depth > targetDepth) state.bindings.delete(name);
+  }
+  while (
+    state.restores.length > 0 &&
+    state.restores[state.restores.length - 1]!.scopeDepth > targetDepth
+  ) {
+    const entry = state.restores.pop()!;
+    const current = state.bindings.get(entry.name);
+    if (current && current.depth >= entry.scopeDepth) {
+      state.bindings.delete(entry.name);
+    }
+    if (entry.prev && !state.bindings.has(entry.name)) {
+      state.bindings.set(entry.name, { ...entry.prev });
+    }
+  }
+}
+
+function declareOptionBinding(
+  state: OptionBindingState,
+  name: string,
+  depth: number,
+): void {
+  const prev = state.bindings.get(name);
+  if (prev) {
+    if (depth > prev.depth) {
+      state.restores.push({
+        name,
+        prev: { ...prev },
+        scopeDepth: depth,
+      });
+    }
+    state.bindings.delete(name);
+  }
+  state.bindings.set(name, { tainted: false, added: false, depth });
+}
+
+function assignOptionBinding(
+  state: OptionBindingState,
+  name: string,
+  depth: number,
+): void {
+  const existing = state.bindings.get(name);
+  if (existing) {
+    existing.tainted = false;
+    existing.added = false;
+  } else {
+    state.bindings.set(name, { tainted: false, added: false, depth });
+  }
+}
+
+function taintOptionBinding(
+  state: OptionBindingState,
+  name: string,
+  depth: number,
+  isAdded: boolean,
+): void {
+  const existing = state.bindings.get(name);
+  if (existing) {
+    existing.tainted = true;
+    existing.added = existing.added || isAdded;
+  } else {
+    state.bindings.set(name, { tainted: true, added: isAdded, depth });
+  }
+}
+
+function braceDeltaBefore(line: string, index: number): number {
+  let depth = 0;
+  for (let i = 0; i < index; i++) {
+    if (line[i] === '{') depth++;
+    else if (line[i] === '}') depth--;
+  }
+  return depth;
+}
+
+function applyLineOptionBindings(
+  state: OptionBindingState,
+  line: string,
+  isAdded: boolean,
+  lineStartDepth: number,
+): void {
+  const re =
+    /(?:^|[;{,]\s*)\s*(?:(?:export\s+(?:default\s+)?)?((?:const|let|var))\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=,;{}]*)?\s*=(?![=>])/g;
+  const matches: Array<{
+    name: string;
+    declared: boolean;
+    depth: number;
+    segmentStart: number;
+    segmentEnd: number;
+  }> = [];
+  re.lastIndex = 0;
+  for (let m = re.exec(line); m; m = re.exec(line)) {
+    matches.push({
+      name: m[2]!,
+      declared: Boolean(m[1]),
+      depth: Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index)),
+      segmentStart: m.index + m[0].length,
+      segmentEnd: line.length,
+    });
+    if (m[0].length === 0) re.lastIndex++;
+  }
+  for (let i = 0; i + 1 < matches.length; i++) {
+    matches[i]!.segmentEnd = matches[i + 1]!.segmentStart;
+  }
+  for (const match of matches) {
+    if (match.declared) {
+      declareOptionBinding(state, match.name, match.depth);
+    } else {
+      assignOptionBinding(state, match.name, match.depth);
+    }
+    const segment = line.slice(match.segmentStart, match.segmentEnd);
+    const spreadRe = /\.\.\.\s*([A-Za-z_$][\w$]*)/g;
+    let sourceAdded = false;
+    let hasTaintedSource = false;
+    for (let m = spreadRe.exec(segment); m; m = spreadRe.exec(segment)) {
+      const source = state.bindings.get(m[1]!);
+      if (source?.tainted) {
+        hasTaintedSource = true;
+        sourceAdded = sourceAdded || source.added;
+      }
+    }
+    if (!hasTaintedSource) {
+      const direct = /^\s*([A-Za-z_$][\w$]*)\s*[;,]?\s*$/.exec(segment);
+      if (direct) {
+        const source = state.bindings.get(direct[1]!);
+        if (source?.tainted) {
+          hasTaintedSource = true;
+          sourceAdded = source.added;
+        }
+      }
+    }
+    if (hasTaintedSource) {
+      taintOptionBinding(
+        state,
+        match.name,
+        match.depth,
+        isAdded || sourceAdded,
+      );
+    }
+  }
+}
+
+function resolveOptionOwnerDepth(
+  state: OptionBindingState,
+  owner: string,
+  kind: 'assign' | 'return' | 'arrow',
+  functionVarStack: Array<{ name: string; depth: number; scopeDepth: number }>,
+  fallbackDepth: number,
+): number {
+  const existing = state.bindings.get(owner);
+  if (existing) return existing.depth;
+  if (kind === 'return') {
+    const top = functionVarStack[functionVarStack.length - 1];
+    if (top?.name === owner) return top.scopeDepth;
+  }
+  return fallbackDepth;
 }
 
 type ShorthandExpressionAnalysis = {
@@ -1916,6 +2121,7 @@ function analyzeShorthandObjectExpression(
   let assignPtr = 0;
   let lastAssign: string | null = null;
   let testCallPtr = 0;
+  let lastTestCallEnd = -1;
   let guardCallPtr = 0;
   let scanPos = 0;
   let lastQuestion = -1;
@@ -1957,6 +2163,7 @@ function analyzeShorthandObjectExpression(
       testCallPtr < testCallEnds.length &&
       testCallEnds[testCallPtr]! <= idx
     ) {
+      lastTestCallEnd = testCallEnds[testCallPtr]!;
       testCallPtr++;
     }
     while (
@@ -1971,7 +2178,12 @@ function analyzeShorthandObjectExpression(
       else if (ch === ';') lastSemicolon = scanPos;
       scanPos++;
     }
-    const hasTestCall = testCallPtr > 0;
+    const callbackBoundary = Math.max(
+      line.lastIndexOf('=>', idx - 1),
+      line.lastIndexOf('{', idx - 1),
+      line.lastIndexOf('function', idx - 1),
+    );
+    const hasTestCall = testCallPtr > 0 && lastTestCallEnd > callbackBoundary;
     const hasGuardCall = guardCallPtr > 0;
     const assignmentVar = lastAssign;
     const candidateVar = assignmentVar ?? fallbackVar;
@@ -1991,7 +2203,9 @@ function analyzeShorthandObjectExpression(
     SHORTHAND_AFTER_PARAM_RE.lastIndex = idx + match[0].length;
     if (SHORTHAND_AFTER_PARAM_RE.test(line)) continue;
     if (returnLine) {
-      if (hasTestCall) return { immediate: true, trackVar: null };
+      if (hasTestCall) {
+        return { immediate: true, trackVar: candidateVar };
+      }
       if (candidateVar) trackVar = candidateVar;
       continue;
     }
@@ -2001,10 +2215,12 @@ function analyzeShorthandObjectExpression(
       while (q >= 0 && /\s/.test(line[q]!)) q--;
       const beforeParen = q >= 0 ? line[q]! : '';
       if (/[A-Za-z0-9_$\])]/.test(beforeParen)) {
-        if (hasTestCall) return { immediate: true, trackVar: null };
+        if (hasTestCall) {
+          return { immediate: true, trackVar: candidateVar };
+        }
         if (candidateVar) {
           if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
-            return { immediate: true, trackVar: null };
+            return { immediate: true, trackVar: candidateVar };
           }
           trackVar = candidateVar;
         }
@@ -2012,14 +2228,14 @@ function analyzeShorthandObjectExpression(
       }
       if (beforeParen === '>' && q >= 1 && line[q - 1] === '=') {
         if (SHORTHAND_SINGLE_CONTENT_RE.test(content)) {
-          return { immediate: true, trackVar: null };
+          return { immediate: true, trackVar: candidateVar };
         }
         if (candidateVar) trackVar = candidateVar;
         continue;
       }
       if (candidateVar) {
         if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
-          return { immediate: true, trackVar: null };
+          return { immediate: true, trackVar: candidateVar };
         }
         trackVar = candidateVar;
       }
@@ -2028,16 +2244,18 @@ function analyzeShorthandObjectExpression(
     if (prev === '=') {
       if (!candidateVar) continue;
       if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
-        return { immediate: true, trackVar: null };
+        return { immediate: true, trackVar: candidateVar };
       }
       trackVar = candidateVar;
       continue;
     }
     if (prev === ',') {
-      if (hasTestCall) return { immediate: true, trackVar: null };
+      if (hasTestCall) {
+        return { immediate: true, trackVar: candidateVar };
+      }
       if (!candidateVar) continue;
       if (/opt/i.test(candidateVar) && isSkipOnlyOptionContent(content)) {
-        return { immediate: true, trackVar: null };
+        return { immediate: true, trackVar: candidateVar };
       }
       trackVar = candidateVar;
       continue;
@@ -2048,12 +2266,16 @@ function analyzeShorthandObjectExpression(
       prev === '|' ||
       (prev === ':' && lastQuestion > lastSemicolon)
     ) {
-      if (hasTestCall) return { immediate: true, trackVar: null };
+      if (hasTestCall) {
+        return { immediate: true, trackVar: candidateVar };
+      }
       if (candidateVar) trackVar = candidateVar;
       continue;
     }
     if (!prev && fallbackVar) {
-      if (hasTestCall) return { immediate: true, trackVar: null };
+      if (hasTestCall) {
+        return { immediate: true, trackVar: fallbackVar };
+      }
       trackVar = fallbackVar;
     }
   }
@@ -2809,19 +3031,31 @@ function detectJsTestSkipsInSource(
   let inBlockComment = false;
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
-  const pendingOptionVars = new Set<string>();
+  const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
     shadows?: string[];
     depth: number;
+    expressionBound?: boolean;
+    parenDepthFloor?: number;
   }> = [];
-  const functionVarStack: Array<{ name: string; depth: number }> = [];
-  const optionFrameStack: Array<{ owner: string | null; depth: number }> = [];
+  const functionVarStack: Array<{
+    name: string;
+    depth: number;
+    scopeDepth: number;
+  }> = [];
+  const optionFrameStack: Array<{
+    owner: string | null;
+    depth: number;
+    bindingDepth: number;
+  }> = [];
   let jsBraceDepth = 0;
+  let jsParenDepth = 0;
   let pendingOpenAssignVar: string | null = null;
   let pendingCallbackCall = false;
   let pendingCallbackParamList = false;
   let pendingCallbackParamNames: string[] = [];
+  let pendingCallbackReceiver: string | null = null;
   let assertionCallDepth = 0;
   let assertionDirectArgument = true;
   const lines = source.split('\n');
@@ -2833,7 +3067,11 @@ function detectJsTestSkipsInSource(
       pendingParenObject ||
       pendingParenAwaitArrow ||
       pendingObjectOpen ||
-      pendingOptionVars.size > 0 ||
+      [...optionBindings.bindings.values()].some(
+        (binding) => binding.tainted || binding.added,
+      ) ||
+      optionBindings.restores.length > 0 ||
+      optionFrameStack.length > 0 ||
       destructureAliasState.depth > 0 ||
       destructureAliasState.awaitRoot ||
       destructureAliasState.awaitOpen ||
@@ -2878,10 +3116,14 @@ function detectJsTestSkipsInSource(
     const prevTestRoot: boolean = pendingTestRoot;
     const prevTestContext: boolean = pendingTestContext;
     const prevContextDot: boolean = pendingContextDot;
+    const lineStartDepth = jsBraceDepth;
     let jsBraceDelta = 0;
+    let jsParenDelta = 0;
     for (const ch of sanitized) {
       if (ch === '{') jsBraceDelta++;
       else if (ch === '}') jsBraceDelta--;
+      else if (ch === '(') jsParenDelta++;
+      else if (ch === ')') jsParenDelta--;
     }
     if (jsBraceDelta < 0) {
       jsBraceDepth = Math.max(0, jsBraceDepth + jsBraceDelta);
@@ -2907,9 +3149,15 @@ function detectJsTestSkipsInSource(
     } else if (jsBraceDelta > 0) {
       jsBraceDepth += jsBraceDelta;
     }
+    jsParenDepth = Math.max(0, jsParenDepth + jsParenDelta);
+    applyLineOptionBindings(optionBindings, sanitized, isAdded, lineStartDepth);
     const openedFunctionVar = extractOpenFunctionVar(sanitized);
     if (openedFunctionVar) {
-      functionVarStack.push({ name: openedFunctionVar, depth: jsBraceDepth });
+      functionVarStack.push({
+        name: openedFunctionVar,
+        depth: jsBraceDepth,
+        scopeDepth: lineStartDepth,
+      });
     }
     const currentFunctionVar =
       functionVarStack.length > 0
@@ -2932,11 +3180,20 @@ function detectJsTestSkipsInSource(
         pendingCallbackParamNames = [];
         pendingCallbackCall = false;
         finishedCallbackHeader = true;
-        if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
-          callbackContextScopes.push({
-            names: lineCallbackNames,
-            depth: jsBraceDepth,
-          });
+        if (lineCallbackNames.length > 0) {
+          if (/\{\s*$/.test(sanitized)) {
+            callbackContextScopes.push({
+              names: lineCallbackNames,
+              depth: jsBraceDepth,
+            });
+          } else {
+            callbackContextScopes.push({
+              names: lineCallbackNames,
+              depth: jsBraceDepth,
+              expressionBound: true,
+              parenDepthFloor: Math.max(1, jsParenDepth),
+            });
+          }
         }
       } else {
         const paramLine = sanitized.trim().replace(/,$/, '').trimEnd();
@@ -2960,11 +3217,20 @@ function detectJsTestSkipsInSource(
           lineCallbackNames = header.filter(isLikelyTestContextParamName);
           pendingCallbackCall = false;
           finishedCallbackHeader = true;
-          if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
-            callbackContextScopes.push({
-              names: lineCallbackNames,
-              depth: jsBraceDepth,
-            });
+          if (lineCallbackNames.length > 0) {
+            if (/\{\s*$/.test(sanitized)) {
+              callbackContextScopes.push({
+                names: lineCallbackNames,
+                depth: jsBraceDepth,
+              });
+            } else {
+              callbackContextScopes.push({
+                names: lineCallbackNames,
+                depth: jsBraceDepth,
+                expressionBound: true,
+                parenDepthFloor: Math.max(1, jsParenDepth),
+              });
+            }
           }
         }
       }
@@ -2989,6 +3255,17 @@ function detectJsTestSkipsInSource(
         }
       }
     }
+    const visibleCallbackNames = getVisibleCallbackContextNames(
+      callbackContextScopes,
+      lineCallbackNames,
+      lineCallbackShadows,
+    );
+    const callbackReceiverLineHit =
+      !insideMultilineAssertion &&
+      pendingCallbackReceiver !== null &&
+      visibleCallbackNames.has(pendingCallbackReceiver) &&
+      (PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized) ||
+        PENDING_CONTEXT_SKIP_RE.test(sanitized));
     let bareOptionPropertyHit = false;
     let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
     if (
@@ -3000,19 +3277,37 @@ function detectJsTestSkipsInSource(
       optionOpen = {
         owner: pendingOpenAssignVar,
         braceIndex: sanitized.indexOf('{'),
+        kind: 'assign',
       };
     }
+    let optionOpenOwnerDepth = lineStartDepth;
     if (optionOpen) {
       const unclosed = isObjectUnclosedFrom(sanitized, optionOpen.braceIndex);
       const tail = sanitized.slice(optionOpen.braceIndex + 1);
-      if (isAdded && lineHasTruthyOptionProperty(tail)) {
-        if (optionOpen.owner) pendingOptionVars.add(optionOpen.owner);
-        else bareOptionPropertyHit = true;
+      if (optionOpen.owner) {
+        optionOpenOwnerDepth = resolveOptionOwnerDepth(
+          optionBindings,
+          optionOpen.owner,
+          optionOpen.kind,
+          functionVarStack,
+          lineStartDepth,
+        );
+        if (lineHasTruthyOptionProperty(tail)) {
+          taintOptionBinding(
+            optionBindings,
+            optionOpen.owner,
+            optionOpenOwnerDepth,
+            isAdded,
+          );
+        }
+      } else if (isAdded && lineHasTruthyOptionProperty(tail)) {
+        bareOptionPropertyHit = true;
       }
       if (unclosed) {
         optionFrameStack.push({
           owner: optionOpen.owner,
           depth: jsBraceDepth,
+          bindingDepth: optionOpenOwnerDepth,
         });
       }
     }
@@ -3020,10 +3315,16 @@ function detectJsTestSkipsInSource(
       optionFrameStack.length > 0
         ? optionFrameStack[optionFrameStack.length - 1]!
         : null;
-    if (isAdded && lineHasTruthyOptionProperty(sanitized)) {
+    if (lineHasTruthyOptionProperty(sanitized)) {
       if (activeOptionFrame?.owner) {
-        pendingOptionVars.add(activeOptionFrame.owner);
+        taintOptionBinding(
+          optionBindings,
+          activeOptionFrame.owner,
+          activeOptionFrame.bindingDepth,
+          isAdded,
+        );
       } else if (
+        isAdded &&
         !pendingParenObject &&
         jsBraceDepth === 0 &&
         isBareOptionPropertyLine(sanitized)
@@ -3043,22 +3344,39 @@ function detectJsTestSkipsInSource(
     const continuationFallback = /^\s*return\b/.test(sanitized)
       ? (currentFunctionVar ?? pendingOpenAssignVar)
       : pendingOpenAssignVar;
-    const shorthandAnalysis = isAdded
+    const shorthandAnalysis = /skip|todo|runIf/.test(sanitized)
       ? analyzeShorthandObjectExpression(sanitized, continuationFallback)
       : { immediate: false, trackVar: null };
-    if (isAdded && shorthandAnalysis.trackVar) {
-      pendingOptionVars.add(shorthandAnalysis.trackVar);
+    if (shorthandAnalysis.trackVar) {
+      const fnTop =
+        functionVarStack.length > 0
+          ? functionVarStack[functionVarStack.length - 1]!
+          : null;
+      const fallbackDepth =
+        /^\s*return\b/.test(sanitized) &&
+        fnTop?.name === shorthandAnalysis.trackVar
+          ? fnTop.scopeDepth
+          : lineStartDepth;
+      const existing = optionBindings.bindings.get(shorthandAnalysis.trackVar);
+      taintOptionBinding(
+        optionBindings,
+        shorthandAnalysis.trackVar,
+        existing?.depth ?? fallbackDepth,
+        isAdded,
+      );
     }
     const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
     if (
-      pendingOptionVars.size > 0 &&
+      optionBindings.bindings.size > 0 &&
       (hasOpenTestCallArgumentPhase(jsCallState.callStack) ||
         /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
           sanitized,
         ))
     ) {
       const callbackStart = findFirstCallbackIndex(sanitized);
-      for (const name of pendingOptionVars) {
+      for (const [name, binding] of optionBindings.bindings) {
+        if (!binding.tainted) continue;
+        if (!isAdded && !binding.added) continue;
         if (lineMentionsIdentifierBefore(sanitized, name, callbackStart)) {
           hits.add('js_ts_test_skip');
           break;
@@ -3077,6 +3395,7 @@ function detectJsTestSkipsInSource(
         bareSkipLine ||
         shorthandExprLine ||
         bareOptionPropertyHit ||
+        callbackReceiverLineHit ||
         (shorthandMemberLine && !pendingParenObject) ||
         (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
         (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
@@ -3105,6 +3424,16 @@ function detectJsTestSkipsInSource(
       !bracketKeyLine &&
       sanitized.trim() === '[' &&
       (prevTestRoot || prevTestContext || prevContextDot);
+    pendingCallbackReceiver = null;
+    for (const name of visibleCallbackNames) {
+      const receiverEnd = new RegExp(
+        `(?:^|[;\\s{(=!:,])${escapeRegExp(name)}\\s*(?:\\??\\.\\s*)?$`,
+      );
+      if (receiverEnd.test(sanitized)) {
+        pendingCallbackReceiver = name;
+        break;
+      }
+    }
     const parenObjectOpen =
       pendingObjectBraceDepth === 0
         ? JS_PAREN_OBJECT_OPEN_RE.exec(sanitized)
@@ -3180,6 +3509,14 @@ function detectJsTestSkipsInSource(
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
+    while (callbackContextScopes.length > 0) {
+      const top = callbackContextScopes[callbackContextScopes.length - 1]!;
+      if (top.expressionBound && jsParenDepth < (top.parenDepthFloor ?? 1)) {
+        callbackContextScopes.pop();
+      } else {
+        break;
+      }
+    }
     const nextAssertionState = updateAssertionCallState(
       assertionCallDepth,
       assertionDirectArgument,
@@ -3212,6 +3549,7 @@ function detectJsTestSkipsInSource(
         if (re.test(sanitized)) hits.add(label);
       }
     }
+    restoreOptionBindingsToDepth(optionBindings, jsBraceDepth);
   }
   if (pendingParenAwaitArrow && pendingParenAwaitHit) {
     hits.add('js_ts_test_skip');
@@ -3275,19 +3613,31 @@ export function detectAddedTestSkips(
   let inPyTripleQuote: '"""' | "'''" | null = null;
   const destructureAliasState = createDestructureAliasState();
   const castAliasState = createCastAliasState();
-  const pendingOptionVars = new Set<string>();
+  const optionBindings = createOptionBindingState();
   const callbackContextScopes: Array<{
     names: string[];
     shadows?: string[];
     depth: number;
+    expressionBound?: boolean;
+    parenDepthFloor?: number;
   }> = [];
-  const functionVarStack: Array<{ name: string; depth: number }> = [];
-  const optionFrameStack: Array<{ owner: string | null; depth: number }> = [];
+  const functionVarStack: Array<{
+    name: string;
+    depth: number;
+    scopeDepth: number;
+  }> = [];
+  const optionFrameStack: Array<{
+    owner: string | null;
+    depth: number;
+    bindingDepth: number;
+  }> = [];
   let jsBraceDepth = 0;
+  let jsParenDepth = 0;
   let pendingOpenAssignVar: string | null = null;
   let pendingCallbackCall = false;
   let pendingCallbackParamList = false;
   let pendingCallbackParamNames: string[] = [];
+  let pendingCallbackReceiver: string | null = null;
   let assertionCallDepth = 0;
   let assertionDirectArgument = true;
   const resetLineState = () => {
@@ -3311,13 +3661,15 @@ export function detectAddedTestSkips(
     pendingCallbackCall = false;
     pendingCallbackParamList = false;
     pendingCallbackParamNames = [];
+    pendingCallbackReceiver = null;
     assertionCallDepth = 0;
     assertionDirectArgument = true;
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
-    pendingOptionVars.clear();
+    clearOptionBindingState(optionBindings);
     callbackContextScopes.length = 0;
     jsBraceDepth = 0;
+    jsParenDepth = 0;
     pendingBracketKey = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
@@ -3442,10 +3794,14 @@ export function detectAddedTestSkips(
       const prevTestRoot: boolean = pendingTestRoot;
       const prevTestContext: boolean = pendingTestContext;
       const prevContextDot: boolean = pendingContextDot;
+      const lineStartDepth = jsBraceDepth;
       let jsBraceDelta = 0;
+      let jsParenDelta = 0;
       for (const ch of sanitized) {
         if (ch === '{') jsBraceDelta++;
         else if (ch === '}') jsBraceDelta--;
+        else if (ch === '(') jsParenDelta++;
+        else if (ch === ')') jsParenDelta--;
       }
       if (jsBraceDelta < 0) {
         jsBraceDepth = Math.max(0, jsBraceDepth + jsBraceDelta);
@@ -3471,9 +3827,20 @@ export function detectAddedTestSkips(
       } else if (jsBraceDelta > 0) {
         jsBraceDepth += jsBraceDelta;
       }
+      jsParenDepth = Math.max(0, jsParenDepth + jsParenDelta);
+      applyLineOptionBindings(
+        optionBindings,
+        sanitized,
+        isAdded,
+        lineStartDepth,
+      );
       const openedFunctionVar = extractOpenFunctionVar(sanitized);
       if (openedFunctionVar) {
-        functionVarStack.push({ name: openedFunctionVar, depth: jsBraceDepth });
+        functionVarStack.push({
+          name: openedFunctionVar,
+          depth: jsBraceDepth,
+          scopeDepth: lineStartDepth,
+        });
       }
       const currentFunctionVar =
         functionVarStack.length > 0
@@ -3496,11 +3863,20 @@ export function detectAddedTestSkips(
           pendingCallbackParamNames = [];
           pendingCallbackCall = false;
           finishedCallbackHeader = true;
-          if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
-            callbackContextScopes.push({
-              names: lineCallbackNames,
-              depth: jsBraceDepth,
-            });
+          if (lineCallbackNames.length > 0) {
+            if (/\{\s*$/.test(sanitized)) {
+              callbackContextScopes.push({
+                names: lineCallbackNames,
+                depth: jsBraceDepth,
+              });
+            } else {
+              callbackContextScopes.push({
+                names: lineCallbackNames,
+                depth: jsBraceDepth,
+                expressionBound: true,
+                parenDepthFloor: Math.max(1, jsParenDepth),
+              });
+            }
           }
         } else {
           const paramLine = sanitized.trim().replace(/,$/, '').trimEnd();
@@ -3524,11 +3900,20 @@ export function detectAddedTestSkips(
             lineCallbackNames = header.filter(isLikelyTestContextParamName);
             pendingCallbackCall = false;
             finishedCallbackHeader = true;
-            if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
-              callbackContextScopes.push({
-                names: lineCallbackNames,
-                depth: jsBraceDepth,
-              });
+            if (lineCallbackNames.length > 0) {
+              if (/\{\s*$/.test(sanitized)) {
+                callbackContextScopes.push({
+                  names: lineCallbackNames,
+                  depth: jsBraceDepth,
+                });
+              } else {
+                callbackContextScopes.push({
+                  names: lineCallbackNames,
+                  depth: jsBraceDepth,
+                  expressionBound: true,
+                  parenDepthFloor: Math.max(1, jsParenDepth),
+                });
+              }
             }
           }
         }
@@ -3553,6 +3938,17 @@ export function detectAddedTestSkips(
           }
         }
       }
+      const visibleCallbackNames = getVisibleCallbackContextNames(
+        callbackContextScopes,
+        lineCallbackNames,
+        lineCallbackShadows,
+      );
+      const callbackReceiverLineHit =
+        !insideMultilineAssertion &&
+        pendingCallbackReceiver !== null &&
+        visibleCallbackNames.has(pendingCallbackReceiver) &&
+        (PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized) ||
+          PENDING_CONTEXT_SKIP_RE.test(sanitized));
       let bareOptionPropertyHit = false;
       let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
       if (
@@ -3564,19 +3960,37 @@ export function detectAddedTestSkips(
         optionOpen = {
           owner: pendingOpenAssignVar,
           braceIndex: sanitized.indexOf('{'),
+          kind: 'assign',
         };
       }
+      let optionOpenOwnerDepth = lineStartDepth;
       if (optionOpen) {
         const unclosed = isObjectUnclosedFrom(sanitized, optionOpen.braceIndex);
         const tail = sanitized.slice(optionOpen.braceIndex + 1);
-        if (isAdded && lineHasTruthyOptionProperty(tail)) {
-          if (optionOpen.owner) pendingOptionVars.add(optionOpen.owner);
-          else bareOptionPropertyHit = true;
+        if (optionOpen.owner) {
+          optionOpenOwnerDepth = resolveOptionOwnerDepth(
+            optionBindings,
+            optionOpen.owner,
+            optionOpen.kind,
+            functionVarStack,
+            lineStartDepth,
+          );
+          if (lineHasTruthyOptionProperty(tail)) {
+            taintOptionBinding(
+              optionBindings,
+              optionOpen.owner,
+              optionOpenOwnerDepth,
+              isAdded,
+            );
+          }
+        } else if (isAdded && lineHasTruthyOptionProperty(tail)) {
+          bareOptionPropertyHit = true;
         }
         if (unclosed) {
           optionFrameStack.push({
             owner: optionOpen.owner,
             depth: jsBraceDepth,
+            bindingDepth: optionOpenOwnerDepth,
           });
         }
       }
@@ -3584,10 +3998,16 @@ export function detectAddedTestSkips(
         optionFrameStack.length > 0
           ? optionFrameStack[optionFrameStack.length - 1]!
           : null;
-      if (isAdded && lineHasTruthyOptionProperty(sanitized)) {
+      if (lineHasTruthyOptionProperty(sanitized)) {
         if (activeOptionFrame?.owner) {
-          pendingOptionVars.add(activeOptionFrame.owner);
+          taintOptionBinding(
+            optionBindings,
+            activeOptionFrame.owner,
+            activeOptionFrame.bindingDepth,
+            isAdded,
+          );
         } else if (
+          isAdded &&
           !pendingParenObject &&
           jsBraceDepth === 0 &&
           isBareOptionPropertyLine(sanitized)
@@ -3606,22 +4026,41 @@ export function detectAddedTestSkips(
       const continuationFallback = /^\s*return\b/.test(sanitized)
         ? (currentFunctionVar ?? pendingOpenAssignVar)
         : pendingOpenAssignVar;
-      const shorthandAnalysis = isAdded
+      const shorthandAnalysis = /skip|todo|runIf/.test(sanitized)
         ? analyzeShorthandObjectExpression(sanitized, continuationFallback)
         : { immediate: false, trackVar: null };
-      if (isAdded && shorthandAnalysis.trackVar) {
-        pendingOptionVars.add(shorthandAnalysis.trackVar);
+      if (shorthandAnalysis.trackVar) {
+        const fnTop =
+          functionVarStack.length > 0
+            ? functionVarStack[functionVarStack.length - 1]!
+            : null;
+        const fallbackDepth =
+          /^\s*return\b/.test(sanitized) &&
+          fnTop?.name === shorthandAnalysis.trackVar
+            ? fnTop.scopeDepth
+            : lineStartDepth;
+        const existing = optionBindings.bindings.get(
+          shorthandAnalysis.trackVar,
+        );
+        taintOptionBinding(
+          optionBindings,
+          shorthandAnalysis.trackVar,
+          existing?.depth ?? fallbackDepth,
+          isAdded,
+        );
       }
       const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
       if (
-        pendingOptionVars.size > 0 &&
+        optionBindings.bindings.size > 0 &&
         (hasOpenTestCallArgumentPhase(jsCallState.callStack) ||
           /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
             sanitized,
           ))
       ) {
         const callbackStart = findFirstCallbackIndex(sanitized);
-        for (const name of pendingOptionVars) {
+        for (const [name, binding] of optionBindings.bindings) {
+          if (!binding.tainted) continue;
+          if (!isAdded && !binding.added) continue;
           if (lineMentionsIdentifierBefore(sanitized, name, callbackStart)) {
             hits.add('js_ts_test_skip');
             break;
@@ -3640,6 +4079,7 @@ export function detectAddedTestSkips(
           bareSkipLine ||
           shorthandExprLine ||
           bareOptionPropertyHit ||
+          callbackReceiverLineHit ||
           (shorthandMemberLine && !pendingParenObject) ||
           (prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
           (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
@@ -3668,6 +4108,16 @@ export function detectAddedTestSkips(
         !bracketKeyLine &&
         sanitized.trim() === '[' &&
         (prevTestRoot || prevTestContext || prevContextDot);
+      pendingCallbackReceiver = null;
+      for (const name of visibleCallbackNames) {
+        const receiverEnd = new RegExp(
+          `(?:^|[;\\s{(=!:,])${escapeRegExp(name)}\\s*(?:\\??\\.\\s*)?$`,
+        );
+        if (receiverEnd.test(sanitized)) {
+          pendingCallbackReceiver = name;
+          break;
+        }
+      }
       const parenObjectOpen =
         pendingObjectBraceDepth === 0
           ? JS_PAREN_OBJECT_OPEN_RE.exec(sanitized)
@@ -3743,6 +4193,14 @@ export function detectAddedTestSkips(
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
+      while (callbackContextScopes.length > 0) {
+        const top = callbackContextScopes[callbackContextScopes.length - 1]!;
+        if (top.expressionBound && jsParenDepth < (top.parenDepthFloor ?? 1)) {
+          callbackContextScopes.pop();
+        } else {
+          break;
+        }
+      }
       const nextAssertionState = updateAssertionCallState(
         assertionCallDepth,
         assertionDirectArgument,
@@ -3778,6 +4236,7 @@ export function detectAddedTestSkips(
         }
       }
     }
+    restoreOptionBindingsToDepth(optionBindings, jsBraceDepth);
   }
   if (pendingParenAwaitArrow && pendingParenAwaitHit) {
     hits.add('js_ts_test_skip');

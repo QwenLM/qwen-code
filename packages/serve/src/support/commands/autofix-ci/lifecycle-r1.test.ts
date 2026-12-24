@@ -714,6 +714,10 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       `a logical skip assignment|117|logical.test.js|test('a', () => {});\n|const opts = {};\nopts.skip ||= true;\ntest('a', () => {});\n`,
       `a reassigned shorthand skip variable|118|var.test.js|let skip = false;\ntest('a', { skip }, () => {});\n|let skip = true;\ntest('a', { skip }, () => {});\n`,
       `a non-null alias skip|119|alias.test.ts|test('a', () => {});\n|const skipTest = it!.skip;\nskipTest('a', () => {});\n`,
+      `a skipped option added inside a multiline Object.freeze wrapper|120|frozen.test.js|const cfg = Object.freeze({\n  timeout: 250,\n});\ntest('adds', cfg, () => {\n  require('./check.cjs');\n});\n|const cfg = Object.freeze({\n  timeout: 250,\n  skip: true,\n});\ntest('adds', cfg, () => {\n  require('./check.cjs');\n});\n`,
+      `a newly used existing skip option declaration|121|pending.test.js|const pending = { skip: true };\ntest('adds', () => {});\ntest('keeps', { skip: true }, () => {});\n|const pending = { skip: true };\ntest('adds', pending, () => {});\ntest('keeps', { skip: true }, () => {});\n`,
+      `a skip call through a concise arrow callback body|122|concise.test.js|test('adds', (testContext) =>\n  require('./check.cjs')\n);\n|test('adds', (testContext) =>\n  testContext.skip('flaky')\n);\n`,
+      `a skip call split across a member receiver and method line|123|split.test.js|test('adds', (testContext) =>\n  require('./check.cjs')\n);\n|test('adds', (testContext) =>\n  testContext\n    .skip('flaky')\n);\n`,
     ].map((row) => {
       const [name, n, file, base, ...candidateParts] = row.split('|');
       const candidate = candidateParts.join('|');

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { AnyDeclarativeTool } from './tools.js';
@@ -256,7 +255,6 @@ describe('built-in tool surface budget (#12054)', () => {
       declarationSize(new ImageGenTool(minimalConfig())),
     ).toBeLessThanOrEqual(600);
   });
-
   it('places every built-in tool name', () => {
     const placed = new Set<string>([
       ...[...RESIDENT, ...DEFERRED].map(
@@ -267,11 +265,9 @@ describe('built-in tool surface budget (#12054)', () => {
     const unplaced = Object.values(ToolNames).filter(
       (name) => !placed.has(name) && !isMediaPolicyTool(name),
     );
-
     expect(unplaced).toEqual([]);
   });
 });
-
 /**
  * The other half of a budget: clauses a trim to meet one must not remove.
  * #12054 removed restatements from these descriptions; what remains is the
