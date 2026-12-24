@@ -419,7 +419,9 @@ process.exit(1);
       },
     ]);
     expect(fakeServer.requests).toHaveLength(1);
+  }, 60_000);
 
+  it('reuses the disk cache and regenerates when headSha advances', async () => {
     const cacheDir = path.join(root, 'home', 'serve', 'pr-review-guides');
     const cacheFiles = existsSync(cacheDir)
       ? readdirSync(cacheDir).filter((f) => f.endsWith('.json'))
