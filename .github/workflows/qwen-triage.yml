@@ -1595,30 +1595,46 @@ jobs:
           set -e
 
           # Same `summary` output the action used to emit: the last result
-          # frame's text. 'Check triage response' consumes it unchanged.
-          SUMMARY="$(node -e '
+          # frame's text, plus sanitized terminal_reason / error_message fields
+          # from stream-json error result frames so 'Check triage response'
+          # distinguishes mid-run API/execution errors from pre-launch install
+          # failures (#22078).
+          node -e '
+            const crypto = require("node:crypto");
             const fs = require("node:fs");
             let summary = "";
-            for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
-              if (!line.trim()) continue;
-              try {
-                const frame = JSON.parse(line);
-                if (frame.type === "result" && typeof frame.result === "string") {
-                  summary = frame.result;
-                }
-              } catch {}
-            }
-            process.stdout.write(summary);
-          ' "$RUNNER_TEMP/triage-results/output.jsonl" 2>/dev/null || true)"
-          # Random delimiter: the summary is agent-controlled text; a fixed
-          # delimiter would let a steered result frame inject extra outputs
-          # into this step's GITHUB_OUTPUT.
-          SUMMARY_DELIM="TRIAGE_SUMMARY_$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-          {
-            echo "summary<<${SUMMARY_DELIM}"
-            printf '%s\n' "$SUMMARY"
-            echo "${SUMMARY_DELIM}"
-          } >> "$GITHUB_OUTPUT"
+            let terminalReason = "";
+            let errorMessage = "";
+            try {
+              for (const line of fs.readFileSync(process.argv[1], "utf8").split("\n")) {
+                if (!line.trim()) continue;
+                try {
+                  const frame = JSON.parse(line);
+                  if (frame.type !== "result") continue;
+                  summary = typeof frame.result === "string" ? frame.result : "";
+                  terminalReason =
+                    typeof frame.terminal_reason === "string" &&
+                    /^[a-z0-9_.-]{1,64}$/i.test(frame.terminal_reason)
+                      ? frame.terminal_reason
+                      : "";
+                  errorMessage =
+                    typeof frame.error?.message === "string"
+                      ? frame.error.message
+                          .replace(/[\x00-\x1f\x7f]+/g, " ")
+                          .replace(/%/g, "pct")
+                          .replace(/::/g, ": :")
+                          .trim()
+                          .slice(0, 200)
+                      : "";
+                } catch {}
+              }
+            } catch {}
+            const delim = "TRIAGE_SUMMARY_" + crypto.randomBytes(12).toString("hex");
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `summary<<${delim}\n${summary}\n${delim}\nterminal_reason=${terminalReason}\nerror_message=${errorMessage}\n`,
+            );
+          ' "$RUNNER_TEMP/triage-results/output.jsonl"
           echo "triage exit code: $EXIT_CODE (budget ${AGENT_BUDGET_M}m)" >> "$GITHUB_STEP_SUMMARY"
           exit "$EXIT_CODE"
 
@@ -1627,6 +1643,8 @@ jobs:
         shell: 'bash'
         env:
           RESPONSE: '${{ steps.triage.outputs.summary }}'
+          TERMINAL_REASON: '${{ steps.triage.outputs.terminal_reason }}'
+          ERROR_MESSAGE: '${{ steps.triage.outputs.error_message }}'
           # Tells the two no-response causes apart. They need OPPOSITE
           # responses, and the old message ("check the step stderr") pointed at
           # diagnostics that do not exist: the action installs the CLI with
@@ -1636,8 +1654,23 @@ jobs:
           TRIAGE_OUTCOME: '${{ steps.triage.outcome }}'
         run: |-
           set -uo pipefail
+          sanitize_diag() {
+            local s="${1:-}"
+            s="${s//$'\r'/ }"
+            s="${s//$'\n'/ }"
+            s="${s//$'\t'/ }"
+            s="${s//%/pct}"
+            s="${s//::/: :}"
+            printf '%s' "${s:0:200}"
+          }
+          SAFE_REASON="$(sanitize_diag "${TERMINAL_REASON:-}")"
+          SAFE_ERR="$(sanitize_diag "${ERROR_MESSAGE:-}")"
           if [[ -z "${RESPONSE}" || "${RESPONSE}" == "null" ]]; then
-            if [[ "${TRIAGE_OUTCOME}" != 'success' ]]; then
+            if [[ "${SAFE_REASON}" == 'api_error' || "${SAFE_ERR}" == *'[API Error:'* ]]; then
+              echo "::error title=Triage aborted by an API error::Qwen Code aborted mid-run with an upstream API error${SAFE_ERR:+ (${SAFE_ERR})}, so no triage was posted. This is an upstream model or gateway failure, not a CLI install failure or a problem in this PR — re-run the failed job."
+            elif [[ -n "${SAFE_REASON}" || -n "${SAFE_ERR}" ]]; then
+              echo "::error title=Triage aborted during execution::Qwen Code started and exited before producing a summary (${SAFE_REASON:-error}${SAFE_ERR:+: ${SAFE_ERR}}). Check the 'Run Qwen Triage' step output above."
+            elif [[ "${TRIAGE_OUTCOME}" != 'success' ]]; then
               # The action itself failed: no model call was ever made, so
               # nothing about this PR can explain it. Retry is the fix.
               echo "::error title=Triage did not start::The Qwen Code action failed before producing any response, so no triage ran. The usual cause is the global CLI install, which runs under \`npm --silent\` and prints nothing on failure. This is infrastructure, not this PR — re-run the failed job."

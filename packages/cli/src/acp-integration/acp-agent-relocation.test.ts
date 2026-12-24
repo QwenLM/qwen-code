@@ -614,10 +614,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     },
   );
 
-  it('serializes a working-directory change and hard-suspends Todo Stop Guard', async () => {
+  it('settles active turns before a working-directory change', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const targetDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-todo-guard-cwd-'),
+      path.join(os.tmpdir(), 'qwen-session-cwd-'),
     );
     const canonicalTargetDir = await fs.realpath(targetDir);
     const innerConfig = await setupSessionMocks(sessionId);
@@ -643,13 +643,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         previousCwd: '/tmp',
         newCwd: canonicalTargetDir,
       });
-      expect(lastSessionMock?.hardSuspendTodoStopGuard).toHaveBeenCalledOnce();
       expect(
         lastSessionMock?.waitForActiveTurnsToSettle,
       ).toHaveBeenCalledOnce();
       expect(lastSessionMock?.beginCloseIfAvailable).toHaveBeenCalledOnce();
       expect(
-        lastSessionMock?.hardSuspendTodoStopGuard.mock.invocationCallOrder[0],
+        lastSessionMock?.waitForActiveTurnsToSettle.mock.invocationCallOrder[0],
       ).toBeLessThan(relocateWorkingDirectory.mock.invocationCallOrder[0]!);
     } finally {
       await fs.rm(targetDir, { recursive: true, force: true });
@@ -773,8 +772,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         message: 'A Managed session cannot change its directory.',
         errorKind: 'unsupported_operation',
       });
-      // Refused before the session is drained or its guard suspended.
-      expect(lastSessionMock?.hardSuspendTodoStopGuard).not.toHaveBeenCalled();
+      // Refused before the session is drained.
       expect(lastSessionMock?.beginCloseIfAvailable).not.toHaveBeenCalled();
       expect(relocateWorkingDirectory).not.toHaveBeenCalled();
     } finally {
@@ -1016,10 +1014,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('keeps Todo Stop Guard hard-suspended when working-directory relocation fails', async () => {
+  it('releases the close gate when working-directory relocation fails', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const targetDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-todo-guard-cwd-failure-'),
+      path.join(os.tmpdir(), 'qwen-session-cwd-failure-'),
     );
     const innerConfig = await setupSessionMocks(sessionId);
     Object.assign(innerConfig, {
@@ -1032,6 +1030,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const { agent, agentPromise } = await bootAcpAgent();
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
+    const releaseClose = vi.fn();
+    lastSessionMock!.beginCloseIfAvailable.mockReturnValue(releaseClose);
+
     try {
       await expect(
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
@@ -1039,7 +1040,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           path: targetDir,
         }),
       ).rejects.toThrow('relocation failed');
-      expect(lastSessionMock?.hardSuspendTodoStopGuard).toHaveBeenCalledOnce();
+      expect(releaseClose).toHaveBeenCalledOnce();
     } finally {
       await fs.rm(targetDir, { recursive: true, force: true });
     }
