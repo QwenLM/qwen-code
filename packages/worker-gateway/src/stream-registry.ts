@@ -282,8 +282,12 @@ export class WorkerStreamRegistry {
       switch (type) {
         case 'hello':
         case 'heartbeat': {
-          const connectionId = asString(frame['connectionId']).trim();
-          if (!isValidConnectionId(connectionId)) {
+          const rawConnectionId = asString(frame['connectionId']);
+          const connectionId = rawConnectionId.trim();
+          if (
+            !isValidConnectionId(rawConnectionId) ||
+            !isValidConnectionId(connectionId)
+          ) {
             safeCloseWs(ws, 4400, 'invalid_connection_id');
             return;
           }

@@ -137,6 +137,8 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
       'bad\u2029id',
       'bad\u202eid',
       'bad\ud800id',
+      '\u2028conn-1',
+      'conn-1\n',
       // ZWJ-composed emoji contains U+200D (Format, \p{Cf}) and is rejected by policy.
       'conn-👨‍👩‍👧',
     ]) {
@@ -398,45 +400,68 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
     const nodeId = String(enrolled.json['nodeId']);
     const deviceToken = String(enrolled.json['deviceToken']);
 
-    // WSS hello with C1 control character must close with 4400 invalid_connection_id.
+    // HTTP poll validates the raw connectionId before trimming, rejecting leading/trailing controls.
+    for (const badConn of ['\u2028conn-1', 'conn-1\n']) {
+      const res = await postJson(
+        `${gateway.publicUrl}/v1/worker/v1/poll`,
+        { connectionId: badConn, waitMillis: 0 },
+        { Authorization: `Bearer ${deviceToken}` },
+      );
+      expect(res.status).toBe(400);
+      expect((res.json['error'] as Record<string, unknown>)['code']).toBe(
+        'invalid_connection_id',
+      );
+    }
+    const spacedConn = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/poll`,
+      { connectionId: ' conn-1 ', waitMillis: 0 },
+      { Authorization: `Bearer ${deviceToken}` },
+    );
+    expect(spacedConn.status).toBe(200);
+
+    // WSS hello validates the raw connectionId before trimming, closing with 4400.
     const wsUrl =
       gateway.publicUrl.replace(/^http/, 'ws') + '/v1/worker/v1/stream';
-    const badWs = new WebSocket(wsUrl, {
-      headers: { Authorization: `Bearer ${deviceToken}` },
-    });
-    const closeInfo = await new Promise<{ code: number; reason: string }>(
-      (resolve, reject) => {
-        const timer = setTimeout(() => {
-          badWs.terminate();
-          reject(new Error('Expected WSS close 4400 for invalid connectionId'));
-        }, 2000);
-        badWs.once('error', (err) => {
-          clearTimeout(timer);
-          reject(err);
-        });
-        badWs.once('open', () => {
-          badWs.send(
-            JSON.stringify({
-              type: 'hello',
-              connectionId: 'bad\u0085id',
-              agentBootId: 'ab',
-              hostBootId: 'hb',
-              protocolVersion: 1,
-              clientVersion: '0.31.0',
-              platform: 'linux',
-              capabilities: [],
-              allowedRoots: [],
-            }),
-          );
-        });
-        badWs.once('close', (code, reasonBuf) => {
-          clearTimeout(timer);
-          resolve({ code, reason: reasonBuf.toString('utf8') });
-        });
-      },
-    );
-    expect(closeInfo.code).toBe(4400);
-    expect(closeInfo.reason).toBe('invalid_connection_id');
+    for (const badConn of ['bad\u0085id', '\u2028conn-1', 'conn-1\n']) {
+      const badWs = new WebSocket(wsUrl, {
+        headers: { Authorization: `Bearer ${deviceToken}` },
+      });
+      const closeInfo = await new Promise<{ code: number; reason: string }>(
+        (resolve, reject) => {
+          const timer = setTimeout(() => {
+            badWs.terminate();
+            reject(
+              new Error('Expected WSS close 4400 for invalid connectionId'),
+            );
+          }, 2000);
+          badWs.once('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          badWs.once('open', () => {
+            badWs.send(
+              JSON.stringify({
+                type: 'hello',
+                connectionId: badConn,
+                agentBootId: 'ab',
+                hostBootId: 'hb',
+                protocolVersion: 1,
+                clientVersion: '0.31.0',
+                platform: 'linux',
+                capabilities: [],
+                allowedRoots: [],
+              }),
+            );
+          });
+          badWs.once('close', (code, reasonBuf) => {
+            clearTimeout(timer);
+            resolve({ code, reason: reasonBuf.toString('utf8') });
+          });
+        },
+      );
+      expect(closeInfo.code).toBe(4400);
+      expect(closeInfo.reason).toBe('invalid_connection_id');
+    }
 
     // HTTP long-poll reply omitting status must surface as 502 to the relay waiter.
     const pollPromise = postJson(

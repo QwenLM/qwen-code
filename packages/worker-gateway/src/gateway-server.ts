@@ -604,8 +604,12 @@ export async function createWorkerGateway(
         allowEmpty: true,
         tooLargeCode: 'personal_worker_payload_too_large',
       });
-      const connectionId = asString(body['connectionId']).trim();
-      if (!isValidConnectionId(connectionId)) {
+      const rawConnectionId = asString(body['connectionId']);
+      const connectionId = rawConnectionId.trim();
+      if (
+        !isValidConnectionId(rawConnectionId) ||
+        !isValidConnectionId(connectionId)
+      ) {
         throw new GatewayError(
           400,
           'invalid_connection_id',
