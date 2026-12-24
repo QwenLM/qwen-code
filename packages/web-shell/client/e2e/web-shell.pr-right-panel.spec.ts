@@ -863,7 +863,13 @@ test('keeps pending submission state across layout switches and prevents duplica
   await expect(
     panel.getByTestId('pr-review-thread-reply-form-rt-1'),
   ).toHaveCount(0);
-  await expect(panel).toContainText('pending reply across layout switch');
+  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-input-rt-1'),
+  ).toHaveValue('');
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-submit-rt-1'),
+  ).toBeDisabled();
   expect(hits.threadRepliesPost).toHaveLength(1);
 
   // Bottom comment: send at 390, switch back to 1440 while the POST is in flight.
@@ -888,6 +894,8 @@ test('keeps pending submission state across layout switches and prevents duplica
   releaseComment();
   await expect(composerAfter).toHaveValue('');
   await expect(composerAfter).toBeEnabled();
-  await expect(panel).toContainText('pending comment across layout switch');
+  await expect(
+    panel.getByTestId('pr-discussion-composer-submit'),
+  ).toBeDisabled();
   expect(hits.commentsPost).toHaveLength(1);
 });
