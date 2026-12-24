@@ -4,13 +4,13 @@
 
 `WorkspaceMcpBudget` (`packages/core/src/tools/mcp-workspace-budget.ts`) is the workspace-scoped MCP client budget controller from F2 (#4175 commit 6). It owns the same state machine `McpClientManager` carries inline (slot reservation, 75% hysteresis warning, refused-batch coalescing across a `discoverAllMcpTools*` pass), but lives **once per workspace** inside `McpTransportPool` instead of once per session inside each ACP child's manager. The pool delegates `acquire` and `release` calls here so the cap applies to the **workspace**, not each session.
 
-The legacy `McpClientManager` budget machinery stays for standalone qwen and SDK MCP servers from settings (which bypass the pool per commit 4 fix). Pool mode → `WorkspaceMcpBudget` enforces, also for SDK servers added at runtime; standalone / SDK MCP from settings → manager's inline machinery enforces. No double counting because each server uses only one of the two.
+The legacy `McpClientManager` budget machinery stays for standalone qwen and SDK MCP servers (which bypass the pool per commit 4 fix). Pool mode → `WorkspaceMcpBudget` enforces; standalone / SDK MCP → manager's inline machinery enforces. No double counting because pool-mode discovery never calls the manager's `tryReserveSlot`.
 
 ## Responsibilities
 
 - Track `reservedSlots: Set<string>` of currently-held server NAMES (slot key is per-NAME, matching PR 14 v1).
 - `tryReserve(name) → 'reserved' | 'already_held' | 'refused'` — atomic and synchronous so concurrent `Promise.all` acquires cannot pass the cap at an await boundary.
-- `releaseUnused(name)` — releases the slot unless something still uses the name. The pool answers for its entries and in-flight spawns, and each session answers for the SDK servers it added at runtime. A slot is therefore kept until the last user of the name is gone, whichever kind it is. Disabling an SDK server ends its use, and enabling it again needs a free slot.
+- `releaseUnused(name)` — what the pool calls when a connection closes or fails to start: releases the slot unless something still uses the name. The pool answers for its entries and in-flight spawns, and each session answers for the SDK servers it added at runtime, which reserve their slot in `addRuntimeMcpServer` and live outside the pool. A runtime SDK server therefore keeps its slot from the add until it is removed or its session stops, also when a pooled connection with the same name closes in between.
 - `release(name) → boolean` — idempotent (`Set.delete` semantics).
 - Fire `mcp_budget_warning` once on upward 75% crossing of `reservedSlots.size / clientBudget`; re-arm only after a 37.5% downward crossing.
 - Coalesce per-server refusals across a bulk discovery pass — `beginBulkPass()` / `endBulkPass()` brackets accumulate refusals into a single `mcp_child_refused_batch` event.

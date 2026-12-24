@@ -1481,7 +1481,15 @@ describe('McpTransportPool', () => {
     });
 
     it("does NOT phantom-release when 'already_held' spawn fails (R24 T17)", async () => {
-      // A failed spawn releases the slot only if nothing else uses the name.
+      // R24 T17: pre-fix the spawn-failure catch called
+      // `budget.release(serverName)` whenever `!hasNameSibling(serverName)`,
+      // whether or not THIS acquire reserved a new slot. When `tryReserve`
+      // returned 'already_held' (sibling A held the slot) and the sibling was
+      // evicted between this acquire's `tryReserve` and its catch, the catch
+      // released a slot this acquire never reserved. Set.delete idempotency
+      // masked the drift, but the contract was wrong: the catch must roll
+      // back THIS acquire's reservation only. Post-fix it checks
+      // `reservationResult === 'reserved'` before releasing.
       const budget = enforceBudget(2);
       // Connect: first call (A's spawn) resolves; second call (B's
       // spawn) throws so B hits the catch path.
@@ -1505,10 +1513,27 @@ describe('McpTransportPool', () => {
         /B spawn boom/,
       );
 
-      // A still uses the name, so B's failure must not release the slot.
+      // Post-R24: B's catch must NOT call release because
+      // `reservationResult === 'already_held'`. Pre-R24 release was
+      // called (no-op via Set.delete idempotency, but the call
+      // happened, indicating the wrong contract).
       expect(releaseSpy).not.toHaveBeenCalled();
       // A still holds the slot.
       expect(budget.getReservedSlots()).toEqual(['srvA']);
+    });
+
+    it('leaves a slot that a failed spawn did not reserve', async () => {
+      // A runtime add reserves the name before it reaches the pool.
+      const budget = enforceBudget(2);
+      budget.tryReserve('srv');
+      const mocked = mockMcpSuccess({ toolNames: ['t1'] });
+      mocked.connect = vi.fn().mockRejectedValue(new Error('boom'));
+
+      const pool = mkPool({ budget });
+      await expect(acquire(pool, 'srv', argCfg('-a'), 's1')).rejects.toThrow(
+        /boom/,
+      );
+      expect(budget.getReservedSlots()).toEqual(['srv']);
     });
 
     it('rolls back the slot reservation on spawn failure', async () => {

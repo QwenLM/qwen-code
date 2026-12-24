@@ -67,7 +67,8 @@ export class WorkspaceMcpBudget {
 
   /**
    * Each has the server names it uses: the pool, and every session with
-   * runtime SDK servers, which live outside the pool.
+   * runtime SDK servers, which live outside the pool. Asked when a pooled
+   * connection or a stopping session gives up a slot, not on a runtime remove.
    */
   readonly users = new Set<Pick<ReadonlySet<string>, 'has'>>();
 
@@ -175,11 +176,6 @@ export class WorkspaceMcpBudget {
       return 'refused';
     }
     this.reservedSlots.add(serverName);
-    // An admitted server is no longer a refused one.
-    this.pendingRefusalNames.delete(serverName);
-    this.lastRefusedServerNames = this.lastRefusedServerNames.filter(
-      (name) => name !== serverName,
-    );
     // Mirror manager's fix #4: drive hysteresis on every
     // upward mutation so a 75% crossing during bulk discovery fires
     // inline, not at end-of-pass.
