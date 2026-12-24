@@ -1,4 +1,4 @@
-import { expect, test, type Page } from './utils/test';
+import { devices, expect, test, type Page } from './utils/test';
 import {
   REVISION,
   managedApiResponse,
@@ -7,16 +7,15 @@ import {
 
 const DATA_RESULT = `data-result/v1 ${JSON.stringify({
   columns: [
-    { name: 'Region', type: 'text' },
-    { name: 'Units', type: 'integer' },
+    { name: 'Code', type: 'text' },
+    { name: 'Note', type: 'text' },
   ],
   rows: [
-    ['North', 12],
-    ['=1+1', 138],
-    ['South', 45],
+    ['01', 'Char\tles\n"quoted"'],
+    ['=1+1', '02'],
   ],
   truncated: false,
-  totalRows: 3,
+  totalRows: 2,
   source: 'Managed fixture',
   resultId: 'result-1',
   revision: '1',
@@ -104,14 +103,45 @@ function prepareResponse(
   return body;
 }
 
-async function setupScenario(page: Page) {
+function withTextAttachmentCapability(
+  body: FixtureResponse,
+  path: string,
+): FixtureResponse {
+  if (path.endsWith('/sessions/get')) {
+    const sessionBody = body as unknown as {
+      capabilities?: Record<string, unknown>;
+    };
+    sessionBody.capabilities = {
+      ...sessionBody.capabilities,
+      inputAttachments: true,
+    };
+  } else if (path.endsWith('/sessions/query')) {
+    const query = body as unknown as {
+      data?: Array<{ capabilities?: Record<string, unknown> }>;
+    };
+    query.data = query.data?.map((session) => ({
+      ...session,
+      capabilities: { ...session.capabilities, inputAttachments: true },
+    }));
+  }
+  return body;
+}
+
+async function setupScenario(
+  page: Page,
+  options?: { textAttachments?: boolean },
+) {
   await page.route('**/api/agent/web-shell/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
     if (path.endsWith('/tasks/get'))
       return route.fulfill({ status: 404, json: { error: 'task not found' } });
-    const body = prepareResponse(path, true);
+    const response = prepareResponse(path, true);
+    const body =
+      response && options?.textAttachments
+        ? withTextAttachmentCapability(response, path)
+        : response;
     if (body !== undefined) return route.fulfill({ json: body });
     return route.fulfill({
       status: 500,
@@ -152,7 +182,7 @@ async function setupScenario(page: Page) {
   );
 }
 
-test('shadow-hosted result cards protect native selected copy @smoke', async ({
+test('shadow-hosted result cards copy selected cells as one TSV grid @smoke', async ({
   page,
   context,
   baseURL,
@@ -173,20 +203,23 @@ test('shadow-hosted result cards protect native selected copy @smoke', async ({
       (element) => element.getRootNode() instanceof ShadowRoot,
     ),
   ).toBe(true);
-  const cell = table.getByText('=1+1', { exact: true });
-  await expect(cell).toBeVisible();
-  await cell.scrollIntoViewIfNeeded();
-  const box = await cell.boundingBox();
-  expect(box).not.toBeNull();
-  await page.mouse.move(box!.x + 1, box!.y + box!.height / 2);
+  const rows = table.locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  const first = rows.nth(0).locator('td').nth(0).locator('bdi');
+  const last = rows.nth(1).locator('td').nth(1).locator('bdi');
+  await first.scrollIntoViewIfNeeded();
+  const firstBox = await first.boundingBox();
+  const lastBox = await last.boundingBox();
+  expect(firstBox).not.toBeNull();
+  expect(lastBox).not.toBeNull();
+  await page.mouse.move(firstBox!.x + 1, firstBox!.y + firstBox!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box!.x + box!.width - 1, box!.y + box!.height / 2, {
-    steps: 10,
-  });
-  await page.mouse.up();
-  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
-    '=1+1',
+  await page.mouse.move(
+    lastBox!.x + lastBox!.width - 1,
+    lastBox!.y + lastBox!.height / 2,
+    { steps: 10 },
   );
+  await page.mouse.up();
   await page.evaluate(() => {
     const store = window as unknown as {
       __copyResult?: { text: string; html: string; prevented: boolean };
@@ -205,11 +238,12 @@ test('shadow-hosted result cards protect native selected copy @smoke', async ({
       false,
     );
   });
+  const expected = '01\t' + '"Char les ""quoted"""\n' + "'=1+1\t02";
   if (chromium) {
     await page.keyboard.press('ControlOrMeta+c');
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toBe("'=1+1");
+      .toBe(expected);
   } else {
     expect(await page.evaluate(() => document.execCommand('copy'))).toBe(true);
   }
@@ -228,5 +262,64 @@ test('shadow-hosted result cards protect native selected copy @smoke', async ({
           ).__copyResult,
       ),
     )
-    .toEqual({ text: "'=1+1", html: '', prevented: true });
+    .toEqual({ text: expected, html: '', prevented: true });
 });
+
+for (const expanded of [false, true]) {
+  test(`undoes paste-as-text in shadow-hosted ${expanded ? 'expanded' : 'regular'} touch composer @smoke`, async ({
+    browser,
+  }, testInfo) => {
+    const chromium = testInfo.project.name.includes('chromium');
+    const context = await browser.newContext({
+      ...devices[chromium ? 'Pixel 7' : 'iPhone 13'],
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    try {
+      const page = await context.newPage();
+      await setupScenario(page, { textAttachments: true });
+      await page.goto(
+        '/e2e/fixtures/managed-tool-content.html?session=managed-s6-session&theme=light&shadow=1',
+      );
+      if (expanded) {
+        const expand = page.getByRole('button', { name: 'Expand editor' });
+        await expect(expand).toBeVisible();
+        await expand.click();
+      }
+      const editor = expanded
+        ? page.locator('[data-web-shell-expanded-editor] textarea')
+        : page.locator('textarea[data-web-shell-composer-editor]');
+      await expect(editor).toBeVisible();
+      await editor.click();
+      await page.keyboard.type('abc');
+      await editor.evaluate((element) => {
+        (element as HTMLTextAreaElement).setSelectionRange(1, 1);
+      });
+      await editor.evaluate((element) => {
+        const clipboard = new DataTransfer();
+        clipboard.setData('text/plain', 'Name\tQTY\nABC\t123');
+        element.dispatchEvent(
+          new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: clipboard,
+          }),
+        );
+      });
+      const dialog = page.locator('[data-web-shell-table-paste]');
+      await expect(dialog).toBeVisible();
+      await dialog.locator('[data-paste-action="text"]').click();
+      await expect(dialog).toHaveCount(0);
+      await expect(editor).toHaveValue('aName\tQTY\nABC\t123bc');
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect(editor).toHaveValue('abc');
+      expect(
+        await editor.evaluate((element) => {
+          const textarea = element as HTMLTextAreaElement;
+          return [textarea.selectionStart, textarea.selectionEnd];
+        }),
+      ).toEqual([1, 1]);
+    } finally {
+      await context.close();
+    }
+  });
+}

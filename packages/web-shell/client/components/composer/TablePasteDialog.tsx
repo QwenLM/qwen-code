@@ -1,6 +1,7 @@
 import { flushSync } from 'react-dom';
 import type { UseComposerCoreReturn } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import {
   createPastedTableFile,
   createPastedTextFile,
@@ -64,7 +65,7 @@ export function TablePasteDialog({
         const plain = text.replace(/\r\n?/g, '\n');
         const doc = textarea.ownerDocument;
         if (
-          doc.activeElement !== textarea ||
+          getShadowAwareActiveElement(textarea) !== textarea ||
           !doc.execCommand?.('insertText', false, plain)
         ) {
           core.insertText(plain);

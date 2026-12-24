@@ -1,12 +1,105 @@
 import { useState } from 'react';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
+import { serializeRowsAsTsv } from '../artifacts/delimited-table-parser';
 import { Button } from '../ui/button';
 import { type DataResult, resultTsv, spreadsheetCell } from './data-result';
 import { dataResultMessages } from './data-result-messages';
 import { sanitizeControlChars } from './toolFormatting';
 
 type View = 'rows' | 'fields' | 'sql' | 'original';
+
+function selectedRange(region: HTMLElement): Range | undefined {
+  // Shadow hosts retarget document selection endpoints; use the root's
+  // selection or composed ranges before resolving the selected table cells.
+  const root = region.getRootNode();
+  const shadowRoot = root instanceof ShadowRoot ? root : undefined;
+  const shadowSelection = shadowRoot
+    ? ((
+        shadowRoot as ShadowRoot & {
+          getSelection?: () => Selection | null;
+        }
+      ).getSelection?.() ?? null)
+    : null;
+  const selection = shadowSelection ?? region.ownerDocument.getSelection();
+  if (!selection) return undefined;
+  if (shadowRoot) {
+    const composed = (
+      selection as Selection & {
+        getComposedRanges?: (options: {
+          shadowRoots: ShadowRoot[];
+        }) => StaticRange[];
+      }
+    ).getComposedRanges?.({ shadowRoots: [shadowRoot] })[0];
+    if (composed) {
+      const range = region.ownerDocument.createRange();
+      range.setStart(composed.startContainer, composed.startOffset);
+      range.setEnd(composed.endContainer, composed.endOffset);
+      return range;
+    }
+  }
+  return selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined;
+}
+
+function selectedTableTsv(
+  region: HTMLElement,
+  range: Range,
+): string | undefined {
+  // A flat selection string cannot distinguish embedded tabs from cell
+  // separators, so intersect the range with each cell before sanitizing.
+  if (range.collapsed) return undefined;
+  const table = region.querySelector('table');
+  if (!table) return undefined;
+  const doc = region.ownerDocument;
+  const selectedRows: Array<Map<number, string>> = [];
+  let minColumn = Number.POSITIVE_INFINITY;
+  let maxColumn = -1;
+  for (const row of Array.from(table.rows)) {
+    const rowValues = new Map<number, string>();
+    Array.from(row.cells).forEach((cell, column) => {
+      if (!range.intersectsNode(cell)) return;
+      const contents = doc.createRange();
+      contents.selectNodeContents(cell);
+      const cellRange = doc.createRange();
+      cellRange.selectNode(cell);
+      const startsAtCell =
+        range.compareBoundaryPoints(Range.START_TO_START, contents) < 0;
+      const endsAtCell =
+        range.compareBoundaryPoints(Range.END_TO_END, contents) > 0;
+      const intersection = doc.createRange();
+      intersection.setStart(
+        startsAtCell ? contents.startContainer : range.startContainer,
+        startsAtCell ? contents.startOffset : range.startOffset,
+      );
+      intersection.setEnd(
+        endsAtCell ? contents.endContainer : range.endContainer,
+        endsAtCell ? contents.endOffset : range.endOffset,
+      );
+      if (intersection.collapsed) {
+        const contained =
+          range.compareBoundaryPoints(Range.START_TO_START, cellRange) <= 0 &&
+          range.compareBoundaryPoints(Range.END_TO_END, cellRange) >= 0;
+        if (!contained) return;
+      }
+      rowValues.set(column, spreadsheetCell(intersection.toString()));
+      minColumn = Math.min(minColumn, column);
+      maxColumn = Math.max(maxColumn, column);
+    });
+    if (rowValues.size > 0) selectedRows.push(rowValues);
+  }
+  if (selectedRows.length === 0) return undefined;
+  const columns = maxColumn - minColumn + 1;
+  return serializeRowsAsTsv(
+    selectedRows.map((rowValues) =>
+      Array.from({ length: columns }, (_, offset) =>
+        rowValues.has(minColumn + offset)
+          ? rowValues.get(minColumn + offset)!
+          : '',
+      ),
+    ),
+    columns,
+  );
+}
 
 function CopyResult({ label, text }: { label: string; text: () => string }) {
   const { t } = useI18n();
@@ -141,34 +234,17 @@ export function DataResultCard({
         onCopy={(event) => {
           if (view !== 'rows' && !fields) return;
           const region = event.currentTarget;
-          // A shadow host can retarget both document selection ends to BODY.
-          const root = region.getRootNode() as Node & {
-            getSelection?(): Selection | null;
-          };
-          const selection =
-            root.getSelection?.() ?? region.ownerDocument.getSelection();
-          if (!selection) return;
-          const range =
-            root instanceof ShadowRoot
-              ? (
-                  selection as Selection & {
-                    getComposedRanges?(options: {
-                      shadowRoots: ShadowRoot[];
-                    }): StaticRange[];
-                  }
-                ).getComposedRanges?.({ shadowRoots: [root] })[0]
-              : undefined;
+          const range = selectedRange(region);
           if (
-            (range?.collapsed ?? selection.isCollapsed) ||
-            !region.contains(range?.startContainer ?? selection.anchorNode) ||
-            !region.contains(range?.endContainer ?? selection.focusNode)
+            !range ||
+            !region.contains(range.startContainer) ||
+            !region.contains(range.endContainer)
           )
             return;
+          const tsv = selectedTableTsv(region, range);
+          if (tsv === undefined) return;
           event.preventDefault();
-          event.clipboardData.setData(
-            'text/plain',
-            selection.toString().replace(/[^\n\t]+/g, spreadsheetCell),
-          );
+          event.clipboardData.setData('text/plain', tsv);
         }}
         className="max-h-72 overflow-auto rounded-md border border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >

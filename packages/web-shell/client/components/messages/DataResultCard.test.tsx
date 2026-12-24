@@ -184,6 +184,8 @@ it.each(['root', 'composed'])(
     render(replay(wire));
     const cell = host.querySelectorAll('td')[2]!;
     const text = cell.querySelector('bdi')!.firstChild!;
+    const range = document.createRange();
+    range.selectNodeContents(text);
     const selection = document.getSelection()!;
     expect(selection.isCollapsed).toBe(true);
     if (mode === 'root') {
@@ -192,12 +194,11 @@ it.each(['root', 'composed'])(
           anchorNode: text,
           focusNode: text,
           isCollapsed: false,
+          getComposedRanges: () => [range],
           toString: () => text.textContent,
         }),
       });
     } else {
-      const range = document.createRange();
-      range.selectNodeContents(text);
       vi.spyOn(document, 'getSelection').mockReturnValue({
         isCollapsed: true,
         getComposedRanges: () => [range],
@@ -216,6 +217,80 @@ it.each(['root', 'composed'])(
     }
   },
 );
+
+it('copies selected cells as TSV without splitting on embedded tabs, newlines, or quotes', () => {
+  const quoted =
+    'data-result/v1 ' +
+    JSON.stringify({
+      columns: [
+        { name: 'code', type: 'text' },
+        { name: 'note', type: 'text' },
+      ],
+      rows: [
+        ['01', 'Ja\tne'],
+        ['02', 'Char\tles\n"quoted"'],
+      ],
+      truncated: false,
+      totalRows: 2,
+    });
+  render(replay(quoted));
+  const cells = host.querySelectorAll('tbody td');
+  const start = cells[0]!.querySelector('bdi')!.firstChild!;
+  const end = cells[3]!.querySelector('bdi')!.firstChild!;
+  const range = document.createRange();
+  range.setStart(start, 0);
+  range.setEnd(end, (end.textContent ?? '').length);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const setData = vi.fn();
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { setData } });
+  cells[0]!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(setData).toHaveBeenCalledExactlyOnceWith(
+    'text/plain',
+    '01\tJa ne\n02\t"Char les ""quoted"""',
+  );
+  selection.removeAllRanges();
+});
+
+it('keeps partial cell endpoints when copying a selection', () => {
+  const plain =
+    'data-result/v1 ' +
+    JSON.stringify({
+      columns: [
+        { name: 'code', type: 'text' },
+        { name: 'note', type: 'text' },
+      ],
+      rows: [
+        ['01', 'two'],
+        ['03', 'four'],
+      ],
+      truncated: false,
+      totalRows: 2,
+    });
+  render(replay(plain));
+  const cells = host.querySelectorAll('tbody td');
+  const start = cells[0]!.querySelector('bdi')!.firstChild!;
+  const end = cells[3]!.querySelector('bdi')!.firstChild!;
+  const range = document.createRange();
+  range.setStart(start, 1);
+  range.setEnd(end, 2);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const setData = vi.fn();
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { setData } });
+  cells[0]!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(setData).toHaveBeenCalledExactlyOnceWith(
+    'text/plain',
+    '1\ttwo\n03\tfo',
+  );
+  selection.removeAllRanges();
+});
 
 it('keeps an existing MCP App in control even with a marked text block', () => {
   render({
