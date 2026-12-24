@@ -23,6 +23,7 @@ export interface InboxModelConfig {
   providerProtocol?: ProviderProtocolConfig;
   env: NodeJS.ProcessEnv;
   fastModel?: string;
+  restrictedModelFingerprint?: string;
 }
 
 export interface InboxModelRoute {

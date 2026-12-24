@@ -51,6 +51,10 @@ interface RegisterCapabilitiesRoutesDeps {
   boundWorkspace: string;
   workspaceRegistry: WorkspaceRegistry;
   permissionPolicy: AcpSessionBridge['permissionPolicy'];
+  codexDiagnostics?: (
+    req: import('express').Request,
+    runtime: WorkspaceRuntime,
+  ) => boolean;
   maxSessionsPerWorkspace: ServeOptions['maxSessions'];
   maxRegisteredWorkspaces: number;
   maxChannelControlWorkspaces?: number;
@@ -170,6 +174,8 @@ export function registerCapabilitiesRoutes(
         ssh,
         trusted,
         generatedUiAvailable,
+        codexDiagnostics:
+          activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
         workspaceGeneration,
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
@@ -220,6 +226,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.primary,
         snapshot.trusted,
         snapshot.generatedUiAvailable,
+        snapshot.codexDiagnostics,
         snapshot.workspaceGeneration ?? null,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
@@ -323,6 +330,7 @@ export function registerCapabilitiesRoutes(
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
+          ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),

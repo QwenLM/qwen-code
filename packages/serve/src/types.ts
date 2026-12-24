@@ -693,6 +693,7 @@ export interface CapabilitiesEnvelope {
     crossWorkspaceSessionReferences?: boolean;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
+    codexDiagnostics?: boolean;
     workflowsEnabled?: boolean;
     generatedUiAvailable?: boolean;
     removable?: boolean;

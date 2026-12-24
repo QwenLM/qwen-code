@@ -490,6 +490,23 @@ export function matchesSectionCardQuery(
   return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
 }
 
+export function matchesCodexDiagnosticsQuery(
+  normalizedQuery: string,
+  t: TranslateFn,
+): boolean {
+  if (!normalizedQuery) return false;
+  const terms = [
+    'codex',
+    'codex cli',
+    'codexdiagnostics',
+    'test connection',
+    t('codexDiagnostics.title'),
+    t('codexDiagnostics.description'),
+    t('codexDiagnostics.test'),
+  ];
+  return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+}
+
 export function formatDefaultSettingValue(
   setting: DaemonSettingDescriptor,
   t: TranslateFn,
