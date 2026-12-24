@@ -134,6 +134,11 @@ export async function parseArguments(): Promise<CliArgs> {
         .option('disable-mcp-server', {
           ...DEFAULT_COMMAND_OPTIONS['disable-mcp-server'],
           string: true,
+          // One name per occurrence (comma-separate or repeat the flag for
+          // several), so a trailing positional prompt is not swallowed as
+          // another server name. Deliberately limited to this flag: the other
+          // array options keep their variadic parsing.
+          nargs: 1,
           coerce: (disabledServerNames: string[]) =>
             // Handle comma-separated values
             disabledServerNames.flatMap((disabledServerName) =>
