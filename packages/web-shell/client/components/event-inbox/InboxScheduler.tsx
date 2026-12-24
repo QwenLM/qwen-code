@@ -41,6 +41,8 @@ import {
   useCaseWakeMap,
   type CaseWakeContext,
 } from './inbox-case-wake';
+import { InboxBriefingBar } from './InboxBriefingBar';
+import type { InboxBriefing } from './inbox-briefing';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
@@ -134,6 +136,7 @@ export function InboxViews({
           variant={active === key ? 'secondary' : 'ghost'}
           aria-pressed={active === key}
           disabled={key !== 'events' && busy}
+          data-testid={`event-inbox-view-${key}`}
           onClick={() => (key === 'events' ? onEvents() : onSelect(key))}
         >
           {key === 'done'
@@ -155,9 +158,13 @@ export function InboxScheduler({
   start = 'decisions',
   attention,
   wakeContext,
+  briefing,
+  onDismissBriefing,
+  onRetryDecisions,
   onRefreshSessions,
   onSelectedCaseChange,
   onViewContextChange,
+  onStatusChange,
   onDetailOpenChange,
   closeDetailRef,
 }: {
@@ -165,9 +172,13 @@ export function InboxScheduler({
   decisions?: InboxDecisionSnapshot;
   attention?: ReactNode;
   wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
   onRefreshSessions?: () => void;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -372,6 +383,10 @@ export function InboxScheduler({
   useEffect(() => {
     onViewContextChange?.(bucket, groups.length);
   }, [bucket, groups.length, onViewContextChange]);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   useLayoutEffect(() => {
     const isOpen = open && tab === 'cases' && Boolean(detail);
@@ -654,7 +669,7 @@ export function InboxScheduler({
   if (!open && !view && !notice) return null;
 
   const caseList = (
-    <div className="space-y-2">
+    <div className="space-y-2" data-testid="event-inbox-scheduler-list">
       {groups.length === 0 && hasListResult && !snapshotFailed && (
         <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
       )}
@@ -665,7 +680,10 @@ export function InboxScheduler({
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() => decisions?.revalidate()}
+            data-testid="event-inbox-scheduler-retry"
+            onClick={() =>
+              onRetryDecisions ? onRetryDecisions() : decisions?.revalidate()
+            }
           >
             {label('retry')}
           </Button>
@@ -1072,6 +1090,14 @@ export function InboxScheduler({
             </div>
           ) : (
             <>
+              {bucket === 'decisions' && briefing && onDismissBriefing && (
+                <InboxBriefingBar
+                  briefing={briefing}
+                  onSelectCase={openCase}
+                  onDismiss={onDismissBriefing}
+                  busy={busy}
+                />
+              )}
               {bucket === 'decisions' ? (
                 attention ? (
                   <div className="shrink-0">{attention}</div>
