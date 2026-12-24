@@ -57,6 +57,9 @@ export const ManagedSheetContext = createContext(false);
 export const ManagedLocalOpsContext = createContext<
   (() => ReactNode) | undefined
 >(undefined);
+export const ManagedLocalUpdateContext = createContext<
+  ((props: { collapsed: boolean }) => ReactNode) | undefined
+>(undefined);
 
 export function ManagedStandaloneSidebar({
   navigation,
@@ -108,6 +111,7 @@ export function ManagedStandaloneSidebar({
   const { t } = useI18n();
   const theme = useTheme();
   const renderLocalOps = useContext(ManagedLocalOpsContext);
+  const renderLocalUpdate = useContext(ManagedLocalUpdateContext);
   const id = useId();
   const searchListId = useId();
   const sidebarRef = useRef<HTMLElement>(null);
@@ -400,6 +404,7 @@ export function ManagedStandaloneSidebar({
               />
             </div>
           )}
+          {renderLocalUpdate?.({ collapsed: folded })}
         </SidebarShell>
       </div>
       {renderLocalOps && (
