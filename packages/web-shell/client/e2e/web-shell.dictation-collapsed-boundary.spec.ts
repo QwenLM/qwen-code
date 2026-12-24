@@ -111,7 +111,7 @@ async function openSession(page: Page, baseURL: string | undefined) {
   return { editor, voice, start, finalize, changeDraft, expectEditing };
 }
 
-test('a command prefix in the final transcript requires review after direct Send', async ({
+test('a command prefix in the final transcript requires review after direct Send @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -125,7 +125,7 @@ test('a command prefix in the final transcript requires review after direct Send
   await expectEditing('!pwd');
 });
 
-test('collapsed streaming send rechecks the draft while waiting for final', async ({
+test('collapsed streaming send rechecks the draft while waiting for final @smoke', async ({
   page,
   baseURL,
 }) => {
@@ -138,7 +138,7 @@ test('collapsed streaming send rechecks the draft while waiting for final', asyn
   await expectEditing(combined);
 });
 
-test('expanding during direct send cannot consume the same transcript twice', async ({
+test('expanding during direct send cannot consume the same transcript twice @smoke', async ({
   page,
   baseURL,
 }) => {

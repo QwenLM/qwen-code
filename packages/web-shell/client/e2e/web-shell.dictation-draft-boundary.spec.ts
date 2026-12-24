@@ -34,8 +34,8 @@ for (const touch of [false, true]) {
     for (const edited of [true, false]) {
       test(
         edited
-          ? 'keeps edits made after Send and the final transcript for a second confirmation'
-          : 'sends an unchanged draft with dictation once',
+          ? 'keeps edits made after Send and the final transcript for a second confirmation @smoke'
+          : 'sends an unchanged draft with dictation once @smoke',
         async ({ page, browserName }, testInfo) => {
           test.skip(browserName !== 'chromium', 'Uses Chromium fake media');
           const scenario = createWebShellDaemonScenario({

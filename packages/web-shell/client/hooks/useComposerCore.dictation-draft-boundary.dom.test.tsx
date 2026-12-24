@@ -40,6 +40,7 @@ async function startSend(
   enter = false,
   initial = 'draft',
   collapsed = false,
+  seed?: (handle: EditorHandle) => void,
 ) {
   mockComposerPointerDevice(touch);
   const { root, container } = createComposerMount();
@@ -48,6 +49,7 @@ async function startSend(
     () => true,
   );
   const onInputTextChange = vi.fn();
+  const onTranscriptInserted = vi.fn();
   let resolve!: (text: string) => void;
   const result = new Promise<string>((done) => {
     resolve = done;
@@ -55,13 +57,15 @@ async function startSend(
   const flush = vi.fn(() => result);
   let active!: (recording: boolean) => void;
   let directSend: (() => void) | undefined;
+  let insertVoice!: (text: string, options?: { focus?: boolean }) => void;
   const slot = document.createElement('div');
   const VoiceButton = forwardRef<
     VoiceButtonHandle,
     ComponentProps<NonNullable<ComposerIntegrations['VoiceButton']>>
-  >(function VoiceButton({ onActiveChange, onSend }, voiceRef) {
+  >(function VoiceButton({ onActiveChange, onSend, onInsert }, voiceRef) {
     active = onActiveChange!;
     directSend = onSend;
+    insertVoice = onInsert;
     useImperativeHandle(voiceRef, () => ({
       flush,
       startHold: () => undefined,
@@ -81,7 +85,9 @@ async function startSend(
             onInputTextChange={onInputTextChange}
             visibleToolbarActions={['voice']}
             collapsedVoice={
-              collapsed ? { voicePortalContainer: slot } : undefined
+              collapsed
+                ? { voicePortalContainer: slot, onTranscriptInserted }
+                : undefined
             }
             composerIntegrations={{ VoiceButton }}
             sessionId="one"
@@ -100,6 +106,7 @@ async function startSend(
     '.cm-content, textarea[data-web-shell-composer-editor]',
   )!;
   act(() => {
+    seed?.(ref.current!);
     ref.current!.setText(initial);
     active(true);
   });
@@ -129,11 +136,13 @@ async function startSend(
     editor,
     onSubmit,
     onInputTextChange,
+    onTranscriptInserted,
+    insertVoice,
     render,
-    finish: async () => {
+    finish: async (text = ' transcript ') => {
       await act(async () => {
         active(false);
-        resolve(' transcript ');
+        resolve(text);
       });
       expect(flush).toHaveBeenCalledOnce();
     },
@@ -259,6 +268,43 @@ it.each([
   expect(ref.current!.getText()).toBe('draft transcript ');
 });
 
+it('does not send when the effective workflow mode flips while requested stays true', async () => {
+  const { render, onSubmit, ref, finish } = await startSend();
+  await render({
+    workflowMode: { requested: true, available: true, effective: false },
+  });
+  await render({
+    workflowMode: { requested: true, available: true, effective: true },
+  });
+  await finish();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('draft transcript ');
+});
+
+it.each([{ touch: false }, { touch: true }])(
+  'clears the prepared insert boundary after a send that needed review ($touch)',
+  async ({ touch }) => {
+    const { render, editor, ref, onSubmit, finish, insertVoice } =
+      await startSend(touch);
+    await render({ isRunning: true });
+    act(() => ref.current!.insertText(' next', { position: 'end' }));
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft next transcript ');
+    act(() => {
+      if (editor instanceof HTMLTextAreaElement) {
+        editor.setSelectionRange(0, 0);
+      } else {
+        EditorView.findFromDOM(editor)!.dispatch({ selection: { anchor: 0 } });
+      }
+    });
+    await act(async () => {
+      insertVoice('again');
+    });
+    expect(ref.current!.getText()).toBe('again draft next transcript ');
+  },
+);
+
 const switches = [
   { sessionId: 'two' },
   { atWorkspaceCwd: '/other' },
@@ -299,6 +345,47 @@ it('does not deliver collapsed direct send to another scope in the same session'
   await finish();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(ref.current!.getText()).toBe('other draft');
+});
+
+it('holds a collapsed direct send with a hidden draft for review', async () => {
+  const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
+    true,
+    false,
+    'hidden',
+    true,
+  );
+  await finish();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('hidden transcript ');
+  expect(onTranscriptInserted).toHaveBeenCalledOnce();
+});
+
+it('holds a collapsed direct send with an attachment for review', async () => {
+  const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
+    true,
+    false,
+    '',
+    true,
+    (handle) =>
+      handle.restoreImages([{ data: 'sent', media_type: 'image/png' }]),
+  );
+  await finish();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('transcript ');
+  expect(onTranscriptInserted).toHaveBeenCalledOnce();
+});
+
+it('does not auto-submit a collapsed command transcript', async () => {
+  const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
+    true,
+    false,
+    '',
+    true,
+  );
+  await finish('!pwd');
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('!pwd ');
+  expect(onTranscriptInserted).toHaveBeenCalledOnce();
 });
 
 it('ignores a mobile final arriving after unmount', async () => {

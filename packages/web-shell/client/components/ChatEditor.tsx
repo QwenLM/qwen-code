@@ -2235,7 +2235,9 @@ export const ChatEditor = memo(
     const core = useComposerCore({
       preparedInsertRef,
       planMode,
-      workflowRequested: workflowMode?.requested ?? false,
+      workflowSignature: workflowMode
+        ? `${workflowMode.requested}:${workflowMode.effective}:${workflowMode.available}`
+        : '',
       collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,

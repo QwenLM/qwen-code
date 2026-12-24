@@ -1066,7 +1066,6 @@ export interface UseComposerCoreOptions {
    * finalizer cancels the submit.
    */
   prepareSubmit?: () => Promise<void>;
-  /** Only the dictation bridge uses this insertion path during preparation. */
   preparedInsertRef?: React.MutableRefObject<((text: string) => void) | null>;
   onInputTextChange?: (text: string) => void;
   onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
@@ -1096,7 +1095,7 @@ export interface UseComposerCoreOptions {
   onClearQueuedMessages?: () => boolean;
   currentMode?: string;
   planMode?: boolean;
-  workflowRequested?: boolean;
+  workflowSignature?: string;
   collapsedVoice?: CollapsedComposerVoiceBridge;
   onFocusFooter?: () => boolean;
   dialogOpen?: boolean;
@@ -3087,15 +3086,14 @@ export function useComposerCore(
   const prepareSubmitRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const submitPreparingRef = useRef(false);
   const [submitPreparing, setSubmitPreparing] = useState(false);
-  const { preparedInsertRef, planMode, workflowRequested, collapsedVoice } =
+  const { preparedInsertRef, planMode, workflowSignature, collapsedVoice } =
     options;
   const collapsed =
     isTouchComposer && Boolean(collapsedVoice?.voicePortalContainer);
   const modeVersionRef = useRef(0);
   useLayoutEffect(() => {
     modeVersionRef.current++;
-  }, [currentMode, planMode, shellMode, workflowRequested, collapsed]);
-  // Invalidate even on a round trip to the original session or workspace.
+  }, [currentMode, planMode, shellMode, workflowSignature, collapsed]);
   const submitOwnerRef = useRef(0);
   useLayoutEffect(
     () => () => {
@@ -3131,7 +3129,6 @@ export function useComposerCore(
       const before = revision();
       preparedInsertRef.current = (text) => {
         if (!sameComposer()) return;
-        // Compare before our own edit, and never replace a new selection.
         needsReview = revision().some(
           (value, index) => value !== before[index],
         );
@@ -3142,7 +3139,6 @@ export function useComposerCore(
             hasInput() ||
             submitGuardsBlock() ||
             /^\s*[!/]/.test(text);
-          // Keep the keyboard closed and preserve any selection in the hidden draft.
           setText(draft + text);
           if (needsReview) collapsedVoice?.onTranscriptInserted?.();
         } else {
