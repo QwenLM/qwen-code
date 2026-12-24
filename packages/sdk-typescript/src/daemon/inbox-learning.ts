@@ -1,0 +1,739 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  validators as schedulerValidators,
+  type DaemonInboxAgentPolicy,
+  type DaemonInboxAgentSettings,
+  type DaemonInboxAgentSettingsView,
+  type DaemonInboxDecision,
+} from './inbox-scheduler.js';
+import {
+  array,
+  choice,
+  object,
+  optional,
+  parse as parseResponse,
+  type Check,
+} from './inbox-validators.js';
+
+export type DaemonInboxAgentMode = DaemonInboxAgentSettings['mode'];
+export type DaemonInboxEpisodeSource = 'live' | 'backfill';
+export type DaemonInboxSessionOwnership =
+  | 'developer'
+  | 'agent_private'
+  | 'none'
+  | 'ambiguous';
+export type DaemonInboxHumanAction =
+  | 'accept'
+  | 'reject'
+  | 'redirect'
+  | 'defer'
+  | 'cancel'
+  | 'undo'
+  | 'manual_archive'
+  | 'none';
+export type DaemonInboxSelectedTargetKind =
+  | 'existing_developer'
+  | 'agent_private'
+  | 'new_session'
+  | 'other';
+export type DaemonInboxEpisodeOutcome =
+  | 'completed'
+  | 'readonly_diagnosis_ready'
+  | 'reverted'
+  | 'escalated'
+  | 'cancelled'
+  | 'expired';
+
+export interface DaemonInboxEpisode {
+  id: string;
+  source: DaemonInboxEpisodeSource;
+  workspaceId: string;
+  correlationKey: string;
+  eventKind: string;
+  prSignals: string[];
+  sessionOwnership: DaemonInboxSessionOwnership;
+  hadActiveWatch: boolean;
+  proposedAction?: DaemonInboxDecision['action'];
+  proposedPlaybook?: string;
+  proposedMode?: DaemonInboxAgentMode;
+  policyIds: string[];
+  humanAction: DaemonInboxHumanAction;
+  selectedTargetKind?: DaemonInboxSelectedTargetKind;
+  outcome: DaemonInboxEpisodeOutcome;
+  caseId?: string;
+  decisionId?: string;
+  summary: string;
+  recordedAt: number;
+}
+
+export interface DaemonInboxEpisodesQuery {
+  workspaceId?: string;
+  eventKind?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface DaemonInboxEpisodePage {
+  items: DaemonInboxEpisode[];
+  nextCursor?: string;
+}
+
+export interface DaemonInboxBackfillRequest {
+  workspaceIds: string[];
+  sinceDays: number;
+  maxSessions: number;
+}
+
+export interface DaemonInboxBackfillResult {
+  scannedSessions: number;
+  addedEpisodes: number;
+  skippedDuplicates: number;
+}
+
+export interface DaemonInboxClearEpisodesRequest {
+  workspaceId?: string;
+}
+
+export interface DaemonInboxClearEpisodesResult {
+  deletedCount: number;
+}
+
+export type DaemonInboxExperienceStatus = 'active' | 'stale' | 'disabled';
+
+export interface DaemonInboxExperienceEntry {
+  id: string;
+  workspaceId: string;
+  eventKinds: string[];
+  prSignals?: string[];
+  title: string;
+  guidance: string;
+  evidenceEpisodeIds: string[];
+  status: DaemonInboxExperienceStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DaemonInboxExperienceQuery {
+  workspaceId?: string;
+  status?: DaemonInboxExperienceStatus;
+}
+
+export interface DaemonInboxExperienceList {
+  items: DaemonInboxExperienceEntry[];
+}
+
+export interface DaemonInboxExperienceUpsertRequest {
+  id?: string;
+  workspaceId: string;
+  eventKinds: string[];
+  prSignals?: string[];
+  title: string;
+  guidance: string;
+  evidenceEpisodeIds?: string[];
+  status?: DaemonInboxExperienceStatus;
+}
+
+export interface DaemonInboxExperienceDeleteResult {
+  deleted: true;
+}
+
+export type DaemonInboxReplayVerdict =
+  | 'agree'
+  | 'disagree'
+  | 'false_positive'
+  | 'conflict'
+  | 'unmatched';
+
+export interface DaemonInboxReplayModeShiftCounts {
+  toOff: number;
+  toObserve: number;
+  toAssist: number;
+  toAutomatic: number;
+  unchanged: number;
+}
+
+export interface DaemonInboxReplaySample {
+  episodeId: string;
+  eventKind: string;
+  prSignals: string[];
+  baselineMode: DaemonInboxAgentMode;
+  candidateMode: DaemonInboxAgentMode;
+  baselineAllowed: boolean;
+  candidateAllowed: boolean;
+  humanAction: DaemonInboxHumanAction;
+  verdict: DaemonInboxReplayVerdict;
+}
+
+export interface DaemonInboxReplaySummary {
+  id?: string;
+  corpusDigest: string;
+  workspaceIds?: string[];
+  sampleCount: number;
+  matchedCount: number;
+  eligibleCount: number;
+  agreementRate: number;
+  exactActionMatchCount: number;
+  falsePositiveCount: number;
+  conflictCount: number;
+  estimatedHumanDelta: number;
+  estimatedCallsSaved: number;
+  modeShiftCounts: DaemonInboxReplayModeShiftCounts;
+  samples?: DaemonInboxReplaySample[];
+  computedAt: number;
+}
+
+export interface DaemonInboxReplayReport extends DaemonInboxReplaySummary {
+  id: string;
+  workspaceIds: string[];
+  samples: DaemonInboxReplaySample[];
+}
+
+export interface DaemonInboxReplayRequest {
+  settings: DaemonInboxAgentSettings;
+  workspaceIds?: string[];
+  sinceDays?: number;
+}
+
+export type DaemonInboxProposalKind =
+  | 'create_policy'
+  | 'tighten_policy'
+  | 'update_policy'
+  | 'experience_candidate';
+
+export type DaemonInboxProposalStatus =
+  | 'pending'
+  | 'accepted'
+  | 'dismissed'
+  | 'snoozed'
+  | 'superseded'
+  | 'rolled_back';
+
+export interface DaemonInboxExperienceDraft {
+  workspaceId?: string;
+  eventKinds: string[];
+  prSignals?: string[];
+  title: string;
+  guidance: string;
+  evidenceEpisodeIds?: string[];
+  status?: DaemonInboxExperienceStatus;
+}
+
+export interface DaemonInboxPolicyProposal {
+  id: string;
+  kind: DaemonInboxProposalKind;
+  workspaceId: string;
+  status: DaemonInboxProposalStatus;
+  targetPolicyId?: string;
+  draftPolicy?: DaemonInboxAgentPolicy;
+  draftExperience?: DaemonInboxExperienceDraft;
+  rationale: string;
+  evidenceEpisodeIds: string[];
+  supportCount: number;
+  agreementRate: number;
+  contradictionCount: number;
+  replaySummary: DaemonInboxReplaySummary;
+  settingsRevision: number;
+  snoozeUntil?: number;
+  previousPolicy?: DaemonInboxAgentPolicy | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DaemonInboxProposalsQuery {
+  workspaceId?: string;
+  status?: DaemonInboxProposalStatus;
+}
+
+export interface DaemonInboxProposalList {
+  items: DaemonInboxPolicyProposal[];
+}
+
+export interface DaemonInboxMineProposalsRequest {
+  workspaceIds?: string[];
+}
+
+export interface DaemonInboxMineProposalsResult {
+  created: DaemonInboxPolicyProposal[];
+  skippedExisting: number;
+}
+
+export type DaemonInboxProposalDecideRequest =
+  | {
+      settingsRevision: number;
+      choice: 'accept';
+      editedPolicy?: DaemonInboxAgentPolicy;
+      snoozeDays?: never;
+    }
+  | {
+      settingsRevision: number;
+      choice: 'dismiss';
+      editedPolicy?: never;
+      snoozeDays?: never;
+    }
+  | {
+      settingsRevision: number;
+      choice: 'snooze';
+      snoozeDays?: number;
+      editedPolicy?: never;
+    };
+
+export interface DaemonInboxProposalDecideResult {
+  proposal: DaemonInboxPolicyProposal;
+  settingsView?: DaemonInboxAgentSettingsView;
+}
+
+export interface DaemonInboxProposalRollbackRequest {
+  settingsRevision: number;
+}
+
+export interface DaemonInboxProposalRollbackResult {
+  proposal: DaemonInboxPolicyProposal;
+  settingsView: DaemonInboxAgentSettingsView;
+}
+
+export type DaemonInboxManageOperation =
+  | 'patch_mode'
+  | 'upsert_policy'
+  | 'disable_policy'
+  | 'rollback_policy'
+  | 'update_experience'
+  | 'apply_proposal'
+  | 'dismiss_proposal';
+
+export interface DaemonInboxManageCitations {
+  caseIds: string[];
+  episodeIds: string[];
+  policyIds: string[];
+}
+
+export interface DaemonInboxManagementProposal {
+  id: string;
+  settingsRevision: number;
+  operation: DaemonInboxManageOperation;
+  summary: string;
+  diffPreview: string;
+  replayReport?: DaemonInboxReplayReport;
+  expiresAt: number;
+}
+
+export interface DaemonInboxManageRequest {
+  message: string;
+  conversationId?: string;
+  workspaceId?: string;
+}
+
+export interface DaemonInboxManageAnswerResponse {
+  kind: 'answer';
+  answer: string;
+  citations: DaemonInboxManageCitations;
+}
+
+export interface DaemonInboxManageProposalResponse {
+  kind: 'proposal';
+  proposal: DaemonInboxManagementProposal;
+}
+
+export type DaemonInboxManageResponse =
+  | DaemonInboxManageAnswerResponse
+  | DaemonInboxManageProposalResponse;
+
+export interface DaemonInboxManageApplyRequest {
+  proposalId: string;
+  settingsRevision: number;
+}
+
+export interface DaemonInboxManageApplyResult {
+  applied: true;
+  settingsView?: DaemonInboxAgentSettingsView;
+  proposal?: DaemonInboxPolicyProposal;
+}
+
+export interface DaemonInboxLearningClient {
+  listInboxEpisodes(
+    query?: DaemonInboxEpisodesQuery,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxEpisodePage>;
+  backfillInboxEpisodes(
+    request: DaemonInboxBackfillRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxBackfillResult>;
+  clearInboxEpisodes(
+    request?: DaemonInboxClearEpisodesRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxClearEpisodesResult>;
+  listInboxExperience(
+    query?: DaemonInboxExperienceQuery,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxExperienceList>;
+  upsertInboxExperience(
+    entry: DaemonInboxExperienceUpsertRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxExperienceEntry>;
+  deleteInboxExperience(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxExperienceDeleteResult>;
+  listInboxProposals(
+    query?: DaemonInboxProposalsQuery,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxProposalList>;
+  mineInboxProposals(
+    request?: DaemonInboxMineProposalsRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxMineProposalsResult>;
+  decideInboxProposal(
+    id: string,
+    request: DaemonInboxProposalDecideRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxProposalDecideResult>;
+  rollbackInboxProposal(
+    id: string,
+    request: DaemonInboxProposalRollbackRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxProposalRollbackResult>;
+  replayInboxPolicy(
+    request: DaemonInboxReplayRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxReplayReport>;
+  askInboxAgentManager(
+    request: DaemonInboxManageRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxManageResponse>;
+  applyInboxAgentProposal(
+    request: DaemonInboxManageApplyRequest,
+    signal?: AbortSignal,
+  ): Promise<DaemonInboxManageApplyResult>;
+}
+
+function parse<T>(check: Check<T>) {
+  return parseResponse(check, 'Invalid Inbox Learning response');
+}
+
+function createLearningValidators() {
+  const { isPolicy, isView } = schedulerValidators();
+  const text = (v: unknown): v is string => typeof v === 'string';
+  const id = (v: unknown): v is string =>
+    text(v) && v.length > 0 && !/\p{Cc}/u.test(v);
+  const nonemptyText = (v: unknown): v is string => text(v) && v.length > 0;
+  const flag = (v: unknown): v is boolean => typeof v === 'boolean';
+  const ids = array(id);
+  const nonemptyIds = (v: unknown): v is string[] => ids(v) && v.length > 0;
+  const count = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+  const signedInt = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v);
+  const rate = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+  const mode = choice<DaemonInboxAgentMode>(
+    'off',
+    'observe',
+    'assist',
+    'automatic',
+  );
+  const action = choice<DaemonInboxDecision['action']>(
+    'defer',
+    'escalate_human',
+    'dismiss_event',
+    'complete_case',
+    'dispatch_playbook',
+    'resume_session',
+    'archive_session',
+    'create_session',
+  );
+  const humanAction = choice<DaemonInboxHumanAction>(
+    'accept',
+    'reject',
+    'redirect',
+    'defer',
+    'cancel',
+    'undo',
+    'manual_archive',
+    'none',
+  );
+  const experienceStatus = choice<DaemonInboxExperienceStatus>(
+    'active',
+    'stale',
+    'disabled',
+  );
+
+  const episode = object({
+    id,
+    source: choice<DaemonInboxEpisodeSource>('live', 'backfill'),
+    workspaceId: id,
+    correlationKey: id,
+    eventKind: id,
+    prSignals: ids,
+    sessionOwnership: choice<DaemonInboxSessionOwnership>(
+      'developer',
+      'agent_private',
+      'none',
+      'ambiguous',
+    ),
+    hadActiveWatch: flag,
+    proposedAction: optional(action),
+    proposedPlaybook: optional(id),
+    proposedMode: optional(mode),
+    policyIds: ids,
+    humanAction,
+    selectedTargetKind: optional(
+      choice<DaemonInboxSelectedTargetKind>(
+        'existing_developer',
+        'agent_private',
+        'new_session',
+        'other',
+      ),
+    ),
+    outcome: choice<DaemonInboxEpisodeOutcome>(
+      'completed',
+      'readonly_diagnosis_ready',
+      'reverted',
+      'escalated',
+      'cancelled',
+      'expired',
+    ),
+    caseId: optional(id),
+    decisionId: optional(id),
+    summary: text,
+    recordedAt: count,
+  });
+
+  const experience = object({
+    id,
+    workspaceId: id,
+    eventKinds: nonemptyIds,
+    prSignals: optional(ids),
+    title: nonemptyText,
+    guidance: nonemptyText,
+    evidenceEpisodeIds: ids,
+    status: experienceStatus,
+    createdAt: count,
+    updatedAt: count,
+  });
+
+  const experienceDraft = object({
+    workspaceId: optional(id),
+    eventKinds: nonemptyIds,
+    prSignals: optional(ids),
+    title: nonemptyText,
+    guidance: nonemptyText,
+    evidenceEpisodeIds: optional(ids),
+    status: optional(experienceStatus),
+  });
+
+  const modeShiftCounts = object({
+    toOff: count,
+    toObserve: count,
+    toAssist: count,
+    toAutomatic: count,
+    unchanged: count,
+  });
+
+  const replaySample = object({
+    episodeId: id,
+    eventKind: id,
+    prSignals: ids,
+    baselineMode: mode,
+    candidateMode: mode,
+    baselineAllowed: flag,
+    candidateAllowed: flag,
+    humanAction,
+    verdict: choice<DaemonInboxReplayVerdict>(
+      'agree',
+      'disagree',
+      'false_positive',
+      'conflict',
+      'unmatched',
+    ),
+  });
+
+  const replaySamples = (v: unknown): v is DaemonInboxReplaySample[] =>
+    array(replaySample)(v) && v.length <= 50;
+
+  const replaySummary = object({
+    id: optional(id),
+    corpusDigest: id,
+    workspaceIds: optional(ids),
+    sampleCount: count,
+    matchedCount: count,
+    eligibleCount: count,
+    agreementRate: rate,
+    exactActionMatchCount: count,
+    falsePositiveCount: count,
+    conflictCount: count,
+    estimatedHumanDelta: signedInt,
+    estimatedCallsSaved: signedInt,
+    modeShiftCounts,
+    samples: optional(replaySamples),
+    computedAt: count,
+  });
+
+  const replayReport = object({
+    id,
+    corpusDigest: id,
+    workspaceIds: ids,
+    sampleCount: count,
+    matchedCount: count,
+    eligibleCount: count,
+    agreementRate: rate,
+    exactActionMatchCount: count,
+    falsePositiveCount: count,
+    conflictCount: count,
+    estimatedHumanDelta: signedInt,
+    estimatedCallsSaved: signedInt,
+    modeShiftCounts,
+    samples: replaySamples,
+    computedAt: count,
+  });
+
+  const proposal = object({
+    id,
+    kind: choice<DaemonInboxProposalKind>(
+      'create_policy',
+      'tighten_policy',
+      'update_policy',
+      'experience_candidate',
+    ),
+    workspaceId: id,
+    status: choice<DaemonInboxProposalStatus>(
+      'pending',
+      'accepted',
+      'dismissed',
+      'snoozed',
+      'superseded',
+      'rolled_back',
+    ),
+    targetPolicyId: optional(id),
+    draftPolicy: optional(isPolicy),
+    draftExperience: optional(experienceDraft),
+    rationale: text,
+    evidenceEpisodeIds: ids,
+    supportCount: count,
+    agreementRate: rate,
+    contradictionCount: count,
+    replaySummary,
+    settingsRevision: count,
+    snoozeUntil: optional(count),
+    previousPolicy: optional(
+      (v): v is DaemonInboxAgentPolicy | null => v === null || isPolicy(v),
+    ),
+    createdAt: count,
+    updatedAt: count,
+  });
+
+  const citations = object({
+    caseIds: ids,
+    episodeIds: ids,
+    policyIds: ids,
+  });
+
+  const manageProposal = object({
+    id,
+    settingsRevision: count,
+    operation: choice<DaemonInboxManageOperation>(
+      'patch_mode',
+      'upsert_policy',
+      'disable_policy',
+      'rollback_policy',
+      'update_experience',
+      'apply_proposal',
+      'dismiss_proposal',
+    ),
+    summary: nonemptyText,
+    diffPreview: text,
+    replayReport: optional(replayReport),
+    expiresAt: count,
+  });
+
+  const manageAnswer = object({
+    kind: choice('answer'),
+    answer: text,
+    citations,
+  });
+
+  const manageProposalReply = object({
+    kind: choice('proposal'),
+    proposal: manageProposal,
+  });
+
+  const decideCheck = (proposalId: string) =>
+    object({
+      proposal: (v): v is DaemonInboxPolicyProposal =>
+        proposal(v) && v.id === proposalId,
+      settingsView: optional(isView),
+    });
+
+  const rollbackCheck = (proposalId: string) =>
+    object({
+      proposal: (v): v is DaemonInboxPolicyProposal =>
+        proposal(v) && v.id === proposalId,
+      settingsView: isView,
+    });
+
+  return {
+    episodePage: parse(
+      object({
+        items: array(episode),
+        nextCursor: optional(id),
+      }),
+    ),
+    backfillResult: parse(
+      object({
+        scannedSessions: count,
+        addedEpisodes: count,
+        skippedDuplicates: count,
+      }),
+    ),
+    clearEpisodesResult: parse(object({ deletedCount: count })),
+    experienceList: parse(object({ items: array(experience) })),
+    experienceEntry: parse(experience),
+    experienceDeleteResult: parse(
+      object({
+        deleted: (v): v is true => v === true,
+      }),
+    ),
+    proposalList: parse(object({ items: array(proposal) })),
+    mineProposalsResult: parse(
+      object({
+        created: array(proposal),
+        skippedExisting: count,
+      }),
+    ),
+    decideResult: (proposalId: string) => parse(decideCheck(proposalId)),
+    rollbackResult: (proposalId: string) => parse(rollbackCheck(proposalId)),
+    replayReport: parse(replayReport),
+    manageResponse: parse(
+      (v): v is DaemonInboxManageResponse =>
+        manageAnswer(v) || manageProposalReply(v),
+    ),
+    manageApplyResult: parse(
+      object({
+        applied: (v): v is true => v === true,
+        settingsView: optional(isView),
+        proposal: optional(proposal),
+      }),
+    ),
+  };
+}
+
+type LearningValidators = ReturnType<typeof createLearningValidators>;
+let cachedLearning: LearningValidators | undefined;
+
+export function learningValidators(): LearningValidators {
+  return (cachedLearning ??= createLearningValidators());
+}
+
+export function learningItemPath(
+  prefix: string,
+  itemId: string,
+  label: string,
+): string {
+  if (!itemId || itemId === '.' || itemId === '..' || /\p{Cc}/u.test(itemId)) {
+    throw new Error(`Invalid inbox ${label} ID`);
+  }
+  return `${prefix}/${encodeURIComponent(itemId)}`;
+}
