@@ -23,6 +23,7 @@ export interface DaemonWorkspaceCapability {
   crossWorkspaceSessionReferences?: boolean;
   /** Whether persistent Agent collaboration is enabled for this workspace. */
   agentCollaborationEnabled?: boolean;
+  codexDiagnostics?: boolean;
   /** Whether new sessions in this workspace can use Workflow. */
   workflowsEnabled?: boolean;
   /** Whether this runtime can be removed without restarting the daemon. */

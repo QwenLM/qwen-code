@@ -776,6 +776,7 @@ const START_ENV_DROP = [
   'QWEN_DAEMON_TOKEN',
   'QWEN_CODE_MESSAGING_TOKEN',
   'QWEN_CODE_MESSAGING_SOCKET',
+  'QWEN_SERVE_PROCESS_STARTED_AT',
 ] as const;
 
 const START_LOG_MAX_AGE_MS = 24 * 60 * 60_000;
@@ -832,8 +833,39 @@ export function buildDaemonStartEnv(
       child[key] = resolved;
     }
   }
+  restoreVerifiedManagedNpmLauncher(env, child);
   if (token) child['QWEN_SERVER_TOKEN'] = token;
   return child;
+}
+
+function restoreVerifiedManagedNpmLauncher(
+  parent: NodeJS.ProcessEnv,
+  child: NodeJS.ProcessEnv,
+): void {
+  const cliEntry = parent['QWEN_CODE_CLI'];
+  const rawPin = parent['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (!cliEntry || !rawPin) return;
+  try {
+    const pin: unknown = JSON.parse(rawPin);
+    if (
+      typeof pin !== 'object' ||
+      pin === null ||
+      !('bootstrap' in pin) ||
+      typeof pin.bootstrap !== 'string'
+    ) {
+      return;
+    }
+    const resolvedEntry = fs.realpathSync(cliEntry);
+    if (
+      path.basename(resolvedEntry) !== 'cli-entry.js' ||
+      resolvedEntry !== fs.realpathSync(pin.bootstrap)
+    ) {
+      return;
+    }
+    child['QWEN_CODE_CLI'] = resolvedEntry;
+  } catch {
+    // Leave QWEN_CODE_CLI dropped when it cannot be verified as the npm launcher.
+  }
 }
 
 /**
@@ -1289,7 +1321,12 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           primaryWorkspace: row.entry.record.primaryWorkspace,
           auth: row.entry.record.auth,
           startedAt: row.entry.record.startedAt,
-          ageMs: age(row.entry.record.startedAt),
+          ...(row.entry.record.serviceStartedAt
+            ? { serviceStartedAt: row.entry.record.serviceStartedAt }
+            : {}),
+          ageMs: age(
+            row.entry.record.serviceStartedAt ?? row.entry.record.startedAt,
+          ),
           ...(argv.detail === true
             ? { detail: details.get(row.entry.record.port) ?? null }
             : {}),
@@ -1327,7 +1364,7 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
     writeStdoutLine(
       `${row.health.padEnd(12)}${String(record.pid).padEnd(10)}` +
         `${String(record.port).padEnd(7)}` +
-        `${formatDaemonAge(age(record.startedAt)).padEnd(6)}` +
+        `${formatDaemonAge(age(record.serviceStartedAt ?? record.startedAt)).padEnd(6)}` +
         `${workspaces}  ${sanitize(record.url)}${managedSuffix}`,
     );
   }
@@ -2110,7 +2147,8 @@ export async function runDaemonRestart(
       (entry) =>
         entry.record.port === record.port &&
         (entry.record.pid !== record.pid ||
-          entry.record.startedAt !== record.startedAt),
+          entry.record.startedAt !== record.startedAt ||
+          entry.record.serviceStartedAt !== record.serviceStartedAt),
     );
   if (!restarted) {
     writeStderrLine(
