@@ -42,7 +42,14 @@ export class InboxAgentSettingsError extends Error {
 
 export function createInboxAgentSettingsService(
   getScope: () => InboxAgentSettingsScope & { authorizationKey?: string },
+  initialSettings?: InboxAgentSettings,
 ) {
+  let bootSettings = initialSettings;
+  if (bootSettings !== undefined) {
+    queueMicrotask(() => {
+      bootSettings = undefined;
+    });
+  }
   // A fresh epoch also invalidates proposals persisted by an earlier daemon.
   let revision = randomInt(2 ** 47);
   let last: string | undefined;
@@ -89,12 +96,13 @@ export function createInboxAgentSettingsService(
 
   return {
     current(): SettingsView {
-      const settings = readUserInboxAgentSettings();
+      const settings = bootSettings ?? readUserInboxAgentSettings();
       observe(settings);
       const scope = scopeFor(settings, false);
       return { revision, settings, ...scope };
     },
     update(input: unknown): SettingsView {
+      bootSettings = undefined;
       const result = updateSchema.safeParse(input);
       if (!result.success)
         throw new InboxAgentSettingsError(400, 'Invalid Inbox Agent settings');

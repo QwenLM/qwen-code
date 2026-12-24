@@ -24,6 +24,7 @@ import {
   type SessionTranscriptLimitDimension,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { tryReadRuntimeWorktreeRoot } from './worktree-root.js';
 
@@ -195,7 +196,7 @@ function isLive(runtime: WorkspaceRuntime, sessionId: string) {
 }
 
 export async function readPersistedWorkspaceArtifactLibrary(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
 ): Promise<WorkspaceSessionArtifactsEnvelope> {
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -204,13 +205,18 @@ export async function readPersistedWorkspaceArtifactLibrary(
   if (location === 'conflict') throw new SessionConflictError(sessionId);
   const snapshot = await service.readSessionArtifactSnapshot(sessionId);
   if (!snapshot) throw new SessionNotFoundError(sessionId);
-  const metadata = await service.getSessionListItem(sessionId, location);
+  const metadata =
+    'bridge' in runtime
+      ? await service.getSessionListItem(sessionId, location)
+      : await service.getSessionListItem(sessionId, location, false);
   if (!metadata) throw new SessionNotFoundError(sessionId);
   const envelope = await new SessionArtifactStore({
     sessionId,
     workspaceCwd: runtime.workspaceCwd,
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-    worktreeRoot: () => tryReadRuntimeWorktreeRoot(runtime)?.normalized,
+    ...('bridge' in runtime
+      ? { worktreeRoot: () => tryReadRuntimeWorktreeRoot(runtime)?.normalized }
+      : {}),
   }).readPersistedLibrary(snapshot);
   const displayName = metadata.customTitle || metadata.prompt;
   return {

@@ -10,8 +10,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatMarkdownSelectionForComposer,
+  MarkdownSelectionMenu,
   MarkdownSelectionPrompt,
+  PreviewInsertScope,
 } from './MarkdownSelectionPrompt';
+import { refreshMarkdownAnnotationsFromStorage } from './markdown-annotations';
+import {
+  refreshMarkdownSelectionActionsFromStorage,
+  setMarkdownSelectionActions,
+} from './markdown-selection-actions-store';
 import { ArtifactDetail, ArtifactPanel } from './ArtifactPanel';
 import { SelectionCopyMenu } from '../messages/SelectionCopyMenu';
 import {
@@ -91,13 +98,39 @@ vi.mock('./useArtifactWorkspaceTarget', () => ({
 const SELECTION_PROMPT_KEYS = [
   'artifact.selectionPromptPlaceholder',
   'artifact.selectionPromptLabel',
+  'artifact.selectionMenuLabel',
   'artifact.selectionAddToChat',
+  'artifact.selectionAddNote',
+  'artifact.selectionAddNoteHint',
+  'artifact.selectionNotesCountOne',
+  'artifact.selectionNotesShow',
+  'artifact.selectionNotesHide',
+  'artifact.selectionNotesInsertAll',
+  'artifact.selectionNotesClearAll',
+  'artifact.selectionNoteOutdated',
+  'artifact.selectionNoteOutdatedTitle',
+  'artifact.selectionNoteLocate',
+  'artifact.selectionNoteInsert',
+  'artifact.selectionNoteEdit',
+  'artifact.selectionNoteSave',
+  'artifact.selectionNoteCancel',
+  'artifact.selectionNoteDelete',
   'artifact.selectionActionRemove',
   'artifact.selectionActionRemovePrefix',
   'artifact.selectionActionGoDeeper',
   'artifact.selectionActionGoDeeperPrefix',
   'artifact.selectionActionRephrase',
   'artifact.selectionActionRephrasePrefix',
+  'settings.markdownSelectionActions.title',
+  'settings.markdownSelectionActions.description',
+  'settings.markdownSelectionActions.labelPlaceholder',
+  'settings.markdownSelectionActions.prefixPlaceholder',
+  'settings.markdownSelectionActions.add',
+  'settings.markdownSelectionActions.moveUp',
+  'settings.markdownSelectionActions.moveDown',
+  'settings.markdownSelectionActions.remove',
+  'settings.markdownSelectionActions.reset',
+  'settings.markdownSelectionActions.empty',
 ] as const;
 
 let root: Root | undefined;
@@ -114,6 +147,9 @@ afterEach(() => {
   container = undefined;
   portal = undefined;
   window.getSelection()?.removeAllRanges();
+  window.localStorage.clear();
+  refreshMarkdownAnnotationsFromStorage();
+  refreshMarkdownSelectionActionsFromStorage();
   vi.restoreAllMocks();
 });
 
@@ -508,6 +544,187 @@ describe('ArtifactPanel Markdown selection prompt integration', () => {
       'From `docs/architecture.md`:\n> **failover**\n\nRephrase this:\n',
     );
   });
+
+  it('saves multiple inline notes, marks edited passages outdated, edits notes, and batch-inserts into chat', async () => {
+    container = document.createElement('div');
+    portal = document.createElement('div');
+    document.body.append(container, portal);
+    root = createRoot(container);
+
+    const onInsertContext = vi.fn();
+    const renderDoc = async (docContent: string) => {
+      await act(async () => {
+        root!.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal!}>
+              <PreviewInsertScope
+                workspaceCwd="/workspace/active"
+                onInsertContext={onInsertContext}
+              >
+                <MarkdownSelectionMenu
+                  className="markdown-wrap"
+                  content={docContent}
+                  workspacePath="docs/plan.md"
+                >
+                  <p data-testid="p1">{docContent.split('\n')[0]}</p>
+                  <p data-testid="p2">{docContent.split('\n')[1]}</p>
+                </MarkdownSelectionMenu>
+              </PreviewInsertScope>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    await renderDoc('Alpha failover section\nBeta retry policy');
+
+    // No notes bar before any note is saved.
+    expect(
+      container.querySelector('[data-web-shell-markdown-notes]'),
+    ).toBeNull();
+
+    // Save note 1 on paragraph 1.
+    await selectElementText(container.querySelector('[data-testid="p1"]')!);
+    const popover = portal.querySelector('[data-slot="popover-content"]')!;
+    expect(popover.getAttribute('aria-label')).toBe('Selection actions');
+
+    const saveBtn1 = portal.querySelector(
+      'button[aria-label="Save note"]',
+    ) as HTMLButtonElement;
+    expect(saveBtn1.disabled).toBe(true);
+
+    const input1 = portal.querySelector('input') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(input1, 'Add active-active details');
+    });
+    expect(saveBtn1.disabled).toBe(false);
+    await act(async () => {
+      saveBtn1.click();
+    });
+
+    // Popover closes, notes bar renders with 1 note, and composer was NOT called yet.
+    expect(portal.querySelector('[data-slot="popover-content"]')).toBeNull();
+    expect(onInsertContext).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-web-shell-markdown-notes]')?.textContent,
+    ).toContain('1 note');
+
+    // Save note 2 on paragraph 2.
+    await selectElementText(container.querySelector('[data-testid="p2"]')!);
+    const input2 = portal.querySelector('input') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(input2, 'Limit retries to 3');
+    });
+    const saveBtn2 = portal.querySelector(
+      'button[aria-label="Save note"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      saveBtn2.click();
+    });
+
+    expect(
+      container.querySelector('[data-web-shell-markdown-notes]')?.textContent,
+    ).toContain('2 notes');
+
+    // Edit note 1 inline.
+    const editButtons = [
+      ...container.querySelectorAll('button[aria-label="Edit note"]'),
+    ] as HTMLButtonElement[];
+    await act(async () => {
+      editButtons[0]!.click();
+    });
+    const editInput = container.querySelector(
+      '[data-web-shell-markdown-notes] input',
+    ) as HTMLInputElement;
+    await act(async () => {
+      setInputValue(editInput, 'Add multi-region failover details');
+    });
+    await act(async () => {
+      container!
+        .querySelector('[data-web-shell-markdown-notes] form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(
+      container.querySelector('[data-web-shell-markdown-notes]')?.textContent,
+    ).toContain('Add multi-region failover details');
+
+    // Simulate the agent rewriting paragraph 1 while paragraph 2 stays intact.
+    await renderDoc('Completely rewritten section\nBeta retry policy');
+    expect(
+      container.querySelector('[data-web-shell-markdown-notes]')?.textContent,
+    ).toContain('Outdated');
+    // Only the still-anchored note 2 keeps a Locate button.
+    expect(
+      container.querySelectorAll('button[aria-label="Jump to passage"]'),
+    ).toHaveLength(1);
+
+    // Batch-insert all notes into the chat composer and clear the tray.
+    const insertAllBtn = [
+      ...container.querySelectorAll('[data-web-shell-markdown-notes] button'),
+    ].find((btn) =>
+      btn.textContent?.includes('Insert all into chat'),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      insertAllBtn.click();
+    });
+
+    expect(onInsertContext).toHaveBeenCalledWith(
+      'From `docs/plan.md`:\n\n1.\n> Alpha failover section\n\nAdd multi-region failover details\n\n2.\n> Beta retry policy\n\nLimit retries to 3\n',
+    );
+    expect(
+      container.querySelector('[data-web-shell-markdown-notes]'),
+    ).toBeNull();
+  });
+
+  it('uses customized quick-action templates from the Web Shell store', async () => {
+    setMarkdownSelectionActions([
+      { id: 'simplify', label: 'Simplify', prefix: 'Simplify this: ' },
+      { id: 'examples', label: 'Add example', prefix: 'Add an example for: ' },
+    ]);
+
+    container = document.createElement('div');
+    portal = document.createElement('div');
+    document.body.append(container, portal);
+    root = createRoot(container);
+
+    const onInsertContext = vi.fn();
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal!}>
+            <MarkdownSelectionMenu
+              className="markdown-wrap"
+              content="Custom templates work."
+              workspacePath="docs/readme.md"
+              onInsertContext={onInsertContext}
+            >
+              <p>Custom templates work.</p>
+            </MarkdownSelectionMenu>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    await selectElementText(container.querySelector('p')!);
+    const buttons = [...portal.querySelectorAll('button')].map(
+      (btn) => btn.textContent,
+    );
+    expect(buttons).toContain('Simplify');
+    expect(buttons).toContain('Add example');
+    expect(buttons).not.toContain('Remove this');
+
+    const simplifyBtn = [...portal.querySelectorAll('button')].find(
+      (btn) => btn.textContent === 'Simplify',
+    )!;
+    await act(async () => {
+      simplifyBtn.click();
+    });
+    expect((portal.querySelector('input') as HTMLInputElement).value).toBe(
+      'Simplify this: ',
+    );
+  });
 });
 
 describe('Markdown selection prompt i18n parity', () => {
@@ -525,6 +742,16 @@ describe('Markdown selection prompt i18n parity', () => {
         if (language === 'zh-TW') {
           expect(value, `zh-TW:${key}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
+      }
+      const plural = t('artifact.selectionNotesCount', { count: 3 });
+      expect(plural, `${language}:selectionNotesCount`).toContain('3');
+      if (language !== 'en') {
+        expect(plural).not.toBe(
+          en('artifact.selectionNotesCount', { count: 3 }),
+        );
+      }
+      if (language === 'zh-TW') {
+        expect(plural).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
       }
     }
   });
