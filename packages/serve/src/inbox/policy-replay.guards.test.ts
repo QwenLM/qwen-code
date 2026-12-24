@@ -258,6 +258,67 @@ describe('policy-replay guards', () => {
     expect(byId.get('ep-developer')?.verdict).toBe('disagree');
   });
 
+  it('keeps redirect to a new session as agreement without an exact match when creation is blocked', () => {
+    const candidate = makeSettings({
+      session: {
+        strategy: 'prefer_existing',
+        allowCreate: true,
+        useWorktree: false,
+        archive: 'never',
+      },
+      policies: [
+        {
+          id: 'p-create',
+          enabled: true,
+          workspaceIds: ['ws-a'],
+          eventKinds: ['pr_attention'],
+          prSignals: ['failingCi'],
+          instructions: '',
+          mode: 'automatic',
+          allowedActions: ['create_session'],
+          allowedPlaybooks: [],
+        },
+      ],
+    });
+    const episode = makeEpisode({
+      id: 'ep-redirect',
+      sessionOwnership: 'none',
+      humanAction: 'redirect',
+      selectedTargetKind: 'new_session',
+      proposedAction: 'create_session',
+      proposedPlaybook: undefined,
+    });
+    const input = {
+      baselineSettings: makeSettings({ policies: [] }),
+      episodes: [episode],
+      authorizedWorkspaceIds: ['ws-a'],
+      now: 100,
+    };
+    const allowed = replayInboxPolicies({
+      ...input,
+      candidateSettings: candidate,
+    });
+    expect(allowed.eligibleCount).toBe(1);
+    expect(allowed.exactActionMatchCount).toBe(1);
+    expect(allowed.agreementRate).toBe(1);
+    expect(allowed.samples[0]?.verdict).toBe('agree');
+
+    const blocked = replayInboxPolicies({
+      ...input,
+      candidateSettings: {
+        ...candidate,
+        session: { ...candidate.session, allowCreate: false },
+      },
+    });
+    expect(blocked.eligibleCount).toBe(0);
+    expect(blocked.exactActionMatchCount).toBe(0);
+    expect(blocked.agreementRate).toBe(1);
+    expect(blocked.samples[0]).toMatchObject({
+      candidateAllowed: false,
+      verdict: 'agree',
+    });
+  });
+
   it('excludes historical policyIds from the corpus digest', () => {
     const oldEpisode = makeEpisode({ id: 'ep-same', policyIds: ['p-old'] });
     const newEpisode = makeEpisode({ id: 'ep-same', policyIds: ['p-new'] });

@@ -30,7 +30,7 @@
 
 ## 报告语义
 
-`InboxReplayReport` 分别统计命中、具备资格、动作精确匹配、冲突与误触发的样本数。`agreementRate` 为一致数除以命中数，保留四位小数（无命中时为零）。`estimatedHumanDelta` 为候选减基线的人工干预次数，仅自动执行免干预。`estimatedCallsSaved` 为基线减候选的规划机会数，包括被动选项。`modeShiftCounts` 报告 `toOff`、`toObserve`、`toAssist`、`toAutomatic` 和 `unchanged`；候选未命中或代理被关闭时转向 `off` 的样本计入 `toOff`，各桶之和始终等于 `sampleCount`。
+`InboxReplayReport` 分别统计命中、具备资格、动作精确匹配、冲突与误触发的样本数。`agreementRate` 为一致数除以命中数，保留四位小数（无命中时为零）。`estimatedHumanDelta` 为候选减基线的人工干预次数，仅自动执行免干预。`estimatedCallsSaved` 为基线减候选的规划机会数，包括被动选项。`modeShiftCounts` 报告 `toOff`、`toObserve`、`toAssist`、`toAutomatic` 和 `unchanged`；候选未命中或代理被关闭时转向 `off` 的样本计入 `toOff`，各桶之和始终等于 `sampleCount`。`redirect` 的 `agree` 表示候选不会重复原动作：仅当重定向到新会话且候选允许执行 `create_session` 时计为精确匹配；候选不允许任何执行时仍计为 `agree`，但不计入 `exactActionMatchCount`；若候选允许其他执行则计为 `disagree`。
 
 汇总覆盖范围内全部样本。`samples` 最多包含 `MAX_INBOX_REPLAY_SAMPLES`（50）条。截断时依次优先保留 `false_positive`、`conflict`、`disagree`、`agree`、`unmatched`，组内保持语料顺序。
 
