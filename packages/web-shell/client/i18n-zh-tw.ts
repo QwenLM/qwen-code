@@ -17,6 +17,7 @@ import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-acces
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_ZH_TW } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH_TW } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH_TW } from './components/artifacts/spreadsheet-messages.js';
@@ -1261,13 +1262,43 @@ export const ZH_TW: Record<string, MessageValue> = {
   'assistant.copyMarkdownSource': '複製 Markdown 源文',
   'artifact.selectionPromptPlaceholder': '針對選中內容向 Qwen 提問…',
   'artifact.selectionPromptLabel': '對選中文字的指令',
+  'artifact.selectionMenuLabel': '選區操作',
   'artifact.selectionAddToChat': '新增到對話',
+  'artifact.selectionAddNote': '儲存批註',
+  'artifact.selectionAddNoteHint': '請先輸入批註內容，再儲存以便批次提交',
+  'artifact.selectionNotesCountOne': '1 則批註',
+  'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} 則批註`,
+  'artifact.selectionNotesShow': '展開批註',
+  'artifact.selectionNotesHide': '收合批註',
+  'artifact.selectionNotesInsertAll': '全部插入對話',
+  'artifact.selectionNotesClearAll': '清除全部',
+  'artifact.selectionNoteOutdated': '已變更',
+  'artifact.selectionNoteOutdatedTitle': '該段落在文件中已變更',
+  'artifact.selectionNoteLocate': '定位到段落',
+  'artifact.selectionNoteInsert': '插入對話',
+  'artifact.selectionNoteEdit': '編輯批註',
+  'artifact.selectionNoteSave': '儲存',
+  'artifact.selectionNoteCancel': '取消',
+  'artifact.selectionNoteDelete': '刪除批註',
   'artifact.selectionActionRemove': '移除此段',
   'artifact.selectionActionRemovePrefix': '移除這段內容：',
   'artifact.selectionActionGoDeeper': '展開說明',
   'artifact.selectionActionGoDeeperPrefix': '進一步展開說明：',
   'artifact.selectionActionRephrase': '換種說法',
   'artifact.selectionActionRephrasePrefix': '重新表述這段內容：',
+  'settings.markdownSelectionActions.title': 'Markdown 選取快捷動作',
+  'settings.markdownSelectionActions.description':
+    '自訂在 Markdown 預覽中選取文字時顯示的快捷按鈕。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按鈕名稱（如：精簡）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前綴（如：精簡這段內容：）',
+  'settings.markdownSelectionActions.add': '新增動作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除動作',
+  'settings.markdownSelectionActions.reset': '重設為預設值',
+  'settings.markdownSelectionActions.empty':
+    '未設定快捷動作，仍可直接使用選取輸入框。',
   'assistant.dissatisfied': '不滿意',
   'assistant.satisfied': '滿意',
   'agentMessage.status.failed': '失敗',
@@ -6429,6 +6460,18 @@ export const ZH_TW: Record<string, MessageValue> = {
     '另一個 Web Shell 標籤頁已接管實時語音。',
   'live.browser.closed.refused': '實時語音未開啟，或此工作區不受信任。',
   'live.browser.closed.microphone': '無法開啟麥克風。',
+  'live.browser.mic.blocked':
+    '麥克風存取遭封鎖。請在瀏覽器的網站權限中允許使用麥克風，並在系統設定中允許瀏覽器使用麥克風，然後重試。',
+  'live.browser.mic.missing': '找不到可用的麥克風。請連接或選擇麥克風後重試。',
+  'live.browser.mic.busy':
+    '麥克風可能被佔用。請關閉正在使用麥克風的其他應用程式或分頁後重試。',
+  'live.browser.mic.insecure':
+    '麥克風需要安全連線。請透過 HTTPS 開啟 Web Shell；在本機也可使用 localhost 或 127.0.0.1。',
+  'live.browser.mic.unsupported':
+    '目前的瀏覽器不支援麥克風輸入。請更新或更換瀏覽器後重試。',
+  'live.browser.mic.sampleRate': (v) =>
+    `瀏覽器音訊取樣率為 ${v?.actual} Hz，實時語音需要 ${v?.required} Hz。請嘗試更換瀏覽器或音訊裝置。`,
+  'live.browser.mic.audioInit': '音訊初始化失敗。請檢查音訊裝置後重試。',
   'live.browser.closed.lost': '實時語音連線已斷開。',
   'settings.liveShortcut.capture': '請按下快捷鍵',
   'settings.liveShortcut.clear': '清除',
@@ -6497,6 +6540,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.liveSetup.undoRemoveKey': '撤銷移除',
   'settings.liveSetup.cancel': '取消',
   'settings.liveSetup.confirm': '啟用並安裝',
+  'live.providerConfig': '請先在 Live 設定中檢查模型和 API 金鑰，再開始通話。',
   'live.refresh': '重新整理狀態',
   'live.startOrResume': '開始或繼續',
   'live.newConversation': '新建對話',
@@ -7789,6 +7833,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     : BACKGROUND_STATUS_MESSAGES_ZH_TW),
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,
+  ...CHAT_NOISE_MODE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,

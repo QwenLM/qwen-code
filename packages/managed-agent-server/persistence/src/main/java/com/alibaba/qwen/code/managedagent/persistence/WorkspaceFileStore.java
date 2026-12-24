@@ -27,12 +27,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 @Component
 public class WorkspaceFileStore {
@@ -142,13 +145,20 @@ public class WorkspaceFileStore {
         }
     }
 
+    private static final int MAX_INSTRUCTION_CALLS = 12;
+    private static final long MAX_INSTRUCTION_IMPORT_NANOS = TimeUnit.SECONDS.toNanos(30);
+
     /**
-     * Reads a root Workspace's instruction files for the one-time import,
-     * outside any transaction and without an actor: the caller has already
-     * decided the Workspace is the one to import. Returns null when this
-     * server cannot read the storage; any other failure throws.
+     * Reads a root Workspace's instruction files for import, outside any
+     * transaction and without an actor: the caller has already decided the
+     * Workspace is the one to import. Returns null when this server cannot
+     * read the storage; any other failure throws.
      */
-    public List<InstructionTexts.InstructionFile> instructionFiles(String tenant, String workspaceId) {
+    public InstructionTexts.InstructionSet instructionFiles(String tenant, String workspaceId) {
+        return instructionFiles(tenant, workspaceId, System::nanoTime);
+    }
+
+    InstructionTexts.InstructionSet instructionFiles(String tenant, String workspaceId, LongSupplier nanoClock) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         var rows = jdbc.queryForList("SELECT w.workspace_generation, w.storage_id, s.storage_kind FROM ma_workspace w"
                 + " JOIN ma_storage s ON s.tenant_id = w.tenant_id AND s.storage_id = w.storage_id"
@@ -164,22 +174,75 @@ public class WorkspaceFileStore {
         var binding = new ContextBinding(tenant, workspaceId,
                 ((Number) rows.getFirst().get("workspace_generation")).longValue(),
                 (String) rows.getFirst().get("storage_id"), ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
-        Map<String, Object> files = Map.of("protocolVersion", 1, "operation", "instructions");
         if (!reads.tryAcquire()) {
             throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
         }
         try {
-            var result = "SSH_LOCAL".equals(kind) ? ssh.files(binding, files)
-                    : local(guard.fileRootForRead(binding), binding, null, files);
-            if (!(result.get("files") instanceof Map<?, ?> contents)
-                    || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
-                throw unavailable();
+            Map<String, String> localRoot = "LOCAL".equals(kind) ? guard.fileRootForRead(binding) : null;
+            List<InstructionTexts.InstructionFile> collected = new ArrayList<>();
+            int totalBytes = 0;
+            int calls = 0;
+            boolean truncated = false;
+            String after = null;
+            long deadline = nanoClock.getAsLong() + MAX_INSTRUCTION_IMPORT_NANOS;
+            while (true) {
+                Map<String, Object> request = new LinkedHashMap<>();
+                request.put("protocolVersion", 1);
+                request.put("operation", "instructions");
+                request.put("recursive", true);
+                if (after != null) {
+                    request.put("after", after);
+                }
+                var result = "SSH_LOCAL".equals(kind) ? ssh.files(binding, request)
+                        : local(localRoot, binding, null, request);
+                if (!(result.get("files") instanceof Map<?, ?> contents)
+                        || !Integer.valueOf(1).equals(mapper.convertValue(contents.get("protocolVersion"), Integer.class))) {
+                    throw unavailable();
+                }
+                var page = mapper.convertValue(contents.get("files"), InstructionTexts.InstructionFile[].class);
+                if (page == null) {
+                    throw unavailable();
+                }
+                if (Boolean.TRUE.equals(contents.get("truncated"))) {
+                    truncated = true;
+                }
+                boolean stoppedByLimit = false;
+                for (InstructionTexts.InstructionFile file : page) {
+                    if (file == null) {
+                        throw unavailable();
+                    }
+                    int fileBytes = file.text() == null ? 0 : file.text().getBytes(StandardCharsets.UTF_8).length;
+                    if (collected.size() >= InstructionTexts.MAX_FILES
+                            || totalBytes + fileBytes > InstructionTexts.MAX_TOTAL_BYTES) {
+                        truncated = true;
+                        stoppedByLimit = true;
+                        break;
+                    }
+                    collected.add(file);
+                    totalBytes += fileBytes;
+                }
+                if (stoppedByLimit) {
+                    break;
+                }
+                Object rawNext = contents.get("next");
+                if (rawNext == null) {
+                    break;
+                }
+                if (!(rawNext instanceof String nextCursor) || nextCursor.isEmpty()
+                        || (after != null && nextCursor.compareTo(after) <= 0)) {
+                    throw unavailable();
+                }
+                calls++;
+                if (collected.size() >= InstructionTexts.MAX_FILES
+                        || totalBytes >= InstructionTexts.MAX_TOTAL_BYTES
+                        || calls >= MAX_INSTRUCTION_CALLS
+                        || nanoClock.getAsLong() >= deadline) {
+                    truncated = true;
+                    break;
+                }
+                after = nextCursor;
             }
-            var read = mapper.convertValue(contents.get("files"), InstructionTexts.InstructionFile[].class);
-            if (read == null) {
-                throw unavailable();
-            }
-            return List.of(read);
+            return new InstructionTexts.InstructionSet(collected, truncated);
         } catch (IllegalArgumentException | NullPointerException error) {
             throw unavailable();
         } finally {
