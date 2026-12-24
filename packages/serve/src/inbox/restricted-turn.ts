@@ -133,7 +133,10 @@ export function createInboxRestrictedTurns(
         return { ...row, terminal: row.terminal };
       return undefined;
     },
-    assertLedgerTurnIds(sessionId: string, ledgerTurnIds: ReadonlySet<string>) {
+    assertLedgerTurnIds(
+      sessionId: string,
+      completedTurns: ReadonlyMap<string, string>,
+    ) {
       let names: string[];
       try {
         checkDirectory();
@@ -158,7 +161,7 @@ export function createInboxRestrictedTurns(
           row.terminal === 'completed' &&
             typeof row.turnId === 'string' &&
             row.turnId.length > 0 &&
-            ledgerTurnIds.has(row.turnId),
+            completedTurns.get(row.turnId) === row.promptId,
         );
       }
     },

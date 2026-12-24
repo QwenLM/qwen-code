@@ -514,22 +514,45 @@ export async function openRestrictedThread(
         service.getPromptLedgerPath(sessionId),
         { maxBytes: 1024 * 1024, strict: true },
       );
-      const ledgerTurnIds = new Set(
-        ledger
-          .filter(isPromptLedgerTerminalRecord)
-          .filter((entry) => entry.terminal === 'completed')
-          .map((entry) => entry.turnId)
-          .filter(
-            (turnId): turnId is string =>
-              typeof turnId === 'string' && turnId.length > 0,
-          ),
-      );
-      turns.assertLedgerTurnIds(sessionId, ledgerTurnIds);
+      const completedTurns = new Map<string, string>();
+      const completedPrompts = new Set<string>();
+      for (const entry of ledger) {
+        if (
+          !isPromptLedgerTerminalRecord(entry) ||
+          entry.terminal !== 'completed'
+        ) {
+          continue;
+        }
+        const { promptId, turnId } = entry;
+        check(
+          typeof promptId === 'string' &&
+            promptId.length > 0 &&
+            typeof turnId === 'string' &&
+            turnId.length > 0,
+        );
+        check(!completedTurns.has(turnId) && !completedPrompts.has(promptId));
+        completedTurns.set(turnId, promptId);
+        completedPrompts.add(promptId);
+      }
+      turns.assertLedgerTurnIds(sessionId, completedTurns);
       for (const intent of store.journal(caseId).intents) {
         const receipt = intent.receipt;
-        if (receipt?.sessionId === sessionId && receipt.turnId) {
-          check(ledgerTurnIds.has(receipt.turnId));
-        }
+        if (receipt?.sessionId !== sessionId || !receipt.turnId) continue;
+        const proof = turns.completedTurn(workspaceId, intent.key);
+        check(
+          proof &&
+            proof.workspaceId === workspaceId &&
+            proof.key === intent.key &&
+            intent.target === sessionId &&
+            proof.caseId === caseId &&
+            proof.decisionId === intent.decisionId &&
+            proof.action === intent.action &&
+            proof.receiptId === receipt.id &&
+            proof.sessionId === sessionId &&
+            proof.turnId === receipt.turnId &&
+            proof.terminal === 'completed' &&
+            completedTurns.get(proof.turnId) === proof.promptId,
+        );
       }
       worker = await connectRestrictedThread(
         options,
