@@ -328,6 +328,38 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     ).toThrowError(expect.objectContaining({ status: 409 }));
   });
 
+  it('blocks direct rollback removal that broadens effective access', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({ policies: [] }),
+    });
+    h.addEpisodes(3, dismissTurn);
+    const [created] = (await h.service.mine()).created;
+    const accepted = h.service.decide(created!.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+    });
+    const live = accepted.proposal.draftPolicy!;
+    const wide = makePolicy({
+      id: 'p-wide',
+      workspaceIds: ['ws-a'],
+      eventKinds: live.eventKinds,
+      prSignals: undefined,
+      mode: 'assist',
+      allowedActions: ['dismiss_event', 'defer'],
+    });
+    const view = h.settingsService.update({
+      revision: accepted.settingsView!.revision,
+      settings: {
+        ...accepted.settingsView!.settings,
+        policies: [live, wide],
+      },
+    });
+    expect(() =>
+      h.service.rollback(created!.id, { settingsRevision: view.revision }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(h.settingsService.current().settings.policies).toContainEqual(live);
+  });
+
   it('restores previousPolicy on tighten_policy rollback and writes experience_candidate on accept', async () => {
     const original = makePolicy({ prSignals: ['failingCi', 'conflict'] });
     const h = createHarness({

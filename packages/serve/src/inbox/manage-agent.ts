@@ -52,6 +52,7 @@ import {
   type InboxPolicyProposal,
   type InboxPolicyProposalService,
 } from './policy-proposals.js';
+import { hasDisableEscalation } from './policy-proposal-scope.js';
 import {
   replayInboxPolicies,
   type InboxReplayReport,
@@ -71,7 +72,7 @@ export const MAX_MANAGE_PROPOSAL_TTL_MS = 15 * 60 * 1000;
 export const DEFAULT_MAX_PENDING_MANAGE_PROPOSALS = 128;
 export const MAX_MANAGE_MESSAGE_BYTES = 8 * 1024;
 export const MAX_MANAGE_ANSWER_BYTES = 16 * 1024;
-export const MAX_MANAGE_DIFF_PREVIEW_BYTES = 8 * 1024;
+export const MAX_MANAGE_DIFF_PREVIEW_BYTES = 32 * 1024;
 
 const MAX_PENDING_CAP = 1024;
 const DEFAULT_MAX_CONVERSATIONS = 32;
@@ -470,6 +471,19 @@ function replacePolicies(
   };
 }
 
+function assertDisableNoEscalation(
+  policy: InboxAgentPolicy,
+  cur: InboxAgentSettings,
+  workspaceId: string,
+): void {
+  if (hasDisableEscalation(cur, workspaceId, policy)) {
+    throw new InboxManageError(
+      403,
+      'Disabling policy would broaden effective access',
+    );
+  }
+}
+
 function validateRollback(
   target: InboxPolicyProposal,
   cur: InboxAgentSettings,
@@ -495,7 +509,9 @@ function validateRollback(
     sameSet(live.workspaceIds, [target.workspaceId]),
     'Invalid rollback scope',
   );
-  if (prev) {
+  if (prev === null) {
+    assertDisableNoEscalation(live, cur, target.workspaceId);
+  } else {
     deny(prev.id === restoreId, 'Invalid rollback target');
     deny(
       prev.workspaceIds.length > 0 &&
@@ -877,19 +893,24 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     const recentEpisodes: InboxEpisode[] = [];
     try {
       const matchedCases: InboxCase[] = [];
-      let caseCursor: string | undefined;
-      for (let page = 0; page < MAX_CASE_PAGES; page++) {
-        const res = deps.caseStore.list({
-          ...(reqWs !== undefined ? { workspaceId: reqWs } : {}),
-          cursor: caseCursor,
-          limit: CASE_PAGE_LIMIT,
-          order: 'recent',
-        });
-        for (const c of res.items) {
-          if (scopedSet.has(c.workspaceId)) matchedCases.push(c);
+      for (const ws of scopedWorkspaces) {
+        let caseCursor: string | undefined;
+        let matchedForWorkspace = 0;
+        for (let page = 0; page < MAX_CASE_PAGES; page++) {
+          const res = deps.caseStore.list({
+            workspaceId: ws,
+            cursor: caseCursor,
+            limit: CASE_PAGE_LIMIT,
+            order: 'recent',
+          });
+          for (const c of res.items) {
+            if (c.workspaceId !== ws) continue;
+            matchedCases.push(c);
+            if (++matchedForWorkspace >= MAX_CTX_CASES) break;
+          }
+          if (matchedForWorkspace >= MAX_CTX_CASES || !res.nextCursor) break;
+          caseCursor = res.nextCursor;
         }
-        if (!res.nextCursor) break;
-        caseCursor = res.nextCursor;
       }
       recentCases = matchedCases
         .sort((a, b) => b.updatedAt - a.updatedAt || cmp(a.id, b.id))
@@ -969,18 +990,15 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
   }
 
   function storePending(record: PendingRecord): void {
-    const nowMs = getNow();
-    for (const [id, item] of pending) {
-      if (item.status === 'pending' && nowMs >= item.expiresAt)
-        pending.delete(id);
-    }
-    const evict = (pred: (item: PendingRecord) => boolean) => {
-      for (const [id, item] of pending) {
-        if (pending.size < maxPending) return;
-        if (pred(item)) pending.delete(id);
-      }
-    };
     if (pending.size >= maxPending) {
+      const nowMs = getNow();
+      const evict = (pred: (item: PendingRecord) => boolean) => {
+        for (const [id, item] of pending) {
+          if (pending.size < maxPending) return;
+          if (pred(item)) pending.delete(id);
+        }
+      };
+      evict((x) => x.status === 'pending' && nowMs >= x.expiresAt);
       evict((x) => x.status === 'applied' && nowMs >= x.expiresAt);
       evict((x) => x.status === 'applied');
       evict((x) => x.status === 'pending');
@@ -1262,6 +1280,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           'Policy workspace exceeds requested workspace scope',
         );
         bad(target.enabled, 'Policy is already disabled');
+        for (const ws of target.workspaceIds)
+          assertDisableNoEscalation(target, cur, ws);
         const disabled: InboxAgentPolicy = { ...target, enabled: false };
         replayReport = runReplay(
           cur,
@@ -1671,7 +1691,6 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         'Management proposal is already being applied',
       );
       if (getNow() >= record.expiresAt) {
-        pending.delete(proposalId);
         throw new InboxManageError(409, 'Management proposal expired');
       }
       conflict(
@@ -1745,6 +1764,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               'Workspace not authorized',
             );
             conflict(target.enabled, 'Policy is already disabled');
+            for (const ws of target.workspaceIds)
+              assertDisableNoEscalation(target, cur, ws);
             return commitSettings(
               replacePolicies(cur, { ...target, enabled: false }, target.id),
             );

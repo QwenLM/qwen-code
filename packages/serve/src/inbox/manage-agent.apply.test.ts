@@ -33,6 +33,7 @@ import {
   resolveInboxProposalsFilePath,
   SUPPORTED_PROPOSAL_PLAYBOOKS,
 } from './policy-proposals.js';
+import { hasDisableEscalation } from './policy-proposal-scope.js';
 
 const tempDirs: string[] = [];
 
@@ -234,6 +235,7 @@ describe('createInboxManageAgent - apply phase', () => {
         policy: makePolicy({
           id: 'pol-diag',
           name: 'PR Diagnosis',
+          workspaceIds: ['ws-b'],
           eventKinds: ['pr_attention'],
           prSignals: ['failingCi'],
           allowedActions: SUPPORTED_PROPOSAL_PLAYBOOKS.length
@@ -418,6 +420,12 @@ describe('createInboxManageAgent - apply phase', () => {
       payload: { mode: 'assist' },
     });
     h.state.nowMs += MAX_MANAGE_PROPOSAL_TTL_MS;
+    await h.propose(
+      '{"kind":"proposal","operation":"patch_mode","summary":"Assist later","payload":{"mode":"assist"}}',
+    );
+    expect(() => h.apply(p3)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
     expect(() => h.apply(p3)).toThrowError(
       expect.objectContaining({ status: 409 }),
     );
@@ -522,6 +530,107 @@ describe('createInboxManageAgent - apply phase', () => {
     );
     await expect(h.propose(edit)).rejects.toMatchObject({ status: 400 });
     expect(h.experienceStore.get(entry.id).status).toBe('active');
+  });
+
+  it('blocks disabling or removing a policy that broadens effective access', async () => {
+    const h = createApplyHarness();
+    h.state.settings.mode = 'automatic';
+    const pending = await h.propose(
+      '{"kind":"proposal","operation":"disable_policy","summary":"Disable","payload":{"policyId":"pol-existing"}}',
+    );
+    h.state.settings.policies.push(
+      makePolicy({
+        id: 'pol-wide',
+        mode: 'automatic',
+        allowedActions: ['defer', 'dismiss_event'],
+      }),
+    );
+    expect(() => h.apply(pending)).toThrowError(
+      expect.objectContaining({ status: 403 }),
+    );
+    expect(h.state.settings.policies[0]?.enabled).toBe(true);
+    await expect(
+      h.propose(
+        '{"kind":"proposal","operation":"disable_policy","summary":"Disable","payload":{"policyId":"pol-existing"}}',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const live = h.state.settings.policies[0]!;
+    const orig = h.proposalService.get;
+    const target = {
+      id: 'prop-new',
+      kind: 'create_policy',
+      status: 'accepted',
+      workspaceId: 'ws-a',
+      draftPolicy: live,
+      previousPolicy: null,
+    };
+    h.proposalService.get = (id: string) =>
+      id === 'prop-new' ? (target as never) : orig(id);
+    await expect(
+      h.propose(
+        '{"kind":"proposal","operation":"rollback_policy","summary":"Remove","payload":{"proposalId":"prop-new"}}',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const ci = makePolicy({
+      id: 'p-ci',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      mode: 'observe',
+      allowedActions: ['defer'],
+    });
+    const conflict = makePolicy({
+      id: 'p-conflict',
+      eventKinds: ['pr_attention'],
+      prSignals: ['conflict'],
+      mode: 'automatic',
+      allowedActions: ['defer', 'dismiss_event'],
+    });
+    h.state.settings.policies = [ci, conflict];
+    await expect(
+      h.propose(
+        '{"kind":"proposal","operation":"disable_policy","summary":"Disable","payload":{"policyId":"p-ci"}}',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    const playbookSettings = {
+      ...h.state.settings,
+      mode: 'assist' as const,
+      policies: [
+        makePolicy({ id: 'p-d', allowedActions: ['defer'] }),
+        makePolicy({
+          id: 'p-a',
+          allowedActions: ['dispatch_playbook'],
+          allowedPlaybooks: ['maintain_pr'],
+        }),
+        makePolicy({
+          id: 'p-b',
+          allowedActions: ['dispatch_playbook'],
+          allowedPlaybooks: ['resolve_pr_conflict'],
+        }),
+      ],
+    };
+    expect(
+      hasDisableEscalation(
+        playbookSettings,
+        'ws-a',
+        playbookSettings.policies[0]!,
+      ),
+    ).toBe(false);
+    h.state.settings.mode = 'off';
+    h.state.settings.policies = [
+      makePolicy({ id: 'p-d', mode: 'assist', allowedActions: ['defer'] }),
+      makePolicy({
+        id: 'p-a',
+        mode: 'automatic',
+        allowedActions: ['defer', 'dismiss_event'],
+      }),
+    ];
+    expect(
+      hasDisableEscalation(
+        h.state.settings,
+        'ws-a',
+        h.state.settings.policies[0]!,
+      ),
+    ).toBe(false);
   });
 
   it('does not return settings for an unrelated revoked workspace', async () => {

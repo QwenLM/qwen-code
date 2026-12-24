@@ -51,7 +51,10 @@ import {
   inboxExperienceStatusSchema,
   type InboxExperienceStore,
 } from './experience-store.js';
-import { hasEffectiveAccessEscalation } from './policy-proposal-scope.js';
+import {
+  hasDisableEscalation,
+  hasEffectiveAccessEscalation,
+} from './policy-proposal-scope.js';
 import {
   INBOX_REPLAY_READONLY_PLAYBOOK_ID,
   MAX_INBOX_REPLAY_SAMPLES,
@@ -1956,6 +1959,28 @@ export function createInboxPolicyProposalService(
           403,
           'Workspace no longer authorized for rollback',
         );
+      }
+
+      if (prev === null) {
+        for (const ws of live.workspaceIds) {
+          if (hasDisableEscalation(cfg, ws, live)) {
+            throw new InboxProposalError(
+              403,
+              'Disabling policy would broaden effective access',
+            );
+          }
+        }
+      } else {
+        for (const ws of new Set(prev.workspaceIds)) {
+          assertDraftPolicyNoEscalation({
+            kind: 'update_policy',
+            workspaceId: ws,
+            draftPolicy: { ...prev, workspaceIds: [ws] },
+            currentSettings: cfg,
+            isWorkspaceVisible: deps.isWorkspaceVisible,
+            targetPolicy: live,
+          });
+        }
       }
 
       const restoredPolicies =

@@ -5,6 +5,7 @@
  */
 
 import {
+  INBOX_AGENT_EVENT_KINDS,
   INBOX_AGENT_MODES,
   INBOX_AGENT_PR_SIGNALS,
   type InboxAgentEventKind,
@@ -73,6 +74,14 @@ function effectiveAccess(
     cap,
     ...policies.map((policy) => modeRank(policy.mode)),
   );
+  if (mode <= modeRank('off')) {
+    return {
+      mode: modeRank('off'),
+      actions: new Set(),
+      playbooks: new Set(),
+      conflicted: false,
+    };
+  }
   const intersect = (pick: (policy: InboxAgentPolicy) => readonly string[]) => {
     const shared = new Set(pick(policies[0]!));
     for (const policy of policies.slice(1)) {
@@ -83,14 +92,17 @@ function effectiveAccess(
     }
     return shared;
   };
+  const actions = intersect((policy) => policy.allowedActions);
+  const playbooks = policies.every((policy) =>
+    policy.allowedActions.includes('dispatch_playbook'),
+  )
+    ? intersect((policy) => policy.allowedPlaybooks)
+    : new Set<string>();
+  if (playbooks.size === 0) actions.delete('dispatch_playbook');
   return {
     mode,
-    actions: intersect((policy) => policy.allowedActions),
-    playbooks: policies.every((policy) =>
-      policy.allowedActions.includes('dispatch_playbook'),
-    )
-      ? intersect((policy) => policy.allowedPlaybooks)
-      : new Set(),
+    actions,
+    playbooks,
     conflicted: instructions.size > 1,
   };
 }
@@ -161,4 +173,163 @@ export function hasEffectiveAccessEscalation(
           after.mode > modeRank('off') &&
           after.actions.size > 0;
   });
+}
+
+interface FactContext {
+  eventKind: InboxAgentEventKind;
+  signals: readonly InboxAgentPrSignal[];
+}
+
+function coversFact(
+  policy: InboxAgentPolicy,
+  workspaceId: string,
+  fact: FactContext,
+): boolean {
+  if (
+    !policy.enabled ||
+    !policy.workspaceIds.includes(workspaceId) ||
+    !policy.eventKinds.includes(fact.eventKind)
+  )
+    return false;
+  if (fact.eventKind !== 'pr_attention') return true;
+  if (policy.prSignals === undefined) return true;
+  return (
+    fact.signals.length > 0 &&
+    fact.signals.some((signal) => policy.prSignals!.includes(signal))
+  );
+}
+
+function effectiveAccessAcrossFacts(
+  settings: InboxAgentSettings,
+  workspaceId: string,
+  policies: readonly InboxAgentPolicy[],
+  facts: readonly FactContext[],
+): EffectiveAccess {
+  const empty = (): EffectiveAccess => ({
+    mode: modeRank('off'),
+    actions: new Set(),
+    playbooks: new Set(),
+    conflicted: false,
+  });
+  if (!settings.workspaceIds.includes(workspaceId)) return empty();
+  const matched = new Map<string, InboxAgentPolicy>();
+  let capAssist = false;
+  for (const fact of facts) {
+    const matching = policies.filter((policy) =>
+      coversFact(policy, workspaceId, fact),
+    );
+    if (matching.length === 0) {
+      capAssist = true;
+      continue;
+    }
+    for (const policy of matching) matched.set(policy.id, policy);
+    if (fact.eventKind !== 'pr_attention') continue;
+    if (fact.signals.length === 0) {
+      capAssist = true;
+      continue;
+    }
+    const covered = new Set<InboxAgentPrSignal>();
+    for (const policy of matching) {
+      for (const signal of fact.signals) {
+        if (policy.prSignals === undefined || policy.prSignals.includes(signal))
+          covered.add(signal);
+      }
+    }
+    if (fact.signals.some((signal) => !covered.has(signal))) capAssist = true;
+  }
+  if (matched.size === 0) return empty();
+  const inScope = [...matched.values()];
+  const instructions = new Set(
+    [settings.instructions, ...inScope.map((policy) => policy.instructions)]
+      .map((value) => value.trim())
+      .filter(Boolean),
+  );
+  const intersect = (pick: (policy: InboxAgentPolicy) => readonly string[]) => {
+    const shared = new Set(pick(inScope[0]!));
+    for (const policy of inScope.slice(1)) {
+      const allowed = new Set(pick(policy));
+      for (const item of shared) {
+        if (!allowed.has(item)) shared.delete(item);
+      }
+    }
+    return shared;
+  };
+  const mode = Math.min(
+    modeRank(settings.mode),
+    ...inScope.map((policy) => modeRank(policy.mode)),
+    capAssist ? modeRank('assist') : Number.POSITIVE_INFINITY,
+  );
+  if (mode <= modeRank('off')) return empty();
+  const actions = intersect((policy) => policy.allowedActions);
+  const playbookIntersection = inScope.every((policy) =>
+    policy.allowedActions.includes('dispatch_playbook'),
+  )
+    ? intersect((policy) => policy.allowedPlaybooks)
+    : new Set<string>();
+  const playbooks = new Set(playbookIntersection);
+  if (playbooks.size === 0) actions.delete('dispatch_playbook');
+  return {
+    mode,
+    actions,
+    playbooks,
+    conflicted: instructions.size > 1,
+  };
+}
+
+export function hasDisableEscalation(
+  currentSettings: InboxAgentSettings,
+  workspaceId: string,
+  policy: InboxAgentPolicy,
+): boolean {
+  if (!policy.enabled) return false;
+  const candidate = currentSettings.policies.map((item) =>
+    item.id === policy.id ? { ...item, enabled: false } : item,
+  );
+  const eventKinds = new Set<InboxAgentEventKind>([
+    ...INBOX_AGENT_EVENT_KINDS,
+    ...policy.eventKinds,
+    ...currentSettings.policies.flatMap((item) => item.eventKinds),
+  ]);
+  const signalSubsets: InboxAgentPrSignal[][] = [[]];
+  for (let mask = 1; mask < 1 << INBOX_AGENT_PR_SIGNALS.length; mask++) {
+    signalSubsets.push(
+      INBOX_AGENT_PR_SIGNALS.filter((_, index) => mask & (1 << index)),
+    );
+  }
+  const contexts: FactContext[][] = [];
+  for (const kind of new Set(policy.eventKinds)) {
+    const targetFacts: FactContext[] =
+      kind === 'pr_attention'
+        ? signalSubsets.map((signals) => ({ eventKind: kind, signals }))
+        : [{ eventKind: kind, signals: [] }];
+    for (const target of targetFacts) {
+      contexts.push([target]);
+      for (const other of eventKinds) {
+        if (other === kind) continue;
+        if (kind.startsWith('pr_') !== other.startsWith('pr_')) continue;
+        if (other === 'pr_attention') {
+          for (const signals of signalSubsets)
+            contexts.push([target, { eventKind: other, signals }]);
+        } else {
+          contexts.push([target, { eventKind: other, signals: [] }]);
+        }
+      }
+    }
+  }
+  return contexts.some((facts) =>
+    broadensAccess(
+      effectiveAccessAcrossFacts(
+        currentSettings,
+        workspaceId,
+        currentSettings.policies,
+        facts,
+      ),
+      effectiveAccessAcrossFacts(
+        currentSettings,
+        workspaceId,
+        candidate,
+        facts,
+      ),
+    ),
+  );
 }

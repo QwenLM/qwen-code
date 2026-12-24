@@ -325,6 +325,7 @@ describe('registerInboxAgentManageRoutes', () => {
           policy: makePolicy({
             id: 'pol-ro',
             name: 'PR Readonly',
+            workspaceIds: ['ws-b'],
             eventKinds: ['pr_attention'],
             prSignals: ['failingCi'],
             allowedActions: SUPPORTED_PROPOSAL_PLAYBOOKS.length
@@ -335,7 +336,7 @@ describe('registerInboxAgentManageRoutes', () => {
         },
       },
       'Create readonly policy',
-      'ws-a',
+      'ws-b',
     );
     expect(
       m2.applied.settingsView?.settings.policies.some((p) => p.id === 'pol-ro'),

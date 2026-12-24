@@ -24,16 +24,16 @@
 ## 七类操作及限制
 
 - `patch_mode` 仅更改全局模式。所有受影响工作区必须在作用域内，`off` 也不例外。启用须已配置注册模型，且至少有一个授权工作区。
-- `upsert_policy` 新建单工作区策略或编辑已有策略，编辑不得迁移作用域、放宽授权或重新启用已停用规则。`disable_policy` 停用可见且已启用的策略。限定工作区的请求不能修改范围外共享规则。
+- `upsert_policy` 新建单工作区策略或编辑已有策略，编辑不得迁移作用域、放宽授权或重新启用已停用规则。`disable_policy` 停用可见且已启用的策略，且不得在任何工作区扩大重叠规则的有效权限。限定工作区的请求不能修改范围外共享规则。
 - `apply_proposal` 采纳待处理的 S10 策略或经验候选。`editedPolicy` 只能收窄学习到的规则，不得改换目标或放宽权限。`dismiss_proposal` 只忽略待处理提案。
-- `rollback_policy` 仅在当前目标仍匹配已采纳草案时撤销策略。删除新建策略与恢复旧策略分开处理，恢复须通过当前授权、模式、automatic 既有授权与能力校验，包括恢复曾被收紧到低于原授权的策略。
+- `rollback_policy` 仅在当前目标仍匹配已采纳草案时撤销策略。删除新建策略按停用该策略校验有效权限；恢复旧策略须通过当前授权、模式、automatic 既有授权与能力校验，包括恢复曾被收紧到低于原授权的策略。
 - `update_experience` 新增或编辑经验，不得迁移工作区。省略 `prSignals` 会保留已有信号筛选；显式 `null` 则清除该筛选。每个引用样本在预览与确认时都必须在目标工作区可见，包括沿用的引用。期间经验被修改则预览失效。
 
 策略校验逐工作区复用 S10 `assertDraftPolicyNoEscalation`，包括全局模式上限及 `automatic` 既有匹配授权。禁止 `resume_session` 和写剧本。`create_session` 要求已允许 `allowCreate` 且未启用 `useWorktree`。`dispatch_playbook` 必须指定 `SUPPORTED_PROPOSAL_PLAYBOOKS` 中的剧本，即实际注册词表与 S11 只读模拟 ID 的交集。交集为空时不得分发，仅有模拟 ID 不构成授权。
 
 ## 确认与失败处理
 
-`POST /daemon/inbox/agent/manage/apply` 仅接收 `{ proposalId, settingsRevision }`。私有待审表默认 128 条，TTL 最长 15 分钟。重启或淘汰后 ID 失效。确认时核对绑定和实时修订号、受影响的工作区、目标状态、证据与能力限制，再调用既有的同步设置 CAS、经验写入、提案决定或回滚 API。各存储间没有共享事务。记录从 `pending` 转入 `applying`，成功后标记 `applied`；失败恢复 `pending`，重试仍需复核。成功返回 `{ applied: true, settingsView?, proposal? }`。
+`POST /daemon/inbox/agent/manage/apply` 仅接收 `{ proposalId, settingsRevision }`。私有待审表默认 128 条，TTL 最长 15 分钟。过期预览仅在容量不足时淘汰，以便确认稳定返回 `409`；过期记录绝不会被应用。重启或淘汰后 ID 失效。确认时核对绑定和实时修订号、受影响的工作区、目标状态、证据与能力限制，再调用既有的同步设置 CAS、经验写入、提案决定或回滚 API。各存储间没有共享事务。记录从 `pending` 转入 `applying`，成功后标记 `applied`；失败恢复 `pending`，重试仍需复核。成功返回 `{ applied: true, settingsView?, proposal? }`。
 
 错误：`400` 非法请求、空变更或无效证据；`401` 严格鉴权失败；`403` 非主凭证、作用域或能力违规；`404` 未知记录；`409` 修订冲突、目标变化、记录过期或已消费；`503` 依赖不可用、超时或模型响应非法。依赖故障不得泄露私有路径或凭据。
 
