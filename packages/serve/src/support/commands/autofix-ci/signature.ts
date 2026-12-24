@@ -2103,6 +2103,7 @@ function findAssignInTail(text: string): number {
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
+    if (depth === 0 && (ch === ';' || ch === ')')) return -2;
     if ('([{'.includes(ch)) depth++;
     else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
     else if (ch === '=' && depth === 0) {
@@ -2113,6 +2114,64 @@ function findAssignInTail(text: string): number {
     }
   }
   return -1;
+}
+
+type OptionDeclarationStart =
+  | { kind: 'destructure'; openIndex: number }
+  | { kind: 'typed'; name: string; colonIndex: number; index: number };
+
+function findOptionDeclarationStart(
+  line: string,
+): OptionDeclarationStart | null {
+  const decl =
+    /(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+/.exec(
+      line,
+    );
+  if (!decl) return null;
+  let i = decl.index + decl[0].length;
+  let depth = 0;
+  let atDeclaratorStart = true;
+  while (i < line.length) {
+    if (depth > 0) {
+      const ch = line[i]!;
+      if ('([{'.includes(ch)) depth++;
+      else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+    if (atDeclaratorStart) {
+      while (i < line.length && /\s/.test(line[i]!)) i++;
+      if (i >= line.length) return null;
+      const ch = line[i]!;
+      if (ch === ';') return null;
+      if (ch === '{' || ch === '[') {
+        return { kind: 'destructure', openIndex: i };
+      }
+      const typed = /^([A-Za-z_$][\w$]*)\s*:/.exec(line.slice(i));
+      if (typed) {
+        return {
+          kind: 'typed',
+          name: typed[1]!,
+          colonIndex: i + typed[0].length - 1,
+          index: i,
+        };
+      }
+      atDeclaratorStart = false;
+    }
+    const ch = line[i]!;
+    if (ch === ';') return null;
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+    else if (ch === ',') atDeclaratorStart = true;
+    i++;
+  }
+  return null;
+}
+
+function findAssignmentDestructureOpen(line: string): number | null {
+  const match = /(?:^|[;{}])\s*\(\s*(\{|\[)/.exec(line);
+  if (!match) return null;
+  return match.index + match[0].length - 1;
 }
 
 function destructureTargetNames(pattern: string, opener: '{' | '['): string[] {
@@ -2205,6 +2264,10 @@ function finishPendingDestructureTail(
 ): boolean {
   const combined = pending.tail ? `${pending.tail}\n${chunk}` : chunk;
   const eq = findAssignInTail(combined);
+  if (eq === -2) {
+    pending.names = [];
+    return true;
+  }
   if (eq < 0) {
     pending.phase = 'tail';
     pending.tail = combined;
@@ -2327,15 +2390,17 @@ function trackPendingOptionSources(
     }
     return;
   }
-  const declRe =
-    /(?:^|[;{},])\s*(?:export\s+(?:default\s+)?)?(?:const|let|var)\s*(\{|\[)/g;
-  const decl = declRe.exec(line);
-  if (decl) {
-    const opener = decl[1] as '{' | '[';
-    const openIdx = decl.index + decl[0].length - 1;
+  const declaration = findOptionDeclarationStart(line);
+  const openIdx =
+    declaration?.kind === 'destructure'
+      ? declaration.openIndex
+      : declaration
+        ? null
+        : findAssignmentDestructureOpen(line);
+  if (openIdx !== null && openIdx !== undefined) {
     const pending: PendingDestructure = {
       phase: 'pattern',
-      opener,
+      opener: line[openIdx] === '[' ? '[' : '{',
       pattern: '',
       patternDepth: 0,
       names: [],
@@ -2359,6 +2424,32 @@ function trackPendingOptionSources(
         state.pendingDestructure = pending;
       }
     } else {
+      state.pendingDestructure = pending;
+    }
+    if (state.pendingDestructure) return;
+  } else if (declaration?.kind === 'typed') {
+    const pending: PendingDestructure = {
+      phase: 'tail',
+      opener: '{',
+      pattern: '',
+      patternDepth: 0,
+      names: [declaration.name],
+      tail: '',
+      rhs: '',
+      rhsDepth: 0,
+      depth: Math.max(
+        0,
+        lineStartDepth + braceDeltaBefore(line, declaration.index),
+      ),
+      added: isAdded,
+    };
+    if (
+      !finishPendingDestructureTail(
+        state,
+        pending,
+        line.slice(declaration.colonIndex + 1),
+      )
+    ) {
       state.pendingDestructure = pending;
     }
     if (state.pendingDestructure) return;
