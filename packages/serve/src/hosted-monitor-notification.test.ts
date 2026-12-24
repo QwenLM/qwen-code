@@ -7,7 +7,10 @@
 import { describe, expect, it } from 'vitest';
 import type { ManagedSessionEvent } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { monitorNotificationText } from './hosted-monitor-notification.js';
-import { pendingSessionInputs } from './hosted-wake-intake.js';
+import {
+  pendingInputContentRef,
+  pendingSessionInputs,
+} from './hosted-wake-intake.js';
 
 describe('monitor task-notification envelope', () => {
   it('wraps one observation with the Legacy tag shape and escapes content', () => {
@@ -103,10 +106,14 @@ describe('pending session inputs', () => {
       'monitor-1:notify:1',
       'monitor-1:notify:2',
     ]);
-    expect(pendingSessionInputs(events)[0]).toMatchObject({
-      source: 'monitor',
-      sequence: 3,
-      contentRef: { resourceId: 'r1' },
+    const [first] = pendingSessionInputs(events);
+    expect(first).toMatchObject({ source: 'monitor', sequence: 3 });
+    const authority = {
+      eventsInSequenceRange: (from: number, to: number) =>
+        events.filter(({ sequence }) => sequence >= from && sequence <= to),
+    };
+    expect(pendingInputContentRef(authority, first!)).toEqual({
+      resourceId: 'r1',
     });
   });
 

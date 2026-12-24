@@ -111,3 +111,56 @@ export const SERVE_CLEANUP_SETTINGS = {
     },
   },
 } as const;
+
+export const DEFAULT_RESTART_RECOVERY_AUTO_CONTINUE = false;
+export const DEFAULT_RESTART_RECOVERY_MAX_CONCURRENCY = 3;
+export const MAX_RESTART_RECOVERY_MAX_CONCURRENCY = 4;
+export const DEFAULT_RESTART_RECOVERY_COOLDOWN_MS = 5_000;
+export const MAX_RESTART_RECOVERY_COOLDOWN_MS = 300_000;
+
+export const SERVE_RESTART_RECOVERY_SETTING = {
+  type: 'object',
+  label: 'Restart Recovery Auto-Continuation',
+  category: 'Advanced',
+  requiresRestart: false,
+  default: {},
+  description:
+    'Controlled opt-in automatic continuation of interrupted sessions after a qwen serve daemon restart. Disabled by default and fails closed when any settings file cannot be read or decoded. Honored from user, system, and system-defaults settings only — workspace settings cannot enable automatic continuation.',
+  showInDialog: false,
+  properties: {
+    autoContinue: {
+      type: 'boolean',
+      label: 'Auto-continue Interrupted Sessions',
+      category: 'Advanced',
+      requiresRestart: false,
+      default: DEFAULT_RESTART_RECOVERY_AUTO_CONTINUE as boolean,
+      description:
+        'Opt-in switch to automatically continue eligible interrupted sessions after a daemon restart. Defaults to false.',
+      showInDialog: false,
+    },
+    maxConcurrency: {
+      type: 'number',
+      label: 'Auto-continue Max Concurrency',
+      category: 'Advanced',
+      requiresRestart: false,
+      default: DEFAULT_RESTART_RECOVERY_MAX_CONCURRENCY as number,
+      minimum: 1,
+      maximum: MAX_RESTART_RECOVERY_MAX_CONCURRENCY,
+      description:
+        'Maximum number of interrupted sessions automatically continued concurrently per workspace.',
+      showInDialog: false,
+    },
+    cooldownMs: {
+      type: 'number',
+      label: 'Auto-continue Cooldown (ms)',
+      category: 'Advanced',
+      requiresRestart: false,
+      default: DEFAULT_RESTART_RECOVERY_COOLDOWN_MS as number,
+      minimum: 0,
+      maximum: MAX_RESTART_RECOVERY_COOLDOWN_MS,
+      description:
+        'Delay in milliseconds after workspace activation before automatic continuation begins, and backoff interval when deferred by host load pressure.',
+      showInDialog: false,
+    },
+  },
+} as const;

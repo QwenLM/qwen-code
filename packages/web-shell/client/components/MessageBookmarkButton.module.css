@@ -36,49 +36,52 @@
   color: var(--timeline-bookmark, #d97706);
 }
 
-:global([data-message-chat-actions]):has(> .bookmarkButtonActive) {
+:global([data-message-chat-actions][data-has-active-bookmark='true']) {
   opacity: 1;
 }
 
-/* A bare :not() after :has() can invalidate the whole transcript in embeds. */
-:global([data-message-chat-actions]):has(> .bookmarkButtonActive)
+:global([data-message-chat-actions][data-has-active-bookmark='true'])
   > :where(span, button):not(.bookmarkButtonActive) {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s ease;
 }
 
-:global([data-message-chat-actions]):has(> .bookmarkButtonActive)
+:global([data-message-chat-actions][data-has-active-bookmark='true'])
   > .bookmarkButtonActive {
   opacity: 0.85;
 }
 
-:global([data-message-chat-row]:hover > [data-message-chat-actions]):has(
-    > .bookmarkButtonActive
+:global(
+    [data-message-chat-row]:hover
+      > [data-message-chat-actions][data-has-active-bookmark='true']
   )
   > :where(span, button):not(.bookmarkButtonActive),
-:global([data-message-chat-row]:focus-within > [data-message-chat-actions]):has(
-    > .bookmarkButtonActive
+:global(
+    [data-message-chat-row]:focus-within
+      > [data-message-chat-actions][data-has-active-bookmark='true']
   )
   > :where(span, button):not(.bookmarkButtonActive),
-:global([data-message-chat-actions][data-menu-open='true']):has(
-    > .bookmarkButtonActive
+:global(
+    [data-message-chat-actions][data-menu-open='true'][data-has-active-bookmark='true']
   )
   > :where(span, button):not(.bookmarkButtonActive) {
   opacity: 1;
   pointer-events: auto;
 }
 
-:global([data-message-chat-row]:hover > [data-message-chat-actions]):has(
-    > .bookmarkButtonActive
+:global(
+    [data-message-chat-row]:hover
+      > [data-message-chat-actions][data-has-active-bookmark='true']
   )
   > .bookmarkButtonActive,
-:global([data-message-chat-row]:focus-within > [data-message-chat-actions]):has(
-    > .bookmarkButtonActive
+:global(
+    [data-message-chat-row]:focus-within
+      > [data-message-chat-actions][data-has-active-bookmark='true']
   )
   > .bookmarkButtonActive,
-:global([data-message-chat-actions][data-menu-open='true']):has(
-    > .bookmarkButtonActive
+:global(
+    [data-message-chat-actions][data-menu-open='true'][data-has-active-bookmark='true']
   )
   > .bookmarkButtonActive {
   opacity: 1;

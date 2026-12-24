@@ -99,7 +99,12 @@ describe('built generated UI MCP artifact', () => {
       expect(tools[0]?.description).toContain(
         appUri === APP_URI
           ? 'Web Shell performs neither ui.copy nor ui.download'
-          : 'In a click handler, ui.copy(text) and ui.download',
+          : 'ui.copy(text) and ui.download(filename, mimeType, text) ask the host',
+      );
+      expect(tools[0]?.description).toContain(
+        appUri === APP_URI
+          ? 'sends a message to this conversation after the user reviews it'
+          : "sends the text to this conversation as the user's message",
       );
       expect(tools[0]?.description).toContain(
         appUri === APP_URI

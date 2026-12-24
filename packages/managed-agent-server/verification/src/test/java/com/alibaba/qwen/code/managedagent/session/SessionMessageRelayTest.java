@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.Me
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.PendingMessage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.MAX_ATTEMPTS;
@@ -86,13 +89,9 @@ class SessionMessageRelayTest {
         @Override
         public HarnessConnector.Admission submit(String tenantId,
                 String sessionId, String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -129,8 +128,20 @@ class SessionMessageRelayTest {
     }
 
     private void relayOn(ThreadPoolExecutor pool) {
+        relayOn(pool, 10_000);
+    }
+
+    private void relayOn(ThreadPoolExecutor pool, long renewMillis) {
+        stopRenewals();
         relay = new SessionMessageRelay(store, records, harness, mapper, pool,
-                () -> 1_000L);
+                () -> 1_000L, renewMillis);
+    }
+
+    @AfterEach
+    void stopRenewals() {
+        if (relay != null) {
+            relay.stopRenewals();
+        }
     }
 
     @BeforeEach
@@ -1182,6 +1193,41 @@ class SessionMessageRelayTest {
             await().until(() -> pool.getCompletedTaskCount() == 2);
             relay.scan();
             verify(store, Mockito.times(2)).findPendingMessages(anyString(), Mockito.anyInt());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // A step longer than the claim must not let another instance start it
+    // again: the claim is renewed while the step runs, and no longer.
+    @Test
+    @Timeout(30)
+    void aRunningStepRenewsItsClaim() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        var renewals = new AtomicInteger();
+        relayOn(pool, 10);
+        MessageRow claimed = row.get();
+        when(store.renew(Mockito.same(claimed), anyString(), Mockito.eq(30_000L))).thenAnswer(ignored -> {
+            // A failed renewal is retried on the next tick.
+            if (renewals.incrementAndGet() == 1) {
+                throw new IllegalStateException("database unavailable");
+            }
+            return true;
+        });
+        when(store.currentRecord(anyString(), anyString(), anyString(), anyString())).thenAnswer(ignored -> {
+            release.await();
+            return null;
+        });
+        try {
+            relay.scan();
+            await().until(() -> renewals.get() >= 3);
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 1);
+            var last = new AtomicInteger(-1);
+            await().during(Duration.ofMillis(200)).until(
+                    () -> last.getAndSet(renewals.get()) == renewals.get());
         } finally {
             release.countDown();
             pool.shutdownNow();

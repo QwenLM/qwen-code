@@ -39,7 +39,12 @@ import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
-import { projectShellHistory, ShellHistory } from './ShellHistory';
+import {
+  hasCompactShellHistory,
+  projectShellHistory,
+  ShellHistory,
+  shellHistoryCompactContainerClass,
+} from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
@@ -2593,9 +2598,12 @@ export const ToolGroup = memo(function ToolGroup({
             generateContent={generateContent}
           />
         ));
+    const compactShellHistory =
+      import.meta.env.MODE !== 'transcript' &&
+      hasCompactShellHistory(history, showGroupContent);
     return (
       <div
-        className={`${styles.groupWrap}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
+        className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
         {singleTool && !compactToolLines && !documentMode && (
           <TrajectoryLink

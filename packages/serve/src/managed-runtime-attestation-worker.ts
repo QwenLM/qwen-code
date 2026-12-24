@@ -6,7 +6,8 @@
 
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
-import { mkdtemp } from 'node:fs/promises';
+import { chmod, mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Readable } from 'node:stream';
@@ -37,16 +38,20 @@ import {
 } from './managed-runtime-ledger.js';
 import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
 import { DEFAULT_MANAGED_WORKER_CONTAINER_PORT } from './managed-runtime-worker-options.js';
+import { resolveManagedExtensionPassthroughEnv } from './managed-extension-environment.js';
 import {
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isWorkspaceToolCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import {
   EXTERNAL_PUBLICATION_ROUTES,
   MANAGED_USER_SHELL_WORKER_ROUTE,
 } from './managed-runtime-route-definitions.js';
+export { EXTERNAL_PUBLICATION_ROUTES };
 import { ManagedShellPublisherRegistry } from './managed-shell-publisher.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { resolveManagedRuntimeWorkerRoutePlan } from './managed-runtime-worker-routes.js';
@@ -98,6 +103,20 @@ export interface ManagedRuntimeWorkerReady {
   readonly url: string;
 }
 
+export interface ManagedRuntimeExternalStorageOption {
+  readonly kind: 'external';
+  readonly physicalKey: string;
+  readonly aliasPath: string;
+  readonly mountRoot: string;
+  readonly registrationRevision: number;
+}
+
+export interface ManagedRuntimeAttestationWorkerOptions
+  extends ManagedRuntimeWorkerRuntimeOptions {
+  readonly disableShell?: boolean;
+  readonly externalStorage?: ManagedRuntimeExternalStorageOption;
+}
+
 export interface ManagedRuntimeAttestationWorkerHandle {
   readonly ready: (ManagedRuntimeWorkerReady | ManagedContextReady) & {
     readonly publication?: {
@@ -106,6 +125,70 @@ export interface ManagedRuntimeAttestationWorkerHandle {
     };
   };
   close(): Promise<void>;
+}
+
+const EXTERNAL_STORAGE_OPTION_KEYS = Object.freeze([
+  'aliasPath',
+  'kind',
+  'mountRoot',
+  'physicalKey',
+  'registrationRevision',
+] as const);
+const EXTERNAL_STORAGE_IDENTIFIER = /^[A-Za-z0-9._-]{1,128}$/;
+
+function isCanonicalVirtualStoragePath(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 2048 &&
+    value.startsWith('/') &&
+    value !== '/' &&
+    path.posix.normalize(value) === value &&
+    value
+      .slice(1)
+      .split('/')
+      .every(
+        (part) =>
+          EXTERNAL_STORAGE_IDENTIFIER.test(part) &&
+          part !== '.' &&
+          part !== '..',
+      )
+  );
+}
+
+function parseExternalStorageOption(
+  value: unknown,
+): ManagedRuntimeExternalStorageOption {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
+  const keys = Object.keys(value).sort();
+  if (
+    keys.length !== EXTERNAL_STORAGE_OPTION_KEYS.length ||
+    !keys.every((key, index) => key === EXTERNAL_STORAGE_OPTION_KEYS[index])
+  ) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
+  const storage = value as Record<string, unknown>;
+  if (
+    storage['kind'] !== 'external' ||
+    typeof storage['physicalKey'] !== 'string' ||
+    !EXTERNAL_STORAGE_IDENTIFIER.test(storage['physicalKey']) ||
+    !isCanonicalVirtualStoragePath(storage['aliasPath']) ||
+    !isCanonicalVirtualStoragePath(storage['mountRoot']) ||
+    typeof storage['registrationRevision'] !== 'number' ||
+    !Number.isSafeInteger(storage['registrationRevision']) ||
+    storage['registrationRevision'] < 1
+  ) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
+  return Object.freeze({
+    kind: 'external',
+    physicalKey: storage['physicalKey'],
+    aliasPath: storage['aliasPath'],
+    mountRoot: storage['mountRoot'],
+    registrationRevision: storage['registrationRevision'],
+  });
 }
 
 function isExactBoot(value: unknown): value is ManagedRuntimeWorkerBoot {
@@ -344,12 +427,17 @@ async function readBootDocument(input: Readable): Promise<Buffer> {
   }
 }
 
+export interface ManagedRuntimeWorkerRuntimeOptions {
+  readonly passthroughEnv?: readonly string[];
+}
+
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedCsiFileBoot,
   capturePublisher?: ManagedShellCapturePublisher,
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeAttestationWorkerOptions,
 ): Promise<ManagedCsiFileWorkerHandle>;
 export function startManagedRuntimeAttestationWorker(
   bootDocument: ManagedRuntimeWorkerBoot | ManagedContextBoot | ManagedCsiBoot,
@@ -357,6 +445,7 @@ export function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeAttestationWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle>;
 export function startManagedRuntimeAttestationWorker(
   bootDocument:
@@ -368,6 +457,7 @@ export function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeAttestationWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle>;
 export async function startManagedRuntimeAttestationWorker(
   bootDocument:
@@ -379,14 +469,31 @@ export async function startManagedRuntimeAttestationWorker(
   remotePublishers?: ManagedShellPublisherRegistry,
   containerPort?: number,
   sshRuntime?: ManagedSshRuntime,
+  options?: ManagedRuntimeAttestationWorkerOptions,
 ): Promise<ManagedRuntimeAttestationWorkerHandle | ManagedCsiFileWorkerHandle> {
+  const passthroughEnv = resolveManagedExtensionPassthroughEnv(
+    options?.passthroughEnv,
+    undefined,
+  );
   const containerMode = containerPort !== undefined;
+  const disableShell = options?.disableShell === true;
+  const externalStorageOption =
+    options?.externalStorage !== undefined
+      ? parseExternalStorageOption(options.externalStorage)
+      : undefined;
   if (
     bootDocument.version === 4 ||
     bootDocument.version === 5 ||
     bootDocument.version === 6
   ) {
-    if (!containerMode || capturePublisher || remotePublishers || sshRuntime)
+    if (
+      !containerMode ||
+      capturePublisher ||
+      remotePublishers ||
+      sshRuntime ||
+      disableShell ||
+      externalStorageOption
+    )
       throw new Error(INVALID_BOOT_MESSAGE);
     const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
     try {
@@ -429,9 +536,34 @@ export async function startManagedRuntimeAttestationWorker(
       containerPort === EXTERNAL_PUBLICATION_PORT ||
       capturePublisher ||
       (remotePublishers && !externalBoot.managedExtensions) ||
-      sshRuntime)
+      sshRuntime ||
+      externalStorageOption)
   )
     throw new Error(INVALID_BOOT_MESSAGE);
+  if (
+    externalStorageOption &&
+    (containerMode ||
+      csiBoot !== undefined ||
+      boot.version !== 2 ||
+      boot.privateRoot !== undefined ||
+      capturePublisher !== undefined ||
+      (remotePublishers !== undefined && !boot.managedExtensions) ||
+      sshRuntime !== undefined ||
+      (boot.isolationClass !== 'session' &&
+        boot.isolationClass !== 'workspace') ||
+      (boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
+        boot.isolationClass !== 'session'))
+  ) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
+  if (
+    disableShell &&
+    (boot.version !== 2 ||
+      boot.privateRoot !== undefined ||
+      boot.managedExtensions !== undefined)
+  ) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
   if (
     isCsiFilesCapability(boot.capabilityDigest) ||
     (csiBoot !== undefined && !containerMode) ||
@@ -453,7 +585,18 @@ export async function startManagedRuntimeAttestationWorker(
         await import('./managed-external-storage.js')
       ).activateManagedExternalStorage(externalBoot)
     : undefined;
+  let externalSpoolDir: string | undefined;
   let publication: ManagedExternalPublication | undefined;
+  const cleanupExternalSpool = async (): Promise<void> => {
+    if (publication) {
+      await publication.close().catch(() => {});
+    }
+    if (externalSpoolDir) {
+      await rm(externalSpoolDir, { recursive: true, force: true }).catch(
+        () => {},
+      );
+    }
+  };
   if (externalStorage && externalBoot) {
     const { ManagedExternalPublication } = await import(
       './managed-external-publication.js'
@@ -462,6 +605,25 @@ export async function startManagedRuntimeAttestationWorker(
       await mkdtemp(path.join(externalStorage.directory, 'publication-')),
       externalBoot,
     );
+  } else if (externalStorageOption && boot.version === 2) {
+    try {
+      externalSpoolDir = await mkdtemp(
+        path.join(os.tmpdir(), 'qwen-managed-external-pub-'),
+      );
+      if (process.platform !== 'win32') {
+        await chmod(externalSpoolDir, 0o700);
+      }
+      const { ManagedExternalPublication } = await import(
+        './managed-external-publication.js'
+      );
+      publication = new ManagedExternalPublication(externalSpoolDir, {
+        ...boot,
+        storage: externalStorageOption,
+      });
+    } catch (error) {
+      await cleanupExternalSpool();
+      throw error;
+    }
   }
   const externalMount = externalStorage
     ? new ManagedContextMount(externalBoot!.mountRoot, externalStorage.verify)
@@ -523,7 +685,7 @@ export async function startManagedRuntimeAttestationWorker(
         : (publication ?? capturePublisher);
       const transport = sshRuntime
         ? 'ssh'
-        : externalBoot
+        : externalBoot || externalStorageOption
           ? 'external'
           : undefined;
       const preloadedContextDeps = await prepareManagedContextDependencies(
@@ -564,6 +726,12 @@ export async function startManagedRuntimeAttestationWorker(
         boot.managedExtensions ? publication : undefined,
         confinementQualified,
         preloadedContextDeps,
+        passthroughEnv || disableShell
+          ? {
+              ...(passthroughEnv ? { passthroughEnv } : {}),
+              ...(disableShell ? { disableShell } : {}),
+            }
+          : undefined,
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
@@ -598,6 +766,7 @@ export async function startManagedRuntimeAttestationWorker(
       csiWorkerModule.registerManagedCsiAckRoute(app, csiBoot, executor);
     }
   } catch (error) {
+    await cleanupExternalSpool();
     return closeCsiMountAfterError(csiMount, error);
   }
   const routePlan = resolveManagedRuntimeWorkerRoutePlan({
@@ -611,6 +780,7 @@ export async function startManagedRuntimeAttestationWorker(
     remotePublishers: remotePublishers !== undefined,
     publication: publication !== undefined,
     confinementQualified,
+    disableShell,
   });
   const server = createServer(
     ownedManagedRuntimeRouteGate(app, routePlan.routes),
@@ -623,28 +793,38 @@ export async function startManagedRuntimeAttestationWorker(
   server.requestTimeout = 5_000;
   server.keepAliveTimeout = 60_000;
   const interactiveTerminal =
-    boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST;
+    !disableShell &&
+    (boot.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST ||
+      boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
+      boot.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
   let terminals: ManagedRuntimeTerminals | undefined;
-  if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
-    const [
-      { ManagedRuntimeTerminals },
-      { registerManagedTerminalRoutes },
-      { registerManagedUserShellRoutes },
-    ] = await Promise.all([
-      import('./managed-runtime-terminal.js'),
-      import('./managed-terminal-routes.js'),
-      import('./managed-user-shell-routes.js'),
-    ]);
-    terminals = new ManagedRuntimeTerminals(
-      boot,
-      boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
-      process.env,
-    );
-    if (interactiveTerminal) {
-      terminals.register(server);
+  try {
+    if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
+      const [
+        { ManagedRuntimeTerminals },
+        { registerManagedTerminalRoutes },
+        { registerManagedUserShellRoutes },
+      ] = await Promise.all([
+        import('./managed-runtime-terminal.js'),
+        import('./managed-terminal-routes.js'),
+        import('./managed-user-shell-routes.js'),
+      ]);
+      terminals = new ManagedRuntimeTerminals(
+        boot,
+        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+        process.env,
+      );
+      if (interactiveTerminal) {
+        terminals.register(server);
+      }
+      registerManagedTerminalRoutes(app, boot, terminals);
+      registerManagedUserShellRoutes(app, boot, terminals);
     }
-    registerManagedTerminalRoutes(app, boot, terminals);
-    registerManagedUserShellRoutes(app, boot, terminals);
+  } catch (error) {
+    terminals?.dispose();
+    await executor.close().catch(() => {});
+    await cleanupExternalSpool();
+    return closeCsiMountAfterError(csiMount, error);
   }
 
   const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
@@ -667,35 +847,41 @@ export async function startManagedRuntimeAttestationWorker(
         );
       });
     } catch (error) {
+      terminals?.dispose();
       if (publication) {
-        await executor.close();
-        await publication.close();
+        await executor.close().catch(() => {});
+        await cleanupExternalSpool();
         throw new Error(INVALID_BOOT_MESSAGE);
       }
+      await executor.close().catch(() => {});
       return await closeCsiMountAfterError(csiMount, error);
     }
 
     const address = server.address() as AddressInfo | null;
     if (!address) {
+      terminals?.dispose();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      await executor.close().catch(() => {});
+      await cleanupExternalSpool();
       return await closeCsiMountAfterError(
         csiMount,
         new Error('Managed Runtime worker listener is unavailable.'),
       );
     }
-    const publicationServer = publication
-      ? createServer(
-          ownedManagedRuntimeRouteGate(
-            (() => {
-              const publicationApp = express();
-              publicationApp.disable('x-powered-by');
-              publication.register(publicationApp, executor);
-              return publicationApp;
-            })(),
-            EXTERNAL_PUBLICATION_ROUTES,
-          ),
-        )
-      : undefined;
+    const publicationServer =
+      publication && externalBoot && containerMode
+        ? createServer(
+            ownedManagedRuntimeRouteGate(
+              (() => {
+                const publicationApp = express();
+                publicationApp.disable('x-powered-by');
+                publication.register(publicationApp, executor);
+                return publicationApp;
+              })(),
+              EXTERNAL_PUBLICATION_ROUTES,
+            ),
+          )
+        : undefined;
     if (publicationServer) {
       publicationServer.maxHeadersCount = 32;
       publicationServer.headersTimeout = 5_000;
@@ -714,7 +900,7 @@ export async function startManagedRuntimeAttestationWorker(
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await executor.close();
-        await publication?.close();
+        await cleanupExternalSpool();
         throw new Error(INVALID_BOOT_MESSAGE);
       }
     }
@@ -741,7 +927,15 @@ export async function startManagedRuntimeAttestationWorker(
               paths: EXTERNAL_PUBLICATION_ROUTES.map((route) => route.path),
             },
           }
-        : ready,
+        : publication
+          ? {
+              ...ready,
+              publication: {
+                url: ready.url,
+                paths: EXTERNAL_PUBLICATION_ROUTES.map((route) => route.path),
+              },
+            }
+          : ready,
       close: () => {
         closing ??= (async () => {
           const errors: unknown[] = [];
@@ -772,6 +966,13 @@ export async function startManagedRuntimeAttestationWorker(
               result.status === 'rejected' ? [result.reason] : [],
             ),
           );
+          if (externalSpoolDir) {
+            try {
+              await rm(externalSpoolDir, { recursive: true, force: true });
+            } catch (error) {
+              errors.push(error);
+            }
+          }
           if (errors.length === 1) throw errors[0];
           if (errors.length > 1)
             throw new AggregateError(
@@ -912,7 +1113,10 @@ export async function readManagedRuntimeContainerBoot(
 export async function runManagedRuntimeAttestationWorker(
   containerBootPath?: string,
   containerPort = DEFAULT_MANAGED_WORKER_CONTAINER_PORT,
-  options?: { readonly standby?: boolean },
+  options?: {
+    readonly standby?: boolean;
+    readonly passthroughEnv?: readonly string[];
+  },
 ): Promise<void> {
   // A Managed session's host starts its worker over an IPC channel, with the
   // loader vars that only boot this process; the commands it runs must not
@@ -924,6 +1128,10 @@ export async function runManagedRuntimeAttestationWorker(
       'Managed Runtime worker',
     );
   }
+  const passthroughEnv = resolveManagedExtensionPassthroughEnv(
+    options?.passthroughEnv,
+    process.env['QWEN_MANAGED_RUNTIME_PASSTHROUGH_ENV'],
+  );
   const standby = options?.standby === true;
   if (standby && containerBootPath !== undefined) {
     throw new Error(INVALID_BOOT_MESSAGE);
@@ -1006,6 +1214,8 @@ export async function runManagedRuntimeAttestationWorker(
         })
       : undefined,
     containerBootPath === undefined ? undefined : containerPort,
+    undefined,
+    passthroughEnv ? { passthroughEnv } : undefined,
   ).catch((error: unknown) => {
     if ('storage' in contextBoot) throw new Error(INVALID_BOOT_MESSAGE);
     throw error;

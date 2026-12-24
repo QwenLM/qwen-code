@@ -281,6 +281,17 @@ export interface MediatorDeps {
    * server-side membership decisions aligned.
    */
   votersForSession: (sessionId: string) => ReadonlySet<string>;
+  /**
+   * Optional lifecycle hook fired when a prompt transitions between zero and
+   * non-zero pending interactive permissions (excluding background workflow
+   * approvals). Not fired on `session_closed` teardowns so restart recovery
+   * preserves that the turn was awaiting user input when interrupted.
+   */
+  onPromptAwaitingUserInput?: (
+    sessionId: string,
+    promptId: string,
+    pending: boolean,
+  ) => void;
 }
 
 /**
@@ -449,7 +460,22 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         timer: undefined,
         consensusQuorumCapNoted: false,
       };
+      const wasAwaitingForPrompt =
+        Boolean(record.promptId) &&
+        !record.workflowApprovalToolCallId &&
+        this.hasPendingForPrompt(record.sessionId, record.promptId!);
       this.pending.set(record.requestId, pending);
+      if (
+        record.promptId &&
+        !record.workflowApprovalToolCallId &&
+        !wasAwaitingForPrompt
+      ) {
+        this.safeNotifyAwaitingUserInput(
+          record.sessionId,
+          record.promptId,
+          true,
+        );
+      }
       this.safeAudit(() =>
         this.deps.audit.recordRequested(record, policy, votersAtIssue),
       );
@@ -1122,6 +1148,21 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       pending.timer = undefined;
     }
     this.pending.delete(pending.requestId);
+    if (
+      pending.promptId &&
+      !pending.workflowApprovalToolCallId &&
+      !(
+        resolution.kind === 'cancelled' &&
+        resolution.reason === 'session_closed'
+      ) &&
+      !this.hasPendingForPrompt(pending.sessionId, pending.promptId)
+    ) {
+      this.safeNotifyAwaitingUserInput(
+        pending.sessionId,
+        pending.promptId,
+        false,
+      );
+    }
     // Note: emit the SSE `permission_resolved` BEFORE
     // writing to the resolved-LRU. Previously ordered emit-then-LRU and a
     // re-entrant subscriber synchronously casting another vote during
@@ -1184,6 +1225,33 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     while (this.resolvedOrder.length > MAX_RESOLVED_PERMISSION_RECORDS) {
       const oldest = this.resolvedOrder.shift();
       if (oldest !== undefined) this.resolved.delete(oldest);
+    }
+  }
+
+  private hasPendingForPrompt(sessionId: string, promptId: string): boolean {
+    for (const entry of this.pending.values()) {
+      if (
+        entry.sessionId === sessionId &&
+        entry.promptId === promptId &&
+        !entry.workflowApprovalToolCallId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private safeNotifyAwaitingUserInput(
+    sessionId: string,
+    promptId: string,
+    pending: boolean,
+  ): void {
+    const callback = this.deps.onPromptAwaitingUserInput;
+    if (!callback) return;
+    try {
+      callback(sessionId, promptId, pending);
+    } catch {
+      // Best-effort ledger metadata hook must never disrupt mediation.
     }
   }
 
