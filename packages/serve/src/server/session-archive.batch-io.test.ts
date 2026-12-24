@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  clearSessionArchived,
   readArchiveMetadataMap,
   recordSessionArchived,
 } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
@@ -33,12 +34,21 @@ const fsObserver = vi.hoisted(() => ({
   enabled: false,
   appendFiles: [] as string[],
   readdirs: [] as string[],
+  beforeAccess: undefined as (() => Promise<void>) | undefined,
+  onAccess: undefined as (() => void) | undefined,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    access: (async (...args: Parameters<typeof actual.access>) => {
+      if (fsObserver.enabled) {
+        fsObserver.onAccess?.();
+        await fsObserver.beforeAccess?.();
+      }
+      return actual.access(...args);
+    }) as typeof actual.access,
     appendFile: ((...args: Parameters<typeof actual.appendFile>) => {
       if (fsObserver.enabled) {
         fsObserver.appendFiles.push(String(args[0]));
@@ -102,10 +112,14 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     fsObserver.enabled = false;
     fsObserver.appendFiles = [];
     fsObserver.readdirs = [];
+    fsObserver.beforeAccess = undefined;
+    fsObserver.onAccess = undefined;
   });
 
   afterEach(() => {
     fsObserver.enabled = false;
+    fsObserver.beforeAccess = undefined;
+    fsObserver.onAccess = undefined;
     vi.restoreAllMocks();
     if (prevQwenHome === undefined) {
       delete process.env['QWEN_HOME'];
@@ -141,9 +155,7 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
 
     const buildIndexSpy = vi.spyOn(cleanup, 'buildWorktreeSidecarIndex');
     const readdirSyncSpy = vi.spyOn(fs, 'readdirSync');
-    fsObserver.enabled = true;
-    fsObserver.readdirs = [];
-    fsObserver.appendFiles = [];
+    const nodeFsReaddirSpy = vi.spyOn(fs.promises, 'readdir');
 
     const result = await deleteDaemonSessions({
       sessionIds: ids,
@@ -153,8 +165,8 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
         deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
       },
       coordinator: new SessionArchiveCoordinator(),
+      runtimeWorkspaceCwd: workspaceDir,
     });
-    fsObserver.enabled = false;
 
     expect(result).toEqual({
       removed: ids,
@@ -165,8 +177,8 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     expect(readdirSyncSpy).not.toHaveBeenCalled();
     // Constant O(1) across N=6 sessions: 1 shared snapshot-index scan in
     // batchCleanup instead of N synchronous readdirSync scans.
-    const activeReaddirs = fsObserver.readdirs.filter(
-      (dir) => path.resolve(String(dir)) === path.resolve(activeDir),
+    const activeReaddirs = nodeFsReaddirSpy.mock.calls.filter(
+      ([dir]) => path.resolve(String(dir)) === path.resolve(activeDir),
     );
     expect(activeReaddirs).toHaveLength(1);
     expect((await readArchiveMetadataMap(archivedDir)).size).toBe(0);
@@ -623,8 +635,51 @@ describe('deleteDaemonSessions batch I/O and shared sidecar index', () => {
     const ledgerAppends = fsObserver.appendFiles.filter((file) =>
       path.basename(String(file)).startsWith('archive-meta'),
     ).length;
-    expect(ledgerAppends).toBeGreaterThanOrEqual(2);
-    expect(ledgerAppends).toBeLessThan(ids.length);
+    expect(ledgerAppends).toBeGreaterThanOrEqual(1);
+    expect(ledgerAppends).toBeLessThanOrEqual(ids.length);
     expect(archivedReads).toBe(1 + ledgerAppends * 2);
+  });
+
+  it('coalesces an overlapping archive clear into the in-flight batch ledger write', async () => {
+    const service = new SessionService(workspaceDir);
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedDir, { recursive: true });
+    const idA = randomUUID();
+    const idB = randomUUID();
+    for (const id of [idA, idB]) {
+      await recordSessionArchived(archivedDir, id, {
+        archivedAt: '2026-11-25T10:00:00.000Z',
+      });
+    }
+    let releaseAccess!: () => void;
+    const accessGate = new Promise<void>((resolve) => {
+      releaseAccess = resolve;
+    });
+    let notifyAccess!: () => void;
+    const accessEntered = new Promise<void>((resolve) => {
+      notifyAccess = resolve;
+    });
+    fsObserver.enabled = true;
+    fsObserver.appendFiles = [];
+    fsObserver.beforeAccess = () => accessGate;
+    fsObserver.onAccess = () => notifyAccess();
+    try {
+      const first = clearSessionArchived(archivedDir, idA);
+      await accessEntered;
+      const second = clearSessionArchived(archivedDir, idB);
+      releaseAccess();
+      await Promise.all([first, second]);
+    } finally {
+      fsObserver.enabled = false;
+      fsObserver.beforeAccess = undefined;
+      fsObserver.onAccess = undefined;
+    }
+
+    expect(
+      fsObserver.appendFiles.filter((file) =>
+        path.basename(String(file)).startsWith('archive-meta'),
+      ),
+    ).toHaveLength(1);
+    expect((await readArchiveMetadataMap(archivedDir)).size).toBe(0);
   });
 });

@@ -81,6 +81,7 @@ export class WorktreeAnchorReleaseCoordinator {
     Promise<SnapshotAnchorRepoIdentity>
   >();
   private readonly deferredReleases = new Map<string, () => Promise<void>>();
+  private readonly inFlightSingleReleases = new Set<Promise<void>>();
 
   constructor(
     private readonly options: WorktreeAnchorReleaseCoordinatorOptions,
@@ -157,6 +158,20 @@ export class WorktreeAnchorReleaseCoordinator {
     }
   }
 
+  private startSingleRelease(
+    sessionId: string,
+    group: WorktreeAnchorReleaseGroup,
+    releaseLock: () => void,
+  ): Promise<void> {
+    const task = this.releaseSession(sessionId, group, releaseLock);
+    this.inFlightSingleReleases.add(task);
+    const cleanup = (): void => {
+      this.inFlightSingleReleases.delete(task);
+    };
+    void task.then(cleanup, cleanup);
+    return task;
+  }
+
   async acquireCleanupLock(plan: WorktreeCleanupPlan): Promise<() => void> {
     const deferred = sharedDeferredCleanupReleases.get(plan.lockKey);
     if (deferred) {
@@ -191,9 +206,8 @@ export class WorktreeAnchorReleaseCoordinator {
     group.sessions.push(sessionId);
     group.locks.set(sessionId, releaseLock);
     this.groups.set(repoKey, group);
-    const flush = async (): Promise<void> => {
-      await this.releaseSession(sessionId, group, releaseLock);
-    };
+    const flush = (): Promise<void> =>
+      this.startSingleRelease(sessionId, group, releaseLock);
     this.deferredReleases.set(lockKey, flush);
     sharedDeferredCleanupReleases.set(lockKey, flush);
     return true;
@@ -227,13 +241,23 @@ export class WorktreeAnchorReleaseCoordinator {
     });
   }
 
-  releasePendingLocks(): void {
+  revokeSharedDeferredReleases(): void {
     for (const [lockKey, flush] of this.deferredReleases) {
       if (sharedDeferredCleanupReleases.get(lockKey) === flush) {
         sharedDeferredCleanupReleases.delete(lockKey);
       }
     }
     this.deferredReleases.clear();
+  }
+
+  async waitForStartedSingleReleases(): Promise<
+    Array<PromiseSettledResult<void>>
+  > {
+    return Promise.allSettled([...this.inFlightSingleReleases]);
+  }
+
+  releasePendingLocks(): void {
+    this.revokeSharedDeferredReleases();
     for (const group of this.groups.values()) {
       for (const release of group.locks.values()) release();
       group.locks.clear();

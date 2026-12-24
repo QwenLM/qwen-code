@@ -1013,13 +1013,20 @@ export async function deleteDaemonSessions(params: {
       deleteOneSession,
       (error) => error instanceof DaemonDrainingError,
     );
+    anchorReleaseCoordinator.revokeSharedDeferredReleases();
+    const singleReleaseResults =
+      await anchorReleaseCoordinator.waitForStartedSingleReleases();
     const releaseGroups = anchorReleaseCoordinator.pendingReleaseGroups();
     const releaseResults = await Promise.allSettled(
       releaseGroups.map((group) =>
         anchorReleaseCoordinator.releaseGroupAnchors(group),
       ),
     );
-    const drainingFailure = [...sessionResults, ...releaseResults].find(
+    const drainingFailure = [
+      ...sessionResults,
+      ...singleReleaseResults,
+      ...releaseResults,
+    ].find(
       (result): result is PromiseRejectedResult =>
         result.status === 'rejected' &&
         result.reason instanceof DaemonDrainingError,
