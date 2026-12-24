@@ -662,6 +662,37 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
     expect(dismissPreferenceSuggestion('constructor')).toBe(false);
     expect(dismissPreferenceSuggestion('prototype')).toBe(false);
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+    expect(
+      recordPreferenceApproval({
+        workspaceId: 'alpha\u0007',
+        caseId: 'c1',
+        decisionId: 'd1',
+        action: 'create_session',
+        eventKind: 'turn_errored',
+      }),
+    ).toBe(false);
+    expect(
+      recordPreferenceApproval({
+        workspaceId: 'alpha',
+        caseId: 'bad\u0007case',
+        decisionId: 'd1',
+        action: 'create_session',
+        eventKind: 'turn_errored',
+      }),
+    ).toBe(false);
+    expect(() =>
+      buildDraftPolicyFromSuggestion(
+        {
+          patternKey: '["alpha","turn_errored","","create_session",""]',
+          workspaceId: 'alpha\u0007',
+          eventKind: 'turn_errored',
+          action: 'create_session',
+          approvalCount: 3,
+          lastApprovedAt: 1,
+        },
+        [],
+      ),
+    ).toThrow();
 
     window.localStorage.setItem(
       PREFERENCE_SIGNALS_STORAGE_KEY,
