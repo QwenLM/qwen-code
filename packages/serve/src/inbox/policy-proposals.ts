@@ -11,13 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
-  INBOX_AGENT_MODES,
-  INBOX_AGENT_PLAYBOOK_IDS,
-  inboxAgentActionSchema,
-  inboxAgentEventKindSchema,
   inboxAgentModeSchema,
-  inboxAgentPlaybookSchema,
-  inboxAgentPrSignalSchema,
   inboxAgentSettingsSchema,
   resolveInboxAgentLearningSettings,
   type InboxAgentAction,
@@ -48,49 +42,69 @@ import {
   MAX_EXPERIENCE_EVIDENCE_IDS,
   MAX_EXPERIENCE_GUIDANCE_BYTES,
   MAX_EXPERIENCE_TITLE_BYTES,
-  inboxExperienceStatusSchema,
+  type InboxExperienceEntry,
   type InboxExperienceStore,
 } from './experience-store.js';
 import {
+  candidatePolicyActionsAreEffective,
   hasDisableEscalation,
-  hasEffectiveAccessEscalation,
+  policyScopeCovers,
 } from './policy-proposal-scope.js';
 import {
-  INBOX_REPLAY_READONLY_PLAYBOOK_ID,
+  ALLOWED_PLAYBOOKS,
+  DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS,
+  InboxProposalError,
+  MAX_INBOX_PROPOSAL_SNOOZE_DAYS,
+  MAX_PROPOSAL_ENTRIES,
+  MIN_CORRECTION_SUPPORT,
+  MIN_INBOX_PROPOSAL_SNOOZE_DAYS,
+  assertDraftPolicyNoEscalation,
+  cmp,
+  hasAutoGrant,
+  inboxAgentPolicySchema,
+  inboxExperienceDraftSchema,
+  inboxProposalKindSchema,
+  isActionSupported,
+  isSingleWs,
+  minMode,
+  modeRank,
+  opaqueId,
+  policyId,
+  round4,
+  sameSet,
+  sanitizeProposalText,
+  truncateUtf8Bytes,
+  uniqSorted,
+  type InboxExperienceDraft,
+  type InboxProposalKind,
+} from './policy-proposal-rules.js';
+export {
+  DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS,
+  InboxProposalError,
+  MAX_INBOX_PROPOSAL_SNOOZE_DAYS,
+  MAX_PROPOSAL_ENTRIES,
+  MAX_PROPOSAL_RATIONALE_CODE_POINTS,
+  MIN_CORRECTION_SUPPORT,
+  MIN_INBOX_PROPOSAL_SNOOZE_DAYS,
+  SUPPORTED_PROPOSAL_BASE_ACTIONS,
+  SUPPORTED_PROPOSAL_PLAYBOOKS,
+  assertDraftPolicyNoEscalation,
+  inboxAgentPolicySchema,
+  inboxExperienceDraftSchema,
+  inboxProposalKindSchema,
+  sanitizeProposalText,
+  type AssertDraftPolicyNoEscalationInput,
+  type InboxExperienceDraft,
+  type InboxProposalKind,
+} from './policy-proposal-rules.js';
+import {
   MAX_INBOX_REPLAY_SAMPLES,
   replayInboxPolicies,
   type InboxReplayReport,
 } from './policy-replay.js';
-export const DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS = 7;
-export const MIN_INBOX_PROPOSAL_SNOOZE_DAYS = 1;
-export const MAX_INBOX_PROPOSAL_SNOOZE_DAYS = 30;
-export const MIN_CORRECTION_SUPPORT = 2;
-export const MAX_PROPOSAL_RATIONALE_CODE_POINTS = 512;
-export const MAX_PROPOSAL_ENTRIES = 2000;
-export const SUPPORTED_PROPOSAL_BASE_ACTIONS: readonly InboxAgentAction[] = [
-  'defer',
-  'escalate_human',
-  'dismiss_event',
-  'archive_session',
-];
-export const SUPPORTED_PROPOSAL_PLAYBOOKS: readonly InboxAgentPlaybook[] =
-  INBOX_AGENT_PLAYBOOK_IDS.filter(
-    (id: string) => id === INBOX_REPLAY_READONLY_PLAYBOOK_ID,
-  );
 const DAY_MS = 86_400_000;
 const MAX_PROPOSAL_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_EPISODE_PAGES = 200;
-const HAS_CC_RE = /\p{Cc}/u;
-const STRIP_CC_RE = /[\p{Cc}\p{Cf}]/gu;
-const WS_RE = /\s+/g;
-const SENSITIVE_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
-  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
-  /\b(?:sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
-];
-const BASE_ACTIONS = new Set(SUPPORTED_PROPOSAL_BASE_ACTIONS);
-const ALLOWED_PLAYBOOKS = new Set(SUPPORTED_PROPOSAL_PLAYBOOKS);
 const CORRECTION_ACTIONS = new Set<InboxEpisodeHumanAction>([
   'reject',
   'redirect',
@@ -108,36 +122,10 @@ const TERMINAL_STATUSES = new Set<InboxProposalStatus>([
   'superseded',
   'rolled_back',
 ]);
-const opaqueId = z
-  .string()
-  .min(1)
-  .max(512)
-  .refine((v) => v === v.trim() && !HAS_CC_RE.test(v));
-const policyId = z
-  .string()
-  .min(1)
-  .max(512)
-  .refine((v) => v.trim().length > 0 && !HAS_CC_RE.test(v));
 const countSchema = z.int().nonnegative();
 const rateSchema = z
   .number()
   .refine((v) => Number.isFinite(v) && v >= 0 && v <= 1);
-const boundedText = (maxBytes: number) =>
-  z
-    .string()
-    .min(1)
-    .refine(
-      (v) =>
-        v === v.trim() &&
-        !HAS_CC_RE.test(v) &&
-        Buffer.byteLength(v, 'utf8') <= maxBytes,
-    );
-export const inboxProposalKindSchema = z.enum([
-  'create_policy',
-  'tighten_policy',
-  'update_policy',
-  'experience_candidate',
-]);
 export const inboxProposalStatusSchema = z.enum([
   'pending',
   'accepted',
@@ -146,35 +134,6 @@ export const inboxProposalStatusSchema = z.enum([
   'superseded',
   'rolled_back',
 ]);
-export const inboxAgentPolicySchema = z
-  .strictObject({
-    id: policyId,
-    name: policyId,
-    enabled: z.boolean(),
-    workspaceIds: z.array(policyId).min(1),
-    eventKinds: z.array(inboxAgentEventKindSchema).min(1),
-    prSignals: z.array(inboxAgentPrSignalSchema).min(1).optional(),
-    instructions: z.string(),
-    mode: inboxAgentModeSchema,
-    allowedActions: z.array(inboxAgentActionSchema),
-    allowedPlaybooks: z.array(inboxAgentPlaybookSchema),
-  })
-  .refine((p) => !p.prSignals || p.eventKinds.includes('pr_attention'));
-export const inboxExperienceDraftSchema = z
-  .strictObject({
-    workspaceId: opaqueId.optional(),
-    eventKinds: z.array(inboxAgentEventKindSchema).min(1),
-    prSignals: z.array(inboxAgentPrSignalSchema).min(1).optional(),
-    title: boundedText(MAX_EXPERIENCE_TITLE_BYTES),
-    guidance: boundedText(MAX_EXPERIENCE_GUIDANCE_BYTES),
-    evidenceEpisodeIds: z
-      .array(opaqueId)
-      .min(1)
-      .max(MAX_EXPERIENCE_EVIDENCE_IDS)
-      .optional(),
-    status: inboxExperienceStatusSchema.optional(),
-  })
-  .refine((e) => !e.prSignals || e.eventKinds.includes('pr_attention'));
 const replaySummarySchema = z.strictObject({
   id: opaqueId.optional(),
   corpusDigest: opaqueId,
@@ -301,9 +260,7 @@ export const inboxProposalDecideRequestSchema = z.union([
 export const inboxProposalRollbackRequestSchema = z.strictObject({
   settingsRevision: countSchema,
 });
-export type InboxProposalKind = z.infer<typeof inboxProposalKindSchema>;
 export type InboxProposalStatus = z.infer<typeof inboxProposalStatusSchema>;
-export type InboxExperienceDraft = z.infer<typeof inboxExperienceDraftSchema>;
 export type InboxPolicyProposal = z.infer<typeof inboxPolicyProposalSchema>;
 export type InboxProposalsFilter = z.input<typeof inboxProposalsFilterSchema>;
 export type InboxMineProposalsRequest = z.input<
@@ -350,205 +307,15 @@ export interface InboxPolicyProposalServiceDeps {
   isWorkspaceVisible: (workspaceId: string) => boolean;
   episodeStore: Pick<InboxEpisodeStore, 'list'>;
   settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'>;
-  experienceStore: Pick<InboxExperienceStore, 'upsert'> &
+  experienceStore: Pick<InboxExperienceStore, 'upsert' | 'listForWorkspace'> &
     Partial<Pick<InboxExperienceStore, 'delete'>>;
   polishRationale?: InboxProposalRationalePolisher;
   now?: () => number;
-}
-export class InboxProposalError extends Error {
-  constructor(
-    readonly status: 400 | 403 | 404 | 409 | 503,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'InboxProposalError';
-  }
 }
 export function resolveInboxProposalsFilePath(auditFilePath: string): string {
   return auditFilePath.endsWith('.audit.json')
     ? `${auditFilePath.slice(0, -'.audit.json'.length)}.proposals.json`
     : `${auditFilePath}.proposals.json`;
-}
-export function sanitizeProposalText(
-  raw: string | undefined,
-  maxCodePoints = MAX_PROPOSAL_RATIONALE_CODE_POINTS,
-): string {
-  if (typeof raw !== 'string') return '';
-  let text = raw.replace(STRIP_CC_RE, ' ').replace(WS_RE, ' ').trim();
-  for (const re of SENSITIVE_PATTERNS) text = text.replace(re, '[REDACTED]');
-  text = text.replace(WS_RE, ' ').trim();
-  const cps = Array.from(text);
-  return cps.length <= maxCodePoints
-    ? text
-    : `${cps.slice(0, Math.max(1, maxCodePoints - 1)).join('')}…`;
-}
-function truncateUtf8Bytes(raw: string, maxBytes: number): string {
-  const cleaned = sanitizeProposalText(raw, maxBytes);
-  if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) return cleaned;
-  const ellipsisBytes = Buffer.byteLength('…', 'utf8');
-  let out = '';
-  let bytes = 0;
-  for (const ch of cleaned) {
-    const n = Buffer.byteLength(ch, 'utf8');
-    if (bytes + n + ellipsisBytes > maxBytes) break;
-    out += ch;
-    bytes += n;
-  }
-  return `${out.trimEnd()}…`;
-}
-const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const modeRank = (m: InboxAgentMode) => INBOX_AGENT_MODES.indexOf(m);
-const minMode = (a: InboxAgentMode, b: InboxAgentMode) =>
-  modeRank(a) <= modeRank(b) ? a : b;
-const round4 = (v: number) => Number(v.toFixed(4));
-const uniqSorted = <T extends string>(xs: readonly T[]) =>
-  [...new Set(xs)].sort(cmp);
-const sameSet = (a: readonly string[], b: readonly string[]) =>
-  isDeepStrictEqual(new Set(a), new Set(b));
-const isSingleWs = (p: InboxAgentPolicy, ws: string) =>
-  sameSet(p.workspaceIds, [ws]);
-const isActionSupported = (
-  a: InboxAgentAction,
-  s: InboxAgentSettings,
-  playbooks: readonly InboxAgentPlaybook[],
-) =>
-  BASE_ACTIONS.has(a) ||
-  (a === 'dispatch_playbook' &&
-    playbooks.some((pb) => ALLOWED_PLAYBOOKS.has(pb))) ||
-  (a === 'create_session' && s.session.allowCreate && !s.session.useWorktree);
-function hasAutoGrant(
-  settings: InboxAgentSettings,
-  ws: string,
-  draft: Pick<
-    InboxAgentPolicy,
-    'eventKinds' | 'prSignals' | 'allowedActions' | 'allowedPlaybooks'
-  >,
-): boolean {
-  return draft.eventKinds.every((kind) => {
-    const signals = kind === 'pr_attention' ? draft.prSignals : undefined;
-    const matching = settings.policies.filter(
-      (p) =>
-        p.enabled &&
-        p.workspaceIds.includes(ws) &&
-        p.eventKinds.includes(kind) &&
-        (!signals ||
-          !p.prSignals ||
-          signals.some((s) => p.prSignals?.includes(s))),
-    );
-    // matchInboxPolicies intersects all matching rules; a signal filter cannot grant a wildcard.
-    const covered = signals
-      ? signals.every((s) =>
-          matching.some((p) => !p.prSignals || p.prSignals.includes(s)),
-        )
-      : matching.some((p) => kind !== 'pr_attention' || !p.prSignals);
-    return (
-      covered &&
-      matching.every(
-        (p) =>
-          p.mode === 'automatic' &&
-          draft.allowedActions.every((a) => p.allowedActions.includes(a)) &&
-          draft.allowedPlaybooks.every(
-            (pb) =>
-              p.allowedActions.includes('dispatch_playbook') &&
-              p.allowedPlaybooks.includes(pb),
-          ),
-      )
-    );
-  });
-}
-export interface AssertDraftPolicyNoEscalationInput {
-  kind: Exclude<InboxProposalKind, 'experience_candidate'>;
-  workspaceId: string;
-  draftPolicy: InboxAgentPolicy;
-  currentSettings: InboxAgentSettings;
-  isWorkspaceVisible: (workspaceId: string) => boolean;
-  targetPolicy?: InboxAgentPolicy;
-}
-function deny(cond: boolean, msg: string): void {
-  if (cond) throw new InboxProposalError(403, msg);
-}
-export function assertDraftPolicyNoEscalation(
-  input: AssertDraftPolicyNoEscalationInput,
-): void {
-  const {
-    kind,
-    workspaceId: ws,
-    draftPolicy: d,
-    currentSettings: cur,
-    isWorkspaceVisible,
-    targetPolicy: t,
-  } = input;
-  deny(
-    !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
-    'Workspace not authorized',
-  );
-  deny(
-    !inboxAgentPolicySchema.safeParse(d).success,
-    'Draft policy failed schema validation',
-  );
-  deny(
-    d.workspaceIds.length !== 1 || d.workspaceIds[0] !== ws,
-    'Draft policy workspaceIds must strictly match the proposal workspace',
-  );
-  deny(
-    modeRank(d.mode) > modeRank(cur.mode),
-    'Draft policy mode exceeds global mode',
-  );
-  deny(
-    d.mode === 'automatic' && !hasAutoGrant(cur, ws, d),
-    'Draft policy cannot escalate mode above assist without prior automatic grant',
-  );
-  for (const a of d.allowedActions) {
-    deny(
-      !isActionSupported(a, cur, d.allowedPlaybooks),
-      `Draft policy action is not permitted: ${a}`,
-    );
-  }
-  for (const pb of d.allowedPlaybooks) {
-    deny(
-      !ALLOWED_PLAYBOOKS.has(pb),
-      `Draft policy playbook is not permitted: ${pb}`,
-    );
-  }
-  if (kind === 'tighten_policy') {
-    deny(!t, 'Tighten policy proposal requires an existing target policy');
-    deny(
-      modeRank(d.mode) > modeRank(t!.mode),
-      'Tighten policy cannot raise mode',
-    );
-    deny(
-      d.allowedActions.some((a) => !t!.allowedActions.includes(a)),
-      'Tighten policy cannot expand allowedActions',
-    );
-    deny(
-      d.allowedPlaybooks.some((pb) => !t!.allowedPlaybooks.includes(pb)),
-      'Tighten policy cannot expand allowedPlaybooks',
-    );
-    deny(
-      d.eventKinds.some((k) => !t!.eventKinds.includes(k)),
-      'Tighten policy cannot expand eventKinds',
-    );
-    deny(
-      t!.prSignals !== undefined &&
-        (d.prSignals === undefined ||
-          d.prSignals.some((s) => !t!.prSignals!.includes(s))),
-      'Tighten policy cannot widen prSignals',
-    );
-  }
-  if (
-    t &&
-    (kind === 'tighten_policy' || kind === 'update_policy') &&
-    hasEffectiveAccessEscalation(kind, cur, ws, t, d)
-  )
-    throw new InboxProposalError(403, 'Draft policy cannot broaden access');
-  const policies =
-    kind === 'create_policy'
-      ? [...cur.policies, d]
-      : cur.policies.map((p) => (p.id === (t?.id ?? d.id) ? d : p));
-  deny(
-    !inboxAgentSettingsSchema.safeParse({ ...cur, policies }).success,
-    'Draft policy violates Inbox Agent settings constraints',
-  );
 }
 function assertPrivateStat(stat: {
   isFile(): boolean;
@@ -718,6 +485,28 @@ interface CandidateDraft {
   positiveGroup?: Pick<EpisodeGroup, 'eventKind' | 'prSignals'>;
 }
 
+function experienceEvidenceIds(
+  draft: InboxExperienceDraft,
+  fallback: readonly string[],
+): string[] {
+  return uniqSorted(draft.evidenceEpisodeIds ?? fallback);
+}
+function experienceContentMatches(
+  entry: InboxExperienceEntry,
+  draft: InboxExperienceDraft,
+  workspaceId: string,
+): boolean {
+  return (
+    entry.workspaceId === workspaceId &&
+    sameSet(entry.eventKinds, draft.eventKinds) &&
+    ((entry.prSignals === undefined && draft.prSignals === undefined) ||
+      (entry.prSignals !== undefined &&
+        draft.prSignals !== undefined &&
+        sameSet(entry.prSignals, draft.prSignals))) &&
+    entry.title === draft.title &&
+    entry.guidance === draft.guidance
+  );
+}
 function buildExperienceCandidate(
   g: EpisodeGroup,
   corrections: readonly InboxEpisode[],
@@ -808,14 +597,8 @@ function buildTightenCandidate(
       policy,
     );
   }
-  const playbooks = uniqSorted(
-    policy.allowedPlaybooks.filter((pb) => ALLOWED_PLAYBOOKS.has(pb)),
-  );
-  const actions = uniqSorted(
-    policy.allowedActions.filter((a) =>
-      isActionSupported(a, settings, playbooks),
-    ),
-  );
+  const playbooks = uniqSorted(policy.allowedPlaybooks);
+  const actions = uniqSorted(policy.allowedActions);
   const clampedMode = minMode(
     policy.mode === 'automatic' &&
       !hasAutoGrant(settings, g.workspaceId, {
@@ -934,6 +717,49 @@ function buildTightenCandidate(
   );
 }
 
+const ACTIONABLE_PR_SIGNALS = new Set<InboxAgentPrSignal>([
+  'conflict',
+  'failingCi',
+  'changesRequested',
+  'unresolvedThreads',
+]);
+function actionApplicableToEpisode(
+  ep: InboxEpisode,
+  settings: InboxAgentSettings,
+  action: InboxAgentAction,
+): boolean {
+  const strategy = settings.session?.strategy ?? 'prefer_existing';
+  const actionablePr =
+    ep.eventKind === 'pr_attention' &&
+    !ep.prSignals.includes('behind') &&
+    ep.prSignals.some((signal) => ACTIONABLE_PR_SIGNALS.has(signal));
+  switch (action) {
+    case 'dismiss_event':
+      return (
+        ep.eventKind === 'turn_completed' ||
+        ep.eventKind === 'sub_session_completed'
+      );
+    case 'archive_session':
+      return (
+        settings.session.archive === 'on_completion' &&
+        ep.sessionOwnership === 'agent_private' &&
+        (ep.eventKind === 'pr_merged_cleanup' || ep.outcome === 'completed')
+      );
+    case 'create_session':
+      return (
+        actionablePr &&
+        settings.session.allowCreate &&
+        settings.session.useWorktree === false &&
+        strategy !== 'existing_only' &&
+        (ep.sessionOwnership === 'none' ||
+          (strategy === 'new_per_case' && ep.sessionOwnership === 'developer'))
+      );
+    case 'dispatch_playbook':
+      return actionablePr && ep.sessionOwnership === 'agent_private';
+    default:
+      return true;
+  }
+}
 function extractPositiveAction(
   ep: InboxEpisode,
   settings: InboxAgentSettings,
@@ -955,7 +781,8 @@ function extractPositiveAction(
   }
   if (
     !action ||
-    !isActionSupported(action, settings, playbook ? [playbook] : [])
+    !isActionSupported(action, settings, playbook ? [playbook] : []) ||
+    !actionApplicableToEpisode(ep, settings, action)
   )
     return undefined;
   if (HARD_BLOCKERS.has(ep.eventKind) && !PASSIVE_ACTIONS.has(action))
@@ -974,28 +801,23 @@ function isPatternCovered(
   actions: readonly InboxAgentAction[],
   playbooks: readonly InboxAgentPlaybook[],
 ): boolean {
-  return settings.policies.some(
-    (p) =>
-      p.enabled &&
-      p.workspaceIds.includes(scope.workspaceId) &&
-      p.eventKinds.includes(scope.eventKind) &&
-      (scope.eventKind !== 'pr_attention' ||
-        p.prSignals === undefined ||
-        (scope.prSignals.length > 0 &&
-          scope.prSignals.every((s) => p.prSignals!.includes(s)))) &&
-      modeRank(p.mode) >= modeRank(mode) &&
-      actions.every((a) => p.allowedActions.includes(a)) &&
-      playbooks.every((pb) => p.allowedPlaybooks.includes(pb)),
+  return policyScopeCovers(
+    settings,
+    scope.workspaceId,
+    scope,
+    mode,
+    actions,
+    playbooks,
   );
 }
 
-function findUpdatablePolicy(
+function findUpdatablePolicies(
   settings: InboxAgentSettings,
   g: EpisodeGroup,
   mode: InboxAgentMode,
   actions: readonly InboxAgentAction[],
   playbooks: readonly InboxAgentPlaybook[],
-): InboxAgentPolicy | undefined {
+): InboxAgentPolicy[] {
   return settings.policies
     .filter((p) => {
       if (
@@ -1025,7 +847,7 @@ function findUpdatablePolicy(
         sameSet(p.allowedPlaybooks, playbooks)
       );
     })
-    .sort((a, b) => cmp(a.id, b.id))[0];
+    .sort((a, b) => cmp(a.id, b.id));
 }
 
 function buildPositiveCandidate(
@@ -1033,6 +855,7 @@ function buildPositiveCandidate(
   settings: InboxAgentSettings,
   learning: InboxAgentLearningSettings,
   existingPolicyIds: Set<string>,
+  plannedSettings: InboxAgentSettings,
 ): CandidateDraft | undefined {
   const votes = new Map<
     string,
@@ -1092,14 +915,13 @@ function buildPositiveCandidate(
       ? ` [${g.prSignals.join(', ')}]`
       : '';
   const positiveGroup = { eventKind: g.eventKind, prSignals: g.prSignals };
-  const updatable = findUpdatablePolicy(
+  for (const updatable of findUpdatablePolicies(
     settings,
     g,
     desiredMode,
     actions,
     playbooks,
-  );
-  if (updatable) {
+  )) {
     const mergedActions = uniqSorted([...updatable.allowedActions, ...actions]);
     const mergedPbs = uniqSorted([...updatable.allowedPlaybooks, ...playbooks]);
     const mergedSignals =
@@ -1124,18 +946,30 @@ function buildPositiveCandidate(
         : rawMode,
       settings.mode,
     );
+    const draftPolicy: InboxAgentPolicy = {
+      ...structuredClone(updatable),
+      workspaceIds: [g.workspaceId],
+      ...(mergedSignals !== undefined ? { prSignals: mergedSignals } : {}),
+      mode,
+      allowedActions: mergedActions,
+      allowedPlaybooks: mergedPbs,
+    };
+    if (
+      !candidatePolicyActionsAreEffective(
+        'update_policy',
+        plannedSettings,
+        g.workspaceId,
+        draftPolicy,
+        updatable,
+        { actions, playbooks },
+      )
+    )
+      continue;
     return {
       kind: 'update_policy',
       workspaceId: g.workspaceId,
       targetPolicyId: updatable.id,
-      draftPolicy: {
-        ...structuredClone(updatable),
-        workspaceIds: [g.workspaceId],
-        ...(mergedSignals !== undefined ? { prSignals: mergedSignals } : {}),
-        mode,
-        allowedActions: mergedActions,
-        allowedPlaybooks: mergedPbs,
-      },
+      draftPolicy,
       deterministicRationale: sanitizeProposalText(
         `Update policy ${updatable.name} to cover ${label} on ${g.eventKind}${sig} (${supportCount}/${total} episodes, ${Math.round(agreementRate * 100)}% agreement).`,
       ),
@@ -1150,24 +984,34 @@ function buildPositiveCandidate(
     [g.workspaceId, g.eventKind, g.prSignals, actions, playbooks],
     existingPolicyIds,
   );
+  const draftPolicy: InboxAgentPolicy = {
+    id,
+    name: sanitizeProposalText(`Learned ${g.eventKind}${sig}: ${label}`, 128),
+    enabled: true,
+    workspaceIds: [g.workspaceId],
+    eventKinds: [g.eventKind],
+    ...(g.eventKind === 'pr_attention' && g.prSignals.length > 0
+      ? { prSignals: [...g.prSignals] }
+      : {}),
+    instructions: '',
+    mode: desiredMode,
+    allowedActions: actions,
+    allowedPlaybooks: playbooks,
+  };
+  if (
+    !candidatePolicyActionsAreEffective(
+      'create_policy',
+      plannedSettings,
+      g.workspaceId,
+      draftPolicy,
+    )
+  )
+    return undefined;
   existingPolicyIds.add(id);
   return {
     kind: 'create_policy',
     workspaceId: g.workspaceId,
-    draftPolicy: {
-      id,
-      name: sanitizeProposalText(`Learned ${g.eventKind}${sig}: ${label}`, 128),
-      enabled: true,
-      workspaceIds: [g.workspaceId],
-      eventKinds: [g.eventKind],
-      ...(g.eventKind === 'pr_attention' && g.prSignals.length > 0
-        ? { prSignals: [...g.prSignals] }
-        : {}),
-      instructions: '',
-      mode: desiredMode,
-      allowedActions: actions,
-      allowedPlaybooks: playbooks,
-    },
+    draftPolicy,
     deterministicRationale: sanitizeProposalText(
       `Create ${desiredMode} policy for ${g.eventKind}${sig} allowing ${label} based on ${supportCount}/${total} consistent episodes (${Math.round(agreementRate * 100)}% agreement).`,
     ),
@@ -1209,6 +1053,21 @@ function replayForCandidate(
   });
 }
 
+function correctionRelevantToPolicy(
+  ep: InboxEpisode,
+  policy: InboxAgentPolicy,
+): boolean {
+  const action = ep.proposedAction;
+  if (!action) return true;
+  if (!policy.allowedActions.includes(action)) return false;
+  if (
+    action === 'dispatch_playbook' &&
+    ep.proposedPlaybook &&
+    !policy.allowedPlaybooks.includes(ep.proposedPlaybook)
+  )
+    return false;
+  return true;
+}
 function collectWorkspaceCandidates(
   ws: string,
   settings: InboxAgentSettings,
@@ -1217,6 +1076,8 @@ function collectWorkspaceCandidates(
   existingPolicyIds: Set<string>,
   nowMs: number,
   isWorkspaceVisible: (workspaceId: string) => boolean,
+  consumedByPolicy: ReadonlyMap<string, ReadonlySet<string>>,
+  plannedPolicies: readonly InboxAgentPolicy[] = settings.policies,
 ) {
   const out: Array<{
     draft: CandidateDraft;
@@ -1232,10 +1093,18 @@ function collectWorkspaceCandidates(
       replayReport: replayForCandidate(settings, draft, episodes, nowMs),
       workspaceEpisodes: episodes,
     });
+  const plannedSettings: InboxAgentSettings = {
+    ...settings,
+    policies: structuredClone([...plannedPolicies]),
+  };
   for (const g of groupEpisodes(episodes)) {
-    const corrections = g.episodes.filter((ep) =>
-      CORRECTION_ACTIONS.has(ep.humanAction),
-    );
+    const corrections = g.episodes
+      .filter((ep) => CORRECTION_ACTIONS.has(ep.humanAction))
+      .filter(
+        (ep) =>
+          ep.policyIds.length === 0 ||
+          ep.policyIds.some((pid) => !consumedByPolicy.get(pid)?.has(ep.id)),
+      );
     let emitted = false;
     if (corrections.length >= MIN_CORRECTION_SUPPORT) {
       for (const pol of enabledPolicies) {
@@ -1246,8 +1115,11 @@ function collectWorkspaceCandidates(
             !g.prSignals.some((s) => pol.prSignals?.includes(s)))
         )
           continue;
-        const polCorr = corrections.filter((ep) =>
-          ep.policyIds.includes(pol.id),
+        const polCorr = corrections.filter(
+          (ep) =>
+            ep.policyIds.includes(pol.id) &&
+            !consumedByPolicy.get(pol.id)?.has(ep.id) &&
+            correctionRelevantToPolicy(ep, pol),
         );
         if (polCorr.length < MIN_CORRECTION_SUPPORT) continue;
         const pos = g.episodes.filter(
@@ -1290,8 +1162,22 @@ function collectWorkspaceCandidates(
       settings,
       learning,
       existingPolicyIds,
+      plannedSettings,
     );
-    if (posDraft) push(posDraft);
+    if (posDraft) {
+      push(posDraft);
+      if (posDraft.draftPolicy) {
+        if (posDraft.kind === 'create_policy') {
+          plannedSettings.policies.push(structuredClone(posDraft.draftPolicy));
+        } else if (posDraft.kind === 'update_policy') {
+          plannedSettings.policies = plannedSettings.policies.map((policy) =>
+            policy.id === posDraft.draftPolicy!.id
+              ? structuredClone(posDraft.draftPolicy!)
+              : policy,
+          );
+        }
+      }
+    }
   }
   return out;
 }
@@ -1594,7 +1480,47 @@ export function createInboxPolicyProposalService(
         req.workspaceIds ?? [...authorizedSet],
       );
       reconcileWithView(view);
+      const consumedByPolicy = new Map<string, Set<string>>();
+      for (const proposal of rows.values()) {
+        if (
+          proposal.targetPolicyId &&
+          (proposal.kind === 'tighten_policy' ||
+            proposal.kind === 'update_policy') &&
+          (proposal.status === 'accepted' || proposal.status === 'rolled_back')
+        ) {
+          const consumed =
+            consumedByPolicy.get(proposal.targetPolicyId) ?? new Set<string>();
+          for (const id of proposal.evidenceEpisodeIds) consumed.add(id);
+          consumedByPolicy.set(proposal.targetPolicyId, consumed);
+        }
+      }
       const existingIds = new Set(view.settings.policies.map((p) => p.id));
+      const plannedPolicies = structuredClone(view.settings.policies);
+      for (const proposal of [...rows.values()].sort((a, b) =>
+        cmp(a.id, b.id),
+      )) {
+        if (
+          (proposal.status === 'pending' || proposal.status === 'snoozed') &&
+          proposal.draftPolicy &&
+          (proposal.kind === 'create_policy' ||
+            proposal.kind === 'update_policy' ||
+            proposal.kind === 'tighten_policy')
+        ) {
+          if (proposal.kind === 'create_policy') {
+            plannedPolicies.push(structuredClone(proposal.draftPolicy));
+          } else {
+            plannedPolicies.splice(
+              0,
+              plannedPolicies.length,
+              ...plannedPolicies.map((policy) =>
+                policy.id === proposal.targetPolicyId
+                  ? structuredClone(proposal.draftPolicy!)
+                  : policy,
+              ),
+            );
+          }
+        }
+      }
       const nowMs = getNow();
       const candidates = scopedWorkspaces.flatMap((ws) =>
         collectWorkspaceCandidates(
@@ -1605,6 +1531,8 @@ export function createInboxPolicyProposalService(
           existingIds,
           nowMs,
           deps.isWorkspaceVisible,
+          consumedByPolicy,
+          plannedPolicies,
         ),
       );
       const rationales = await Promise.all(
@@ -1631,10 +1559,31 @@ export function createInboxPolicyProposalService(
       const next = new Map(rows);
       const created: InboxPolicyProposal[] = [];
       let skippedExisting = 0;
+      const liveEpisodesByWorkspace = new Map<
+        string,
+        readonly InboxEpisode[]
+      >();
       for (const [i, candidate] of candidates.entries()) {
         const { draft, workspaceEpisodes } = candidate;
         let { replayReport } = candidate;
         let targetSnapshot: InboxAgentPolicy | undefined;
+        const liveEpisodes =
+          liveEpisodesByWorkspace.get(draft.workspaceId) ??
+          loadEpisodes(draft.workspaceId);
+        liveEpisodesByWorkspace.set(draft.workspaceId, liveEpisodes);
+        const liveIds = new Set(liveEpisodes.map((episode) => episode.id));
+        const requiredEvidence =
+          draft.kind === 'experience_candidate'
+            ? [
+                ...draft.evidenceEpisodeIds,
+                ...(draft.draftExperience?.evidenceEpisodeIds ?? []),
+              ]
+            : draft.evidenceEpisodeIds;
+        if (
+          requiredEvidence.length === 0 ||
+          requiredEvidence.some((id) => !liveIds.has(id))
+        )
+          continue;
         if (draft.kind !== 'experience_candidate') {
           if (!draft.draftPolicy) continue;
           const target = cfg.policies.find(
@@ -1675,11 +1624,27 @@ export function createInboxPolicyProposalService(
           } catch {
             continue;
           }
-        } else if (
-          !deps.isWorkspaceVisible(draft.workspaceId) ||
-          !cfg.workspaceIds.includes(draft.workspaceId)
-        ) {
-          continue;
+        } else {
+          const de = draft.draftExperience;
+          if (!de) continue;
+          if (
+            !deps.isWorkspaceVisible(draft.workspaceId) ||
+            !cfg.workspaceIds.includes(draft.workspaceId)
+          ) {
+            continue;
+          }
+          const evidence = experienceEvidenceIds(de, draft.evidenceEpisodeIds);
+          const duplicate = deps.experienceStore
+            .listForWorkspace(draft.workspaceId)
+            .some(
+              (entry) =>
+                experienceContentMatches(entry, de, draft.workspaceId) &&
+                sameSet(entry.evidenceEpisodeIds, evidence),
+            );
+          if (duplicate) {
+            skippedExisting++;
+            continue;
+          }
         }
         const fp = proposalFingerprint(draft);
         if (batchFps.has(fp)) {
@@ -1803,15 +1768,41 @@ export function createInboxPolicyProposalService(
           );
         }
         assertSafeTargetPath(deps.file);
+        const evidenceIds = experienceEvidenceIds(
+          de,
+          existing.evidenceEpisodeIds,
+        );
+        const matchingEntries = deps.experienceStore
+          .listForWorkspace(existing.workspaceId)
+          .filter((entry) =>
+            experienceContentMatches(entry, de, existing.workspaceId),
+          );
+        const exactEntry = matchingEntries.find((entry) =>
+          sameSet(entry.evidenceEpisodeIds, evidenceIds),
+        );
+        if (exactEntry) {
+          return {
+            proposal: saveProposal({
+              ...rest,
+              status: 'accepted',
+              settingsRevision: activeView.revision,
+              updatedAt: Math.max(existing.updatedAt, nowMs),
+            }),
+          };
+        }
+        const contentEntry = matchingEntries[0];
         let createdId: string | undefined;
+        let previousEntry: InboxExperienceEntry | undefined;
         try {
-          createdId = deps.experienceStore.upsert({
+          const saved = deps.experienceStore.upsert({
             ...de,
+            ...(contentEntry ? { id: contentEntry.id } : {}),
             workspaceId: existing.workspaceId,
-            evidenceEpisodeIds:
-              de.evidenceEpisodeIds ?? existing.evidenceEpisodeIds,
+            evidenceEpisodeIds: evidenceIds,
             status: de.status ?? 'active',
-          }).id;
+          });
+          if (contentEntry) previousEntry = contentEntry;
+          else createdId = saved.id;
           return {
             proposal: saveProposal({
               ...rest,
@@ -1821,12 +1812,11 @@ export function createInboxPolicyProposalService(
             }),
           };
         } catch (error) {
-          if (createdId) {
-            try {
-              deps.experienceStore.delete?.(createdId);
-            } catch {
-              // Keep the original persistence failure if compensation also fails.
-            }
+          try {
+            if (createdId) deps.experienceStore.delete?.(createdId);
+            else if (previousEntry) deps.experienceStore.upsert(previousEntry);
+          } catch {
+            // Keep the original persistence failure if compensation also fails.
           }
           mapDependencyError(error);
         }

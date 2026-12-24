@@ -1415,4 +1415,115 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       );
     });
   });
+  it('accepts with the replay report currently shown on the card', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValueOnce({
+      ...sampleReplay,
+      id: 'rep-refreshed',
+      falsePositiveCount: 1,
+      corpusDigest: 'd'.repeat(64),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Run S11 replay' }),
+    );
+    await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      within(card).getByTestId('inbox-learning-replay-summary').textContent,
+    ).toContain('False-positive risk: 1');
+    fireEvent.click(within(card).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-1',
+        expect.objectContaining({
+          choice: 'accept',
+          expectedReplayId: 'rep-refreshed',
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+  it('preserves an edited draft after replay conflict while the proposal stays pending', async () => {
+    const { client, inboxLearning } = createMockClient();
+    vi.mocked(inboxLearning.replayInboxPolicy).mockResolvedValue({
+      ...sampleReplay,
+      falsePositiveCount: 0,
+    });
+    vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(
+      Object.assign(new Error('Conflict'), { status: 409 }),
+    );
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    fireEvent.change(within(editor).getByLabelText('Policy name'), {
+      target: { value: 'Keep my draft' },
+    });
+    fireEvent.click(
+      within(editor).getByRole('button', { name: 'Confirm edited policy' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-learning-notice').textContent).toContain(
+        '409',
+      );
+    });
+    expect(
+      (
+        within(
+          screen.getByTestId('inbox-proposal-editor-prop-1'),
+        ).getByLabelText('Policy name') as HTMLInputElement
+      ).value,
+    ).toBe('Keep my draft');
+  });
+  it('hides decision controls for snoozed proposals', async () => {
+    const snoozedProposal = {
+      ...pendingProposal,
+      status: 'snoozed' as const,
+      snoozeUntil: 1730000090000,
+    };
+    const { client } = createMockClient({
+      listInboxProposals: vi
+        .fn()
+        .mockResolvedValue({ items: [snoozedProposal] }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    for (const name of ['Accept', 'Edit & accept', 'Dismiss', 'Snooze'])
+      expect(within(card).queryByRole('button', { name })).toBeNull();
+  });
 });

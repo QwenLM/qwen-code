@@ -279,7 +279,9 @@ export function InboxLearningPanel({
       ]);
       if (signal.aborted) return;
       let failure: unknown;
+      let loadedProposals: DaemonInboxPolicyProposal[] | undefined;
       if (propRes.status === 'fulfilled') {
+        loadedProposals = propRes.value.items;
         setProposals(propRes.value.items);
         if (pStatus === 'pending' && !ws) {
           onPendingCountChange?.(propRes.value.items.length);
@@ -299,6 +301,7 @@ export function InboxLearningPanel({
         failure = epRes.reason;
       }
       if (failure !== undefined) throw failure;
+      return loadedProposals;
     },
     [learning, onPendingCountChange],
   );
@@ -332,7 +335,7 @@ export function InboxLearningPanel({
 
   async function runAction(
     fn: (signal: AbortSignal) => Promise<void>,
-    { refreshOnConflict = false } = {},
+    { refreshOnConflict = false, preserveEditOnConflict = false } = {},
   ) {
     if (busy) return;
     controllerRef.current?.abort();
@@ -352,17 +355,34 @@ export function InboxLearningPanel({
       if (status === 409) {
         setNotice({ kind: 'alert', text: label('conflict') });
         if (refreshOnConflict) {
-          setEditingProposalId(null);
-          setEditedPolicy(null);
+          if (!preserveEditOnConflict) {
+            setEditingProposalId(null);
+            setEditedPolicy(null);
+          }
           try {
             await onRefreshSettings(ctrl.signal);
             if (!ctrl.signal.aborted) {
-              await loadAll(
+              const latest = await loadAll(
                 ctrl.signal,
                 workspaceFilter,
                 proposalStatus,
                 experienceStatus,
               );
+              if (preserveEditOnConflict) {
+                const stillPending =
+                  editingProposalId !== null &&
+                  latest?.some(
+                    (proposal) =>
+                      proposal.id === editingProposalId &&
+                      proposal.status === 'pending' &&
+                      proposal.draftPolicy !== undefined,
+                  );
+                if (stillPending) setReplays({});
+                else {
+                  setEditingProposalId(null);
+                  setEditedPolicy(null);
+                }
+              }
             }
           } catch {
             // Keep conflict notice visible.
@@ -566,8 +586,7 @@ export function InboxLearningPanel({
           const isEditing =
             editingProposalId === proposal.id && editedPolicy !== null;
           const snoozeDays = snoozeDaysById[proposal.id] ?? 7;
-          const canDecide =
-            proposal.status === 'pending' || proposal.status === 'snoozed';
+          const canDecide = proposal.status === 'pending';
           const canRollback =
             proposal.status === 'accepted' &&
             proposal.kind !== 'experience_candidate';
@@ -833,7 +852,10 @@ export function InboxLearningPanel({
                               });
                             }
                           },
-                          { refreshOnConflict: true },
+                          {
+                            refreshOnConflict: true,
+                            preserveEditOnConflict: true,
+                          },
                         )
                       }
                     >
@@ -907,7 +929,9 @@ export function InboxLearningPanel({
                               {
                                 settingsRevision: view.revision,
                                 choice: 'accept',
-                                expectedReplayId: proposal.replaySummary.id!,
+                                expectedReplayId:
+                                  detailedReplay?.id ??
+                                  proposal.replaySummary.id!,
                               },
                               signal,
                             );
