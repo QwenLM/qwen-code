@@ -824,4 +824,92 @@ describe('remember memory helper', () => {
     expect(systemPrompt).not.toContain('## Memory types');
     expect(systemPrompt).not.toContain('## Do not save');
   });
+
+  it('denies direct writes to project and user MEMORY.md indexes', async () => {
+    const touched = projMem('note.md');
+    agentWrites([touched]);
+
+    await run('Remember me.');
+
+    for (const indexFile of [projMem('MEMORY.md'), userMem('MEMORY.md')]) {
+      for (const toolName of [ToolNames.WRITE_FILE, ToolNames.EDIT]) {
+        await expectDecision(toolName, indexFile, 'deny');
+        const pm = forkParams().config.getPermissionManager?.() as
+          | PermissionManager
+          | undefined;
+        expect(
+          pm?.findMatchingDenyRule({ toolName, filePath: indexFile }),
+        ).toContain('memory indexes are read-only');
+      }
+    }
+    await expectDecision(ToolNames.WRITE_FILE, touched, 'allow');
+  });
+
+  it('surfaces model, turn count, finishReason, failed tools, and sanitized finalText on remember_no_update', async () => {
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      model: 'qwen3.8-flash',
+      turns: 1,
+      finishReason: 'SAFETY',
+      failedToolCalls: [
+        {
+          name: ToolNames.WRITE_FILE,
+          error:
+            '\u001b[31mManagedAutoMemory(write_file: memory indexes are read-only)\u001b[0m',
+        },
+      ],
+      filesTouched: [projMem('MEMORY.md')],
+      filesWritten: [],
+      finalText: 'Request refused\n\tby gateway\u001b[33m policy\u001b[0m.',
+    } satisfies ForkedAgentResult);
+
+    let thrown: (Error & { code?: string }) | undefined;
+    try {
+      await run('Remember this.', 'project');
+    } catch (err) {
+      thrown = err as Error & { code?: string };
+    }
+
+    expect(thrown?.code).toBe('remember_no_update');
+    expect(thrown?.message).toContain(
+      'Remember agent did not update any memory',
+    );
+    expect(thrown?.message).toContain('model=qwen3.8-flash');
+    expect(thrown?.message).toContain('turns=1');
+    expect(thrown?.message).toContain('finishReason=SAFETY');
+    expect(thrown?.message).toContain(
+      'failedTools=[write_file: ManagedAutoMemory(write_file: memory indexes are read-only)]',
+    );
+    expect(thrown?.message).toContain(
+      'finalText="Request refused by gateway policy."',
+    );
+    expect(thrown?.message).not.toContain('\u001b[');
+  });
+
+  it('records indexOnlyWrite=true and truncates long finalText cleanly on remember_no_update', async () => {
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      model: 'qwen3.8-flash',
+      turns: 2,
+      finishReason: 'STOP',
+      filesTouched: [projMem('MEMORY.md')],
+      filesWritten: [projMem('MEMORY.md')],
+      finalText: 'x'.repeat(400),
+    } satisfies ForkedAgentResult);
+
+    let thrown: (Error & { code?: string }) | undefined;
+    try {
+      await run('Remember this.', 'project');
+    } catch (err) {
+      thrown = err as Error & { code?: string };
+    }
+
+    expect(thrown?.code).toBe('remember_no_update');
+    expect(thrown?.message).toContain('indexOnlyWrite=true');
+    expect(thrown?.message).toContain('model=qwen3.8-flash');
+    expect(thrown?.message).toContain('turns=2');
+    expect(thrown?.message).toContain('finishReason=STOP');
+    expect(thrown?.message).toContain(`${'x'.repeat(200)}…`);
+    expect(thrown?.message).not.toContain('x'.repeat(201));
+  });
 });
