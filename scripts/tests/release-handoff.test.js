@@ -51,7 +51,7 @@ it.skipIf(process.platform === 'win32').each([
     directories.push(root);
     const step = parse(
       readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
-    ).jobs['release-sdk'].steps.find(
+    ).jobs.build.steps.find(
       (step) => step.name === 'Run SDK Integration Tests',
     );
     const commands = {
@@ -117,7 +117,7 @@ it.skipIf(process.platform === 'win32').each(['', 'false', 'docker'])(
     const workflow = parse(
       readFileSync('.github/workflows/release-sdk.yml', 'utf8'),
     );
-    const steps = workflow.jobs['release-sdk'].steps;
+    const steps = workflow.jobs.build.steps;
     const step = steps.find(
       (entry) => entry.name === 'Run SDK Integration Tests',
     );

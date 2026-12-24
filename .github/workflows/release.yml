@@ -38,6 +38,11 @@ on:
         required: false
         type: 'boolean'
         default: false
+      force_rebuild_managed_runtime:
+        description: 'Force a fresh Managed runtime Java build instead of reusing a verified published runtime on pure TypeScript releases.'
+        required: false
+        type: 'boolean'
+        default: false
 
 concurrency:
   # Serialize scheduled releases; manual runs remain independent.
@@ -67,6 +72,10 @@ jobs:
       is_nightly: '${{ steps.vars.outputs.is_nightly }}'
       is_preview: '${{ steps.vars.outputs.is_preview }}'
       is_dry_run: '${{ steps.vars.outputs.is_dry_run }}'
+      managed_runtime_reuse_version: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_version }}'
+      managed_runtime_reuse_sha256: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_sha256 }}'
+      managed_runtime_reuse_size: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_size }}'
+      managed_runtime_reuse_input_key: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_input_key }}'
 
     steps:
       - &restore_release_workspace
@@ -252,6 +261,20 @@ jobs:
           IS_PREVIEW: '${{ steps.vars.outputs.is_preview }}'
           MANUAL_VERSION: '${{ inputs.version }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh resolve-version'
+
+      - name: 'Resolve reusable Managed runtime'
+        id: 'managed_runtime_reuse'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: '${{ github.token }}'
+          RELEASE_SHA: '${{ steps.source.outputs.release_sha }}'
+          NPM_TAG: '${{ steps.version.outputs.NPM_TAG }}'
+          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_VERSION: '${{ steps.version.outputs.RELEASE_VERSION }}'
+          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
+          VERIFY_OSS_CHANNEL: "${{ github.repository == 'QwenLM/qwen-code' }}"
+          FORCE_REBUILD_MANAGED_RUNTIME: "${{ github.event.inputs.force_rebuild_managed_runtime == 'true' }}"
+        run: '.release-workflow/.github/scripts/run-release-step.sh resolve-managed-runtime-reuse'
 
   quality_static:
     name: 'Quality Checks (Static)'
@@ -702,12 +725,15 @@ jobs:
     runs-on: 'ubuntu-latest'
     timeout-minutes: 45
     needs: 'prepare'
+    if: "${{ needs.prepare.outputs.managed_runtime_reuse_version == '' }}"
     permissions:
       contents: 'read'
     outputs:
       has_runtime: '${{ steps.build.outputs.has_runtime }}'
       artifact_id: '${{ steps.upload.outputs.artifact-id }}'
       asset_sha256: '${{ steps.build.outputs.asset_sha256 }}'
+      asset_size: '${{ steps.build.outputs.asset_size }}'
+      input_key: '${{ steps.build.outputs.managed_runtime_input_key }}'
 
     steps:
       - name: 'Checkout'
@@ -769,13 +795,24 @@ jobs:
       ${{
         always() &&
         needs.prepare.result == 'success' &&
-        needs.build_managed_runtime.result == 'success' &&
         (
-          needs.build_managed_runtime.outputs.has_runtime == 'false' ||
           (
-            needs.build_managed_runtime.outputs.has_runtime == 'true' &&
-            needs.build_managed_runtime.outputs.artifact_id != '' &&
-            needs.build_managed_runtime.outputs.asset_sha256 != ''
+            needs.build_managed_runtime.result == 'success' &&
+            (
+              needs.build_managed_runtime.outputs.has_runtime == 'false' ||
+              (
+                needs.build_managed_runtime.outputs.has_runtime == 'true' &&
+                needs.build_managed_runtime.outputs.artifact_id != '' &&
+                needs.build_managed_runtime.outputs.asset_sha256 != ''
+              )
+            )
+          ) ||
+          (
+            needs.build_managed_runtime.result == 'skipped' &&
+            needs.prepare.outputs.managed_runtime_reuse_version != '' &&
+            needs.prepare.outputs.managed_runtime_reuse_sha256 != '' &&
+            needs.prepare.outputs.managed_runtime_reuse_size != '' &&
+            needs.prepare.outputs.managed_runtime_reuse_input_key != ''
           )
         ) &&
         (
@@ -923,6 +960,46 @@ jobs:
           QWEN_MACOS_HELPERS_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/run-release-step.sh apply-macos-helpers'
 
+      - name: 'Download Managed runtime artifact'
+        if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' }}"
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          artifact-ids: '${{ needs.build_managed_runtime.outputs.artifact_id }}'
+          merge-multiple: true
+          path: '${{ runner.temp }}/managed-runtime'
+
+      - name: 'Verify Managed runtime artifact'
+        if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' }}"
+        env:
+          RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
+          EXPECTED_SHA256: '${{ needs.build_managed_runtime.outputs.asset_sha256 }}'
+          MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
+        run: '.release-workflow/.github/scripts/run-release-step.sh verify-managed-runtime-artifact'
+
+      - name: 'Verify reused Managed runtime channels (pre-build)'
+        if: "${{ needs.prepare.outputs.managed_runtime_reuse_version != '' }}"
+        env:
+          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          REUSE_RUNTIME_SHA256: '${{ needs.prepare.outputs.managed_runtime_reuse_sha256 }}'
+          REUSE_RUNTIME_SIZE: '${{ needs.prepare.outputs.managed_runtime_reuse_size }}'
+          VERIFY_OSS_CHANNEL: "${{ github.repository == 'QwenLM/qwen-code' }}"
+          STREAM_JAR: 'true'
+          VERIFY_WAIT_SECONDS: '30'
+        run: '.release-workflow/.github/scripts/run-release-step.sh verify-managed-runtime-channels'
+
+      - name: 'Pin Managed runtime manifest'
+        if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' || needs.prepare.outputs.managed_runtime_reuse_version != '' }}"
+        env:
+          GITHUB_TOKEN: '${{ github.token }}'
+          RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
+          RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          RUNTIME_VERSION: "${{ needs.prepare.outputs.managed_runtime_reuse_version != '' && needs.prepare.outputs.managed_runtime_reuse_version || needs.prepare.outputs.release_version }}"
+          RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
+          RUNTIME_SIZE: "${{ needs.prepare.outputs.managed_runtime_reuse_size != '' && needs.prepare.outputs.managed_runtime_reuse_size || needs.build_managed_runtime.outputs.asset_size }}"
+        run: '.release-workflow/.github/scripts/run-release-step.sh pin-managed-runtime-manifest'
+
       - name: 'Build Bundle and Prepare Package'
         env:
           QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
@@ -932,6 +1009,13 @@ jobs:
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
+
+      - name: 'Verify pinned Managed runtime manifest'
+        if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' || needs.prepare.outputs.managed_runtime_reuse_version != '' }}"
+        env:
+          RUNTIME_VERSION: "${{ needs.prepare.outputs.managed_runtime_reuse_version != '' && needs.prepare.outputs.managed_runtime_reuse_version || needs.prepare.outputs.release_version }}"
+          RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
+        run: '.release-workflow/.github/scripts/run-release-step.sh verify-pinned-managed-runtime-manifest'
 
       - name: 'Build Standalone Archives'
         env:
@@ -953,22 +1037,6 @@ jobs:
 
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
-
-      - name: 'Download Managed runtime artifact'
-        if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' }}"
-        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
-        with:
-          artifact-ids: '${{ needs.build_managed_runtime.outputs.artifact_id }}'
-          merge-multiple: true
-          path: '${{ runner.temp }}/managed-runtime'
-
-      - name: 'Verify Managed runtime artifact'
-        if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' }}"
-        env:
-          RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
-          EXPECTED_SHA256: '${{ needs.build_managed_runtime.outputs.asset_sha256 }}'
-          MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
-        run: '.release-workflow/.github/scripts/run-release-step.sh verify-managed-runtime-artifact'
 
       - name: 'Authenticate to Aliyun via OIDC for export renderer'
         if: &renderer_upload_if |-
@@ -1024,7 +1092,8 @@ jobs:
         if: |-
           ${{ needs.prepare.outputs.is_dry_run == 'false' }}
         env:
-          GITHUB_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT required: github.token hits fail-closed 403s on POST /releases (#18496, #22263); drafts do not emit release: published.
+          GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_BRANCH: "${{ format('release/{0}', needs.prepare.outputs.release_tag) }}"
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
@@ -1032,8 +1101,11 @@ jobs:
           PREVIOUS_RELEASE_TAG: '${{ needs.prepare.outputs.previous_release_tag }}'
           IS_NIGHTLY: '${{ needs.prepare.outputs.is_nightly }}'
           IS_PREVIEW: '${{ needs.prepare.outputs.is_preview }}'
-          HAS_MANAGED_RUNTIME: '${{ needs.build_managed_runtime.outputs.has_runtime }}'
+          HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          MANAGED_RUNTIME_INPUT_KEY: "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}"
+          MANAGED_RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh stage-github-release-draft'
 
       - name: 'Publish npm packages'
@@ -1062,19 +1134,26 @@ jobs:
           RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
           DRAFT_RELEASE_ID: '${{ steps.stage_github_release_draft.outputs.draft_release_id }}'
           DRAFT_MANIFEST_SHA256: '${{ steps.stage_github_release_draft.outputs.draft_manifest_sha256 }}'
-          HAS_MANAGED_RUNTIME: '${{ needs.build_managed_runtime.outputs.has_runtime }}'
+          HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          MANAGED_RUNTIME_INPUT_KEY: "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}"
+          MANAGED_RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh create-github-release'
 
       - name: 'Verify Managed runtime public download channels'
         if: |-
-          ${{ needs.prepare.outputs.is_dry_run == 'false' && needs.build_managed_runtime.outputs.has_runtime == 'true' }}
+          ${{ needs.prepare.outputs.is_dry_run == 'false' && (needs.build_managed_runtime.outputs.has_runtime == 'true' || needs.prepare.outputs.managed_runtime_reuse_version != '') }}
         env:
           ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          REUSE_RUNTIME_SHA256: '${{ needs.prepare.outputs.managed_runtime_reuse_sha256 }}'
+          REUSE_RUNTIME_SIZE: '${{ needs.prepare.outputs.managed_runtime_reuse_size }}'
           VERIFY_OSS_CHANNEL: "${{ github.repository == 'QwenLM/qwen-code' }}"
+          STREAM_JAR: 'true'
         run: '.release-workflow/.github/scripts/run-release-step.sh verify-managed-runtime-channels'
 
       - name: 'Trigger ECS runner qwen update'

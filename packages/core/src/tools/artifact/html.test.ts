@@ -6,6 +6,8 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  ARTIFACT_HOST_CSP_HEADER,
+  ARTIFACT_META_CSP,
   MAX_ARTIFACT_BYTES,
   sanitizeArtifactTitle,
   validateSelfContained,
@@ -162,15 +164,64 @@ describe('artifact html helpers', () => {
       expect(html).toContain('viewport');
     });
 
-    it('adds a CSP that blocks network egress', () => {
+    it.each([
+      '<p>Hi</p>',
+      '<html><body>Hi</body></html>',
+      '<head><title>Hi</title></head>',
+    ])('keeps the published header stable on reimport of %s', (input) => {
+      const html = wrapArtifactHtml(input, 'Report');
+      expect(wrapArtifactHtml(html, 'Report')).toBe(html);
+    });
+
+    it.each([895, 900])(
+      'keeps a generated head after a %i-byte preamble stable on reimport',
+      (length) => {
+        const prefix = '<!doctype html><html><!--';
+        const preamble = prefix.padEnd(length - '-->'.length, 'x') + '-->';
+        const html = wrapArtifactHtml(
+          preamble + '<body>Report</body></html>',
+          'Report',
+        );
+        expect(html.startsWith(preamble + '<head>')).toBe(true);
+        expect(html).toContain(ARTIFACT_META_CSP);
+        expect(wrapArtifactHtml(html, 'Report')).toBe(html);
+      },
+    );
+
+    it('still inserts the policy before a script when a later tag matches', () => {
+      const policy = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`;
+      const html = wrapArtifactHtml(
+        `<head><script>run()</script>
+<meta charset="utf-8">
+${policy}</head>`,
+        'Report',
+      );
+      expect(html.indexOf(policy)).toBeGreaterThan(0);
+      expect(html.indexOf(policy)).toBeLessThan(html.indexOf('<script>'));
+    });
+
+    it('adds a meta-enforceable CSP that blocks network egress without ignored directives', () => {
       const html = wrapArtifactHtml('<p>x</p>', 'My Page');
-      expect(html).toContain('Content-Security-Policy');
-      expect(html).toContain("connect-src 'none'");
+      expect(html).toContain(
+        `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_META_CSP}">`,
+      );
       expect(html).toContain("default-src 'none'");
+      expect(html).toContain("script-src 'unsafe-inline'");
+      expect(html).toContain("style-src 'unsafe-inline'");
+      expect(html).toContain('img-src data:');
+      expect(html).toContain('font-src data:');
+      expect(html).toContain('media-src data:');
+      expect(html).toContain("connect-src 'none'");
       expect(html).toContain("form-action 'none'");
       expect(html).toContain("base-uri 'none'");
-      expect(html).toContain("frame-ancestors 'none'");
-      expect(html).toContain('sandbox allow-scripts');
+      expect(html).not.toContain('frame-ancestors');
+      expect(html).not.toContain('sandbox');
+    });
+
+    it('keeps hosting-only framing and sandbox directives separate from the meta policy', () => {
+      expect(ARTIFACT_HOST_CSP_HEADER).toContain(ARTIFACT_META_CSP);
+      expect(ARTIFACT_HOST_CSP_HEADER).toContain("frame-ancestors 'none'");
+      expect(ARTIFACT_HOST_CSP_HEADER).toContain('sandbox allow-scripts');
     });
 
     it('escapes the title', () => {
@@ -228,6 +279,7 @@ describe('artifact html helpers', () => {
 
     it.each([
       '<!doctype html><html><body><p>Hi</p></body></html>',
+      '<!doctype html><html><script>const x = 1;</script><body><p>Hi</p></body></html>',
       '<html><body><p>Hi</p></body></html>',
       '<body><p>Hi</p></body>',
       '<!doctype html><p>Hi</p>',
@@ -245,6 +297,11 @@ describe('artifact html helpers', () => {
         expect(html.indexOf('Content-Security-Policy')).toBeLessThan(
           html.indexOf('<p>Hi</p>'),
         );
+        if (doc.includes('<script>')) {
+          expect(html.indexOf('Content-Security-Policy')).toBeLessThan(
+            html.indexOf('<script>'),
+          );
+        }
       },
     );
 

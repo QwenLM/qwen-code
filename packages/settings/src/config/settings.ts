@@ -264,7 +264,11 @@ export interface SettingsFile {
 }
 
 const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
-const REMOVED_EXPERIMENTAL_SETTINGS = ['unifiedAgentLoop', 'eventBusAgentLoop'];
+const REMOVED_EXPERIMENTAL_SETTINGS = {
+  unifiedAgentLoop: 'the agent loop can no longer be switched',
+  eventBusAgentLoop: 'the agent loop can no longer be switched',
+  todoStopGuard: 'the Todo Stop Guard no longer exists',
+};
 
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
@@ -318,10 +322,10 @@ function getSettingsFileKeyWarnings(
   }
 
   const experimental = settings['experimental'];
-  for (const key of REMOVED_EXPERIMENTAL_SETTINGS) {
+  for (const [key, reason] of Object.entries(REMOVED_EXPERIMENTAL_SETTINGS)) {
     if (isPlainObject(experimental) && experimental[key] !== undefined) {
       warnings.push(
-        `Warning: Setting 'experimental.${key}' was removed (the agent loop can no longer be switched) and will be ignored in ${settingsFilePath}.`,
+        `Warning: Setting 'experimental.${key}' was removed (${reason}) and will be ignored in ${settingsFilePath}.`,
       );
     }
   }
@@ -988,12 +992,15 @@ export class LoadedSettings {
   ): void {
     const dirtyScopes = new Set<SettingScope>();
     const prunedWrites = new Set<string>();
+    const updatesByScope = new Map<SettingScope, Record<string, unknown>>();
     for (const write of writes) {
       const value =
         write.key === 'model.name' && typeof write.value === 'string'
           ? stripRuntimeSnapshotPrefix(write.value)
           : write.value;
       const settingsFile = this.forScope(write.scope);
+      const updates = updatesByScope.get(write.scope) ?? {};
+      updatesByScope.set(write.scope, updates);
       if (value === undefined) {
         deleteNestedPropertySafe(settingsFile.settings, write.key, {
           pruneEmptyParents: true,
@@ -1010,12 +1017,14 @@ export class LoadedSettings {
             write.key,
             undefined,
           );
+          setNestedPropertySafe(updates, write.key, undefined);
           prunedWrites.add(`${write.scope}\0${write.key}`);
           dirtyScopes.add(write.scope);
         }
       } else {
         setNestedPropertySafe(settingsFile.settings, write.key, value);
         setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
+        setNestedPropertySafe(updates, write.key, value);
         dirtyScopes.add(write.scope);
       }
     }
@@ -1034,9 +1043,14 @@ export class LoadedSettings {
         )
           ? ['model', 'preferences']
           : undefined;
-        saveSettings(this.forScope(scope), undefined, replacePath, {
-          throwOnWriteFailure: true,
-        });
+        saveSettings(
+          this.forScope(scope),
+          updatesByScope.get(scope) ?? {},
+          replacePath,
+          {
+            throwOnWriteFailure: true,
+          },
+        );
       } catch (err) {
         for (const uncommittedScope of scopeList.slice(i)) {
           this.reloadScopeFromDisk(uncommittedScope);
@@ -1343,9 +1357,11 @@ export function readSettingsSnapshot(
     environment: Readonly<NodeJS.ProcessEnv>;
     workspaceTrusted: boolean;
     tolerateUnsupportedVersion?: boolean;
+    globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   },
 ): LoadedSettings {
-  const { environment, tolerateUnsupportedVersion } = options;
+  const { environment, tolerateUnsupportedVersion, globalLayersSnapshot } =
+    options;
   if (typeof environment !== 'object' || environment === null) {
     throw new TypeError('A settings snapshot needs an environment.');
   }
@@ -1357,7 +1373,7 @@ export function readSettingsSnapshot(
       skipWorkspaceSettings: !options.workspaceTrusted,
       workspaceTrusted: options.workspaceTrusted,
     },
-    { environment, tolerateUnsupportedVersion },
+    { environment, tolerateUnsupportedVersion, globalLayersSnapshot },
   );
 }
 
@@ -1828,15 +1844,16 @@ function readSettingsLayers(
   snapshotOf?: {
     readonly environment: Readonly<NodeJS.ProcessEnv>;
     readonly tolerateUnsupportedVersion?: boolean;
+    readonly globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   },
 ): LoadedSettings {
   // A snapshot reads through the given environment and writes nothing. Every
   // step below that writes a file or `process.env` must be skipped when
   // `snapshot` is set; the snapshot tests compare the whole tree to hold it.
   const snapshot = snapshotOf !== undefined;
-  const reusedGlobalSnapshot = !snapshot
-    ? opts.globalLayersSnapshot
-    : undefined;
+  const reusedGlobalSnapshot = snapshot
+    ? snapshotOf.globalLayersSnapshot
+    : opts.globalLayersSnapshot;
   const globalLayers =
     reusedGlobalSnapshot ?? readAndResolveGlobalLayers(snapshotOf);
   const operatorSandbox =

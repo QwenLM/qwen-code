@@ -3703,7 +3703,7 @@ describe('package scripts', () => {
       ['.github/workflows/release.yml', 'publish', 'Publish npm packages'],
       [
         '.github/workflows/release-sdk.yml',
-        'release-sdk',
+        'publish',
         'Publish @qwen-code/sdk',
       ],
       [
@@ -3838,7 +3838,7 @@ describe('package scripts', () => {
         'npm run test --workspace "${p}" --if-present -- --changed origin/main --passWithNoTests',
       );
       expect(verificationBody).toContain(
-        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh"',
+        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh" --tests)',
       );
       expect(verificationBody).toContain('pkg.scripts?.test');
       expect(verificationBody).toContain('!= *vitest*');

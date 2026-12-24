@@ -20,6 +20,12 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryReposit
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcPrWatchInjectionRepository;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedModelHealthQueries;
+import com.alibaba.qwen.code.managedagent.repository.ManagedModelHealthStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.managedagent.session.ManagedModelHealthService;
+import com.alibaba.qwen.code.managedagent.workspace.SshSessionWorktreeOperations;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
@@ -48,6 +54,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Controller;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 
 import java.net.URI;
@@ -128,8 +135,17 @@ import java.util.Optional;
         })
 public class ManagedAgentConfiguration {
     @Bean
-    public WorktreeFiles managedWorktreeFiles() {
-        return new LocalWorktreeFiles();
+    public WorktreeFiles managedWorktreeFiles(
+            ObjectProvider<SshSessionWorktreeOperations> sshWorktrees) {
+        SshSessionWorktreeOperations operations = sshWorktrees.getIfAvailable();
+        if (operations == null) {
+            return new LocalWorktreeFiles();
+        }
+        return new LocalWorktreeFiles((plan, savedIdentity) ->
+                TransactionSynchronizationManager.isActualTransactionActive()
+                        ? LocalWorktreeFiles.verifyRemoteIdentity(savedIdentity)
+                        : operations.verify(SessionWorktreeStore.storageBinding(plan), plan,
+                                savedIdentity));
     }
 
     @Bean
@@ -207,6 +223,19 @@ public class ManagedAgentConfiguration {
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         return new JdbcPrWatchInjectionRepository(jdbc, manager);
+    }
+
+    @Bean
+    public ManagedModelHealthStore managedModelHealthStore(
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+        return new ManagedModelHealthQueries(jdbc);
+    }
+
+    @Bean
+    public ManagedModelHealthService managedModelHealthService(
+            ManagedModelHealthStore store,
+            ManagedWorkspaceRegistry workspaces) {
+        return new ManagedModelHealthService(store, workspaces);
     }
 
     @Bean

@@ -86,7 +86,17 @@ export async function handleAutoUpdate(
     installationInfo.standaloneDir &&
     isAutoUpdateEnabled
   ) {
-    performStandaloneUpdate(installationInfo.standaloneDir, info.update.latest)
+    (info.update.releaseTag
+      ? performStandaloneUpdate(
+          installationInfo.standaloneDir,
+          info.update.latest,
+          { releaseTag: info.update.releaseTag },
+        )
+      : performStandaloneUpdate(
+          installationInfo.standaloneDir,
+          info.update.latest,
+        )
+    )
       .then((result) => {
         const message =
           result === 'deferred'

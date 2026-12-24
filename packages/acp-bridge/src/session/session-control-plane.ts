@@ -5,6 +5,7 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { privateThreads } from './private-restricted-thread.js';
 import { hydrateRestoredTitle } from './session-title-hydration.js';
 import {
   applyOptimisticInitialTitle,
@@ -172,6 +173,7 @@ import {
   STATUS_SCHEMA_VERSION,
   type BridgeModRowAnswer,
   type ServeSessionAgentsStatus,
+  type ServeSessionTeamStatus,
   type ServeSessionAgentTrace,
   type ServeSessionStatsStatus,
   type ServeSessionContextStatus,
@@ -185,6 +187,14 @@ import {
   type ServeWorkspaceMcpToolsStatus,
   type ServeWorkspaceSkillsRefreshResult,
 } from '../status.js';
+import {
+  GENERATED_UI_STATE_GET_METHOD,
+  GENERATED_UI_STATE_SET_METHOD,
+  MCP_APP_METHODS,
+  PERMISSIONS_SET_RULES_METHOD,
+  SESSION_LOAD_UPDATES_METHOD,
+  SESSION_SOURCES_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
@@ -2125,6 +2135,7 @@ function appendPromptLedgerBestEffort(
 function promptLedgerTerminalRecord(
   pendingEntry: PendingPromptEntry,
   terminal: PromptTerminal,
+  awaitingUserInput?: boolean,
 ): PromptLedgerTerminalRecord {
   const at = Date.now();
   if (terminal.kind === 'complete') {
@@ -2155,6 +2166,7 @@ function promptLedgerTerminalRecord(
     promptId: pendingEntry.promptId,
     terminal: 'error',
     ...(normalized.code !== undefined ? { code: normalized.code } : {}),
+    ...(awaitingUserInput ? { awaitingUserInput: true } : {}),
     at,
   };
 }
@@ -2172,6 +2184,7 @@ function publishPromptTerminal(
   entry: SessionEntry,
   pendingEntry: PendingPromptEntry,
   terminal: PromptTerminal,
+  awaitingUserInput?: boolean,
 ): void {
   if (pendingEntry.terminalPublished) {
     // Dedup here is the designed steady state, not an anomaly: deadline
@@ -2187,7 +2200,7 @@ function publishPromptTerminal(
   clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
-    promptLedgerTerminalRecord(pendingEntry, terminal),
+    promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
   );
   rememberTerminalTurnStatus(entry, pendingEntry, terminal);
   const originatorClientId = pendingEntry.originatorClientId;
@@ -2269,12 +2282,15 @@ function flushPromptTerminals(
   entry: SessionEntry,
   code: string,
   message: string,
+  awaitingUserInput?: boolean,
 ): void {
   for (const pending of [...entry.pendingPromptList]) {
-    publishPromptTerminal(entry, pending, {
-      kind: 'error',
-      err: { code, message },
-    });
+    publishPromptTerminal(
+      entry,
+      pending,
+      { kind: 'error', err: { code, message } },
+      awaitingUserInput,
+    );
     try {
       pending.abortController.abort(
         new DOMException('Prompt aborted', 'AbortError'),
@@ -4253,7 +4269,7 @@ export function createSessionControlPlane(
     params: Record<string, unknown> | undefined,
   ): WorkspaceChange | undefined {
     switch (method) {
-      case 'qwen/permissions/setRules':
+      case PERMISSIONS_SET_RULES_METHOD:
         return {
           kind: 'permissions',
           tightening: true,
@@ -4760,6 +4776,17 @@ export function createSessionControlPlane(
         const sessionEntry = byId.get(sessionId);
         if (!sessionEntry) return new Set<string>();
         return new Set(sessionEntry.clientIds.keys());
+      },
+      onPromptAwaitingUserInput: (sessionId, promptId, pending) => {
+        const s = byId.get(sessionId);
+        if (!s || s.activePromptId !== promptId) return;
+        s.promptLedger?.appendEntrySync?.(sessionId, {
+          v: 1,
+          kind: 'awaiting_user_input',
+          promptId,
+          pending,
+          at: Date.now(),
+        });
       },
     },
   );
@@ -5394,13 +5421,13 @@ export function createSessionControlPlane(
     for (const sid of sessions) {
       const sessEntry = byId.get(sid);
       if (!sessEntry) continue;
+      const hadPendingPermission = sessEntry.pendingPermissionIds.size > 0;
       cancelPendingForSession(sid);
-      // DAEMON-002/005: every still-pending prompt owes its formal
-      // terminal before the bus closes below.
       flushPromptTerminals(
         sessEntry,
         'channel_closed',
         'agent channel exited before the prompt completed',
+        hadPendingPermission,
       );
       try {
         sessEntry.events.publish({
@@ -7088,6 +7115,7 @@ export function createSessionControlPlane(
       language: string;
       syncOutputLanguage: boolean;
       scope?: 'workspace';
+      outputOnly?: boolean;
     },
   ): Promise<{ language: string; sessions: number; failed: number }> => {
     const response = statusCache.withChannelContextMutation(info, () =>
@@ -7097,6 +7125,7 @@ export function createSessionControlPlane(
             language: params.language,
             syncOutputLanguage: params.syncOutputLanguage,
             ...(params.scope ? { scope: params.scope } : {}),
+            ...(params.outputOnly ? { outputOnly: true } : {}),
           }),
           getChannelClosedReject(info),
         ),
@@ -7606,6 +7635,7 @@ export function createSessionControlPlane(
       artifacts: new SessionArtifactStore({
         sessionId,
         workspaceCwd,
+        videoOutputCwd: () => entry.effectiveCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
         ...(opts.resolveWorktreeRoot !== undefined
@@ -10969,7 +10999,27 @@ export function createSessionControlPlane(
     onDiagnosticLine: opts.onDiagnosticLine,
   };
 
+  const isolated = privateThreads({
+    workspace: boundWorkspace,
+    assertOpen: assertFreshSessionAdmissionOpen,
+    emit: emitSessionLifecycle,
+    markChanged: liveSummary.markChanged,
+    touchActivity: () => (lastActivityTimestamp = Date.now()),
+    reservations: inFlightSessionIdReservations,
+    capacity: () => capacityEviction.tryReserveSlotSync(),
+    admission: createLazyFreshSessionAdmission,
+    check(sessionId) {
+      retirementLedger?.assertOpen(sessionId);
+      if (
+        executionEngines ||
+        bridgeApi.hasSessionOrPendingRegistration(sessionId)
+      ) {
+        throw new Error('Private session unavailable');
+      }
+    },
+  });
   const bridgeApi: AcpSessionBridge = {
+    reservePrivateSession: isolated.reserve,
     // Derived once from the frozen overrides and the configured channel
     // factory; immutable for the bridge's lifetime.
     mandatoryLeaseAttested,
@@ -11020,7 +11070,8 @@ export function createSessionControlPlane(
           maxSessionsPerChild:
             maxSessionsPerChild === Infinity ? null : maxSessionsPerChild,
         },
-        sessionCount: byId.size,
+        sessionCount: byId.size + isolated.live.size,
+        privateSessionCount: isolated.live.size,
         pendingPermissionCount: permissionMediator.pendingCount,
         channelLive: liveChannelInfos().length > 0,
         liveChannelCount: liveChannelInfos().length,
@@ -11074,7 +11125,7 @@ export function createSessionControlPlane(
     },
 
     get sessionCount() {
-      return byId.size;
+      return byId.size + isolated.live.size;
     },
 
     get pendingPromptTotal() {
@@ -11099,10 +11150,11 @@ export function createSessionControlPlane(
     refreshChildResource,
 
     get activePromptCount() {
-      return activePromptCounter;
+      return activePromptCounter + isolated.activeCount();
     },
 
     get activeWork() {
+      if (isolated.activeCount() > 0) return true;
       for (const entry of byId.values()) {
         if (entryHasActiveWork(entry)) return true;
       }
@@ -11118,9 +11170,10 @@ export function createSessionControlPlane(
      * were unreported aggregate to `partial`. Counts compose; grades do not.
      */
     get activeWorkCoverage() {
-      let covered = 0;
+      const privateLive = isolated.live.size;
+      let covered = privateLive;
       let onNegotiatedChannel = 0;
-      let total = 0;
+      let total = privateLive;
       let oldestCoveredReportAt: number | null = null;
       for (const entry of byId.values()) {
         total++;
@@ -11197,6 +11250,7 @@ export function createSessionControlPlane(
         ) ||
         releasingQuarantines.size > 0;
       const reservedWork =
+        isolated.activeCount() > 0 ||
         harness.runtimeOperationReservations > 0 ||
         inFlightSpawns.size > 0 ||
         inFlightRestores.size > 0 ||
@@ -13438,7 +13492,7 @@ export function createSessionControlPlane(
                 // Let the child release the target writer before restore, even
                 // if copying sources exceeds the normal request timeout.
                 const copied = (await raceLongLived(
-                  entry.connection.extMethod('qwen/session/sources/copy', {
+                  entry.connection.extMethod(SESSION_SOURCES_METHODS.copy, {
                     sessionId,
                     targetSessionId: result.newSessionId,
                     targetCwd: boundWorkspace,
@@ -14521,7 +14575,7 @@ export function createSessionControlPlane(
     async getSessionSources(sessionId, context) {
       resolveSessionSourcesEntry(sessionId, context?.clientId, false);
       return statusCache.read(sessionId, 'sources', () =>
-        requestSessionSources(sessionId, 'qwen/session/sources/list'),
+        requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list),
       );
     },
 
@@ -14545,14 +14599,14 @@ export function createSessionControlPlane(
           });
         }
       }
-      return requestSessionSources(sessionId, 'qwen/session/sources/upsert', {
+      return requestSessionSources(sessionId, SESSION_SOURCES_METHODS.upsert, {
         input: validated,
       });
     },
 
     async removeSessionSource(sessionId, sourceId, context) {
       resolveSessionSourcesEntry(sessionId, context.clientId, true);
-      return requestSessionSources(sessionId, 'qwen/session/sources/remove', {
+      return requestSessionSources(sessionId, SESSION_SOURCES_METHODS.remove, {
         sourceId,
       });
     },
@@ -14645,6 +14699,7 @@ export function createSessionControlPlane(
           out.push(toSessionSummary(entry));
         }
       }
+      for (const summary of isolated.live.values()) out.push(summary());
       return out;
     },
 
@@ -14655,6 +14710,8 @@ export function createSessionControlPlane(
     markSessionCatalogChanged,
 
     getSessionSummary(sessionId) {
+      const privateOwner = isolated.live.get(sessionId);
+      if (privateOwner) return privateOwner();
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       return toSessionSummary(entry);
@@ -15305,6 +15362,23 @@ export function createSessionControlPlane(
       );
     },
 
+    async getSessionTeamStatus(sessionId, opts) {
+      return requestSessionStatus<ServeSessionTeamStatus>(
+        sessionId,
+        SERVE_STATUS_EXT_METHODS.sessionTeam,
+        opts && (opts.teamName !== undefined || opts.createdAt !== undefined)
+          ? {
+              ...(opts.teamName !== undefined
+                ? { teamName: opts.teamName }
+                : {}),
+              ...(opts.createdAt !== undefined
+                ? { createdAt: opts.createdAt }
+                : {}),
+            }
+          : undefined,
+      );
+    },
+
     async getSessionAgentTrace(sessionId, rootAgentId) {
       return requestSessionStatus<ServeSessionAgentTrace>(
         sessionId,
@@ -15323,7 +15397,7 @@ export function createSessionControlPlane(
     async getGeneratedUiState(sessionId, cardId, context) {
       return requestGeneratedUiState(
         sessionId,
-        'qwen/session/generated-ui/state/get',
+        GENERATED_UI_STATE_GET_METHOD,
         { cardId },
         context.clientId,
       );
@@ -15332,7 +15406,7 @@ export function createSessionControlPlane(
     async setGeneratedUiState(sessionId, cardId, write, context) {
       return requestGeneratedUiState(
         sessionId,
-        'qwen/session/generated-ui/state/set',
+        GENERATED_UI_STATE_SET_METHOD,
         { cardId, baseRevision: write.baseRevision, value: write.value },
         context.clientId,
       );
@@ -15352,10 +15426,7 @@ export function createSessionControlPlane(
         calls.delete(callId);
         permissionMediator.cancelForPrompt(sessionId, callId);
         void entry.connection
-          .extMethod('qwen/session/mcp-app/cancel', {
-            sessionId,
-            callId,
-          })
+          .extMethod(MCP_APP_METHODS.cancel, { sessionId, callId })
           .catch(() => undefined);
       };
       calls.set(callId, { clientId, cancel });
@@ -15363,12 +15434,7 @@ export function createSessionControlPlane(
       try {
         return await requestSessionStatus<
           import('../bridgeTypes.js').BridgeMcpAppToolResult
-        >(
-          sessionId,
-          'qwen/session/mcp-app/call',
-          { ...request, callId },
-          300_000,
-        );
+        >(sessionId, MCP_APP_METHODS.call, { ...request, callId }, 300_000);
       } finally {
         signal.removeEventListener('abort', cancel);
         cancel();
@@ -15414,6 +15480,12 @@ export function createSessionControlPlane(
       return requestSessionTranscriptPage(req);
     },
 
+    async getCommittedSessionArtifacts(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return entry.artifacts.listRestored();
+    },
+
     async flushSessionTranscript(sessionId) {
       await requestSessionTranscriptPageViaChannel({
         sessionId,
@@ -15436,6 +15508,23 @@ export function createSessionControlPlane(
         SERVE_CONTROL_EXT_METHODS.sessionTaskCancel,
         { taskId, taskKind, ...(source ? { source } : {}) },
       );
+    },
+
+    async retryVideoDownload(sessionId, taskId, context) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      resolveTrustedClientId(entry, context?.clientId);
+      assertSessionResetNotPending(sessionId);
+      const release = beginSideRequest(entry);
+      try {
+        return await requestSessionStatus<{ retried: boolean }>(
+          sessionId,
+          SERVE_CONTROL_EXT_METHODS.retryVideoDownload,
+          { taskId },
+        );
+      } finally {
+        release();
+      }
     },
 
     async controlSessionWorkflowTask(
@@ -16118,7 +16207,7 @@ export function createSessionControlPlane(
     },
 
     async setUserLanguage(params) {
-      if (executionEngines) {
+      if (executionEngines && !params.outputOnly) {
         // A user write cannot clear a persisted workspace language override.
         const workspaceOverride =
           params.scope !== 'workspace' &&
@@ -16640,7 +16729,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (existing.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16665,7 +16758,11 @@ export function createSessionControlPlane(
             sameMedia &&
             (promoted.eventDetailMode ?? 'full') === eventDetailMode
           ) {
-            return { accepted: true, messageId: requestedMessageId };
+            return {
+              accepted: true,
+              messageId: requestedMessageId,
+              duplicate: true,
+            };
           }
           writeStderrLine(
             `[mid-turn] session=${JSON.stringify(entry.sessionId)} rejected promoted id ${JSON.stringify(requestedMessageId)}: text, content or mode mismatch`,
@@ -16673,10 +16770,18 @@ export function createSessionControlPlane(
           return { accepted: false };
         }
         if (entry.settledMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
         if (entry.promotedMidTurnMessageIds.includes(requestedMessageId)) {
-          return { accepted: true, messageId: requestedMessageId };
+          return {
+            accepted: true,
+            messageId: requestedMessageId,
+            duplicate: true,
+          };
         }
       }
       // Answer retries for daemon-owned ids before rejecting genuinely new
@@ -17437,7 +17542,7 @@ export function createSessionControlPlane(
         const replayStartEventId = entry.events.lastEventId;
         try {
           const replay = (await raceLongLived(
-            entry.connection.extMethod('qwen/session/loadUpdates', {
+            entry.connection.extMethod(SESSION_LOAD_UPDATES_METHOD, {
               sessionId,
             }),
             getTransportClosedReject(entry),
@@ -18615,6 +18720,7 @@ export function createSessionControlPlane(
       // attach target, missing any dying channel whose
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
+      void isolated.close();
       harness.cancelIdleTimer();
       sessionReaper.stop();
       const channels = Array.from(harness.values());
@@ -18654,6 +18760,7 @@ export function createSessionControlPlane(
         // entered the bridge.shutdown() phase fails fast instead of
         // spawning a child this teardown won't see.
         shuttingDown = true;
+        if (isolated.closing.size) await isolated.close();
         unregisterJournalGrowthSessionLimits?.();
         harness.cancelIdleTimer();
         sessionReaper.stop();
@@ -18676,7 +18783,10 @@ export function createSessionControlPlane(
         // `requestPermission` callers unwind. Each `forgetSession`
         // settles all matching pending as session_closed; the bridge's
         // per-entry index gets cleared alongside.
+        const awaitingInputIds = new Set<string>();
         for (const e of entries) {
+          if (e.pendingPermissionIds.size > 0)
+            awaitingInputIds.add(e.sessionId);
           permissionMediator.forgetSession(e.sessionId);
           e.pendingPermissionIds.clear();
           e.pendingInteractions.clear();
@@ -18700,7 +18810,12 @@ export function createSessionControlPlane(
           });
           // DAEMON-002/005: pending prompts owe their formal terminal
           // before the bus closes.
-          flushPromptTerminals(e, shutdownReason, promptMessage);
+          flushPromptTerminals(
+            e,
+            shutdownReason,
+            promptMessage,
+            awaitingInputIds.has(e.sessionId),
+          );
           try {
             e.events.publish({
               type: 'session_died',

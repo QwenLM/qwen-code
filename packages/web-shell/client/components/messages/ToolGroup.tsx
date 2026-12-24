@@ -1,3 +1,4 @@
+import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
 import {
   memo,
@@ -38,7 +39,12 @@ import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
-import { projectShellHistory, ShellHistory } from './ShellHistory';
+import {
+  hasCompactShellHistory,
+  projectShellHistory,
+  ShellHistory,
+  shellHistoryCompactContainerClass,
+} from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
@@ -136,6 +142,10 @@ import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
 import { getAutofixPrToolView } from './autofix-pr-tool';
 import { formatAutofixPrToolView } from './autofix-pr-tool-messages';
 import type { WebShellLanguage } from '../../i18n-language';
+import {
+  TeamOpenActionRow,
+  TeamOpenInlineButton,
+} from '../team/TeamOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -1970,6 +1980,13 @@ export const ToolLine = memo(function ToolLine({
           />
         </div>
       )}
+      {import.meta.env.MODE !== 'transcript' &&
+        tool.toolName.toLowerCase() === 'video_gen' && (
+          <InlineVideoTask
+            toolCallId={tool.callId}
+            receipt={extractText(tool)}
+          />
+        )}
       {!hideHeader && (
         <div
           className={`${styles.lineMain} ${interactive ? styles.lineExpandable : ''} ${mcpSummary?.phase === 'failed' ? styles.lineMainFailed : ''}`}
@@ -2041,6 +2058,11 @@ export const ToolLine = memo(function ToolLine({
           {import.meta.env.MODE !== 'transcript' && bgShell && (
             <BackgroundShellSummaryBadge tool={tool} />
           )}
+          <TeamOpenInlineButton
+            tool={tool}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
           {interactive && (
             <span
               className={
@@ -2311,7 +2333,10 @@ const ThoughtLineHeader = memo(function ThoughtLineHeader({
           {t(isStreaming ? 'thinking.running' : 'thinking.done')}
         </span>
       </button>
-      {(language === 'zh-CN' || language === 'zh-TW' || language === 'ar') &&
+      {(language === 'zh-CN' ||
+        language === 'zh-TW' ||
+        language === 'ar' ||
+        language === 'ja') &&
         translateContent !== undefined &&
         generateContent && (
           <ThinkingTranslateButton
@@ -2582,9 +2607,12 @@ export const ToolGroup = memo(function ToolGroup({
             generateContent={generateContent}
           />
         ));
+    const compactShellHistory =
+      import.meta.env.MODE !== 'transcript' &&
+      hasCompactShellHistory(history, showGroupContent);
     return (
       <div
-        className={`${styles.groupWrap}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
+        className={`${styles.groupWrap}${compactShellHistory ? ` ${shellHistoryCompactContainerClass}` : ''}${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
       >
         {singleTool && !compactToolLines && !documentMode && (
           <TrajectoryLink
@@ -2693,6 +2721,11 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        <TeamOpenActionRow
+          tools={tools}
+          workspaceCwd={workspaceCwd}
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
         {import.meta.env.MODE !== 'transcript' && history && (
           <ShellHistory
             history={history}

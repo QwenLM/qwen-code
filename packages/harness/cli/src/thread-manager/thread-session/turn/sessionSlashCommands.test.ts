@@ -32,6 +32,7 @@ import {
 } from '../../../../../core/src/test-utils/listed-model.js';
 import { createJpegBuffer } from '../../../../../core/src/test-utils/index.js';
 import * as pdf from '../../../../../core/src/utils/pdf.js';
+import { createMockConfig } from '../../../test-utils/mockConfig.js';
 
 const commandService = {
   getCommands: vi.fn(() => []),
@@ -292,6 +293,85 @@ describe('createSessionSlashHandler', () => {
     } as never);
     expect(result).toBe(false);
     expect(handleSlash).not.toHaveBeenCalled();
+  });
+
+  it('stores the full resolved name when a top-level directory contains spaces', async () => {
+    const handler = createSessionSlashHandler(makeConfig(), {});
+    handleSlash.mockResolvedValueOnce({
+      type: 'query',
+      content: 'Deploy',
+      isMeta: true,
+      skillActivation: {
+        skillName: 'web admin:deploy',
+        activationSource: 'slash_command',
+      },
+    });
+    const result = await handler('/web admin:deploy staging', [], [], [], {
+      signal: new AbortController().signal,
+    } as never);
+    const first = result && result.messages[0];
+    const metadata = first && first.type === 'user' && first.message.content;
+    expect(metadata).toContain(
+      '<command-name>/web admin:deploy</command-name>',
+    );
+    expect(metadata).toContain('<command-args>staging</command-args>');
+  });
+
+  it('tags slash skill body messages with invokedSkill and omits it when elided', async () => {
+    const config = createMockConfig({
+      getPermissionMode: () => 'default',
+      getSkillManager: () =>
+        ({
+          getSkill: (name: string) =>
+            name === 'review'
+              ? { location: '/project/.qoder/skills/review/SKILL.md' }
+              : null,
+        }) as ReturnType<Config['getSkillManager']>,
+    });
+    const handler = createSessionSlashHandler(config, {});
+    const meta = {
+      signal: new AbortController().signal,
+      promptId: 'p1',
+      userMessageUuid: 'u1',
+    } as never;
+
+    handleSlash.mockResolvedValueOnce({
+      type: 'query',
+      content: 'Base directory for this skill: /project/.qoder/skills/review\n\nBody',
+      isMeta: true,
+      commandInvocationId: 'inv-1',
+      skillActivation: {
+        skillName: 'review',
+        activationSource: 'slash_command',
+        bodyDedupHit: false,
+      },
+    });
+    const loaded = await handler('/review', [], [], [], meta);
+    expect(loaded).not.toBe(false);
+    if (loaded !== false) {
+      expect(loaded.messages[0]?.type === 'user' ? loaded.messages[0].invokedSkill : undefined).toBeUndefined();
+      expect(loaded.messages[1]?.type === 'user' ? loaded.messages[1].invokedSkill : undefined).toEqual({
+        name: 'review',
+        path: '/project/.qoder/skills/review/SKILL.md',
+      });
+    }
+
+    handleSlash.mockResolvedValueOnce({
+      type: 'query',
+      content: 'Skill /review is already loaded above; instructions unchanged.',
+      isMeta: true,
+      commandInvocationId: 'inv-2',
+      skillActivation: {
+        skillName: 'review',
+        activationSource: 'slash_command',
+        bodyDedupHit: true,
+      },
+    });
+    const elided = await handler('/review', [], [], [], meta);
+    expect(elided).not.toBe(false);
+    if (elided !== false) {
+      expect(elided.messages[1]?.type === 'user' ? elided.messages[1].invokedSkill : undefined).toBeUndefined();
+    }
   });
 });
 

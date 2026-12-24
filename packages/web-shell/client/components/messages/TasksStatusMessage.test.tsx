@@ -32,9 +32,11 @@ const {
   cancelTaskMock: vi.fn(),
   controlWorkflowTaskMock: vi.fn(),
 }));
+const retryVideoDownload = vi.fn();
 let retryHistorical: boolean | undefined = true;
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useActions: () => ({
+    retryVideoDownload,
     getTasks: getTasksMock,
     getWorkflowTasks: getWorkflowTasksMock,
     cancelTask: cancelTaskMock,
@@ -61,6 +63,7 @@ afterEach(() => {
     container.remove();
   }
   mounted.length = 0;
+  retryVideoDownload.mockReset();
   getTasksMock.mockReset();
   getWorkflowTasksMock.mockReset();
   cancelTaskMock.mockReset();
@@ -159,6 +162,7 @@ function renderPanel(
     syncSnapshot?: boolean;
     includeWorkflows?: boolean;
     taskView?: 'all' | 'workflow-active' | 'workflow-history';
+    videoTasks?: DaemonSessionWorkflowTasksStatus['videoTasks'];
     sessionId?: string;
     onTasksChange?: (snapshot: DaemonSessionWorkflowTasksStatus) => void;
     onWorkflowRunStarted?: () => void;
@@ -172,6 +176,7 @@ function renderPanel(
 ): HTMLElement {
   const snapshot: DaemonSessionWorkflowTasksStatus = {
     v: 1,
+    videoTasks: options.videoTasks,
     sessionId: options.sessionId ?? 'session-1',
     now: 10_000,
     tasks,
@@ -207,6 +212,57 @@ function renderPanel(
   });
   return container;
 }
+
+it('retries only the owned video download with no regular tasks', async () => {
+  retryVideoDownload.mockResolvedValue({ retried: true });
+  const task = {
+    sessionId: 'session-1',
+    taskId: 'vid_1',
+    toolCallId: 't1',
+    operation: 'text',
+    phase: 'download_failed' as const,
+    createdAt: 1,
+    outputs: [],
+    active: false,
+    canRetry: true,
+  };
+  const panel = renderPanel([], {
+    videoTasks: [
+      {
+        ...task,
+        phase: 'partial',
+        outputs: [
+          {
+            role: 'video',
+            state: 'registered',
+            workspacePath: 'generated-videos/exact.mp4',
+          },
+          { role: 'lastFrame', state: 'download_failed' },
+        ],
+      },
+      { ...task, sessionId: 'other', taskId: 'foreign' },
+    ],
+  });
+  const buttons = Array.from(panel.querySelectorAll('button')).filter(
+    (button) => button.textContent === 'Retry download',
+  );
+  expect(panel.textContent).toContain('Partial');
+  expect(panel.textContent).toContain('generated-videos/exact.mp4');
+  expect(buttons).toHaveLength(1);
+  await act(async () => buttons[0]!.click());
+  expect(retryVideoDownload).toHaveBeenCalledWith('session-1', 'vid_1');
+  const translated = renderPanel([], {
+    language: 'zh-CN',
+    renderMode: 'document',
+    videoTasks: [
+      { ...task, outputs: [{ role: 'lastFrame', state: 'unavailable' }] },
+    ],
+  });
+  expect(translated.textContent).toContain('下载失败');
+  expect(translated.textContent).toContain('尾帧 · 不可用');
+  expect(translated.textContent).not.toContain('重试下载');
+  expect(cancelTaskMock).not.toHaveBeenCalled();
+});
 
 it('keeps polling workflow tasks when an enabled panel opens empty', async () => {
   vi.useFakeTimers();
