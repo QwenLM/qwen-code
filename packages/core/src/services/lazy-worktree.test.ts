@@ -10,6 +10,8 @@ import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HookRunner } from '../hooks/hookRunner.js';
+import { HookEventName, HookType } from '../hooks/types.js';
 import { loadServerHierarchicalMemory } from '../memory/memoryDiscovery.js';
 import { FileDiscoveryService } from './fileDiscoveryService.js';
 import { GitWorktreeService, worktreeHasWork } from './gitWorktreeService.js';
@@ -53,6 +55,29 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(result.success).toBe(true);
     return result.worktree!.path;
   }
+  it('checks out before running a newly registered command that needs files', async () => {
+    const cwd = await create();
+    const runner = new HookRunner();
+    for (const requiresCheckout of [false, true]) {
+      const result = await runner.executeHook(
+        {
+          type: HookType.Command,
+          command: requiresCheckout ? 'test -f src/a' : 'test ! -e src/a',
+          requiresCheckout,
+        },
+        HookEventName.SessionStart,
+        {
+          cwd,
+          session_id: 'test',
+          transcript_path: '',
+          hook_event_name: HookEventName.SessionStart,
+          timestamp: new Date().toISOString(),
+        },
+      );
+      expect(result.success).toBe(true);
+      expect(await isLazyWorktree(cwd)).toBe(!requiresCheckout);
+    }
+  });
   it('keeps instructions, clean status and a pinned checkout across concurrent readers', async () => {
     const cwd = await create();
     expect((await fs.readdir(cwd)).sort()).toEqual(['.git', 'AGENTS.md']);

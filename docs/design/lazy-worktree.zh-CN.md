@@ -30,6 +30,12 @@ S16.1 仍要求 `sourceType: default`、无来源 ID、本地 Linux 主检出及
 
 新会话按会话 ID 在 `<runtime>/debug/daemon/daemon.log` 查 `lazy-worktree: git=`。`deferred:idle-husky` 要求 Husky 9.1.7 两个文件精确匹配且无 `.husky/post-checkout`；未知可执行钩子为 `eager:git-hook`。设置 `QWEN_DEBUG_LOG_FILE=1` 后，在 `<runtime>/debug/<sessionId>.txt` 查第二阶段的 `lazy-worktree: startup=`。`eager:startup-hook` 或 `eager:mcp-local-or-unknown` 会覆盖最初的延迟决定。工具事件不会豁免独立的 `SessionStart` 命令。Git 已完整检出时不再判断启动依赖。
 
+## S16.3：命令检出声明
+
+`requiresCheckout` 是每个命令钩子的可选布尔字段。`lazy-startup.ts` 仅在值为布尔 `false` 时移除这条命令的启动检出依赖。缺省保留 S16.2 行为，包括工具屏障。`true` 要求执行前完成检出，不一定要在首轮提示前完成。非法值和非命令钩子不能获得豁免。其他活跃钩子及集成仍独立判断。
+
+设置和编辑需保留这一调度声明。它不改变 v1 禁用键、事件时机、信任、审批或注册。声明 `false` 的命令必须容忍文件缺失和隔离 cwd 后续物化，不能依赖仓库内脚本。通过纯问答前的真实 `SessionStart` 标记、混合依赖以及来源分支前进后的首次工具进行验证。
+
 ## 验证和限制
 
 使用私有 Git 和独立 daemon。比较纯问答前后文件数、字节数，再验证首次读取、复用、主仓干净及主仓前进后仍读到固定内容。测试冲突、并发需求、重启及提前检出。范围是会话操作，不为外部程序提供虚拟文件系统。检出中崩溃可能需要人工恢复。不增加 UI 控件。

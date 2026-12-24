@@ -911,6 +911,16 @@ export class HookRunner {
     }
 
     try {
+      if (
+        hookConfig.type === HookType.Command &&
+        hookConfig.requiresCheckout === true
+      ) {
+        const { materializeLazyWorktree } = await import(
+          '../services/lazy-worktree.js'
+        );
+        await materializeLazyWorktree(input.cwd);
+        signal?.throwIfAborted();
+      }
       // Check if this is an async command hook
       if (this.isAsyncHook(hookConfig)) {
         // Awaited so a rejection lands in the catch below: executeHook never

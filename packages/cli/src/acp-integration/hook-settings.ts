@@ -19,6 +19,7 @@ export type QwenHookConfig = {
   timeout?: number;
   env?: Record<string, string>;
   async?: boolean;
+  requiresCheckout?: boolean;
   once?: boolean;
   if?: string;
   onFailure?: 'continue' | 'block';

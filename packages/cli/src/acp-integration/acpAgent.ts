@@ -2687,6 +2687,17 @@ function normalizeHookConfig(
     );
   }
   const config: QwenHookConfig = { type };
+  const requiresCheckout = input['requiresCheckout'];
+  if (requiresCheckout !== undefined) {
+    if (type === 'command' && typeof requiresCheckout === 'boolean') {
+      config.requiresCheckout = requiresCheckout;
+    } else if (configured === undefined) {
+      throw RequestError.invalidParams(
+        undefined,
+        'requiresCheckout must be a boolean on a command hook',
+      );
+    }
+  }
   if (type === 'command') {
     const command = input['command'];
     const args = input['args'];

@@ -10,6 +10,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import {
   HOOKS_CONFIG_FIELDS,
+  HookType,
   type HookDefinition,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookSettingsForConfig } from '@qwen-code/settings/config/hook-settings.js';
@@ -41,6 +42,8 @@ export function needsStartupHooks({
         if (!Array.isArray(definition?.hooks)) return true;
         for (const hook of definition.hooks) {
           if (!hook || typeof hook !== 'object') return true;
+          if (hook.type === HookType.Command && hook.requiresCheckout === false)
+            continue;
           if ('enabled' in hook && hook.enabled === false) continue;
           if (isHookDisabledByList(hook, event, definition.matcher, operator))
             continue;

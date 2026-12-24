@@ -64,6 +64,53 @@ describe('startup dependencies', () => {
       }),
     ).toBe(false);
   });
+  it('exempts only the declared command without changing its disable key', () => {
+    const light = { ...command, requiresCheckout: false };
+    expect(computeHookKey(light, 'SessionStart')).toBe(
+      computeHookKey(command, 'SessionStart'),
+    );
+    const lightweight = [{ hooks: [light] }];
+    expect(
+      needsStartupHooks({ userHooks: { SessionStart: lightweight } }),
+    ).toBe(false);
+    expect(
+      needsStartupHooks({
+        userHooks: { SessionStart: lightweight },
+        projectHooks: { SessionStart },
+      }),
+    ).toBe(true);
+    expect(
+      needsStartupHooks({
+        hooks: { SessionStart: [{ hooks: [light, command] }] },
+      }),
+    ).toBe(true);
+    expect(
+      needsStartupHooks({
+        hooks: {
+          PreToolUse: [{ hooks: [{ ...command, requiresCheckout: true }] }],
+        },
+      }),
+    ).toBe(false);
+  });
+  it.each([true, 'false', 0, null, {}])(
+    'keeps startup checkout for %j',
+    (value) => {
+      const hook = { ...command, requiresCheckout: value } as typeof command;
+      expect(
+        needsStartupHooks({ hooks: { SessionStart: [{ hooks: [hook] }] } }),
+      ).toBe(true);
+    },
+  );
+  it('ignores the declaration on HTTP hooks', () => {
+    const http = {
+      type: HookType.Http as const,
+      url: 'https://example.invalid',
+      requiresCheckout: false,
+    };
+    expect(
+      needsStartupHooks({ userHooks: { SessionStart: [{ hooks: [http] }] } }),
+    ).toBe(true);
+  });
   it('accepts only pure HTTP or SSE', () => {
     const httpUrl = 'https://example.invalid/mcp';
     expect(

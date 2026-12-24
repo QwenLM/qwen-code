@@ -30,6 +30,12 @@ Trusted file requests targeting the isolated path, managed Git mutations, branch
 
 For a new session, look for `lazy-worktree: git=` in `<runtime>/debug/daemon/daemon.log` by session ID. `deferred:idle-husky` requires the exact Husky 9.1.7 pair and no `.husky/post-checkout`; an unknown executable gives `eager:git-hook`. With `QWEN_DEBUG_LOG_FILE=1`, check `lazy-worktree: startup=` in `<runtime>/debug/<sessionId>.txt` for the second decision. `eager:startup-hook` or `eager:mcp-local-or-unknown` overrides initial deferral. A tool event does not exempt a separate `SessionStart` command. No startup decision is needed after an eager Git checkout.
 
+## S16.3: command checkout declaration
+
+`requiresCheckout` is an optional boolean on individual command hooks. In `lazy-startup.ts`, only literal `false` removes that command's startup dependency. Omission preserves S16.2, including the tool barrier. `true` requires a complete checkout before execution, not necessarily before the first prompt. Invalid values and non-command hooks never get an exemption. Other active hooks and integrations still decide independently.
+
+Keep this scheduling declaration through settings and edits. It does not change the v1 disable key, event timing, trust, approvals or registration. A command declaring `false` must tolerate missing files and the isolated cwd becoming populated later. It cannot require a repository script. Validate with a real `SessionStart` marker before Q&A, mixed dependencies, and a first tool after the source branch advances.
+
 ## Validation and limits
 
 Use private Git and an isolated daemon. Compare file counts and bytes before and after text-only Q&A, then verify first read, reuse, clean main workspace and pinned content after main advances. Test conflicts, concurrent demand, restart and eager fallback. Scope is session operations, not a virtual filesystem for external programs. A crash during checkout may need manual recovery. No new UI controls.
