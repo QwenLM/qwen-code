@@ -268,30 +268,24 @@ describe('session-artifact-deletion-scan', () => {
         transcriptPath,
         `${JSON.stringify(makeUserRecord(sessionId, projectDir, 'hello'))}\n`,
       );
-      const createReadStreamSpy = vi.spyOn(fs, 'createReadStream');
-
-      const result = await collectSessionArtifactSnapshotsForDeletion(
-        transcriptPath,
-        sessionId,
-        runtimeDir,
-      );
-
-      expect(result).toEqual([]);
-      expect(createReadStreamSpy).not.toHaveBeenCalled();
-    });
-
-    it('skips opening an unreadable transcript when artifacts/snapshots is absent', async () => {
       const unreadableDirPath = path.join(tmpDir, 'not-a-file');
       await fs.promises.mkdir(unreadableDirPath);
       const createReadStreamSpy = vi.spyOn(fs, 'createReadStream');
 
-      const result = await collectSessionArtifactSnapshotsForDeletion(
-        unreadableDirPath,
-        sessionId,
-        runtimeDir,
-      );
-
-      expect(result).toEqual([]);
+      await expect(
+        collectSessionArtifactSnapshotsForDeletion(
+          transcriptPath,
+          sessionId,
+          runtimeDir,
+        ),
+      ).resolves.toEqual([]);
+      await expect(
+        collectSessionArtifactSnapshotsForDeletion(
+          unreadableDirPath,
+          sessionId,
+          runtimeDir,
+        ),
+      ).resolves.toEqual([]);
       expect(createReadStreamSpy).not.toHaveBeenCalled();
     });
 
