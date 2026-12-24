@@ -23,6 +23,8 @@ export interface DaemonWorkspaceCapability {
   agentCollaborationEnabled?: boolean;
   /** Whether new sessions in this workspace can use Workflow. */
   workflowsEnabled?: boolean;
+  /** False when this workspace structurally cannot use Generated UI. */
+  generatedUiAvailable?: boolean;
   /** Whether this runtime can be removed without restarting the daemon. */
   removable?: boolean;
   /**

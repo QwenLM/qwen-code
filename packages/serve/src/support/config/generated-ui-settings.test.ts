@@ -25,12 +25,30 @@ import { connectionIdOf } from '@qwen-code/qwen-code-core/tools/mcp-pool-key.js'
 import { McpTransportPool } from '@qwen-code/qwen-code-core/tools/mcp-transport-pool.js';
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
-import { prepareBundledGeneratedUi } from './generated-ui-settings.js';
+import {
+  isGeneratedUiRuntimeEnvironmentAllowed,
+  prepareBundledGeneratedUi,
+} from './generated-ui-settings.js';
 
 const resolveBundleDir = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/qwen-code-core/utils/bundlePaths.js', () => ({
   resolveBundleDir,
 }));
+
+it('rejects malformed, unsafe or unreadable runtime environments without throwing', () => {
+  expect(isGeneratedUiRuntimeEnvironmentAllowed(undefined, false)).toBe(false);
+  expect(isGeneratedUiRuntimeEnvironmentAllowed({}, true)).toBe(false);
+  expect(isGeneratedUiRuntimeEnvironmentAllowed({}, false)).toBe(true);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed({ QWEN_CODE_SAFE_MODE: '1' }, false),
+  ).toBe(false);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed(
+      { 'A=B': 'x' } as NodeJS.ProcessEnv,
+      false,
+    ),
+  ).toBe(false);
+});
 
 describe('bundled Generated UI candidate', () => {
   let fixture: string;

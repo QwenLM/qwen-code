@@ -12,7 +12,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonStatusReport } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
-import { offlineDaemon } from '../../daemon/availability.test-fixtures.js';
+import type {
+  DaemonAvailability,
+  DaemonAvailabilityState,
+} from '../../daemon/availability.js';
 import { StandaloneContext } from '../../config/standalone';
 import { makeDaemonStatusReport } from './daemon-status-test-fixtures';
 
@@ -95,6 +98,7 @@ const workspaceState: {
       primary: boolean;
       trusted: boolean;
       workspaceGeneration: string;
+      generatedUiAvailable?: boolean;
     }>;
   };
 } = {
@@ -151,10 +155,35 @@ const { DaemonStatusDialog } = await import('./DaemonStatusDialog');
 
 let container: HTMLDivElement;
 let root: Root;
+let availabilityState: DaemonAvailabilityState = 'available';
+const availabilityListeners = new Set<() => void>();
+const testAvailability = {
+  getSnapshot: () => availabilityState,
+  getReason: () =>
+    availabilityState === 'available'
+      ? undefined
+      : availabilityState === 'auth-required'
+        ? 'auth-required'
+        : 'unreachable',
+  subscribe: (listener: () => void) => {
+    availabilityListeners.add(listener);
+    return () => availabilityListeners.delete(listener);
+  },
+  assertAvailable: () => {},
+  getGeneration: () => 1,
+  reportFailure: () => {},
+} as unknown as DaemonAvailability;
+
+function setAvailability(state: DaemonAvailabilityState) {
+  availabilityState = state;
+  act(() => {
+    for (const listener of [...availabilityListeners]) listener();
+  });
+}
 
 function element() {
   return (
-    <DaemonAvailabilityContext.Provider value={offlineDaemon().availability}>
+    <DaemonAvailabilityContext.Provider value={testAvailability}>
       <StandaloneContext.Provider value>
         <I18nProvider language="en">
           <DaemonStatusDialog usageWorkspaceCwd="/work/secondary" />
@@ -198,6 +227,7 @@ function latestFullWorkspaceId(): string | undefined {
 }
 
 beforeEach(() => {
+  availabilityState = 'available';
   summaryState = { report: summaryReport, loading: false, error: undefined };
   fullState = { report: fullReport(), loading: false, error: undefined };
   statusOptions.length = 0;
@@ -217,6 +247,39 @@ afterEach(() => {
 });
 
 describe('DaemonStatusDialog workspace diagnostics selection', () => {
+  it('clears the usage host when authority is lost', () => {
+    mount();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('#daemon-tab-usage')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('ws-sec');
+
+    setAvailability('auth-required');
+    rerender();
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('none');
+
+    setAvailability('available');
+    rerender();
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('ws-sec');
+  });
+
+  it('hides custom usage analysis when the workspace declares it unavailable', () => {
+    workspaceState.capabilities!.workspaces[1]!.generatedUiAvailable = false;
+    mount();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('#daemon-tab-usage')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="usage-host"]')?.textContent,
+    ).toBe('none');
+  });
+
   it('retains the usage analysis host across a transient connection drop', () => {
     mount();
     act(() => {

@@ -1530,6 +1530,7 @@ function DaemonStatusDialogInner({
     standalone && !managedOpsActive && usageWorkspaceCwd
       ? JSON.stringify([workspace.baseUrl, usageWorkspaceCwd])
       : undefined;
+  const usageAuthorityLost = availability === 'auth-required';
   const usageConnected = !unavailable && workspace.status === 'connected';
   const usageWorkspaces =
     usageConnected && usageHostScope
@@ -1550,6 +1551,7 @@ function DaemonStatusDialogInner({
     const retained = usageHostRef.current;
     if (
       !usageHostScope ||
+      usageAuthorityLost ||
       (retained && retained.scope !== usageHostScope) ||
       (usageConnected && !usageWorkspace)
     ) {
@@ -1561,11 +1563,13 @@ function DaemonStatusDialogInner({
         workspace: usageWorkspace,
       };
     }
-  }, [usageConnected, usageHostScope, usageWorkspace]);
+  }, [usageConnected, usageAuthorityLost, usageHostScope, usageWorkspace]);
   const retainedUsageHost = usageHostRef.current;
   const analysisUsageWorkspace = usageConnected
     ? usageWorkspace
-    : usageHostScope && retainedUsageHost?.scope === usageHostScope
+    : !usageAuthorityLost &&
+        usageHostScope &&
+        retainedUsageHost?.scope === usageHostScope
       ? retainedUsageHost.workspace
       : undefined;
 
@@ -2831,6 +2835,7 @@ function DaemonStatusDialogInner({
               analysisHost={
                 analysisUsageWorkspace?.trusted &&
                 analysisUsageWorkspace.workspaceGeneration &&
+                analysisUsageWorkspace.generatedUiAvailable !== false &&
                 !analysisUsageWorkspace.kind &&
                 !analysisUsageWorkspace.ssh
                   ? {

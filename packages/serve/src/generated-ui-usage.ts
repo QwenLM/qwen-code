@@ -15,6 +15,7 @@ import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import { getDefaultBaseUrlForProtocol } from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { spawnedEnvironmentView } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { z } from 'zod';
 import {
   buildInboxEndpoint,
@@ -233,10 +234,23 @@ export function usageModel(
     workspaceTrusted: false,
     environment,
   });
-  const env: NodeJS.ProcessEnv = { ...merged.env };
-  for (const [key, value] of Object.entries(environment)) {
-    if (typeof value === 'string' && value.trim()) env[key] = value;
+  const env: NodeJS.ProcessEnv = {};
+  const assignEnv = (key: string, value: string) => {
+    if (process.platform === 'win32') {
+      for (const existing of Object.keys(env)) {
+        if (existing.toUpperCase() === key.toUpperCase()) delete env[existing];
+      }
+    }
+    env[key] = value;
+  };
+  for (const [key, value] of Object.entries(merged.env ?? {})) {
+    if (typeof value === 'string') assignEnv(key, value);
   }
+  for (const [key, value] of Object.entries(environment)) {
+    if (typeof value === 'string' && value.trim()) assignEnv(key, value);
+  }
+  const envView =
+    process.platform === 'win32' ? spawnedEnvironmentView(env) : env;
   const registry = new ModelRegistry(
     merged.modelProviders,
     merged.providerProtocol,
@@ -250,7 +264,7 @@ export function usageModel(
       currentAuth,
     );
     return chosen
-      ? toUsageRoute(chosen, env, true, merged.security?.auth)
+      ? toUsageRoute(chosen, envView, true, merged.security?.auth)
       : undefined;
   }
   const { name, baseUrl } = merged.model ?? {};
@@ -262,7 +276,7 @@ export function usageModel(
     currentAuth,
   );
   return chosen
-    ? toUsageRoute(chosen, env, false, merged.security?.auth)
+    ? toUsageRoute(chosen, envView, false, merged.security?.auth)
     : undefined;
 }
 

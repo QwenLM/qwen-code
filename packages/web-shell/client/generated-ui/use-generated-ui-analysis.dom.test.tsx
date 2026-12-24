@@ -131,6 +131,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('does not request or analyze when the workspace declares Generated UI unavailable', async () => {
+  const base = fixture();
+  const page = {
+    ...base,
+    workspace: { ...workspace, generatedUiAvailable: false },
+  };
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  await act(() => hook.result.current.run(success));
+  expect(page.request).not.toHaveBeenCalled();
+  expect(hook.result.current.surface).toBeUndefined();
+});
+
 it('only projects immutable numeric totals, not user fields, identifiers or dates', () => {
   const { usage } = fixture();
   const snapshot = usageSnapshot({

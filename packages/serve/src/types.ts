@@ -694,6 +694,7 @@ export interface CapabilitiesEnvelope {
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
+    generatedUiAvailable?: boolean;
     removable?: boolean;
     startup?: boolean;
     kind?: 'live';

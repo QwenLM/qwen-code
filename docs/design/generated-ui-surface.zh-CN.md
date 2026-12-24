@@ -22,7 +22,7 @@ S1 提供内部渲染器和浏览器夹具。S2 增加页面授权、可信运�
 
 ## S2：授权页面宿主
 
-`GET /workspaces/:workspace/generated-ui/runtime?workspaceGeneration=…` 是按选中运行时读取的路由，不属于会话或默认工作区。Web Shell 只在用户明确发起分析时，通过 daemon REST 通道和 capabilities 中的 ID、代次请求。要求操作者权限、活跃可信的本地运行时、该运行时自己的环境和当前设置。不支持 Hosted、Managed、SSH、内部、精简、安全或沙箱运行时。选择器未知、代次关闭或变化、功能禁用、提供方冲突、策略不可读都拒绝。只以不可缓存的 JSON 返回安装包固定 App（HTML 上限 1 MiB），不接收文件路径、工作区资源或 MCP 结果。读取后复核。`HEAD` 不重复传输 HTML，只有 204 才代表同一策略与代次校验通过。当活视图挂载期间，`GET /workspaces/:workspace/generated-ui/events?workspaceGeneration=…` 开启单条选中运行时 SSE 监听（计入共享 SSE 占用门禁），在策略、工具可用性或工作区代次变更时立即推送 `revoked`；收到撤权或无法确认继续授权时，页面立即取消进行中请求并卸载视图，不自动复活。此授权仅供本地展示，不能用于调用模型或工具。
+`GET /workspaces/:workspace/generated-ui/runtime?workspaceGeneration=…` 是按选中运行时读取的路由，不属于会话或默认工作区。Web Shell 只在用户明确发起分析时，通过 daemon REST 通道和 capabilities 中的 ID、代次请求。capabilities 用 `generatedUiAvailable: false` 标记结构上不可用的工作区，Web Shell 据此隐藏自定义分析，避免展示必然失败并清空草稿的入口。要求操作者权限、活跃可信的本地运行时、该运行时自己的环境和当前设置。不支持 Hosted、Managed、SSH、内部、精简、安全或沙箱运行时。选择器未知、代次关闭或变化、功能禁用、提供方冲突、策略不可读都拒绝。只以不可缓存的 JSON 返回安装包固定 App（HTML 上限 1 MiB），不接收文件路径、工作区资源或 MCP 结果。读取后复核。`HEAD` 不重复传输 HTML，只有 204 才代表同一策略与代次校验通过。当活视图挂载期间，`GET /workspaces/:workspace/generated-ui/events?workspaceGeneration=…` 开启单条选中运行时 SSE 监听（计入共享 SSE 占用门禁），在策略、工具可用性或工作区代次变更时立即推送 `revoked`；收到撤权或无法确认继续授权时，页面立即取消进行中请求并卸载视图，不自动复活。此授权仅供本地展示，不能用于调用模型或工具。
 
 首个输入是已有的全 daemon Usage 看板，不是工作区用量。只把所选范围与固定的非负数字汇总投影成冻结快照。名称、路径、日期、标识、凭据和原始行都不交给分析回调。取数据源加载完成时间（如有 `dataAsOf`）和看板生成时间（`generatedAt`）中较早者作为起点，重新聚合缓存不会续期。存在服务端响应 `serverTime` 时按服务端时钟计算年龄，并在首次本地接收时锚定剩余五分钟上限，避免跨设备时钟偏差误判过期，同时禁止重渲染延长寿命。无法确认服务端时钟时，超前于浏览器时钟的时间戳直接提示时钟偏差，不放宽五分钟窗口。页面将结果绑定到 daemon、授权周期、工作区代次、选择范围及具体快照。输入改变、关闭、撤权或过期时清除结果并取消未完成的请求。页面隐藏或收到撤权通知时调用方撤下宿主，不后台轮询。
 

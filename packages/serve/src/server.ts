@@ -3346,8 +3346,12 @@ export function createServeApp(
       );
     });
   }
+  const generatedUiRoutesMounted = Boolean(
+    webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb,
+  );
   registerCapabilitiesRoutes(app, {
     hostedHarness,
+    generatedUiRoutesMounted,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -3536,7 +3540,7 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
   });
-  if (webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb) {
+  if (generatedUiRoutesMounted) {
     mountGeneratedUiRoutes(app, {
       workspaceRegistry,
       trustedLoopbackMode,

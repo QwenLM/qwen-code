@@ -31,7 +31,12 @@ export interface GeneratedUiPage {
   request: ReturnType<typeof createDaemonRestRequest>;
   workspace: Pick<
     DaemonWorkspaceCapability,
-    'id' | 'trusted' | 'workspaceGeneration' | 'ssh' | 'kind'
+    | 'id'
+    | 'trusted'
+    | 'workspaceGeneration'
+    | 'ssh'
+    | 'kind'
+    | 'generatedUiAvailable'
   >;
   usage: UsageSelection;
 }
@@ -198,6 +203,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
       workspace?.trusted &&
       !workspace.kind &&
       !workspace.ssh &&
+      workspace.generatedUiAvailable !== false &&
       workspace.workspaceGeneration &&
       /^[a-zA-Z0-9_-]+$/.test(workspace.id),
   );

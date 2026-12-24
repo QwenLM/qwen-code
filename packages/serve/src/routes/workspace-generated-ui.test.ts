@@ -564,6 +564,21 @@ it('resolves default provider endpoints and default credential variables', async
     endpoint: 'https://api.openai.com/v1/chat/completions',
     apiKey: 'settings-env-key',
   });
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    expect(
+      usage.usageModel(join(root, 'secondary'), {
+        QWEN_HOME: root,
+        Openai_Api_Key: 'case-insensitive-key',
+      }),
+    ).toMatchObject({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey: 'case-insensitive-key',
+    });
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor);
+  }
 
   await writeFile(
     settings,
@@ -1253,6 +1268,28 @@ it('keeps the existing SSH boundary ahead of local resource access', async () =>
   expect(response.body.code).toBe('ssh_workspace_operation_unsupported');
   await head().expect(501);
   expect(assets.resolveGeneratedUiAssets).not.toHaveBeenCalled();
+});
+
+it('honors Windows case-insensitive policy environment variables', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  await writeFile(settings, '{}');
+  const { get } = setup({
+    env: {
+      mode: 'runtime-overlay',
+      overlayKeys: ['Qwen_Code_Safe_Mode'],
+      effectiveEnv: {
+        QWEN_HOME: root,
+        Qwen_Code_Safe_Mode: '1',
+      },
+    },
+  });
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    await get().expect(403);
+  } finally {
+    Object.defineProperty(process, 'platform', descriptor);
+  }
 });
 
 it.each([

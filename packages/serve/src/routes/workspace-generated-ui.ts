@@ -22,10 +22,9 @@ import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
 } from '@qwen-code/qwen-code-core/noFollowOpen';
-import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
 import { normalizeMcpToolName } from '@qwen-code/qwen-code-core/utils/tool-name-utils.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
-import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { readEnvironmentVariable } from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   createPrimaryRuntimeCredentialGate,
   requestHasOperatorAuthority,
@@ -40,6 +39,7 @@ import { CompletionError } from '../inbox/conversation-model.js';
 import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import {
+  isGeneratedUiRuntimeEnvironmentAllowed,
   isGeneratedUiSettingEnabled,
   resolveGeneratedUiAssets,
 } from '../support/config/generated-ui-settings.js';
@@ -209,8 +209,9 @@ async function hasExtensionProviderConflict(
   runtime: WorkspaceRuntime,
   environment: Readonly<NodeJS.ProcessEnv>,
 ): Promise<boolean> {
-  const root = environment['QWEN_HOME']
-    ? resolve(environment['QWEN_HOME'])
+  const configuredHome = readEnvironmentVariable(environment, 'QWEN_HOME');
+  const root = configuredHome
+    ? resolve(configuredHome)
     : join(homedir() || tmpdir(), '.qwen');
   let cached = extensionManagers.get(runtime);
   if (cached?.root !== root) {
@@ -249,16 +250,10 @@ async function allowed(
     (runtime.env.mode === 'parent-process' ? daemonEnv : undefined);
   if (
     !environment ||
-    runtime.env.envFileReadFailed ||
-    isTruthy(environment['QWEN_CODE_SIMPLE']) ||
-    isTruthy(environment['QWEN_CODE_SAFE_MODE']) ||
-    environment['SANDBOX'] ||
-    !/^(?:0|false)?$/i.test(environment['QWEN_SANDBOX']?.trim() ?? '') ||
-    [
-      'QWEN_HOME',
-      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
-      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
-    ].some((key) => environment[key] && !isFullyQualifiedPath(environment[key]))
+    !isGeneratedUiRuntimeEnvironmentAllowed(
+      environment,
+      runtime.env.envFileReadFailed,
+    )
   )
     return false;
   const { merged } = readSettingsSnapshot(runtime.workspaceCwd, {

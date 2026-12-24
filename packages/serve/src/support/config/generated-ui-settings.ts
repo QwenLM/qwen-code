@@ -8,11 +8,44 @@ import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BundledGeneratedUiConfig } from '@qwen-code/qwen-code-core/config/generated-ui.js';
+import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import {
+  isFullyQualifiedPath,
+  readEnvironmentVariable,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 
 /** On by default; only an explicit `false` (or an invalid value) turns it off. */
 export function isGeneratedUiSettingEnabled(value: unknown): boolean {
   return value === undefined || value === true;
+}
+
+export function isGeneratedUiRuntimeEnvironmentAllowed(
+  environment: Readonly<NodeJS.ProcessEnv> | undefined,
+  envFileReadFailed?: boolean,
+): boolean {
+  if (!environment || envFileReadFailed) return false;
+  try {
+    if (
+      isTruthy(readEnvironmentVariable(environment, 'QWEN_CODE_SIMPLE')) ||
+      isTruthy(readEnvironmentVariable(environment, 'QWEN_CODE_SAFE_MODE')) ||
+      readEnvironmentVariable(environment, 'SANDBOX') ||
+      !/^(?:0|false)?$/i.test(
+        readEnvironmentVariable(environment, 'QWEN_SANDBOX')?.trim() ?? '',
+      )
+    )
+      return false;
+    return ![
+      'QWEN_HOME',
+      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+    ].some((key) => {
+      const value = readEnvironmentVariable(environment, key);
+      return value && !isFullyQualifiedPath(value);
+    });
+  } catch {
+    return false;
+  }
 }
 
 export function resolveGeneratedUiAssets() {
