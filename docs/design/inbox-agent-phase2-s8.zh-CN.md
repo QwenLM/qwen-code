@@ -18,7 +18,7 @@
    - 通过 `resolveInboxEpisodesFilePath` 落盘于守护进程私有收件箱目录（项目目录外，与审计文件同级），以 `0700` 目录与 `0600` 无跟随原子写（`atomicWriteFileSync(..., { mode: 0o600, forceMode: true, noFollow: true })`）持久化 `{ version: 1, episodes }`。
    - 加载路径使用 `O_NOFOLLOW` 非阻塞打开，校验常规单链接文件、属主 UID、`mode & 0o077 === 0`、文件体积上限、Schema 合法性及 ID/去重键唯一性。
    - 严格遵循 S0 全部 19 个 `InboxEpisode` 字段。`sanitizeInboxEpisodeSummary` 清除 Unicode 控制字符（`\p{Cc}`）、规整为单行、脱敏常见凭据字面量，并按 Unicode 码点截断至 `<= 256`。
-   - 支持按 `retentionDays` 与 `maxEpisodes` 自动淘汰（优先淘汰最老 `(recordedAt, seq)`；时间戳相同的 backfill-vs-backfill 并列使用确定性 dedup-key 次序以保证重复请求保留同一份样本）。原子替换前还按 16 MiB UTF-8 字节数限制：按同一淘汰次序继续移除最老记录直至可写入；单条本身超限时拒绝本次写入并保留此前可读文件。只读查询自动隐藏过期记录而不写盘。
+   - 支持按 `retentionDays` 与 `maxEpisodes` 自动淘汰，并使用统一全序：先按最老 `recordedAt`；时间戳相同时 backfill 记录先于 live 记录，live 并列按 FIFO `seq`，backfill 并列使用确定性 dedup-key 次序以保证重复请求保留同一份样本。原子替换前还按 16 MiB UTF-8 字节数限制：先逐条连同 JSON 外层结构检查上限，单条本身超限时在任何淘汰之前拒绝本次写入并保留此前可读文件；否则按同一全序继续移除最老记录直至可写入。只读查询自动隐藏过期记录而不写盘。
    - 按确定性 `(source, workspaceId, correlationKey, recordedAt)` 去重键保证写入幂等。
    - 工作区撤权立即不可见：每次读取实时复核 `visible(workspaceId)`，针对不可见工作区的定向查询返回 `403`。
    - 不透明键集游标分页（`v1:<base64url>`），按 `(recordedAt desc, id desc)` 稳定排序，默认 `25`、最大 `100`。
@@ -27,11 +27,11 @@
 3. **显式触发的历史回溯**：
    - `packages/serve/src/inbox/episode-backfill.ts`。
    - 仅响应显式调用，严格校验非空去重 `workspaceIds`、`sinceDays`（`1..90`）、`maxSessions`（`1..200`），拒绝未知字段（`400`）。
-   - `learning.enabled === false` 或任一目标工作区未授权、不可信、为内部运行时（`live-conversation`）或代际已关闭时直接 fail-closed 返回 `403`（零扫描零落盘）。
+   - `learning.enabled === false` 或任一目标工作区未授权、不可信、为内部运行时（`live-conversation`）或代际已关闭时直接 fail-closed 返回 `403`（零扫描零落盘）。每次异步解析工作区仓库之后及扫描会话元数据之前都会复核学习开关，解析期间关闭学习会在读取任何旁路元数据前返回 `403`。
    - 仅在可信运行时只读扫描三类白名单元数据：
-     1. 既有会话 PR 旁路元数据（`active`/`archived` 下 `*.pr.json`，`O_NOFOLLOW`、仅提取白名单字段——绝不读取 `latestComment` 正文、`.jsonl` 聊天转录或 `.env` 文件；支持通过规范仓库 URL 匹配隔离跨项目 `chatsDir` 碰撞）。应用 `maxSessions` 前，逐一依据持久化记录的 cwd（`.cwd.json` 或转录首条）与项目哈希核对工作区归属；归属不符的条目跳过，多个请求工作区共享同一 chats 路径且无法判定归属的冲突条目也会跳过。
-     2. 既有私有收件箱审计日志（`auditFilePath`，`O_NOFOLLOW` + 属主/权限校验），读取上限复用 executor 计算出的真实审计快照上限（`DEFAULT_INBOX_AUDIT_FILE_BYTES`，默认上限下为 6,553,600 字节），而非更小的本地硬编码上限。审计条目本身不保存原始事件类型；回溯将 `archive_session` 映射为中性的 `turn_completed` 且不带 `merged` 信号（归档回执不能证明 PR 已合并），将 `dispatch_playbook` 映射为 `pr_attention`。人工归档成功映射为 `manual_archive`，自动归档成功映射为 `humanAction: 'none'` 且 `outcome: 'completed'`，显式撤销保持 `undo`/`reverted`。已确认撤销的 `suppressions` tombstone 优先于陈旧的 `entries` 副本，按 `(workspaceId, executionId)` 去重，并忽略 `pending` 撤销意图，避免把未确认的撤销当作成功导入。
-     3. 既有私有案例日志（`caseFilePath`，`O_NOFOLLOW` + 属主/权限校验），提取操作者反馈（`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`）与 `readonly_diagnosis_ready` 里程碑。仅导入 PR 相关的案例条目：案例日志不保存其他关联键对应的事件类型，因此非 PR 条目会被跳过，而不会错误归类为 `turn_errored`。仅当反馈的 `decisionId` 与当前决策快照一致时才导入；当 case store 因 `redirect` 或非终态 `undo` 重规划清空当前决策时，仍可通过历史中最后一个 `decisionId` 归因到该已清空决策的反馈（前提是之后没有新事件 ingest 覆盖案例上下文），动作优先从 intents 解析，已清空的 `policyIds` 保持为空。里程碑仍要求当前决策快照；上下文已被覆盖的条目会被跳过，避免归到另一条策略、信号或标题上。
+     1. 既有会话 PR 旁路元数据（`active`/`archived` 下 `*.pr.json`，`O_NOFOLLOW`、仅提取白名单字段——绝不读取 `latestComment` 正文、`.jsonl` 聊天转录或 `.env` 文件；支持通过规范仓库 URL 匹配隔离跨项目 `chatsDir` 碰撞）。应用 `maxSessions` 前，仅依据独立的 `.cwd.json` 元数据旁路文件与项目哈希核对工作区归属，绝不打开聊天转录判定归属。归属不符的条目跳过；缺少 `.cwd.json` 的条目只有在接线提供的已注册工作区目录（`listWorkspaceDirectories`）证明该 chats 目录仅属于单个已注册工作区，且该候选路径在本次请求中唯一时才会导入；共享 chats 目录的归属不明条目在合并与拆分请求中都会跳过，未提供注册信息时无法归属的旁路条目按 fail-closed 跳过。
+     2. 既有私有收件箱审计日志（`auditFilePath`，`O_NOFOLLOW` + 属主/权限校验），读取上限复用 executor 计算出的真实审计快照上限（`DEFAULT_INBOX_AUDIT_FILE_BYTES`，默认上限下为 6,553,600 字节），而非更小的本地硬编码上限。审计条目本身不保存原始事件类型；回溯将 `archive_session` 映射为中性的 `turn_completed` 且不带 `merged` 信号（归档回执不能证明 PR 已合并），将 `dispatch_playbook` 映射为 `pr_attention`。人工归档成功映射为 `manual_archive`，自动归档成功映射为 `humanAction: 'none'` 且 `outcome: 'completed'`，显式撤销保持 `undo`/`reverted`。已确认撤销的 `suppressions` tombstone 优先于陈旧的 `entries` 副本，按 `(workspaceId, executionId)` 去重，并忽略 `pending` 撤销意图，避免把未确认的撤销当作成功导入。若案例日志中的归档撤销回执 ID 与同工作区审计 `archive_session` 撤销记录的 `executionId` 相同，则保留可归因的案例记录并跳过重复的审计撤销；仅存在于审计日志的撤销仍会导入。
+     3. 既有私有案例日志（`caseFilePath`，`O_NOFOLLOW` + 属主/权限校验），提取操作者反馈（`accept`/`reject`/`redirect`/`defer`/`cancel`/`undo`）与 `readonly_diagnosis_ready` 里程碑。仅导入 PR 相关的案例条目：案例日志不保存其他关联键对应的事件类型，因此非 PR 条目会被跳过，而不会错误归类为 `turn_errored`。仅当反馈的 `decisionId` 与当前决策快照一致时才导入；当 case store 因 `redirect` 或非终态 `undo` 重规划清空当前决策时，仍可通过历史中最后一个 `decisionId` 归因到该已清空决策的反馈，动作优先从 intents 解析，已清空的 `policyIds` 保持为空。无论当前决策仍存在还是已被清空，都会从归属决策 ID 首次出现的位置检查历史；若之后发生任意事件 ingest 覆盖案例上下文（`evidence`、`review_required`、`human_review`、`pr_ready_to_merge`、`pr_merged_cleanup`），则整行反馈与里程碑都会跳过，避免混入新的标题、摘要或信号。里程碑要求当前决策快照且上下文未被覆盖。
    - 按 `(source, workspaceId, correlationKey, recordedAt)` 幂等去重，返回 `{ scannedSessions, addedEpisodes, skippedDuplicates }`。幂等性对时间戳稳定：开放 PR 候选将 `activity.observedAt` 记为 `recordedAt`，若守护进程的 PR 刷新在两次回溯之间推进了旁路元数据的观测时间戳，同一 PR 会产生新的样本（事件采样语义，受保留期与容量上限约束）；已合并 PR 的旁路元数据（观测时间戳不再推进，缺失时回退到 `createdAt`）、审计条目与案例反馈使用稳定时间戳，可跨重复回溯去重。
 4. **独立 HTTP 控制面路由模块**：
    - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`。
@@ -56,7 +56,7 @@
   - `createInboxEpisodeRecorder({ store, learning, visible, now?, onError? })`
   - `sanitizeInboxEpisodeSummary`、`computeInboxEpisodeDedupKey`、`inboxEpisodeSchema`、`InboxEpisodeError`
 - `packages/serve/src/inbox/episode-backfill.ts`：
-  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, auditFilePath?, caseFilePath?, now? })` —— `resolveTrustedRuntime` 必须在多次 await 之间为同一工作区返回相同对象引用；扫描中途的撤权复核按对象同一性比较。
+  - `createInboxEpisodeBackfill({ store, learning, isWorkspaceAuthorized, resolveTrustedRuntime, resolveWorkspaceRepoUrl?, listWorkspaceDirectories?, auditFilePath?, caseFilePath?, now? })` —— `resolveTrustedRuntime` 必须在多次 await 之间为同一工作区返回相同对象引用；扫描中途的撤权复核按对象同一性比较。`listWorkspaceDirectories()` 提供已注册工作区目录（`{ workspaceId, workspaceCwd, sessionRuntimeBaseDir? }`）用于检测共享 chats 目录；未提供时，缺少 `.cwd.json` 的旁路条目按 fail-closed 跳过。
   - `inboxEpisodeBackfillRequestSchema`
 - `packages/serve/src/routes/inbox-agent-learning-episodes.ts`：
   - `registerInboxAgentLearningEpisodeRoutes(app, { runtimeToken?, strictGate, store, backfill, isWorkspaceVisible })`

@@ -261,6 +261,7 @@ describe('episode-backfill edge cases', () => {
       isWorkspaceAuthorized: (ws) => ws === longWorkspaceId,
       resolveTrustedRuntime: (ws) =>
         ws === longWorkspaceId ? runtimeA : undefined,
+      listWorkspaceDirectories: () => [runtimeA],
       auditFilePath,
       caseFilePath,
       now: () => nowMs,
@@ -465,6 +466,7 @@ describe('episode-backfill edge cases', () => {
       isWorkspaceAuthorized: (ws) => ws === 'ws-a',
       resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
       resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtimeA],
       auditFilePath,
       caseFilePath,
       now: () => nowMs,
@@ -786,7 +788,7 @@ describe('episode-backfill edge cases', () => {
       ...DEFAULT_INBOX_AGENT_LEARNING,
       enabled: true,
     };
-    const createFixture = (storeFile: string) => {
+    const createFixture = (storeFile: string, withRegistry = true) => {
       const store = createInboxEpisodeStore({
         file: storeFile,
         visible: (ws) => ws === 'ws-a' || ws === 'ws-b',
@@ -800,6 +802,9 @@ describe('episode-backfill edge cases', () => {
         resolveTrustedRuntime: (ws) =>
           ws === 'ws-a' ? runtimeA : ws === 'ws-b' ? runtimeB : undefined,
         resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+        ...(withRegistry
+          ? { listWorkspaceDirectories: () => [runtimeA, runtimeB] }
+          : {}),
         now: () => nowMs,
       });
       return { store, backfill };
@@ -842,6 +847,31 @@ describe('episode-backfill edge cases', () => {
       skippedDuplicates: 0,
     });
     expect(ambiguous.store.list().items).toEqual([]);
+    for (const workspaceId of ['ws-a', 'ws-b']) {
+      const split = createFixture(
+        join(dir, `episodes-split-${workspaceId}.json`),
+      );
+      expect(
+        await split.backfill({ ...request, workspaceIds: [workspaceId] }),
+      ).toEqual({
+        scannedSessions: 0,
+        addedEpisodes: 0,
+        skippedDuplicates: 0,
+      });
+      expect(split.store.list().items).toEqual([]);
+    }
+    const noRegistry = createFixture(
+      join(dir, 'episodes-no-registry.json'),
+      false,
+    );
+    expect(
+      await noRegistry.backfill({ ...request, workspaceIds: ['ws-a'] }),
+    ).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 0,
+    });
+    expect(noRegistry.store.list().items).toEqual([]);
   });
 
   it('skips case feedback that cannot be attributed to the current decision snapshot', async () => {

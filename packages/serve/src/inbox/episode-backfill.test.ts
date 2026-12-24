@@ -21,7 +21,7 @@ import {
   DEFAULT_INBOX_AGENT_LEARNING,
   type InboxAgentLearningSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createInboxEpisodeBackfill,
   type BackfillTrustedRuntime,
@@ -466,6 +466,7 @@ describe('episode-backfill', () => {
       isWorkspaceAuthorized: (ws) => ws === 'ws-a',
       resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
       resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtimeA],
       auditFilePath,
       caseFilePath,
       now: () => nowMs,
@@ -783,6 +784,7 @@ describe('episode-backfill', () => {
       isWorkspaceAuthorized: (ws) => ws === 'ws-a',
       resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
       resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtimeA],
       now: () => nowMs,
     });
     const request = {
@@ -856,10 +858,127 @@ describe('episode-backfill', () => {
       now: () => nowMs,
     });
 
-    await expect(
-      backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 }),
-    ).rejects.toMatchObject({ status: 403 });
+    const headSpy = vi.spyOn(
+      SessionService.prototype,
+      'readSessionHeadOwnership',
+    );
+    const cwdSpy = vi.spyOn(
+      SessionService.prototype,
+      'readSessionRecordedCwdIfReadable',
+    );
+    const listSpy = vi.spyOn(
+      SessionService.prototype,
+      'listSessionIdsWithPrSidecar',
+    );
+    try {
+      await expect(
+        backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 }),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(listSpy).not.toHaveBeenCalled();
+      expect(headSpy).not.toHaveBeenCalled();
+      expect(cwdSpy).not.toHaveBeenCalled();
+    } finally {
+      headSpy.mockRestore();
+      cwdSpy.mockRestore();
+      listSpy.mockRestore();
+    }
     expect(existsSync(episodesFile)).toBe(false);
     expect(store.size()).toBe(0);
+  });
+
+  it('bounds sidecar selection with maxSessions without reading transcripts for ownership', async () => {
+    const dir = makeTempDir('backfill-transcript-');
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    mkdirSync(projectA, { recursive: true });
+    const runtimeA: BackfillTrustedRuntime = {
+      workspaceId: 'ws-a',
+      workspaceCwd: projectA,
+      trusted: true,
+      sessionRuntimeBaseDir: runtimeBaseDir,
+    };
+    const service = new SessionService(projectA, {
+      runtimeBaseDir,
+    });
+    for (let i = 1; i <= 4; i++) {
+      const sessionId = `88888888-8888-4888-8888-00000000000${i}`;
+      writePrSidecar(
+        runtimeA,
+        sessionId,
+        'active',
+        [
+          {
+            number: 300 + i,
+            url: `https://github.com/org/repo-a/pull/${300 + i}`,
+            createdAt: '2026-12-21T10:00:00.000Z',
+            state: 'merged',
+            source: 'create',
+          },
+        ],
+        nowMs - 1000 - i,
+      );
+      const transcriptPath = service.getSessionTranscriptPath(sessionId);
+      mkdirSync(dirname(transcriptPath), { recursive: true });
+      writeFileSync(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'user',
+          sessionId,
+          cwd: projectA,
+          message: 'DECOY_CHAT_TRANSCRIPT_BODY_NEVER_READ',
+        })}\n`,
+        { mode: 0o600 },
+      );
+    }
+    const episodesFile = join(dir, 'episodes.json');
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+    };
+    const store = createInboxEpisodeStore({
+      file: episodesFile,
+      visible: (ws) => ws === 'ws-a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
+      resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtimeA],
+      now: () => nowMs,
+    });
+    const headSpy = vi.spyOn(
+      SessionService.prototype,
+      'readSessionHeadOwnership',
+    );
+    const cwdSpy = vi.spyOn(
+      SessionService.prototype,
+      'readSessionRecordedCwdIfReadable',
+    );
+    try {
+      expect(
+        await backfill({
+          workspaceIds: ['ws-a'],
+          sinceDays: 7,
+          maxSessions: 1,
+        }),
+      ).toEqual({
+        scannedSessions: 1,
+        addedEpisodes: 1,
+        skippedDuplicates: 0,
+      });
+      expect(headSpy).not.toHaveBeenCalled();
+      expect(cwdSpy).not.toHaveBeenCalled();
+    } finally {
+      headSpy.mockRestore();
+      cwdSpy.mockRestore();
+    }
+    expect(readFileSync(episodesFile, 'utf8')).not.toContain(
+      'DECOY_CHAT_TRANSCRIPT_BODY_NEVER_READ',
+    );
   });
 });

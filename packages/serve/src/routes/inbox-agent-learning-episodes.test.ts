@@ -123,6 +123,7 @@ function setup() {
     learning: () => learning,
     isWorkspaceAuthorized: checkVisible,
     resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
+    listWorkspaceDirectories: () => [runtimeA],
     now: () => nowMs,
   });
 

@@ -6,6 +6,10 @@
 
 import { closeSync, fstatSync, lstatSync, readSync } from 'node:fs';
 import { sep } from 'node:path';
+import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+} from '@qwen-code/qwen-code-core/services/session-cwd-sidecar.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parsePullRequestViewUrlParts } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
@@ -93,6 +97,12 @@ export interface BackfillTrustedRuntime {
   readonly generationGuard?: { readonly closed?: boolean };
 }
 
+export interface BackfillWorkspaceDirectory {
+  readonly workspaceId: string;
+  readonly workspaceCwd: string;
+  readonly sessionRuntimeBaseDir?: string;
+}
+
 export interface InboxEpisodeBackfillDeps {
   store: Pick<InboxEpisodeStore, 'appendBatch'>;
   learning: () => InboxAgentLearningSettings;
@@ -103,6 +113,7 @@ export interface InboxEpisodeBackfillDeps {
   resolveWorkspaceRepoUrl?: (
     runtime: BackfillTrustedRuntime,
   ) => Promise<string | undefined> | string | undefined;
+  listWorkspaceDirectories?: () => readonly BackfillWorkspaceDirectory[];
   auditFilePath?: string;
   caseFilePath?: string;
   now?: () => number;
@@ -224,6 +235,7 @@ const caseJournalEntrySchema = z.object({
         decisionId: opaqueId,
         action: z.string(),
         playbookId: z.string().optional(),
+        receipt: z.object({ id: opaqueId }).optional(),
       }),
     )
     .optional(),
@@ -387,6 +399,7 @@ interface SidecarCandidate {
   runtime: BackfillTrustedRuntime;
   sessionId: string;
   prPath: string;
+  chatsDir: string;
   mtimeMs: number;
   owned: boolean | undefined;
 }
@@ -399,37 +412,29 @@ function cwdBelongsToWorkspace(cwd: string, workspaceCwd: string): boolean {
   return index > 0 && getProjectHash(cwd.slice(0, index)) === workspaceHash;
 }
 
-async function readSidecarOwnership(
+function readSidecarOwnership(
   service: SessionService,
   sessionId: string,
   archiveState: 'active' | 'archived',
   workspaceCwd: string,
-): Promise<boolean | undefined> {
-  try {
-    const recordedCwd = await service.readSessionRecordedCwdIfReadable(
+): boolean | undefined {
+  const sidecar = readSessionCwdSidecar(
+    sessionCwdSidecarPath(
+      service.getChatsDirForArchiveState(archiveState),
       sessionId,
-      archiveState,
-    );
-    if (recordedCwd !== undefined) {
-      return cwdBelongsToWorkspace(recordedCwd, workspaceCwd);
-    }
-    const headOwnership = await service.readSessionHeadOwnership(
-      sessionId,
-      archiveState,
-    );
-    return headOwnership === false ? false : undefined;
-  } catch {
-    return undefined;
-  }
+    ),
+  );
+  return sidecar ? cwdBelongsToWorkspace(sidecar.cwd, workspaceCwd) : undefined;
 }
 
-async function collectSidecarCandidates(
+function collectSidecarCandidates(
   runtime: BackfillTrustedRuntime,
-): Promise<SidecarCandidate[]> {
+): SidecarCandidate[] {
   if (!runtime.sessionRuntimeBaseDir) return [];
   const service = new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });
+  const chatsDir = service.getChatsDirForArchiveState('active');
   const bySession = new Map<string, SidecarCandidate>();
   for (const archiveState of ['active', 'archived'] as const) {
     let sessionIds: string[];
@@ -458,7 +463,7 @@ async function collectSidecarCandidates(
       ) {
         continue;
       }
-      const owned = await readSidecarOwnership(
+      const owned = readSidecarOwnership(
         service,
         sessionId,
         archiveState,
@@ -473,6 +478,7 @@ async function collectSidecarCandidates(
           runtime,
           sessionId,
           prPath,
+          chatsDir,
           mtimeMs,
           owned,
         });
@@ -486,6 +492,7 @@ function scanAuditLog(
   auditFilePath: string | undefined,
   authorizedWorkspaceIds: ReadonlySet<string>,
   sinceMs: number,
+  consumedUndoKeys: ReadonlySet<string>,
 ): InboxEpisodeInput[] {
   if (!auditFilePath) return [];
   const raw = readBoundedRegularFile(
@@ -521,6 +528,13 @@ function scanAuditLog(
     const key = JSON.stringify([entry.workspaceId, entry.executionId]);
     if (i >= suppressions.length && pendingKeys.has(key)) continue;
     if (!authorizedWorkspaceIds.has(entry.workspaceId)) continue;
+    if (
+      entry.kind === 'archive_session' &&
+      entry.status === 'undone' &&
+      consumedUndoKeys.has(key)
+    ) {
+      continue;
+    }
     if (seen.has(key)) continue;
     seen.add(key);
     const recordedAt = Math.floor(entry.undoneAt ?? entry.executedAt);
@@ -639,21 +653,35 @@ function mapFeedbackOutcome(
   return 'escalated';
 }
 
+const CONTEXT_OVERWRITE_REASONS = new Set([
+  'evidence',
+  'review_required',
+  'human_review',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+]);
+
+interface CaseJournalScan {
+  episodes: InboxEpisodeInput[];
+  consumedUndoKeys: Set<string>;
+}
+
 function scanCaseJournal(
   caseFilePath: string | undefined,
   authorizedWorkspaceIds: ReadonlySet<string>,
   sinceMs: number,
-): InboxEpisodeInput[] {
-  if (!caseFilePath) return [];
+): CaseJournalScan {
+  const consumedUndoKeys = new Set<string>();
+  if (!caseFilePath) return { episodes: [], consumedUndoKeys };
   const raw = readBoundedRegularFile(caseFilePath, MAX_CASE_FILE_BYTES, true);
-  if (!raw) return [];
+  if (!raw) return { episodes: [], consumedUndoKeys };
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(raw);
   } catch {
-    return [];
+    return { episodes: [], consumedUndoKeys };
   }
-  if (!Array.isArray(parsedJson)) return [];
+  if (!Array.isArray(parsedJson)) return { episodes: [], consumedUndoKeys };
   const episodes: InboxEpisodeInput[] = [];
   for (const item of parsedJson) {
     const parsed = caseJournalEntrySchema.safeParse(item);
@@ -664,30 +692,25 @@ function scanCaseJournal(
     const history = row.history ?? [];
     let attributedDecisionId = currentDecision?.id;
     if (!attributedDecisionId) {
-      let lastDecisionIndex = -1;
       for (let i = history.length - 1; i >= 0; i--) {
         const decisionId = history[i]!.decisionId;
         if (decisionId !== undefined) {
-          lastDecisionIndex = i;
           attributedDecisionId = decisionId;
           break;
         }
       }
-      if (
-        !attributedDecisionId ||
-        history
-          .slice(lastDecisionIndex + 1)
-          .some(
-            (entry) =>
-              entry.reason === 'evidence' ||
-              entry.reason === 'review_required' ||
-              entry.reason === 'human_review' ||
-              entry.reason === 'pr_ready_to_merge' ||
-              entry.reason === 'pr_merged_cleanup',
-          )
-      ) {
-        continue;
-      }
+      if (!attributedDecisionId) continue;
+    }
+    const firstDecisionIndex = history.findIndex(
+      (entry) => entry.decisionId === attributedDecisionId,
+    );
+    if (
+      firstDecisionIndex >= 0 &&
+      history
+        .slice(firstDecisionIndex)
+        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason))
+    ) {
+      continue;
     }
     const decisionContext =
       currentDecision?.id === attributedDecisionId
@@ -712,6 +735,14 @@ function scanCaseJournal(
       const proposedPlaybook = parseOptionalPlaybook(
         intent?.playbookId ?? decisionContext?.playbookId,
       );
+      if (humanAction === 'undo' && intent?.action === 'archive_session') {
+        const receiptId = intent.receipt?.id;
+        if (receiptId) {
+          consumedUndoKeys.add(
+            JSON.stringify([row.case.workspaceId, receiptId]),
+          );
+        }
+      }
       episodes.push({
         source: 'backfill',
         workspaceId: row.case.workspaceId,
@@ -765,11 +796,33 @@ function scanCaseJournal(
       });
     }
   }
-  return episodes;
+  return { episodes, consumedUndoKeys };
+}
+
+function resolveWorkspaceChatsDir(
+  directory: BackfillWorkspaceDirectory,
+): string | undefined {
+  try {
+    const service = new SessionService(
+      directory.workspaceCwd,
+      directory.sessionRuntimeBaseDir
+        ? { runtimeBaseDir: directory.sessionRuntimeBaseDir }
+        : undefined,
+    );
+    return service.getChatsDirForArchiveState('active');
+  } catch {
+    return undefined;
+  }
 }
 
 export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
   const now = deps.now ?? Date.now;
+
+  function assertLearningEnabled(): void {
+    if (!deps.learning().enabled) {
+      throw new InboxEpisodeError(403, 'Inbox learning is disabled');
+    }
+  }
 
   function resolveAuthorizedRuntime(
     workspaceId: string,
@@ -797,9 +850,7 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
     if (!parsed.success) {
       throw new InboxEpisodeError(400, 'Invalid backfill request');
     }
-    if (!deps.learning().enabled) {
-      throw new InboxEpisodeError(403, 'Inbox learning is disabled');
-    }
+    assertLearningEnabled();
     const { workspaceIds, sinceDays, maxSessions } = parsed.data;
     const runtimes = new Map<string, BackfillTrustedRuntime>();
     for (const workspaceId of workspaceIds) {
@@ -811,20 +862,41 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
     const repoKeys = new Map<string, string | undefined>();
     if (deps.resolveWorkspaceRepoUrl) {
       for (const [workspaceId, runtime] of runtimes) {
+        assertLearningEnabled();
         const repoUrl = await deps.resolveWorkspaceRepoUrl(runtime);
         repoKeys.set(
           workspaceId,
           repoUrl ? normalizeRepoCanonicalKey(repoUrl) : undefined,
         );
+        assertLearningEnabled();
       }
     }
 
+    const chatsDirWorkspaces = new Map<string, Set<string>>();
+    const trackWorkspaceDirectory = (directory: BackfillWorkspaceDirectory) => {
+      const chatsDir = resolveWorkspaceChatsDir(directory);
+      if (!chatsDir) return;
+      const ids = chatsDirWorkspaces.get(chatsDir) ?? new Set<string>();
+      ids.add(directory.workspaceId);
+      chatsDirWorkspaces.set(chatsDir, ids);
+    };
+    for (const runtime of runtimes.values()) trackWorkspaceDirectory(runtime);
+    for (const entry of deps.listWorkspaceDirectories?.() ?? []) {
+      trackWorkspaceDirectory(entry);
+    }
+    const sharedChatsDirs = new Set(
+      [...chatsDirWorkspaces.entries()]
+        .filter(([, ids]) => ids.size > 1)
+        .map(([chatsDir]) => chatsDir),
+    );
+
     const allSidecars: SidecarCandidate[] = [];
     for (const [workspaceId, runtime] of runtimes) {
+      assertLearningEnabled();
       if (resolveAuthorizedRuntime(workspaceId) !== runtime) {
         throw new InboxEpisodeError(403, 'Workspace not authorized');
       }
-      allSidecars.push(...(await collectSidecarCandidates(runtime)));
+      allSidecars.push(...collectSidecarCandidates(runtime));
     }
     const sidecarsByPath = new Map<string, number>();
     for (const sidecar of allSidecars) {
@@ -833,10 +905,13 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
         (sidecarsByPath.get(sidecar.prPath) ?? 0) + 1,
       );
     }
+    const hasWorkspaceRegistry = deps.listWorkspaceDirectories !== undefined;
     const eligibleSidecars = allSidecars.filter(
       (sidecar) =>
         sidecar.owned === true ||
         (sidecar.owned === undefined &&
+          hasWorkspaceRegistry &&
+          !sharedChatsDirs.has(sidecar.chatsDir) &&
           sidecarsByPath.get(sidecar.prPath) === 1),
     );
     eligibleSidecars.sort(
@@ -895,16 +970,18 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
     }
 
     const authorizedSet = new Set(workspaceIds);
+    const caseScan = scanCaseJournal(deps.caseFilePath, authorizedSet, sinceMs);
     candidates.push(
-      ...scanAuditLog(deps.auditFilePath, authorizedSet, sinceMs),
+      ...scanAuditLog(
+        deps.auditFilePath,
+        authorizedSet,
+        sinceMs,
+        caseScan.consumedUndoKeys,
+      ),
     );
-    candidates.push(
-      ...scanCaseJournal(deps.caseFilePath, authorizedSet, sinceMs),
-    );
+    candidates.push(...caseScan.episodes);
 
-    if (!deps.learning().enabled) {
-      throw new InboxEpisodeError(403, 'Inbox learning is disabled');
-    }
+    assertLearningEnabled();
     for (const [workspaceId, runtime] of runtimes) {
       if (resolveAuthorizedRuntime(workspaceId) !== runtime) {
         throw new InboxEpisodeError(403, 'Workspace not authorized');

@@ -431,4 +431,129 @@ describe('episode-backfill case attribution', () => {
       items.some((episode) => episode.decisionId === firstDecisionId),
     ).toBe(false);
   });
+
+  it('skips cleared feedback when a merged notice arrives between verify and undo', async () => {
+    const fixture = makeFixture('backfill-notice-between-');
+    let item = fixture.caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { repository: 'github.com/org/repo-a', pr: 510 },
+      title: 'PR merged cleanup',
+      summary: 'Merged',
+      event: { id: '510-evt-1', version: 'v1' },
+    }).case;
+    item = fixture.caseStore.analyze(item.id, item.revision);
+    item = fixture.caseStore.propose(
+      item.id,
+      item.revision,
+      {
+        settingsRevision: 1,
+        action: 'archive_session',
+        reason: 'Cleanup merged session',
+        expectedOutcome: 'Session archived',
+        targetSessionId: 'sess-undo',
+      },
+      ['p-cleanup'],
+      'assist',
+      { head: 'a'.repeat(40), threads: [], signals: ['merged'] },
+    );
+    const decisionId = item.decision!.id;
+    item = fixture.caseStore.decide(item.id, {
+      revision: item.revision,
+      choice: 'accept',
+      decisionId,
+    });
+    const reserved = fixture.caseStore.reserve(
+      item.id,
+      item.revision,
+      decisionId,
+      'sess-undo',
+    );
+    item = fixture.caseStore.acknowledge(item.id, reserved.key, {
+      id: 'receipt-1',
+      sessionId: 'sess-undo',
+    });
+    item = fixture.caseStore.verify(item.id, item.revision);
+    item = fixture.caseStore.ingest(
+      {
+        workspaceId: 'ws-a',
+        source: { repository: 'github.com/org/repo-a', pr: 510 },
+        title: 'PR merged during verification',
+        summary: 'Merged during verification',
+        event: { id: '510-evt-2', version: 'v2' },
+      },
+      'pr_merged_cleanup',
+    ).case;
+    fixture.caseStore.recordUndo(item.id, item.revision, decisionId);
+
+    const { result, items } = await backfillFixture(fixture);
+    expect(result).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 0,
+    });
+    expect(items).toEqual([]);
+  });
+
+  it('skips feedback when a merged notice arrives while the accepted case is running', async () => {
+    const fixture = makeFixture('backfill-notice-running-');
+    let item = fixture.caseStore.ingest({
+      workspaceId: 'ws-a',
+      source: { repository: 'github.com/org/repo-a', pr: 511 },
+      title: 'PR conflict',
+      summary: 'Conflict detected',
+      event: { id: '511-evt-1', version: 'v1' },
+    }).case;
+    item = fixture.caseStore.analyze(item.id, item.revision);
+    item = fixture.caseStore.propose(
+      item.id,
+      item.revision,
+      {
+        settingsRevision: 1,
+        action: 'dispatch_playbook',
+        reason: 'Resolve conflict',
+        expectedOutcome: 'Conflict resolved',
+        playbookId: 'resolve_pr_conflict',
+        targetSessionId: 'sess-r',
+      },
+      ['p-conflict'],
+      'assist',
+      { head: 'a'.repeat(40), threads: [], signals: ['conflict'] },
+    );
+    const decisionId = item.decision!.id;
+    item = fixture.caseStore.decide(item.id, {
+      revision: item.revision,
+      choice: 'accept',
+      decisionId,
+    });
+    const reserved = fixture.caseStore.reserve(
+      item.id,
+      item.revision,
+      decisionId,
+      'sess-r',
+    );
+    item = fixture.caseStore.acknowledge(item.id, reserved.key, {
+      id: 'turn-1',
+      sessionId: 'sess-r',
+      turnId: 'turn-1',
+    });
+    expect(item.state).toBe('running');
+    fixture.caseStore.ingest(
+      {
+        workspaceId: 'ws-a',
+        source: { repository: 'github.com/org/repo-a', pr: 511 },
+        title: 'PR merged while running',
+        summary: 'Merged while running',
+        event: { id: '511-evt-2', version: 'v2' },
+      },
+      'pr_merged_cleanup',
+    );
+
+    const { result, items } = await backfillFixture(fixture);
+    expect(result).toEqual({
+      scannedSessions: 0,
+      addedEpisodes: 0,
+      skippedDuplicates: 0,
+    });
+    expect(items).toEqual([]);
+  });
 });

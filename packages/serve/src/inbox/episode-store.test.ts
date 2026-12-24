@@ -631,4 +631,143 @@ describe('episode-store', () => {
     });
     expect(reloaded.list().items).toEqual([base.episode]);
   });
+
+  it('rejects an oversized episode between existing entries without evicting them', () => {
+    const dir = makeTempDir('episodes-middle-oversized-');
+    const file = join(dir, 'episodes.json');
+    const nowMs = 1_800_000_000_000;
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      maxEpisodes: 10_000,
+      retentionDays: 365,
+    };
+    const store = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const earlier = store.append(
+      baseEpisode({ correlationKey: 'k-earlier', recordedAt: nowMs - 2 }),
+    );
+    const later = store.append(
+      baseEpisode({ correlationKey: 'k-later', recordedAt: nowMs }),
+    );
+    const sizeBefore = lstatSync(file).size;
+    const policyIds = Array.from({ length: 34_000 }, (_, i) =>
+      `p${String(i).padStart(8, '0')}`.padEnd(512, 'a'),
+    );
+
+    expect(() =>
+      store.append(
+        baseEpisode({
+          correlationKey: 'k-middle',
+          policyIds,
+          recordedAt: nowMs - 1,
+        }),
+      ),
+    ).toThrowError(
+      expect.objectContaining({
+        status: 503,
+        message: 'Inbox episode store is too large',
+      }),
+    );
+    expect(store.size()).toBe(2);
+    expect(lstatSync(file).size).toBe(sizeBefore);
+    const reloaded = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    expect(
+      reloaded
+        .list()
+        .items.map((episode) => episode.id)
+        .sort(),
+    ).toEqual([earlier.episode!.id, later.episode!.id].sort());
+  });
+
+  it('keeps live records and retained ids when replaying mixed-source capacity backfill', () => {
+    const dir = makeTempDir('episodes-mixed-capacity-');
+    const file = join(dir, 'episodes.json');
+    const timestamp = 1_800_000_000_000;
+    const learning: InboxAgentLearningSettings = {
+      ...DEFAULT_INBOX_AGENT_LEARNING,
+      enabled: true,
+      maxEpisodes: 2,
+      retentionDays: 365,
+    };
+    const store = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => timestamp + 1000,
+    });
+    const firstBackfill = store.appendBatch([
+      baseEpisode({
+        source: 'backfill',
+        correlationKey: 'bf-102',
+        summary: 'backfill 102',
+        recordedAt: timestamp,
+      }),
+    ]);
+    expect(firstBackfill.addedEpisodes).toBe(1);
+    const live = store.append(
+      baseEpisode({
+        source: 'live',
+        correlationKey: 'live-103',
+        summary: 'live reject',
+        humanAction: 'reject',
+        outcome: 'escalated',
+        recordedAt: timestamp,
+      }),
+    );
+    expect(live.added).toBe(true);
+    const liveId = live.episode!.id;
+    const backfillInputs = [
+      baseEpisode({
+        source: 'backfill',
+        correlationKey: 'bf-101',
+        summary: 'backfill 101',
+        recordedAt: timestamp,
+      }),
+      baseEpisode({
+        source: 'backfill',
+        correlationKey: 'bf-102',
+        summary: 'backfill 102',
+        recordedAt: timestamp,
+      }),
+    ];
+
+    store.appendBatch(backfillInputs);
+    const retainedAfterFirst = store
+      .list()
+      .items.map((episode) => episode.id)
+      .sort();
+    expect(retainedAfterFirst).toContain(liveId);
+    for (let round = 0; round < 2; round++) {
+      const repeat = store.appendBatch(backfillInputs);
+      expect(repeat.addedEpisodes).toBe(0);
+      const retained = store
+        .list()
+        .items.map((episode) => episode.id)
+        .sort();
+      expect(retained).toEqual(retainedAfterFirst);
+      expect(retained).toContain(liveId);
+    }
+    const reloaded = createInboxEpisodeStore({
+      file,
+      visible: () => true,
+      learning: () => learning,
+      now: () => timestamp + 1000,
+    });
+    expect(
+      reloaded
+        .list()
+        .items.map((episode) => episode.id)
+        .sort(),
+    ).toEqual(retainedAfterFirst);
+  });
 });

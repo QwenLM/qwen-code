@@ -407,9 +407,10 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
   function compareEvictionOrder(a: StoredRow, b: StoredRow): number {
     const byTime = a.episode.recordedAt - b.episode.recordedAt;
     if (byTime !== 0) return byTime;
-    if (a.episode.source === 'live' || b.episode.source === 'live') {
-      return a.seq - b.seq;
+    if (a.episode.source !== b.episode.source) {
+      return a.episode.source === 'backfill' ? -1 : 1;
     }
+    if (a.episode.source === 'live') return a.seq - b.seq;
     return a.dedupKey < b.dedupKey ? -1 : a.dedupKey > b.dedupKey ? 1 : 0;
   }
 
@@ -448,13 +449,15 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     }
     const ordered = [...candidate].sort(compareEvictionOrder);
     const rowBytes = new Map<StoredRow, number>();
-    let totalBytes =
+    const envelopeBytes =
       Buffer.byteLength('{"version":1,"episodes":[', 'utf8') +
-      Buffer.byteLength(']}', 'utf8') +
-      candidate.length -
-      1;
+      Buffer.byteLength(']}', 'utf8');
+    let totalBytes = envelopeBytes + candidate.length - 1;
     for (const row of candidate) {
       const bytes = Buffer.byteLength(JSON.stringify(row.episode), 'utf8');
+      if (envelopeBytes + bytes > MAX_EPISODE_FILE_BYTES) {
+        throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+      }
       rowBytes.set(row, bytes);
       totalBytes += bytes;
     }
