@@ -60,7 +60,8 @@ export function ReplaySummaryBlock({
         </span>
       </div>
       <p className="text-[11px] text-muted-foreground">
-        {label('modeShifts')}: {t('eventInbox.schedulerSettings.observe')}{' '}
+        {label('modeShifts')}: {t('eventInbox.schedulerSettings.off')}{' '}
+        {shifts.toOff} / {t('eventInbox.schedulerSettings.observe')}{' '}
         {shifts.toObserve} / {t('eventInbox.schedulerSettings.assist')}{' '}
         {shifts.toAssist} / {t('eventInbox.schedulerSettings.automatic')}{' '}
         {shifts.toAutomatic} / = {shifts.unchanged}
