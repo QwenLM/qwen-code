@@ -11,6 +11,7 @@ const RECOVERY_POLL_MAX_MS = 30_000;
 interface ActionAvailabilityBlock {
   readonly summaryRevision: number;
   readonly querySeq: number;
+  readonly summaryRequestSeq?: number;
 }
 
 export function useManagedRecovery(
@@ -19,6 +20,8 @@ export function useManagedRecovery(
   summary: ManagedAgentSessionSummary | undefined,
   interactive: boolean,
   refreshSummary: () => Promise<ManagedAgentSessionSummary | undefined>,
+  summaryRequestSeq?: number,
+  getLatestSummaryRequestSeq?: () => number,
 ) {
   const sessionId = summary?.sessionId;
   const key = JSON.stringify([provider.storageKey, sessionId]);
@@ -54,7 +57,10 @@ export function useManagedRecovery(
     summaryRevisionRef.current += 1;
   }
   const querySeqRef = useRef(0);
-  const recoveryRevisionRef = useRef(0);
+  const latestAppliedQuerySeqRef = useRef(0);
+  const lastAcceptedSummaryRequestSeqRef = useRef<number | undefined>(
+    undefined,
+  );
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
@@ -67,13 +73,17 @@ export function useManagedRecovery(
     setActionBlock(undefined);
   }, []);
   const invalidateActions = useCallback(() => {
+    const latestSummaryRequestSeq = getLatestSummaryRequestSeq?.();
     const block: ActionAvailabilityBlock = {
       summaryRevision: summaryRevisionRef.current,
       querySeq: querySeqRef.current,
+      ...(latestSummaryRequestSeq !== undefined
+        ? { summaryRequestSeq: latestSummaryRequestSeq }
+        : {}),
     };
     actionBlockRef.current = block;
     setActionBlock(block);
-  }, []);
+  }, [getLatestSummaryRequestSeq]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -83,6 +93,8 @@ export function useManagedRecovery(
     trustedCanSend.current = undefined;
     actionBlockRef.current = undefined;
     setActionBlock(undefined);
+    latestAppliedQuerySeqRef.current = 0;
+    lastAcceptedSummaryRequestSeqRef.current = undefined;
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -170,11 +182,24 @@ export function useManagedRecovery(
       value.reasonCode !== 'session_not_active');
   useEffect(() => {
     if (!summary) return;
-    if (
-      actionBlockRef.current &&
-      summaryRevisionRef.current > actionBlockRef.current.summaryRevision
-    ) {
-      clearActionBlock();
+    const block = actionBlockRef.current;
+    if (summaryRequestSeq !== undefined) {
+      const lastAccepted = lastAcceptedSummaryRequestSeqRef.current;
+      if (
+        (lastAccepted !== undefined && summaryRequestSeq <= lastAccepted) ||
+        (block?.summaryRequestSeq !== undefined &&
+          summaryRequestSeq <= block.summaryRequestSeq)
+      ) {
+        return;
+      }
+      lastAcceptedSummaryRequestSeqRef.current = summaryRequestSeq;
+    }
+    if (block) {
+      const newer =
+        summaryRequestSeq !== undefined && block.summaryRequestSeq !== undefined
+          ? summaryRequestSeq > block.summaryRequestSeq
+          : summaryRevisionRef.current > block.summaryRevision;
+      if (newer) clearActionBlock();
     }
     const decision = accept(summary.recovery);
     if (decision.held) {
@@ -185,7 +210,14 @@ export function useManagedRecovery(
     setPending(false);
     trustedCanSend.current = summary.capabilities.canSend;
     publish(decision.value);
-  }, [accept, clearActionBlock, publish, publishHeld, summary]);
+  }, [
+    accept,
+    clearActionBlock,
+    publish,
+    publishHeld,
+    summary,
+    summaryRequestSeq,
+  ]);
 
   const read = useCallback(async () => {
     const api = provider.recovery;
@@ -193,7 +225,6 @@ export function useManagedRecovery(
     if (!api || !sessionId || !abort || abort.signal.aborted) return;
     const querySeq = ++querySeqRef.current;
     const startedSummaryRevision = summaryRevisionRef.current;
-    const startedRecoveryRevision = recoveryRevisionRef.current;
     try {
       const next = await api.query(sessionId, {
         clientId,
@@ -205,20 +236,19 @@ export function useManagedRecovery(
         return;
       }
       if (summaryRevisionRef.current !== startedSummaryRevision) return;
-      if (recoveryRevisionRef.current !== startedRecoveryRevision) return;
       const block = actionBlockRef.current;
       if (block && querySeq <= block.querySeq) return;
+      if (querySeq <= latestAppliedQuerySeqRef.current) return;
       const decision = accept(next);
+      latestAppliedQuerySeqRef.current = querySeq;
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
-        recoveryRevisionRef.current += 1;
         if (block) clearActionBlock();
         return;
       }
       setPending(false);
       const previous = publish(next);
-      recoveryRevisionRef.current += 1;
       if (block) clearActionBlock();
       if (
         previous?.state !== next.state ||
@@ -304,7 +334,6 @@ export function useManagedRecovery(
       return;
     const querySeq = ++querySeqRef.current;
     const querySummaryRevision = summaryRevisionRef.current;
-    const queryRecoveryRevision = recoveryRevisionRef.current;
     try {
       const next = await api.query(sessionId, {
         clientId,
@@ -319,7 +348,7 @@ export function useManagedRecovery(
         latestSummary !== refreshedSummary
       )
         return;
-      if (recoveryRevisionRef.current !== queryRecoveryRevision) return;
+      if (querySeq <= latestAppliedQuerySeqRef.current) return;
       const latestTurnId = latestSummary?.activeTurnId;
       const expectedTurnId =
         latestTurnId !== startingTurnId
@@ -329,16 +358,15 @@ export function useManagedRecovery(
             : latestTurnId;
       if (next.turnId !== expectedTurnId) return;
       const decision = accept(next);
+      latestAppliedQuerySeqRef.current = querySeq;
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
-        recoveryRevisionRef.current += 1;
         if (block) clearActionBlock();
         return;
       }
       setPending(false);
       publish(next);
-      recoveryRevisionRef.current += 1;
       if (block) clearActionBlock();
       if (
         refreshedSummary &&

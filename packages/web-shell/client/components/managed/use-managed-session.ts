@@ -144,6 +144,7 @@ function pause(signal: AbortSignal, ms: number): Promise<void> {
 interface ManagedSessionState {
   sessionId?: string;
   summary?: ManagedAgentSessionSummary;
+  summaryRequestSeq?: number;
   events: ManagedAgentSessionEvent[];
   olderCursor?: string;
   loading: boolean;
@@ -171,6 +172,8 @@ export function useManagedSession(
   const itemCoverageRef = useRef(new Map<string, number>());
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
+  const summaryRequestSeqRef = useRef(0);
+  const appliedSummaryRequestSeqRef = useRef(0);
   const selectedSession = useRef(sessionId);
   selectedSession.current = sessionId;
   const confirmedTitle = useRef<
@@ -183,10 +186,11 @@ export function useManagedSession(
   >(undefined);
   const readSummary = useCallback(
     async (id: string, options: ManagedAgentRequestOptions) => {
+      const requestSeq = ++summaryRequestSeqRef.current;
       const generation = confirmedTitle.current?.generation ?? 0;
       const summary = await provider.getSession(id, options);
       options.signal?.throwIfAborted();
-      return { summary, generation };
+      return { summary, generation, requestSeq };
     },
     [provider],
   );
@@ -286,6 +290,27 @@ export function useManagedSession(
     },
     [],
   );
+  const acceptSummaryRead = useCallback(
+    (read: {
+      summary: ManagedAgentSessionSummary;
+      generation: number;
+      requestSeq: number;
+    }) => {
+      appliedSummaryRequestSeqRef.current = Math.max(
+        appliedSummaryRequestSeqRef.current,
+        read.requestSeq,
+      );
+      return {
+        summary: retainSummary(read),
+        requestSeq: appliedSummaryRequestSeqRef.current,
+      };
+    },
+    [retainSummary],
+  );
+  const getLatestSummaryRequestSeq = useCallback(
+    () => summaryRequestSeqRef.current,
+    [],
+  );
   const refreshSummary = useCallback(
     async (signal?: AbortSignal) => {
       const abort = lifetime.current;
@@ -295,11 +320,15 @@ export function useManagedSession(
         signal: signal ? composeSignals([signal, abort.signal]) : abort.signal,
       });
       if (abort.signal.aborted || signal?.aborted) return undefined;
-      const summary = retainSummary(read);
-      setState((current) => ({ ...current, summary }));
-      return summary;
+      const retained = acceptSummaryRead(read);
+      setState((current) => ({
+        ...current,
+        summary: retained.summary,
+        summaryRequestSeq: retained.requestSeq,
+      }));
+      return retained.summary;
     },
-    [readSummary, clientId, sessionId, retainSummary],
+    [readSummary, acceptSummaryRead, clientId, sessionId],
   );
   const cursorRef = useRef<string | undefined>(undefined);
   // Whether any loop ended terminally on a session-leg answer; a later
@@ -333,6 +362,8 @@ export function useManagedSession(
     const abort = new AbortController();
     lifetime.current = abort;
     summaryRef.current = undefined;
+    summaryRequestSeqRef.current = 0;
+    appliedSummaryRequestSeqRef.current = 0;
     cursorRef.current = undefined;
     itemPagesRef.current = false;
     itemCoverageRef.current.clear();
@@ -687,7 +718,9 @@ export function useManagedSession(
         retire('session');
         throw new SnapshotLegError('transcript', transcriptRead.reason);
       }
-      const summary = retainSummary(sessionRead.value);
+      const retained = acceptSummaryRead(sessionRead.value);
+      const summary = retained.summary;
+      const summaryRequestSeq = retained.requestSeq;
       const transcript = transcriptRead.value;
       if (abort.signal.aborted) return transcript.lastEventId;
       itemPagesRef.current = transcript.history === 'items';
@@ -702,6 +735,7 @@ export function useManagedSession(
         setState((current) => ({
           ...current,
           summary,
+          summaryRequestSeq,
           events: mergeManagedEvents(
             current.events.filter(
               (event) =>
@@ -785,6 +819,7 @@ export function useManagedSession(
           return {
             ...current,
             summary,
+            summaryRequestSeq,
             events: mergeManagedEvents(kept, transcript.events),
             olderCursor: nextCursor,
             loading: false,
@@ -797,6 +832,7 @@ export function useManagedSession(
         cursorRef.current = transcript.olderCursor;
         update({
           summary,
+          summaryRequestSeq,
           events: transcript.events,
           olderCursor: transcript.olderCursor,
           loading: false,
@@ -1046,8 +1082,12 @@ export function useManagedSession(
             // that is otherwise healthy; its success retires session-leg
             // verdicts.
             try {
+              const retained = acceptSummaryRead(
+                await readSummary(sessionId, opts),
+              );
               update({
-                summary: retainSummary(await readSummary(sessionId, opts)),
+                summary: retained.summary,
+                summaryRequestSeq: retained.requestSeq,
               });
               retire('session');
             } catch (error) {
@@ -1089,8 +1129,12 @@ export function useManagedSession(
         await waitForNextSummaryPoll(failures);
         if (abort.signal.aborted) return;
         try {
+          const retained = acceptSummaryRead(
+            await readSummary(sessionId, opts),
+          );
           update({
-            summary: retainSummary(await readSummary(sessionId, opts)),
+            summary: retained.summary,
+            summaryRequestSeq: retained.requestSeq,
           });
           retire('session');
           failures = 0;
@@ -1120,7 +1164,7 @@ export function useManagedSession(
     clientId,
     sessionId,
     revision,
-    retainSummary,
+    acceptSummaryRead,
     readSummary,
     refreshSummary,
   ]);
@@ -1239,7 +1283,11 @@ export function useManagedSession(
   const visible =
     state.sessionId === sessionId
       ? state
-      : { events: [], loading: Boolean(sessionId) };
+      : {
+          events: [],
+          loading: Boolean(sessionId),
+          summaryRequestSeq: undefined,
+        };
   const entries = Object.values(visible.signals ?? {});
   // The displayed sticky is the standing verdict of the most specific
   // authority that currently has one: a blip on a less specific leg never
@@ -1263,5 +1311,6 @@ export function useManagedSession(
     reload,
     refreshSummary,
     applyTitle,
+    getLatestSummaryRequestSeq,
   };
 }

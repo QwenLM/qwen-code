@@ -696,6 +696,8 @@ function ManagedSessionsContent({
     detail.summary,
     interactive,
     detail.refreshSummary,
+    detail.summaryRequestSeq,
+    detail.getLatestSummaryRequestSeq,
   );
   const confirmExternalReattach = useMemo(
     () =>
