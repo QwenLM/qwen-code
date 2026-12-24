@@ -171,7 +171,16 @@ describe('interrupted shell restore', () => {
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       {
         type: 'assistant',
-        message: { parts: [{ functionCall: { id: 'call_qwen_1' } }] },
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_qwen_1',
+                name: 'run_shell_command',
+              },
+            },
+          ],
+        },
       },
       {
         type: 'tool_result',
@@ -259,6 +268,153 @@ describe('interrupted shell restore', () => {
     ).toContain('session close');
   });
 
+  it('restores truncated and hook-replaced receipts from resultDisplay', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call-trunc',
+    });
+    await seed('bg_aaaa0002', 'cancelled', 'session_dispose', {
+      toolUseId: 'call-hook',
+    });
+    const chain = [
+      {
+        type: 'tool_result',
+        toolCallResult: {
+          callId: 'call-trunc',
+          resultDisplay: 'Background shell bg_aaaa0001 started (pid 42).',
+        },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-trunc',
+                name: 'run_shell_command',
+                response: { output: 'Tool output truncated.' },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: {
+          callId: 'call-hook',
+          resultDisplay: 'Promoted to background: bg_aaaa0002',
+        },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-hook',
+                name: 'run_shell_command',
+                response: { output: 'hook replaced output' },
+              },
+            },
+          ],
+        },
+      },
+    ];
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce(chain);
+    await reportInterruptedShells(mockConfig, session);
+    const payloads = recorder.recordBackgroundTaskCompleted.mock.calls.map(
+      (call) => call[0],
+    );
+    expect(
+      payloads.map((payload) => payload.backgroundTask.taskId).sort(),
+    ).toEqual(['bg_aaaa0001', 'bg_aaaa0002']);
+
+    recorder.recordBackgroundTaskCompleted.mockClear();
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      ...chain,
+      ...payloads.map((payload) => ({
+        subtype: 'background_task_completed',
+        systemPayload: payload,
+      })),
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('ignores non-shell tools when rechecking a rewound shell', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_qwen_1',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_qwen_1',
+                name: 'ask_user_question',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [{ functionCall: { id: 'call-read', name: 'read_file' } }],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: {
+          callId: 'call-read',
+          resultDisplay: 'Background shell bg_aaaa0001 started (pid 42).',
+        },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-read',
+                name: 'read_file',
+                response: {
+                  output: 'Background shell started.\nid: bg_aaaa0001\n',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('requires receipt call ids to match the sidecar toolUseId', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call-old',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call-new' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call-new',
+                name: 'run_shell_command',
+                response: {
+                  output: 'Background shell started.\nid: bg_aaaa0001',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
   it('anchors a launch without receipt text through its toolUseId', async () => {
     await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
       toolUseId: 'call-1',
@@ -266,7 +422,13 @@ describe('interrupted shell restore', () => {
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       {
         type: 'assistant',
-        message: { parts: [{ functionCall: { id: 'call-1' } }] },
+        message: {
+          parts: [
+            {
+              functionCall: { id: 'call-1', name: 'run_shell_command' },
+            },
+          ],
+        },
       },
     ]);
     await reportInterruptedShells(mockConfig, session);
