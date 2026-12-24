@@ -4977,6 +4977,7 @@ export interface components {
                 sessionId: string | null;
                 state: string;
                 enabled: boolean;
+                blocked: boolean;
                 lastOutcome: string | null;
                 recentFailures: number;
                 /** Format: int64 */

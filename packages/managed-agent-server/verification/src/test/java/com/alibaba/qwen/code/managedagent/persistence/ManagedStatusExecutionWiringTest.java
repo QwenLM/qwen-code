@@ -343,12 +343,12 @@ class ManagedStatusExecutionWiringTest {
 
         opsAuditPort.recordHarnessDrain(new HarnessDrainCommand(
                 instanceId, true, "drain maintenance", "idem-d1-" + suffix,
-                "sha256:" + "1".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "1".repeat(64)));
         assertThat(opsAuditPort.isHarnessDraining(instanceId)).isTrue();
 
         opsAuditPort.recordHarnessDrain(new HarnessDrainCommand(
                 instanceId, false, "resume service", "idem-d2-" + suffix,
-                "sha256:" + "2".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "2".repeat(64)));
         assertThat(opsAuditPort.isHarnessDraining(instanceId)).isFalse();
 
         String tenantId = "tenant-thr-" + suffix;
@@ -367,7 +367,7 @@ class ManagedStatusExecutionWiringTest {
 
         opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
                 tenantId, 1, now + 600_000L, "burst protection", "idem-t1-" + suffix,
-                "sha256:" + "3".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "3".repeat(64)));
 
         // Summary reflects effective throttled limit=1.
         var summary = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
@@ -398,7 +398,7 @@ class ManagedStatusExecutionWiringTest {
         // Lift throttle and confirm quota cap restores.
         opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
                 tenantId, null, null, "lift throttle", "idem-t2-" + suffix,
-                "sha256:" + "4".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "4".repeat(64)));
         var lifted = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
         assertThat(lifted.quota().concurrentTurns().limit()).isGreaterThan(1L);
     }
@@ -429,7 +429,7 @@ class ManagedStatusExecutionWiringTest {
 
         opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
                 tenantId, cap, now + 600_000L, "concurrent cap test", "idem-conc-thr-" + suffix,
-                "sha256:" + "9".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "9".repeat(64)));
 
         CountDownLatch ready = new CountDownLatch(workers);
         CountDownLatch go = new CountDownLatch(1);
@@ -514,7 +514,7 @@ class ManagedStatusExecutionWiringTest {
 
         opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
                 tenantId, 0, now + 600_000L, "zero cap", "idem-sess-thr-" + suffix,
-                "sha256:" + "c".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "c".repeat(64)));
 
         var replayed = agentStateStore.insertSessionCommand(
                 tenantId, actorId, "CREATE_SESSION", firstKey, firstDigest,
@@ -564,13 +564,96 @@ class ManagedStatusExecutionWiringTest {
 
         opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
                 tenantId, 1, now + 600_000L, "recovery occupancy", "idem-rec-" + suffix,
-                "sha256:" + "5".repeat(64), "sre-test"));
+                "sre-test", "sha256:" + "5".repeat(64)));
 
         var summary = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
         assertThat(summary.quota().concurrentTurns().used()).isEqualTo(1L);
         assertThat(summary.quota().concurrentTurns().limit()).isEqualTo(1L);
         assertThat(summary.quota().concurrentTurns().state()).isEqualTo("exhausted");
         assertThat(opsAuditPort.countActiveTurnsForTenant(tenantId)).isEqualTo(1);
+    }
+
+    @Test
+    void resourceStorageQuotaCountsLiveResourcesThroughOwningSession() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-res-" + suffix;
+        String wsId = "ws-res-" + suffix;
+        String actorId = "actor-res-" + suffix;
+        String sessionId = "sess-res-" + suffix;
+        String hiddenSessionId = "sess-hidden-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        seedWorkspaceAndSession(tenantId, wsId, actorId, sessionId, now);
+        String storageId = "st-" + wsId;
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                        + " harness_boot_id, gmt_create, gmt_modified, workspace_id,"
+                        + " workspace_generation, workspace_storage_id, cwd_relative,"
+                        + " context_config_ref, context_revision, workspace_config_ref,"
+                        + " workspace_policy_ref, creator_actor_key, owner_actor_key,"
+                        + " owner_only, session_kind)"
+                        + " VALUES (?, ?, 'qwen-code', 'Hidden Session', 'ACTIVE', 'boot-wire', ?, ?, ?,"
+                        + " 1, ?, '.', ?, 1, ?, ?, ?, ?, 1, 'PUBLIC')",
+                tenantId, hiddenSessionId, now, now, wsId, storageId,
+                JdbcManagedWorkspaceRegistry.descriptorRef("cfg", "pol")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "cfg".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "pol".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                actorId, "other-owner");
+        insertResource(tenantId, wsId, sessionId, "res-ref-" + suffix, 100L, "REFERENCED", now);
+        insertResource(tenantId, null, sessionId, "res-null-ws-" + suffix, 700L, "PUBLISHED", now);
+        insertResource(tenantId, wsId, sessionId, "res-alloc-" + suffix, 300L, "ALLOCATED", now);
+        insertResource(tenantId, wsId, sessionId, "res-collected-" + suffix, 500L, "COLLECTED", now);
+        insertResource(tenantId, wsId, hiddenSessionId, "res-hidden-" + suffix, 900L, "REFERENCED", now);
+
+        var summary = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
+        assertThat(summary.quota().storageBytes().used()).isEqualTo(1100L);
+    }
+
+    @Test
+    void automationSummaryReportsServerBlockedAndLiveGatedEnabled() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-auto-" + suffix;
+        String wsId = "ws-auto-" + suffix;
+        String actorId = "actor-auto-" + suffix;
+        String sessionId = "sess-auto-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        seedWorkspaceAndSession(tenantId, wsId, actorId, sessionId, now);
+        String blockedId = "sched-blocked-" + suffix;
+        String retiredId = "sched-retired-" + suffix;
+        insertSchedule(tenantId, wsId, actorId, sessionId, blockedId, "live", true, "gate failed", now);
+        insertSchedule(tenantId, wsId, actorId, sessionId, retiredId, "retired", true, null, now);
+
+        var summary = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
+        var blocked = summary.automations().stream()
+                .filter(a -> a.scheduleId().equals(blockedId)).findFirst().orElseThrow();
+        var retired = summary.automations().stream()
+                .filter(a -> a.scheduleId().equals(retiredId)).findFirst().orElseThrow();
+        assertThat(blocked.state()).isEqualTo("live");
+        assertThat(blocked.enabled()).isTrue();
+        assertThat(blocked.blocked()).isTrue();
+        assertThat(retired.state()).isEqualTo("retired");
+        assertThat(retired.enabled()).isFalse();
+        assertThat(retired.blocked()).isFalse();
+    }
+
+    private void insertResource(String tenantId, String workspaceId, String sessionId,
+            String resourceId, long byteLength, String state, long now) {
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                        + " kind, schema_version, byte_length, sha256, storage_kind, state, gmt_create)"
+                        + " VALUES (?, ?, ?, ?, 'artifact/1', 1, ?, ?, 'MYSQL_INLINE', ?, ?)",
+                tenantId, workspaceId, sessionId, resourceId, byteLength,
+                "a".repeat(64), state, now);
+    }
+
+    private void insertSchedule(String tenantId, String wsId, String actorId, String sessionId,
+            String scheduleId, String state, boolean enabled, String blockedReason, long now) {
+        jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id,"
+                        + " actor_id, record_revision, definition_revision, definition_digest,"
+                        + " goal, cron, timezone, session_mode, overlap, catch_up, is_enabled,"
+                        + " state, blocked_reason, armed_at, fence, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, ?, 1, 1, ?, 'goal', '0 * * * *', 'UTC',"
+                        + " 'PERSISTENT', 'SKIP', 'NONE', ?, ?, ?, ?, 0, ?, ?)",
+                tenantId, scheduleId, sessionId, wsId, actorId, "b".repeat(64),
+                enabled ? 1 : 0, state, blockedReason, now, now, now);
     }
 
     private void seedWorkspaceAndSession(

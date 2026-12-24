@@ -270,6 +270,18 @@ class ManagedStatusExecutionWiringMySqlIT {
         assertThat(visibleUsage.workspaces()).isEqualTo(1L);
         assertThat(visibleUsage.activeSessions()).isEqualTo(1L);
         assertThat(visibleUsage.concurrentTurns()).isGreaterThanOrEqualTo(1L);
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                        + " kind, schema_version, byte_length, sha256, storage_kind, state, gmt_create)"
+                        + " VALUES (?, NULL, ?, ?, 'artifact/1', 1, 700, ?, 'MYSQL_INLINE',"
+                        + " 'REFERENCED', ?)",
+                tenantId, boundSession, "res-live-" + suffix, "c".repeat(64), now);
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                        + " kind, schema_version, byte_length, sha256, storage_kind, state, gmt_create)"
+                        + " VALUES (?, ?, ?, ?, 'artifact/1', 1, 500, ?, 'MYSQL_INLINE',"
+                        + " 'COLLECTED', ?)",
+                tenantId, workspaceId, boundSession, "res-collected-" + suffix, "d".repeat(64), now);
+        assertThat(statusQueryStore.measureVisibleUsage(
+                tenantId, actorId, List.of(workspaceId)).storageBytes()).isEqualTo(700L);
         var cluster = opsQueryStore.queryClusterStoreSummary();
         assertThat(cluster.activeTurns()).isGreaterThanOrEqualTo(cap);
         assertThat(cluster.drainingHarnesses()).isGreaterThanOrEqualTo(1L);

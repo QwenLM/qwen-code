@@ -83,6 +83,7 @@ class ManagedOpsConsoleControllerTest {
                 .andReturn();
         String css = cssRes.getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(css).contains(".ops-shell");
+        assertThat(css).contains("--on-purple");
         assertThat(css).doesNotContain("http://");
         assertThat(css).doesNotContain("https://");
 
@@ -101,6 +102,8 @@ class ManagedOpsConsoleControllerTest {
         assertThat(js).contains("/tenants/top");
         assertThat(js).contains("/throttle");
         assertThat(js).contains("/queues/summary");
+        assertThat(js).contains("operator-recovery inspect ");
+        assertThat(js).doesNotContain("workspace-recovery inspect ");
         assertThat(js).doesNotContain("localStorage");
         assertThat(js).doesNotContain("document.cookie");
         assertThat(js).doesNotContain("style=\"");

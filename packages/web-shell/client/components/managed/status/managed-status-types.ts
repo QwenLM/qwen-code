@@ -27,6 +27,7 @@ export type ManagedStorageState =
   | 'REGISTERED'
   | 'FENCE_ONLY'
   | 'RETIRING'
+  | 'RETIRED'
   | 'UNREGISTERED';
 export type ManagedStatusUsageRange = 'today' | 'week' | 'month';
 export type ManagedStatusPerformanceWindow = '1h' | '6h' | '24h';

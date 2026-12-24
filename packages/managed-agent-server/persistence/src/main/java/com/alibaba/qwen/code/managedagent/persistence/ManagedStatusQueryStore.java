@@ -242,11 +242,12 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         resourceArgs.add(actorId);
         long resourceBytes = queryLong(
                 "SELECT COALESCE(SUM(r.byte_length), 0)"
-                        + " FROM ma_resource r LEFT JOIN ma_session s"
+                        + " FROM ma_resource r JOIN ma_session s"
                         + " ON s.tenant_id = r.tenant_id AND s.session_id = r.session_id"
-                        + " WHERE r.tenant_id = ? AND r.state <> 'DELETED'"
-                        + " AND r.workspace_id IN (" + marks + ")"
-                        + " AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?)",
+                        + " WHERE r.tenant_id = ?"
+                        + " AND r.state IN ('ALLOCATED', 'PUBLISHED', 'REFERENCED')"
+                        + " AND s.workspace_id IN (" + marks + ")"
+                        + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
                 resourceArgs.toArray());
         return new TenantUsageSnapshot(
                 activeSessions, concurrentTurns, workspaces, captureBytes + resourceBytes);
@@ -314,7 +315,9 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         args.addAll(workspaceIds);
         args.add(actorId);
         String sql = "SELECT sc.schedule_id, sc.workspace_id, sc.session_id, sc.state,"
-                + " sc.is_enabled, sc.gmt_modified,"
+                + " sc.is_enabled,"
+                + " CASE WHEN sc.blocked_reason IS NULL THEN 0 ELSE 1 END AS blocked,"
+                + " sc.gmt_modified,"
                 + " (SELECT o.outcome FROM ma_schedule_occurrence o"
                 + "   WHERE o.tenant_id = sc.tenant_id AND o.schedule_id = sc.schedule_id"
                 + "   ORDER BY o.gmt_modified DESC, o.id DESC LIMIT 1) AS last_outcome,"
@@ -336,7 +339,8 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                         rs.getString("workspace_id"),
                         rs.getString("session_id"),
                         rs.getString("state"),
-                        rs.getInt("is_enabled") == 1,
+                        "live".equals(rs.getString("state")) && rs.getInt("is_enabled") == 1,
+                        rs.getInt("blocked") == 1,
                         rs.getString("last_outcome"),
                         rs.getInt("recent_failures"),
                         rs.getLong("gmt_modified")),

@@ -300,6 +300,7 @@ public class ManagedStatusController {
         map.put("sessionId", entry.sessionId());
         map.put("state", entry.state());
         map.put("enabled", entry.enabled());
+        map.put("blocked", entry.blocked());
         map.put("lastOutcome", entry.lastOutcome());
         map.put("recentFailures", entry.recentFailures());
         map.put("updatedAt", entry.updatedAt());

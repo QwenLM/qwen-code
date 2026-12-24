@@ -11,7 +11,7 @@
 
 - 它直接暴露物理进程与宿主机细节（`PID`、`uptime`、宿主机绝对路径 `workspaceCwd`、Node 进程 `RSS`/`heapUsed`、`eventLoopLagP99Ms`、`loadRatio`、宿主机磁盘挂载点、全局 SSE/ACP 连接上限、HTTP 慢路由、进程内全量活跃会话以及脱敏后的本地日志尾部）。
 - 在多租户 Managed Agent（`packages/managed-agent-server`）下，这种拓扑已不存在。执行链路被拆分为无状态 Java 控制面多副本、共享 Hosted Harness 池（`ma_harness_boot`、`ma_harness_contract`、`ma_harness_request`）、Runtime Broker 绑定（`ma_runtime_binding`、`ma_storage`、`ma_storage_owner`）以及租户/工作区资源（`ma_workspace`、`ma_workspace_access`、`ma_session`、`ma_turn`、`ma_channel_instance`、`ma_delivery`、`ma_schedule`、`ma_output_capture`）。
-- 将单机物理指标暴露给租户会破坏 Managed Agent 已确立的隔离不变量（`ManagedChannelController` 明文禁止公共接口泄露 Runtime 身份、凭证、路径或 PID；`ManagedLocalOpsCard` 明确禁止在独立 `managedOnly: true` 多租模式挂载）。
+- 将单机物理指标暴露给租户会破坏 Managed Agent 已确立的隔离不变量（`ManagedChannelController` 明文禁止公共接口泄露 Runtime 身份、凭证、路径或 PID；`ManagedLocalOpsCard` 仅当 `/managed/boot` 声明 `localOpsAvailable` 时挂载，外部 `--managed-web-config` 部署从不设置该标志）。
 - 现状中，独立入口 `ManagedAgentWebShell`（`ManagedStandaloneSidebar.tsx`）**尚无**工作区/服务运行状态入口，缺少租户侧配额与跨工作区活跃会话分诊视图、缺少多会话预聚合用量看板，也缺少聚合 `ma_harness_boot`、`ma_runtime_binding`、`ma_operation` 与 Noisy Neighbor 租户的内部平台运维 API。现有 `ManagedDiagnosticsController` 路由全部为单会话粒度。
 
 ## 目标

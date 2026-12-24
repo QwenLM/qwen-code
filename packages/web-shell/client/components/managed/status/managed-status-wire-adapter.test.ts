@@ -92,6 +92,7 @@ describe('managed-status-wire-adapter', () => {
           displayName: 'legacy-active-workspace',
           role: 'READER',
           storageKind: 'MANAGED',
+          storageState: 'RETIRED',
           runtimeState: 'ACTIVE',
           activeSessions: 1,
           runningTurns: 0,
@@ -116,11 +117,23 @@ describe('managed-status-wire-adapter', () => {
           scheduleId: 'sched-1',
           workspaceId: 'ws-etl',
           sessionId: 'sess-1',
-          state: 'blocked',
+          state: 'live',
           enabled: true,
+          blocked: true,
           lastOutcome: 'failed',
           recentFailures: 2,
           updatedAt: 1_766_099_970_000,
+        },
+        {
+          scheduleId: 'sched-retired',
+          workspaceId: 'ws-etl',
+          sessionId: 'sess-1',
+          state: 'retired',
+          enabled: false,
+          blocked: false,
+          lastOutcome: 'none',
+          recentFailures: 0,
+          updatedAt: 1_766_099_960_000,
         },
       ],
       clientFiles: [
@@ -152,6 +165,7 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.workspaces[1]?.canRecheckRecovery).toBe(false);
     expect(adapted.workspaces[2]?.runtimeState).toBe('READY');
     expect(adapted.workspaces[3]?.runtimeState).toBe('READY');
+    expect(adapted.workspaces[3]?.storageState).toBe('RETIRED');
     expect(adapted.quotas.activeRuntimes.used).toBe(3);
     expect(adapted.quotas.extensionPackageBytes).toBeUndefined();
     expect(adapted.quotas.activeWorktrees).toBeUndefined();
@@ -466,6 +480,20 @@ describe('managed-status-wire-adapter', () => {
       acceptedCount: 1,
       skippedCount: 0,
       replayed: true,
+    });
+  });
+
+  it('adapts controller-shaped channel retry payload with accepted and skipped counts', () => {
+    const retry = adaptManagedStatusChannelRetry({
+      channelId: 'ch-feishu',
+      acceptedCount: 2,
+      skippedCount: 1,
+      replayed: false,
+    });
+    expect(retry).toEqual({
+      acceptedCount: 2,
+      skippedCount: 1,
+      replayed: false,
     });
   });
 });

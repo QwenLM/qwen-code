@@ -94,6 +94,7 @@ function normalizeStorageState(value: unknown): ManagedStorageState {
     upper === 'REGISTERED' ||
     upper === 'FENCE_ONLY' ||
     upper === 'RETIRING' ||
+    upper === 'RETIRED' ||
     upper === 'UNREGISTERED'
   ) {
     return upper;
@@ -194,10 +195,7 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
     const a = asRecord(entry);
     if (!a) continue;
     if (asBoolean(a['enabled'])) enabledCount++;
-    const st = asString(a['state']).toLowerCase();
-    if (st === 'blocked' || st === 'degraded' || st === 'paused') {
-      blockedCount++;
-    }
+    if (asBoolean(a['blocked'])) blockedCount++;
     failed24h += asNumber(a['recentFailures']);
   }
 

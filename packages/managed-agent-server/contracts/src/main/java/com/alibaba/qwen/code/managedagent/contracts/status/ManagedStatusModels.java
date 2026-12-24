@@ -91,6 +91,7 @@ public final class ManagedStatusModels {
             String sessionId,
             String state,
             boolean enabled,
+            boolean blocked,
             String lastOutcome,
             int recentFailures,
             long updatedAt) {

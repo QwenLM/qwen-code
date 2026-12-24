@@ -231,8 +231,8 @@ describe('UsageDashboardView (neutral)', () => {
 
     expect(container!.querySelector('[data-test-notice]')).not.toBeNull();
     expect(container!.textContent).toContain('Export CSV');
-    expect(container!.textContent).not.toContain('Tool calls');
-    expect(container!.textContent).not.toContain('Line changes');
+    expect(container!.textContent).not.toContain('Tools');
+    expect(container!.textContent).not.toContain('Changes');
   });
 
   it('omits session counts, history column, and daily sessions trend when showSessions is false', () => {

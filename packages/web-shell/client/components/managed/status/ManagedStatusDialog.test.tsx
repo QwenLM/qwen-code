@@ -22,7 +22,9 @@ import { useManagedStatusLauncher } from './ManagedStatusLauncher';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const writeClipboardMock = vi.fn(async () => undefined);
+const writeClipboardMock = vi.fn<(text: string) => Promise<void>>(
+  async () => undefined,
+);
 vi.mock('../../../utils/clipboard', () => ({
   writeClipboardText: (...args: [string]) => writeClipboardMock(...args),
   warnClipboardWriteFailure: vi.fn(),
@@ -744,6 +746,101 @@ describe('ManagedStatusDialog', () => {
     const incident = host!.querySelector('[data-managed-status-incident]')!;
     expect(incident.textContent).toContain('channel_webhook_502');
     expect(incident.textContent).toContain('req-abc-123');
+  });
+
+  it('guards the batch cancel confirmation against double submit while pending', async () => {
+    const { provider, cancel } = createMockProvider();
+    let releaseCancel!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      releaseCancel = resolve;
+    });
+    cancel.mockImplementation(async (sessionId: string, turnId: string) => {
+      await pending;
+      return { sessionId, turnId, operationId: `op-${turnId}` };
+    });
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+    );
+    await act(async () =>
+      host!
+        .querySelector<HTMLButtonElement>(
+          '[data-managed-status-tab="diagnostics"]',
+        )!
+        .click(),
+    );
+    const checkbox = host!.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+    await act(async () => checkbox.click());
+    const batchBtn = Array.from(host!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Cancel selected (1)'),
+    )!;
+    await act(async () => batchBtn.click());
+    const confirm = Array.from(
+      host!.querySelectorAll<HTMLButtonElement>(
+        '[data-batch-cancel-confirm] button',
+      ),
+    ).find((b) => b.textContent === 'Confirm')!;
+    await act(async () => confirm.click());
+    expect(confirm.disabled).toBe(true);
+    await act(async () => confirm.click());
+    expect(cancel).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      releaseCancel();
+      await pending;
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves DOM focus with tab arrow keys and ignores modified key combos', async () => {
+    const { provider } = createMockProvider();
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+    );
+    const overview = host!.querySelector<HTMLButtonElement>(
+      '[data-managed-status-tab="overview"]',
+    )!;
+    const usage = host!.querySelector<HTMLButtonElement>(
+      '[data-managed-status-tab="usage"]',
+    )!;
+    overview.focus();
+    expect(document.activeElement).toBe(overview);
+    await act(async () => {
+      overview.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.activeElement).toBe(usage);
+    expect(usage.getAttribute('aria-selected')).toBe('true');
+    expect(usage.getAttribute('tabindex')).toBe('0');
+    expect(overview.getAttribute('tabindex')).toBe('-1');
+
+    await act(async () => {
+      usage.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowLeft',
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.activeElement).toBe(usage);
+    expect(usage.getAttribute('aria-selected')).toBe('true');
   });
 
   it('invalidates pending single and batch cancel confirmations when the active turn changes', async () => {

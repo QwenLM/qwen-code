@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { managedRequestId } from '../managed-session-storage';
@@ -74,6 +74,8 @@ export function ManagedStatusDiagnosticsTab({
     readonly CancelTarget[] | null
   >(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [batchCancelling, setBatchCancelling] = useState(false);
+  const batchCancelInFlightRef = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const { sessions, incidents, loading, error, reload } =
@@ -181,6 +183,7 @@ export function ManagedStatusDiagnosticsTab({
   };
 
   const runBatchCancel = async () => {
+    if (batchCancelInFlightRef.current) return;
     const snapshot = confirmBatchTargets;
     if (!snapshot || snapshot.length === 0) return;
     if (!snapshot.every(targetStillLive)) {
@@ -188,6 +191,8 @@ export function ManagedStatusDiagnosticsTab({
       return;
     }
     const targets = snapshot;
+    batchCancelInFlightRef.current = true;
+    setBatchCancelling(true);
     setActionError(null);
     setBusyIds((prev) => {
       const next = new Set(prev);
@@ -214,6 +219,8 @@ export function ManagedStatusDiagnosticsTab({
       setSelectedTargets(new Map());
       await reload();
     } finally {
+      batchCancelInFlightRef.current = false;
+      setBatchCancelling(false);
       setBusyIds((prev) => {
         const next = new Set(prev);
         for (const t of targets) next.delete(t.sessionId);
@@ -262,6 +269,7 @@ export function ManagedStatusDiagnosticsTab({
                     type="button"
                     variant="destructive"
                     size="sm"
+                    disabled={batchCancelling}
                     onClick={() => void runBatchCancel()}
                   >
                     {msg.diagConfirmYes}

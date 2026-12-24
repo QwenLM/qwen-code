@@ -714,7 +714,7 @@
     const bindRows = bindings
       .map((b) => {
         const cli =
-          'workspace-recovery inspect ' +
+          'operator-recovery inspect ' +
           b.bindingId +
           ' ' +
           b.runtimeGeneration;
@@ -1039,8 +1039,10 @@
     if (mode !== 'lift') {
       const maxEl = document.getElementById('throttleMaxTurnsInput');
       const durEl = document.getElementById('throttleDurationInput');
-      const maxNum = Number(maxEl ? maxEl.value : NaN);
-      const durMin = Number(durEl ? durEl.value : NaN);
+      const rawMax = maxEl ? maxEl.value.trim() : '';
+      const rawDur = durEl ? durEl.value.trim() : '';
+      const maxNum = rawMax === '' ? NaN : Number(rawMax);
+      const durMin = rawDur === '' ? NaN : Number(rawDur);
       if (
         !Number.isInteger(maxNum) ||
         maxNum < 0 ||

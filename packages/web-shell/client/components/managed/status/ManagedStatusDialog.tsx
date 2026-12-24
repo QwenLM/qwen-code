@@ -115,6 +115,7 @@ export const ManagedStatusDialog = forwardRef<
   >([]);
   const [pendingRetries] = useState<ManagedStatusRetryStore>(() => new Map());
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (open) {
@@ -213,14 +214,26 @@ export const ManagedStatusDialog = forwardRef<
   }, [supportBundleJson]);
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const index = TABS.indexOf(tab);
+    if (index < 0) return;
+    const rtl = Boolean(event.currentTarget.closest('[dir="rtl"]'));
+    const forward = rtl ? -1 : 1;
+    let next: number;
     if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      setTab(TABS[(index + 1) % TABS.length]!);
+      next = (index + forward + TABS.length) % TABS.length;
     } else if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      setTab(TABS[(index - 1 + TABS.length) % TABS.length]!);
+      next = (index - forward + TABS.length) % TABS.length;
+    } else if (event.key === 'Home') {
+      next = 0;
+    } else if (event.key === 'End') {
+      next = TABS.length - 1;
+    } else {
+      return;
     }
+    event.preventDefault();
+    setTab(TABS[next]!);
+    tabRefs.current[next]?.focus();
   };
 
   if (!statusProvider) return null;
@@ -339,11 +352,14 @@ export const ManagedStatusDialog = forwardRef<
           role="tablist"
           aria-label={msg.serviceStatus}
         >
-          {TABS.map((key) => {
+          {TABS.map((key, index) => {
             const activeTab = tab === key;
             return (
               <button
                 key={key}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
                 type="button"
                 role="tab"
                 id={`managed-status-tab-${key}`}

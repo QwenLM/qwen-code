@@ -28720,6 +28720,7 @@
                 "sessionId",
                 "state",
                 "enabled",
+                "blocked",
                 "lastOutcome",
                 "recentFailures",
                 "updatedAt"
@@ -28738,6 +28739,9 @@
                   "type": "string"
                 },
                 "enabled": {
+                  "type": "boolean"
+                },
+                "blocked": {
                   "type": "boolean"
                 },
                 "lastOutcome": {

@@ -237,6 +237,7 @@ public class ManagedStatusService {
                     a.sessionId(),
                     safeState(a.state(), "unknown"),
                     a.enabled(),
+                    a.blocked(),
                     a.lastOutcome() == null ? "none" : safeState(a.lastOutcome(), "unknown"),
                     a.recentFailures(),
                     a.updatedAt()));
