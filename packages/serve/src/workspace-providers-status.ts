@@ -13,6 +13,7 @@ import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   captureReasoningSnapshot,
+  hasGenericEffortMapping,
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import type {
@@ -149,19 +150,21 @@ export function listWorkspacePreferenceModels(
         { ...generation, reasoning: undefined },
         capabilities,
       );
+      const metadata = option?._meta?.['qwenCode/reasoning'] as
+        | {
+            canEnable?: boolean;
+            enableValue?: string;
+            thinkingMandatory?: boolean;
+            defaultEffort?: ReasoningEffort;
+          }
+        | undefined;
       const pinnedTier =
+        metadata?.enableValue === 'default' ||
         override?.blocksTierChange ||
         !isReasoningEffortPlaceholder(
           generation.extra_body?.['reasoning_effort'] ??
             generation.samplingParams?.['reasoning_effort'],
         );
-      const metadata = option?._meta?.['qwenCode/reasoning'] as
-        | {
-            canEnable?: boolean;
-            thinkingMandatory?: boolean;
-            defaultEffort?: ReasoningEffort;
-          }
-        | undefined;
       const choices =
         option?.options.flatMap((choice) =>
           'value' in choice
@@ -196,6 +199,11 @@ export function listWorkspacePreferenceModels(
         resolveReasoning: (preference, fallback) => {
           if (!option) return undefined;
           const current = preview(fallback, preference) ?? option;
+          if (
+            current.currentValue === 'default' &&
+            hasGenericEffortMapping(generation, capabilities)
+          )
+            return { enabled: true };
           const effort = preference?.effort;
           return {
             enabled: current.currentValue !== 'none',
