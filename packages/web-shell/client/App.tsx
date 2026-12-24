@@ -90,7 +90,10 @@ import {
   useFillFollowup,
   useFollowupTranscriptTail,
 } from './components/FollowupSuggestions';
-import { useStatusTail } from './components/status-actions/StatusTail';
+import {
+  usePrSuggestionFillHost,
+  useStatusTail,
+} from './components/status-actions/StatusTail';
 import { useAsyncUserQuestionTail } from './components/messages/AsyncUserQuestions';
 import {
   createRef,
@@ -184,6 +187,7 @@ import {
 } from './utils/prompt-retry-state';
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
+import { useComposerCommands } from './hooks/useComposerCommands';
 import {
   availableSessionSkillInfos,
   availableSkillInfos,
@@ -326,6 +330,12 @@ import {
   recordModelSwitch,
 } from './components/model-shortcuts';
 import { reasoningPreviewSupports } from './components/use-composer-effort';
+import {
+  resolveFirstPromptPolicyDecision,
+  useSyncWelcomePolicyModel,
+  useWelcomeNewSessionPolicy,
+  withPolicyPreviewRefresh,
+} from './hooks/use-welcome-new-session-policy';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
@@ -5192,6 +5202,9 @@ export function App({
     () => modelShortcutKey(modelPickerScope),
     [modelPickerScope],
   );
+  const welcomePolicyRef = useRef<ReturnType<
+    typeof useWelcomeNewSessionPolicy
+  > | null>(null);
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
   // outside every workspace (standalone, Live), which the header shows as the
@@ -5604,14 +5617,20 @@ export function App({
     },
     [],
   );
+  // A restored file can match a prompt on a text-only history page. Read the
+  // cached projection here so paging can update the memo even without tools.
+  const artifactMessages =
+    !toolActivityMessages.length && artifacts.length
+      ? getLatestMessages()
+      : toolActivityMessages;
   const artifactsByTurn = useMemo(
     () =>
       getArtifactsByTurn(
-        toolActivityMessages,
+        artifactMessages,
         artifacts,
         connection.workspaceCwd || '',
       ),
-    [toolActivityMessages, artifacts, connection.workspaceCwd],
+    [artifactMessages, artifacts, connection.workspaceCwd],
   );
   useSessionArtifactsChange({
     sessionId: connection.sessionId,
@@ -13700,6 +13719,11 @@ export function App({
       workspacesRef.current.find((entry) => entry.primary)?.cwd
     );
   }, []);
+  const prFill = usePrSuggestionFillHost(
+    connectionRef,
+    getComposerWorkspaceCwd,
+    editorRef,
+  );
   const sessionPreparationOwnersRef = useRef(
     new WeakMap<object, ReturnType<typeof createOwner>>(),
   );
@@ -13882,13 +13906,16 @@ export function App({
             preparationOwner.showInSidebar(initialTitle, options.welcomeToken);
           }
         }
-        const draftProviders = connectionRef.current.providers;
-        // Reapplying the effective workspace default would save it again,
-        // potentially overwriting a different default in user settings.
-        const useWorkspaceDefault =
-          !reasoningEffort &&
-          draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
-          draftProviders?.current?.modelId === modelId;
+        const policyDecision = resolveFirstPromptPolicyDecision({
+          creationSessionContext,
+          catalogWorkspaceCwd,
+          connection: connectionRef.current,
+          modelId,
+          explicitWelcomeModel: explicitWelcomeSelection.current,
+          subscriptionDraftModel,
+          reasoningEffort,
+          welcomePolicy: welcomePolicyRef.current,
+        });
         const postCreate = createFirstPromptPostCreateController({
           pendingManualTitle,
           pendingManualTitleRef,
@@ -13904,30 +13931,23 @@ export function App({
             setStandaloneSessionsReloadToken((value) => value + 1),
         });
         try {
-          // An explicit pick can equal the agent default but differ from the
-          // new-thread policy. Do not collapse that choice into an omission.
-          const explicitDefault =
-            useWorkspaceDefault &&
-            catalogWorkspaceCwd &&
-            explicitWelcomeSelection.current === modelId &&
-            connectionRef.current.capabilities?.features?.includes(
-              'session_startup_config',
-            );
-          const startupModel =
-            subscriptionDraftModel ?? (explicitDefault ? modelId : undefined);
           const startupConfig =
-            startupModel && creationSessionContext?.kind !== 'standalone'
-              ? { modelServiceId: startupModel }
+            policyDecision.startupModel &&
+            creationSessionContext?.kind !== 'standalone'
+              ? { modelServiceId: policyDecision.startupModel }
               : undefined;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,
-            modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
+            modelId:
+              startupConfig || policyDecision.useWorkspaceDefault
+                ? undefined
+                : modelId,
             startupConfig,
             supportsSessionStartupConfig:
               connectionRef.current.capabilities?.features?.includes(
                 'session_startup_config',
               ),
-            reasoningEffort,
+            reasoningEffort: policyDecision.effectiveReasoningEffort,
             modeId,
             planMode,
             workspaceCwd: targetWorkspaceCwd,
@@ -14011,6 +14031,7 @@ export function App({
             // composer chip stays in the selected mode so the user knows
             // the intent was not fulfilled and can retry.
             setGitModeIntent({ mode: 'current' });
+            policyDecision.recordIfExplicit();
             if (pendingReasoningIntentRef.current === reasoningIntent) {
               setPendingReasoningIntent(undefined);
             }
@@ -15368,22 +15389,19 @@ export function App({
     )
       ? pendingReasoningIntent
       : undefined;
-  const displayedReasoning = hasAuthoritativeReasoningContext
-    ? connection.reasoning
-    : welcomeReasoningPreview
-      ? {
-          ...welcomeReasoningPreview,
-          enabled: validPendingReasoningIntent
-            ? validPendingReasoningIntent.value !== 'none'
-            : welcomeReasoningPreview.enabled,
-          effort:
-            validPendingReasoningIntent?.value === 'none' ||
-            validPendingReasoningIntent?.value === 'default'
-              ? (welcomeReasoningPreview.defaultEffort ?? 'default')
-              : (validPendingReasoningIntent?.value ??
-                welcomeReasoningPreview.effort),
-        }
-      : undefined;
+  const welcomePolicy = useWelcomeNewSessionPolicy({
+    daemonBaseUrl: workspace.baseUrl,
+    activeWorkspaceCwd,
+    sessionIsStandalone,
+    hasAuthoritativeReasoningContext,
+    connection,
+    currentModel,
+    hasExplicitWelcomeSelection: Boolean(explicitWelcomeSelection.current),
+    validPendingReasoningIntent,
+    t,
+  });
+  welcomePolicyRef.current = welcomePolicy;
+  const displayedReasoning = welcomePolicy.displayedReasoning;
   // The workspace the Changes dialog reads — the same active workspace the
   // git-status effect targets, so the chip and the
   // dialog always target the same repo.
@@ -18066,23 +18084,15 @@ export function App({
     onError(new Error(connection.error));
   }, [connection.error, onError, standaloneWriterBlocked]);
 
-  const prevConnectionModelRef = useRef(connection.currentModel);
-  useLayoutEffect(() => {
-    const next = connection.currentModel;
-    // A late standalone options publish lands as an undefined→value change;
-    // never let it overwrite a model the user already picked while waiting.
-    const wasLateHydration =
-      prevConnectionModelRef.current === undefined && next !== undefined;
-    prevConnectionModelRef.current = next;
-    if (connection.sessionId) explicitWelcomeSelection.current = undefined;
-    const draft = subscriptionDraftModelRef.current;
-    if (
-      !connection.sessionId &&
-      draft?.sourceVersion === composerSourceVersionRef.current
-    )
-      return;
-    setCurrentModel((prev) => (wasLateHydration && prev ? prev : (next ?? '')));
-  }, [connection.currentModel, connection.sessionId, logicalSessionKey]);
+  useSyncWelcomePolicyModel({
+    welcomePolicy,
+    connection,
+    logicalSessionKey,
+    explicitWelcomeSelection,
+    subscriptionDraftModelRef,
+    composerSourceVersionRef,
+    setCurrentModel,
+  });
 
   useLayoutEffect(() => {
     if (connectionRef.current.sessionId) return;
@@ -18794,6 +18804,10 @@ export function App({
       const targetWorkspaceCwd =
         nextContext?.kind === 'workspace' ? nextContext.cwd : undefined;
       const previousPendingContext = pendingSessionContextRef.current;
+      welcomePolicyRef.current?.captureInherited(
+        connectionRef.current,
+        nextContext,
+      );
       setContinuation(opts?.continuation);
       if (!opts?.keepView && !opts?.keepPanel)
         navigationRef.current?.beginSessionNavigation();
@@ -19578,6 +19592,7 @@ export function App({
     (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
+      prFill.syncDraft(text);
       followupListSyncRef.current(text);
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
@@ -19587,6 +19602,7 @@ export function App({
     },
     [
       dismissAutoRecap,
+      prFill,
       trackSendCompletionTarget,
       updateNewSessionSuggestionInput,
     ],
@@ -22772,6 +22788,33 @@ export function App({
     [controlCurrentGoal, reportError, sessionOwnerGuard, t],
   );
 
+  const useWorkspaceSkillSnapshot =
+    workspaceContextActive &&
+    loadedSkillsReady &&
+    (!connection.sessionId ||
+      connection.skills === undefined ||
+      (loadedSkillsFallback?.sessionId === connection.sessionId &&
+        loadedSkillsFallback.workspaceCwd === connection.workspaceCwd));
+  const { composerSkills, retainedCommands } = useComposerCommands({
+    connection,
+    workspaceContextActive,
+    pending: pendingSessionContext !== undefined,
+    loadedSkills,
+    useWorkspaceSkillSnapshot,
+  });
+  const artifactsCommandShadowed =
+    additionalSlashCommands.some((command) => command.name === 'artifacts') ||
+    retainedCommands.some(
+      (command) =>
+        command.name === 'artifacts' && command.source !== 'builtin-command',
+    ) ||
+    composerSkills.some((skill) => skill.name === 'artifacts');
+  const artifactsAvailable =
+    workspaceContextActive &&
+    projectFeaturesAvailable &&
+    workspaceArtifactLibraryAvailable &&
+    !artifactsCommandShadowed;
+
   const hiddenCommands = useMemo(
     () =>
       new Set(
@@ -22945,6 +22988,7 @@ export function App({
         const { trackSendFailure = false, ...sendOptions } = opts ?? {};
         const startedWithoutSession = !connectionRef.current.sessionId;
         const acknowledgeReminder = visibleReminderRef.current;
+        const commitPr = prFill.prepare(promptText, admissionOwner, metadata);
         const deferComposerCommit =
           Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current) ||
           createSessionPromiseRef.current !== null;
@@ -23046,6 +23090,7 @@ export function App({
               onAdmitted: () => {
                 admitted = true;
                 acknowledgeReminder?.();
+                commitPr?.();
                 if (recovering && !earlyCommit.committed)
                   commitComposerAccepted?.();
               },
@@ -23262,6 +23307,23 @@ export function App({
               return true;
             }
             handleOpenPrs();
+            return true;
+          }
+          if (cmd === 'artifacts' && !artifactsCommandShadowed) {
+            if (hasCommandAttachments) {
+              pushToast('warning', t('managed.shell.textOnly'));
+              return false;
+            }
+            if (!artifactsAvailable) {
+              pushToast(
+                'info',
+                workspaceContextActive
+                  ? t('session.backendActionUnavailable')
+                  : t('session.workspaceActionUnavailable'),
+              );
+              return true;
+            }
+            openArtifacts();
             return true;
           }
           if (cmd === 'tasks') {
@@ -23654,6 +23716,11 @@ export function App({
                 .then(() => {
                   if (!owner.isCurrent()) return;
                   recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
+                  welcomePolicyRef.current?.recordConfirmedModel(
+                    connectionRef.current.sessionContext?.kind,
+                    modelArg,
+                    modelRoutes,
+                  );
                   setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
@@ -24473,7 +24540,7 @@ export function App({
             images,
             files,
             undefined,
-            commitComposerAccepted,
+            prFill.wrapQueue(text, metadata, commitComposerAccepted),
             metadata?.inputAnnotations,
           );
         }
@@ -24530,6 +24597,9 @@ export function App({
       createSideTask,
       sideTasksAvailable,
       openEnvironmentTasksPanel,
+      openArtifacts,
+      artifactsAvailable,
+      artifactsCommandShadowed,
       hiddenCommands,
       loadSidebarSession,
       pushToast,
@@ -24571,6 +24641,7 @@ export function App({
       effectiveSessionContext,
       updateFailedPrompt,
       isGoalGateBlocked,
+      prFill,
     ],
   );
 
@@ -25624,6 +25695,11 @@ export function App({
             return false;
           }
           recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+          welcomePolicyRef.current?.recordConfirmedModel(
+            connectionRef.current.sessionContext?.kind,
+            modelId,
+            modelRoutes,
+          );
           setPendingModel(modelId);
           return true;
         })
@@ -25766,9 +25842,15 @@ export function App({
           persistIfUnset:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
-        return (
-          owner.isCurrent() && connectionRef.current.currentModel === model
-        );
+        const applied =
+          owner.isCurrent() && connectionRef.current.currentModel === model;
+        if (applied) {
+          welcomePolicyRef.current?.recordConfirmedEffort(
+            connectionRef.current.sessionContext?.kind,
+            value,
+          );
+        }
+        return applied;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
         return false;
@@ -26136,7 +26218,7 @@ export function App({
     modelConfigurations: secondarySettingsWorkspaceCwd
       ? secondaryModelConfigurations
       : modelConfigurations,
-    connection,
+    connection: welcomePolicy.settingsModelConnection,
     isSecondaryWorkspace: Boolean(secondarySettingsWorkspaceCwd),
     secondaryWorkspaceCwdRef: secondarySettingsWorkspaceCwdRef,
     sessionWriteBlocked,
@@ -26145,7 +26227,7 @@ export function App({
     bumpCatalogVersion: bumpModelCatalogVersion,
     onUpdateConfiguration: handleModelConfigurationUpdate,
     onTestConnection: handleTestModelConnection,
-    currentModel,
+    currentModel: welcomePolicy.settingsModelCurrent,
     busy: modelActionBusy,
     onSelectModel: handleModelSelect,
     onDeleteModel: handleDeleteModel,
@@ -26288,53 +26370,7 @@ export function App({
     isPendingSettingsVoicePicker,
   ]);
 
-  const useWorkspaceSkillSnapshot =
-    workspaceContextActive &&
-    loadedSkillsReady &&
-    (!connection.sessionId ||
-      connection.skills === undefined ||
-      (loadedSkillsFallback?.sessionId === connection.sessionId &&
-        loadedSkillsFallback.workspaceCwd === connection.workspaceCwd));
-  const composerSkills = useMemo(() => {
-    if (!workspaceContextActive) {
-      return pendingSessionContext === undefined && connection.sessionId
-        ? availableSessionSkillInfos(
-            connection.skills ?? [],
-            connection.commands ?? [],
-          )
-        : [];
-    }
-    return useWorkspaceSkillSnapshot
-      ? loadedSkills
-      : availableSessionSkillInfos(
-          connection.skills ?? [],
-          connection.commands ?? [],
-        );
-  }, [
-    connection.commands,
-    connection.sessionId,
-    connection.skills,
-    loadedSkills,
-    pendingSessionContext,
-    useWorkspaceSkillSnapshot,
-    workspaceContextActive,
-  ]);
   const commands = useMemo(() => {
-    const previousSkillNames = new Set(
-      (connection.skills ?? []).map((skill) => skill.toLowerCase()),
-    );
-    const connectionCommands =
-      !workspaceContextActive &&
-      (pendingSessionContext !== undefined || !connection.sessionId)
-        ? []
-        : (connection.commands ?? []);
-    const retainedCommands = useWorkspaceSkillSnapshot
-      ? connectionCommands.filter(
-          (command) =>
-            command.source !== 'skill' &&
-            !previousSkillNames.has(command.name.toLowerCase()),
-        )
-      : connectionCommands;
     const refreshedSkillCommands = useWorkspaceSkillSnapshot
       ? loadedSkills.map((skill) => ({
           name: skill.name,
@@ -26349,6 +26385,7 @@ export function App({
         retainedCommands,
         refreshedSkillCommands,
         getLocalCommands(t, {
+          artifactsAvailable,
           sideTaskAvailable: sideTasksAvailable,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
@@ -26396,16 +26433,14 @@ export function App({
       });
   }, [
     additionalSlashCommands,
+    artifactsAvailable,
     subscriptionAvailable,
     backendCompressContext,
     resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
-    connection.commands,
-    connection.sessionId,
-    connection.skills,
     hiddenCommands,
     loadedSkills,
-    pendingSessionContext,
+    retainedCommands,
     sendCommandAvailable,
     sendDaemonAvailable,
     sideTasksAvailable,
@@ -26906,10 +26941,24 @@ export function App({
   const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
     useStatusTail({
       language: selectedLanguage,
+      prHost: {
+        workspaces,
+        workspace,
+        lockedWorkspaceCwd,
+        lockedWorkspaceCapability,
+        requireTrustedWorkspace: true,
+        standalone: sessionIsStandalone,
+        openPrLink: prPanelIntegration.openPrLink,
+        fillTracker: prFill.tracker,
+        expandCollapsed: effectiveComposerCollapsed,
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+        onRefreshed: refreshCurrentSessionStatus,
+        canSaveTemplate: !managedMode && projectFeaturesAvailable,
+        setWorkspaceSetting,
+        reloadSettings: reloadTargetedWorkspaceSettings,
+      },
       prOptions:
-        sessionIsStandalone ||
-        hasQueuedPrompts ||
-        !canStartAutofixInWorkspace(activeWorkspaceCwd)
+        sessionIsStandalone || hasQueuedPrompts
           ? undefined
           : {
               watch: autofixPrContextValue,
@@ -28074,9 +28123,14 @@ export function App({
       case 'settings': {
         const renderSettingsPanel = (
           panelSettingsState: SettingsMessageSettingsState,
+          refreshOptions?: { includeWorkspaceScope?: boolean },
         ) => (
           <SettingsMessage
-            settingsState={panelSettingsState}
+            settingsState={withPolicyPreviewRefresh(
+              panelSettingsState,
+              sessionActions,
+              refreshOptions,
+            )}
             presentation={settingsPresentation}
             embedded
             initialCategory={settingsInitialCategory}
@@ -28174,7 +28228,9 @@ export function App({
             reloadRef={secondarySettingsReloadRef}
             liveSetup={liveSidebarEnabled ? undefined : liveSetup}
             onSettingsChange={setSecondarySettingsSnapshot}
-            render={renderSettingsPanel}
+            render={(state) =>
+              renderSettingsPanel(state, { includeWorkspaceScope: false })
+            }
           />
         ) : (
           renderSettingsPanel(targetedWorkspaceSettingsState)
@@ -31515,6 +31571,8 @@ export function App({
                               ? preparePastedImage
                               : undefined,
                           onImagePreview: openImagePanel,
+                          draftImagePreviewInComposer:
+                            useFloatingArtifactPanel || compactShell,
                           onAttachmentPreview: openAttachmentPanel,
                           onCycleMode: handleCycleMode,
                           cycleModeOnTab,
@@ -31640,6 +31698,7 @@ export function App({
                             : undefined,
                           modelRefresh,
                           modelHealthById,
+                          modelPolicyHint: welcomePolicy.modelPolicyHint,
                           onRefreshModelHealth: refreshModelHealth,
                           availableModels,
                           onConnectModel:

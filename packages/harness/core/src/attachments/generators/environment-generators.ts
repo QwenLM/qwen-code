@@ -34,8 +34,6 @@ const MACHINE_FIELDS = [
   'platform',
   'shell',
   'osVersion',
-  'architecture',
-  'nodeVersion',
 ] as const satisfies ReadonlyArray<keyof EnvironmentSnapshot>;
 
 interface GitEnvironment {
@@ -203,8 +201,8 @@ export async function getEnvironmentAttachments(
     isWorktree: config.getWorktreeSettings?.() !== undefined || git.isWorktree,
     isGitRepo: git.isGitRepo,
     platform: process.platform,
-    shell,
-    osVersion: os.release(),
+    shell: path.basename(shell),
+    osVersion: `${os.type()} ${os.release()}`,
     architecture: process.arch,
     nodeVersion: process.version,
   };

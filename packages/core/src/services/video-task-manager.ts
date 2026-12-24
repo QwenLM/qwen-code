@@ -545,7 +545,7 @@ export class VideoTaskManager {
     return result;
   }
 
-  async retryDownload(id: string) {
+  async retryDownload(id: string): Promise<boolean> {
     const accepted = await this.withJob(id, async (job, save) => {
       if (!job || !canRetryDownload(job)) return false;
       for (const o of job.outputs) {
@@ -559,9 +559,13 @@ export class VideoTaskManager {
       delete job.retryAt;
       await save(job);
       return true;
+    }).catch((error: unknown) => {
+      if (error instanceof Error && 'code' in error && error.code === 'ELOCKED')
+        return false;
+      throw error;
     });
-    if (!accepted) throw new Error('No failed download for this session task.');
-    this.schedule(id, 0);
+    if (accepted) this.schedule(id, 0);
+    return accepted;
   }
 
   private async advance(

@@ -165,6 +165,8 @@ import {
   registerDaemonModelHealthRoutes,
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
+import type { InboxAgentAdapters } from './inbox/daemon-agent.js';
+import { mountDaemonInboxAgent } from './server/daemon-inbox-agent.js';
 import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
@@ -397,6 +399,10 @@ import {
   isLocalTerminalAvailable,
 } from './local-path-open.js';
 import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
+import {
+  createHistoryResolver,
+  type HistoryScope,
+} from './persisted-workspace-history.js';
 import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
@@ -632,6 +638,7 @@ function getRuntimeEffectiveEnv(
 
 export interface ServeAppDeps extends ServeHealthMonitorDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
+  inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
@@ -889,6 +896,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<WorkspaceRuntime>;
   runWorkspaceTrustOperation?: <T>(operation: () => Promise<T>) => Promise<T>;
   workspaceRegistrationStore?: WorkspaceRegistrationStore;
+  persistedHistory?: HistoryScope;
   workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
   primaryWorkspaceTrusted?: boolean;
   primaryRuntimeEnv?: WorkspaceRuntimeEnvMetadata;
@@ -1320,6 +1328,10 @@ export function createServeApp(
     !sandboxed &&
     deps.createWorkspaceRuntime !== undefined &&
     (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
+  const localPathOpenAvailable =
+    deps.localPathOpenAvailable ?? isLocalPathOpenAvailable();
+  const localFileOpenAvailable =
+    !sandboxed && localPathOpenAvailable && isLoopbackBind(opts.hostname);
   const { languageCodes, currentServeFeatures, ...serveFeatures } =
     createServeFeatures({
       opts,
@@ -1478,8 +1490,8 @@ export function createServeApp(
           )
         );
       },
-      localPathOpenAvailable:
-        deps.localPathOpenAvailable ?? isLocalPathOpenAvailable(),
+      localPathOpenAvailable,
+      localFileOpenAvailable,
       localTerminalOpenAvailable:
         deps.localTerminalOpenAvailable ?? isLocalTerminalAvailable(),
       workspaceTrustHotReloadAvailable:
@@ -1947,13 +1959,18 @@ export function createServeApp(
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
     }).merged;
-  const liveSettingsAtBoot = (() => {
+  const loadedSettingsAtBoot = (() => {
     try {
-      return loadLiveSettings();
+      return loadSettings(primaryBoundWorkspace, {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: true,
+        workspaceTrusted: false,
+      });
     } catch {
       return undefined;
     }
   })();
+  const liveSettingsAtBoot = loadedSettingsAtBoot?.merged;
   // The collaboration opt-in is workspace-scoped like the feature itself:
   // every surface resolves it from the same per-workspace merge a hosted
   // session sees (workspace scope wins), and the env var stays the
@@ -3225,10 +3242,13 @@ export function createServeApp(
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
   if (inbox) {
-    const inboxAgentHandle = registerInboxAgentRoutes(app, {
+    const auditFilePath = resolveInboxAuditFilePath(
+      workspaceRegistry,
+      opts.port,
+    );
+    const shared = {
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
-      events: inbox.current,
       registry: workspaceRegistry,
       config: () => {
         const { modelProviders, providerProtocol, fastModel } =
@@ -3240,6 +3260,10 @@ export function createServeApp(
           env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
         };
       },
+    };
+    const inboxAgentHandle = registerInboxAgentRoutes(app, {
+      ...shared,
+      events: inbox.current,
       executorDeps: createInboxRuntimeExecutorDeps({
         workspaceRegistry,
         archiveCoordinator,
@@ -3248,7 +3272,7 @@ export function createServeApp(
         events: inbox.current,
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
-        auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+        auditFilePath,
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3274,6 +3298,20 @@ export function createServeApp(
         onLog: (message) => daemonLog?.info(message),
       },
     });
+    if (manageScheduledTaskSessions && opts.profile !== 'hosted-harness') {
+      mountDaemonInboxAgent({
+        app,
+        lifecycle: serveAppLifecycle,
+        shared,
+        inbox,
+        auditFilePath,
+        executor: inboxAgentHandle.executor,
+        adapters: deps.inboxAgentAdapters,
+        isClosing: () => runtimeStopsClosing,
+        bootLayers: loadedSettingsAtBoot,
+        env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
+      });
+    }
     serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
 
@@ -3495,6 +3533,8 @@ export function createServeApp(
     daemonEnv: daemonEnvAtBoot,
   });
   registerWorkspaceLocalOpenRoutes(app, {
+    localFileOpenAvailable,
+    trustedLoopbackMode,
     workspaceRegistry,
     mutate,
   });
@@ -3846,7 +3886,12 @@ export function createServeApp(
   const workspaceGitCloner = gitWorkspaceCloneAvailable
     ? createWorkspaceGitCloner()
     : undefined;
+  const historyScope =
+    !sandboxed && !hostedHarness && (authConfigured || trustedLoopbackMode)
+      ? deps.persistedHistory
+      : undefined;
   const workspaceManagementHandle = registerWorkspaceManagementRoutes(app, {
+    historyRoot: historyScope?.runtimeBaseDir,
     maxRegisteredWorkspaces,
     workspaceRegistry,
     mutate,
@@ -4249,6 +4294,15 @@ export function createServeApp(
     );
   }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
+    resolveHistory:
+      historyScope && deps.workspaceRegistrationStore
+        ? createHistoryResolver(
+            historyScope,
+            deps.workspaceRegistrationStore,
+            workspaceRegistry,
+            workspaceManagementHandle.historyUnavailable,
+          )
+        : undefined,
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,
     boundWorkspace: primaryBoundWorkspace,
@@ -4706,7 +4760,7 @@ export function createServeApp(
   });
 
   mountLazyRoutes(app, {
-    match: (req) => /^\/usage\/dashboard\/?$/i.test(req.path),
+    match: (req) => /^\/usage\/dashboard(?:\/progress)?\/?$/i.test(req.path),
     register: async (r) =>
       (await import('./routes/usage-stats.js')).registerUsageStatsRoutes(r, {
         getLedgerRuntimeBaseDirs: () => [
@@ -4963,6 +5017,8 @@ export function createServeApp(
     hostname: opts.hostname,
     sessionShellCommandEnabled,
     workspaceRememberLane,
+    isLiveSessionActive: (sessionId) =>
+      liveCoordinator.isActiveSession(sessionId),
     ...(liveConversationWorkspaceForRoutes
       ? {
           liveSessionIsolation: {
@@ -4970,8 +5026,6 @@ export function createServeApp(
               liveConversationWorkspaceForRoutes.materializeConversationDirectory(
                 sessionId,
               ),
-            isSessionActive: (sessionId: string) =>
-              liveCoordinator.isActiveSession(sessionId),
           },
         }
       : {}),

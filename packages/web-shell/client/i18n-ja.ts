@@ -59,7 +59,9 @@ import { MANAGED_LOCAL_OPS_MESSAGES_JA } from './components/managed/managed-loca
 import { MONITOR_MESSAGES_JA } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_JA } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_JA } from './components/workspaces/workspace-removal-messages.js';
@@ -1358,6 +1360,35 @@ ${v.url}`
   'assistant.copyPlainText': 'プレーンテキストをコピー',
   'assistant.copyMarkdown': 'Markdown をコピー',
   'assistant.copyMarkdownSource': 'Markdown ソースをコピー',
+  'artifact.selectionPromptPlaceholder': '選択範囲について Qwen に質問…',
+  'artifact.selectionPromptLabel': '選択テキストへの指示',
+  'artifact.selectionMenuLabel': '選択範囲の操作',
+  'artifact.selectionAddToChat': 'チャットに追加',
+  'artifact.selectionAddNote': 'メモを保存',
+  'artifact.selectionAddNoteHint':
+    'まとめて送信するには、まずメモを入力してください',
+  'artifact.selectionNotesCountOne': 'メモ 1 件',
+  'artifact.selectionNotesCount': (v) => `メモ ${v?.count ?? 0} 件`,
+  'artifact.selectionNotesShow': 'メモを表示',
+  'artifact.selectionNotesHide': 'メモを隠す',
+  'artifact.selectionNotesInsertAll': 'すべてチャットに挿入',
+  'artifact.selectionNotesClearAll': 'すべてクリア',
+  'artifact.selectionNoteOutdated': '変更済み',
+  'artifact.selectionNoteOutdatedTitle':
+    'この箇所はドキュメント内で変更されました',
+  'artifact.selectionNoteLocate': '該当箇所へ移動',
+  'artifact.selectionNoteInsert': 'チャットに挿入',
+  'artifact.selectionNoteEdit': 'メモを編集',
+  'artifact.selectionNoteSave': '保存',
+  'artifact.selectionNoteCancel': 'キャンセル',
+  'artifact.selectionNoteDelete': 'メモを削除',
+  'artifact.selectionActionRemove': 'これを削除',
+  'artifact.selectionActionRemovePrefix': 'この部分を削除してください: ',
+  'artifact.selectionActionGoDeeper': 'さらに詳しく',
+  'artifact.selectionActionGoDeeperPrefix':
+    'この部分についてさらに詳しく説明してください: ',
+  'artifact.selectionActionRephrase': '言い換え',
+  'artifact.selectionActionRephrasePrefix': 'この部分を言い換えてください: ',
   'assistant.dissatisfied': '未達成',
   'assistant.satisfied': '充足',
   'agentMessage.status.failed': '失敗',
@@ -3280,6 +3311,20 @@ ${v.url}`
     : {
         'sidebar.deleteConfirmWorktreeHint':
           'マネージド worktree はクリーンな場合に自動的に削除されます。未コミットの変更がある worktree はディスク上に残ります。',
+        'sidebar.deleteConfirmIncludeChildren': (v) =>
+          `子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件も削除`,
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+          `未選択の子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件も削除`,
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          '子セッションも削除（検出未完了）',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+          `子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件がまだアクティブです。このセッションを削除すると子セッションは実行を続けますが、結果は返せなくなります。`,
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+          `アクティブまたは保護された子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件はスキップされます。`,
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          '現在このタブで開いているセッションが含まれており、削除すると閉じられます。',
+        'sidebar.deleteChildrenSkippedNotice': (v) =>
+          `親セッションを削除しました。アクティブまたは保護された子セッション ${v?.count ?? 0} 件をスキップしました。`,
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 件のクライアント`,
   'sidebar.running': '実行中',
@@ -6261,7 +6306,9 @@ ${v?.facts ?? ''}`,
   ...WORKTREE_LOCK_MESSAGES_JA,
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
+  ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
+  ...CHAT_NOISE_MODE_MESSAGES_JA,
 };

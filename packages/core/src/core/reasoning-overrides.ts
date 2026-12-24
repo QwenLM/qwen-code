@@ -464,6 +464,7 @@ export function getEffectiveReasoning(
   const model = getRequestModel(generation);
   const knownDeepSeek =
     (resolved.profile === 'deepseek-openai' ||
+      resolved.profile === 'deepseek-anthropic' ||
       (resolved.profile === undefined &&
         isDeepSeekEstablishedHost(generation.baseUrl, model))) &&
     getBuiltinDeepSeekReasoning({ ...generation, model });
@@ -473,6 +474,7 @@ export function getEffectiveReasoning(
       effort,
       model,
       generation.baseUrl,
+      generation.authType,
     ) as ReasoningEffort;
   return effort
     ? {
