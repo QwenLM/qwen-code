@@ -11013,7 +11013,7 @@ export function createSessionControlPlane(
     },
   });
   const bridgeApi: AcpSessionBridge = {
-    reservePrivateSession: isolated.reserve,
+    ...(executionEngines ? {} : { reservePrivateSession: isolated.reserve }),
     // Derived once from the frozen overrides and the configured channel
     // factory; immutable for the bridge's lifetime.
     mandatoryLeaseAttested,
@@ -15391,18 +15391,14 @@ export function createSessionControlPlane(
       sessionId,
       key,
       action,
-      expectedDigest,
       expectedExtensionGeneration,
     ) {
       return requestSessionStatus<{
-        digest?: string;
         extensionGeneration?: number;
         unsupportedExtensionComponent?: true;
-        sessionSkillEffectsCompatible?: boolean;
       }>(sessionId, TURN_SKILL_LEASE_METHOD, {
         key,
         action,
-        expectedDigest,
         expectedExtensionGeneration,
       });
     },

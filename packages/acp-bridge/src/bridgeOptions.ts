@@ -27,6 +27,7 @@ import type { ChannelFactory } from './channel/channel.js';
 import type { PermissionPolicy } from './permission/permission.js';
 import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
+  ScheduledDeliveryStage,
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
@@ -1079,6 +1080,7 @@ export type ChannelDeliveryInfo = {
   promptId?: string;
   taskId?: string;
   firedAt?: number;
+  stage?: ScheduledDeliveryStage;
 } & (
   | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
   | {
