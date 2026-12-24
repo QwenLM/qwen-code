@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useLayoutEffect, type ReactNode, type Ref } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+  type Ref,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { XIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -42,6 +48,29 @@ export function TableAnalysisPanel({
   const drawer = destination === 'drawer';
   const insideDrawer =
     !drawer && preview && !!destination.closest('[data-slot="drawer-content"]');
+  const sectionRef = useRef<HTMLElement>(null);
+  const closeHandlerRef = useRef(onClose);
+  closeHandlerRef.current = onClose;
+  // A closing Radix tooltip can capture Escape on the document before React
+  // receives it; close from window capture while focus is inside the panel.
+  useEffect(() => {
+    const onKeyDownCapture = (event: KeyboardEvent) => {
+      const section = sectionRef.current;
+      if (
+        !section ||
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        isImeComposingEscape(event) ||
+        !event.composedPath().includes(section)
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeHandlerRef.current();
+    };
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    return () => window.removeEventListener('keydown', onKeyDownCapture, true);
+  }, []);
   // The containing file drawer delegates Escape before the event reaches the chart.
   useOverlayLayer({
     band: 'modal',
@@ -67,6 +96,7 @@ export function TableAnalysisPanel({
   if (!valid) return null;
   const panel = (
     <section
+      ref={sectionRef}
       data-web-shell-analysis-panel={
         preview ? 'preview' : drawer ? 'drawer' : 'dock'
       }
