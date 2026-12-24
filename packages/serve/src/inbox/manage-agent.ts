@@ -237,6 +237,8 @@ interface PendingRecord {
   expiresAt: number;
   status: 'pending' | 'applying' | 'applied';
   plan: StoredPlan;
+  replay?: { id: string; workspaceIds: string[] };
+  replayStale?: boolean;
 }
 
 interface ConversationState {
@@ -1178,6 +1180,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     let plan: StoredPlan;
     let diffPreview: string;
     let replayReport: InboxReplayReport | undefined;
+    let replayWorkspaces: string[] | undefined;
 
     switch (operation) {
       case 'patch_mode': {
@@ -1209,6 +1212,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           reqWs !== undefined ? [reqWs] : authWs,
           nowMs,
         );
+        replayWorkspaces = reqWs !== undefined ? [reqWs] : authWs;
         diffPreview = sanitizeManageMultilineText(
           `~ global.mode: ${cur.mode} -> ${m.data}\n  workspaces: ${authWs.join(', ') || '(none)'}`,
           MAX_MANAGE_DIFF_PREVIEW_BYTES,
@@ -1256,6 +1260,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           nextPolicy.workspaceIds,
           nowMs,
         );
+        replayWorkspaces = [...nextPolicy.workspaceIds];
         diffPreview = formatPolicyDiff(existing, nextPolicy);
         plan = {
           operation: 'upsert_policy',
@@ -1290,6 +1295,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           target.workspaceIds,
           nowMs,
         );
+        replayWorkspaces = [...target.workspaceIds];
         diffPreview = formatPolicyDiff(target, disabled);
         plan = {
           operation: 'disable_policy',
@@ -1320,6 +1326,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             };
         const targetWs = [targetProp.workspaceId];
         replayReport = runReplay(cur, candidate, authWs, targetWs, nowMs);
+        replayWorkspaces = targetWs;
         diffPreview =
           prev === null
             ? sanitizeManageMultilineText(
@@ -1462,6 +1469,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           [targetProp.workspaceId],
           nowMs,
         );
+        replayWorkspaces = [targetProp.workspaceId];
         diffPreview = formatPolicyDiff(
           targetPolicy,
           candidatePolicy,
@@ -1513,6 +1521,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
 
     const id = `mgmt-${randomUUID()}`;
     const expiresAt = nowMs + ttlMs;
+    if (replayReport) unavail(replayWorkspaces && replayWorkspaces.length > 0);
     return {
       responseProposal: {
         id,
@@ -1529,6 +1538,14 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         expiresAt,
         status: 'pending',
         plan,
+        ...(replayReport
+          ? {
+              replay: {
+                id: replayReport.id,
+                workspaceIds: [...replayWorkspaces!],
+              },
+            }
+          : {}),
       },
     };
   }
@@ -1699,7 +1716,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       );
 
       const liveView = readLiveView();
-      const authSet = new Set(authorizedWorkspacesFor(liveView));
+      const authWs = authorizedWorkspacesFor(liveView);
+      const authSet = new Set(authWs);
       const cur = liveView.settings;
       const { plan } = record;
 
@@ -1712,6 +1730,12 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         liveView.revision === record.settingsRevision,
         'Inbox Agent settings changed',
       );
+      if (record.replayStale) {
+        throw new InboxManageError(
+          409,
+          'Replay changed; review and confirm again',
+        );
+      }
 
       const applied = (
         settingsView?: SettingsView,
@@ -1732,13 +1756,35 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         applied(
           deps.settingsService.update({ revision: settingsRevision, settings }),
         );
+      const verifyReplay = (
+        candidate: InboxAgentSettings,
+      ): InboxReplayReport | undefined => {
+        if (!record.replay) return undefined;
+        const fresh = runReplay(
+          cur,
+          candidate,
+          authWs,
+          record.replay.workspaceIds,
+          getNow(),
+        );
+        if (fresh.id !== record.replay.id) {
+          record.replayStale = true;
+          throw new InboxManageError(
+            409,
+            'Replay changed; review and confirm again',
+          );
+        }
+        return fresh;
+      };
 
       record.status = 'applying';
       try {
         switch (plan.operation) {
           case 'patch_mode': {
             if (plan.mode !== 'off') assertEnableReady(liveView, authSet);
-            return commitSettings({ ...cur, mode: plan.mode });
+            const next = { ...cur, mode: plan.mode };
+            verifyReplay(next);
+            return commitSettings(next);
           }
           case 'upsert_policy': {
             const policy = structuredClone(plan.policy);
@@ -1754,7 +1800,9 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               deps.isWorkspaceVisible,
               existing,
             );
-            return commitSettings(replacePolicies(cur, policy, existing?.id));
+            const next = replacePolicies(cur, policy, existing?.id);
+            verifyReplay(next);
+            return commitSettings(next);
           }
           case 'disable_policy': {
             const target = cur.policies.find((p) => p.id === plan.policyId);
@@ -1766,13 +1814,28 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             conflict(target.enabled, 'Policy is already disabled');
             for (const ws of target.workspaceIds)
               assertDisableNoEscalation(target, cur, ws);
-            return commitSettings(
-              replacePolicies(cur, { ...target, enabled: false }, target.id),
+            const next = replacePolicies(
+              cur,
+              { ...target, enabled: false },
+              target.id,
             );
+            verifyReplay(next);
+            return commitSettings(next);
           }
           case 'rollback_policy': {
             const targetProp = getAuthProposal(plan.targetProposalId, authSet);
-            validateRollback(targetProp, cur, deps.isWorkspaceVisible);
+            const { prev, restoreId } = validateRollback(
+              targetProp,
+              cur,
+              deps.isWorkspaceVisible,
+            );
+            const next = prev
+              ? replacePolicies(cur, prev, restoreId)
+              : {
+                  ...cur,
+                  policies: cur.policies.filter((p) => p.id !== restoreId),
+                };
+            verifyReplay(next);
             const result = deps.proposalService.rollback(
               plan.targetProposalId,
               { settingsRevision },
@@ -1804,15 +1867,31 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               'Inbox proposal is no longer pending',
             );
             assertProposalEvidence(targetProp);
+            let expectedReplayId: string;
             if (targetProp.kind !== 'experience_candidate') {
               const candidatePolicy =
                 plan.editedPolicy ?? targetProp.draftPolicy;
               unavail(candidatePolicy);
               assertPolicyProposalReady(targetProp, candidatePolicy, cur);
+              const candidate = replacePolicies(
+                cur,
+                candidatePolicy,
+                targetProp.kind === 'create_policy'
+                  ? undefined
+                  : targetProp.targetPolicyId,
+              );
+              const fresh = verifyReplay(candidate);
+              unavail(fresh);
+              expectedReplayId = fresh.id;
+            } else {
+              const experienceReplayId = targetProp.replaySummary.id;
+              unavail(experienceReplayId);
+              expectedReplayId = experienceReplayId;
             }
             const result = deps.proposalService.decide(plan.targetProposalId, {
               settingsRevision,
               choice: 'accept',
+              expectedReplayId,
               ...(plan.editedPolicy
                 ? { editedPolicy: structuredClone(plan.editedPolicy) }
                 : {}),

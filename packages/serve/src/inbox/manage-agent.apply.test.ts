@@ -33,6 +33,7 @@ import {
   resolveInboxProposalsFilePath,
   SUPPORTED_PROPOSAL_PLAYBOOKS,
 } from './policy-proposals.js';
+import { replayInboxPolicies } from './policy-replay.js';
 import { hasDisableEscalation } from './policy-proposal-scope.js';
 
 const tempDirs: string[] = [];
@@ -204,6 +205,47 @@ function createApplyHarness(options?: {
       return agent.apply({ proposalId, settingsRevision });
     },
   };
+}
+
+function appendAcceptedWsB(
+  h: ReturnType<typeof createApplyHarness>,
+  start: number,
+  end: number,
+) {
+  for (let i = start; i < end; i++) {
+    h.episodeStore.append({
+      id: `ep-b-${i}`,
+      source: 'live',
+      workspaceId: 'ws-b',
+      correlationKey: `corr-b-${i}`,
+      eventKind: 'turn_completed',
+      prSignals: [],
+      sessionOwnership: 'developer',
+      hadActiveWatch: false,
+      proposedAction: 'dismiss_event',
+      humanAction: 'accept',
+      outcome: 'completed',
+      summary: `Accepted dismiss on ws-b ${i}`,
+      recordedAt: h.state.nowMs - 18_000 + i * 1_000,
+    });
+  }
+}
+function appendRejectedWsB(h: ReturnType<typeof createApplyHarness>) {
+  h.episodeStore.append({
+    id: 'ep-b-reject',
+    source: 'live',
+    workspaceId: 'ws-b',
+    correlationKey: 'corr-b-reject',
+    eventKind: 'turn_completed',
+    prSignals: [],
+    sessionOwnership: 'developer',
+    hadActiveWatch: false,
+    proposedAction: 'dismiss_event',
+    humanAction: 'reject',
+    outcome: 'escalated',
+    summary: 'Rejected auto dismiss on ws-b',
+    recordedAt: h.state.nowMs - 5_000,
+  });
 }
 
 describe('createInboxManageAgent - apply phase', () => {
@@ -651,6 +693,7 @@ describe('createInboxManageAgent - apply phase', () => {
     h.proposalService.decide(created.id, {
       settingsRevision: h.state.revision,
       choice: 'accept',
+      expectedReplayId: created.replaySummary.id!,
     });
     const revision = h.state.revision;
     const live = created.draftPolicy!;
@@ -706,6 +749,7 @@ describe('createInboxManageAgent - apply phase', () => {
     const acc = h.proposalService.decide(createProp.id, {
       settingsRevision: h.state.revision,
       choice: 'accept',
+      expectedReplayId: createProp.replaySummary.id!,
     });
     expect(acc.proposal.status).toBe('accepted');
     const live = h.state.settings.policies.find(
@@ -724,7 +768,27 @@ describe('createInboxManageAgent - apply phase', () => {
     const tighten = mined.created.find((p) => p.kind === 'tighten_policy')!;
     const p = h.proposalService;
     const rev = h.state.revision;
-    p.decide(tighten.id, { settingsRevision: rev, choice: 'accept' });
+    const tightenReplay = replayInboxPolicies({
+      baselineSettings: h.state.settings,
+      candidateSettings: {
+        ...h.state.settings,
+        policies: h.state.settings.policies.map((q) =>
+          q.id === tighten.targetPolicyId ? tighten.draftPolicy! : q,
+        ),
+      },
+      episodes: h.episodeStore.list({
+        workspaceId: tighten.workspaceId,
+        limit: 100,
+      }).items,
+      authorizedWorkspaceIds: [tighten.workspaceId],
+      workspaceIds: [tighten.workspaceId],
+      now: h.state.nowMs,
+    });
+    p.decide(tighten.id, {
+      settingsRevision: rev,
+      choice: 'accept',
+      expectedReplayId: tightenReplay.id,
+    });
     const rollback = await h.propose(
       `{"kind":"proposal","operation":"rollback_policy","summary":"Restore","payload":{"proposalId":"${tighten.id}"}}`,
     );
@@ -751,5 +815,185 @@ describe('createInboxManageAgent - apply phase', () => {
         payload: { proposalId: acc.proposal.id },
       }),
     ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('rejects a stale management preview when new replay evidence adds a false positive', async () => {
+    const h = createApplyHarness();
+    appendAcceptedWsB(h, 3, 5);
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-b'] });
+    const created = mined.created.find(
+      (p) => p.kind === 'create_policy' && p.workspaceId === 'ws-b',
+    )!;
+    const payload = { proposalId: created.id };
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Apply',
+        payload,
+      },
+      'ws-b',
+    );
+    expect(preview.replayReport?.sampleCount).toBe(5);
+    expect(preview.replayReport?.falsePositiveCount).toBe(0);
+    const revision = h.state.revision;
+    const before = h.state.settings.policies.map((p) => p.id);
+    appendRejectedWsB(h);
+    expect(() => h.apply(preview)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
+    expect(h.state.revision).toBe(revision);
+    expect(h.state.settings.policies.map((p) => p.id)).toEqual(before);
+    expect(() => h.apply(preview)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
+    const fresh = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Apply',
+        payload,
+      },
+      'ws-b',
+    );
+    expect(fresh.id).not.toBe(preview.id);
+    expect(fresh.replayReport?.sampleCount).toBe(6);
+    expect(fresh.replayReport?.falsePositiveCount).toBe(1);
+    const applied = h.apply(fresh);
+    expect(applied.applied).toBe(true);
+    expect(applied.proposal?.status).toBe('accepted');
+    expect(applied.proposal?.replaySummary.falsePositiveCount).toBe(1);
+    expect(
+      h.state.settings.policies.some((p) => p.id === created.draftPolicy!.id),
+    ).toBe(true);
+  });
+
+  it('rejects a stale edited management preview when new replay evidence adds a false positive', async () => {
+    const h = createApplyHarness();
+    appendAcceptedWsB(h, 3, 5);
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-b'] });
+    const created = mined.created.find(
+      (p) => p.kind === 'create_policy' && p.workspaceId === 'ws-b',
+    )!;
+    const editedPolicy = {
+      ...created.draftPolicy!,
+      name: `${created.draftPolicy!.name} edited`,
+    };
+    const payload = { proposalId: created.id, editedPolicy };
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Apply edited',
+        payload,
+      },
+      'ws-b',
+    );
+    expect(preview.replayReport?.falsePositiveCount).toBe(0);
+    const revision = h.state.revision;
+    const before = h.state.settings.policies.map((p) => p.id);
+    appendRejectedWsB(h);
+    expect(() => h.apply(preview)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
+    expect(h.state.revision).toBe(revision);
+    expect(h.state.settings.policies.map((p) => p.id)).toEqual(before);
+    expect(() => h.apply(preview)).toThrowError(
+      expect.objectContaining({ status: 409 }),
+    );
+    const fresh = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'apply_proposal',
+        summary: 'Apply edited',
+        payload,
+      },
+      'ws-b',
+    );
+    expect(fresh.replayReport?.falsePositiveCount).toBe(1);
+    const applied = h.apply(fresh);
+    expect(applied.applied).toBe(true);
+    expect(applied.proposal?.status).toBe('accepted');
+    expect(applied.proposal?.replaySummary.falsePositiveCount).toBe(1);
+    expect(
+      h.state.settings.policies.find((p) => p.id === created.draftPolicy!.id)
+        ?.name,
+    ).toBe(editedPolicy.name);
+  });
+
+  it('allows disable and rollback for pr_attention rules alongside pr_ready_to_merge', async () => {
+    const h = createApplyHarness();
+    h.state.visible.add('ws-c');
+    h.state.settings.workspaceIds = ['ws-a', 'ws-b', 'ws-c'];
+    h.state.settings.policies = [
+      makePolicy({
+        id: 'p-ready',
+        workspaceIds: ['ws-c'],
+        eventKinds: ['pr_ready_to_merge'],
+        instructions: '',
+        mode: 'assist',
+        allowedActions: ['escalate_human'],
+      }),
+    ];
+    h.state.revision++;
+    for (let i = 0; i < 5; i++) {
+      h.episodeStore.append({
+        id: `ep-c-${i}`,
+        source: 'live',
+        workspaceId: 'ws-c',
+        correlationKey: `corr-c-${i}`,
+        eventKind: 'pr_attention',
+        prSignals: ['failingCi'],
+        sessionOwnership: 'developer',
+        hadActiveWatch: false,
+        proposedAction: 'defer',
+        humanAction: 'accept',
+        outcome: 'completed',
+        summary: `Accepted defer on ws-c ${i}`,
+        recordedAt: h.state.nowMs - 5_000 + i,
+      });
+    }
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-c'] });
+    const created = mined.created.find(
+      (p) =>
+        p.kind === 'create_policy' &&
+        p.workspaceId === 'ws-c' &&
+        p.draftPolicy?.eventKinds.includes('pr_attention'),
+    )!;
+    const accepted = h.proposalService.decide(created.id, {
+      settingsRevision: h.state.revision,
+      choice: 'accept',
+      expectedReplayId: created.replaySummary.id!,
+    });
+    expect(accepted.proposal.status).toBe('accepted');
+    expect(
+      h.state.settings.policies.find((p) => p.id === created.draftPolicy!.id)
+        ?.mode,
+    ).toBe('assist');
+    const disable = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'disable_policy',
+        summary: 'Disable',
+        payload: { policyId: created.draftPolicy!.id },
+      },
+      'ws-c',
+    );
+    expect(disable.operation).toBe('disable_policy');
+    const rollback = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'rollback_policy',
+        summary: 'Rollback',
+        payload: { proposalId: created.id },
+      },
+      'ws-c',
+    );
+    expect(rollback.operation).toBe('rollback_policy');
+    const rolled = h.proposalService.rollback(created.id, {
+      settingsRevision: h.state.revision,
+    });
+    expect(rolled.proposal.status).toBe('rolled_back');
+    expect(h.state.settings.policies.map((p) => p.id)).toEqual(['p-ready']);
   });
 });
