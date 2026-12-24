@@ -15,6 +15,7 @@ const debugLogger = createDebugLogger('USAGE_HISTORY');
 
 const MAX_CACHED_COVERAGE_FILES = 16;
 const DEFAULT_MAX_CACHED_COVERAGE_KEYS = 200_000;
+const DEFAULT_MAX_CACHED_COVERAGE_WINDOWS = 200_000;
 const HEAD_ANCHOR_BYTES = 128;
 const TAIL_ANCHOR_BYTES = 256;
 const CHUNK_BYTES = 256 * 1024;
@@ -26,6 +27,7 @@ function getNonblockReadFlags(): number {
 }
 
 let maxCachedCoverageKeys = DEFAULT_MAX_CACHED_COVERAGE_KEYS;
+let maxCachedCoverageWindows = DEFAULT_MAX_CACHED_COVERAGE_WINDOWS;
 
 export interface UsageCoverageIndexStats {
   exactHits: number;
@@ -79,6 +81,7 @@ interface CoverageIndexCacheEntry {
   tailAnchorBytes: Buffer;
   committedBySession: CoverageBySession;
   keyCount: number;
+  windowCount: number;
   trailingRecords: ProjectedCoverageRecord[];
 }
 
@@ -94,6 +97,7 @@ export function resetUsageCoverageIndexCacheForTesting(): void {
   coverageCache.clear();
   inFlightCoverageLoads.clear();
   maxCachedCoverageKeys = DEFAULT_MAX_CACHED_COVERAGE_KEYS;
+  maxCachedCoverageWindows = DEFAULT_MAX_CACHED_COVERAGE_WINDOWS;
   stats.exactHits = 0;
   stats.incrementalReads = 0;
   stats.fullRebuilds = 0;
@@ -103,9 +107,12 @@ export function resetUsageCoverageIndexCacheForTesting(): void {
 
 export function setUsageCoverageIndexLimitsForTesting(overrides?: {
   maxKeys?: number;
+  maxWindows?: number;
 }): void {
   maxCachedCoverageKeys =
     overrides?.maxKeys ?? DEFAULT_MAX_CACHED_COVERAGE_KEYS;
+  maxCachedCoverageWindows =
+    overrides?.maxWindows ?? DEFAULT_MAX_CACHED_COVERAGE_WINDOWS;
 }
 
 export function getUsageCoverageIndexStatsForTesting(): Readonly<UsageCoverageIndexStats> {
@@ -174,10 +181,15 @@ function projectCoverageRecord(
   };
 }
 
+interface FoldResult {
+  addedKey: number;
+  windowDelta: number;
+}
+
 function foldProjectedRecord(
   bySession: CoverageBySession,
   projected: ProjectedCoverageRecord,
-): number {
+): FoldResult {
   let byProject = bySession.get(projected.sessionId);
   if (!byProject) {
     byProject = new Map();
@@ -190,16 +202,17 @@ function foldProjectedRecord(
     byProject.set(projected.project, entry);
     addedKey = 1;
   }
-  if (entry.legacy) return addedKey;
+  if (entry.legacy) return { addedKey, windowDelta: 0 };
   if (projected.legacy) {
+    const windowDelta = -entry.windows.length;
     entry.legacy = true;
     entry.windows.length = 0;
-    return addedKey;
+    return { addedKey, windowDelta };
   }
   const { startTime, timestamp } = projected;
   for (const w of entry.windows) {
     if (w.startTime <= startTime && w.timestamp >= timestamp) {
-      return addedKey;
+      return { addedKey, windowDelta: 0 };
     }
   }
   let write = 0;
@@ -209,40 +222,46 @@ function foldProjectedRecord(
       entry.windows[write++] = w;
     }
   }
+  const removed = entry.windows.length - write;
   entry.windows.length = write;
   entry.windows.push({ startTime, timestamp });
-  return addedKey;
+  return { addedKey, windowDelta: 1 - removed };
 }
 
 function mergeCoverageDelta(
   target: CoverageBySession,
   delta: CoverageBySession,
-): number {
+): { addedKeys: number; windowDelta: number } {
   let addedKeys = 0;
+  let windowDelta = 0;
   for (const [sessionId, deltaProjects] of delta) {
     for (const [project, deltaEntry] of deltaProjects) {
       if (deltaEntry.legacy) {
-        addedKeys += foldProjectedRecord(target, {
+        const folded = foldProjectedRecord(target, {
           sessionId,
           project,
           legacy: true,
           startTime: 0,
           timestamp: 0,
         });
+        addedKeys += folded.addedKey;
+        windowDelta += folded.windowDelta;
       } else {
         for (const w of deltaEntry.windows) {
-          addedKeys += foldProjectedRecord(target, {
+          const folded = foldProjectedRecord(target, {
             sessionId,
             project,
             legacy: false,
             startTime: w.startTime,
             timestamp: w.timestamp,
           });
+          addedKeys += folded.addedKey;
+          windowDelta += folded.windowDelta;
         }
       }
     }
   }
-  return addedKeys;
+  return { addedKeys, windowDelta };
 }
 
 function isCoveredByIndex(
@@ -711,7 +730,13 @@ function classifyCacheAgainstStat(
   cached: CoverageIndexCacheEntry | undefined,
   before: fs.BigIntStats,
 ): 'exact' | 'incremental' | 'rebuild' {
-  if (!cached || cached.keyCount > maxCachedCoverageKeys) return 'rebuild';
+  if (
+    !cached ||
+    cached.keyCount > maxCachedCoverageKeys ||
+    cached.windowCount > maxCachedCoverageWindows
+  ) {
+    return 'rebuild';
+  }
   const targetSize = Number(before.size);
   if (
     before.ino === 0n ||
@@ -767,19 +792,24 @@ function isSameFileGrowth(
 function createDeltaCollector(cached: CoverageIndexCacheEntry) {
   const deltaBySession: CoverageBySession = new Map();
   let deltaNewKeys = 0;
+  let deltaWindows = 0;
   return {
     deltaBySession,
     onCommitted: (projected: ProjectedCoverageRecord): boolean => {
-      const added = foldProjectedRecord(deltaBySession, projected);
+      const folded = foldProjectedRecord(deltaBySession, projected);
       if (
-        added === 1 &&
+        folded.addedKey === 1 &&
         !cached.committedBySession
           .get(projected.sessionId)
           ?.has(projected.project)
       ) {
         deltaNewKeys++;
       }
-      return cached.keyCount + deltaNewKeys <= maxCachedCoverageKeys;
+      deltaWindows += folded.windowDelta;
+      return (
+        cached.keyCount + deltaNewKeys <= maxCachedCoverageKeys &&
+        cached.windowCount + deltaWindows <= maxCachedCoverageWindows
+      );
     },
   };
 }
@@ -791,11 +821,13 @@ function applyIncrementalOutcome(
   outcome: RangeScanOutcome,
   deltaBySession: CoverageBySession,
 ): boolean {
-  cached.keyCount += mergeCoverageDelta(
-    cached.committedBySession,
-    deltaBySession,
-  );
-  if (cached.keyCount > maxCachedCoverageKeys) {
+  const merged = mergeCoverageDelta(cached.committedBySession, deltaBySession);
+  cached.keyCount += merged.addedKeys;
+  cached.windowCount += merged.windowDelta;
+  if (
+    cached.keyCount > maxCachedCoverageKeys ||
+    cached.windowCount > maxCachedCoverageWindows
+  ) {
     coverageCache.delete(key);
     return false;
   }
@@ -817,6 +849,7 @@ function buildCacheEntry(
   outcome: RangeScanOutcome,
   committedBySession: CoverageBySession,
   keyCount: number,
+  windowCount: number,
 ): CoverageIndexCacheEntry {
   return {
     dev: before.dev,
@@ -830,6 +863,7 @@ function buildCacheEntry(
     tailAnchorBytes: outcome.tailAnchorBytes,
     committedBySession,
     keyCount,
+    windowCount,
     trailingRecords: outcome.trailingRecords,
   };
 }
@@ -913,14 +947,20 @@ function refreshCoverageSync(
     coverageCache.delete(key);
     const committedBySession: CoverageBySession = new Map();
     let keyCount = 0;
+    let windowCount = 0;
     const outcome = scanRangeSync({
       fd,
       key,
       startByte: 0,
       endByteInclusive: targetSize - 1,
       onCommitted: (projected) => {
-        keyCount += foldProjectedRecord(committedBySession, projected);
-        return keyCount <= maxCachedCoverageKeys;
+        const folded = foldProjectedRecord(committedBySession, projected);
+        keyCount += folded.addedKey;
+        windowCount += folded.windowDelta;
+        return (
+          keyCount <= maxCachedCoverageKeys &&
+          windowCount <= maxCachedCoverageWindows
+        );
       },
     });
     if (outcome.oversized) {
@@ -944,6 +984,7 @@ function refreshCoverageSync(
       outcome,
       committedBySession,
       keyCount,
+      windowCount,
     );
     if (before.ino !== 0n && (stable || grewSameFile)) {
       touchCacheEntry(key, entry);
@@ -987,7 +1028,11 @@ async function refreshCoverageAsync(
       if (fileStamp(after) === fileStamp(before)) {
         // Re-check cache wasn't evicted or superseded while awaiting stat.
         const current = coverageCache.get(key);
-        if (current === cached && cached.keyCount <= maxCachedCoverageKeys) {
+        if (
+          current === cached &&
+          cached.keyCount <= maxCachedCoverageKeys &&
+          cached.windowCount <= maxCachedCoverageWindows
+        ) {
           touchCacheEntry(key, cached);
         }
         stats.exactHits++;
@@ -1069,14 +1114,20 @@ async function refreshCoverageAsync(
     // Full rebuild from byte 0 (streaming + cooperative yields).
     const committedBySession: CoverageBySession = new Map();
     let keyCount = 0;
+    let windowCount = 0;
     const outcome = await scanRangeAsync({
       handle,
       key,
       startByte: 0,
       endByteInclusive: targetSize - 1,
       onCommitted: (projected) => {
-        keyCount += foldProjectedRecord(committedBySession, projected);
-        return keyCount <= maxCachedCoverageKeys;
+        const folded = foldProjectedRecord(committedBySession, projected);
+        keyCount += folded.addedKey;
+        windowCount += folded.windowDelta;
+        return (
+          keyCount <= maxCachedCoverageKeys &&
+          windowCount <= maxCachedCoverageWindows
+        );
       },
     });
     if (outcome.oversized) {
@@ -1100,6 +1151,7 @@ async function refreshCoverageAsync(
       outcome,
       committedBySession,
       keyCount,
+      windowCount,
     );
     if (before.ino !== 0n && (stable || grewSameFile)) {
       touchCacheEntry(key, entry);

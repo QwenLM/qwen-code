@@ -194,6 +194,91 @@ describe('usage salvage incremental coverage index', () => {
     });
   });
 
+  it('reads only the appended tail and anchors during incremental checks', async () => {
+    const seed = Array.from({ length: 20 }, (_, i) =>
+      JSON.stringify(makeRecord({ sessionId: `seed-${i}`, runScoped: true })),
+    );
+    await writeFile(usageFile, `${seed.join('\n')}\n`, 'utf8');
+    const appended = makeRecord({
+      sessionId: 'sess-tail-read',
+      startTime: Date.parse('2026-12-23T10:00:00Z') + 5_000_000,
+      timestamp: Date.parse('2026-12-23T10:01:00Z') + 5_000_000,
+      runScoped: true,
+    });
+    const appended2 = makeRecord({
+      sessionId: 'sess-tail-read-2',
+      startTime: Date.parse('2026-12-23T10:00:00Z') + 6_000_000,
+      timestamp: Date.parse('2026-12-23T10:01:00Z') + 6_000_000,
+      runScoped: true,
+    });
+    const appendedLine = `${JSON.stringify(appended)}\n`;
+    const appended2Line = `${JSON.stringify(appended2)}\n`;
+    const anchorBytes = 128 + 256;
+
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, appended)).toBe(
+      false,
+    );
+    const readSyncSpy = vi.spyOn(fs, 'readSync');
+    fs.appendFileSync(usageFile, appendedLine, 'utf8');
+    readSyncSpy.mockClear();
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, appended)).toBe(
+      true,
+    );
+    const syncBytes = readSyncSpy.mock.calls.reduce((sum, call) => {
+      const length = (call as unknown as unknown[])[3];
+      return sum + (typeof length === 'number' ? length : 0);
+    }, 0);
+    expect(syncBytes).toBeGreaterThanOrEqual(Buffer.byteLength(appendedLine));
+    expect(syncBytes).toBeLessThanOrEqual(
+      Buffer.byteLength(appendedLine) + anchorBytes,
+    );
+    readSyncSpy.mockRestore();
+
+    resetUsageCoverageIndexCacheForTesting();
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, appended),
+    ).toBe(true);
+    const originalOpen = fs.promises.open;
+    let asyncBytes = 0;
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (openPath, flags, mode) => {
+        const handle = await originalOpen(openPath, flags, mode);
+        return new Proxy(handle, {
+          get(target, prop) {
+            if (prop === 'read') {
+              return async (
+                buffer: Buffer,
+                offset: number,
+                length: number,
+                position: number | null,
+              ) => {
+                const result = await target.read(
+                  buffer,
+                  offset,
+                  length,
+                  position,
+                );
+                asyncBytes += result.bytesRead;
+                return result;
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+    fs.appendFileSync(usageFile, appended2Line, 'utf8');
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, appended2),
+    ).toBe(true);
+    expect(asyncBytes).toBeGreaterThanOrEqual(Buffer.byteLength(appended2Line));
+    expect(asyncBytes).toBeLessThanOrEqual(
+      Buffer.byteLength(appended2Line) + anchorBytes,
+    );
+    openSpy.mockRestore();
+  });
+
   it('catches concurrent authoritative persistSessionUsage between prepare and commit via incremental tail read', async () => {
     await writeFile(
       usageFile,
@@ -266,6 +351,58 @@ describe('usage salvage incremental coverage index', () => {
     const st = getUsageCoverageIndexStatsForTesting();
     expect(st.fullRebuilds).toBe(1);
     expect(st.coalescedWaits).toBeGreaterThanOrEqual(11);
+  });
+
+  it('catches up a coalesced waiter when a covering record is appended before the leader closes', async () => {
+    const seed = makeRecord({ sessionId: 'coalesce-seed', runScoped: true });
+    const appended = makeRecord({
+      sessionId: 'coalesce-appended',
+      runScoped: true,
+    });
+    await writeFile(usageFile, `${JSON.stringify(seed)}\n`, 'utf8');
+
+    const originalOpen = fs.promises.open;
+    let signalClose!: () => void;
+    let releaseClose!: () => void;
+    const closeEntered = new Promise<void>((resolve) => {
+      signalClose = resolve;
+    });
+    const holdClose = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(async (openPath, flags, mode) => {
+        const handle = await originalOpen(openPath, flags, mode);
+        return new Proxy(handle, {
+          get(target, prop) {
+            if (prop === 'close') {
+              return async () => {
+                signalClose();
+                await holdClose;
+                return target.close();
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+
+    const leader = isTranscriptCoveredInUsageHistoryAsync(usageFile, seed);
+    await closeEntered;
+    fs.appendFileSync(usageFile, `${JSON.stringify(appended)}\n`, 'utf8');
+    const waiter = isTranscriptCoveredInUsageHistoryAsync(usageFile, appended);
+    releaseClose();
+
+    await expect(leader).resolves.toBe(true);
+    await expect(waiter).resolves.toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      coalescedWaits: 1,
+      incrementalReads: 1,
+    });
+    openSpy.mockRestore();
   });
 
   it('invalidates and rebuilds on truncation, inode replacement, and same-size in-place rewrite', async () => {
@@ -425,6 +562,202 @@ describe('usage salvage incremental coverage index', () => {
     expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(3);
   });
 
+  it('detects in-place head or tail mutation plus growth on the async path', async () => {
+    const shortLine = (sessionId: string) =>
+      `${JSON.stringify({
+        version: 1,
+        sessionId,
+        timestamp: 200,
+        startTime: 100,
+        project: '/p',
+        durationMs: 100,
+        models: {},
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        runScoped: true,
+      })}\n`;
+    const recHead = makeRecord({
+      sessionId: 'sess-head-1',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recHeadAlt = makeRecord({
+      sessionId: 'sess-head-2',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recTail = makeRecord({
+      sessionId: 'sess-tail-1',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recTailAlt = makeRecord({
+      sessionId: 'sess-tail-2',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recAppended = makeRecord({
+      sessionId: 'sess-appe-1',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+
+    const lineHead = shortLine('sess-head-1');
+    const lineHeadAlt = shortLine('sess-head-2');
+    const linePad = shortLine('sess-pad-00') + shortLine('sess-pad-01');
+    const lineTail = shortLine('sess-tail-1');
+    const lineTailAlt = shortLine('sess-tail-2');
+    await writeFile(usageFile, lineHead + linePad + lineTail, 'utf8');
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recHead),
+    ).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const fd1 = fs.openSync(usageFile, 'r+');
+    try {
+      fs.writeSync(fd1, Buffer.from(lineHeadAlt, 'utf8'), 0, undefined, 0);
+    } finally {
+      fs.closeSync(fd1);
+    }
+    const lineApp1 = shortLine('sess-appe-1');
+    fs.appendFileSync(usageFile, lineApp1, 'utf8');
+
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recHead),
+    ).toBe(false);
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recHeadAlt),
+    ).toBe(true);
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recAppended),
+    ).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(2);
+
+    const app1Offset =
+      Buffer.byteLength(lineHeadAlt) +
+      Buffer.byteLength(linePad) +
+      Buffer.byteLength(lineTail);
+    const fd2 = fs.openSync(usageFile, 'r+');
+    try {
+      fs.writeSync(
+        fd2,
+        Buffer.from(lineTailAlt, 'utf8'),
+        0,
+        undefined,
+        app1Offset,
+      );
+    } finally {
+      fs.closeSync(fd2);
+    }
+    const lineApp2 = shortLine('sess-appe-2');
+    fs.appendFileSync(usageFile, lineApp2, 'utf8');
+
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recAppended),
+    ).toBe(false);
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recTailAlt),
+    ).toBe(true);
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, recTail),
+    ).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(3);
+  });
+
+  it('revalidates anchors when the file grows and is rewritten between stat checks', async () => {
+    const shortLine = (sessionId: string) =>
+      `${JSON.stringify({
+        version: 1,
+        sessionId,
+        timestamp: 200,
+        startTime: 100,
+        project: '/p',
+        durationMs: 100,
+        models: {},
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        runScoped: true,
+      })}\n`;
+    const recHead = makeRecord({
+      sessionId: 'sess-head-1',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recHeadAlt = makeRecord({
+      sessionId: 'sess-head-2',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recNew = makeRecord({
+      sessionId: 'sess-appe-2',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const lineHead = shortLine('sess-head-1');
+    const lineHeadAlt = shortLine('sess-head-2');
+    const linePad = shortLine('sess-pad-00') + shortLine('sess-pad-01');
+    const lineTail = shortLine('sess-tail-1');
+    const lineAppend = shortLine('sess-appe-1');
+    const lineNew = shortLine('sess-appe-2');
+
+    await writeFile(usageFile, lineHead + linePad + lineTail, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recHead)).toBe(
+      true,
+    );
+    // Append before the call so the call enters incremental mode; then
+    // rewrite the head and append again between the in-call before/after stats.
+    fs.appendFileSync(usageFile, lineAppend, 'utf8');
+    const originalFstat = fs.fstatSync;
+    let calls = 0;
+    const fstatSpy = vi
+      .spyOn(fs, 'fstatSync')
+      .mockImplementation((fd, opts) => {
+        calls++;
+        if (calls === 2) {
+          const fd2 = fs.openSync(usageFile, 'r+');
+          try {
+            fs.writeSync(
+              fd2,
+              Buffer.from(lineHeadAlt, 'utf8'),
+              0,
+              undefined,
+              0,
+            );
+          } finally {
+            fs.closeSync(fd2);
+          }
+          fs.appendFileSync(usageFile, lineNew, 'utf8');
+        }
+        return originalFstat(fd, opts);
+      });
+
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recHeadAlt)).toBe(
+      true,
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recHead)).toBe(
+      false,
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recNew)).toBe(true);
+    fstatSpy.mockRestore();
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(2);
+  });
+
   it('tolerates malformed, glued (}{), and newline-less trailing lines across incremental appends', async () => {
     const recGlued1 = makeRecord({
       sessionId: 'sess-glued-1',
@@ -476,29 +809,249 @@ describe('usage salvage incremental coverage index', () => {
       project: utf8Project,
       runScoped: true,
     });
-    // Pad > 256 KiB before the target line so chunk scanning crosses a boundary.
-    const padLine = `${JSON.stringify(
-      makeRecord({
-        sessionId: 'pad',
-        project: utf8Project,
-        requestExecutionIds: Array.from({ length: 400 }, (_, i) => `p-${i}`),
-        runScoped: true,
-      }),
-    )}\n`;
-    const chunks: string[] = [];
-    let bytes = 0;
-    while (bytes < 300 * 1024) {
-      chunks.push(padLine);
-      bytes += Buffer.byteLength(padLine);
-    }
-    chunks.push(`${JSON.stringify(target)}\n`);
-    await writeFile(usageFile, chunks.join(''), 'utf8');
+    const targetBuf = Buffer.from(`${JSON.stringify(target)}\n`, 'utf8');
+    const emojiBytes = Buffer.from('🚀', 'utf8');
+    const emojiOffset = targetBuf.indexOf(emojiBytes);
+    expect(emojiOffset).toBeGreaterThan(0);
+    const chunkBoundary = 256 * 1024;
+    const targetStart = chunkBoundary - emojiOffset - 1;
+    const padJson = Buffer.from(
+      JSON.stringify(
+        makeRecord({
+          sessionId: 'pad',
+          project: utf8Project,
+          runScoped: true,
+        }),
+      ),
+      'utf8',
+    );
+    expect(padJson.length).toBeLessThan(targetStart);
+    const padLine = Buffer.concat([
+      padJson,
+      Buffer.alloc(targetStart - padJson.length - 1, 0x20),
+      Buffer.from('\n', 'utf8'),
+    ]);
+    expect(padLine.length).toBe(targetStart);
+    expect(targetStart + emojiOffset).toBe(chunkBoundary - 1);
+    await writeFile(usageFile, Buffer.concat([padLine, targetBuf]));
 
     expect(isTranscriptCoveredInUsageHistorySync(usageFile, target)).toBe(true);
     resetUsageCoverageIndexCacheForTesting();
     expect(
       await isTranscriptCoveredInUsageHistoryAsync(usageFile, target),
     ).toBe(true);
+  });
+
+  it('promotes a cached run-scoped key to legacy when a legacy record is appended incrementally', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    for (const arm of ['sync', 'async'] as const) {
+      resetUsageCoverageIndexCacheForTesting();
+      const file = path.join(homeDir, `legacy-append-${arm}.jsonl`);
+      const seed = makeRecord({
+        sessionId: 'sess-legacy-append',
+        project: '/p',
+        startTime: base,
+        timestamp: base + 1000,
+        runScoped: true,
+      });
+      await writeFile(file, `${JSON.stringify(seed)}\n`, 'utf8');
+      expect(isTranscriptCoveredInUsageHistorySync(file, seed)).toBe(true);
+      expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+      const legacy = makeRecord({
+        sessionId: 'sess-legacy-append',
+        project: '/p',
+        startTime: base,
+        timestamp: base + 1000,
+        runScoped: undefined,
+        transcriptRebuild: undefined,
+      });
+      fs.appendFileSync(file, `${JSON.stringify(legacy)}\n`, 'utf8');
+      const wider = makeRecord({
+        sessionId: 'sess-legacy-append',
+        project: '/p',
+        startTime: base - 5000,
+        timestamp: base + 9000,
+        transcriptRebuild: true,
+      });
+      const covered =
+        arm === 'sync'
+          ? isTranscriptCoveredInUsageHistorySync(file, wider)
+          : await isTranscriptCoveredInUsageHistoryAsync(file, wider);
+      expect(covered).toBe(true);
+      expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+      expect(
+        getUsageCoverageIndexStatsForTesting().incrementalReads,
+      ).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('covers a session on a single JSONL line larger than the scan chunk and catches later appends', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const big = makeRecord({
+      sessionId: 'sess-big-line',
+      project: '/p',
+      startTime: base,
+      timestamp: base + 1000,
+      runScoped: true,
+      requestExecutionIds: Array.from(
+        { length: 30_000 },
+        (_, i) => `exec-${i}-abcdef0123456789`,
+      ),
+    });
+    const bigLine = `${JSON.stringify(big)}\n`;
+    expect(Buffer.byteLength(bigLine)).toBeGreaterThan(512 * 1024);
+    await writeFile(usageFile, bigLine, 'utf8');
+
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, big)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const next = makeRecord({
+      sessionId: 'sess-after-big',
+      project: '/p',
+      startTime: base + 2000,
+      timestamp: base + 3000,
+      runScoped: true,
+    });
+    fs.appendFileSync(usageFile, `${JSON.stringify(next)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, big)).toBe(true);
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, next)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+    expect(
+      getUsageCoverageIndexStatsForTesting().incrementalReads,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('counts glued newline-less trailing records against the maxKeys budget', async () => {
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    const r1 = makeRecord({ sessionId: 'tail-glued-1', runScoped: true });
+    const r2 = makeRecord({ sessionId: 'tail-glued-2', runScoped: true });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(r1)}${JSON.stringify(r2)}`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, r1)).toBe(true);
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, r2)).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(2);
+
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, r1)).toBe(
+      true,
+    );
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('streams oversized fallback across chunk boundaries and newline-less tails', async () => {
+    const other = makeRecord({ sessionId: 'stream-other', runScoped: true });
+    const otherLine = `${JSON.stringify(other)}\n`;
+    const bigTarget = makeRecord({
+      sessionId: 'stream-big',
+      project: '/p',
+      runScoped: true,
+      requestExecutionIds: Array.from(
+        { length: 15_000 },
+        (_, i) => `exec-${i}-abcdef0123456789`,
+      ),
+    });
+    const bigLine = `${JSON.stringify(bigTarget)}\n`;
+    expect(Buffer.byteLength(bigLine)).toBeGreaterThan(300 * 1024);
+
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    await writeFile(usageFile, otherLine + bigLine, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, bigTarget)).toBe(
+      true,
+    );
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, bigTarget),
+    ).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    const other2 = makeRecord({
+      sessionId: 'stream-other-2',
+      runScoped: true,
+    });
+    const tailTarget = makeRecord({
+      sessionId: 'stream-tail',
+      project: '/p',
+      runScoped: true,
+    });
+    await writeFile(
+      usageFile,
+      `${otherLine}${JSON.stringify(other2)}\n${JSON.stringify(tailTarget)}`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, tailTarget)).toBe(
+      true,
+    );
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, tailTarget),
+    ).toBe(true);
+  });
+
+  it('bounds retained coverage windows and falls back to streaming when the window budget is exceeded', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const windowRecord = (start: number, timestamp: number) =>
+      makeRecord({
+        sessionId: 'sess-window-budget',
+        project: '/p',
+        startTime: base + start,
+        timestamp: base + timestamp,
+        runScoped: true,
+      });
+    const w1 = windowRecord(0, 1000);
+    const w2 = windowRecord(2000, 3000);
+    const w3 = windowRecord(4000, 5000);
+
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 2 });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(w1)}\n${JSON.stringify(w2)}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, w2)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    // Appending a third disjoint window exceeds maxWindows=2 during the
+    // incremental merge and falls back to a streaming scan.
+    fs.appendFileSync(usageFile, `${JSON.stringify(w3)}\n`, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, w3)).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+
+    // A cold build with more disjoint windows than the budget also falls back.
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 2 });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(w1)}\n${JSON.stringify(w2)}\n${JSON.stringify(w3)}\n`,
+      'utf8',
+    );
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, w1)).toBe(
+      true,
+    );
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it('enforces maxKeys budget on both cold build and cache-hit arms via streaming fallback', async () => {
@@ -745,6 +1298,50 @@ describe('usage salvage incremental coverage index', () => {
     });
   });
 
+  it('caches the rebuilt smaller index after same-inode truncation on the sync path', async () => {
+    const rec1 = makeRecord({ sessionId: 'trunc-sync-1', runScoped: true });
+    const rec2 = makeRecord({ sessionId: 'trunc-sync-2', runScoped: true });
+    const line1 = `${JSON.stringify(rec1)}\n`;
+    const line2 = `${JSON.stringify(rec2)}\n`;
+    await writeFile(usageFile, line1 + line2, 'utf8');
+
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, rec2)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    fs.truncateSync(usageFile, Buffer.byteLength(line1));
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, rec2)).toBe(false);
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, rec1)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 2,
+      exactHits: 1,
+    });
+  });
+
+  it('covers a wider probe from a newline-less legacy trailing record', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const legacy = makeRecord({
+      sessionId: 'sess-legacy-tail',
+      project: '/p',
+      startTime: base,
+      timestamp: base + 1000,
+      runScoped: undefined,
+      transcriptRebuild: undefined,
+    });
+    await writeFile(usageFile, JSON.stringify(legacy), 'utf8');
+    const probe = makeRecord({
+      sessionId: 'sess-legacy-tail',
+      project: '/p',
+      startTime: base + 100,
+      timestamp: base + 900,
+      transcriptRebuild: true,
+    });
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, probe)).toBe(true);
+    resetUsageCoverageIndexCacheForTesting();
+    expect(await isTranscriptCoveredInUsageHistoryAsync(usageFile, probe)).toBe(
+      true,
+    );
+  });
+
   it('counts unique keys rather than appended lines against maxKeys during incremental updates', async () => {
     setUsageCoverageIndexLimitsForTesting({ maxKeys: 2 });
     const k1 = makeRecord({ sessionId: 'inc-k1', runScoped: true });
@@ -896,41 +1493,129 @@ describe('usage salvage incremental coverage index', () => {
     );
   });
 
-  it('treats EPERM on a directory path as missing but rethrows EPERM on a file', async () => {
+  it('treats EPERM/EACCES on a directory as missing, rethrows file permission errors, and rethrows when stat fails', async () => {
     const rec = makeRecord({ sessionId: 'eperm', runScoped: true });
-    const epermError = () => {
+    const fsError = (code: string) => {
       const error = new Error(
-        'EPERM: operation not permitted, open',
+        `${code}: operation not permitted, open`,
       ) as NodeJS.ErrnoException;
-      error.code = 'EPERM';
+      error.code = code;
       return error;
     };
 
-    // Windows rejects opening a directory with EPERM instead of returning a
-    // handle that fails the isFile() check like POSIX.
-    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
-      throw epermError();
-    });
-    expect(isTranscriptCoveredInUsageHistorySync(homeDir, rec)).toBe(false);
-    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(epermError());
-    expect(await isTranscriptCoveredInUsageHistoryAsync(homeDir, rec)).toBe(
-      false,
-    );
+    // Windows rejects opening a directory with EPERM/EACCES instead of
+    // returning a handle that fails the isFile() check like POSIX.
+    for (const code of ['EPERM', 'EACCES']) {
+      vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+        throw fsError(code);
+      });
+      expect(isTranscriptCoveredInUsageHistorySync(homeDir, rec)).toBe(false);
+      vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(fsError(code));
+      expect(await isTranscriptCoveredInUsageHistoryAsync(homeDir, rec)).toBe(
+        false,
+      );
+    }
 
-    // A plain permission failure on a regular file stays an error, matching
-    // the pre-index read path.
+    // Plain permission failures on a regular file stay errors, matching the
+    // pre-index read path.
     const usageFileWithData = path.join(homeDir, 'eperm-file.jsonl');
     fs.writeFileSync(usageFileWithData, `${JSON.stringify(rec)}\n`, 'utf8');
+    for (const code of ['EPERM', 'EACCES']) {
+      vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+        throw fsError(code);
+      });
+      expect(() =>
+        isTranscriptCoveredInUsageHistorySync(usageFileWithData, rec),
+      ).toThrow(new RegExp(code));
+      vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(fsError(code));
+      await expect(
+        isTranscriptCoveredInUsageHistoryAsync(usageFileWithData, rec),
+      ).rejects.toThrow(new RegExp(code));
+    }
+
+    // If stat itself fails, the permission error must not be swallowed as
+    // "not a directory".
     vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
-      throw epermError();
+      throw fsError('EACCES');
+    });
+    vi.spyOn(fs, 'statSync').mockImplementationOnce(() => {
+      throw fsError('EACCES');
     });
     expect(() =>
       isTranscriptCoveredInUsageHistorySync(usageFileWithData, rec),
-    ).toThrow(/EPERM/);
-    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(epermError());
+    ).toThrow(/EACCES/);
+    vi.spyOn(fs.promises, 'open').mockRejectedValueOnce(fsError('EACCES'));
+    vi.spyOn(fs, 'statSync').mockImplementationOnce(() => {
+      throw fsError('EACCES');
+    });
     await expect(
       isTranscriptCoveredInUsageHistoryAsync(usageFileWithData, rec),
-    ).rejects.toThrow(/EPERM/);
+    ).rejects.toThrow(/EACCES/);
+  });
+
+  it('prepare falls back to writing when the usage ledger is unreadable', async () => {
+    const transcriptPath = makeTranscriptFile(
+      homeDir,
+      'sess-unreadable-ledger',
+      '/salvage/project',
+    );
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(makeRecord({ sessionId: 'other', runScoped: true }))}\n`,
+      'utf8',
+    );
+    const originalOpen = fs.promises.open;
+    const eacces = () => {
+      const error = new Error(
+        'EACCES: permission denied, open',
+      ) as NodeJS.ErrnoException;
+      error.code = 'EACCES';
+      return error;
+    };
+    const openSpy = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementation(async (openPath, flags, mode) => {
+        if (path.resolve(String(openPath)) === path.resolve(usageFile)) {
+          throw eacces();
+        }
+        return originalOpen(openPath, flags, mode);
+      });
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    openSpy.mockRestore();
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    const lines = fs
+      .readFileSync(usageFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as UsageSummaryRecord);
+    expect(
+      lines.filter((record) => record.sessionId === 'sess-unreadable-ledger'),
+    ).toHaveLength(1);
+  });
+
+  it('evicts the oldest ledger once the 16-file coverage cache cap is exceeded', async () => {
+    const files: string[] = [];
+    for (let i = 0; i < 17; i++) {
+      const file = path.join(homeDir, `lru-${i}.jsonl`);
+      const record = makeRecord({ sessionId: `lru-${i}`, runScoped: true });
+      await writeFile(file, `${JSON.stringify(record)}\n`, 'utf8');
+      files.push(file);
+      expect(isTranscriptCoveredInUsageHistorySync(file, record)).toBe(true);
+    }
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(17);
+
+    const rec16 = makeRecord({ sessionId: 'lru-16', runScoped: true });
+    expect(isTranscriptCoveredInUsageHistorySync(files[16]!, rec16)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 17,
+      exactHits: 1,
+    });
+
+    const rec0 = makeRecord({ sessionId: 'lru-0', runScoped: true });
+    expect(isTranscriptCoveredInUsageHistorySync(files[0]!, rec0)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(18);
   });
 
   it('returns false safely for missing files or directories', async () => {
