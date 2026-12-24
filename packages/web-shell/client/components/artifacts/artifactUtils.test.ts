@@ -14,6 +14,7 @@ import {
   downloadWorkspaceFile,
   getArtifactFreshnessKey,
   getArtifactImageMimeType,
+  getArtifactPanelTabStops,
   getArtifactTypeLabel,
   getReviewDownloadMimeType,
   isArtifactSnapshotUnavailableError,
@@ -927,6 +928,29 @@ describe('artifactUtils', () => {
       code: 'session_not_found',
       message: 'gone',
     });
+  });
+});
+
+describe('getArtifactPanelTabStops', () => {
+  it('skips hidden and inert subtrees while keeping visible controls', () => {
+    const container = document.createElement('div');
+    container.innerHTML =
+      '<button id="before">Before</button>' +
+      '<div hidden><button id="hidden-child">Hidden</button></div>' +
+      '<div id="inert-wrap"><button id="inert-child">Inert</button></div>' +
+      '<button id="after">After</button>';
+    container.querySelector<HTMLElement>('#inert-wrap')!.inert = true;
+    for (const button of container.querySelectorAll('button')) {
+      button.checkVisibility = () => true;
+    }
+    document.body.append(container);
+    try {
+      expect(
+        getArtifactPanelTabStops(container).map((element) => element.id),
+      ).toEqual(['before', 'after']);
+    } finally {
+      container.remove();
+    }
   });
 });
 

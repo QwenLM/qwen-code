@@ -1547,6 +1547,7 @@ interface CronFire {
   delivery?: CronTaskDelivery;
   deliveries?: CronTaskDelivery[];
   todoWorkChainId?: string;
+  cancelSignal?: AbortSignal;
 }
 
 interface CronQueueItem {
@@ -1557,6 +1558,7 @@ interface CronQueueItem {
   firedAt?: number;
   deliveryTargets?: Array<CronTaskDelivery['target']>;
   todoWorkChainId?: string;
+  cancelSignal?: AbortSignal;
 }
 
 interface PromptChannelDelivery {
@@ -10198,8 +10200,12 @@ export class Session implements SessionContext {
 
     if (!scheduler.hasPendingWork) return;
 
+    scheduler.setJobCancelledListener?.(() => {
+      this.#pruneCancelledCronQueue();
+    });
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
+      if (job.cancelSignal?.aborted) return;
       if (job.missed && detectAutonomousSentinel(job.prompt)) return;
       const deliveryTargets = getCronTaskDeliveries(job).map(
         ({ target }) => target,
@@ -10230,6 +10236,7 @@ export class Session implements SessionContext {
         ...(job.todoWorkChainId
           ? { todoWorkChainId: job.todoWorkChainId }
           : {}),
+        ...(job.cancelSignal ? { cancelSignal: job.cancelSignal } : {}),
       });
       void this.#drainCronQueue();
     });
@@ -10383,12 +10390,14 @@ export class Session implements SessionContext {
         await restoreOneShot();
         return;
       }
+      if (job.cancelSignal?.aborted) return;
       this.#enqueueCronPrompt({
         prompt: job.prompt,
         source: 'cron',
         ...(job.id ? { taskId: job.id } : {}),
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
+        ...(job.cancelSignal ? { cancelSignal: job.cancelSignal } : {}),
       });
       void this.#drainCronQueue();
       return;
@@ -10408,13 +10417,29 @@ export class Session implements SessionContext {
     Storage.runWithRuntimeBaseDir(
       this.runtimeBaseDir,
       this.config.getWorkingDir(),
-      () => this.config.getCronScheduler().stop(),
+      () => {
+        const scheduler = this.config.getCronScheduler();
+        scheduler.setJobCancelledListener?.(null);
+        scheduler.stop();
+      },
     );
   }
 
   #enqueueCronPrompt(item: CronQueueItem): void {
+    if (item.cancelSignal?.aborted) return;
     this.cronQueue.push(item);
     if (item.source === 'loop') this.#activeWorkChanged();
+  }
+
+  #pruneCancelledCronQueue(): void {
+    const before = this.cronQueue.length;
+    if (before === 0) return;
+    this.cronQueue = this.cronQueue.filter(
+      (item) => !item.cancelSignal?.aborted,
+    );
+    if (this.cronQueue.length !== before) {
+      this.#activeWorkChanged();
+    }
   }
 
   /**
@@ -10480,6 +10505,7 @@ export class Session implements SessionContext {
         if (!this.#admitAutomaticTurn()) break;
         const item = this.cronQueue.shift();
         if (!item) break;
+        if (item.cancelSignal?.aborted) continue;
         const goalTurn = this.#admitAutomaticTurn(true)?.goalTurn;
         try {
           await this.#executeCronPrompt(item, goalTurn);
@@ -10510,6 +10536,7 @@ export class Session implements SessionContext {
   }
 
   #canRunCronPrompt(): boolean {
+    this.#pruneCancelledCronQueue();
     return this.cronQueue.length > 0 && !this.midTurnHandoff;
   }
 
