@@ -31,7 +31,12 @@ describe('interrupted shell restore', () => {
     await rm(temp, { recursive: true, force: true });
   });
 
-  async function seed(id: string, status: string, interruptedBy?: string) {
+  async function seed(
+    id: string,
+    status: string,
+    interruptedBy?: string,
+    extra: Record<string, unknown> = {},
+  ) {
     await writeFile(
       join(dir, `shell-${id}.status`),
       JSON.stringify({
@@ -42,8 +47,28 @@ describe('interrupted shell restore', () => {
         cwd: temp,
         startTime: 100,
         endTime: 200,
+        ...extra,
       }),
     );
+  }
+
+  function launchReceipt(id: string, callId = 'call-launch') {
+    return {
+      type: 'tool_result',
+      toolCallResult: { callId },
+      message: {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: callId,
+              name: 'run_shell_command',
+              response: { output: `Background shell started.\nid: ${id}` },
+            },
+          },
+        ],
+      },
+    };
   }
 
   it('does not infer interruptions from unmarked, invalid or failed records', async () => {
@@ -68,15 +93,31 @@ describe('interrupted shell restore', () => {
         backgroundTask: { kind: 'shell', taskId: 'bg_aaaa0002' },
       },
     };
-    recorder.readActiveTranscriptChain.mockResolvedValueOnce([prior]);
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      prior,
+      launchReceipt(id),
+    ]);
     await reportInterruptedShells(mockConfig, session);
     const payload = recorder.recordBackgroundTaskCompleted.mock.calls[0][0];
     expect(payload).toMatchObject({
       displayText: expect.stringContaining('session close'),
-      backgroundTask: { kind: 'shell', status: 'cancelled', taskId: id },
+      backgroundTask: {
+        kind: 'shell',
+        status: 'cancelled',
+        taskId: id,
+        displayOnly: true,
+      },
     });
+    expect(updates).toHaveBeenCalledWith(
+      expect.objectContaining({
+        _meta: expect.objectContaining({
+          backgroundTask: expect.objectContaining({ displayOnly: true }),
+        }),
+      }),
+    );
     recorder.readActiveTranscriptChain.mockResolvedValueOnce([
       prior,
+      launchReceipt(id),
       { subtype: 'background_task_completed', systemPayload: payload },
     ]);
     await reportInterruptedShells(mockConfig, session);
@@ -84,5 +125,43 @@ describe('interrupted shell restore', () => {
     expect(updates).toHaveBeenCalledTimes(1);
     expect(recorder.recordNotification).not.toHaveBeenCalled();
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+  });
+
+  it('skips interruptions rewound before launch while keeping anchored siblings', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown');
+    await seed('bg_aaaa0002', 'cancelled', 'session_dispose');
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      launchReceipt('bg_aaaa0002'),
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+    expect(
+      recorder.recordBackgroundTaskCompleted.mock.calls[0][0].backgroundTask,
+    ).toMatchObject({ taskId: 'bg_aaaa0002', displayOnly: true });
+
+    recorder.recordBackgroundTaskCompleted.mockClear();
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      { type: 'assistant', message: { parts: [{ text: 'After rewind' }] } },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('anchors a launch without receipt text through its toolUseId', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call-1',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: { parts: [{ functionCall: { id: 'call-1' } }] },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+    recorder.recordBackgroundTaskCompleted.mockClear();
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
   });
 });

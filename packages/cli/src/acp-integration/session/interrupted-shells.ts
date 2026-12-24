@@ -30,6 +30,8 @@ export async function reportInterruptedShells(
     )
       return;
     let recorded: Set<string> | undefined;
+    let launched: Set<string> | undefined;
+    let launchedCalls: Set<string> | undefined;
     for await (const file of await opendir(dir)) {
       const id = /^shell-(bg_[0-9a-f]{8})\.status$/.exec(file.name)?.[1];
       if (!id || !file.isFile()) continue;
@@ -39,23 +41,47 @@ export async function reportInterruptedShells(
         // A paged replay may omit the completion. Consult the active chain
         // only if this session actually has an interrupted shell.
         recorded = new Set();
+        launched = new Set();
+        launchedCalls = new Set();
         for (const record of await recorder.readActiveTranscriptChain()) {
           if (
-            record.subtype !== 'background_task_completed' &&
-            record.subtype !== 'notification'
-          )
-            continue;
-          const payload = record.systemPayload;
-          if (
-            payload &&
-            'backgroundTask' in payload &&
-            payload.backgroundTask?.kind === 'shell'
+            record.subtype === 'background_task_completed' ||
+            record.subtype === 'notification'
           ) {
-            recorded.add(payload.backgroundTask.taskId);
+            const payload = record.systemPayload;
+            if (
+              payload &&
+              'backgroundTask' in payload &&
+              payload.backgroundTask?.kind === 'shell'
+            ) {
+              recorded.add(payload.backgroundTask.taskId);
+            }
+            continue;
+          }
+          if (record.type === 'tool_result') {
+            const callId = record.toolCallResult?.callId;
+            if (typeof callId === 'string') launchedCalls.add(callId);
+            for (const match of JSON.stringify(record.message ?? '').matchAll(
+              /\bbg_[0-9a-f]{8}\b/g,
+            )) {
+              launched.add(match[0]);
+            }
+          } else if (record.type === 'assistant') {
+            for (const part of record.message?.parts ?? []) {
+              const callId = part.functionCall?.id;
+              if (typeof callId === 'string') launchedCalls.add(callId);
+            }
           }
         }
       }
       if (recorded.has(id)) continue;
+      // A rewind removes the launch from the active chain while the sidecar
+      // remains on disk; do not resurrect an unrelated interrupted task.
+      if (
+        !launched?.has(id) &&
+        !(entry.toolUseId && launchedCalls?.has(entry.toolUseId))
+      )
+        continue;
       const reason =
         entry.interruptedBy === 'daemon_shutdown'
           ? 'daemon shutdown'
@@ -66,6 +92,7 @@ export async function reportInterruptedShells(
         kind: 'shell' as const,
         status: 'cancelled',
         toolUseId: entry.toolUseId,
+        displayOnly: true as const,
       };
       recorder.recordBackgroundTaskCompleted({ displayText, backgroundTask });
       await session.sendUpdate({

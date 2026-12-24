@@ -755,6 +755,8 @@ export interface NotificationRecordPayload {
     commandLabel?: string;
     eventCount?: number;
     droppedLines?: number;
+    /** Display-only recovery notice; it is not an awaiting model delivery. */
+    displayOnly?: boolean;
     fromSession?: { sessionId: string; workspaceCwd: string };
   };
 }
