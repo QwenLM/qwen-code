@@ -269,24 +269,42 @@ it.each([
   expect(ref.current!.getText()).toBe('draft transcript ');
 });
 
-it('does not send when only the effective workflow mode flips while waiting', async () => {
-  const workflow = { requested: true, available: true, effective: false };
-  const { render, onSubmit, ref, finish } = await startSend(
-    false,
-    false,
-    'draft',
-    false,
-    undefined,
-    { workflowMode: workflow },
-  );
-  await render({ workflowMode: { ...workflow, effective: true } });
-  await finish();
-  expect(onSubmit).not.toHaveBeenCalled();
-  expect(ref.current!.getText()).toBe('draft transcript ');
-});
+it.each([
+  {
+    field: 'requested',
+    before: { requested: false, available: true, effective: false },
+    after: { requested: true, available: true, effective: false },
+  },
+  {
+    field: 'available',
+    before: { requested: true, available: true, effective: false },
+    after: { requested: true, available: false, effective: false },
+  },
+  {
+    field: 'effective',
+    before: { requested: true, available: true, effective: false },
+    after: { requested: true, available: true, effective: true },
+  },
+])(
+  'does not send when only workflow $field flips while waiting',
+  async ({ before, after }) => {
+    const { render, onSubmit, ref, finish } = await startSend(
+      false,
+      false,
+      'draft',
+      false,
+      undefined,
+      { workflowMode: before },
+    );
+    await render({ workflowMode: after });
+    await finish();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(ref.current!.getText()).toBe('draft transcript ');
+  },
+);
 
 it.each([
-  { modeControlsDisabled: true },
+  { modeControlsDisabled: true, planControlsDisabled: false },
   { planControlsDisabled: true },
   { workflowModePending: true },
 ])(
@@ -384,6 +402,19 @@ it('holds a collapsed direct send with a hidden draft for review', async () => {
   await finish();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(ref.current!.getText()).toBe('hidden transcript ');
+  expect(onTranscriptInserted).toHaveBeenCalledOnce();
+});
+
+it('holds a collapsed direct send with a whitespace-only hidden draft', async () => {
+  const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
+    true,
+    false,
+    '   ',
+    true,
+  );
+  await finish();
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(ref.current!.getText()).toBe('   transcript ');
   expect(onTranscriptInserted).toHaveBeenCalledOnce();
 });
 
