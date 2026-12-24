@@ -121,6 +121,7 @@ interface CoverageView {
   dev: bigint;
   ino: bigint;
   epoch: number;
+  verifySources?: boolean;
   base: ReadonlyMap<string, SessionCoverage>;
   delta?: ReadonlyMap<string, SessionCoverage>;
   trailing: readonly CoverageRecord[];
@@ -996,11 +997,15 @@ function storeFullCacheEntry(
   });
 }
 
-function viewFromEntry(entry: CoverageCacheEntry): CoverageView {
+function viewFromEntry(
+  entry: CoverageCacheEntry,
+  verifySources = false,
+): CoverageView {
   return {
     dev: entry.dev,
     ino: entry.ino,
     epoch: entry.epoch,
+    verifySources,
     base: entry.committed,
     trailing: entry.trailing,
   };
@@ -1187,7 +1192,7 @@ async function loadCoverageViewAsyncUncoalesced(
           )));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
-        return viewFromEntry(cached);
+        return viewFromEntry(cached, racy);
       }
     }
 
@@ -1380,7 +1385,7 @@ function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
           ));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
-        return viewFromEntry(cached);
+        return viewFromEntry(cached, racy);
       }
     }
 
@@ -1602,7 +1607,6 @@ async function verifyMatchAsync(
   match: CoverageMatch,
 ): Promise<boolean> {
   if (!match.source) return false;
-  if (match.source.epoch === view.epoch) return true;
   let handle: fs.promises.FileHandle | undefined;
   try {
     handle = await openUsageFileForReadAsync(key);
@@ -1643,7 +1647,6 @@ function verifyMatchSync(
   match: CoverageMatch,
 ): boolean {
   if (!match.source) return false;
-  if (match.source.epoch === view.epoch) return true;
   let fd: number | undefined;
   try {
     fd = openUsageFileForReadSync(key);
@@ -1703,7 +1706,7 @@ async function queryCoverageAsync(
   if (!view) return false;
   const match = findMatch(view);
   if (!match || !match.source) return false;
-  if (match.source.epoch === view.epoch) return true;
+  if (!view.verifySources && match.source.epoch === view.epoch) return true;
   if (await verifyMatchAsync(key, view, match)) return true;
   invalidateCacheIfIdentityMatches(key, view);
   return false;
@@ -1718,7 +1721,7 @@ function queryCoverageSync(
   if (!view) return false;
   const match = findMatch(view);
   if (!match || !match.source) return false;
-  if (match.source.epoch === view.epoch) return true;
+  if (!view.verifySources && match.source.epoch === view.epoch) return true;
   if (verifyMatchSync(key, view, match)) return true;
   invalidateCacheIfIdentityMatches(key, view);
   return false;

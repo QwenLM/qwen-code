@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import vm from 'node:vm';
+import v8 from 'node:v8';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
 import { sanitizeCwd } from '../utils/paths.js';
@@ -24,6 +26,16 @@ import {
   hasAuthoritativeLegacyCoverage,
   isUsageCoveredSync,
 } from './usage-coverage-index.js';
+
+function forceGc(): void {
+  try {
+    v8.setFlagsFromString('--expose_gc');
+    const gc = vm.runInNewContext('gc') as unknown as (() => void) | undefined;
+    gc?.();
+  } catch {
+    // Best-effort GC when the V8 flag is unavailable.
+  }
+}
 
 function makeUsageRecord(
   overrides: Partial<UsageSummaryRecord>,
@@ -588,6 +600,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
 
     // Phase 1: 100 concurrent prepares — single-flight scans the ledger once
     // on the cold wave, and legacy-covered sessions skip summarizeTranscriptFile.
+    forceGc();
     const heapBefore = process.memoryUsage().heapUsed;
     const preparedList = await Promise.all(
       transcriptPaths.map((p) => prepareUsageBeforeTranscriptDeletion(p)),
@@ -616,6 +629,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       expect(prepared).not.toBeNull();
       expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
     }
+    forceGc();
     const heapAfter = process.memoryUsage().heapUsed;
 
     expect(readFileSyncSpy).not.toHaveBeenCalled();
@@ -631,7 +645,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     expect(coverageStats.cachedPaths).toBeLessThanOrEqual(16);
     expect(coverageStats.sessionKeys).toBeGreaterThan(0);
     expect(coverageStats.estimatedRetainedBytes).toBeLessThan(2 * 1024 * 1024);
-    expect(heapAfter - heapBefore).toBeLessThan(24 * 1024 * 1024);
+    expect(heapAfter - heapBefore).toBeLessThan(12 * 1024 * 1024);
 
     // Every one of the 100 newly salvaged sessions was written exactly once.
     readFileSyncSpy.mockRestore();
@@ -768,6 +782,76 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     expect(prepared!.record.sessionId).toBe(sessionId);
     expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(777);
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+  });
+
+  it('salvages a middle-line legacy rewrite under an unchanged file stamp', async () => {
+    const project = '/salvage/middle-rewrite';
+    const oldSessionId = 'sess-old-mid';
+    const newSessionId = 'sess-new-mid';
+    const oldTranscript = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${oldSessionId}.jsonl`,
+    );
+    const newTranscript = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${newSessionId}.jsonl`,
+    );
+    writeTranscript(oldTranscript, {
+      sessionId: oldSessionId,
+      cwd: project,
+      tokens: 444,
+    });
+    writeTranscript(newTranscript, {
+      sessionId: newSessionId,
+      cwd: project,
+      tokens: 555,
+    });
+    const headLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'head-sess', project })) +
+      '\n';
+    const oldMiddle =
+      JSON.stringify(makeUsageRecord({ sessionId: oldSessionId, project })) +
+      '\n';
+    const newMiddle =
+      JSON.stringify(makeUsageRecord({ sessionId: newSessionId, project })) +
+      '\n';
+    const tailLine =
+      JSON.stringify(makeUsageRecord({ sessionId: 'tail-sess', project })) +
+      '\n';
+    expect(Buffer.byteLength(oldMiddle)).toBe(Buffer.byteLength(newMiddle));
+    fs.writeFileSync(usagePath, headLine + oldMiddle + tailLine);
+    expect(
+      await hasAuthoritativeLegacyCoverage(usagePath, 'head-sess', project),
+    ).toBe(true);
+
+    const oldStat = fs.statSync(usagePath, { bigint: true });
+    fs.writeFileSync(usagePath, headLine + newMiddle + tailLine);
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        handle.stat = (async () => oldStat) as unknown as typeof handle.stat;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const oldPrepared =
+      await prepareUsageBeforeTranscriptDeletion(oldTranscript);
+    expect(oldPrepared).not.toBeNull();
+    expect(oldPrepared!.record.models['qwen-max']?.totalTokens).toBe(444);
+    const newPrepared =
+      await prepareUsageBeforeTranscriptDeletion(newTranscript);
+    expect(newPrepared).toBeNull();
   });
 
   it('salvages when a same-session window source is rewritten to shorter bounds', async () => {

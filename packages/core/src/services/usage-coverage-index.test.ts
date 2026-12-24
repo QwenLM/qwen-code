@@ -32,6 +32,62 @@ function makeRecordLine(overrides: Record<string, unknown>): string {
   });
 }
 
+interface CoverageTargetLike {
+  sessionId: string;
+  project: string;
+  startTime: number;
+  timestamp: number;
+}
+
+async function expectSameStampCoverageFlip(
+  tmpDir: string,
+  fileName: string,
+  oldContent: string,
+  newContent: string,
+  oldTarget: CoverageTargetLike,
+  newTarget: CoverageTargetLike,
+  useAsync: boolean,
+): Promise<void> {
+  resetUsageCoverageIndexForTesting();
+  const file = path.join(tmpDir, fileName);
+  fs.writeFileSync(file, oldContent);
+  if (useAsync) {
+    expect(await isUsageCoveredAsync(file, oldTarget)).toBe(true);
+  } else {
+    expect(isUsageCoveredSync(file, oldTarget)).toBe(true);
+  }
+  const oldStat = fs.statSync(file, { bigint: true });
+  fs.writeFileSync(file, newContent);
+  if (useAsync) {
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(file)) {
+        handle.stat = (async () => oldStat) as unknown as typeof handle.stat;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+    try {
+      expect(await isUsageCoveredAsync(file, oldTarget)).toBe(false);
+      expect(await isUsageCoveredAsync(file, newTarget)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  } else {
+    vi.spyOn(fs, 'fstatSync').mockReturnValue(oldStat);
+    try {
+      expect(isUsageCoveredSync(file, oldTarget)).toBe(false);
+      expect(isUsageCoveredSync(file, newTarget)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }
+}
+
 describe('usage-coverage-index', () => {
   let tmpDir: string;
 
@@ -516,10 +572,17 @@ describe('usage-coverage-index', () => {
       const file = path.join(tmpDir, `usage-${i}.jsonl`);
       const content =
         makeRecordLine({
+          sessionId: `lru-big-${i}`,
+          project: '/proj/a',
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }) +
+        '\n' +
+        makeRecordLine({
           sessionId: `lru-${i}`,
           project: '/proj/a',
-          requestExecutionIds: padIds,
-        }) + '\n';
+        }) +
+        '\n';
       fs.writeFileSync(file, content);
       files.push({ file, size: Buffer.byteLength(content) });
       expect(
@@ -548,7 +611,7 @@ describe('usage-coverage-index', () => {
     ).toBe(true);
     expect(syncBytesRead).toBeGreaterThanOrEqual(files[0]!.size);
 
-    // File 19 is still cached: the recent-mtime guard only reads anchors.
+    // File 19 is still cached: only anchors plus the matched source line read.
     syncBytesRead = 0;
     expect(
       isUsageCoveredSync(files[19]!.file, {
@@ -558,7 +621,8 @@ describe('usage-coverage-index', () => {
         timestamp: 2,
       }),
     ).toBe(true);
-    expect(syncBytesRead).toBeLessThanOrEqual(512);
+    expect(syncBytesRead).toBeLessThanOrEqual(1_024);
+    expect(syncBytesRead).toBeLessThan(files[19]!.size);
 
     // Mutate the evicted first file and verify re-read picks up the new record.
     fs.writeFileSync(
@@ -681,6 +745,188 @@ describe('usage-coverage-index', () => {
     expect(
       await hasAuthoritativeLegacyCoverage(file, 'extra-sess', '/proj/a'),
     ).toBe(true);
+  });
+
+  it('rejects same-stamp rewrites outside the 384-byte anchors', async () => {
+    const uuidSessionId = '00000000-0000-4000-8000-000000000001';
+    const uuidIds = Array.from(
+      { length: 40 },
+      (_, i) => `00000000-0000-4000-8000-${String(i + 100).padStart(12, '0')}`,
+    );
+    const productionShape = (project: string) =>
+      JSON.stringify({
+        version: 1,
+        sessionId: uuidSessionId,
+        timestamp: 1782864600000,
+        startTime: 1782864000000,
+        project,
+        durationMs: 600_000,
+        totalLatencyMs: 0,
+        models: {
+          'qwen-max': {
+            requests: 1,
+            inputTokens: 500,
+            outputTokens: 500,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 1_000,
+            totalLatencyMs: 100,
+          },
+        },
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        runScoped: true,
+        requestExecutionIds: uuidIds,
+      });
+    const oldProjectLine = productionShape('/proj/alpha-to-beta');
+    const newProjectLine = productionShape('/proj/alphi-to-beta');
+    expect(Buffer.byteLength(oldProjectLine)).toBe(
+      Buffer.byteLength(newProjectLine),
+    );
+    expect(oldProjectLine.indexOf('/proj/alpha')).toBeGreaterThanOrEqual(127);
+    expect(Buffer.byteLength(oldProjectLine)).toBeGreaterThan(1_900);
+    for (const useAsync of [false, true]) {
+      await expectSameStampCoverageFlip(
+        tmpDir,
+        `project-middle-${useAsync ? 'async' : 'sync'}.jsonl`,
+        oldProjectLine + '\n',
+        newProjectLine + '\n',
+        {
+          sessionId: uuidSessionId,
+          project: '/proj/alpha-to-beta',
+          startTime: 1782864000000,
+          timestamp: 1782864600000,
+        },
+        {
+          sessionId: uuidSessionId,
+          project: '/proj/alphi-to-beta',
+          startTime: 1782864000000,
+          timestamp: 1782864600000,
+        },
+        useAsync,
+      );
+    }
+
+    const tailPad = 'z'.repeat(1_200);
+    const trailingLine = (sessionId: string) =>
+      JSON.stringify({
+        version: 1,
+        pad: 'p'.repeat(100),
+        sessionId,
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+        tailPad,
+      });
+    const oldTrailing = trailingLine('old-tail-mid');
+    const newTrailing = trailingLine('new-tail-mid');
+    expect(Buffer.byteLength(oldTrailing)).toBe(Buffer.byteLength(newTrailing));
+    expect(oldTrailing.indexOf('old-tail-mid')).toBeGreaterThan(128);
+    expect(Buffer.byteLength(oldTrailing)).toBeGreaterThan(1_400);
+    await expectSameStampCoverageFlip(
+      tmpDir,
+      'trailing-mid-session.jsonl',
+      oldTrailing,
+      newTrailing,
+      {
+        sessionId: 'old-tail-mid',
+        project: '/proj/a',
+        startTime: 100,
+        timestamp: 200,
+      },
+      {
+        sessionId: 'new-tail-mid',
+        project: '/proj/a',
+        startTime: 100,
+        timestamp: 200,
+      },
+      false,
+    );
+
+    const longSessionId = 's'.repeat(120);
+    const windowRecord = (timestamp: number) =>
+      JSON.stringify({
+        version: 1,
+        sessionId: longSessionId,
+        timestamp,
+        startTime: 1_000,
+        project: '/proj/a',
+        runScoped: true,
+        requestExecutionIds: uuidIds,
+      });
+    const oldWindow = windowRecord(2_000);
+    const newWindow = windowRecord(1_200);
+    expect(Buffer.byteLength(oldWindow)).toBe(Buffer.byteLength(newWindow));
+    expect(oldWindow.indexOf(':2000')).toBeGreaterThan(128);
+    expect(Buffer.byteLength(oldWindow)).toBeGreaterThan(1_400);
+    await expectSameStampCoverageFlip(
+      tmpDir,
+      'window-middle.jsonl',
+      oldWindow + '\n',
+      newWindow + '\n',
+      {
+        sessionId: longSessionId,
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      },
+      {
+        sessionId: longSessionId,
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 1_200,
+      },
+      false,
+    );
+
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        runScoped: true,
+      }) + '\n';
+    const oldMiddle =
+      makeRecordLine({
+        sessionId: 'old-mid',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+      }) + '\n';
+    const newMiddle =
+      makeRecordLine({
+        sessionId: 'new-mid',
+        project: '/proj/a',
+        runScoped: true,
+        startTime: 100,
+        timestamp: 200,
+      }) + '\n';
+    expect(Buffer.byteLength(oldMiddle)).toBe(Buffer.byteLength(newMiddle));
+    expect(Buffer.byteLength(headLine)).toBeGreaterThan(128);
+    const tailLine =
+      makeRecordLine({ sessionId: 'tail-sess', project: '/proj/a' }) + '\n';
+    for (const useAsync of [false, true]) {
+      await expectSameStampCoverageFlip(
+        tmpDir,
+        `middle-line-${useAsync ? 'async' : 'sync'}.jsonl`,
+        headLine + oldMiddle + tailLine,
+        headLine + newMiddle + tailLine,
+        {
+          sessionId: 'old-mid',
+          project: '/proj/a',
+          startTime: 100,
+          timestamp: 200,
+        },
+        {
+          sessionId: 'new-mid',
+          project: '/proj/a',
+          startTime: 100,
+          timestamp: 200,
+        },
+        useAsync,
+      );
+    }
   });
 
   it('rejects same-stamp rewrite of a trailing record without a newline', async () => {
@@ -1172,18 +1418,27 @@ describe('usage-coverage-index', () => {
     const targetB = path.join(tmpDir, 'ledger-b.jsonl');
     const link = path.join(tmpDir, 'usage_record.jsonl');
     const padIds = Array.from({ length: 200 }, (_, i) => `sym-pad-${i}`);
+    const bigLine =
+      makeRecordLine({
+        sessionId: 'sym-big',
+        project: '/proj/a',
+        runScoped: true,
+        requestExecutionIds: padIds,
+      }) + '\n';
     const contentA =
+      bigLine +
       makeRecordLine({
         sessionId: 'sym-A',
         project: '/proj/a',
-        requestExecutionIds: padIds,
-      }) + '\n';
+      }) +
+      '\n';
     const contentB =
+      bigLine +
       makeRecordLine({
         sessionId: 'sym-B',
         project: '/proj/a',
-        requestExecutionIds: padIds,
-      }) + '\n';
+      }) +
+      '\n';
     fs.writeFileSync(targetA, contentA);
     fs.writeFileSync(targetB, contentB);
     fs.symlinkSync(targetA, link);
@@ -1210,7 +1465,8 @@ describe('usage-coverage-index', () => {
       }),
     ).toBe(true);
     expect(readFileSyncSpy).not.toHaveBeenCalled();
-    expect(syncBytesRead).toBeLessThanOrEqual(512);
+    expect(syncBytesRead).toBeLessThanOrEqual(1_024);
+    expect(syncBytesRead).toBeLessThan(Buffer.byteLength(contentA));
 
     // Re-point the symlink atomically to a different inode.
     const pendingLink = path.join(tmpDir, 'usage_record.next');
@@ -1354,6 +1610,12 @@ describe('usage-coverage-index', () => {
           transcriptRebuild: true,
           startTime: 500,
           timestamp: 600,
+        }),
+        makeRecordLine({
+          sessionId: 'big-filler',
+          runScoped: true,
+          startTime: 700,
+          timestamp: 800,
           requestExecutionIds: bigIds,
         }),
       ].join('\n') + '\n',
@@ -1387,8 +1649,8 @@ describe('usage-coverage-index', () => {
         timestamp: 600,
       }),
     ).toBe(true);
-    // Two racy-window anchor checks read at most 2 * (128 + 256) = 768 bytes,
-    // whereas omitting recordUsageCommittedInCoverageCache reads >20 KiB.
-    expect(syncBytesRead).toBeLessThanOrEqual(768);
+    // Two racy-window hits read anchors plus each matched small source line,
+    // whereas omitting recordUsageCommittedInCoverageCache parses >20 KiB.
+    expect(syncBytesRead).toBeLessThanOrEqual(2_048);
   });
 });
