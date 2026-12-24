@@ -271,36 +271,45 @@ it.each([
           },
         ]),
       );
-      const fire = {
-        ...scheduled,
-        firedAt: 200,
-        deliveryId: 'daily-report:200',
-      };
-      await expect(
-        handler({ ...fire, stage: 'interim', text: 'Waiting' }),
-      ).resolves.toEqual({ status: 'delivered' });
       const report = 'Verified 13 rows. ' + 'r'.repeat(580);
       const prefix = platform.progress + '\n\n';
-      await expect(
-        handler({
-          ...fire,
-          deliveryId: 'daily-report:200:final',
-          stage: 'final',
-          text: prefix + report,
-          lastReplyStart: prefix.length,
-        }),
-      ).resolves.toEqual({ status: 'delivered' });
-      expect(transport).toHaveBeenCalledTimes(5);
-      expect(JSON.stringify(requests[3]?.body)).toContain('Waiting');
-      expect(requests[4]?.body).toMatchObject(
-        platform.type === 'wecom-webhook'
-          ? { markdown_v2: { content: report } }
-          : {
-              card: {
-                body: { elements: [{ tag: 'markdown', content: report }] },
+      for (const [firedAt, remark] of [
+        [200, ''],
+        [300, '\n\nTimer has ended.'],
+      ] as const) {
+        const fire = {
+          ...scheduled,
+          firedAt,
+          deliveryId: `daily-report:${firedAt}`,
+        };
+        const sentBefore = transport.mock.calls.length;
+        await expect(
+          handler({ ...fire, stage: 'interim', text: 'Waiting' }),
+        ).resolves.toEqual({ status: 'delivered' });
+        const text = report + remark;
+        const replyStarts = [prefix.length];
+        if (remark) replyStarts.push(prefix.length + report.length + 2);
+        await expect(
+          handler({
+            ...fire,
+            deliveryId: `${fire.deliveryId}:final`,
+            stage: 'final',
+            text: prefix + text,
+            replyStarts,
+          }),
+        ).resolves.toEqual({ status: 'delivered' });
+        expect(transport).toHaveBeenCalledTimes(sentBefore + 2);
+        expect(JSON.stringify(requests.at(-2)?.body)).toContain('Waiting');
+        expect(requests.at(-1)?.body).toMatchObject(
+          platform.type === 'wecom-webhook'
+            ? { markdown_v2: { content: text } }
+            : {
+                card: {
+                  body: { elements: [{ tag: 'markdown', content: text }] },
+                },
               },
-            },
-      );
+        );
+      }
     }
   } finally {
     try {

@@ -2744,7 +2744,7 @@ describe('BridgeClient — channel-delivery extMethod dispatch', () => {
       stage: 'final',
       deliveryId: 'task-1:1750000000000:final',
       text: 'progress\n\nreport',
-      lastReplyStart: 'progress\n\n'.length,
+      replyStarts: ['progress\n\n'.length],
     },
   ])('passes the stage of a scheduled run on: %o', async (change) => {
     const deliver = vi.fn(async () => ({ status: 'delivered' }));
@@ -2757,11 +2757,11 @@ describe('BridgeClient — channel-delivery extMethod dispatch', () => {
     { stage: 'final' },
     { stage: 'last' },
     { deliveryId: 'task-1:1750000000000:final' },
-    { stage: 'interim', lastReplyStart: 9 },
+    { stage: 'interim', replyStarts: [9] },
     {
       stage: 'final',
       deliveryId: 'task-1:1750000000000:final',
-      lastReplyStart: -1,
+      replyStarts: [9, 8],
     },
   ])('rejects a stage that does not match its id: %o', async (change) => {
     await expect(

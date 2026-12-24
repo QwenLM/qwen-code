@@ -1440,22 +1440,29 @@ export async function runChannelDaemonWorker(
           );
         }
         const target = { channelName: request.channelName, ...request.target };
-        try {
-          await channel.deliverProactive(target, request.text);
-        } catch (error) {
-          if (
-            request.lastReplyStart === undefined ||
-            !isChannelProactiveDeliveryError(error) ||
-            !('sizeLimitExceeded' in error) ||
-            error.sizeLimitExceeded !== true
-          ) {
-            throw error;
+        const replyStarts = request.replyStarts ?? [];
+        let start = 0;
+        let next = 0;
+        for (;;) {
+          try {
+            await channel.deliverProactive(target, request.text.slice(start));
+            return;
+          } catch (error) {
+            if (
+              next >= replyStarts.length ||
+              !isChannelProactiveDeliveryError(error) ||
+              !('sizeLimitExceeded' in error) ||
+              error.sizeLimitExceeded !== true
+            ) {
+              throw error;
+            }
+            // A remote 413 has no known budget. Use the last reply for a single
+            // fallback POST. Local size checks can try each suffix before sending.
+            if ('remoteRejection' in error && error.remoteRejection === true) {
+              next = replyStarts.length - 1;
+            }
+            start = replyStarts[next++]!;
           }
-          // These size checks reject locally, before the webhook is called.
-          await channel.deliverProactive(
-            target,
-            request.text.slice(request.lastReplyStart),
-          );
         }
       },
       validateWebhookTask(task: ChannelWebhookTask): void {

@@ -28,7 +28,7 @@ interface OpenRun {
   delivery: ScheduledRunDelivery;
   interim: Promise<void>;
   laterReplies?: string;
-  lastReplyStart?: number;
+  replyStarts: number[];
 }
 
 /**
@@ -85,7 +85,7 @@ export class SessionChannelDeliveries {
       return;
     }
     const interim = this.#submitScheduled(delivery, reply, 'interim');
-    this.#openRuns.set(workChainId, { delivery, interim });
+    this.#openRuns.set(workChainId, { delivery, interim, replyStarts: [] });
   }
 
   owesLastReply(workChainId: string | undefined): boolean {
@@ -98,13 +98,22 @@ export class SessionChannelDeliveries {
     if (!run || !reply.trim()) return;
     // The report may not be the last reply: a late notice from other work of
     // the run can start one more turn. Over the limit, the oldest text goes.
-    run.laterReplies = run.laterReplies
-      ? `${run.laterReplies}\n\n${reply}`.slice(
-          -MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
-        )
-      : reply;
+    const previous = run.laterReplies;
+    if (!previous) {
+      run.laterReplies = reply;
+      return;
+    }
+    run.laterReplies = `${previous}\n\n${reply}`.slice(
+      -MAX_CHANNEL_DELIVERY_TEXT_LENGTH,
+    );
     const start = run.laterReplies.length - reply.length;
-    run.lastReplyStart = start > 0 ? start : undefined;
+    const dropped = previous.length + 2 - start;
+    if (dropped > 0) {
+      run.replyStarts = run.replyStarts
+        .filter((offset) => offset > dropped)
+        .map((offset) => offset - dropped);
+    }
+    if (start > 0) run.replyStarts.push(start);
   }
 
   /** Sends the later replies of every open run whose work has settled. */
@@ -118,15 +127,10 @@ export class SessionChannelDeliveries {
       for (const [workChainId, run] of this.#openRuns) {
         if (this.host.hasPendingWork(workChainId)) continue;
         this.#openRuns.delete(workChainId);
-        const { delivery, interim, laterReplies, lastReplyStart } = run;
+        const { delivery, interim, laterReplies, replyStarts } = run;
         if (laterReplies) {
           void interim.then(() =>
-            this.#submitScheduled(
-              delivery,
-              laterReplies,
-              'final',
-              lastReplyStart,
-            ),
+            this.#submitScheduled(delivery, laterReplies, 'final', replyStarts),
           );
         }
       }
@@ -137,7 +141,7 @@ export class SessionChannelDeliveries {
     { taskId, firedAt, targets }: ScheduledRunDelivery,
     text: string,
     stage?: ScheduledDeliveryStage,
-    lastReplyStart?: number,
+    replyStarts?: number[],
   ): Promise<void> {
     return this.submit({
       deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
@@ -147,7 +151,7 @@ export class SessionChannelDeliveries {
       taskId,
       firedAt,
       ...(stage ? { stage } : {}),
-      ...(lastReplyStart !== undefined ? { lastReplyStart } : {}),
+      ...(replyStarts?.length ? { replyStarts } : {}),
     });
   }
 }

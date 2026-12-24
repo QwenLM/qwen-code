@@ -132,6 +132,7 @@ import type {
 
 import {
   CHANNEL_DELIVERY_ERROR_CODES,
+  isChannelDeliveryReplyStarts,
   LIVE_TASK_TOOL_NAMES,
   MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS,
   MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS,
@@ -2437,7 +2438,7 @@ export class BridgeClient implements Client {
     const taskId = params['taskId'];
     const firedAt = params['firedAt'];
     const stage = params['stage'];
-    const lastReplyStart = params['lastReplyStart'];
+    const replyStarts = params['replyStarts'];
     const allowedKeys =
       source === 'prompt'
         ? new Set([
@@ -2457,7 +2458,7 @@ export class BridgeClient implements Client {
             'taskId',
             'firedAt',
             'stage',
-            'lastReplyStart',
+            'replyStarts',
           ]);
     const correlationValid =
       source === 'prompt'
@@ -2469,13 +2470,10 @@ export class BridgeClient implements Client {
           deliveryId === scheduledDeliveryId(taskId, firedAt, stage);
     if (
       !correlationValid ||
-      (lastReplyStart !== undefined &&
+      (replyStarts !== undefined &&
         (source !== 'scheduled' ||
           stage !== 'final' ||
-          typeof lastReplyStart !== 'number' ||
-          !Number.isInteger(lastReplyStart) ||
-          lastReplyStart <= 0 ||
-          lastReplyStart >= text.length)) ||
+          !isChannelDeliveryReplyStarts(replyStarts, text.length))) ||
       !Object.keys(params).every((key) => allowedKeys.has(key))
     ) {
       throw RequestError.invalidParams(
@@ -2489,7 +2487,7 @@ export class BridgeClient implements Client {
       deliveryId,
       text,
       ...(isScheduledDeliveryStage(stage) ? { stage } : {}),
-      ...(lastReplyStart !== undefined ? { lastReplyStart } : {}),
+      ...(replyStarts !== undefined ? { replyStarts } : {}),
     };
     const origin =
       source === 'scheduled'
