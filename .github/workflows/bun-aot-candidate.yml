@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-x64@1.5.0)
-          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$RUNNER_TEMP/candidate"
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-x64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$RUNNER_TEMP/candidate"
           cd "$RUNNER_TEMP/candidate"
           sha256sum -c SHA256SUMS
           mkdir -p "$RUNNER_TEMP/clean prefix" "$RUNNER_TEMP/clean home"
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           archive=$(npm pack --silent --ignore-scripts --pack-destination "$RUNNER_TEMP" @oven/bun-linux-aarch64@1.5.0)
-          node scripts/create-standalone-package.js --runtime bun --bun-aot --target linux-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$RUNNER_TEMP/candidate"
+          node scripts/create-standalone-package.js --runtime bun --bun-aot --aot-pgo --target linux-arm64 --node-archive "$RUNNER_TEMP/$archive" --out-dir "$RUNNER_TEMP/candidate"
           cd "$RUNNER_TEMP/candidate"
           sha256sum -c SHA256SUMS
           mkdir -p "$RUNNER_TEMP/clean prefix" "$RUNNER_TEMP/clean home"
