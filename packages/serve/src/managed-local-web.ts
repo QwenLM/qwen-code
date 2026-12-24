@@ -12,6 +12,7 @@ import express from 'express';
 import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
+import type { ManagedLocalWorkerGatewayStatus } from './managed-local-worker-gateway.js';
 
 export interface ManagedLocalOpsRuntimeInfo {
   cliVersion?: string;
@@ -36,6 +37,9 @@ export interface ManagedLocalOpsRuntimeContext {
   harnessToken?: string;
   redactedSecrets?: readonly string[];
   runtimeInfo?: ManagedLocalOpsRuntimeInfo;
+  probeWorkerGatewayStatus?: () => Promise<
+    ManagedLocalWorkerGatewayStatus | undefined
+  >;
 }
 
 export interface ManagedLocalWebOptions {
