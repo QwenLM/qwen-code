@@ -519,6 +519,27 @@ describe('applyProviderInstallPlan', () => {
     expect(adapter.getModelProviders()['openai']).toHaveLength(1);
   });
 
+  it.each([
+    ['custom', AuthType.QWEN_SUBSCRIPTION],
+    ['custom', AuthType.QWEN_OAUTH],
+    [AuthType.QWEN_OAUTH, undefined],
+  ] as const)(
+    'ignores unregistered voice routes from %s (%s)',
+    async (id, protocol) => {
+      const adapter = createAdapter(
+        { [id]: [firstVoice()] },
+        {
+          voiceModel: firstVoice().id,
+          providerProtocol: protocol && { [id]: protocol },
+        },
+      );
+      const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+      preserveEnv(...Object.keys(plan.env!));
+      await apply(plan, adapter);
+      expect(adapter.getModelProviders()['openai']).toEqual(planModels(plan));
+    },
+  );
+
   it.each<[string, ModelProvidersConfig, boolean]>([
     ['cache only', {}, true],
     ['also saved', { 'qwen-subscription': [{ id: firstVoice().id }] }, true],

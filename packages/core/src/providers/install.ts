@@ -363,6 +363,12 @@ export async function applyProviderInstallPlan(
           )
             continue;
           const protocol = tryResolveModelProtocol(providerId, model, mapping);
+          // ModelRegistry only reads saved account models from qwen-subscription.
+          if (
+            protocol === AuthType.QWEN_OAUTH ||
+            (protocol === AuthType.QWEN_SUBSCRIPTION && providerId !== protocol)
+          )
+            continue;
           if (protocol && (!voice.authType || voice.authType === protocol)) {
             routes.add(
               protocol === AuthType.QWEN_SUBSCRIPTION
