@@ -10,6 +10,7 @@ export interface DaemonWorkspacePrFileViewedRequest {
   path: string;
   viewed: boolean;
   repo?: string;
+  expectedPrNodeId?: string;
 }
 
 export interface DaemonWorkspacePrFileViewedResult {
@@ -82,6 +83,14 @@ export async function requestWorkspaceGitHubPrFileViewed(
   if (typeof request.viewed !== 'boolean') {
     throw new Error('PR file viewed flag must be a boolean.');
   }
+  if (
+    request.expectedPrNodeId !== undefined &&
+    (typeof request.expectedPrNodeId !== 'string' ||
+      request.expectedPrNodeId.trim().length === 0)
+  ) {
+    throw new Error('`expectedPrNodeId` must be a non-empty string.');
+  }
+  const expectedPrNodeId = request.expectedPrNodeId?.trim();
   const reqRepo =
     request.repo !== undefined && request.repo !== ''
       ? request.repo
@@ -105,6 +114,7 @@ export async function requestWorkspaceGitHubPrFileViewed(
         path: request.path,
         viewed: request.viewed,
         ...(repo !== undefined ? { repo } : {}),
+        ...(expectedPrNodeId !== undefined ? { expectedPrNodeId } : {}),
       },
       mode: 'rest',
       timeoutMs: PR_FILE_VIEWED_MUTATION_TIMEOUT_MS,

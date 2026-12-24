@@ -27,6 +27,7 @@ import {
 } from '../workspace-registry.js';
 import {
   registerWorkspaceQualifiedGitHubPrsRoutes,
+  repositoryScopeResolvesSameRepo,
   resolveWorkspacePrRepositoryScope,
 } from './workspace-github-prs.js';
 import { registerWorkspaceGitHubPrViewedRoutes } from './workspace-github-pr-viewed.js';
@@ -118,6 +119,10 @@ function mount(
   });
   return { app, workspaceRegistry, ...routes };
 }
+const getFiles = (app: express.Express, qs = '') =>
+  request(app).get(`/workspaces/primary/github/prs/42/files${qs}`);
+const getPrs = (app: express.Express, qs = '') =>
+  request(app).get(`/workspaces/primary/github/prs${qs}`);
 function closedOnCall(n: number): WorkspaceGenerationGuard {
   let calls = 0;
   return {
@@ -173,19 +178,20 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(first.headers['cache-control']).toBe('no-store');
     expect(first.body.pullRequests).toEqual([PR_V1]);
     expect(fetchPrsMock).toHaveBeenCalledTimes(1);
-    const notMod = await request(app)
-      .get('/workspaces/primary/github/prs')
-      .set('If-None-Match', first.headers['etag']!);
+    const notMod = await getPrs(app).set(
+      'If-None-Match',
+      first.headers['etag']!,
+    );
     expect(notMod.status).toBe(304);
     expect(notMod.headers['etag']).toBe(first.headers['etag']);
     expect(notMod.text).toBe('');
     expect(fetchPrsMock).toHaveBeenCalledTimes(1);
-    // Advance into the stale SWR window and coalesce one background refresh.
     clock = 45_000;
     const staleA = await request(app).get('/workspaces/primary/github/prs');
-    const staleB = await request(app)
-      .get('/workspaces/primary/github/prs')
-      .set('If-None-Match', first.headers['etag']!);
+    const staleB = await getPrs(app).set(
+      'If-None-Match',
+      first.headers['etag']!,
+    );
     expect(staleA.status).toBe(200);
     expect(staleA.body.pullRequests).toEqual([PR_V1]);
     expect(staleA.body.fetchedAt).toBe(10_000);
@@ -194,15 +200,15 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     clock = 46_000;
     resolveBg({ kind: 'ok', pullRequests: [PR_V2] });
     await new Promise((r) => setTimeout(r, 10));
-    const updated = await request(app)
-      .get('/workspaces/primary/github/prs')
-      .set('If-None-Match', first.headers['etag']!);
+    const updated = await getPrs(app).set(
+      'If-None-Match',
+      first.headers['etag']!,
+    );
     expect(updated.status).toBe(200);
     expect(updated.body.pullRequests).toEqual([PR_V2]);
     expect(updated.body.fetchedAt).toBe(46_000);
     expect(updated.headers['etag']).not.toBe(first.headers['etag']);
     expect(fetchPrsMock).toHaveBeenCalledTimes(2);
-    // ?refresh=1 forces a synchronous reload even while fresh.
     clock = 47_000;
     const forced = await request(app).get(
       '/workspaces/primary/github/prs?refresh=1',
@@ -248,13 +254,10 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     resolveBg1({ kind: 'ok', pullRequests: [PR_V2] });
     await new Promise((r) => setTimeout(r, 10));
     clock = 16_000;
-    const afterInvalidate = await request(app).get(
-      '/workspaces/primary/github/prs',
-    );
+    const afterInvalidate = await getPrs(app);
     expect(afterInvalidate.status).toBe(200);
     expect(afterInvalidate.body.pullRequests).toEqual([PR_V1]);
     expect(fetchPrsMock).toHaveBeenCalledTimes(3);
-    // Close generationGuard mid-refresh; stale generation output must not commit.
     clock = 30_000;
     await request(app).get('/workspaces/primary/github/prs');
     expect(bgSignals).toHaveLength(2);
@@ -300,36 +303,32 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       fetchViewedFiles: unavailableViewedFiles,
       now: () => clock,
     });
-    const first = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const first = await getFiles(app);
     expect(first.status).toBe(200);
     expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
     expect(first.body.headSha).toBe('1'.repeat(40));
-    const notMod = await request(app)
-      .get('/workspaces/primary/github/prs/42/files')
-      .set('If-None-Match', first.headers['etag']!);
+    const notMod = await getFiles(app).set(
+      'If-None-Match',
+      first.headers['etag']!,
+    );
     expect(notMod.status).toBe(304);
     expect(fetchFilesMock).toHaveBeenCalledTimes(1);
     clock = 40_000;
-    const stale = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const stale = await getFiles(app);
     expect(stale.status).toBe(200);
     expect(stale.body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(2);
     resolveBg(filesV2);
     await new Promise((r) => setTimeout(r, 10));
-    const afterBg = await request(app)
-      .get('/workspaces/primary/github/prs/42/files')
-      .set('If-None-Match', first.headers['etag']!);
+    const afterBg = await getFiles(app).set(
+      'If-None-Match',
+      first.headers['etag']!,
+    );
     expect(afterBg.status).toBe(200);
     expect(afterBg.body.headSha).toBe('2'.repeat(40));
     expect(afterBg.headers['etag']).not.toBe(first.headers['etag']);
     invalidatePrsCache('/work/swr-files', 42);
-    const reloaded = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const reloaded = await getFiles(app);
     expect(reloaded.status).toBe(200);
     expect(fetchFilesMock).toHaveBeenCalledTimes(3);
   });
@@ -368,8 +367,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     const { app } = mount('/work/etag-no-cache');
     const first = await request(app).get('/workspaces/primary/github/prs');
     expect(first.status).toBe(200);
-    const second = await request(app)
-      .get('/workspaces/primary/github/prs')
+    const second = await getPrs(app)
       .set('If-None-Match', first.headers['etag']!)
       .set('Cache-Control', 'no-cache');
     expect(second.status).toBe(304);
@@ -400,7 +398,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       makeRuntime('primary', '/work/replaced-runtime'),
       'rev-2',
     );
-    // A new runtime generation must not reuse the old snapshot or in-flight.
     const second = await request(app).get('/workspaces/primary/github/prs');
     expect(second.status).toBe(200);
     expect(second.body.pullRequests).toEqual([PR_V2]);
@@ -473,9 +470,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       fetchViewedFiles: unavailableViewedFiles,
       now: () => clock,
     });
-    const first = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const first = await getFiles(app);
     expect(first.status).toBe(200);
     expect(first.body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(1);
@@ -484,9 +479,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       '/work/cached-files-runtime',
       'rev-cached-files',
     );
-    const second = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const second = await getFiles(app);
     expect(second.status).toBe(200);
     expect(second.body.headSha).toBe('2'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(2);
@@ -571,15 +564,11 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         now: () => clock,
       },
     );
-    const first = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const first = await getFiles(app);
     expect(first.status).toBe(200);
     expect(first.body.headSha).toBe('1'.repeat(40));
     clock = 45_000;
-    const stale = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const stale = await getFiles(app);
     expect(stale.status).toBe(200);
     expect(stale.body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(2);
@@ -589,9 +578,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     await new Promise((r) => setTimeout(r, 10));
     guardOpen = true;
     clock = 47_000;
-    const afterClosedGeneration = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const afterClosedGeneration = await getFiles(app);
     expect(afterClosedGeneration.status).toBe(200);
     expect(afterClosedGeneration.body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(3);
@@ -624,15 +611,11 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       fetchViewedFiles,
       now: () => clock,
     });
-    const first = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const first = await getFiles(app);
     expect(first.status).toBe(200);
     expect(fetchViewedFiles).toHaveBeenCalledTimes(1);
     clock = 45_000;
-    const stale = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const stale = await getFiles(app);
     expect(stale.status).toBe(200);
     await vi.waitFor(() => expect(fetchFilesMock).toHaveBeenCalledTimes(2));
     const entry = registry.getEntryByWorkspaceId('primary')!;
@@ -642,9 +625,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       makeRuntime('primary', '/work/trust-revoked-bg', { trusted: false }),
       'rev-2',
     );
-    const blocked = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const blocked = await getFiles(app);
     expect(blocked.status).toBe(403);
     resolveBg(makeFilesResult('2'));
     await new Promise((r) => setTimeout(r, 15));
@@ -679,9 +660,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         throw new Error('cache write failed');
       },
     });
-    const res = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const res = await getFiles(app);
     expect(callbackCalled).toBe(true);
     expect(res.status).toBe(200);
     expect(res.body.viewedStateStatus).toBe('available');
@@ -707,13 +686,12 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       const { app } = mount(worktreeDir, {
         fetchViewedFiles: unavailableViewedFiles,
       });
-      const first = await request(app).get(
-        '/workspaces/primary/github/prs/42/files',
-      );
+      const first = await getFiles(app);
       writeGitConfig(dir, cfg.replace('/a.git', '/b.git'));
-      const second = await request(app)
-        .get('/workspaces/primary/github/prs/42/files')
-        .set('If-None-Match', first.headers['etag']!);
+      const second = await getFiles(app).set(
+        'If-None-Match',
+        first.headers['etag']!,
+      );
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchFilesMock).toHaveBeenCalledTimes(2);
@@ -726,11 +704,41 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         '[remote "origin"]\n\turl = https://github.com/org/a.git\n',
       );
       expect(await resolveWorkspacePrRepositoryScope(dir, 'org/b', {})).toBe(
-        'explicit:org/b',
+        'explicit:github.com/org/b',
       );
+      expect(
+        await resolveWorkspacePrRepositoryScope(dir, 'org/b', {
+          GH_HOST: 'ghe.example.com',
+        }),
+      ).toBe('explicit:ghe.example.com/org/b');
+      expect(
+        await resolveWorkspacePrRepositoryScope(
+          dir,
+          'ghe.example.com/org/b',
+          {},
+        ),
+      ).toBe('explicit:ghe.example.com/org/b');
       expect(await resolveWorkspacePrRepositoryScope(dir, undefined, {})).toBe(
         'inferred:github.com/org/a',
       );
+      expect(
+        repositoryScopeResolvesSameRepo(
+          'explicit:github.com/org/a',
+          'inferred:ghe.example.com/org/a',
+        ),
+      ).toBe(false);
+      expect(
+        repositoryScopeResolvesSameRepo(
+          'explicit:org/a',
+          'inferred:ghe.example.com/org/a',
+        ),
+      ).toBe(false);
+      expect(
+        repositoryScopeResolvesSameRepo(
+          'explicit:github.com/org/a',
+          'inferred:github.com/org/a',
+        ),
+      ).toBe(true);
     });
   });
   it('skips viewed enrichment when its in-flight files entry was invalidated', async () => {
@@ -774,9 +782,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       ]),
       { fetchViewedFiles: unavailableViewedFiles },
     );
-    const res = await request(app).get(
-      '/workspaces/primary/github/prs/42/files',
-    );
+    const res = await getFiles(app);
     expect(res.status).toBe(503);
     expect(fetchFilesMock).not.toHaveBeenCalled();
   });
@@ -805,13 +811,9 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
           },
         });
       const { app } = mount(dir, { fetchViewedFiles: unavailableViewedFiles });
-      const first = await request(app).get(
-        '/workspaces/primary/github/prs/42/files',
-      );
+      const first = await getFiles(app);
       expect(first.status).toBe(502);
-      const second = await request(app).get(
-        '/workspaces/primary/github/prs/42/files?repo=github.com%2Forg%2Fa',
-      );
+      const second = await getFiles(app, '?repo=github.com%2Forg%2Fa');
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchFilesMock).toHaveBeenCalledTimes(2);
@@ -848,9 +850,10 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       const first = await request(app).get('/workspaces/primary/github/prs');
       expect(first.body.pullRequests[0].url).toContain('/org/a/');
       writeGitConfig(dir, cfg('b'));
-      const second = await request(app)
-        .get('/workspaces/primary/github/prs')
-        .set('If-None-Match', first.headers['etag']!);
+      const second = await getPrs(app).set(
+        'If-None-Match',
+        first.headers['etag']!,
+      );
       expect(second.status).toBe(200);
       expect(second.body.pullRequests[0].url).toContain('/org/b/');
       expect(fetchPrsMock).toHaveBeenCalledTimes(3);
@@ -926,7 +929,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       );
     });
   });
-
   it('re-checks the viewed generation guard after scope resolution before resolving URLs', async () => {
     const resolvePullRequestUrl = vi.fn().mockResolvedValue({
       kind: 'ok' as const,
@@ -983,13 +985,9 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         };
       });
       const { app } = mount(dir, { fetchViewedFiles });
-      const first = await request(app).get(
-        '/workspaces/primary/github/prs/42/files',
-      );
+      const first = await getFiles(app);
       expect(first.status).toBe(502);
-      const second = await request(app).get(
-        '/workspaces/primary/github/prs/42/files',
-      );
+      const second = await getFiles(app);
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchViewedFiles).toHaveBeenCalledTimes(2);

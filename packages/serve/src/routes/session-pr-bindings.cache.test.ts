@@ -159,7 +159,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   it('hits memory cache with zero transcript/sidecar reads on unchanged stamps and invalidates on edits', async () => {
     const { prPath } = await seedSession(SESSION_A, [101]);
     const runtime = makeRuntime(workspaceCwd);
-    // Advance clock past the 50ms racy window so ctime/mtime are non-racy.
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
     const belongsSpy = vi.spyOn(
@@ -178,14 +177,12 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(belongsSpy).toHaveBeenCalledTimes(1);
     expect(listItemSpy).toHaveBeenCalledTimes(1);
     expect(readPrSpy).toHaveBeenCalledTimes(1);
-    // Second scan on unchanged files performs zero file reads.
     const secondOut: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, secondOut)).toBe(false);
     expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([101]);
     expect(belongsSpy).toHaveBeenCalledTimes(1);
     expect(listItemSpy).toHaveBeenCalledTimes(1);
     expect(readPrSpy).toHaveBeenCalledTimes(1);
-    // Links view reuses the same cached sidecar without dropping activity.
     const linksOut: SessionPrBindingSummary[] = [];
     expect(
       await scanWorkspaceBindings(runtime, linksOut, undefined, 'links'),
@@ -193,7 +190,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(linksOut[0]!.prs[0]?.activity?.unresolvedReviewThreads).toBe(1);
     expect(firstOut[0]!.prs[0]?.activity).toBeUndefined();
     expect(readPrSpy).toHaveBeenCalledTimes(1);
-    // Modify PR sidecar -> cache invalidates and re-reads only the sidecar.
     await sessionPrService.upsertSessionPr(prPath, {
       number: 202,
       url: 'https://github.com/QwenLM/qwen-code/pull/202',
@@ -218,7 +214,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
       url: 'https://github.com/QwenLM/qwen-code/pull/55',
       state: 'open',
     });
-    // Advance clock past racy window so symlink lstat ctime is non-racy.
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
     const stderrLines: string[] = [];
@@ -231,14 +226,11 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
       'getSessionListItem',
     );
     const runtime = makeRuntime(workspaceCwd);
-    // 1st scan: fails as partial, emits 1 warning.
     expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
     expect(listItemSpy).toHaveBeenCalledTimes(1);
     expect(
       stderrLines.filter((l) => l.includes('PR bindings scan:')),
     ).toHaveLength(1);
-    // 2nd & 3rd scans within cooldown: negative-cached (zero getSessionListItem
-    // re-reads), still returns partial=true, and suppresses duplicate warnings.
     fakeNow += 60_000;
     expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
     fakeNow += 60_000;
@@ -247,7 +239,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(
       stderrLines.filter((l) => l.includes('PR bindings scan:')),
     ).toHaveLength(1);
-    // Past cooldown window: emits 1 summary line noting suppressed repeats.
     fakeNow += SCAN_FAILURE_WARN_COOLDOWN_MS;
     expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
     const afterCooldown = stderrLines.filter((l) =>
@@ -255,7 +246,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     );
     expect(afterCooldown).toHaveLength(2);
     expect(afterCooldown[1]).toContain('(2 suppressed repeats)');
-    // Failure set changes (second corrupt sidecar appears) -> warns immediately.
     await seedSession(SESSION_B, [77]);
     const prPathB = path.join(chatsDir, `${SESSION_B}.pr.json`);
     await fsp.writeFile(prPathB, '{not-json', 'utf8');
@@ -264,7 +254,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(
       stderrLines.filter((l) => l.includes('PR bindings scan:')),
     ).toHaveLength(3);
-    // Fix both failures -> partial clears and warning latch re-arms.
     await fsp.unlink(symlinkTranscript);
     await seedSession(SESSION_A, [55]);
     await seedSession(SESSION_B, [77]);
@@ -272,7 +261,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const recoveredOut: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, recoveredOut)).toBe(false);
     expect(recoveredOut).toHaveLength(2);
-    // New failure after recovery warns immediately without waiting for cooldown.
     await fsp.writeFile(prPathB, '{broken-again', 'utf8');
     fakeNow += 1_000;
     expect(await scanWorkspaceBindings(runtime, [])).toBe(true);
@@ -283,18 +271,13 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   it('does not poison the cache from a scan inside the racy timestamp window', async () => {
     const { prPath } = await seedSession(SESSION_A, [101]);
     const runtime = makeRuntime(workspaceCwd);
-    // 1. Scan immediately while the file is still inside the 50ms racy window.
     const firstOut: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, firstOut)).toBe(false);
     expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
-    // 2. Overwrite in place with an equal-length PR payload (101 -> 102)
-    //    within the same coarse FS tick.
     const raw = await fsp.readFile(prPath, 'utf8');
     const updated = raw.replaceAll('101', '102');
     expect(updated.length).toBe(raw.length);
     await fsp.writeFile(prPath, updated, 'utf8');
-    // 3. Advance clock past the racy window: because the racy scan did not
-    //    populate the cache, the next scan must read the updated PR #102.
     const futureNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockReturnValue(futureNow);
     const secondOut: SessionPrBindingSummary[] = [];
@@ -357,7 +340,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const outC: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, outC)).toBe(false);
     expect(outC[0]!.updatedAt).toBe(newMtime.toISOString());
-    // Scan C must be served from the newer cached transcript without rereading.
     expect(calls).toBe(2);
   });
   it('does not reuse cached snapshots while file timestamps are inside the racy window', async () => {
@@ -391,7 +373,6 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   });
   it('revalidates ownership when the runtime-status sidecar appears or disappears', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
-    // Make the transcript cwd mismatch so ownership depends on runtime status.
     await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
     const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
     const writeStatus = () => writeRuntimeStatus(runtimeStatusPath);

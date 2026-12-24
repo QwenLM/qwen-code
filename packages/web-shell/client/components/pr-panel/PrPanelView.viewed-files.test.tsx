@@ -284,6 +284,7 @@ describe('PrPanelView viewed files bidirectional sync', () => {
           path: 'src/a.ts',
           viewed: true,
           repo: 'ghe.corp.example/org/repo',
+          expectedPrNodeId: 'PR_kwDO108',
         },
       }),
     );

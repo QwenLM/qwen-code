@@ -277,7 +277,15 @@ export async function resolveWorkspacePrRepositoryScope(
   repo: string | undefined,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): Promise<string | undefined> {
-  if (repo !== undefined) return `explicit:${repo}`;
+  if (repo !== undefined) {
+    if (ghRepoArgHost(repo) !== undefined) return `explicit:${repo}`;
+    const rawGhHost = env?.['GH_HOST']?.trim();
+    const host =
+      rawGhHost && rawGhHost.length > 0
+        ? canonicalGhRepoHost(rawGhHost)
+        : 'github.com';
+    return `explicit:${host}/${repo}`;
+  }
   const local = await resolveLocalGitHubRepoFromConfig(cwd, env);
   if (local) {
     return inferredRepoScope(local.host, local.owner, local.repo);
@@ -360,6 +368,10 @@ export function repositoryScopeResolvesSameRepo(
   if (!current.startsWith('inferred:')) return false;
   const [host, owner, repo] = current.slice('inferred:'.length).split('/');
   if (!host || !owner || !repo) return false;
+  if (recorded.startsWith('explicit:')) {
+    const selector = recorded.slice('explicit:'.length);
+    if (selector.split('/').length === 2 && host !== 'github.com') return false;
+  }
   return repositoryScopeMatchesTarget(recorded, { host, owner, repo });
 }
 
@@ -498,6 +510,12 @@ export function sendJsonWithWeakEtag(
   res.status(200).json(payload);
 }
 
+export interface WorkspacePrFilesReadInfo {
+  repoScope: string | undefined;
+  prNodeId?: string;
+  target?: Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo' | 'number'>;
+}
+
 export function registerWorkspaceQualifiedGitHubPrsRoutes(
   app: Application,
   deps: {
@@ -545,7 +563,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   latestFilesRepoScope: (
     cwd: string,
     prNumber: number,
-  ) => { repoScope: string | undefined } | undefined;
+  ) => WorkspacePrFilesReadInfo | undefined;
 } {
   const ttlMs = Math.max(0, deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
   const staleTtlMs = Math.max(
@@ -641,6 +659,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   }
   const prFilesCached = new Map<string, CachedPrFilesEntry>();
   const prFilesInflight = new Map<string, PrFilesInflightEntry>();
+  const filesReadIdentities = new WeakMap<
+    FetchGitHubPullRequestFilesResult,
+    Omit<WorkspacePrFilesReadInfo, 'repoScope'>
+  >();
 
   const invalidatePrFiles = (cwd: string, prNumber?: number): void => {
     const rootKey = resolvePrCacheKey(cwd);
@@ -960,6 +982,9 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       promise: Promise.resolve({ kind: 'not_a_repo' }),
     };
     prFilesInflight.set(key, entry);
+    let observedTarget:
+      | Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo' | 'number'>
+      | undefined;
     let rawPromise: Promise<{
       result: FetchGitHubPullRequestFilesResult;
       viewedResolution?: ViewedFilesResolution;
@@ -970,6 +995,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
         if (base.kind !== 'ok') return { result: base };
         const { prUrl: rawPrUrl, ...publicFiles } = base.files;
+        const rawTarget = rawPrUrl
+          ? parseGitHubPullRequestTarget(rawPrUrl)
+          : undefined;
+        observedTarget = rawTarget
+          ? {
+              host: rawTarget.host,
+              owner: rawTarget.owner,
+              repo: rawTarget.repo,
+              number: rawTarget.number,
+            }
+          : undefined;
         if (
           repo === undefined &&
           !(await repositoryScopeStillCurrent(cwd, repoScope, env))
@@ -1063,6 +1099,14 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               };
             }
             const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
+            if (target) {
+              observedTarget = {
+                host: target.host,
+                owner: target.owner,
+                repo: target.repo,
+                number: target.number,
+              };
+            }
             const viewedResolution: ViewedFilesResolution | undefined = target
               ? {
                   rootKey,
@@ -1106,6 +1150,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
     entry.promise = rawPromise.then(
       ({ result, viewedResolution }) => {
+        if (result.kind === 'ok') {
+          const prNodeId = result.files.prNodeId;
+          if (prNodeId !== undefined || observedTarget !== undefined) {
+            filesReadIdentities.set(result, {
+              ...(prNodeId !== undefined ? { prNodeId } : {}),
+              ...(observedTarget !== undefined
+                ? { target: observedTarget }
+                : {}),
+            });
+          }
+        }
         if (prFilesInflight.get(key) === entry) {
           prFilesInflight.delete(key);
           if (result.kind === 'ok' && canCommit()) {
@@ -1607,7 +1662,12 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         }
         if (res.writableEnded || res.destroyed) return;
         if (result.kind === 'ok') {
-          recordFilesReadScope(resolvePrCacheKey(cwd), number, repoScope);
+          recordFilesReadScope(
+            resolvePrCacheKey(cwd),
+            number,
+            repoScope,
+            filesReadIdentities.get(result),
+          );
         }
         switch (result.kind) {
           case 'ok':
@@ -1858,18 +1918,16 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
   });
 
-  const lastFilesReadScopes = new Map<
-    string,
-    { repoScope: string | undefined }
-  >();
+  const lastFilesReadScopes = new Map<string, WorkspacePrFilesReadInfo>();
   const recordFilesReadScope = (
     rootKey: string,
     number: number,
     repoScope: string | undefined,
+    identity?: Omit<WorkspacePrFilesReadInfo, 'repoScope'>,
   ): void => {
     const key = `${rootKey}\u0000${number}`;
     lastFilesReadScopes.delete(key);
-    lastFilesReadScopes.set(key, { repoScope });
+    lastFilesReadScopes.set(key, { repoScope, ...identity });
     while (lastFilesReadScopes.size > maxCacheEntries) {
       const oldest = lastFilesReadScopes.keys().next().value;
       if (oldest === undefined) break;
@@ -1879,7 +1937,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const latestFilesRepoScope = (
     cwd: string,
     prNumber: number,
-  ): { repoScope: string | undefined } | undefined =>
+  ): WorkspacePrFilesReadInfo | undefined =>
     lastFilesReadScopes.get(`${resolvePrCacheKey(cwd)}\u0000${prNumber}`);
 
   return { invalidatePrsCache, invalidatePrFiles, latestFilesRepoScope };

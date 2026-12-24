@@ -133,6 +133,9 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     repo: string,
     explicitlyResolved = false,
   ) => ({ host: 'github.com', owner, repo, explicitlyResolved });
+  const rcfg = (url: string) => `[remote "origin"]\n\turl = ${url}\n`;
+  const forkUpstreamCfg = (originExtra = '', upstreamExtra = '') =>
+    `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n${originExtra}[remote "upstream"]\n\turl = https://github.com/QwenLM/qwen-code.git\n${upstreamExtra}`;
   const fetchDirect = (
     options?: Parameters<typeof fetchWorkspaceGitHubPullRequestDecision>[2],
   ) =>
@@ -143,7 +146,7 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
   it('resolves local origin remote with a single GraphQL spawn (no gh pr view)', async () => {
     writeGitConfig(
       tmpDir,
-      `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:QwenLM/qwen-code.git\n`,
+      `[core]\n\trepositoryformatversion = 0\n${rcfg('git@github.com:QwenLM/qwen-code.git')}`,
     );
     mockExecOnce({ stdout: decisionPayload() });
     const result = await fetchDirect();
@@ -156,35 +159,22 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     expect(args).toContain('number=42');
   });
   it('prefers upstream over origin and respects gh-resolved=base / explicit owner/repo / other', async () => {
-    writeGitConfig(
-      tmpDir,
-      `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n[remote "upstream"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
-    );
+    writeGitConfig(tmpDir, forkUpstreamCfg());
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
       localRepo('QwenLM', 'qwen-code'),
     );
-    // gh-resolved = base pins origin ahead of upstream.
-    writeGitConfig(
-      tmpDir,
-      `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n\tgh-resolved = base\n[remote "upstream"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
-      3,
-    );
+    writeGitConfig(tmpDir, forkUpstreamCfg('\tgh-resolved = base\n'), 3);
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
       localRepo('forkuser', 'qwen-code', true),
     );
-    // gh-resolved = other excludes upstream so origin wins.
-    writeGitConfig(
-      tmpDir,
-      `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n[remote "upstream"]\n\turl = https://github.com/QwenLM/qwen-code.git\n\tgh-resolved = other\n`,
-      2,
-    );
+    writeGitConfig(tmpDir, forkUpstreamCfg('', '\tgh-resolved = other\n'), 2);
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
       localRepo('forkuser', 'qwen-code'),
     );
-    // gh-resolved = Owner/Repo overrides remote path while inheriting host.
     writeGitConfig(
       tmpDir,
-      `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n\tgh-resolved = QwenLM/qwen-code\n`,
+      rcfg('git@github.com:forkuser/qwen-code.git') +
+        '\tgh-resolved = QwenLM/qwen-code\n',
       1,
     );
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
@@ -214,10 +204,8 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       const second = await resolveLocalGitHubRepoFromConfig(wtRoot, {});
       expect(first).toEqual(localRepo('OrgA', 'RepoA'));
       expect(second).toEqual(first);
-      // Config file opened once (for read); second call hits the mtime cache.
       const configOpens = fsMocks.openedPaths.filter((p) => p === configPath);
       expect(configOpens).toHaveLength(1);
-      // Update config and advance clock past racy window: cache invalidates automatically.
       fs.writeFileSync(
         configPath,
         `[remote "origin"]\n\turl = https://github.com/OrgB/RepoB.git\n`,
@@ -234,10 +222,7 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     }
   });
   it('defers to gh when a main worktree carries config.worktree overrides', async () => {
-    writeGitConfig(
-      tmpDir,
-      `[remote "origin"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
-    );
+    writeGitConfig(tmpDir, rcfg('https://github.com/QwenLM/qwen-code.git'));
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual(
       localRepo('QwenLM', 'qwen-code'),
     );
@@ -249,18 +234,12 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
   });
   it('falls back to gh pr view when config has include/url rewrite or direct GraphQL returns not_found or ambiguous fork', async () => {
-    // 1. Config with [include] defers to gh pr view.
     writeGitConfig(
       tmpDir,
       `[include]\n\tpath = extra.gitconfig\n[remote "origin"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
     );
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
-    // 2. Direct GraphQL not_found falls back to gh pr view -> resolved parent URL.
-    writeGitConfig(
-      tmpDir,
-      `[remote "origin"]\n\turl = git@github.com:forkuser/qwen-code.git\n`,
-      4,
-    );
+    writeGitConfig(tmpDir, rcfg('git@github.com:forkuser/qwen-code.git'), 4);
     mockExecOnce({
       stdout: JSON.stringify({
         data: {
@@ -287,8 +266,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       'url',
     ]);
     expect(vi.mocked(execFile).mock.calls[2]![1]).toContain('owner=QwenLM');
-    // 3. Unpinned fork returning isFork: true falls back to gh pr view to avoid
-    //    same-number PR collision between fork and parent.
     vi.clearAllMocks();
     mockExecOnce({
       stdout: decisionPayload({
@@ -310,8 +287,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       );
     }
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(3);
-    // 4. Non-not_found errors (e.g. rate_limited) return immediately without
-    //    spawning gh pr view.
     vi.clearAllMocks();
     mockExecOnce({
       error: Object.assign(new Error('API rate limit exceeded'), {
@@ -326,11 +301,7 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
   });
   it('enforces enterprise host allowlist before spawning gh and allows vetted GHES direct queries', async () => {
-    writeGitConfig(
-      tmpDir,
-      `[remote "origin"]\n\turl = git@ghe.corp.example:team/app.git\n`,
-    );
-    // Without allowlist callback or GH_HOST, enterprise host does not direct-query.
+    writeGitConfig(tmpDir, rcfg('git@ghe.corp.example:team/app.git'));
     mockExecOnce({
       stdout: JSON.stringify({
         url: 'https://ghe.corp.example/team/app/pull/42',
@@ -344,14 +315,12 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     const unvetted = await fetchDirect();
     expect(unvetted.kind).toBe('ok');
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(2);
-    // When caller allowlist refuses the host, fail closed with zero gh spawns.
     vi.clearAllMocks();
     const refused = await fetchDirect({
       isResolvedHostAllowed: async () => false,
     });
     expect(refused).toMatchObject({ kind: 'error', reason: 'invalid_input' });
     expect(vi.mocked(execFile)).not.toHaveBeenCalled();
-    // When caller allowlist approves the enterprise host, take single GraphQL call.
     mockExecOnce({
       stdout: decisionPayload({
         url: 'https://ghe.corp.example/team/app/pull/42',

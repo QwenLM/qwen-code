@@ -603,6 +603,24 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+        const repositoryScopeChanged = async (): Promise<boolean> =>
+          repo === undefined &&
+          !(await repositoryScopeStillCurrent(
+            cwd,
+            repoScope,
+            runtime.env.effectiveEnv,
+          ));
+        const sendRepositoryScopeChanged = (): void => {
+          sendActionError(
+            res,
+            mapActionFailureToHttp(
+              'failed',
+              'The repository changed during the request.',
+              runtime.workspaceCwd,
+              { isMutation: false },
+            ),
+          );
+        };
         const automationMemoKey = (
           target: GitHubPullRequestDecision,
           loadToken: number,
@@ -669,14 +687,7 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
             });
             if (fetched.kind !== 'ok') return fetched;
-            if (
-              repo === undefined &&
-              !(await repositoryScopeStillCurrent(
-                cwd,
-                repoScope,
-                runtime.env.effectiveEnv,
-              ))
-            ) {
+            if (await repositoryScopeChanged()) {
               throw new Error('The repository changed during the request.');
             }
             if (!deps.fetchAutomationReports) {
@@ -692,6 +703,9 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
               refresh,
             );
+            if (await repositoryScopeChanged()) {
+              throw new Error('The repository changed during the request.');
+            }
             return result;
           },
           { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
@@ -771,6 +785,15 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
+        const scopeChanged = await repositoryScopeChanged();
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+        runtime.generationGuard?.assertOpen();
+        if (scopeChanged) {
+          sendRepositoryScopeChanged();
+          return;
+        }
         sendJsonWithWeakEtag(req, res, {
           v: 1,
           workspaceCwd: runtime.workspaceCwd,

@@ -42,13 +42,19 @@ import {
   repositoryScopeResolvesSameRepo,
   repositoryScopeStillCurrent,
   resolveWorkspacePrRepositoryScope,
+  type WorkspacePrFilesReadInfo,
 } from './workspace-github-prs.js';
 
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
   'workspace_github_pr_viewed_files' as const;
 
 const POSITIVE_INT_RE = /^[1-9]\d{0,8}$/;
-const VIEWED_ALLOWED_KEYS = new Set(['path', 'viewed', 'repo']);
+const VIEWED_ALLOWED_KEYS = new Set([
+  'path',
+  'viewed',
+  'repo',
+  'expectedPrNodeId',
+]);
 const DEFAULT_PR_NODE_ID_TTL_MS = 5 * 60_000;
 const DEFAULT_PR_NODE_ID_MAX_ENTRIES = 128;
 
@@ -180,13 +186,36 @@ export interface WorkspaceGitHubPrViewedRouteDeps {
   latestFilesRepoScope?: (
     cwd: string,
     prNumber: number,
-  ) => { repoScope: string | undefined } | undefined;
+  ) => WorkspacePrFilesReadInfo | undefined;
   onPrViewedMutated?: (workspaceCwd: string, prNumber: number) => void;
   resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
   resolvePrNodeId?: typeof fetchGitHubPullRequestNodeId;
   setFileViewedState?: typeof setGitHubPullRequestFileViewedState;
   isAllowedHost?: typeof isAllowedPrSelectorHost;
   getRemoteWebUrl?: typeof fetchRemoteWebUrl;
+}
+
+function filesReadTargetMatches(
+  read: WorkspacePrFilesReadInfo | undefined,
+  targetUrl: string,
+  prNodeId: string,
+): boolean {
+  if (read === undefined) return true;
+  if (read.prNodeId !== undefined && read.prNodeId !== prNodeId) return false;
+  if (read.target !== undefined) {
+    const actual = parseGitHubPullRequestTarget(targetUrl);
+    if (
+      !actual ||
+      canonicalGhRepoHost(actual.host) !==
+        canonicalGhRepoHost(read.target.host) ||
+      actual.owner.toLowerCase() !== read.target.owner.toLowerCase() ||
+      actual.repo.toLowerCase() !== read.target.repo.toLowerCase() ||
+      actual.number !== read.target.number
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function parsePositiveIntParam(raw: unknown): number | undefined {
@@ -363,6 +392,20 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         return;
       }
       const viewed = rawBody['viewed'];
+      const bodyExpectedPrNodeId = parseOptionalSelectorString(
+        rawBody['expectedPrNodeId'],
+        'expectedPrNodeId',
+      );
+      if (!bodyExpectedPrNodeId.ok) {
+        sendActionError(res, {
+          status: 400,
+          code: 'invalid_pr_action',
+          message: bodyExpectedPrNodeId.message,
+          retryable: false,
+        });
+        return;
+      }
+      const expectedPrNodeId = bodyExpectedPrNodeId.value;
 
       const bodyRepo = parseOptionalSelectorString(rawBody['repo'], 'repo');
       if (!bodyRepo.ok) {
@@ -447,22 +490,40 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         env,
       );
       if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
-      if (canonicalRepo === undefined) {
-        const latestRead = deps.latestFilesRepoScope?.(cwd, prNumber);
-        if (
-          latestRead !== undefined &&
-          !repositoryScopeResolvesSameRepo(latestRead.repoScope, repoScope)
-        ) {
-          sendActionError(res, {
-            status: 409,
-            code: 'github_action_failed',
-            message:
-              'The workspace repository changed since the files were loaded. Reload the pull request and try again.',
-            retryable: true,
-          });
-          return;
-        }
+      const latestRead =
+        canonicalRepo === undefined
+          ? deps.latestFilesRepoScope?.(cwd, prNumber)
+          : undefined;
+      if (
+        expectedPrNodeId === undefined &&
+        canonicalRepo === undefined &&
+        latestRead !== undefined &&
+        !repositoryScopeResolvesSameRepo(latestRead.repoScope, repoScope)
+      ) {
+        sendActionError(res, {
+          status: 409,
+          code: 'github_action_failed',
+          message:
+            'The workspace repository changed since the files were loaded. Reload the pull request and try again.',
+          retryable: true,
+        });
+        return;
       }
+      const targetStillCurrent = (url: string, nodeId: string): boolean =>
+        expectedPrNodeId !== undefined
+          ? expectedPrNodeId === nodeId
+          : latestRead?.repoScope?.startsWith('unresolved:') === true
+            ? filesReadTargetMatches(latestRead, url, nodeId)
+            : true;
+      const sendStaleTarget = (): void => {
+        sendActionError(res, {
+          status: 409,
+          code: 'github_action_failed',
+          message:
+            'The pull request changed since the files were loaded. Reload the pull request and try again.',
+          retryable: true,
+        });
+      };
 
       const resolveFreshPrUrl = async (): Promise<
         { ok: true; url: string; host: string } | { ok: false; handled: true }
@@ -561,6 +622,10 @@ export function registerWorkspaceGitHubPrViewedRoutes(
             });
             return;
           }
+          if (!targetStillCurrent(cached.url, cached.prNodeId)) {
+            sendStaleTarget();
+            return;
+          }
           const attempt = await setFileViewedState(cached.url, cwd, {
             path: pathCheck.path,
             viewed,
@@ -600,6 +665,10 @@ export function registerWorkspaceGitHubPrViewedRoutes(
                 },
               ),
             );
+            return;
+          }
+          if (!targetStillCurrent(fresh.url, resolvedNode.prNodeId)) {
+            sendStaleTarget();
             return;
           }
           result = await setFileViewedState(fresh.url, cwd, {

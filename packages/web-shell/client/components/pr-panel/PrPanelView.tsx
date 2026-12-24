@@ -947,6 +947,8 @@ export function PrPanelView({
       const headSha =
         currentState.kind === 'ready' ? currentState.data.headSha : '';
       const previousState = file.viewedState;
+      const expectedPrNodeId =
+        currentState.kind === 'ready' ? currentState.data.prNodeId : undefined;
       const nextViewed = previousState !== 'VIEWED';
       const optimisticState: DaemonGitHubPullRequestFileViewedState = nextViewed
         ? 'VIEWED'
@@ -1006,6 +1008,7 @@ export function PrPanelView({
             path: file.path,
             viewed: nextViewed,
             ...(repo ? { repo } : {}),
+            ...(expectedPrNodeId !== undefined ? { expectedPrNodeId } : {}),
           },
         );
         if (!isActiveMutation()) return;
