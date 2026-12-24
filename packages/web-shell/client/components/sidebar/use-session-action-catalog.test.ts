@@ -81,6 +81,78 @@ afterEach(() => {
 });
 
 describe('useSessionActionCatalog', () => {
+  it('walks only the owner of a new live ID, not known rows or repeat heartbeats', async () => {
+    const { options, list, independent } = fixture('/a', '/b');
+    options.includeStandalone = true;
+    list.mockImplementation(async (cwd) => ({ sessions: [row('known', cwd)] }));
+    await render(options);
+    const store = getSessionCatalogStore(options.client);
+    const live = {
+      sessionId: 'new',
+      clientCount: 1,
+      hasActivePrompt: true,
+      isWaitingForPermission: true,
+    };
+    const original = result.entries;
+    const tail = Promise.withResolvers<DaemonSessionListPage>();
+    list
+      .mockResolvedValueOnce({
+        sessions: [row('known', '/b')],
+        nextCursor: 'more',
+      })
+      .mockReturnValueOnce(tail.promise);
+    for (const sessionId of ['known', 'new', 'new']) {
+      await act(async () => {
+        store.applyLiveState('/b', [{ ...live, sessionId }]);
+      });
+      expect(result.loading).toBe(sessionId === 'new');
+      expect(result.entries).toEqual(original);
+    }
+    await act(async () => tail.resolve({ sessions: [row('new', '/b')] }));
+    expect(result.loading).toBe(false);
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'known',
+      'known',
+      'new',
+    ]);
+    expect(list.mock.calls.map(([cwd]) => cwd)).toEqual([
+      '/a',
+      '/b',
+      '/b',
+      '/b',
+    ]);
+    expect(independent).toHaveBeenCalledOnce();
+  });
+
+  it('follows new qualified head members during a walk and keeps unrelated failures', async () => {
+    const { options, list } = fixture('/a', '/b');
+    const pending = Promise.withResolvers<DaemonSessionListPage>();
+    list
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({ sessions: [row('new', '/b')] });
+    await render(options);
+    const store = getSessionCatalogStore(options.client);
+    await act(async () => {
+      await store.loadOnce({
+        workspaceCwd: '/b',
+        routeKind: 'qualified',
+        options: { pageSize: 100 },
+      });
+      pending.resolve({ sessions: [] });
+    });
+    expect(result.entries.map(({ session }) => session.sessionId)).toEqual([
+      'new',
+    ]);
+    expect(result.partial).toBe(true);
+    expect(list.mock.calls.map(([cwd]) => cwd)).toEqual([
+      '/a',
+      '/b',
+      '/b',
+      '/b',
+    ]);
+  });
+
   it('drops confirmed deletions without rescanning or hiding other owners', async () => {
     const { options, list } = fixture('/a', '/b');
     list.mockImplementation(async (cwd) => ({ sessions: [row('same', cwd)] }));
@@ -355,6 +427,25 @@ describe('useSessionActionCatalog', () => {
     await act(async () => next.resolve({ sessions: [row('new')] }));
     expect(result.entries[0]?.session.sessionId).toBe('new');
   });
+
+  it.each([{ enabled: false }, { scopeKey: 'next' }])(
+    'clears a pending targeted refresh on %o',
+    async (change) => {
+      const { options, independent } = fixture();
+      options.includeStandalone = true;
+      await render(options);
+      const pending = Promise.withResolvers<DaemonSessionListPage>();
+      independent.mockReturnValueOnce(pending.promise);
+      await render({ ...options, standaloneRefreshKey: 1 });
+      expect(result.loading).toBe(true);
+      await render({ ...options, standaloneRefreshKey: 1, ...change });
+      expect(result.loading).toBe(false);
+      await act(async () =>
+        pending.resolve({ sessions: [standalone('late')] }),
+      );
+      expect(result).toEqual({ entries: [], loading: false, partial: false });
+    },
+  );
 
   it('aborts standalone on disable and keeps a subsequent failure visible', async () => {
     const { options, independent } = fixture();

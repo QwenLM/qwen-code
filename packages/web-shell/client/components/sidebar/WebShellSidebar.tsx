@@ -42,6 +42,7 @@ import {
   useActions,
   useChannels,
   useConnection,
+  useStreamingState,
   useWorkspace,
   useWorkspaceActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -9363,10 +9364,8 @@ export function WebShellSidebar({
     sortBy: recencySort,
     sessions: statusSessions,
     standaloneSessions: standaloneAttention.sessions,
-    refreshKey:
-      workspaceSessionsReloadToken +
-      standaloneRefreshKey +
-      standaloneSessionsReloadToken,
+    refreshKey: workspaceSessionsReloadToken,
+    standaloneRefreshKey: standaloneRefreshKey + standaloneSessionsReloadToken,
     autofix: autofixPrCtx,
     currentIdentity: currentRowIdentity,
     onSelect: async (session, current) => {
@@ -11471,6 +11470,22 @@ export function WebShellSidebar({
       }
     >
       {sidebarTree}
+      {actionQueue &&
+        actionQueue.view.filter !== 'all' &&
+        standaloneSessionsSupported &&
+        connection.sessionContext?.kind === 'standalone' && (
+          <StandaloneQueueRefresh onTurnEnd={handleStandaloneMutation} />
+        )}
     </SidebarHoverSuppressionContext.Provider>
   );
+}
+
+function StandaloneQueueRefresh({ onTurnEnd }: { onTurnEnd: () => void }) {
+  const streamingState = useStreamingState();
+  const previous = useRef(streamingState);
+  useEffect(() => {
+    if (previous.current !== 'idle' && streamingState === 'idle') onTurnEnd();
+    previous.current = streamingState;
+  }, [streamingState, onTurnEnd]);
+  return null;
 }

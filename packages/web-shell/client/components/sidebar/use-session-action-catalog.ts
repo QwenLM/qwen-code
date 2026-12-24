@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { SessionSort } from './session-family-time';
+import { mergeActionSummary } from './merge-action-summary';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 
@@ -22,6 +23,7 @@ export interface SessionActionCatalogOptions {
   sessions?: readonly DaemonSessionSummary[];
   standaloneSessions?: readonly DaemonSessionSummary[];
   refreshKey?: number;
+  standaloneRefreshKey?: number;
 }
 
 export interface SessionActionCatalogEntry {
@@ -36,12 +38,10 @@ type SourceRows = Map<string, DaemonSessionSummary>;
 
 function add(rows: SourceRows, session: DaemonSessionSummary) {
   const previous = rows.get(session.sessionId);
-  if (
-    previous &&
-    Date.parse(previous.updatedAt ?? '') > Date.parse(session.updatedAt ?? '')
-  )
-    return;
-  rows.set(session.sessionId, session);
+  rows.set(
+    session.sessionId,
+    previous ? mergeActionSummary(previous, session) : session,
+  );
 }
 
 export function useSessionActionCatalog({
@@ -56,6 +56,7 @@ export function useSessionActionCatalog({
   sessions,
   standaloneSessions,
   refreshKey,
+  standaloneRefreshKey,
 }: SessionActionCatalogOptions) {
   const standalone = enabled && includeStandalone && !lockedWorkspaceCwd;
   const workspaceKey = JSON.stringify(
@@ -90,10 +91,12 @@ export function useSessionActionCatalog({
   const [result, setResult] = useState<{
     scope: typeof scope;
     refreshKey?: number;
+    refreshing?: boolean;
     rows: Map<string | undefined, SourceRows>;
     partial: boolean;
   }>();
   const active = standalone || scope.cwds.size > 0;
+  const refreshStandalone = useRef<(() => void) | undefined>(undefined);
 
   // The shared store is keyed by client, not by the host's authorization epoch.
   const cacheOwners = useRef(new WeakMap<DaemonClient, string | null>());
@@ -108,90 +111,161 @@ export function useSessionActionCatalog({
     const controller = new AbortController();
     const { signal } = controller;
     const store = getSessionCatalogStore(scope.client);
-    const sources: Array<string | undefined> = [...scope.cwds];
-    if (scope.standalone) sources.push(undefined);
-    const queue = sources.values();
-    const pages = new Map<string | undefined, DaemonSessionSummary[]>();
     const incomplete = new Set<string | undefined>();
+    const ids = new Map<string, Set<string>>();
+    const pending = new Map<string | undefined, Set<string>>();
+    let running = false;
 
-    async function worker() {
-      for (const workspaceCwd of queue) {
-        if (signal.aborted) return;
-        const entries: DaemonSessionSummary[] = [];
-        pages.set(workspaceCwd, entries);
-        const seen = new Set<string>();
-        let cursor: string | undefined;
-        try {
-          do {
-            // The shared reuse lookup matches heads only, even given a cursor.
-            const head =
-              workspaceCwd && !cursor && sameOwner && !refreshKey
-                ? await store.getFreshOrInFlightWorkspacePage(
-                    workspaceCwd,
-                    scope.workspaceOptions,
-                    1_500,
-                    signal,
-                    'qualified',
-                  )
-                : undefined;
-            if (signal.aborted) return;
-            const options = {
-              ...(workspaceCwd ? scope.workspaceOptions : PAGE_OPTIONS),
-              cursor,
-            };
-            const page =
-              head ??
-              (await (workspaceCwd
-                ? scope.client
-                    .workspaceByCwd(workspaceCwd)
-                    .listWorkspaceSessionsPage(options, { signal })
-                : scope.client.listStandaloneSessionsPage(options, {
-                    signal,
-                  })));
-            if (signal.aborted) return;
-            if (page.truncated || page.liveMergeFailed)
-              incomplete.add(workspaceCwd);
-            for (const session of page.sessions) {
-              if (
-                workspaceCwd
-                  ? session.workspaceCwd !== workspaceCwd ||
-                    session.sourceType === 'standalone'
-                  : session.sourceType !== 'standalone'
-              ) {
+    async function scan(initial = false) {
+      if (running || signal.aborted) return;
+      const sources: Array<string | undefined> = [];
+      if (initial) {
+        sources.push(...scope.cwds);
+        if (scope.standalone) sources.push(undefined);
+      }
+      // A signal during pagination may already be covered by the completed walk.
+      for (const [cwd, candidates] of pending) {
+        if (!cwd || [...candidates].some((id) => !ids.get(cwd)?.has(id)))
+          sources.push(cwd);
+      }
+      pending.clear();
+      if (!sources.length) return;
+      running = true;
+      if (!initial)
+        setResult((previous) =>
+          previous?.scope === scope
+            ? { ...previous, refreshing: true }
+            : previous,
+        );
+      const queue = sources.values();
+      const pages = new Map<string | undefined, DaemonSessionSummary[]>();
+      async function worker() {
+        for (const workspaceCwd of queue) {
+          if (signal.aborted) return;
+          const entries: DaemonSessionSummary[] = [];
+          pages.set(workspaceCwd, entries);
+          incomplete.delete(workspaceCwd);
+          const seen = new Set<string>();
+          let cursor: string | undefined;
+          try {
+            do {
+              // The shared reuse lookup matches heads only, even given a cursor.
+              const head =
+                initial && workspaceCwd && !cursor && sameOwner && !refreshKey
+                  ? await store.getFreshOrInFlightWorkspacePage(
+                      workspaceCwd,
+                      scope.workspaceOptions,
+                      1_500,
+                      signal,
+                      'qualified',
+                    )
+                  : undefined;
+              if (signal.aborted) return;
+              const options = {
+                ...(workspaceCwd ? scope.workspaceOptions : PAGE_OPTIONS),
+                cursor,
+              };
+              const page =
+                head ??
+                (await (workspaceCwd
+                  ? scope.client
+                      .workspaceByCwd(workspaceCwd)
+                      .listWorkspaceSessionsPage(options, { signal })
+                  : scope.client.listStandaloneSessionsPage(options, {
+                      signal,
+                    })));
+              if (signal.aborted) return;
+              if (page.truncated || page.liveMergeFailed)
                 incomplete.add(workspaceCwd);
-                continue;
+              for (const session of page.sessions) {
+                if (
+                  workspaceCwd
+                    ? session.workspaceCwd !== workspaceCwd ||
+                      session.sourceType === 'standalone'
+                    : session.sourceType !== 'standalone'
+                ) {
+                  incomplete.add(workspaceCwd);
+                  continue;
+                }
+                entries.push(session);
               }
-              entries.push(session);
-            }
-            cursor = page.nextCursor;
-            if (cursor && seen.has(cursor)) {
-              incomplete.add(workspaceCwd);
-              break;
-            }
-            if (cursor) seen.add(cursor);
-          } while (cursor);
-        } catch {
-          incomplete.add(workspaceCwd);
+              cursor = page.nextCursor;
+              if (cursor && seen.has(cursor)) {
+                incomplete.add(workspaceCwd);
+                break;
+              }
+              if (cursor) seen.add(cursor);
+            } while (cursor);
+          } catch {
+            incomplete.add(workspaceCwd);
+          }
         }
       }
-    }
-    void Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, sources.length) }, worker),
-    ).then(() => {
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, sources.length) }, worker),
+      );
       if (signal.aborted) return;
+      for (const [cwd, page] of pages)
+        if (cwd) ids.set(cwd, new Set(page.map((s) => s.sessionId)));
+      const failures = new Set(incomplete);
       setResult((previous) => {
-        const rows = new Map<string | undefined, SourceRows>();
+        const rows = new Map(
+          previous?.scope === scope ? previous.rows : undefined,
+        );
         for (const [cwd, page] of pages) {
-          const retain = previous?.scope === scope && incomplete.has(cwd);
-          const source = new Map(retain ? previous.rows.get(cwd) : undefined);
+          const source = new Map(failures.has(cwd) ? rows.get(cwd) : undefined);
           for (const session of page) add(source, session);
           rows.set(cwd, source);
         }
-        return { scope, refreshKey, rows, partial: incomplete.size > 0 };
+        return { scope, refreshKey, rows, partial: failures.size > 0 };
       });
+      running = false;
+      if (pending.size) void scan();
+    }
+    function refresh(cwd?: string, candidates: string[] = []) {
+      pending.set(cwd, new Set([...(pending.get(cwd) ?? []), ...candidates]));
+      void scan();
+    }
+    if (scope.standalone) refreshStandalone.current = () => refresh();
+    const stop = [...scope.cwds].flatMap((cwd) => {
+      let live = store.getWorkspaceLiveSessions(cwd);
+      return [
+        store.subscribeLiveSessions(cwd, () => {
+          const previous = live;
+          live = store.getWorkspaceLiveSessions(cwd);
+          const added = [...(live?.keys() ?? [])].filter(
+            (id) => !previous?.has(id),
+          );
+          if (added.length) refresh(cwd, added);
+        }),
+        store.subscribeWorkspacePages(cwd, () => {
+          const page = store.getFreshWorkspacePage(
+            cwd,
+            scope.workspaceOptions,
+            1_500,
+            'qualified',
+          );
+          if (page)
+            refresh(
+              cwd,
+              page.sessions.map((s) => s.sessionId),
+            );
+        }),
+      ];
     });
-    return () => controller.abort();
+    void scan(true);
+    return () => {
+      controller.abort();
+      refreshStandalone.current = undefined;
+      for (const unsubscribe of stop) unsubscribe();
+    };
   }, [active, scope, refreshKey]);
+  const previousStandaloneKey = useRef(standaloneRefreshKey);
+  useEffect(() => {
+    if (previousStandaloneKey.current !== standaloneRefreshKey)
+      refreshStandalone.current?.();
+    previousStandaloneKey.current = standaloneRefreshKey;
+  }, [standaloneRefreshKey]);
 
   const current = result?.scope === scope ? result : undefined;
   // A sidebar archive can disappear before even the first walk completes.
@@ -259,7 +333,9 @@ export function useSessionActionCatalog({
   }, [merged.entries, store, revision]);
   return {
     entries,
-    loading: active && (!current || current.refreshKey !== refreshKey),
+    loading:
+      active &&
+      (!current || current.refreshing || current.refreshKey !== refreshKey),
     partial: current?.partial ?? false,
   };
 }

@@ -38,7 +38,7 @@ const rows: SessionActionQueueRow[] = [
     sessionId: 'wait',
     title: 'Waiting',
     state: 'waiting',
-    reasons: [],
+    reasons: ['pendingCi', 'pendingReview', 'pendingVerify'],
   },
   {
     ...row,
@@ -192,7 +192,9 @@ it('counts each pending row once per reason and matches secondary reasons', () =
   expect(host.textContent).toContain('Busy');
   menu();
   click('等待外部');
-  expect(host.textContent).toContain('Waiting');
+  expect(button('Waiting').textContent).toContain(
+    '等待 CI · 等待评审 · 等待验证',
+  );
 });
 
 it.each([

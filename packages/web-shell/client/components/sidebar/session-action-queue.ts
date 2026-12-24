@@ -76,23 +76,11 @@ function ownership(pr: DaemonSessionPrInfo): number {
   return pr.source === 'review' || pr.role ? 0 : 1;
 }
 
-function prAction(
-  prKey: string,
-  bindings: Binding[],
-  context: SessionActionContext,
-): SessionActionItem | undefined {
-  const entry = context.watchIndex?.get(prKey);
-  if (
-    entry?.phase === 'merged' ||
-    entry?.phase === 'closed' ||
-    bindings.some(({ pr }) => !isPrOpenForAutofix(pr.state))
-  )
-    return;
-  const preferred = bindings.reduce((a, b) =>
-    ownership(b.pr) > ownership(a.pr) ? b : a,
-  );
-  const current = context.headByPr?.get(prKey);
-  const snapshots = bindings.flatMap(({ pr: { activity } }) => {
+export function mergeActionActivity(
+  prs: readonly DaemonSessionPrInfo[],
+  current?: string,
+) {
+  const snapshots = prs.flatMap(({ activity }) => {
     if (!activity || !Number.isFinite(Date.parse(activity.observedAt)))
       return [];
     if (
@@ -141,6 +129,28 @@ function prAction(
         comments.unresolvedReviewThreadsTruncated;
     }
   }
+  return { activity, head };
+}
+
+function prAction(
+  prKey: string,
+  bindings: Binding[],
+  context: SessionActionContext,
+): SessionActionItem | undefined {
+  const entry = context.watchIndex?.get(prKey);
+  if (
+    entry?.phase === 'merged' ||
+    entry?.phase === 'closed' ||
+    bindings.some(({ pr }) => !isPrOpenForAutofix(pr.state))
+  )
+    return;
+  const preferred = bindings.reduce((a, b) =>
+    ownership(b.pr) > ownership(a.pr) ? b : a,
+  );
+  const { activity, head } = mergeActionActivity(
+    bindings.map(({ pr }) => pr),
+    context.headByPr?.get(prKey),
+  );
   const watch =
     entry &&
     context.watchIndex &&

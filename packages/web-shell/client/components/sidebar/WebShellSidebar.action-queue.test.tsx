@@ -43,7 +43,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => mocks.workspace,
   useWorkspaceActions: () => mocks.workspaceActions,
   useChannels: () => mocks.channels,
-  useStreamingState: () => 'idle',
+  useStreamingState: () => streamingState,
   useSessions: (options?: { archiveState?: string; group?: string }) =>
     sidebarSessionPage(mocks, options),
 }));
@@ -78,6 +78,7 @@ const workspaces = [
   { cwd: '/b', id: 'b', primary: false, trusted: true },
   { cwd: '/denied', id: 'c', primary: false, trusted: false },
 ];
+let streamingState = 'idle';
 let root: Root;
 let host: HTMLDivElement;
 async function mount(
@@ -86,6 +87,11 @@ async function mount(
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
+  await render(overrides);
+}
+async function render(
+  overrides: Partial<ComponentProps<typeof WebShellSidebar>>,
+) {
   await act(async () => {
     root.render(
       <I18nProvider language="en">
@@ -312,6 +318,39 @@ it.each([false, true])(
     }
   },
 );
+
+it('refreshes only standalone rows when a standalone turn ends in Needs me', async () => {
+  const props = {
+    onLoadStandaloneSession: vi.fn(),
+    onStandaloneNotice: vi.fn(),
+  };
+  localStorage.setItem('qwen.sidebar.actionQueue:https://host.test', 'todo');
+  const solo = makeSidebarSession('solo', {
+    sourceType: 'standalone',
+    workspaceCwd: '/private',
+  });
+  standalone
+    .mockResolvedValueOnce({
+      sessions: [{ ...solo, isWaitingForPermission: true }],
+    })
+    .mockResolvedValue({ sessions: [solo] });
+  streamingState = 'waiting';
+  mocks.connection.sessionContext = { kind: 'standalone' };
+  mocks.connection.sessionId = 'solo';
+  try {
+    await mount(props);
+    expect(queue().textContent).toContain('Human input needed');
+    streamingState = 'idle';
+    await render(props);
+    expect(standalone).toHaveBeenCalledTimes(2);
+    expect(queue().textContent).toContain('No matching sessions');
+    expect(list).toHaveBeenCalledTimes(2);
+  } finally {
+    streamingState = 'idle';
+    delete mocks.connection.sessionContext;
+    mocks.connection.sessionId = null;
+  }
+});
 
 it('honors a lock even with a persisted view and standalone navigation', async () => {
   localStorage.setItem('qwen.sidebar.actionQueue:https://host.test', 'todo');

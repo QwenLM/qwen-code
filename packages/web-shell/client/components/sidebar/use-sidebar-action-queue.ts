@@ -3,7 +3,9 @@ import type {
   DaemonSessionLiveState,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { autofixPrWatchesKey } from '../../hooks/useAutofixPrWatches';
 import { useI18n } from '../../i18n';
+import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { isAbsolutePath } from './WorkspaceSection';
 import {
@@ -50,6 +52,9 @@ const categories: Partial<Record<SessionActionReason, Reason>> = {
   threads: 'review',
   comment: 'review',
   turnError: 'turn',
+  pendingCi: 'pendingCi',
+  pendingReview: 'pendingReview',
+  pendingVerify: 'pendingVerify',
 };
 const priority: Reason[] = [
   'manual',
@@ -59,6 +64,9 @@ const priority: Reason[] = [
   'changes',
   'review',
   'turn',
+  'pendingCi',
+  'pendingReview',
+  'pendingVerify',
 ];
 const states = {
   actionable: 'todo',
@@ -155,6 +163,19 @@ export function useSidebarActionQueue({
         turnStates.set(session, live);
     }
   }, [enabled, entries, store, turnStates, version]);
+  const watchIndex = useMemo(() => {
+    if (!enabled || !autofix?.loaded) return undefined;
+    // A stale clone can win the shared PR index or mark its head mismatched.
+    const cwdByKey = new Map<string, string>();
+    for (const { id, primary, cwd } of authorized) {
+      if (isAutofixWatchStateReady(autofix, cwd))
+        cwdByKey.set(autofixPrWatchesKey(primary ? undefined : id), cwd);
+    }
+    return indexAutofixPrWatches(
+      new Map([...autofix.lists].filter(([key]) => cwdByKey.has(key))),
+      cwdByKey,
+    );
+  }, [enabled, autofix, authorized]);
   const rows = useMemo(() => {
     const result = new Map<
       SessionActionQueueRow,
@@ -168,18 +189,6 @@ export function useSidebarActionQueue({
         authorized.map((ws) => ({ cwd: ws.cwd, label: workspaceLabel(ws) })),
       ).map(({ cwd, label }) => [cwd, label]),
     );
-    const watchIndex =
-      autofix?.loaded && !autofix.error
-        ? new Map(
-            [...autofix.watchIndex].filter(([, entry]) => {
-              const cwd = entry.workspaceCwd;
-              return (
-                (cwd ? labels.has(cwd) : !catalog.lockedWorkspaceCwd) &&
-                isAutofixWatchStateReady(autofix, cwd)
-              );
-            }),
-          )
-        : undefined;
     const items = buildSessionActionQueue(
       entries.map(({ session, workspaceCwd }) => {
         if (!workspaceCwd) return { ...session, workspaceCwd: '' };
@@ -277,8 +286,7 @@ export function useSidebarActionQueue({
     enabled,
     authorized,
     entries,
-    autofix,
-    catalog.lockedWorkspaceCwd,
+    watchIndex,
     currentIdentity,
     t,
     store,

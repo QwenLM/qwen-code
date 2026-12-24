@@ -24,7 +24,11 @@ const reasons = [
 ] as const;
 const filters = ['all', ...states, ...reasons] as const;
 type Filter = (typeof filters)[number];
-type Reason = (typeof reasons)[number];
+type Reason =
+  | (typeof reasons)[number]
+  | 'pendingCi'
+  | 'pendingReview'
+  | 'pendingVerify';
 
 export interface SessionActionQueueRow {
   sessionId: string;
@@ -109,7 +113,7 @@ export function SessionActionQueue({
     [filter, rows],
   );
   const counts = useMemo(() => {
-    const result = new Map<Filter, number>();
+    const result = new Map<Filter | Reason, number>();
     if (!open) return result;
     for (const row of rows) {
       result.set(row.state, (result.get(row.state) ?? 0) + 1);
