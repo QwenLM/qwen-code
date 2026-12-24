@@ -342,8 +342,8 @@ public class WorkspaceFileStore {
         Map<String, Object> sessionFileScope = null;
         long worktreeRevision = 0;
         if (locator.sessionId() != null) {
-            JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, locator.sessionId());
             var worktree = JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenant, locator.sessionId());
+            JdbcSessionWorktreeStore.requireReady(worktree);
             if (worktree != null) {
                 String prefix = ".qwen-managed-worktrees/" + worktree.worktreeId();
                 if (!binding.getCwdRelative().equals(prefix) && !binding.getCwdRelative().startsWith(prefix + "/")) {
@@ -364,7 +364,6 @@ public class WorkspaceFileStore {
                         throw unavailable();
                     }
                 }
-                JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, locator.sessionId());
                 sessionFileScope = Map.of("sessionId", locator.sessionId(), "contextDigest", binding.getContextDigest(),
                         "worktreeId", worktree.worktreeId(), "worktreeRevision", worktreeRevision, "cwdRelative", binding.getCwdRelative(),
                         "worktreeRootIdentity", worktreeRootIdentity);

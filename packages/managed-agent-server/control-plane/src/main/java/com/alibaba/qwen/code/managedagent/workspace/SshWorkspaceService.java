@@ -243,6 +243,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
         var result = connections().bootstrap(node, request);
+        if (!storage.registration().get("qwenVersion").equals(result.get("qwenVersion"))) {
+            throw unavailable();
+        }
         verifyBinding(binding);
         return result;
     }

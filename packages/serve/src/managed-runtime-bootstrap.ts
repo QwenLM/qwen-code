@@ -1024,7 +1024,7 @@ export async function executeSshBootstrap(
       throw error;
     }
     await verifySshStorage(identity, marker);
-    return result;
+    return { ...result, qwenVersion: await getServeHost().getVersion() };
   }
   await privateDirectory(stateDirectory);
   if (operation === 'ensure') return ensure(request, nodeId, stateDirectory);

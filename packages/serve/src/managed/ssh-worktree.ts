@@ -223,6 +223,7 @@ async function configEntries(
     throw new SshWorktreeError(
       'worktree_config_unsupported',
       'The repository config is unreadable.',
+      true,
     );
   }
   const entries: Array<[string, string | null]> = [];
@@ -426,6 +427,22 @@ function stripLineEnding(value: string): string {
   return value.replace(/\r?\n$/, '');
 }
 
+function isTransientGitFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const failure = error as {
+    code?: unknown;
+    killed?: unknown;
+    signal?: unknown;
+  };
+  return (
+    failure.killed === true ||
+    (typeof failure.signal === 'string' && failure.signal.length > 0) ||
+    typeof failure.code === 'string'
+  );
+}
+
 async function runGit(
   cwd: string,
   args: string[],
@@ -445,7 +462,11 @@ async function runGit(
     return trimOutput ? stdout.trim() : stdout;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new SshWorktreeError('worktree_git_failed', detail);
+    throw new SshWorktreeError(
+      'worktree_git_failed',
+      detail,
+      isTransientGitFailure(error),
+    );
   }
 }
 
@@ -483,6 +504,7 @@ async function runGitStreamSearch(
         new SshWorktreeError(
           'worktree_git_failed',
           `git ${args[0] ?? ''} timed out after ${GIT_TIMEOUT_MS}ms`,
+          true,
         ),
       );
     }, GIT_TIMEOUT_MS);
@@ -515,7 +537,7 @@ async function runGitStreamSearch(
     });
 
     child.on('error', (error) => {
-      finish(new SshWorktreeError('worktree_git_failed', error.message));
+      finish(new SshWorktreeError('worktree_git_failed', error.message, true));
     });
 
     child.on('close', (code) => {

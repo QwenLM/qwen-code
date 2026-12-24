@@ -14,10 +14,18 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 public class SshSessionWorktreeOperations {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Set<String> VERIFY_REFUSALS = Set.of(
+            "worktree_identity_conflict",
+            "worktree_layout_unsupported",
+            "worktree_registration_incomplete",
+            "worktree_config_unsupported",
+            "worktree_source_private",
+            "worktree_unsupported");
     private final SshWorkspaceService ssh;
 
     public SshSessionWorktreeOperations(SshWorkspaceService ssh) {
@@ -82,11 +90,12 @@ public class SshSessionWorktreeOperations {
             result = ssh.bootstrapWorktree(binding, "worktree-verify", payload);
         } catch (RuntimeBrokerException error) {
             if (!error.isRetryable() && error.getCode() != null
-                    && error.getCode().startsWith("worktree_")) {
-                // The remote node answered with a confirmed worktree refusal
-                // (for example an identity conflict after the target was
-                // replaced). Persistence blocks the identity on these codes;
-                // transient transport failures stay retryable exceptions.
+                    && VERIFY_REFUSALS.contains(error.getCode())) {
+                // Only confirmed, deterministic refusals (for example an
+                // identity conflict after the target was replaced) may persist
+                // BLOCKED. Operational failures such as git timeouts, spawn
+                // errors, output overflow or unreadable config stay retryable
+                // exceptions like transport failures.
                 throw SessionWorktreeOperations.error(error.getCode(),
                         "The remote Session worktree cannot be used.");
             }

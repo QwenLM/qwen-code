@@ -592,5 +592,90 @@ exec ${JSON.stringify(realGit)} "$@"
       expect(logged).toContain('PROTOCOL=none\n');
       expect(logged).toContain('SECRET=\n');
     });
+
+    it('marks transient git failures retryable while confirmed config refusal stays non-retryable', async () => {
+      const { base, repoDir, baseRequest, makePlan } =
+        await setupRegisteredRepo('qwen-ssh-gitretry-');
+      const plan = makePlan('wt_gitretry_0001');
+      const prepared = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan,
+      });
+      expect(typeof prepared['qwenVersion']).toBe('string');
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const binFail = path.join(base, 'bin-fail');
+      const binBuffer = path.join(base, 'bin-buffer');
+      await fs.mkdir(binFail, { recursive: true });
+      await fs.mkdir(binBuffer, { recursive: true });
+      await fs.writeFile(
+        path.join(binFail, 'git'),
+        `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--file" ]; then
+    echo 'fatal: config read failed' >&2
+    exit 128
+  fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+      await fs.writeFile(
+        path.join(binBuffer, 'git'),
+        `#!/bin/sh
+case "$*" in
+  *"branch --show-current"*)
+    yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 5000000
+    exit 0
+    ;;
+esac
+exec ${JSON.stringify(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+      const oldPath = process.env['PATH'];
+      try {
+        process.env['PATH'] = `${binFail}:${oldPath ?? ''}`;
+        await expect(
+          executeSshBootstrap({
+            ...baseRequest,
+            operation: 'worktree-verify',
+            plan,
+            savedIdentity: prepared,
+          }),
+        ).rejects.toMatchObject({
+          code: 'worktree_config_unsupported',
+          retryable: true,
+        });
+        process.env['PATH'] = `${binBuffer}:${oldPath ?? ''}`;
+        await expect(
+          executeSshBootstrap({
+            ...baseRequest,
+            operation: 'worktree-current-branch',
+            cwdRelative: 'repo',
+          }),
+        ).rejects.toMatchObject({
+          code: 'worktree_git_failed',
+          retryable: true,
+        });
+      } finally {
+        process.env['PATH'] = oldPath;
+      }
+      git(repoDir, ['config', 'filter.evil.smudge', 'cat']);
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-verify',
+          plan,
+          savedIdentity: prepared,
+        }),
+      ).rejects.toMatchObject({
+        code: 'worktree_config_unsupported',
+        retryable: false,
+      });
+    });
   },
 );

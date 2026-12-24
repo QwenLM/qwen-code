@@ -212,7 +212,38 @@ public class JdbcSessionWorktreeStore
                         row.plan().baseCommit(), row.plan().cwdRelative(), row.operationId(), revision, exception.getCode());
             }
         }
-        return row == null ? null : row.descriptor();
+        if (row == null) {
+            return null;
+        }
+        if (!"READY".equals(row.state())) {
+            return row.descriptor();
+        }
+        // Both attempts lost to concurrent revisions: verify the final row once
+        // more and report a blocked descriptor rather than an unverified READY.
+        try {
+            String verified = worktreeFiles.verify(row.plan(), row.identityJson());
+            if (row.plan().isSsh()
+                    && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                Row current = find(jdbc, row.tenantId(), row.sessionId());
+                if (current == null) {
+                    return null;
+                }
+                if (!"READY".equals(current.state())) {
+                    return current.descriptor();
+                }
+                if (current.revision() != row.revision()) {
+                    return new Descriptor(row.worktreeId(), row.sessionId(), row.workspaceId(), "blocked",
+                            row.plan().branch(), row.plan().baseCommit(), row.plan().cwdRelative(), row.operationId(),
+                            current.revision(), "worktree_verification_conflict");
+                }
+            }
+            return row.descriptor(worktreeFiles.currentBranch(verified));
+        } catch (ManagedAgentException exception) {
+            long revision = blockIdentity(jdbc, row, exception.getCode());
+            return new Descriptor(row.worktreeId(), row.sessionId(), row.workspaceId(), "blocked", row.plan().branch(),
+                    row.plan().baseCommit(), row.plan().cwdRelative(), row.operationId(), revision,
+                    exception.getCode());
+        }
     }
 
     public static boolean isReady(WorktreeFiles worktreeFiles, JdbcTemplate jdbc, String tenant, String session) {
@@ -239,7 +270,10 @@ public class JdbcSessionWorktreeStore
     }
 
     public static void requireReady(WorktreeFiles worktreeFiles, JdbcTemplate jdbc, String tenant, String session) {
-        Descriptor descriptor = descriptor(worktreeFiles, jdbc, tenant, session);
+        requireReady(descriptor(worktreeFiles, jdbc, tenant, session));
+    }
+
+    public static void requireReady(Descriptor descriptor) {
         if (descriptor != null && !"ready".equals(descriptor.state())) {
             throw SessionWorktreeStore.error(descriptor.errorCode() == null ? "worktree_" + descriptor.state() : descriptor.errorCode());
         }

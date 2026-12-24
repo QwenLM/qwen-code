@@ -325,6 +325,61 @@ class SshSessionWorktreeTest {
     }
 
     @Test
+    void transientVerifyFailuresDoNotPersistBlockedWorktree() {
+        var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
+        var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
+        var source = worktreeStore.source(TENANT, ACTOR, selection);
+        worktreeStore.admit(TENANT, ACTOR, SESSION_ID, plan, source.resolved());
+        worktreeService.drive(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false));
+        long revision = worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false).revision();
+
+        for (var transientFailure : List.of(
+                new RuntimeBrokerException(409, "worktree_git_failed", "git timed out", false),
+                new RuntimeBrokerException(503, "worktree_config_unsupported", "config unreadable", true))) {
+            connections.verifyFailure = transientFailure;
+            assertThatThrownBy(() -> JdbcSessionWorktreeStore.descriptor(files, jdbc, TENANT, SESSION_ID))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                            error -> assertThat(error.getCode()).isEqualTo(transientFailure.getCode()));
+            var stillReady = worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false);
+            assertThat(stillReady.state()).isEqualTo("READY");
+            assertThat(stillReady.revision()).isEqualTo(revision);
+        }
+        connections.verifyFailure = new RuntimeBrokerException(409, "worktree_layout_unsupported", "layout", false);
+        var blocked = JdbcSessionWorktreeStore.descriptor(files, jdbc, TENANT, SESSION_ID);
+        assertThat(blocked.state()).isEqualTo("blocked");
+        assertThat(blocked.errorCode()).isEqualTo("worktree_layout_unsupported");
+    }
+
+    @Test
+    void worktreeOperationsRejectRuntimeVersionDrift() {
+        var binding = new ContextBinding(TENANT, WORKSPACE_ID, 1, STORAGE_ID, ".", "cfg", 1);
+        connections.worktreeQwenVersion = "0.31.0";
+        assertThatThrownBy(() -> sshService.bootstrapWorktree(binding, "worktree-source", Map.of("cwdRelative", ".")))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("ssh_runtime_identity_mismatch"));
+    }
+
+    @Test
+    void concurrentRevisionChangesBlockInsteadOfReturningUnverifiedReady() {
+        var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
+        var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
+        var source = worktreeStore.source(TENANT, ACTOR, selection);
+        worktreeStore.admit(TENANT, ACTOR, SESSION_ID, plan, source.resolved());
+        worktreeService.drive(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false));
+        connections.operations.clear();
+        connections.onVerify = () -> jdbc.update("UPDATE ma_session_worktree SET revision = revision + 1"
+                + " WHERE tenant_id = ? AND session_id = ?", TENANT, SESSION_ID);
+        var descriptor = JdbcSessionWorktreeStore.descriptor(files, jdbc, TENANT, SESSION_ID);
+        assertThat(descriptor.state()).isEqualTo("blocked");
+        assertThat(descriptor.errorCode()).isEqualTo("worktree_verification_conflict");
+        assertThat(connections.operations).containsExactly("worktree-verify", "worktree-verify", "worktree-verify");
+        connections.onVerify = null;
+        var recovered = JdbcSessionWorktreeStore.descriptor(files, jdbc, TENANT, SESSION_ID);
+        assertThat(recovered.state()).isEqualTo("ready");
+        assertThat(recovered.branch()).isEqualTo(plan.branch());
+    }
+
+    @Test
     void newMessageSubmitVerifiesRemoteWorktreeOutsideTransactionAndKeepsReplayAndQuery() {
         var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
         var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
@@ -539,6 +594,8 @@ class SshSessionWorktreeTest {
         String cleanupBlocker;
         boolean verifyExists = true;
         String verifyBranch;
+        String worktreeQwenVersion = "0.30.9";
+        Runnable onVerify;
         RuntimeException failure;
         RuntimeException verifyFailure;
 
@@ -550,7 +607,7 @@ class SshSessionWorktreeTest {
             if (failure != null) {
                 throw failure;
             }
-            return switch (op) {
+            Map<String, Object> result = switch (op) {
                 case "worktree-current-branch" -> Map.of("branch", "main");
                 case "worktree-source" -> Map.of(
                         "repositoryRelative", ".",
@@ -575,6 +632,9 @@ class SshSessionWorktreeTest {
                 case "worktree-verify" -> {
                     if (verifyFailure != null) {
                         throw verifyFailure;
+                    }
+                    if (onVerify != null) {
+                        onVerify.run();
                     }
                     @SuppressWarnings("unchecked")
                     Map<String, Object> plan = (Map<String, Object>) request.get("plan");
@@ -627,6 +687,12 @@ class SshSessionWorktreeTest {
                         : Map.of("removed", false, "blocker", cleanupBlocker);
                 default -> Map.of();
             };
+            if (op.startsWith("worktree-")) {
+                Map<String, Object> versioned = new LinkedHashMap<>(result);
+                versioned.put("qwenVersion", worktreeQwenVersion);
+                return versioned;
+            }
+            return result;
         }
 
         @Override
