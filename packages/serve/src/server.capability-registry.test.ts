@@ -145,21 +145,6 @@ describe('createServeApp', () => {
           expect(predicate({})).toBe(false);
           continue;
         }
-        if (
-          feature === 'turn_skill_file_snapshot' ||
-          feature === 'turn_skill_session_effects_check'
-        ) {
-          expect(predicate({ turnSkillFileSnapshotAvailable: true })).toBe(
-            true,
-          );
-          expect(predicate({})).toBe(false);
-          expect(
-            getAdvertisedServeFeatures(undefined, {
-              turnSkillFileSnapshotAvailable: true,
-            }),
-          ).toContain(feature);
-          continue;
-        }
         if (feature === 'require_auth') {
           expect(predicate({ requireAuth: true })).toBe(true);
           expect(predicate({ requireAuth: false })).toBe(false);

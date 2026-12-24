@@ -385,7 +385,7 @@ describe('qwen serve — capabilities envelope', () => {
     // cannot see, so the tag appears only once the runtime app serves the
     // envelope.
     // `channel_reload` also appears once the runtime channel manager mounts.
-    // `turn_skill_file_snapshot`, `turn_skill_session_effects_check`,
+    // `turn_extension_lease_only`,
     // `turn_extension_store_lease`, and `session_retire_if_idle` skew the same
     // way: each depends on the mounted runtime's trusted local bridge, which
     // the bootstrap envelope cannot inspect.
@@ -395,8 +395,7 @@ describe('qwen serve — capabilities envelope', () => {
           feature !== 'scheduled_task_session_reuse' &&
           feature !== 'workspace_runtime_stop' &&
           feature !== 'channel_reload' &&
-          feature !== 'turn_skill_file_snapshot' &&
-          feature !== 'turn_skill_session_effects_check' &&
+          feature !== 'turn_extension_lease_only' &&
           feature !== 'turn_extension_store_lease' &&
           feature !== 'session_retire_if_idle',
       ),

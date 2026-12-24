@@ -458,44 +458,10 @@ describe('createServeApp', () => {
       });
     });
 
-    it('requires proof from the admission runtime before accepting the skill effects check', async () => {
-      const bridge = fakeBridge();
-      bridge.updateTurnSkillLease = vi.fn(async () => ({
-        digest: 'd'.repeat(64),
-      }));
-      const app = createServeApp(baseOpts, undefined, {
-        bridge,
-        primaryWorkspaceTrusted: true,
-      });
-      const submit = (pinSkills: boolean) =>
-        request(app)
-          .post('/session/session-A/prompt')
-          .set('Host', `127.0.0.1:${baseOpts.port}`)
-          .send({
-            prompt: [{ type: 'text', text: 'guarded' }],
-            pinSkills,
-            requireSessionSkillEffects: true,
-          });
-      expect((await submit(false)).status).toBe(400);
-      const declined = await submit(true);
-      expect(declined.status).toBe(409);
-      expect(declined.body).toMatchObject({
-        code: 'turn_skill_session_effects_unavailable',
-        sessionId: 'session-A',
-        definitivelyNotStarted: true,
-      });
-      expect(bridge.updateTurnSkillLease).toHaveBeenLastCalledWith(
-        'session-A',
-        expect.any(String),
-        'release',
-      );
-      expect(bridge.promptCalls).toHaveLength(0);
-    });
-
     it('ties extension-only receipts to the prompt, generation and pin mode', async () => {
       const bridge = fakeBridge();
       bridge.updateTurnSkillLease = vi.fn(
-        async (_session, _key, action, _digest, generation) =>
+        async (_session, _key, action, generation) =>
           action === 'prepareExtensions' && generation === 0
             ? { extensionGeneration: 0 }
             : {},
@@ -525,6 +491,7 @@ describe('createServeApp', () => {
         'turn_extension_generation_unavailable',
       );
       expect(bridge.promptCalls).toHaveLength(0);
+      expect((await submit({ pinSkills: true })).status).toBe(400);
       const first = await submit();
       expect(first.status).toBe(202);
       expect(first.body.extensionGeneration).toBe(0);
@@ -535,13 +502,12 @@ describe('createServeApp', () => {
         extensionGeneration: 0,
       });
       for (const options of [
-        { pinSkills: true },
         { pinExtensions: false, expectedExtensionGeneration: undefined },
         { expectedExtensionGeneration: 1 },
         { prompt: [{ type: 'text', text: 'other' }] },
       ]) {
         expect((await submit(options)).body.code).toBe(
-          'turn_skill_receipt_conflict',
+          'turn_extension_receipt_conflict',
         );
       }
       expect(bridge.promptCalls).toHaveLength(1);
@@ -549,12 +515,11 @@ describe('createServeApp', () => {
 
     it('admits only a confirmed extension generation and binds retries to it', async () => {
       const bridge = fakeBridge();
-      const digest = 'c'.repeat(64);
       bridge.updateTurnSkillLease = vi.fn(
-        async (_session, _key, action, _digest, generation) => {
-          if (action === 'prepare' && generation === 7)
-            return { digest, extensionGeneration: 7 };
-          if (action === 'prepare' && generation === 5)
+        async (_session, _key, action, generation) => {
+          if (action === 'prepareExtensions' && generation === 7)
+            return { extensionGeneration: 7 };
+          if (action === 'prepareExtensions' && generation === 5)
             return { unsupportedExtensionComponent: true as const };
           return {};
         },
@@ -570,7 +535,6 @@ describe('createServeApp', () => {
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({
             prompt: [{ type: 'text', text: 'extension prompt' }],
-            pinSkills: true,
             pinExtensions: true,
             expectedExtensionGeneration: generation,
             idempotencyKey,
@@ -610,7 +574,7 @@ describe('createServeApp', () => {
         getSessionEventEpochImpl: () => epoch,
       });
       bridge.updateTurnSkillLease = vi.fn(async () => ({
-        digest: 'a'.repeat(64),
+        extensionGeneration: 7,
       }));
       const app = createServeApp(baseOpts, undefined, {
         bridge,
@@ -621,7 +585,8 @@ describe('createServeApp', () => {
           .post('/session/session-A/prompt')
           .set('Host', `127.0.0.1:${baseOpts.port}`)
           .send({
-            pinSkills: true,
+            pinExtensions: true,
+            expectedExtensionGeneration: 7,
             idempotencyKey: 'pin-replay-cursor',
             prompt: [{ type: 'text', text: 'hello' }],
           });
@@ -638,13 +603,12 @@ describe('createServeApp', () => {
       epoch = 'another-epoch';
       const stale = await submit();
       expect(stale.status).toBe(409);
-      expect(stale.body.code).toBe('turn_skill_receipt_conflict');
+      expect(stale.body.code).toBe('turn_extension_receipt_conflict');
       expect(stale.body.definitivelyNotStarted).toBeUndefined();
       expect(bridge.promptCalls).toHaveLength(1);
     });
 
-    it('pins one skill snapshot for concurrent retries and returns its original receipt', async () => {
-      const digest = 'a'.repeat(64);
+    it('holds one extension lease for concurrent retries and returns its original receipt', async () => {
       const bridge = fakeBridge();
       let completeCapture!: () => void;
       const capturing = new Promise<void>((resolve) => {
@@ -652,9 +616,9 @@ describe('createServeApp', () => {
       });
       const update = vi.fn(
         async (_session: string, _key: string, action: string) => {
-          if (action === 'prepare') {
+          if (action === 'prepareExtensions') {
             await capturing;
-            return { digest };
+            return { extensionGeneration: 7 };
           }
           return {};
         },
@@ -667,12 +631,14 @@ describe('createServeApp', () => {
       const capability = await request(app)
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(capability.body.features).toContain('turn_skill_file_snapshot');
+      expect(capability.body.features).not.toContain(
+        'turn_skill_file_snapshot',
+      );
       const body = {
         prompt: [{ type: 'text', text: 'pinned' }],
-        pinSkills: true,
+        pinExtensions: true,
+        expectedExtensionGeneration: 7,
         idempotencyKey: 'pin-1',
-        expectedSkillDigest: digest,
       };
       const submit = (params = body) =>
         request(app)
@@ -688,11 +654,13 @@ describe('createServeApp', () => {
       }
       const receipts = await Promise.all([first, retry]);
       expect(receipts.map((r) => r.status)).toEqual([202, 202]);
-      expect(receipts.map((r) => r.body.skillDigest)).toEqual([digest, digest]);
+      expect(receipts.map((r) => r.body.extensionGeneration)).toEqual([7, 7]);
       expect(new Set(receipts.map((r) => r.body.promptId)).size).toBe(1);
       expect(receipts.filter((r) => r.body.deduplicated)).toHaveLength(1);
       expect(
-        update.mock.calls.filter(([, , action]) => action === 'prepare'),
+        update.mock.calls.filter(
+          ([, , action]) => action === 'prepareExtensions',
+        ),
       ).toHaveLength(1);
       expect(bridge.promptCalls).toHaveLength(1);
       expect(bridge.promptCalls[0]?.req).not.toHaveProperty('pinSkills');
@@ -702,22 +670,15 @@ describe('createServeApp', () => {
 
       const wrong = await submit({
         ...body,
-        expectedSkillDigest: 'b'.repeat(64),
+        expectedExtensionGeneration: 8,
       });
       expect(wrong.status).toBe(409);
-      expect(wrong.body.code).toBe('turn_skill_receipt_conflict');
+      expect(wrong.body.code).toBe('turn_extension_receipt_conflict');
       const differentPayload = await submit({
         ...body,
         prompt: [{ type: 'text', text: 'other' }],
       });
       expect(differentPayload.status).toBe(409);
-      const mismatchedNew = await submit({
-        ...body,
-        idempotencyKey: 'pin-other',
-        expectedSkillDigest: 'b'.repeat(64),
-      });
-      expect(mismatchedNew.status).toBe(409);
-      expect(mismatchedNew.body.code).toBe('turn_skill_digest_mismatch');
       expect(bridge.promptCalls).toHaveLength(1);
     });
 

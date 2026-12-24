@@ -3240,18 +3240,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   ): Promise<McpAppToolResult>;
 
   readonly supportsTurnExtensionStoreLease?: true;
-  /** Reserve or release native skill files and optional extension generation before prompt admission. */
+  /** Reserve or release a managed extension generation before prompt admission. */
   updateTurnSkillLease?(
     sessionId: string,
     key: string,
-    action: 'prepare' | 'prepareExtensions' | 'release',
-    expectedDigest?: string,
+    action: 'prepareExtensions' | 'release',
     expectedExtensionGeneration?: number,
   ): Promise<{
-    digest?: string;
     extensionGeneration?: number;
     unsupportedExtensionComponent?: true;
-    sessionSkillEffectsCompatible?: boolean;
   }>;
   /** Read sanitized Skill and MCP snapshots for a live session. */
   getSessionResourcesStatus(

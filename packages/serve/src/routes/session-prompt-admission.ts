@@ -61,9 +61,7 @@ const PROMPT_IDEMPOTENCY_KEYS_PER_SESSION = 128;
 const PROMPT_IDEMPOTENCY_MAX_SESSIONS = 1024;
 interface PromptReceipt {
   promptId: string;
-  skillDigest?: string;
-  sessionSkillEffectsChecked?: true;
-  skillPromptHash?: string;
+  extensionPromptHash?: string;
   extensionGeneration?: number;
   replayCursor?: { lastEventId: number; eventEpoch: string };
 }
@@ -307,17 +305,13 @@ export interface SessionPromptAdmissionInput {
    */
   onPromptId?: (promptId: string) => void;
   turnSkillLease?: string;
-  skillDigest?: string;
-  sessionSkillEffectsChecked?: true;
-  skillPromptHash?: string;
+  extensionPromptHash?: string;
   extensionGeneration?: number;
   onPromptAdmitted?: (promptId: string) => void;
   onTurnFailed?: (outcome?: 'cancelled' | 'failed') => void;
 }
 
 export type SessionPromptAdmission = {
-  skillDigest?: string;
-  sessionSkillEffectsChecked?: true;
   extensionGeneration?: number;
 } & (
   | {
@@ -381,8 +375,6 @@ export function admitSessionPrompt(
       return {
         deduplicated: true,
         promptId: receipt.promptId,
-        skillDigest: receipt.skillDigest,
-        sessionSkillEffectsChecked: receipt.sessionSkillEffectsChecked,
         extensionGeneration: receipt.extensionGeneration,
         ...(receipt.replayCursor ?? {
           lastEventId: ownerBridge.getSessionLastEventId(sessionId),
@@ -509,11 +501,9 @@ export function admitSessionPrompt(
     // forgets it again in the failure handler below.
     rememberPromptIdempotencyKey(receiptScope, idempotencyKey, {
       promptId,
-      skillDigest: input.skillDigest,
-      sessionSkillEffectsChecked: input.sessionSkillEffectsChecked,
       extensionGeneration: input.extensionGeneration,
-      skillPromptHash: input.skillPromptHash,
-      ...(input.skillDigest || input.extensionGeneration !== undefined
+      extensionPromptHash: input.extensionPromptHash,
+      ...(input.extensionGeneration !== undefined
         ? { replayCursor: { lastEventId, eventEpoch } }
         : {}),
     });
@@ -643,8 +633,6 @@ export function admitSessionPrompt(
   return {
     deduplicated: false,
     promptId,
-    skillDigest: input.skillDigest,
-    sessionSkillEffectsChecked: input.sessionSkillEffectsChecked,
     extensionGeneration: input.extensionGeneration,
     lastEventId,
     eventEpoch,

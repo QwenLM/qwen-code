@@ -15394,18 +15394,14 @@ export function createSessionControlPlane(
       sessionId,
       key,
       action,
-      expectedDigest,
       expectedExtensionGeneration,
     ) {
       return requestSessionStatus<{
-        digest?: string;
         extensionGeneration?: number;
         unsupportedExtensionComponent?: true;
-        sessionSkillEffectsCompatible?: boolean;
       }>(sessionId, TURN_SKILL_LEASE_METHOD, {
         key,
         action,
-        expectedDigest,
         expectedExtensionGeneration,
       });
     },
