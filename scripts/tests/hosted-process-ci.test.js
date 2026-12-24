@@ -1337,11 +1337,12 @@ describe('Hosted real-process gates', () => {
       // step to 216 minutes until
       // CI measures it. The boot-lease fault gates add 592 s (2x their
       // measured 295.6 s), moving the fork to 12874 and the step to 226
-      // minutes. The relational check above tolerates anything up to
-      // step*60, so the value is pinned literally here — an unnoticed raise
-      // has no other red to land on.
+      // minutes. HostedWorkspaceFileEditingIT adds 60 s, moving the fork to
+      // 12934 while the step stays 226 minutes. The relational check above
+      // tolerates anything up to step*60, so the value is pinned literally
+      // here — an unnoticed raise has no other red to land on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(12874);
+        expect(forkSeconds).toBe(12934);
       }
     },
   );
@@ -1786,7 +1787,9 @@ describe('Hosted real-process gates', () => {
   // never report, failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11957;
+  // HostedWorkspaceFileEditingIT adds 60 s (its 90 s method ceiling plus
+  // process/context cleanup), bringing the healthy sum to 12017s.
+  const hostedForkHealthySeconds = 12017;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1880,6 +1883,7 @@ describe('Hosted real-process gates', () => {
       'HostedWorkflowFaultGatesIT',
       'HostedWorkflowRelayFaultGatesIT',
       'HostedWorkspaceConcurrencyIT',
+      'HostedWorkspaceFileEditingIT',
       'HostedWorkspaceRecoveryWorkerIT',
       'HostedWorkspaceStorageGuardMySqlIT',
       'HostedWorkspaceToolTurnIT',
