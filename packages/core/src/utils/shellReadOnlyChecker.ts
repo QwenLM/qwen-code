@@ -20,6 +20,7 @@ import {
   classifyAwkCommandSafety,
   classifySedCommandSafety,
   hasShellBraceExpansion,
+  psMayPrintEnvironment,
 } from './shell-safety-rules.js';
 
 const READ_ONLY_ROOT_COMMANDS = new Set([
@@ -38,7 +39,6 @@ const READ_ONLY_ROOT_COMMANDS = new Set([
   'grep',
   'head',
   'ls',
-  'printenv',
   'ps',
   'pwd',
   'sed',
@@ -323,6 +323,10 @@ function evaluateShellSegment(segment: string): boolean {
 
   if (normalizedRoot === 'awk') {
     return evaluateAwkCommand([normalizedRoot, ...args]);
+  }
+
+  if (normalizedRoot === 'ps') {
+    return !psMayPrintEnvironment(args);
   }
 
   if (normalizedRoot === 'git') {
