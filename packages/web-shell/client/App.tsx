@@ -5978,7 +5978,7 @@ export function App({
   const artifactPanelOpenRef = useRef(artifactPanelOpen);
   artifactPanelOpenRef.current = artifactPanelOpen;
   const artifactPanelTriggerRef = useRef<HTMLElement | null>(null);
-  const focusComposerAfterArtifactPanelCloseRef = useRef(false);
+  const panelComposerFocusRef = useRef<(() => void) | null>(null);
   const rememberArtifactPanelTrigger = useCallback(() => {
     if (
       !artifactPanelOpenRef.current &&
@@ -27895,9 +27895,9 @@ export function App({
           reveal: expandMobileComposerIfCollapsed,
         }
       : undefined;
-  const revealPanelComposer = () => {
+  const revealPanelComposer = (focus = () => editorRef.current?.focus()) => {
     if (useFloatingArtifactPanel) {
-      focusComposerAfterArtifactPanelCloseRef.current = true;
+      panelComposerFocusRef.current = focus;
       closeArtifactPanel();
     } else {
       setArtifactPanelFullscreen(false);
@@ -32159,10 +32159,11 @@ export function App({
                   onCloseAutoFocus={(event) => {
                     const trigger = artifactPanelTriggerRef.current;
                     artifactPanelTriggerRef.current = null;
-                    if (focusComposerAfterArtifactPanelCloseRef.current) {
-                      focusComposerAfterArtifactPanelCloseRef.current = false;
+                    const focusComposer = panelComposerFocusRef.current;
+                    if (focusComposer) {
+                      panelComposerFocusRef.current = null;
                       event.preventDefault();
-                      editorRef.current?.focus();
+                      focusComposer();
                       return;
                     }
                     if (!trigger?.isConnected) return;
