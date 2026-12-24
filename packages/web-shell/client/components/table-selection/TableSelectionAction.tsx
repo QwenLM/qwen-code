@@ -15,7 +15,7 @@ import { MessageSquarePlusIcon } from 'lucide-react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
-import { TableChartAction } from '../table-analysis/TableChartAction';
+import { TableChartAction, hidden } from '../table-analysis/TableChartAction';
 import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
@@ -129,7 +129,7 @@ export function TableSelectionAction({
       data-table-add=""
       aria-label={label}
       onClick={({ currentTarget }) => {
-        if (currentTarget.closest('[hidden], [inert]')) return;
+        if (hidden(currentTarget)) return;
         const reveal = add(resolveSelection(currentTarget));
         if (reveal) reveal();
         else setBlocked(true);

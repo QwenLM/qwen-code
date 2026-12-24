@@ -30,7 +30,7 @@ function parent(element: HTMLElement) {
   );
 }
 
-function hidden(button: HTMLElement) {
+export function hidden(button: HTMLElement) {
   if (!button.isConnected) return true;
   for (let node: HTMLElement | null = button; node; node = parent(node)) {
     if (node.matches('[hidden], [inert], [data-pane-hidden]')) return true;
