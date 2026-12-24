@@ -229,6 +229,8 @@ Then follow the instructions inside to install, authenticate, and use Qwen Code 
 
 - [**Aliyun Model Studio CLI**](https://github.com/modelstudioai/cli) — Official CLI for Aliyun's AI platform (`bailian-cli`). Extends Qwen Code with image/video generation, knowledge retrieval, app orchestration, and model deployment
 
+- [MemoraX Work](https://work.memoraxai.com/) — Persistent project memory and cross-session retrieval for Qwen Code.
+
 ## Privacy
 
 See the [Terms of Service and Privacy Notice](./docs/users/support/tos-privacy.md), including [Chrome extension and Browser Use data handling](./docs/users/support/tos-privacy.md#chrome-extension-and-browser-use).
