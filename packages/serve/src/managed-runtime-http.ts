@@ -622,6 +622,60 @@ export function createManagedRuntimeHttpApp(): Application {
 
     const req = augmentRequest(rawReq, pathname, search, {});
     const res = augmentResponse(rawRes);
+    const globalErrorHandlers = globalMiddleware.filter(
+      (fn): fn is ErrorRequestHandler => fn.length === 4,
+    );
+
+    const finishError = (currentError: unknown): void => {
+      if (rawRes.writableEnded) return;
+      if (!rawRes.headersSent) {
+        const status =
+          typeof currentError === 'object' &&
+          currentError !== null &&
+          'status' in currentError &&
+          typeof (currentError as { status?: unknown }).status === 'number'
+            ? (currentError as { status: number }).status
+            : 500;
+        rawRes.statusCode = status;
+        rawRes.end();
+      } else {
+        rawRes.destroy();
+      }
+    };
+
+    const runGlobalErrorHandlers = (
+      handlerIndex: number,
+      currentError: unknown,
+    ): void => {
+      for (let i = handlerIndex; i < globalErrorHandlers.length; i++) {
+        const fn = globalErrorHandlers[i]!;
+        let nextCalled = false;
+        const next: NextFunction = (nextErr?: unknown) => {
+          if (nextCalled) return;
+          nextCalled = true;
+          if (nextErr !== undefined && nextErr !== 'route') {
+            runGlobalErrorHandlers(i + 1, nextErr);
+            return;
+          }
+          if (!rawRes.writableEnded && !rawRes.headersSent) {
+            rawRes.statusCode = 404;
+            rawRes.end();
+          }
+        };
+        try {
+          const ret: unknown = fn(currentError, req, res, next);
+          if (ret && typeof (ret as PromiseLike<unknown>).then === 'function') {
+            (ret as PromiseLike<unknown>).then(undefined, (err: unknown) => {
+              next(err ?? new Error('Route handler rejected.'));
+            });
+          }
+        } catch (err) {
+          next(err ?? new Error('Route handler threw.'));
+        }
+        return;
+      }
+      finishError(currentError);
+    };
 
     const runPipeline = (
       chainIndex: number,
@@ -672,19 +726,11 @@ export function createManagedRuntimeHttpApp(): Application {
 
       if (rawRes.writableEnded) return;
       if (currentError !== undefined) {
-        if (!rawRes.headersSent) {
-          const status =
-            typeof currentError === 'object' &&
-            currentError !== null &&
-            'status' in currentError &&
-            typeof (currentError as { status?: unknown }).status === 'number'
-              ? (currentError as { status: number }).status
-              : 500;
-          rawRes.statusCode = status;
-          rawRes.end();
-        } else {
-          rawRes.destroy();
+        if (globalErrorHandlers.length > 0) {
+          runGlobalErrorHandlers(0, currentError);
+          return;
         }
+        finishError(currentError);
         return;
       }
       if (!rawRes.headersSent) {

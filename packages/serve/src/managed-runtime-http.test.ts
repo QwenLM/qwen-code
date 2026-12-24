@@ -449,6 +449,50 @@ describe('managed-runtime-http', () => {
     expect(JSON.parse(result.body)).toEqual({ body: { value: '你好世界' } });
   });
 
+  it('runs global error handlers in registration order for route failures', async () => {
+    const app = createManagedRuntimeHttpApp();
+    const order: string[] = [];
+    app.use(
+      (
+        err: unknown,
+        _req: Request,
+        _res: Response,
+        next: (error?: unknown) => void,
+      ) => {
+        order.push(
+          `global-1:${err instanceof Error ? err.message : String(err)}`,
+        );
+        next(err);
+      },
+    );
+    app.use((_req: Request, _res: Response, next: () => void) => {
+      order.push('global-normal');
+      next();
+    });
+    app.use((err: unknown, _req: Request, res: Response, _next: unknown) => {
+      order.push(
+        `global-2:${err instanceof Error ? err.message : String(err)}`,
+      );
+      res
+        .status(500)
+        .json({ message: err instanceof Error ? err.message : String(err) });
+    });
+    app.post('/fail', () => {
+      order.push('route');
+      throw new Error('boom');
+    });
+    const { port } = await startServer(app);
+    const response = await sendRaw(port, 'POST', '/fail', {});
+    expect(response.status).toBe(500);
+    expect(JSON.parse(response.body)).toEqual({ message: 'boom' });
+    expect(order).toEqual([
+      'global-normal',
+      'route',
+      'global-1:boom',
+      'global-2:boom',
+    ]);
+  });
+
   it('runs global middleware before matched routes and rejects path-scoped use()', async () => {
     const app = createManagedRuntimeHttpApp();
     const order: string[] = [];
