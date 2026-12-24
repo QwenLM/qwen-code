@@ -709,19 +709,24 @@ describe('Managed Workspace file snapshots', () => {
         code: 'ssh_runtime_file_invalid_path',
       });
     }
-    expect(() =>
-      sessionWorkspaceFileScope(
-        {
-          sessionId: 's1',
-          contextDigest: `sha256:${'a'.repeat(64)}`,
-          worktreeId: 'wt1',
-          worktreeRevision: 1,
-          cwdRelative: '.qwen-managed-worktrees/wt1/',
-          worktreeRootIdentity: { device: '1', inode: '2' },
-        },
-        '.qwen-managed-worktrees/wt1/',
-      ),
-    ).toThrow();
+    for (const badCwd of [
+      '.qwen-managed-worktrees/wt1/',
+      '.qwen-managed-worktrees/wt1/.',
+    ]) {
+      expect(() =>
+        sessionWorkspaceFileScope(
+          {
+            sessionId: 's1',
+            contextDigest: `sha256:${'a'.repeat(64)}`,
+            worktreeId: 'wt1',
+            worktreeRevision: 1,
+            cwdRelative: badCwd,
+            worktreeRootIdentity: { device: '1', inode: '2' },
+          },
+          badCwd,
+        ),
+      ).toThrow();
+    }
     const parent = path.join(root, 'same-tick');
     const outside = path.join(root, '.qwen-managed-outside');
     await fs.mkdir(path.join(parent, 'sub'), { recursive: true });

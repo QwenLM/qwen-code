@@ -102,7 +102,9 @@ export function sessionWorkspaceFileScope(
   if (cwdRelative !== prefix && !cwdRelative.startsWith(`${prefix}/`))
     refuse('invalid_path');
   if (cwdRelative !== prefix) {
-    workspaceFilePath(cwdRelative.slice(prefix.length + 1));
+    const sub = cwdRelative.slice(prefix.length + 1);
+    if (sub === '.') refuse('invalid_path');
+    workspaceFilePath(sub);
   }
   const identity = scope['worktreeRootIdentity'];
   if (!identity || typeof identity !== 'object' || Array.isArray(identity))

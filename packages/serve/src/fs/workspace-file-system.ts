@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
@@ -1488,6 +1489,7 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
             ? await atomicPublishResolvedFile({
                 ...input,
                 buf: Buffer.from(content),
+                scopedTextLimit: MAX_READ_BYTES,
               })
             : await atomicWriteTextResolvedFile(input);
           const verdict = this.ignoreVerdict(p, 'file');
@@ -2982,6 +2984,7 @@ async function atomicPublishResolvedFile(input: {
    * default (`OWNER_ONLY_NEW_FILE_MODE`).
    */
   newFileModeBits?: number;
+  scopedTextLimit?: number;
   assertGenerationOpen?: () => void;
 }): Promise<AtomicWriteTextOutcome> {
   const target = input.target;
@@ -3034,6 +3037,7 @@ async function atomicPublishResolvedFile(input: {
       target,
       mode: input.mode,
       expectedHash: input.expectedHash,
+      scopedTextLimit: input.scopedTextLimit,
     });
     // Existing targets preserve their on-disk mode; NEW targets get the
     // caller's policy bits (umask-following `0o666 & ~umask` under the
@@ -3127,6 +3131,7 @@ async function assertAtomicTargetPrecondition(input: {
   target: string;
   mode: WriteMode;
   expectedHash?: ContentHash;
+  scopedTextLimit?: number;
 }): Promise<{ mode?: number }> {
   if (input.mode === 'create') {
     await assertCreateTargetAbsent(input.target);
@@ -3182,6 +3187,31 @@ async function assertAtomicTargetPrecondition(input: {
       'parse_error',
       `path is not a regular file: ${input.target}`,
     );
+  }
+  if (input.scopedTextLimit !== undefined) {
+    if (pre.size > input.scopedTextLimit) {
+      throw new FsError(
+        'hash_mismatch',
+        `target file of ${pre.size} bytes exceeds editable text cap of ${input.scopedTextLimit} bytes`,
+        { hint: 're-read the file and retry with the latest hash' },
+      );
+    }
+    const raw = await readStableRegularFileBuffer(input.target, pre);
+    const actual = hashBuffer(raw);
+    if (actual !== input.expectedHash) {
+      throw new FsError(
+        'hash_mismatch',
+        `expected ${input.expectedHash}, found ${actual}`,
+        { hint: 're-read the file and retry with the latest hash' },
+      );
+    }
+    if (!isUtf8(raw) || raw.includes(0)) {
+      throw new FsError(
+        'binary_file',
+        `path is not editable UTF-8 text: ${input.target}`,
+      );
+    }
+    return { mode: pre.mode & 0o7777 };
   }
   const actual = await hashRegularFileAtPath(input.target, pre);
   if (actual !== input.expectedHash) {

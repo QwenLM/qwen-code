@@ -1534,7 +1534,7 @@ export function ArtifactPanel({
             >
               <PreviewInsertScope
                 tab={tab}
-                workspaceCwd={workspaceCwd}
+                workspaceCwd={fileScope?.cwd ?? workspaceCwd}
                 onInsertContext={onInsertPreviewContext}
               >
                 <WorkspaceFilesPane

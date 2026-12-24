@@ -154,7 +154,8 @@ export function createDaemonFileActions(
     ArtifactWorkspaceActions,
     'listDirectory' | 'readWorkspaceFile' | 'readFileBytes' | 'stat'
   > = {
-    listDirectory: (path) => request('list', path),
+    listDirectory: (path: string, options?: { signal?: AbortSignal }) =>
+      request('list', path, undefined, options?.signal),
     stat: (path) => request('stat', path),
     readWorkspaceFile: (path, options) => request('file', path, options),
     readFileBytes: (path, options) => request('file/bytes', path, options),

@@ -22,7 +22,7 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import { registerWorkspaceQualifiedFileReadRoutes } from './workspace-file-read.js';
 import { registerWorkspaceQualifiedFileWriteRoutes } from './workspace-file-write.js';
 
-const hash = (text: string) =>
+const hash = (text: string | Buffer) =>
   `sha256:${createHash('sha256').update(text).digest('hex')}`;
 const filename = 'same.bat';
 const original = '\uFEFF文\r\nline\n';
@@ -321,12 +321,30 @@ describe('scoped Files REST', () => {
     fs.writeFileSync(file, ansi);
     await save('plain', hash(ansi)).expect(200);
     const plainHash = hash('plain');
-    fs.writeFileSync(file, Buffer.from([0, 1, 2, 3]));
+    const binary = Buffer.from([0, 1, 2, 3]);
+    fs.writeFileSync(file, binary);
     const binaryConflict = await save('retry', plainHash).expect(409);
     expect(binaryConflict.body.errorKind).toBe('hash_mismatch');
-    fs.writeFileSync(file, Buffer.alloc(300 * 1024, 97));
+    const binaryDirect = await save('overwrite-bin', hash(binary)).expect(422);
+    expect(binaryDirect.body.errorKind).toBe('binary_file');
+    expect(fs.readFileSync(file).equals(binary)).toBe(true);
+    const large = Buffer.alloc(300 * 1024, 97);
+    fs.writeFileSync(file, large);
     const largeConflict = await save('retry', plainHash).expect(409);
     expect(largeConflict.body.errorKind).toBe('hash_mismatch');
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      const largeDirect = await save('overwrite-big', hash(large)).expect(409);
+      expect(largeDirect.body.errorKind).toBe('hash_mismatch');
+      expect(
+        openSpy.mock.calls.some(
+          ([target, flags]) => target === file && flags === 'r',
+        ),
+      ).toBe(false);
+    } finally {
+      openSpy.mockRestore();
+    }
+    expect(fs.readFileSync(file).length).toBe(large.length);
     fs.writeFileSync(file, 'ok');
     const realOpen = fs.promises.open;
     const spy = vi
