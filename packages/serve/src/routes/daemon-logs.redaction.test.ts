@@ -536,6 +536,64 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(m09GlueFixture).not.toContain('probeM09');
     expect(m09GlueFixture).not.toContain('gluedTail');
+    expect(r35Regressions).not.toContain('/foo');
+    const cookieWhitespaceRun =
+      'Cookie: sid=fixture' + ' '.repeat(32000) + 'prose words';
+    const cookieWhitespacePerfStart = performance.now();
+    const cookieWhitespaceOut = redactDaemonLogText(cookieWhitespaceRun);
+    expect(performance.now() - cookieWhitespacePerfStart).toBeLessThan(500);
+    expect(cookieWhitespaceOut).toContain('prose words');
+    const paddedCookieFields = redactDaemonLogText(
+      [
+        String.raw`headers="Cookie: sid=base64PadSecret==" note="host=\"checkout.example\"" status=504 padded example`,
+        String.raw`headers="Cookie: sid=base64PadNoNote==" status=504`,
+        String.raw`headers="Cookie: sid=triplePadSecret===" note="host=\"checkout.example\"" status=504`,
+        String.raw`headers="Cookie: sid=" note="host=\"checkout.example\"" status=504 empty value`,
+        String.raw`Cookie: sid=directPadSecret== note="host=\"checkout.example\"" status=504`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'base64PadSecret',
+      'triplePadSecret',
+      'directPadSecret',
+    ]) {
+      expect(paddedCookieFields).not.toContain(secret);
+    }
+    expect(paddedCookieFields).toContain(
+      String.raw`headers="Cookie: [REDACTED]" note="host=\"checkout.example\"" status=504 padded example`,
+    );
+    expect(paddedCookieFields).toContain(
+      String.raw`headers="Cookie: [REDACTED]" status=504`,
+    );
+    expect(paddedCookieFields).toContain(
+      String.raw`headers="Cookie: [REDACTED]" note="host=\"checkout.example\"" status=504 empty value`,
+    );
+    expect(paddedCookieFields).toContain(
+      String.raw`Cookie: [REDACTED] note="host=\"checkout.example\"" status=504`,
+    );
+    const slotBoundaryFixtures = redactDaemonLogText(
+      [
+        String.raw`{\"msg\":\"authorization: OAuth fiveOauth\",\"hdr\":\"Bearer a b c d e \\\"slotFiveSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth commaOauth\",\"hdr\":\"Bearer a,b \\\"slotCommaSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth longOauth\",\"hdr\":\"Bearer ` +
+          'a '.repeat(200) +
+          String.raw`\\\"slotLongSecret\\\"\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth lowerOauth\",\"hdr\":\"bearer \\\"slotLowerSecret\\\"\"}`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'slotFiveSecret',
+      'slotCommaSecret',
+      'slotLongSecret',
+      'slotLowerSecret',
+    ]) {
+      expect(slotBoundaryFixtures).not.toContain(secret);
+    }
+    const m02Fixture = redactDaemonLogText(
+      String.raw`password="probeM02"foo=bar`,
+    );
+    expect(m02Fixture).not.toContain('probeM02');
+    expect(m02Fixture).toContain('foo=bar');
     const diagnosticQuotedFields = redactDaemonLogText(
       [
         'note="mentions authorization: Bearer x" message="benign message" status=200',

@@ -505,6 +505,12 @@ interface FieldQuoteSpan {
   close: number;
 }
 
+function closesValueAtFieldBoundary(line: string, index: number): boolean {
+  if (line[index - 1] !== '=') return false;
+  const next = line[index + 1];
+  return next === undefined || next === ' ' || next === '\t';
+}
+
 function collectFieldQuoteSpans(
   line: string,
   unescapedQuotes: number[],
@@ -516,7 +522,15 @@ function collectFieldQuoteSpans(
     const ch = line[index]!;
     const fieldOpener = isFieldQuoteOpener(line, index);
     if (open >= 0) {
-      if (fieldOpener) {
+      if (
+        ch === kind &&
+        fieldOpener &&
+        closesValueAtFieldBoundary(line, index)
+      ) {
+        spans.push({ open, close: index });
+        open = -1;
+        kind = '';
+      } else if (fieldOpener) {
         open = index;
         kind = ch;
       } else if (ch === kind) {
@@ -655,6 +669,12 @@ function findUnquotedCookieHeaderEnd(
       } else if (inKey && keyChars > 0) {
         keyPendingSpace = true;
       }
+      while (
+        i + 1 < line.length &&
+        (line[i + 1] === ' ' || line[i + 1] === '\t')
+      ) {
+        i += 1;
+      }
       i += 1;
       continue;
     }
@@ -791,9 +811,11 @@ function redactEscapedCookieHeaders(line: string): string {
       hasRawQuote = rawValue.includes('"') || rawValue.includes("'");
     }
     hasBackslash ??= line.includes('\\');
+    const endsWithEquals = quotedEnd >= 0 && line[headerEnd - 1] === '=';
     const shouldRedact =
       spacedKey ||
       hasRawQuote ||
+      endsWithEquals ||
       (hasBackslash && hasCookieEscapedQuote(line, end, headerEnd));
     if (!shouldRedact) {
       if (quotedEnd >= 0) {
@@ -910,10 +932,14 @@ function enclosingEscapedQuote(
     : null;
 }
 
-function isEscapedCredentialSlot(line: string, tokenStart: number): boolean {
-  const window = line.slice(Math.max(0, tokenStart - 256), tokenStart);
-  return /\b(?:Bearer|Basic|Token|Digest)[ \t]+(?:[^\s,;}\])]+[ \t]+){0,4}$/i.test(
-    window,
+function isEscapedCredentialSlot(
+  line: string,
+  segmentStart: number,
+  tokenStart: number,
+): boolean {
+  const slot = line.slice(segmentStart, tokenStart);
+  return /\b(?:Bearer|Basic|Token|Digest)[ \t]+(?:[^\s;})]+[ \t]+)*$/i.test(
+    slot,
   );
 }
 
@@ -929,6 +955,7 @@ function redactAuthorizationQuotedValues(line: string): string {
   let pendingClose = enclosingPlainQuote(line, prefix.index);
   let pendingCloseEscaped = enclosingEscapedQuote(line, prefix.index);
   let escapedFieldClosed = false;
+  let lastEscapedTokenEnd = scanStart;
   // Output is assembled from chunks: closing an escaped span truncates the
   // chunk array instead of rebuilding the accumulated string, so a line with
   // many escaped credentials stays linear rather than quadratic.
@@ -972,10 +999,12 @@ function redactAuthorizationQuotedValues(line: string): string {
         i = j;
         continue;
       }
+      const previousTokenEnd = lastEscapedTokenEnd;
+      lastEscapedTokenEnd = j;
       if (
         escapedFieldClosed &&
         openEscaped === null &&
-        !isEscapedCredentialSlot(line, i)
+        !isEscapedCredentialSlot(line, previousTokenEnd, i)
       ) {
         chunks.push(syn);
         i = j;
