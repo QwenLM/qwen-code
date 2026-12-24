@@ -39,10 +39,7 @@ export type CustomProviderAdapterKind =
   | 'anthropic-compatible'
   | 'gemini';
 
-export type CustomProviderAuthType =
-  | 'bearer'
-  | 'api-key'
-  | 'google-api-key';
+export type CustomProviderAuthType = 'bearer' | 'api-key' | 'google-api-key';
 
 export const CUSTOM_PROVIDER_THINKING_WIRE_MODES = [
   'enabled',
@@ -151,8 +148,8 @@ export interface CustomProviderModelRuntime {
   contextWindow: number;
   /** True when capacity is a fallback budget rather than declared model metadata. */
   contextWindowEstimated?: true;
-  /** Default output token count, not the model's hard capacity. */
-  maxOutputTokens: number;
+  /** Explicit model default, not its hard capacity. Absence defers to QCS/32000 at selection. */
+  maxOutputTokens?: number;
   /** True when capabilities were synthesized because no model metadata was declared. */
   implicit?: true;
   capabilities: CustomProviderModelCapabilities;
@@ -193,7 +190,7 @@ export interface CustomProviderModelDescriptor {
   contextWindow: number;
   /** True when capacity is a fallback budget rather than declared model metadata. */
   contextWindowEstimated?: true;
-  maxOutputTokens: number;
+  maxOutputTokens?: number;
   /** True when the descriptor uses conservative synthesized metadata. */
   implicit?: true;
   capabilities: CustomProviderModelCapabilities;

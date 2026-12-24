@@ -231,7 +231,7 @@ function buildTaskPrompt(
     '- You MUST only use content from the recent conversation history in your context plus the current managed memory files.',
     '- Do not inspect repository code, git history, or unrelated files.',
     `- Treat files under the top-level \`${AUTO_MEMORY_PINNED_DIRNAME}/\` directory in either managed memory root as protected read-only records. You may read them to avoid duplicates, but never modify, overwrite, rename, merge into, or delete them.`,
-    '- Prefer updating an existing writable memory file over creating a duplicate. Check both directories for an existing entry before creating a new one.',
+    '- Prefer updating an existing writable memory file in place over creating a duplicate or a dated/versioned sibling file (e.g., `project/*_YYYYMMDD.md`) when an ongoing initiative or decision advances. Check both directories for an existing entry before creating a new one.',
     '- When the user explicitly corrects a durable fact in a writable entry, update that entry before finishing.',
     '- Keep one durable memory per file under `user/`, `feedback/`, `project/`, or `reference/` inside the chosen directory.',
     '',

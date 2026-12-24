@@ -2007,8 +2007,8 @@ describe('Session', () => {
         expect(holdIds('shell')).toEqual(['background-shells']),
       );
 
-      // The prompt then fails with a plain provider error (not loop detection
-      // or a stop guard), which previously stranded the queued notification.
+      // The prompt then fails with a plain provider error (not loop detection),
+      // which previously stranded the queued notification.
       rejectPrompt(new Error('provider failed'));
       await expect(promptPromise).rejects.toThrow('provider failed');
 

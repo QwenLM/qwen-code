@@ -12,9 +12,10 @@ import {
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
-import type {
-  ManagedContextBoot,
-  ManagedContextInstallations,
+import {
+  isRuntimeSessionId,
+  type ManagedContextBoot,
+  type ManagedContextInstallations,
 } from './managed-context-envelope.js';
 import {
   MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
@@ -186,10 +187,15 @@ export class WorkspaceActivations {
                 (isMeasuredWorkspaceCapability(boot.capabilityDigest)
                   ? MEASURED_WORKSPACE_EXECUTION_PROFILE
                   : WORKSPACE_EXECUTION_PROFILE)) ||
-          binding === undefined ||
-          binding.contextConfigRef !== WORKSPACE_CONTEXT_CONFIG_REF ||
-          request['contextConfigRef'] !== binding.contextConfigRef ||
-          request['contextDigest'] !== computeManagedContextDigest(binding)
+          request['contextConfigRef'] !== WORKSPACE_CONTEXT_CONFIG_REF ||
+          // A worker that restarted in place no longer knows its Sessions, so
+          // one of them has nothing left to release here.
+          (binding === undefined
+            ? request['operation'] !== 'release' ||
+              executor.isConfined ||
+              !isRuntimeSessionId(request['sessionId'])
+            : binding.contextConfigRef !== WORKSPACE_CONTEXT_CONFIG_REF ||
+              request['contextDigest'] !== computeManagedContextDigest(binding))
         ) {
           res.status(409).json({ code: 'managed_activation_conflict' });
           return;

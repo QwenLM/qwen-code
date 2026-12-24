@@ -1379,6 +1379,30 @@ describe('getReasoningEffortsForConfig', () => {
       expect(generation.reasoning).toEqual(reasoning);
     },
   );
+
+  it.each([
+    ['low', 'low'],
+    ['medium', 'high'],
+    ['xhigh', 'high'],
+    ['max', 'max'],
+  ] as const)(
+    'normalizes %s to %s in getReasoningEffortForDisplay for DeepSeek Anthropic proxies',
+    (effort, expected) => {
+      const generation: ContentGeneratorConfig = {
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://idealab.alibaba-inc.com/api/anthropic',
+        reasoning: { effort },
+      };
+      const config = {
+        getModel: () => generation.model,
+        getAuthType: () => AuthType.USE_ANTHROPIC,
+        getContentGeneratorConfig: () => generation,
+        getReasoningEffort: () => effort,
+      } as unknown as Config;
+      expect(getReasoningEffortForDisplay(config)).toBe(expected);
+    },
+  );
   it('uses the account declaration and exposes budget descriptions in protocol previews', () => {
     const thinkingStrength = [
       { level: 'xhigh' as const, budget_tokens: 32768 },

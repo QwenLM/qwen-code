@@ -64,6 +64,11 @@ import {
   compareActiveThenTerminal,
   entryId,
 } from '../../hooks/useBackgroundTaskView.js';
+import {
+  videoDiagnostic,
+  videoOperationLabel,
+  videoOutputLabel,
+} from '../../utils/video-task-labels.js';
 import { localizeToolDisplayName, t } from '../../../i18n/index.js';
 import {
   ancestorChain,
@@ -265,7 +270,7 @@ function rowLabel(entry: DialogEntry, userBlocking: boolean): string {
       return `[workflow] ${label}${phase}${counts}${approval}`;
     }
     case 'video':
-      return `[video] ${entry.operation} · ${entry.phase} · ${entry.taskId}`;
+      return `[${t('video')}] ${videoOperationLabel(entry.operation)} · ${t(entry.phase)} · ${entry.taskId}`;
     case 'dream':
       return formatDreamRowLabel(entry);
     default: {
@@ -503,11 +508,14 @@ const DetailBody: React.FC<{
           <Text>{rowLabel(entry, false)}</Text>
           {entry.outputs.map((item) => (
             <Text key={item.role}>
-              {item.role} · {item.workspacePath ?? item.state}
+              {videoOutputLabel(item.role)} ·{' '}
+              {item.workspacePath ?? t(item.state)}
             </Text>
           ))}
           {entry.error && (
-            <Text>{sanitizeMultilineForDisplay(entry.error)}</Text>
+            <Text>
+              {sanitizeMultilineForDisplay(videoDiagnostic(entry.error))}
+            </Text>
           )}
           {entry.canRetry && <Text>/tasks retry {entry.taskId}</Text>}
         </Box>
