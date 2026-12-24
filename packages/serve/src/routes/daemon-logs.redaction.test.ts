@@ -587,6 +587,11 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Basic\t\"Zq9EscTabBasicSecret\"}`,
         String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\t\\\"Zq9EscTabRun3Secret\\\"\"}`,
         String.raw`raw="{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\\t\\\"Zq9DoubleEscTabSecret\\\"\"}" upstream rejected`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\n\"Zq9EscNSecret\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\r\"Zq9EscRSecret\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\f\"Zq9EscFSecret\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\t\t\"Zq9TwoEscSecret\"}`,
+        String.raw`{\"msg\":\"authorization: OAuth o\",\"hdr\":\"Bearer\\t\\t\\\"Zq9DblTwoEscSecret\\\"\"}`,
       ].join('\n'),
     );
     for (const secret of [
@@ -602,9 +607,31 @@ describe('daemon log redaction escape boundaries', () => {
       'Zq9EscTabBasicSecret',
       'Zq9EscTabRun3Secret',
       'Zq9DoubleEscTabSecret',
+      'Zq9EscNSecret',
+      'Zq9EscRSecret',
+      'Zq9EscFSecret',
+      'Zq9TwoEscSecret',
+      'Zq9DblTwoEscSecret',
     ]) {
       expect(slotBoundaryFixtures).not.toContain(secret);
     }
+    const literalBackslash = '\\';
+    const literalBackslashLine =
+      '{\\"msg\\":\\"authorization: OAuth o\\",\\"hdr\\":\\"Bearer' +
+      literalBackslash +
+      literalBackslash +
+      't \\"' +
+      'Zq9LiteralSecret' +
+      '\\"\\"}';
+    const literalBackslashOut = redactDaemonLogText(literalBackslashLine);
+    expect(literalBackslashOut).toContain(
+      'Bearer' +
+        literalBackslash +
+        literalBackslash +
+        't \\"' +
+        'Zq9LiteralSecret' +
+        '\\"\\"}',
+    );
     const cookieWhitespaceSemi =
       'Cookie: sid=fixture' + ' '.repeat(131072) + 'x=1; y=2';
     const cookieWhitespaceSemiStart = performance.now();
