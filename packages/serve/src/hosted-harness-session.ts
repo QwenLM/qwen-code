@@ -474,6 +474,7 @@ export function registerHostedHarnessSessionRoutes(
             releasing.delete(sessionId);
           }
         },
+        { shouldStop: () => ownershipDrainStopped },
       );
       if (instance?.snapshot().state === 'DRAINED' && ownershipDrainTimer) {
         clearInterval(ownershipDrainTimer);

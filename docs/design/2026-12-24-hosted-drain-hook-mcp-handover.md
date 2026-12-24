@@ -86,7 +86,6 @@ In the prototype, with one owner taking 2 s to close, a second Session was hande
 - **A Broker outage during a drain.** Owners cannot be closed, so the process waits for the drain limit. That is today's behavior for every Hook and MCP Session.
 - **More Broker load at the start of a drain.** At most eight Sessions close at a time per Harness.
 - **The next message pays for a new Hook acquisition.** It was about 230 ms (p50) on the preview environment in an earlier measurement, against today's wait for the drain and the lease.
-- **A message right after the exit can still wait about 30 s.** The control plane keeps the last long poll of the exited process open and lets it take claims until 2 s after that poll arrived. A claim taken this way waits out its 30 s reservation before the next Harness gets it. This already happens to Sessions without Hooks; Sessions with Hooks or MCP servers now meet it too, instead of the longer wait for the drain and the lease. It needs its own change to the work poll.
 - **Rollback.** Reverting the change restores the old behavior. A Session that was handed over is an ordinary sealed Session and opens on either version.
 
 ## 5. Validation
@@ -100,7 +99,7 @@ In the prototype, with one owner taking 2 s to close, a second Session was hande
 - When only the placement release fails, it is repeated with the same request and the owner is not closed again.
 - While one owner is still closing, another idle Session is released, and so is one whose work settles only during that time.
 
-`sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql` in `HostedHookMessageDisplayReloadIT` uses real processes: MySQL, the packaged Harness, a durable Worker and a command Hook. After a Turn that ran the Hook, a second Harness starts and the first one receives SIGTERM. The first process must exit well before its drain limit with the placement `RELEASED`, and the next message must be answered by the second Harness with its Hook run once. The test sends that message 3 s after the exit, past the window described in section 4.
+`sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql` in `HostedHookMessageDisplayReloadIT` uses real processes: MySQL, the packaged Harness, a durable Worker and a command Hook. After a Turn that ran the Hook, a second Harness starts and the first one receives SIGTERM. The first process must exit well before its drain limit with the placement `RELEASED`, and the next message must be answered by the second Harness with its Hook run once. The test sends that message right after the exit.
 
 The same fixture with the default 60 s writer lease, one run each on one Linux host:
 
@@ -110,6 +109,8 @@ The same fixture with the default 60 s writer lease, one run each on one Linux h
 | Placement at exit                                    | `ACTIVE` | `RELEASED` |
 | Message sent at exit, to a completed Turn            | 57.2 s   | 32.3 s     |
 | Message sent 3 s after the exit, to a completed Turn | not run  | 0.6 s      |
+
+The 32.3 s came from the exited process's last long poll, which could still take the Session. Section 10 of [the claim design](2026-12-14-managed-harness-fresh-poll-claims.md) removes that wait.
 
 A run on the preview environment is not part of this change.
 

@@ -689,12 +689,18 @@ const DaemonSessionTranscriptViewport = forwardRef<
       <div
         className="flex min-h-0 min-w-0 flex-1 flex-col"
         onWheelCapture={(event) => {
+          if (!event.nativeEvent.composedPath().includes(event.currentTarget))
+            return;
           handleScrollIntent();
           if (event.deltaY) loadAtEdge(event.deltaY < 0 ? 'older' : 'newer');
         }}
-        onPointerDownCapture={handleScrollIntent}
+        onPointerDownCapture={(event) => {
+          if (event.nativeEvent.composedPath().includes(event.currentTarget))
+            handleScrollIntent();
+        }}
         onKeyDownCapture={(event) => {
           if (
+            event.nativeEvent.composedPath().includes(event.currentTarget) &&
             [
               'ArrowUp',
               'ArrowDown',

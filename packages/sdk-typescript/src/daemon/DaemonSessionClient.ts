@@ -1152,8 +1152,14 @@ export class DaemonSessionClient {
     return this.client.heartbeat(this.sessionId, this.clientId);
   }
 
-  listSources(): Promise<SessionSourcesResult> {
-    return this.client.listSessionSources(this.sessionId, this.clientId);
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult> {
+    return this.client.listSessionSources(
+      this.sessionId,
+      this.clientId,
+      options,
+    );
   }
 
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult> {

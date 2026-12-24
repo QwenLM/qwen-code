@@ -442,6 +442,7 @@ export function registerDaemonLinkRoutes(
       countSseStream('daemonLink', req, res);
 
       let accepted = false;
+      let dispatched = false;
       let ended = false;
       let streamClosed = false;
       let resultWritten = launch.completion === 'sent';
@@ -532,6 +533,11 @@ export function registerDaemonLinkRoutes(
           signal: new AbortController().signal,
           reserve: () => () => {},
           reserveFirstTurn: () => () => {},
+          dispatched() {
+            if (launch.completion !== 'first-turn') return;
+            dispatched = true;
+            if (accepted) emit('dispatched', {});
+          },
           started(task: { id: string; sessionId: string }) {
             accepted = true;
             res.status(200);
@@ -545,6 +551,7 @@ export function registerDaemonLinkRoutes(
               workspaceCwd: target.workspaceCwd,
               workspaceGeneration: target.workspaceGeneration,
             });
+            if (dispatched) emit('dispatched', {});
             if (ended || streamClosed) return;
             keepalive = setInterval(() => {
               if (!streamIsAuthorized()) return;
