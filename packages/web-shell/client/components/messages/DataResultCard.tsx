@@ -57,6 +57,7 @@ function selectedTableTsv(
   let minColumn = Number.POSITIVE_INFINITY;
   let maxColumn = -1;
   for (const row of Array.from(table.rows)) {
+    if (row.hasAttribute('data-result-empty')) continue;
     const rowValues = new Map<number, string>();
     Array.from(row.cells).forEach((cell, column) => {
       if (!range.intersectsNode(cell)) return;
@@ -278,7 +279,7 @@ export function DataResultCard({
             </thead>
             <tbody>
               {values.length === 0 && (
-                <tr>
+                <tr data-result-empty>
                   <td
                     colSpan={headers.length}
                     className="p-3 text-center text-muted-foreground"

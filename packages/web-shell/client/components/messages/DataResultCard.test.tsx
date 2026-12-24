@@ -481,6 +481,36 @@ it('distinguishes zero from unknown, and never recovers SQL from inputs', () => 
   }
 });
 
+it('copies only the headings when the empty result table is selected', async () => {
+  const text =
+    'data-result/v1 ' +
+    JSON.stringify({
+      columns: data.columns,
+      rows: [],
+      truncated: false,
+      totalRows: 0,
+    });
+  render(replay(text));
+  expect(host.querySelector('tbody td')?.textContent).toBe('No rows to show');
+  await click('Copy rows');
+  expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+    'label\titems',
+  );
+  const table = host.querySelector('table')!;
+  const range = document.createRange();
+  range.selectNodeContents(table);
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const setData = vi.fn();
+  const event = new Event('copy', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', { value: { setData } });
+  table.querySelector('thead th')!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(setData).toHaveBeenCalledExactlyOnceWith('text/plain', 'label\titems');
+  selection.removeAllRanges();
+});
+
 it('resets view and ignores old clipboard completion on owner and result changes', async () => {
   const old = replay(wire);
   render(old);

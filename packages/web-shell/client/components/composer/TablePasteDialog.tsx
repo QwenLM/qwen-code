@@ -8,6 +8,7 @@ import {
   shouldFoldPastedText,
   type TablePaste,
 } from '../../utils/largePaste';
+import { sanitizeControlChars } from '../messages/toolFormatting';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -126,7 +127,7 @@ export function TablePasteDialog({
                         className="max-w-36 truncate whitespace-pre"
                         dir="auto"
                       >
-                        {cell}
+                        {sanitizeControlChars(cell)}
                       </div>
                     </td>
                   ))}

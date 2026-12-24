@@ -171,6 +171,16 @@ describe.each([false, true])('table paste (touch=%s)', (touch) => {
       })),
     ]);
   });
+  it('escapes control and bidi characters in the preview only', () => {
+    mount(touch);
+    const spoofed = 'Name\tFile\nAlice\t\u202etxt.exe';
+    expect(paste(spoofed).defaultPrevented).toBe(true);
+    expect(dialog()?.textContent).toContain('\\u202etxt.exe');
+    expect(dialog()?.textContent).not.toContain('\u202e');
+    choose('table');
+    act(() => ref.current!.submit());
+    expect(onSubmit.mock.calls[0]![2]![0]!.text).toBe(spoofed);
+  });
   it('cancels on Escape and can paste inline with editor newlines at the original caret', async () => {
     mount(touch);
     act(() => ref.current!.setText('abc'));
