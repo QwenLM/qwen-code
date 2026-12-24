@@ -6,6 +6,7 @@
 
 import { lstat, opendir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { readEvictedShellTaskFromDisk } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -177,7 +178,7 @@ export async function reportInterruptedShells(
         content: { type: 'text', text: displayText },
         _meta: {
           source: 'background_task_completed',
-          qwenDiscreteMessage: true,
+          [META_KEYS.discreteMessage]: true,
           backgroundTask,
         },
       });
