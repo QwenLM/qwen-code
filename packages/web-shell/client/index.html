@@ -25,7 +25,11 @@
       whatever daemon origin serves this page — never hard-coded.
       The manifest itself is served by the daemon's static handler at /manifest.webmanifest.
     -->
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link
+      rel="manifest"
+      href="/manifest.webmanifest"
+      crossorigin="use-credentials"
+    />
     <!--
       iOS Add-to-Home-Screen reads the apple-* tags, not the manifest (outside
       the EU-only iOS 17.4+ install path): without the icon link the home-screen
