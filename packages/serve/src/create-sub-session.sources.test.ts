@@ -194,6 +194,51 @@ describe('sub-session sources', () => {
     expect((await launch).stopReason).toBe('shutdown');
   });
 
+  it.each(['confirmed', 'failed'] as const)(
+    'waits for the initial local sent prompt write before recording a source (%s write)',
+    async (outcome) => {
+      let dispatch!: () => void;
+      const queued = new Promise<void>((resolve) => {
+        dispatch = resolve;
+      });
+      const fake = makeFakeBridge({
+        beforeQueuedDispatch: () => queued,
+        beforePromptDispatch() {
+          if (outcome === 'failed') throw new Error('ACP write failed');
+        },
+        blockAfterEvents: true,
+      });
+      const sendPrompt = vi.spyOn(fake.bridge, 'sendPrompt');
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+      });
+      try {
+        const { sessionId } = await launcher.launch({
+          callerSessionId: 'caller',
+          completion: 'sent',
+          prompt: 'review',
+        });
+        expect(sendPrompt).toHaveBeenCalledOnce();
+        expect(fake.registerSessionSource).not.toHaveBeenCalled();
+        dispatch();
+        if (outcome === 'failed') {
+          await expect(sendPrompt.mock.results[0]?.value).rejects.toThrow(
+            'ACP write failed',
+          );
+          expect(fake.prompts).toHaveLength(0);
+          expect(fake.registerSessionSource).not.toHaveBeenCalled();
+        } else {
+          await vi.waitFor(() => expectLocalSource(fake, WS, sessionId));
+          expect(fake.prompts).toHaveLength(1);
+        }
+      } finally {
+        dispatch();
+        await launcher.stop();
+      }
+    },
+  );
+
   it('registers a named tool launch on the parent without copying the prompt', async () => {
     const fake = makeFakeBridge();
     const launcher = createSubSessionLauncher({

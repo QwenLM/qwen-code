@@ -3034,10 +3034,11 @@ export function createSubSessionLauncher(
         promptAdmission = new Promise<void>((resolve) => {
           markPromptAdmitted = resolve;
         });
-        // Admission can precede a failed write or a long wait in the queue.
-        if (info.completion === 'first-turn') {
-          onPromptDispatched = () => registerSource(sessionId);
-        }
+        const scheduled = isScheduledTaskRunSource(info);
+        const freshSource = !reusing && !scheduled && !isolatedWorkspace;
+        // Only sent follow-ups register on admission, before the prompt is written.
+        if (info.completion === 'first-turn' || freshSource)
+          onPromptDispatched ??= () => registerSource(sessionId);
         const onPromptAdmitted = () => {
           if (promptAdmitted) return;
           promptAdmitted = true;
@@ -3045,7 +3046,6 @@ export function createSubSessionLauncher(
           if (!onPromptDispatched) registerSource(sessionId);
         };
         // A scheduled run's caller is not who sent it.
-        const scheduled = isScheduledTaskRunSource(info);
         const source = scheduled
           ? undefined
           : remote
