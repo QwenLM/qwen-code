@@ -13,11 +13,14 @@ import request from 'supertest';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
   resetHomeEnvBootstrapForTesting,
 } from '@qwen-code/settings/config/settings.js';
 import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
 import { registerWorkspaceQualifiedVoiceRoutes } from './workspace-voice.js';
+import { registerWorkspaceQualifiedSettingsRoutes } from './workspace-settings.js';
+import { createVoiceWsConnectionHandler } from '../voice/voice-ws.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -67,6 +70,7 @@ async function createApp(
       workspace: string,
       writes: WorkspaceSettingsWrites,
       assertGenerationOpen?: () => void,
+      snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
     ) => Promise<void>;
   } = {},
 ): Promise<{
@@ -92,10 +96,17 @@ async function createApp(
   process.env['QWEN_HOME'] = home;
   resetHomeEnvBootstrapForTesting();
 
-  const primary = runtime('primary-id', primaryCwd, { primary: true });
+  const primary = runtime('primary-id', primaryCwd, {
+    primary: true,
+    effectiveEnv: { QWEN_HOME: home, HOME: home },
+  });
   const secondary = runtime('secondary-id', secondaryCwd, {
     envMode: opts.secondaryEnvMode,
-    effectiveEnv: { SECONDARY_VOICE_KEY: 'secondary-secret' },
+    effectiveEnv: {
+      QWEN_HOME: home,
+      HOME: home,
+      SECONDARY_VOICE_KEY: 'secondary-secret',
+    },
   });
   const untrusted = runtime('untrusted-id', untrustedCwd, { trusted: false });
   const registry = createWorkspaceRegistry([primary, secondary, untrusted]);
@@ -556,5 +567,185 @@ describe('workspace-qualified Voice routes', () => {
     expect(
       secondary.bridge.publishWorkspaceEvent as ReturnType<typeof vi.fn>,
     ).not.toHaveBeenCalled();
+  });
+
+  it('uses the runtime environment for placeholder voice models across settings, status and voice ws ready', async () => {
+    const { app, secondary, registry, invalidateServeFeaturesCache } =
+      await createApp();
+    const home = path.dirname(secondary.workspaceCwd);
+    const env = {
+      QWEN_HOME: home,
+      DICTATION_MODEL: 'qwen3-asr-flash',
+      DASHSCOPE_API_KEY: 'sk-test',
+    };
+    (
+      secondary.env as { effectiveEnv: Readonly<Record<string, string>> }
+    ).effectiveEnv = env;
+    await Promise.all([
+      fsp.writeFile(
+        path.join(home, 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              {
+                id: 'qwen3-asr-flash',
+                baseUrl: 'https://dashscope.example/v1',
+                envKey: 'DASHSCOPE_API_KEY',
+              },
+            ],
+          },
+        }),
+      ),
+      fsp.mkdir(path.join(secondary.workspaceCwd, '.qwen'), {
+        recursive: true,
+      }),
+    ]);
+    await fsp.writeFile(
+      path.join(secondary.workspaceCwd, '.qwen', 'settings.json'),
+      JSON.stringify({
+        voiceModel: '${DICTATION_MODEL}',
+        general: { voice: { enabled: true } },
+      }),
+    );
+
+    const settingsApp = express();
+    settingsApp.use(express.json());
+    registerWorkspaceQualifiedSettingsRoutes(settingsApp, {
+      workspaceRegistry: registry,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+      persistSetting: vi.fn(),
+      invalidateServeFeaturesCache,
+    });
+    const settingsRes = await request(settingsApp).get(
+      '/workspaces/secondary-id/settings',
+    );
+    expect(settingsRes.status).toBe(200);
+    expect(
+      settingsRes.body.settings.find(
+        (setting: { key: string }) => setting.key === 'voiceModel',
+      )?.values.effective,
+    ).toBe('qwen3-asr-flash');
+
+    const statusRes = await request(app).get(
+      '/workspaces/secondary-id/voice?includeModels=false',
+    );
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body).toMatchObject({
+      enabled: true,
+      voiceModel: 'qwen3-asr-flash',
+    });
+
+    const frames: string[] = [];
+    const handlers: Record<string, Array<(arg: Buffer) => void>> = {};
+    const ws = {
+      OPEN: 1,
+      readyState: 1,
+      on(event: string, cb: (arg: Buffer) => void) {
+        (handlers[event] ??= []).push(cb);
+        return ws;
+      },
+      send(data: string | Uint8Array) {
+        frames.push(typeof data === 'string' ? data : 'binary');
+      },
+      close() {
+        ws.readyState = 3;
+      },
+    };
+    createVoiceWsConnectionHandler(secondary.workspaceCwd, {
+      env,
+      isWorkspaceTrusted: () => true,
+    })(ws as never, {} as never);
+    handlers['message']?.forEach((cb) =>
+      cb(Buffer.from(JSON.stringify({ type: 'start' }))),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      frames
+        .map((frame) => JSON.parse(frame) as Record<string, unknown>)
+        .find((frame) => frame['type'] === 'ready'),
+    ).toMatchObject({ streaming: false, model: 'qwen3-asr-flash' });
+  });
+
+  it('keeps the resolved placeholder model on repeated disable and mode updates', async () => {
+    const committed: unknown[][] = [];
+    const persistSettings = vi.fn(
+      async (
+        workspace: string,
+        requestedWrites: WorkspaceSettingsWrites,
+        assertGenerationOpen?: () => void,
+        snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
+      ) => {
+        assertGenerationOpen?.();
+        const fresh = snapshotEnvironment
+          ? readSettingsSnapshot(workspace, {
+              environment: snapshotEnvironment,
+              workspaceTrusted: true,
+              tolerateUnsupportedVersion: true,
+            })
+          : loadSettings(workspace, {
+              skipLoadEnvironment: true,
+              workspaceTrusted: true,
+            });
+        const resolved =
+          typeof requestedWrites === 'function'
+            ? requestedWrites(fresh)
+            : requestedWrites;
+        if (resolved.length > 0) {
+          committed.push(resolved);
+          fresh.setValues(resolved, undefined, assertGenerationOpen);
+        }
+      },
+    );
+    const { app, secondary } = await createApp({ persistSettings });
+    const home = path.dirname(secondary.workspaceCwd);
+    const env = {
+      QWEN_HOME: home,
+      HOME: home,
+      DICTATION_MODEL: 'qwen3-asr-flash',
+      DASHSCOPE_API_KEY: 'sk-test',
+    };
+    (
+      secondary.env as { effectiveEnv: Readonly<Record<string, string>> }
+    ).effectiveEnv = env;
+    await Promise.all([
+      fsp.writeFile(
+        path.join(home, 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              {
+                id: 'qwen3-asr-flash',
+                baseUrl: 'https://dashscope.example/v1',
+                envKey: 'DASHSCOPE_API_KEY',
+              },
+            ],
+          },
+        }),
+      ),
+      fsp.mkdir(path.join(secondary.workspaceCwd, '.qwen'), {
+        recursive: true,
+      }),
+    ]);
+    await fsp.writeFile(
+      path.join(secondary.workspaceCwd, '.qwen', 'settings.json'),
+      JSON.stringify({
+        voiceModel: '${DICTATION_MODEL}',
+        general: { voice: { enabled: true, mode: 'hold' } },
+      }),
+    );
+    const post = (body: Record<string, unknown>) =>
+      request(app).post('/workspaces/secondary-id/voice').send(body);
+
+    const mode = await post({ mode: 'tap' });
+    expect(mode.status).toBe(200);
+    expect(mode.body.voiceModel).toBe('qwen3-asr-flash');
+    const first = await post({ enabled: false });
+    expect(first.status).toBe(200);
+    expect(first.body.voiceModel).toBe('qwen3-asr-flash');
+    const second = await post({ enabled: false });
+    expect(second.status).toBe(200);
+    expect(second.body.voiceModel).toBe('qwen3-asr-flash');
+    expect(committed).toHaveLength(2);
   });
 });
