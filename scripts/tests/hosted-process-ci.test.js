@@ -1779,12 +1779,14 @@ describe('Hosted real-process gates', () => {
   // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
   // one macOS host), bringing it to 11820s. HostedExternalWorkerRestartIT
   // reserves 120s for its three cases, bringing it to 11940s: CI measured 40s
-  // for two, and the third took ~60s on one macOS host. The largest ceiling (900s) plus that healthy sum still fits
-  // the fork. A larger ceiling lets failsafe kill the fork mid-run, and the
-  // classes left unrun never report, failing the gate undiagnosably (#13780).
+  // for two, and the third took ~60s on one macOS host. The FG13f drain
+  // handover case adds 17s (2x its measured 8.4s), bringing it to 11957s. The
+  // largest ceiling (900s) plus that healthy sum still fits the fork. A larger
+  // ceiling lets failsafe kill the fork mid-run, and the classes left unrun
+  // never report, failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11940;
+  const hostedForkHealthySeconds = 11957;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
