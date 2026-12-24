@@ -45,6 +45,8 @@ import { applyReadHeaders } from './workspace-file-read.js';
 import {
   envFingerprintForGh,
   isRuntimeCommitAllowed,
+  repositoryScopeStillCurrent,
+  resolveWorkspacePrRepositoryScope,
   sendJsonWithWeakEtag,
 } from './workspace-github-prs.js';
 
@@ -626,7 +628,13 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
       const abortScope = createRequestAbortScope(res);
       try {
         const env = runtime.env.effectiveEnv ?? {};
-        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprintForGh(env)}`;
+        const repoScope = await resolveWorkspacePrRepositoryScope(
+          cwd,
+          repo,
+          runtime.env.effectiveEnv,
+        );
+        if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprintForGh(env)}\u0000${repoScope ?? ''}`;
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
         const outcome = await cache.getOrLoad(
@@ -634,15 +642,28 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
           repo,
           prNumber,
           before,
-          (signal) =>
-            fetchWorkspaceDiscussion(cwd, prNumber, {
+          async (signal) => {
+            const fetched = await fetchWorkspaceDiscussion(cwd, prNumber, {
               isResolvedHostAllowed: (host) =>
                 isAllowedHost(host, cwd, runtime.env.effectiveEnv),
               ...(repo !== undefined ? { repo } : {}),
               ...(before !== undefined ? { before } : {}),
               env,
               signal,
-            }),
+            });
+            if (fetched.kind !== 'ok') return fetched;
+            if (
+              repo === undefined &&
+              !(await repositoryScopeStillCurrent(
+                cwd,
+                repoScope,
+                runtime.env.effectiveEnv,
+              ))
+            ) {
+              throw new Error('The repository changed during the request.');
+            }
+            return fetched;
+          },
           { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {

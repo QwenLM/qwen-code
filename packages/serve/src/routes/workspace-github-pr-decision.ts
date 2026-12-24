@@ -40,6 +40,8 @@ import {
   automationReportsMatchDecisionHead,
   envFingerprintForGh,
   isRuntimeCommitAllowed,
+  repositoryScopeStillCurrent,
+  resolveWorkspacePrRepositoryScope,
   runtimeScopeKey,
   sanitizeGitHubPrErrorMessage,
   sendJsonWithWeakEtag,
@@ -585,7 +587,19 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         }
         const env = runtime.env.effectiveEnv ?? {};
         const envFingerprint = envFingerprintForGh(env);
-        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprint}`;
+        const repoScope = await resolveWorkspacePrRepositoryScope(
+          cwd,
+          repo,
+          runtime.env.effectiveEnv,
+        );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
+        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprint}\u0000${repoScope ?? ''}`;
         const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
@@ -654,7 +668,18 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               env,
               signal,
             });
-            if (fetched.kind !== 'ok' || !deps.fetchAutomationReports) {
+            if (fetched.kind !== 'ok') return fetched;
+            if (
+              repo === undefined &&
+              !(await repositoryScopeStillCurrent(
+                cwd,
+                repoScope,
+                runtime.env.effectiveEnv,
+              ))
+            ) {
+              throw new Error('The repository changed during the request.');
+            }
+            if (!deps.fetchAutomationReports) {
               return fetched;
             }
             const result: FetchGitHubPullRequestDecisionResult = {

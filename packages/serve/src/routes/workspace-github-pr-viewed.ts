@@ -38,7 +38,10 @@ import {
   mapActionFailureToHttp,
   sendActionError,
 } from './session-pr-actions-route.js';
-import { resolveWorkspacePrRepositoryScope } from './workspace-github-prs.js';
+import {
+  repositoryScopeStillCurrent,
+  resolveWorkspacePrRepositoryScope,
+} from './workspace-github-prs.js';
 
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
   'workspace_github_pr_viewed_files' as const;
@@ -173,6 +176,10 @@ export interface WorkspaceGitHubPrViewedRouteDeps {
   sendBridgeError: SendBridgeError;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   prNodeIdCache?: PrNodeIdCache;
+  latestFilesRepoScope?: (
+    cwd: string,
+    prNumber: number,
+  ) => { repoScope: string | undefined } | undefined;
   onPrViewedMutated?: (workspaceCwd: string, prNumber: number) => void;
   resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
   resolvePrNodeId?: typeof fetchGitHubPullRequestNodeId;
@@ -439,6 +446,19 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         env,
       );
       if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+      if (canonicalRepo === undefined) {
+        const latestRead = deps.latestFilesRepoScope?.(cwd, prNumber);
+        if (latestRead !== undefined && latestRead.repoScope !== repoScope) {
+          sendActionError(res, {
+            status: 409,
+            code: 'github_action_failed',
+            message:
+              'The workspace repository changed since the files were loaded. Reload the pull request and try again.',
+            retryable: true,
+          });
+          return;
+        }
+      }
 
       const resolveFreshPrUrl = async (): Promise<
         { ok: true; url: string; host: string } | { ok: false; handled: true }
@@ -482,6 +502,19 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           });
           return { ok: false, handled: true };
         }
+        if (
+          canonicalRepo === undefined &&
+          !(await repositoryScopeStillCurrent(cwd, repoScope, env))
+        ) {
+          sendActionError(res, {
+            status: 409,
+            code: 'github_action_failed',
+            message:
+              'The target repository changed during the request. Reload the pull request and try again.',
+            retryable: true,
+          });
+          return { ok: false, handled: true };
+        }
         const hostAllowed = await isAllowedHost(target.host, cwd, env);
         if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) {
           return { ok: false, handled: true };
@@ -503,7 +536,14 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         let targetHost: string | undefined;
         let result: Awaited<ReturnType<typeof setFileViewedState>> | undefined;
 
-        const cached = prNodeIdCache.get(rootKey, envFp, repoScope, prNumber);
+        let cached = prNodeIdCache.get(rootKey, envFp, repoScope, prNumber);
+        if (cached !== undefined) {
+          const cachedTarget = parseGitHubPullRequestTarget(cached.url);
+          if (!cachedTarget || cachedTarget.number !== prNumber) {
+            prNodeIdCache.delete(rootKey, envFp, repoScope, prNumber);
+            cached = undefined;
+          }
+        }
         if (cached !== undefined) {
           const cachedHostAllowed = await isAllowedHost(cached.host, cwd, env);
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
@@ -578,7 +618,15 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           return;
         }
 
-        if (targetUrl && targetHost) {
+        const target = targetUrl
+          ? parseGitHubPullRequestTarget(targetUrl)
+          : undefined;
+        if (
+          targetUrl &&
+          targetHost &&
+          target !== undefined &&
+          target.number === prNumber
+        ) {
           prNodeIdCache.set(rootKey, envFp, repoScope, prNumber, {
             url: targetUrl,
             host: targetHost,

@@ -10,7 +10,10 @@ import * as path from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
-import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import {
+  parseGitHubPullRequestTarget,
+  type GitHubPullRequestTarget,
+} from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
 import { resolveLocalGitHubRepoFromConfig } from '@qwen-code/qwen-code-core/utils/github-pr-local-repo.js';
 import {
   fetchWorkspaceGitHubPullRequestViewedFiles,
@@ -274,12 +277,75 @@ export async function resolveWorkspacePrRepositoryScope(
   repo: string | undefined,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): Promise<string | undefined> {
-  if (repo !== undefined) return repo;
+  if (repo !== undefined) return `explicit:${repo}`;
   const local = await resolveLocalGitHubRepoFromConfig(cwd, env);
   if (local) {
-    return `${canonicalGhRepoHost(local.host)}/${local.owner}/${local.repo}`;
+    return inferredRepoScope(local.host, local.owner, local.repo);
   }
   return hasHiddenGitConfig(cwd) ? `unresolved:${randomUUID()}` : undefined;
+}
+
+function inferredRepoScope(host: string, owner: string, repo: string): string {
+  return `inferred:${canonicalGhRepoHost(host)}/${owner.toLowerCase()}/${repo.toLowerCase()}`;
+}
+
+export function repositoryScopeForTarget(
+  target: Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo'>,
+): string {
+  return inferredRepoScope(target.host, target.owner, target.repo);
+}
+
+function explicitSelectorMatchesTarget(
+  selector: string,
+  target: Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo'>,
+): boolean {
+  const parts = selector.split('/');
+  const owner = target.owner.toLowerCase();
+  const repo = target.repo.toLowerCase();
+  if (parts.length === 2) {
+    return (
+      parts[0]!.toLowerCase() === owner && parts[1]!.toLowerCase() === repo
+    );
+  }
+  if (parts.length === 3) {
+    return (
+      canonicalGhRepoHost(parts[0]!) === canonicalGhRepoHost(target.host) &&
+      parts[1]!.toLowerCase() === owner &&
+      parts[2]!.toLowerCase() === repo
+    );
+  }
+  return false;
+}
+
+export function repositoryScopeMatchesTarget(
+  scope: string | undefined,
+  target: Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo'>,
+): boolean {
+  if (scope === undefined || scope.startsWith('unresolved:')) return true;
+  if (scope.startsWith('inferred:')) {
+    return scope === repositoryScopeForTarget(target);
+  }
+  if (scope.startsWith('explicit:')) {
+    return explicitSelectorMatchesTarget(
+      scope.slice('explicit:'.length),
+      target,
+    );
+  }
+  return false;
+}
+
+export async function repositoryScopeStillCurrent(
+  cwd: string,
+  expectedScope: string | undefined,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<boolean> {
+  if (expectedScope === undefined || !expectedScope.startsWith('inferred:')) {
+    return true;
+  }
+  return (
+    (await resolveWorkspacePrRepositoryScope(cwd, undefined, env)) ===
+    expectedScope
+  );
 }
 
 function hasHiddenGitConfig(cwd: string): boolean {
@@ -461,6 +527,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
 ): {
   invalidatePrsCache: (cwd: string, prNumber?: number) => void;
   invalidatePrFiles: (cwd: string, prNumber?: number) => void;
+  latestFilesRepoScope: (
+    cwd: string,
+    prNumber: number,
+  ) => { repoScope: string | undefined } | undefined;
 } {
   const ttlMs = Math.max(0, deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
   const staleTtlMs = Math.max(
@@ -522,8 +592,9 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   const resolvePrCacheEntryKey = (
     runtime: WorkspaceRuntime,
     query: ParsedPrListQuery,
+    repoScope: string | undefined,
   ): string =>
-    `${resolvePrCacheKey(runtime.workspaceCwd)}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
+    `${resolvePrCacheKey(runtime.workspaceCwd)}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${repoScope ?? ''}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
 
   const entryRuntimeUsable = (runtime: WorkspaceRuntime): boolean =>
     isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
@@ -657,6 +728,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     workspaceCwd: string,
     query: ParsedPrListQuery,
     env: Readonly<Record<string, string | undefined>> | undefined,
+    repoScope: string | undefined,
     background: boolean,
     canCommit: () => boolean,
   ): PrsInflightEntry => {
@@ -687,8 +759,19 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       rawPromise = Promise.reject(err);
     }
     entry.promise = rawPromise.then(
-      (result) => {
+      async (rawResult) => {
         const fetchedAt = now();
+        let result = rawResult;
+        if (
+          result.kind === 'ok' &&
+          !(await repositoryScopeStillCurrent(workspaceCwd, repoScope, env))
+        ) {
+          result = {
+            kind: 'failed',
+            message: 'The repository changed during the request.',
+            gitRoot: workspaceCwd,
+          };
+        }
         if (prsInflight.get(cacheKey) === entry) {
           prsInflight.delete(cacheKey);
           if (
@@ -722,9 +805,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     runtime: WorkspaceRuntime,
     query: ParsedPrListQuery,
     refresh: boolean,
+    repoScope: string | undefined,
   ): AcquiredPrsLoad => {
     const rootKey = resolvePrCacheKey(runtime.workspaceCwd);
-    const cacheKey = resolvePrCacheEntryKey(runtime, query);
+    const cacheKey = resolvePrCacheEntryKey(runtime, query, repoScope);
     const canCommit = (): boolean =>
       isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
     const existingEntry = prsInflight.get(cacheKey);
@@ -756,6 +840,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             runtime.workspaceCwd,
             query,
             runtime.env.effectiveEnv,
+            repoScope,
             true,
             canCommit,
           );
@@ -770,6 +855,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       runtime.workspaceCwd,
       query,
       runtime.env.effectiveEnv,
+      repoScope,
       false,
       canCommit,
     );
@@ -869,6 +955,18 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
         if (base.kind !== 'ok') return { result: base };
         const { prUrl: rawPrUrl, ...publicFiles } = base.files;
+        if (
+          repo === undefined &&
+          !(await repositoryScopeStillCurrent(cwd, repoScope, env))
+        ) {
+          return {
+            result: {
+              kind: 'failed' as const,
+              message: 'The repository changed during the request.',
+              gitRoot: cwd,
+            },
+          };
+        }
         if (publicFiles.viewedStateStatus !== undefined) {
           return {
             result: { kind: 'ok' as const, files: publicFiles },
@@ -937,18 +1035,24 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               publicFiles,
               viewed.snapshot,
             );
+            if (
+              repo === undefined &&
+              !(await repositoryScopeStillCurrent(cwd, repoScope, env))
+            ) {
+              return {
+                result: {
+                  kind: 'failed' as const,
+                  message: 'The repository changed during the request.',
+                  gitRoot: cwd,
+                },
+              };
+            }
             const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
-            const viewedRepo =
-              repo !== undefined
-                ? repoScope
-                : repoScope !== undefined && target
-                  ? `${canonicalGhRepoHost(target.host)}/${target.owner}/${target.repo}`
-                  : repoScope;
             const viewedResolution: ViewedFilesResolution | undefined = target
               ? {
                   rootKey,
                   envFingerprint: envFingerprintForGh(env),
-                  repo: viewedRepo,
+                  repo: repoScope,
                   prNumber: number,
                   url: viewed.snapshot.url,
                   host: target.host,
@@ -1124,10 +1228,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     applyReadHeaders(res);
     let releaseSubscriber: ((disconnected: boolean) => void) | undefined;
     try {
+      const repoScope = await resolveWorkspacePrRepositoryScope(
+        runtime.workspaceCwd,
+        undefined,
+        runtime.env.effectiveEnv,
+      );
+      runtime.generationGuard?.assertOpen();
       const acquired = acquirePullRequestsLoad(
         runtime,
         parsedQuery.value,
         refresh,
+        repoScope,
       );
 
       let outcome: CachedPrsOutcome;
@@ -1480,6 +1591,9 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           return;
         }
         if (res.writableEnded || res.destroyed) return;
+        if (result.kind === 'ok') {
+          recordFilesReadScope(resolvePrCacheKey(cwd), number, repoScope);
+        }
         switch (result.kind) {
           case 'ok':
             sendJsonWithWeakEtag(req, res, {
@@ -1729,5 +1843,29 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
   });
 
-  return { invalidatePrsCache, invalidatePrFiles };
+  const lastFilesReadScopes = new Map<
+    string,
+    { repoScope: string | undefined }
+  >();
+  const recordFilesReadScope = (
+    rootKey: string,
+    number: number,
+    repoScope: string | undefined,
+  ): void => {
+    const key = `${rootKey}\u0000${number}`;
+    lastFilesReadScopes.delete(key);
+    lastFilesReadScopes.set(key, { repoScope });
+    while (lastFilesReadScopes.size > maxCacheEntries) {
+      const oldest = lastFilesReadScopes.keys().next().value;
+      if (oldest === undefined) break;
+      lastFilesReadScopes.delete(oldest);
+    }
+  };
+  const latestFilesRepoScope = (
+    cwd: string,
+    prNumber: number,
+  ): { repoScope: string | undefined } | undefined =>
+    lastFilesReadScopes.get(`${resolvePrCacheKey(cwd)}\u0000${prNumber}`);
+
+  return { invalidatePrsCache, invalidatePrFiles, latestFilesRepoScope };
 }

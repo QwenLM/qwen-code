@@ -3,12 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import type { FetchGitHubPullRequestFilesResult } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { FetchGitHubPullRequestViewedFilesResult } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
-
 export const VIEWED_TEST_HEAD_SHA = 'a'.repeat(40);
-
 export function singleFileFilesResult(
   prUrl: string,
 ): FetchGitHubPullRequestFilesResult {
@@ -24,7 +21,6 @@ export function singleFileFilesResult(
     },
   };
 }
-
 export function viewedFilesResult(
   prNodeId: string,
   url: string,

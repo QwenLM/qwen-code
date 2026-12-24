@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -14,11 +13,9 @@ import {
   resetLocalGitHubRepoConfigCacheForTesting,
   resolveLocalGitHubRepoFromConfig,
 } from './github-pr-local-repo.js';
-
 const fsMocks = vi.hoisted(() => ({
   openedPaths: [] as string[],
 }));
-
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -29,7 +26,6 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }),
   };
 });
-
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -37,13 +33,11 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFile: vi.fn(),
   };
 });
-
 type ExecCallback = (
   error: Error | null,
   stdout: string,
   stderr: string,
 ) => void;
-
 function mockExecOnce(response: {
   error?: Error | null;
   stdout?: string;
@@ -61,7 +55,6 @@ function mockExecOnce(response: {
     return {} as ReturnType<typeof execFile>;
   }) as typeof execFile);
 }
-
 function decisionPayload(
   overrides: { url?: string; number?: number; isFork?: boolean } = {},
 ): string {
@@ -110,7 +103,6 @@ function decisionPayload(
     },
   });
 }
-
 function writeGitConfig(
   repoDir: string,
   configText: string,
@@ -124,33 +116,27 @@ function writeGitConfig(
   fs.utimesSync(configPath, past, past);
   return configPath;
 }
-
 describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git config cache', () => {
   let tmpDir: string;
-
   beforeEach(() => {
     vi.clearAllMocks();
     fsMocks.openedPaths.length = 0;
     resetLocalGitHubRepoConfigCacheForTesting();
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-pr-decision-direct-'));
   });
-
   afterEach(() => {
     resetLocalGitHubRepoConfigCacheForTesting();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-
   it('resolves local origin remote with a single GraphQL spawn (no gh pr view)', async () => {
     writeGitConfig(
       tmpDir,
       `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:QwenLM/qwen-code.git\n`,
     );
     mockExecOnce({ stdout: decisionPayload() });
-
     const result = await fetchWorkspaceGitHubPullRequestDecision(tmpDir, 42, {
       env: { PATH: tmpDir, HOME: tmpDir },
     });
-
     expect(result.kind).toBe('ok');
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
     const args = vi.mocked(execFile).mock.calls[0]![1] as string[];
@@ -159,7 +145,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     expect(args).toContain('repo=qwen-code');
     expect(args).toContain('number=42');
   });
-
   it('prefers upstream over origin and respects gh-resolved=base / explicit owner/repo / other', async () => {
     writeGitConfig(
       tmpDir,
@@ -171,7 +156,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       repo: 'qwen-code',
       explicitlyResolved: false,
     });
-
     // gh-resolved = base pins origin ahead of upstream.
     writeGitConfig(
       tmpDir,
@@ -184,7 +168,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       repo: 'qwen-code',
       explicitlyResolved: true,
     });
-
     // gh-resolved = other excludes upstream so origin wins.
     writeGitConfig(
       tmpDir,
@@ -197,7 +180,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       repo: 'qwen-code',
       explicitlyResolved: false,
     });
-
     // gh-resolved = Owner/Repo overrides remote path while inheriting host.
     writeGitConfig(
       tmpDir,
@@ -211,7 +193,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       explicitlyResolved: true,
     });
   });
-
   it('resolves linked worktree gitdir + commondir and caches by config metadata stamp', async () => {
     const mainGitDir = path.join(tmpDir, 'main', '.git');
     const wtAdmin = path.join(mainGitDir, 'worktrees', 'wt-1');
@@ -229,7 +210,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     const baseNow = Date.now();
     let fakeNow = baseNow + 10_000;
     const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-
     try {
       fsMocks.openedPaths.length = 0;
       const first = await resolveLocalGitHubRepoFromConfig(wtRoot, {});
@@ -244,7 +224,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       // Config file opened once (for read); second call hits the mtime cache.
       const configOpens = fsMocks.openedPaths.filter((p) => p === configPath);
       expect(configOpens).toHaveLength(1);
-
       // Update config and advance clock past racy window: cache invalidates automatically.
       fs.writeFileSync(
         configPath,
@@ -266,7 +245,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       nowSpy.mockRestore();
     }
   });
-
   it('defers to gh when a main worktree carries config.worktree overrides', async () => {
     writeGitConfig(
       tmpDir,
@@ -285,7 +263,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     );
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
   });
-
   it('falls back to gh pr view when config has include/url rewrite or direct GraphQL returns not_found or ambiguous fork', async () => {
     // 1. Config with [include] defers to gh pr view.
     writeGitConfig(
@@ -293,7 +270,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       `[include]\n\tpath = extra.gitconfig\n[remote "origin"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
     );
     expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
-
     // 2. Direct GraphQL not_found falls back to gh pr view -> resolved parent URL.
     writeGitConfig(
       tmpDir,
@@ -314,7 +290,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       }),
     });
     mockExecOnce({ stdout: decisionPayload() });
-
     const fallbackRes = await fetchWorkspaceGitHubPullRequestDecision(
       tmpDir,
       42,
@@ -331,7 +306,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       'url',
     ]);
     expect(vi.mocked(execFile).mock.calls[2]![1]).toContain('owner=QwenLM');
-
     // 3. Unpinned fork returning isFork: true falls back to gh pr view to avoid
     //    same-number PR collision between fork and parent.
     vi.clearAllMocks();
@@ -347,7 +321,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       }),
     });
     mockExecOnce({ stdout: decisionPayload() });
-
     const forkRes = await fetchWorkspaceGitHubPullRequestDecision(tmpDir, 42, {
       env: { PATH: tmpDir, HOME: tmpDir },
     });
@@ -358,7 +331,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       );
     }
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(3);
-
     // 4. Non-not_found errors (e.g. rate_limited) return immediately without
     //    spawning gh pr view.
     vi.clearAllMocks();
@@ -378,13 +350,11 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     });
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
   });
-
   it('enforces enterprise host allowlist before spawning gh and allows vetted GHES direct queries', async () => {
     writeGitConfig(
       tmpDir,
       `[remote "origin"]\n\turl = git@ghe.corp.example:team/app.git\n`,
     );
-
     // Without allowlist callback or GH_HOST, enterprise host does not direct-query.
     mockExecOnce({
       stdout: JSON.stringify({
@@ -401,7 +371,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     });
     expect(unvetted.kind).toBe('ok');
     expect(vi.mocked(execFile)).toHaveBeenCalledTimes(2);
-
     // When caller allowlist refuses the host, fail closed with zero gh spawns.
     vi.clearAllMocks();
     const refused = await fetchWorkspaceGitHubPullRequestDecision(tmpDir, 42, {
@@ -410,7 +379,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     });
     expect(refused).toMatchObject({ kind: 'error', reason: 'invalid_input' });
     expect(vi.mocked(execFile)).not.toHaveBeenCalled();
-
     // When caller allowlist approves the enterprise host, take single GraphQL call.
     mockExecOnce({
       stdout: decisionPayload({
@@ -427,7 +395,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     expect(args).toContain('--hostname');
     expect(args).toContain('ghe.corp.example');
   });
-
   it('does not cache config reads whose timestamps are inside the racy window', async () => {
     const repoDir = path.join(tmpDir, 'racy-repo');
     const configPath = path.join(repoDir, '.git', 'config');
@@ -447,7 +414,6 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
       expect(fsMocks.openedPaths.filter((p) => p === configPath)).toHaveLength(
         2,
       );
-
       nowSpy.mockReturnValue(frozenNow + 10_000);
       await resolveLocalGitHubRepoFromConfig(repoDir, {});
       await resolveLocalGitHubRepoFromConfig(repoDir, {});

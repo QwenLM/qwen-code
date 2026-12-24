@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -25,7 +24,6 @@ import {
   createWorkspacePrDecisionCache,
   registerWorkspaceGitHubPrDecisionRoutes,
 } from './workspace-github-pr-decision.js';
-
 function sampleDecision(
   overrides: Partial<GitHubPullRequestDecision> = {},
 ): GitHubPullRequestDecision {
@@ -73,7 +71,6 @@ function sampleDecision(
     ...overrides,
   };
 }
-
 function makeRuntime(
   workspaceCwd: string,
   options: {
@@ -93,18 +90,14 @@ function makeRuntime(
     bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
   } as unknown as WorkspaceRuntime;
 }
-
 describe('workspace GitHub PR decision snapshot and runtime guards', () => {
   let tmpDir: string;
-
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-pr-snapshot-'));
   });
-
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-
   it('does not start automation report queries after runtime trust is revoked', async () => {
     let resolveDecision!: (value: FetchGitHubPullRequestDecisionResult) => void;
     const fetchWorkspaceDecision = vi.fn(
@@ -123,7 +116,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
     });
-
     const firstPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((response) => response);
@@ -141,7 +133,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(blocked.status).toBe(403);
-
     resolveDecision({
       kind: 'ok',
       decision: sampleDecision({ headSha: 'a'.repeat(40) }),
@@ -150,7 +141,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     await new Promise((r) => setTimeout(r, 15));
     expect(fetchAutomationReports).not.toHaveBeenCalled();
   });
-
   it('does not start background automation report queries after runtime trust is revoked', async () => {
     let now = 1_000;
     let resolveBg!: (value: FetchGitHubPullRequestDecisionResult) => void;
@@ -179,13 +169,11 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.status).toBe(200);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-
     now = 40_000;
     const stale = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
@@ -201,7 +189,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       makeRuntime(tmpDir, { trusted: false }),
       'rev-2',
     );
-
     resolveBg({
       kind: 'ok',
       decision: sampleDecision({ headSha: 'b'.repeat(40) }),
@@ -209,7 +196,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
   });
-
   it('discards reports fetched for a different head and keeps stale reads clean', async () => {
     let now = 1_000;
     const decisionA = sampleDecision({ headSha: 'a'.repeat(40) });
@@ -240,14 +226,12 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.body.automationReports).toEqual([
       { tag: 'reports-a', currentHeadSha: 'a'.repeat(40) },
     ]);
-
     now = 33_000;
     const staleA = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
@@ -257,7 +241,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       expect(fetchAutomationReports).toHaveBeenCalledTimes(2),
     );
     await new Promise((r) => setTimeout(r, 15));
-
     const freshB = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -265,7 +248,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(freshB.body.decision.headSha).toBe('b'.repeat(40));
     expect(freshB.body.automationReports).toBeUndefined();
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
-
     now = 313_000;
     const staleB = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
@@ -275,7 +257,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(staleB.body.automationReports).toBeUndefined();
     await new Promise((r) => setTimeout(r, 15));
   });
-
   it('does not let an invalidated report query overwrite a refreshed snapshot', async () => {
     const now = 10_000;
     const decisionV1 = sampleDecision({
@@ -308,7 +289,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
     });
-
     const firstPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((response) => response);
@@ -322,11 +302,9 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(refreshed.status).toBe(200);
     expect(refreshed.body.decision.title).toBe('V2');
     expect(refreshed.body.automationReports).toEqual([{ tag: 'reports-v2' }]);
-
     resolveOld({ reports: [{ tag: 'reports-v1' }] });
     await firstPromise;
     await new Promise((r) => setTimeout(r, 15));
-
     const next = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -334,7 +312,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(next.body.decision.title).toBe('V2');
     expect(next.body.automationReports).toEqual([{ tag: 'reports-v2' }]);
   });
-
   it('fetches workspace reports for each accepted decision load at the same SHA', async () => {
     const repoRoot = path.join(tmpDir, 'repo');
     const subA = path.join(repoRoot, 'a');
@@ -367,7 +344,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const primary1 = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -379,7 +355,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       { tag: 'v1-secondary' },
     ]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
-
     now += 24 * 60 * 60 * 1000;
     rule = 'v2';
     const primary2 = await request(app).get(
@@ -395,7 +370,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     ]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(4);
   });
-
   it('uses a fresh report scope after a workspace is removed and re-added', async () => {
     const repoRoot = path.join(tmpDir, 'repo');
     const subB = path.join(repoRoot, 'b');
@@ -431,7 +405,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const primary = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -440,7 +413,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       '/workspaces/secondary/github/prs/42/decision',
     );
     expect(before.body.automationReports).toEqual([{ tag: 'v1-secondary' }]);
-
     expect(registry.beginDrain(secondary1)).toBe(true);
     registry.commitDrain(secondary1);
     registry.completeDrain(secondary1);
@@ -450,7 +422,6 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
       ),
     ).toBeUndefined();
-
     const after = await request(app).get(
       '/workspaces/secondary/github/prs/42/decision',
     );

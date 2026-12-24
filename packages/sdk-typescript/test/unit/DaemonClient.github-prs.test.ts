@@ -3,10 +3,8 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
-
 describe('workspaceGitHubPullRequests query serialization', () => {
   it('omits the query string when called with no arguments', async () => {
     const fetch = vi.fn(
@@ -28,7 +26,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     const result = await client
       .workspaceByCwd('/repo')
       .workspaceGitHubPullRequests();
-
     expect(result.fetchedAt).toBe(1_800_000_123_456);
     expect(result.truncated).toBe(false);
     expect(result.limit).toBe(30);
@@ -36,7 +33,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     expect(url).toBe('http://daemon/workspaces/%2Frepo/github/prs');
     expect(init?.method ?? 'GET').toBe('GET');
   });
-
   it('serializes state, author, search, limit, and refresh query parameters', async () => {
     const fetch = vi.fn(
       async () =>
@@ -62,7 +58,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
         limit: 60,
         refresh: true,
       });
-
     expect(result.truncated).toBe(true);
     expect(result.limit).toBe(60);
     const [url] = fetch.mock.calls[0] as unknown as [string];
@@ -74,7 +69,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     expect(parsed.searchParams.get('limit')).toBe('60');
     expect(parsed.searchParams.get('refresh')).toBe('1');
   });
-
   it('appends ?refresh=1 when only refresh is requested and omits it when false', async () => {
     const urls: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
@@ -89,22 +83,18 @@ describe('workspaceGitHubPullRequests query serialization', () => {
         { headers: { 'content-type': 'application/json' } },
       );
     };
-
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
       fetch: fetchImpl,
     });
     const ws = client.workspaceByCwd('/work/repo');
-
     await ws.workspaceGitHubPullRequests({ refresh: true });
     await ws.workspaceGitHubPullRequests({ refresh: false });
-
     expect(urls).toEqual([
       'http://daemon/workspaces/%2Fwork%2Frepo/github/prs?refresh=1',
       'http://daemon/workspaces/%2Fwork%2Frepo/github/prs',
     ]);
   });
-
   it('forwards an AbortSignal to the underlying fetch call', async () => {
     let observedSignal: AbortSignal | undefined;
     const controller = new AbortController();
@@ -120,7 +110,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
         { headers: { 'content-type': 'application/json' } },
       );
     };
-
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
       fetch: fetchImpl,
@@ -129,13 +118,11 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       refresh: true,
       signal: controller.signal,
     });
-
     expect(observedSignal).toBeDefined();
     expect(observedSignal?.aborted).toBe(false);
     controller.abort();
     expect(observedSignal?.aborted).toBe(true);
   });
-
   it('revalidates PR list and file reads with If-None-Match and reuses the cached body on 304', async () => {
     const listV1 = {
       v: 1,
@@ -195,12 +182,10 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       fetch: fetchImpl,
     });
     const ws = client.workspaceByCwd('/work/repo');
-
     const list1 = await ws.workspaceGitHubPullRequests();
     const list2 = await ws.workspaceGitHubPullRequests();
     const files1 = await ws.workspaceGitHubPullRequestFiles(42);
     const files2 = await ws.workspaceGitHubPullRequestFiles(42);
-
     expect(list2).toEqual(list1);
     expect(list2.fetchedAt).toBe(1_800_000_000_000);
     expect(files2).toEqual(files1);
@@ -211,7 +196,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       'W/"files-1"',
     ]);
   });
-
   it('forces a fresh files read with refresh=1 instead of reusing the cached ETag', async () => {
     const seen: Array<{ url: string; inm: string | null }> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
@@ -254,7 +238,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       fetch: fetchImpl,
     });
     const ws = client.workspaceByCwd('/work/repo');
-
     const cached = await ws.workspaceGitHubPullRequestFiles(42);
     const revalidated = await ws.workspaceGitHubPullRequestFiles(42);
     const forced = await ws.workspaceGitHubPullRequestFiles(
@@ -264,7 +247,6 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       undefined,
       true,
     );
-
     expect(cached.headSha).toBe('a'.repeat(40));
     expect(revalidated.headSha).toBe('a'.repeat(40));
     expect(forced.headSha).toBe('b'.repeat(40));

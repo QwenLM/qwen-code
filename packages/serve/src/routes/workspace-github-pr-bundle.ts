@@ -74,7 +74,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
 ): void {
   const prNodeIdCache = createPrNodeIdCache();
   const fileDiffCache = createWorkspacePrFileDiffCache();
-  const { invalidatePrsCache, invalidatePrFiles } =
+  const { invalidatePrsCache, invalidatePrFiles, latestFilesRepoScope } =
     registerWorkspaceQualifiedGitHubPrsRoutes(app, {
       ...deps,
       onViewedFilesResolved: (entry) => {
@@ -307,6 +307,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
     prNodeIdCache,
+    latestFilesRepoScope,
     onPrViewedMutated: (workspaceCwd, prNumber) => {
       invalidatePrFiles(workspaceCwd, prNumber);
     },

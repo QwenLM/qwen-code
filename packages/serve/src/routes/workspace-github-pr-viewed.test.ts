@@ -111,37 +111,39 @@ function makeApp(overrides?: {
     ) => next();
   };
 
-  const { invalidatePrFiles } = registerWorkspaceQualifiedGitHubPrsRoutes(app, {
-    workspaceRegistry,
-    sendBridgeError,
-    mutate,
-    fetchViewedFiles: overrides?.fetchViewedFiles,
-    viewedFilesEnrichmentBudgetMs: overrides?.viewedFilesEnrichmentBudgetMs,
-    cacheTtlMs: overrides?.cacheTtlMs,
-    filesCacheTtlMs: overrides?.filesCacheTtlMs,
-    filesStaleTtlMs: overrides?.filesStaleTtlMs,
-    now: overrides?.now,
-    isAllowedHost: overrides?.deps?.isAllowedHost,
-    onViewedFilesResolved: (entry) => {
-      prNodeIdCache.set(
-        entry.rootKey,
-        entry.envFingerprint,
-        entry.repo,
-        entry.prNumber,
-        {
-          url: entry.url,
-          host: entry.host,
-          prNodeId: entry.prNodeId,
-        },
-      );
-    },
-  });
+  const { invalidatePrFiles, latestFilesRepoScope } =
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry,
+      sendBridgeError,
+      mutate,
+      fetchViewedFiles: overrides?.fetchViewedFiles,
+      viewedFilesEnrichmentBudgetMs: overrides?.viewedFilesEnrichmentBudgetMs,
+      cacheTtlMs: overrides?.cacheTtlMs,
+      filesCacheTtlMs: overrides?.filesCacheTtlMs,
+      filesStaleTtlMs: overrides?.filesStaleTtlMs,
+      now: overrides?.now,
+      isAllowedHost: overrides?.deps?.isAllowedHost,
+      onViewedFilesResolved: (entry) => {
+        prNodeIdCache.set(
+          entry.rootKey,
+          entry.envFingerprint,
+          entry.repo,
+          entry.prNumber,
+          {
+            url: entry.url,
+            host: entry.host,
+            prNodeId: entry.prNodeId,
+          },
+        );
+      },
+    });
 
   registerWorkspaceGitHubPrViewedRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
     mutate,
     prNodeIdCache,
+    latestFilesRepoScope,
     onPrViewedMutated: (cwd, prNumber) => invalidatePrFiles(cwd, prNumber),
     resolvePrNodeId: vi.fn().mockResolvedValue({
       kind: 'ok',
@@ -305,18 +307,15 @@ describe('workspace GitHub PR viewed files routes', () => {
       prNodeId: 'PR_kwDOB',
     });
     const resolvePullRequestUrl = vi.fn();
-
     const { app, workspaceRegistry } = makeApp({
       fetchViewedFiles,
       deps: { setFileViewedState, resolvePullRequestUrl },
     });
-
     const oldPromise = request(app)
       .get('/workspaces/primary/github/prs/42/files')
       .then((res) => res)
       .catch(() => undefined);
     await vi.waitFor(() => expect(fetchViewedFiles).toHaveBeenCalledTimes(1));
-
     const entry = workspaceRegistry.getEntryByWorkspaceId('primary')!;
     expect(workspaceRegistry.beginReplacement(entry, 'rev-b')).toBe(true);
     workspaceRegistry.activateReplacement(
@@ -329,12 +328,10 @@ describe('workspace GitHub PR viewed files routes', () => {
     );
     expect(fresh.status).toBe(200);
     expect(fresh.body.prNodeId).toBe('PR_kwDOB');
-
     resolveOldViewed(
       viewedFilesResult('PR_kwDOA', 'https://github.com/org/a/pull/42'),
     );
     await oldPromise;
-
     const postRes = await request(app)
       .post('/workspaces/primary/github/prs/42/files/viewed')
       .send({ path: 'src/a.ts', viewed: true });
@@ -351,7 +348,6 @@ describe('workspace GitHub PR viewed files routes', () => {
       },
     );
   });
-
   it('keeps files and viewed writes on the same PR after an in-place git remote switch', async () => {
     const repoDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-swr-race-')),
@@ -408,7 +404,6 @@ describe('workspace GitHub PR viewed files routes', () => {
         filesStaleTtlMs: 300_000,
         now: () => clock,
       });
-
       const warm = await request(app).get(
         '/workspaces/primary/github/prs/42/files',
       );
@@ -421,12 +416,16 @@ describe('workspace GitHub PR viewed files routes', () => {
       expect(stale.status).toBe(200);
       expect(stale.body.prNodeId).toBe('PR_kwDOA1');
       await vi.waitFor(() => expect(fetchViewedFiles).toHaveBeenCalledTimes(2));
-
       execFileSync(
         'git',
         ['remote', 'set-url', 'origin', 'https://github.com/org/b.git'],
         { cwd: repoDir },
       );
+      const stalePost = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({ path: 'src/a.ts', viewed: true });
+      expect(stalePost.status).toBe(409);
+      expect(setFileViewedState).not.toHaveBeenCalled();
       const fresh = await request(app)
         .get('/workspaces/primary/github/prs/42/files')
         .set('If-None-Match', warm.headers['etag']!);
@@ -434,7 +433,6 @@ describe('workspace GitHub PR viewed files routes', () => {
       expect(fresh.headers['etag']).not.toBe(warm.headers['etag']);
       expect(fresh.body.prNodeId).toBe('PR_kwDOB1');
       expect(fetchViewedFiles).toHaveBeenCalledTimes(3);
-
       releaseOldViewed(
         viewedFilesResult('PR_kwDOA1', 'https://github.com/org/a/pull/42'),
       );
@@ -458,7 +456,6 @@ describe('workspace GitHub PR viewed files routes', () => {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
-
   it('degrades GET /files gracefully to viewedStateStatus=unavailable on viewed-state failure or headSha mismatch', async () => {
     fetchGitHubPullRequestFilesMock.mockResolvedValue({
       kind: 'ok',

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -32,10 +31,8 @@ import {
   registerWorkspaceGitHubPrDiscussionRoutes,
   WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS,
 } from './workspace-github-pr-discussion.js';
-
 const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
-
 function sampleDecision(
   overrides: Partial<GitHubPullRequestDecision> = {},
 ): GitHubPullRequestDecision {
@@ -83,7 +80,6 @@ function sampleDecision(
     ...overrides,
   };
 }
-
 function sampleDiscussion(
   commentBody = 'First comment',
 ): FetchGitHubPullRequestDiscussionResult {
@@ -114,7 +110,6 @@ function sampleDiscussion(
     },
   };
 }
-
 function makeRuntime(
   workspaceCwd: string,
   options: {
@@ -134,18 +129,14 @@ function makeRuntime(
     bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
   } as unknown as WorkspaceRuntime;
 }
-
 describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
   let tmpDir: string;
-
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-pr-swr-'));
   });
-
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-
   it('decision cache serves stale immediately with single-flight background refresh, lets refresh=1 join, honors canCommit, and hard-expires after ttl+stale', async () => {
     expect(WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS).toBe(300_000);
     let now = 1_000;
@@ -154,7 +145,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       ttlMs: 30_000,
       staleTtlMs: 300_000,
     });
-
     const v1: FetchGitHubPullRequestDecisionResult = {
       kind: 'ok',
       decision: sampleDecision({ title: 'v1' }),
@@ -167,7 +157,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       kind: 'ok',
       decision: sampleDecision({ title: 'v3' }),
     };
-
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
     const loader = vi
       .fn<() => Promise<FetchGitHubPullRequestDecisionResult>>()
@@ -179,10 +168,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
           }),
       )
       .mockResolvedValueOnce(v3);
-
     const first = await cache.getOrLoad('/w', 'o/r', 42, loader);
     expect(first.fetchedAt).toBe(1_000);
-
     // Move into stale window (30s..330s): two normal callers immediately get v1
     // while sharing one background refresh.
     now = 40_000;
@@ -194,7 +181,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(staleB.stale).toBe(true);
     await Promise.resolve();
     expect(loader).toHaveBeenCalledTimes(2);
-
     // A concurrent refresh=1 joins the already running background refresh.
     const refreshJoin = cache.getOrLoad('/w', 'o/r', 42, loader, {
       refresh: true,
@@ -205,14 +191,12 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const joined = await refreshJoin;
     expect(joined.result).toEqual(v2);
     expect(joined.fetchedAt).toBe(41_000);
-
     // After ttlMs + staleTtlMs, entry hard-expires and loads synchronously.
     now = 41_000 + 30_000 + 300_000;
     const hardExpired = await cache.getOrLoad('/w', 'o/r', 42, loader);
     expect(hardExpired.result).toEqual(v3);
     expect(hardExpired.fetchedAt).toBe(now);
     expect(loader).toHaveBeenCalledTimes(3);
-
     // canCommit returning false prevents background refresh from overwriting cache.
     let allowCommit = true;
     const blockedLoader = vi.fn(async () => ({
@@ -227,7 +211,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(staleBlocked.result).toEqual(v3);
     expect(blockedLoader).not.toHaveBeenCalled();
   });
-
   it('decision route outputs weak ETag, returns 304 on If-None-Match, performs SWR refresh, and forwards isResolvedHostAllowed', async () => {
     let now = 2_000;
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
@@ -243,7 +226,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
             resolveBg = resolve;
           }),
       );
-
     const guard = createWorkspaceGenerationGuard();
     const app = express();
     registerWorkspaceGitHubPrDecisionRoutes(app, {
@@ -257,7 +239,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -271,13 +252,11 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         isResolvedHostAllowed: expect.any(Function),
       }),
     );
-
     const notMod = await request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .set('If-None-Match', first.headers['etag']!);
     expect(notMod.status).toBe(304);
     expect(notMod.headers['etag']).toBe(first.headers['etag']);
-
     // Stale hit returns 304 immediately when ETag matches and kicks off bg refresh.
     now = 35_000;
     const stale304 = await request(app)
@@ -287,14 +266,12 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
     );
-
     now = 36_000;
     resolveBg({
       kind: 'ok',
       decision: sampleDecision({ title: 'v2' }),
     });
     await new Promise((r) => setTimeout(r, 15));
-
     const refreshed = await request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .set('If-None-Match', first.headers['etag']!);
@@ -302,7 +279,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(refreshed.body.decision.title).toBe('v2');
     expect(refreshed.headers['etag']).not.toBe(first.headers['etag']);
   });
-
   it('discussion cache & route support SWR, weak ETag / 304, refresh=1, and invalidate aborts background load', async () => {
     expect(WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS).toBe(300_000);
     let now = 5_000;
@@ -320,7 +296,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         );
       })
       .mockResolvedValueOnce(sampleDiscussion('comment v2'));
-
     const cache = createWorkspacePrDiscussionCache({
       now: () => now,
       ttlMs: 30_000,
@@ -337,19 +312,16 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cache,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/discussion',
     );
     expect(first.status).toBe(200);
     expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
-
     const notMod = await request(app)
       .get('/workspaces/primary/github/prs/42/discussion')
       .set('If-None-Match', first.headers['etag']!);
     expect(notMod.status).toBe(304);
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1);
-
     // Trigger SWR background refresh, then invalidate -> background signal aborts.
     now = 40_000;
     const stale = await request(app).get(
@@ -359,12 +331,10 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(stale.body.discussion.comments[0].body).toBe('comment v1');
     await vi.waitFor(() => expect(bgSignal).toBeDefined());
     expect(bgSignal!.aborted).toBe(false);
-
     cache.invalidate(tmpDir, 42);
     expect(bgSignal!.aborted).toBe(true);
     resolveBg(sampleDiscussion('dropped bg'));
     await new Promise((r) => setTimeout(r, 15));
-
     now = 41_000;
     const afterInvalidate = await request(app)
       .get('/workspaces/primary/github/prs/42/discussion')
@@ -373,7 +343,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(afterInvalidate.body.discussion.comments[0].body).toBe('comment v2');
     expect(afterInvalidate.headers['etag']).not.toBe(first.headers['etag']);
   });
-
   it('serves automation reports matching the stale decision snapshot, not a newer remote head', async () => {
     let now = 1_000;
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
@@ -399,7 +368,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .fn()
       .mockResolvedValueOnce({ reports: [{ tag: 'reports-A' }] })
       .mockResolvedValue({ reports: [{ tag: 'reports-B' }] });
-
     const app = express();
     registerWorkspaceGitHubPrDecisionRoutes(app, {
       workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
@@ -411,7 +379,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -419,7 +386,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(first.body.decision.headSha).toBe('a'.repeat(40));
     expect(first.body.automationReports).toEqual([{ tag: 'reports-A' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-
     // Enter the stale window while the remote head has already moved to B.
     now = 40_000;
     const stale = await request(app).get(
@@ -434,7 +400,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
     );
-
     // A second stale request joins the in-flight background refresh and must
     // still be marked stale so it cannot fetch reports for the newer head.
     const staleWhileRefreshing = await request(app).get(
@@ -446,7 +411,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       { tag: 'reports-A' },
     ]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-
     now = 41_000;
     resolveBg({ kind: 'ok', decision: decisionB });
     await new Promise((r) => setTimeout(r, 15));
@@ -458,7 +422,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(refreshed.body.automationReports).toEqual([{ tag: 'reports-B' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
   });
-
   it('keeps automation reports on consecutive stale reads after background refresh', async () => {
     let now = 1_000;
     const decisionA = sampleDecision({
@@ -495,7 +458,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       const headSha = (decision as { headSha?: string }).headSha ?? '';
       return { reports: [{ tag: `reports-${headSha[0]}` }] };
     });
-
     const app = express();
     registerWorkspaceGitHubPrDecisionRoutes(app, {
       workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
@@ -507,14 +469,12 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.body.decision.headSha).toBe('a'.repeat(40));
     expect(first.body.automationReports).toEqual([{ tag: 'reports-a' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-
     now = 31_000;
     const staleA = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
@@ -530,7 +490,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       expect(fetchAutomationReports).toHaveBeenCalledTimes(2),
     );
     await new Promise((r) => setTimeout(r, 15));
-
     // Every periodic read lands in the stale window: the report snapshot for
     // the background-refreshed decision must already be memoized alongside it.
     now = 62_000;
@@ -548,7 +507,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       expect(fetchAutomationReports).toHaveBeenCalledTimes(3),
     );
     await new Promise((r) => setTimeout(r, 15));
-
     now = 93_000;
     const staleC = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
@@ -556,7 +514,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(staleC.body.decision.headSha).toBe('c'.repeat(40));
     expect(staleC.body.automationReports).toEqual([{ tag: 'reports-c' }]);
   });
-
   it('does not reuse memoized automation reports across runtime generations', async () => {
     let now = 3_000;
     const decision = sampleDecision({ headSha: 'a'.repeat(40) });
@@ -567,7 +524,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .fn()
       .mockResolvedValueOnce({ reports: [{ tag: 'reports-gen1' }] })
       .mockResolvedValue({ reports: [{ tag: 'reports-gen2' }] });
-
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     const app = express();
     registerWorkspaceGitHubPrDecisionRoutes(app, {
@@ -580,18 +536,15 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.status).toBe(200);
     expect(first.body.automationReports).toEqual([{ tag: 'reports-gen1' }]);
-
     const entry = registry.getEntryByWorkspaceId('primary')!;
     expect(registry.beginReplacement(entry, 'rev-2')).toBe(true);
     registry.activateReplacement(entry, makeRuntime(tmpDir), 'rev-2');
     now += 1_000;
-
     const second = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
@@ -600,7 +553,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(second.body.automationReports).toEqual([{ tag: 'reports-gen2' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
   });
-
   it('does not share memoized automation reports across sibling workspaces with distinct rules', async () => {
     const repoRoot = path.join(tmpDir, 'repo');
     const subA = path.join(repoRoot, 'a');
@@ -608,7 +560,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
     fs.mkdirSync(subA, { recursive: true });
     fs.mkdirSync(subB, { recursive: true });
-
     let now = 5_000;
     let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
     const decision = sampleDecision({ headSha: 'a'.repeat(40) });
@@ -628,7 +579,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         ],
       }),
     );
-
     const app = express();
     registerWorkspaceGitHubPrDecisionRoutes(app, {
       workspaceRegistry: createWorkspaceRegistry([
@@ -643,21 +593,18 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.status).toBe(200);
     expect(first.body.automationReports).toEqual([{ tag: 'reports-A' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-
     now = 40_000;
     const staleA = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(staleA.status).toBe(200);
     expect(staleA.body.automationReports).toEqual([{ tag: 'reports-A' }]);
-
     const staleB = await request(app).get(
       '/workspaces/secondary/github/prs/42/decision',
     );
@@ -665,10 +612,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(staleB.body.decision.headSha).toBe('a'.repeat(40));
     expect(staleB.body.automationReports).toBeUndefined();
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-
     resolveBg({ kind: 'ok', decision });
   });
-
   const replacePrimaryRuntime = (
     registry: ReturnType<typeof createWorkspaceRegistry>,
     revision: string,
@@ -677,7 +622,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(registry.beginReplacement(entry, revision)).toBe(true);
     registry.activateReplacement(entry, makeRuntime(tmpDir), revision);
   };
-
   it('does not reuse decision cache entries or in-flight loads from a replaced runtime', async () => {
     let now = 10_000;
     let resolveOld!: (v: FetchGitHubPullRequestDecisionResult) => void;
@@ -712,14 +656,12 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/decision',
     );
     expect(first.status).toBe(200);
     expect(first.body.decision.title).toBe('gen1');
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
-
     replacePrimaryRuntime(registry, 'rev-2');
     now += 1_000;
     const second = await request(app).get(
@@ -728,7 +670,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(second.status).toBe(200);
     expect(second.body.decision.title).toBe('gen2');
     expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2);
-
     const oldPromise = request(app)
       .get('/workspaces/primary/github/prs/43/decision')
       .then((res) => res)
@@ -760,7 +701,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       await Promise.allSettled([oldPromise, freshPromise]);
     }
   });
-
   it('does not reuse discussion cache entries or in-flight loads from a replaced runtime', async () => {
     let now = 20_000;
     let resolveOld!: (v: FetchGitHubPullRequestDiscussionResult) => void;
@@ -788,14 +728,12 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/discussion',
     );
     expect(first.status).toBe(200);
     expect(first.body.discussion.comments[0].body).toBe('gen1');
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1);
-
     replacePrimaryRuntime(registry, 'rev-2');
     now += 1_000;
     const second = await request(app).get(
@@ -804,7 +742,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(second.status).toBe(200);
     expect(second.body.discussion.comments[0].body).toBe('gen2');
     expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(2);
-
     const oldPromise = request(app)
       .get('/workspaces/primary/github/prs/43/discussion')
       .then((res) => res)
@@ -831,5 +768,83 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       releaseOld();
       await Promise.allSettled([oldPromise, freshPromise]);
     }
+  });
+  it('scopes decision and discussion caches by resolved repository across remote switch', async () => {
+    const cfg = (name: string) =>
+      `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
+    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.git', 'config'), cfg('a'));
+    const decisionA = sampleDecision({
+      url: 'https://github.com/org/a/pull/42',
+    });
+    const decisionB = sampleDecision({
+      url: 'https://github.com/org/b/pull/42',
+    });
+    const discussion = (name: string) => {
+      const base = sampleDiscussion() as Extract<
+        FetchGitHubPullRequestDiscussionResult,
+        { kind: 'ok' }
+      >;
+      return {
+        ...base,
+        discussion: {
+          ...base.discussion,
+          url: `https://github.com/org/${name}/pull/42`,
+        },
+      };
+    };
+    const fetchDecision = vi
+      .fn()
+      .mockResolvedValueOnce({ kind: 'ok', decision: decisionA })
+      .mockResolvedValueOnce({ kind: 'ok', decision: decisionB });
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(discussion('a'))
+      .mockResolvedValueOnce(discussion('b'));
+    const app = express();
+    app.use(express.json());
+    const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      fetchWorkspaceDecision: fetchDecision as never,
+      cacheTtlMs: 30_000,
+      cacheStaleTtlMs: 300_000,
+      now: () => 10_000,
+    });
+    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      fetchWorkspaceDiscussion: fetchDiscussion as never,
+      cacheTtlMs: 30_000,
+      cacheStaleTtlMs: 300_000,
+      now: () => 10_000,
+    });
+    const d1 = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    const q1 = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion',
+    );
+    expect(d1.status).toBe(200);
+    expect(q1.status).toBe(200);
+    fs.writeFileSync(path.join(tmpDir, '.git', 'config'), cfg('b'));
+    const d2 = await request(app)
+      .get('/workspaces/primary/github/prs/42/decision')
+      .set('If-None-Match', d1.headers['etag']!);
+    const q2 = await request(app)
+      .get('/workspaces/primary/github/prs/42/discussion')
+      .set('If-None-Match', q1.headers['etag']!);
+    expect(d2.status).toBe(200);
+    expect(JSON.parse(d2.text).decision.url).toBe(
+      'https://github.com/org/b/pull/42',
+    );
+    expect(q2.status).toBe(200);
+    expect(JSON.parse(q2.text).discussion.url).toBe(
+      'https://github.com/org/b/pull/42',
+    );
+    expect(fetchDecision).toHaveBeenCalledTimes(2);
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
   });
 });
