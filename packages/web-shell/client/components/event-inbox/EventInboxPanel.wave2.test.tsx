@@ -20,7 +20,6 @@ import type {
   DaemonClient,
   DaemonInboxCase,
   DaemonInboxCaseDetail,
-  DaemonInboxCasePage,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
