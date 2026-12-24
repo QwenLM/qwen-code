@@ -4671,9 +4671,7 @@ describe('qwen-triage verify hardening', () => {
     const runStep = step('Run verification agent');
     expect(runStep).not.toContain('proxy_port=8787');
     expect(runStep).toContain('OPENAI_PROXY_PORT=0');
-    expect(runStep).toContain(
-      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     expect(runStep).toContain('QWEN_PROXY_NONCE');
     expect(runStep).toContain('!= "$proxy_nonce"');
     expect(runStep).toContain('kill -0 "$OPENAI_PROXY_PID"');
@@ -6863,9 +6861,7 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(runStep).toContain('"HOME=$AGENT_HOME"');
     // The proxy must require this run's bearer, not just a fixed dummy key.
     expect(runStep).toContain('"OPENAI_API_KEY=$PROXY_TOKEN"');
-    expect(runStep).toContain(
-      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     expect(
       readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8'),
     ).toContain('!bearerMatches(req.headers.authorization)');
@@ -15010,9 +15006,7 @@ describe('qwen-triage verify maintainer-review round', () => {
   // real proxy and issue real requests.
   it('rejects unauthenticated calls to the model proxy', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    expect(runStep).toContain(
-      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     const proxy = readFileSync(
       '.github/scripts/ci/review-openai-proxy.cjs',
       'utf8',
@@ -15104,9 +15098,7 @@ describe('qwen-triage verify maintainer-review round', () => {
   // response, so the client sat on a silent socket.
   it('treats the verify proxy watchdog as idle and ends a stalled response', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    expect(runStep).toContain(
-      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     const proxy = readFileSync(
       '.github/scripts/ci/review-openai-proxy.cjs',
       'utf8',
@@ -15279,9 +15271,7 @@ describe('qwen-triage verify maintainer-review round', () => {
     // Both lanes share the proxy design and must both keep upstream
     // topology out of the agent's error text.
     const verifyStep = stepIn('verify', 'Run verification agent');
-    expect(verifyStep).toContain(
-      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
-    );
+    expect(verifyStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     const sharedProxy = readFileSync(
       '.github/scripts/ci/review-openai-proxy.cjs',
       'utf8',
