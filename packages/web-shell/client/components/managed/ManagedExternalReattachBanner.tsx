@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CircleCheckIcon, RotateCcwIcon, XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
@@ -42,6 +42,7 @@ export function ManagedExternalReattachBanner({
   const [successNotice, setSuccessNotice] = useState<
     SuccessNoticeState | undefined
   >();
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setDialogSessionId((current) =>
@@ -82,6 +83,14 @@ export function ManagedExternalReattachBanner({
   const handleConflictRefresh = useCallback(() => {
     void onRefreshRecovery();
   }, [onRefreshRecovery]);
+
+  const handleCloseAutoFocus = useCallback((event: Event) => {
+    const trigger = triggerRef.current;
+    if (trigger?.isConnected) {
+      event.preventDefault();
+      trigger.focus();
+    }
+  }, []);
 
   if (!canConfirmReattach && !dialogOpen && !visibleSuccess) {
     return null;
@@ -148,6 +157,7 @@ export function ManagedExternalReattachBanner({
             </div>
           </div>
           <Button
+            ref={triggerRef}
             type="button"
             variant="outline"
             size="sm"
@@ -168,11 +178,12 @@ export function ManagedExternalReattachBanner({
         <ConfirmExternalReattachDialog
           open={dialogOpen}
           sessionId={sessionId}
-          interactive={interactive}
+          interactive={interactive && canConfirmReattach}
           onOpenChange={handleDialogOpenChange}
           onConfirm={onConfirmReattach}
           onConfirmed={handleConfirmed}
           onConflictRefresh={handleConflictRefresh}
+          onCloseAutoFocus={handleCloseAutoFocus}
         />
       )}
     </div>

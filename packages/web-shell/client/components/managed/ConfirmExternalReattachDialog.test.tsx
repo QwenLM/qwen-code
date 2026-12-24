@@ -148,6 +148,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     ).toBeNull();
 
     await act(async () => {
+      trigger!.focus();
       trigger!.click();
     });
 
@@ -189,6 +190,7 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
         '[data-web-shell-external-reattach-dialog]',
       ),
     ).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it('validates reason length and control characters and trims blank reason before submitting', async () => {
@@ -760,6 +762,114 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
       ),
     ).toBeNull();
     expect(host.innerHTML).toBe('');
+  });
+
+  it('disables confirmation when the server withdraws confirmReattach before the first submit', async () => {
+    const onConfirmReattach = vi.fn();
+    const onRefreshRecovery = vi.fn<() => Promise<void>>().mockResolvedValue();
+
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await renderBanner({
+      recovery: makeRecovery({
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-banner]'),
+    ).toBeNull();
+    const confirmBtn = portalContainer.querySelector<HTMLButtonElement>(
+      '[data-web-shell-external-reattach-confirm]',
+    )!;
+    expect(confirmBtn.disabled).toBe(true);
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(onConfirmReattach).not.toHaveBeenCalled();
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('disables retry when the server withdraws confirmReattach after a transient failure', async () => {
+    const onConfirmReattach = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(
+          503,
+          'runtime_broker_busy',
+          'Server busy',
+          'req-busy',
+        ),
+      );
+    const onRefreshRecovery = vi.fn<() => Promise<void>>().mockResolvedValue();
+
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    expect(onConfirmReattach).toHaveBeenCalledTimes(1);
+
+    await renderBanner({
+      recovery: makeRecovery({
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    const confirmBtn = portalContainer.querySelector<HTMLButtonElement>(
+      '[data-web-shell-external-reattach-confirm]',
+    )!;
+    expect(confirmBtn.disabled).toBe(true);
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(onConfirmReattach).toHaveBeenCalledTimes(1);
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).not.toBeNull();
   });
 
   it('aborts and resets ConfirmExternalReattachDialog directly when sessionId changes while open', async () => {

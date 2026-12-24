@@ -41,6 +41,7 @@ export interface ConfirmExternalReattachDialogProps {
   ) => Promise<ManagedExternalReattachResult>;
   readonly onConfirmed: (result: ManagedExternalReattachResult) => void;
   readonly onConflictRefresh?: () => void;
+  readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
 interface PendingIdempotencyState {
@@ -57,6 +58,7 @@ export function ConfirmExternalReattachDialog({
   onConfirm,
   onConfirmed,
   onConflictRefresh,
+  onCloseAutoFocus,
 }: ConfirmExternalReattachDialogProps) {
   const recoveryText = useManagedRecoveryText();
   const reasonId = useId();
@@ -270,6 +272,7 @@ export function ConfirmExternalReattachDialog({
         showCloseButton={!submitting}
         data-web-shell-external-reattach-dialog
         className="sm:max-w-md"
+        onCloseAutoFocus={onCloseAutoFocus}
         onEscapeKeyDown={(event) => {
           if (submittingRef.current) event.preventDefault();
         }}
@@ -368,7 +371,7 @@ export function ConfirmExternalReattachDialog({
                   {errorMetaParts.map((part, index) => (
                     <span
                       key={part}
-                      className="inline-flex items-center gap-1.5 break-words [overflow-wrap:anywhere]"
+                      className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]"
                     >
                       {index > 0 && <span aria-hidden="true">·</span>}
                       <span>{part}</span>

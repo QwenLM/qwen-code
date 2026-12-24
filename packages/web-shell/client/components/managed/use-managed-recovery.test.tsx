@@ -311,4 +311,29 @@ describe('useManagedRecovery', () => {
     expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
     expect(current.value?.actions.confirmReattach).toBe(false);
   });
+
+  it('ignores a refresh verdict for a different Turn', async () => {
+    summary.recovery = ready;
+    summary.capabilities = { canSend: true, canCancel: false };
+    vi.mocked(provider.recovery!.query).mockResolvedValue({
+      ...ready,
+      turnId: 'old',
+      state: 'recovering',
+      nextTurnAllowed: false,
+    });
+    await render();
+    expect(current.value?.turnId).toBe('t1');
+    const queriesAfterRender = vi.mocked(provider.recovery!.query).mock.calls
+      .length;
+
+    await act(async () => {
+      await current.refresh();
+    });
+
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(
+      queriesAfterRender + 1,
+    );
+    expect(current.value?.turnId).toBe('t1');
+    expect(current.value?.state).toBe('ready');
+  });
 });
