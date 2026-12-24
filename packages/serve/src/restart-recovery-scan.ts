@@ -446,6 +446,7 @@ export function evaluateRestartRecoveryEntries(
 export async function readRestartRecoveryDetails(
   ledgerPath: string,
   signal?: AbortSignal,
+  { requireReadable = false } = {},
 ): Promise<RestartRecoveryDetails> {
   signal?.throwIfAborted();
   let entries: PromptLedgerEntry[];
@@ -454,8 +455,9 @@ export async function readRestartRecoveryDetails(
       tailBytes: LEDGER_TAIL_BYTES,
       ...(signal ? { signal } : {}),
     });
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    if (requireReadable) throw error;
     return {
       state: { kind: 'missing' },
       knownPromptIds: new Set(),

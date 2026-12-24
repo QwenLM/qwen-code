@@ -17,6 +17,7 @@ import {
   canMoveIdleSession,
   hasCompletedReply,
 } from '../persisted-session-archive.js';
+import { readRestartRecoveryDetails } from '../restart-recovery-scan.js';
 import { invalidateSessionListsAndMarkCatalog } from '../routes/session-catalog.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
@@ -79,6 +80,25 @@ function rethrowPrBindingsError(error: unknown): never {
   throw error;
 }
 
+async function assertRestartRecoverySettled(ledgerPath: string) {
+  const version = fileVersion(ledgerPath);
+  const recovery = await readRestartRecoveryDetails(ledgerPath, undefined, {
+    requireReadable: true,
+  }).catch(() => undefined);
+  check(
+    recovery && fileVersion(ledgerPath) === version,
+    'source_changed',
+    'Could not verify the source session restart recovery state.',
+    409,
+  );
+  check(
+    recovery.state.kind !== 'interrupted',
+    'session_recovery_pending',
+    'Resolve or dismiss the interrupted work before moving this session.',
+    409,
+  );
+}
+
 export function moveRecoveryBundlePath(journal: string) {
   return join(dirname(journal), basename(journal, '.json') + '.recovery.zip');
 }
@@ -128,6 +148,7 @@ export async function assertMovable(
     'Wait until the session has finished its last turn.',
     409,
   );
+  await assertRestartRecoverySettled(service.getPromptLedgerPath(id));
   const snapshot = await service.readPersistedSessionGoal(id);
   check(
     snapshot && snapshot !== 'conflict',
@@ -157,6 +178,7 @@ export async function finishMove(
   const { runtime } = ctx;
   const { sessionId, linkName, sourceVersion } = record.item;
   const service = createWorkspaceRuntimeSessionService(runtime);
+  const ledgerPath = service.getPromptLedgerPath(sessionId);
   const transcript = service.getSessionTranscriptPath(sessionId);
   const recovery = join(
     dirname(transcript),
@@ -381,6 +403,7 @@ export async function finishMove(
                   try {
                     await syncDirectory();
                     await assertTarget();
+                    await assertRestartRecoverySettled(ledgerPath);
                     assertOwned();
                     assertSourceAbsent();
                     unchanged(
@@ -402,6 +425,8 @@ export async function finishMove(
                     await restoreSource(assertOwned, syncDirectory);
                     throw error;
                   }
+                } else {
+                  await assertRestartRecoverySettled(ledgerPath);
                 }
                 await discardRecovery(assertOwned, syncDirectory);
               },
@@ -520,7 +545,8 @@ export async function finishMove(
     else if (
       error instanceof PortabilityError &&
       (error.code === 'session_goal_unsupported' ||
-        error.code === 'session_pr_bindings_unsupported')
+        error.code === 'session_pr_bindings_unsupported' ||
+        error.code === 'session_recovery_pending')
     )
       throw error;
     else return record;

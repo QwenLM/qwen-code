@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
@@ -22,6 +23,10 @@ import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  appendPromptLedgerRecord,
+  appendPromptLedgerRecoveryDismissed,
+} from '@qwen-code/acp-bridge/promptLedger';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { GoalStateRecordPayloadV2 } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { ChatRecordingService } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
@@ -63,7 +68,7 @@ import { readBundle } from './input.js';
 import { moveRecoveryBundlePath } from './move-cleanup.js';
 import { registerTransferReceiver } from './receive-transfer.js';
 import { getTransferStatus, sendTransfer } from './send-transfer.js';
-import { discoverTransferTarget } from './transfer-client.js';
+import * as transferClient from './transfer-client.js';
 
 const sessionId = randomUUID();
 const report = 'report.md';
@@ -180,7 +185,8 @@ async function setup(
     url: 'http://127.0.0.1:' + port,
     secret,
   });
-  const { receiverId, workspaces } = await discoverTransferTarget(linkName);
+  const { receiverId, workspaces } =
+    await transferClient.discoverTransferTarget(linkName);
   expect(workspaces).toMatchObject([{ workspaceId: target.workspaceId }]);
   const { workspaceId, workspaceGeneration } = workspaces[0]!;
   const operationId = randomUUID();
@@ -528,6 +534,82 @@ async function setupMove(
 
 describe('cross-daemon moves', () => {
   it.each(['before upload', 'after confirmation'] as const)(
+    'preserves a restart-recovery record written %s',
+    async (when) => {
+      const confirmed = when === 'after confirmation';
+      const { move, status, source, transcript, targetHistory, traffic } =
+        await setupMove(false, confirmed ? 'after-commit' : undefined);
+      if (confirmed) {
+        expect((await move().expect(200)).body.status).toBe(
+          'awaiting_confirmation',
+        );
+        expect((await status().expect(200)).body.status).toBe(
+          'cleanup_pending',
+        );
+      }
+      const service = createWorkspaceRuntimeSessionService(source);
+      const ledger = service.getPromptLedgerPath(sessionId);
+      appendPromptLedgerRecord(ledger, {
+        v: 1,
+        promptId: 'admitted-prompt',
+        state: 'in_flight',
+        tailUuid: 'assistant',
+        at: Date.now(),
+      });
+      const original = await readFile(transcript);
+      const originalLedger = await readFile(ledger);
+
+      expect((await move().expect(409)).body.code).toBe(
+        'session_recovery_pending',
+      );
+      expect(traffic.uploads).toBe(confirmed ? 1 : 0);
+      expect(await readFile(transcript)).toEqual(original);
+      expect(await readFile(ledger)).toEqual(originalLedger);
+      if (!confirmed)
+        await expect(readFile(targetHistory)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+
+      appendPromptLedgerRecoveryDismissed(ledger);
+      expect((await move().expect(200)).body.status).toBe('completed');
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it('restores a parked transcript when restart recovery appears during confirmation', async () => {
+    const { move, source, transcript, traffic } = await setupMove(false);
+    const service = createWorkspaceRuntimeSessionService(source);
+    const ledger = service.getPromptLedgerPath(sessionId);
+    const original = await readFile(transcript);
+    const pending = {
+      v: 1,
+      promptId: 'late-admitted-prompt',
+      state: 'in_flight',
+      tailUuid: 'assistant',
+      at: Date.now(),
+    } as const;
+    const confirm = transferClient.confirm;
+    const lateAdmission = vi
+      .spyOn(transferClient, 'confirm')
+      .mockImplementation(async (item) => {
+        const receipt = await confirm(item);
+        if (receipt === 'confirmed' && !existsSync(transcript))
+          appendPromptLedgerRecord(ledger, pending);
+        return receipt;
+      });
+    try {
+      expect((await move().expect(409)).body.code).toBe(
+        'session_recovery_pending',
+      );
+    } finally {
+      lateAdmission.mockRestore();
+    }
+    expect(traffic.uploads).toBe(1);
+    expect(await readFile(transcript)).toEqual(original);
+    expect(await readFile(ledger, 'utf8')).toBe(JSON.stringify(pending) + '\n');
+  });
+
+  it.each(['before upload', 'after confirmation'] as const)(
     'keeps PR bindings added %s until they are removed',
     async (when) => {
       const confirmed = when === 'after confirmation';
@@ -677,7 +759,9 @@ describe('cross-daemon moves', () => {
       'awaiting_confirmation',
     );
     target.generationGuard = createWorkspaceGenerationGuard();
-    const { workspaces } = await discoverTransferTarget(input.linkName);
+    const { workspaces } = await transferClient.discoverTransferTarget(
+      input.linkName,
+    );
     const targetWorkspaceGeneration = workspaces[0]!.workspaceGeneration;
     expect(targetWorkspaceGeneration).not.toBe(input.workspaceGeneration);
     expect((await status().expect(200)).body.status).toBe(
@@ -698,7 +782,9 @@ describe('cross-daemon moves', () => {
     await move().expect(200);
     await rename(target.workspaceCwd, target.workspaceCwd + '-original');
     await mkdir(target.workspaceCwd);
-    const { workspaces } = await discoverTransferTarget(input.linkName);
+    const { workspaces } = await transferClient.discoverTransferTarget(
+      input.linkName,
+    );
     const targetWorkspaceGeneration = workspaces[0]!.workspaceGeneration;
     expect(
       (await move({ targetWorkspaceGeneration }).expect(409)).body.code,
