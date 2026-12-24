@@ -15,6 +15,7 @@ import { MessageSquarePlusIcon } from 'lucide-react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
+import { TableChartAction } from '../table-analysis/TableChartAction';
 import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
@@ -86,6 +87,14 @@ export function TableSelectionAction({
     return null;
   const messages = selectionMessages[language];
   const label = selection.filtered ? messages.filtered : messages.add;
+  const resolveSelection = (button: HTMLElement): TableSelection => {
+    if (selection.source !== 'Markdown') return selection;
+    const messageRow =
+      inlineMessageRow ??
+      button.closest<HTMLElement>('[data-message-row-key]')?.dataset
+        .messageRowKey;
+    return { ...selection, ...file, messageRow };
+  };
   const add = (event: React.MouseEvent<HTMLButtonElement>) => {
     const editor = target.editor.current;
     if (
@@ -98,14 +107,7 @@ export function TableSelectionAction({
       setBlocked(true);
       return;
     }
-    const messageRow =
-      inlineMessageRow ??
-      event.currentTarget.closest<HTMLElement>('[data-message-row-key]')
-        ?.dataset.messageRowKey;
-    const snapshot =
-      selection.source === 'Markdown'
-        ? { ...selection, ...file, messageRow }
-        : selection;
+    const snapshot = resolveSelection(event.currentTarget);
     editor.addTags([selectionTag(snapshot, language)], { placement: 'top' });
     target.reveal?.();
     const focus = () => {
@@ -140,6 +142,27 @@ export function TableSelectionAction({
       ) : (
         button
       )}
+      {selection.source !== 'XLSX' &&
+        (selection.filtered ||
+          (selection.rowCount > 1 && selection.columns.length > 1)) && (
+          <TableChartAction
+            key={JSON.stringify([
+              scope,
+              selection.source,
+              file?.path ?? selection.path,
+              file?.version ?? selection.version,
+              inlineMessageRow ?? selection.messageRow,
+              selection.filtered,
+              selection.search,
+              selection.sort,
+              selection.filters,
+              selection.rowCount,
+              selection.columns,
+            ])}
+            resolveSelection={resolveSelection}
+            isCurrent={target.isCurrent}
+          />
+        )}
       {blocked && (
         <span role="status" className="text-xs text-muted-foreground">
           {messages.blocked}
