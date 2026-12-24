@@ -287,6 +287,20 @@ describe('table draft references', () => {
       'tbody tr[data-index="0"] td[data-col="1"]',
     )!;
     act(() => selected.click());
+    key(selected, 'ArrowDown', true);
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      2,
+    );
+    key(
+      container.querySelector<HTMLTableCellElement>(
+        'tbody tr[data-index="1"] td[data-col="1"]',
+      )!,
+      'ArrowUp',
+      true,
+    );
+    expect(container.querySelectorAll('td[data-selected=true]')).toHaveLength(
+      1,
+    );
     act(() =>
       container
         .querySelector<HTMLButtonElement>('[aria-label="Sort by Sales"]')!
