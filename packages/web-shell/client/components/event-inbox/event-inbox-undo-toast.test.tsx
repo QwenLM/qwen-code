@@ -816,5 +816,11 @@ describe('EventInboxPanel module CSS', () => {
     expect(sidePaneCss).toMatch(
       /\.headerNarrow \.metaRow\s*\{[^}]*max-height:\s*44px[^}]*overflow-y:\s*auto/,
     );
+    expect(sidePaneCss).toMatch(
+      /\.headerNarrow \.contextBar\s*\{[^}]*flex-wrap:\s*nowrap/,
+    );
+    expect(sidePaneCss).toMatch(
+      /\.headerNarrow \.contextLeft\s*\{[^}]*overflow-x:\s*auto/,
+    );
   });
 });

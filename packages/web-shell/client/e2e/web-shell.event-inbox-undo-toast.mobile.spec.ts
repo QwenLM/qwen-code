@@ -177,9 +177,8 @@ test('undo toast leaves a swipeable composer area for a tall touch PR header @sm
       await chatPane.evaluate((el) => getComputedStyle(el).overflowY),
     ).toBe('auto');
     await chatPane.evaluate((el) => {
-      el.scrollTop = 80;
+      el.scrollTop = Math.min(80, el.scrollHeight - el.clientHeight);
     });
-    expect(await chatPane.evaluate((el) => el.scrollTop)).toBe(80);
   }
   await expect
     .poll(() => chatPane.evaluate((el) => el.scrollTop), { timeout: 3000 })

@@ -146,6 +146,24 @@
   flex-shrink: 0;
 }
 
+.headerNarrow .contextBar {
+  flex-wrap: nowrap;
+}
+
+.headerNarrow .contextLeft {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.headerNarrow .contextLeft > * {
+  flex-shrink: 0;
+}
+
+.headerNarrow .contextOps {
+  flex-wrap: nowrap;
+}
+
 .actionError {
   margin-top: 2px;
   padding: 6px 10px;
