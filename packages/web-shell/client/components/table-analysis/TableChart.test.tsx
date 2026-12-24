@@ -137,10 +137,10 @@ describe('chart point', () => {
     await open();
     expect(details()).toBeNull();
     expect(add()).toBeNull();
-    expect(trigger()).not.toBeNull();
-    expect(
-      dialog()!.querySelector('[data-web-shell-table-chart-trigger]'),
-    ).toBeNull();
+    expect([
+      ...host.querySelectorAll('[data-web-shell-table-chart-trigger]'),
+      ...portal.querySelectorAll('[data-web-shell-table-chart-trigger]'),
+    ]).toHaveLength(1);
     clickMark(2);
     expect(point(2).getAttribute('aria-pressed')).toBe('true');
     expect(details()!.textContent).toContain('C2');
@@ -483,7 +483,9 @@ describe('chart point', () => {
       });
       expect(draft).not.toHaveBeenCalled();
       expect(dialog()).not.toBeNull();
-      expect(details()!.textContent).toContain(chartMessages.en.unavailable);
+      expect(details()!.textContent).toContain(
+        'This point is no longer available to add.',
+      );
     } finally {
       outer.remove();
     }
