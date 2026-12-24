@@ -94,7 +94,10 @@ export interface AutoResumeGoalAfterConfirmationInput {
  * Decides whether the client should resume a `blocked`/`paused` Goal after a
  * user's confirmation prompt settles. Resumes only when the model did not
  * advance/complete/re-block the Goal itself (identical `goalId` + `revision`),
- * incomplete stages remain, and no stage carries a new `pendingAction`.
+ * at least one stage exists, and no stage carries a new `pendingAction`.
+ * This includes the final-stage confirmation case where all stages are now
+ * `completed` so the Goal runtime can grant a permitted continuation turn to
+ * verify and complete the Goal instead of leaving it stuck in `blocked`.
  */
 export function shouldAutoResumeGoalAfterConfirmation({
   beforeGoal,
@@ -111,7 +114,7 @@ export function shouldAutoResumeGoalAfterConfirmation({
   if (afterGoal.status !== 'blocked' && afterGoal.status !== 'paused') {
     return false;
   }
-  if (!stages.some((stage) => stage.status !== 'completed')) {
+  if (stages.length === 0) {
     return false;
   }
   if (stages.some((stage) => Boolean(stage.pendingAction?.trim()))) {
@@ -120,18 +123,16 @@ export function shouldAutoResumeGoalAfterConfirmation({
   return true;
 }
 
-function normalizeExactArtifactRef(value: string): string {
-  return value.trim().replace(/^\.\//, '');
-}
-
-function isFilenameRef(value: string): boolean {
-  return value.length >= 4 && value.includes('.');
-}
+const normalizeRef = (value: string) => value.trim().replace(/^\.\//, '');
+const basenameOf = (value: string) =>
+  value.includes('/') ? value.split('/').at(-1) : undefined;
+const isFilenameRef = (value: string) =>
+  value.length >= 4 && value.includes('.');
 
 function containsFilenameToken(haystack: string, filename: string): boolean {
-  let startIndex = 0;
-  while (startIndex <= haystack.length - filename.length) {
-    const idx = haystack.indexOf(filename, startIndex);
+  let start = 0;
+  while (start <= haystack.length - filename.length) {
+    const idx = haystack.indexOf(filename, start);
     if (idx === -1) return false;
     const before = idx === 0 ? '' : haystack[idx - 1]!;
     const after =
@@ -141,29 +142,127 @@ function containsFilenameToken(haystack: string, filename: string): boolean {
     if (!/[A-Za-z0-9_.-]/.test(before) && !/[A-Za-z0-9_.]/.test(after)) {
       return true;
     }
-    startIndex = idx + 1;
+    start = idx + 1;
   }
   return false;
 }
 
-type UniqueArtifactLookup = Map<string, DaemonSessionArtifact | null>;
+type UniqueArtifactMap = Map<string, DaemonSessionArtifact | null>;
+type LookupPair = {
+  exact: UniqueArtifactMap;
+  folded: UniqueArtifactMap;
+};
 
-function addUniqueArtifactKey(
-  map: UniqueArtifactLookup,
+const PUBLISHED_ARTIFACT_URL_ID_PATTERN = /\/([0-9a-f]{16})\/index\.html$/i;
+const PUBLISHED_SOURCE_ARTIFACT_ID_KEY = 'qwen.published.sourceArtifactId';
+const PUBLISHED_SOURCE_WORKSPACE_PATH_KEY =
+  'qwen.published.sourceWorkspacePath';
+
+function extractPublishedArtifactIdFromUrl(
+  rawUrl: string | undefined,
+): string | undefined {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'file:' &&
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:'
+    ) {
+      return undefined;
+    }
+    return PUBLISHED_ARTIFACT_URL_ID_PATTERN.exec(parsed.pathname)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+function getMetadataString(
+  artifact: DaemonSessionArtifact,
+  key: string,
+): string {
+  const raw = artifact.metadata?.[key];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function isTrustedWebPreviewSnapshot(artifact: DaemonSessionArtifact): boolean {
+  return (
+    artifact.storage === 'published' &&
+    (artifact.source === undefined || artifact.source === 'tool') &&
+    (artifact.kind === undefined || artifact.kind === 'html') &&
+    (artifact.toolName === undefined ||
+      artifact.toolName.toLowerCase() === 'artifact') &&
+    artifact.metadata?.['artifactType'] === 'web_preview_snapshot'
+  );
+}
+
+function getWebPreviewPublishedUrl(artifact: DaemonSessionArtifact): string {
+  if (!isTrustedWebPreviewSnapshot(artifact)) {
+    return '';
+  }
+  return getMetadataString(artifact, 'publishedUrl');
+}
+
+function isNewerSnapshot(
+  candidate: DaemonSessionArtifact,
+  current: DaemonSessionArtifact,
+): boolean {
+  const candidateMs = Date.parse(candidate.updatedAt || candidate.createdAt);
+  const currentMs = Date.parse(current.updatedAt || current.createdAt);
+  if (Number.isFinite(candidateMs) && Number.isFinite(currentMs)) {
+    return candidateMs >= currentMs;
+  }
+  return true;
+}
+
+function createLookupPair(): LookupPair {
+  return { exact: new Map(), folded: new Map() };
+}
+
+function recordUnique(
+  map: UniqueArtifactMap,
   key: string | undefined,
   artifact: DaemonSessionArtifact,
+  preferLatestSamePublishedUrl = false,
 ): void {
   if (!key) return;
   const existing = map.get(key);
   if (existing === undefined) {
     map.set(key, artifact);
   } else if (existing !== null && existing.id !== artifact.id) {
+    if (preferLatestSamePublishedUrl) {
+      const existingUrl = getWebPreviewPublishedUrl(existing);
+      const candidateUrl = getWebPreviewPublishedUrl(artifact);
+      if (existingUrl && candidateUrl && existingUrl === candidateUrl) {
+        if (isNewerSnapshot(artifact, existing)) {
+          map.set(key, artifact);
+        }
+        return;
+      }
+    }
     map.set(key, null);
   }
 }
 
+function addPairedArtifactKey(
+  pair: LookupPair,
+  key: string | undefined,
+  artifact: DaemonSessionArtifact,
+  preferLatestSamePublishedUrl = false,
+): void {
+  if (!key) return;
+  recordUnique(pair.exact, key, artifact, preferLatestSamePublishedUrl);
+  recordUnique(
+    pair.folded,
+    key.toLowerCase(),
+    artifact,
+    preferLatestSamePublishedUrl,
+  );
+}
+
 function resolveUniqueLookup(
-  lookups: readonly [UniqueArtifactLookup, string | undefined][],
+  lookups: readonly [UniqueArtifactMap, string | undefined][],
 ): { artifact?: DaemonSessionArtifact; ambiguous: boolean } {
   for (const [map, key] of lookups) {
     if (!key) continue;
@@ -185,14 +284,18 @@ export function matchStageArtifacts(
 ): DaemonSessionArtifact[] {
   if (artifactRefs.length === 0 || artifacts.length === 0) return [];
 
-  const byExactId: UniqueArtifactLookup = new Map();
-  const byExactPath: UniqueArtifactLookup = new Map();
-  const byExactLabel: UniqueArtifactLookup = new Map();
-  const byExactBasename: UniqueArtifactLookup = new Map();
-  const byFoldedId: UniqueArtifactLookup = new Map();
-  const byFoldedPath: UniqueArtifactLookup = new Map();
-  const byFoldedLabel: UniqueArtifactLookup = new Map();
-  const byFoldedBasename: UniqueArtifactLookup = new Map();
+  const byId = createLookupPair();
+  const byManagedId = createLookupPair();
+  const byUrl = createLookupPair();
+  const byUrlId = createLookupPair();
+  const byPath = createLookupPair();
+  const byLabel = createLookupPair();
+  const byPublishedUrl = createLookupPair();
+  const byPublishedId = createLookupPair();
+  const bySourceArtifactId = createLookupPair();
+  const bySourcePath = createLookupPair();
+  const byBasename = createLookupPair();
+  const bySourceBasename = createLookupPair();
   const searchableTexts: Array<{
     artifact: DaemonSessionArtifact;
     exactDisplayName: string;
@@ -202,39 +305,60 @@ export function matchStageArtifacts(
   }> = [];
 
   for (const artifact of artifacts) {
-    const exactId = artifact.id.trim();
-    addUniqueArtifactKey(byExactId, exactId, artifact);
-    addUniqueArtifactKey(byFoldedId, exactId.toLowerCase(), artifact);
+    addPairedArtifactKey(byId, artifact.id.trim(), artifact);
+    addPairedArtifactKey(byManagedId, artifact.managedId?.trim(), artifact);
 
-    const exactDisplayName = normalizeExactArtifactRef(
-      artifactDisplayName(artifact),
-    );
-    const exactTitle = normalizeExactArtifactRef(artifact.title ?? '');
-    const exactWorkspacePath = normalizeExactArtifactRef(
-      artifact.workspacePath ?? '',
-    );
-    const exactWorkspaceBasename = exactWorkspacePath.includes('/')
-      ? exactWorkspacePath.split('/').at(-1)
-      : undefined;
-
-    addUniqueArtifactKey(byExactPath, exactWorkspacePath, artifact);
-    addUniqueArtifactKey(
-      byFoldedPath,
-      exactWorkspacePath.toLowerCase(),
+    const exactUrl = artifact.url?.trim() ?? '';
+    addPairedArtifactKey(byUrl, exactUrl, artifact);
+    addPairedArtifactKey(
+      byUrlId,
+      extractPublishedArtifactIdFromUrl(exactUrl),
       artifact,
     );
 
-    for (const label of [exactDisplayName, exactTitle]) {
-      addUniqueArtifactKey(byExactLabel, label, artifact);
-      addUniqueArtifactKey(byFoldedLabel, label.toLowerCase(), artifact);
+    if (isTrustedWebPreviewSnapshot(artifact)) {
+      const exactPublishedUrl = getMetadataString(artifact, 'publishedUrl');
+      if (exactPublishedUrl) {
+        addPairedArtifactKey(byPublishedUrl, exactPublishedUrl, artifact, true);
+        addPairedArtifactKey(
+          byPublishedId,
+          extractPublishedArtifactIdFromUrl(exactPublishedUrl),
+          artifact,
+          true,
+        );
+      }
+
+      addPairedArtifactKey(
+        bySourceArtifactId,
+        getMetadataString(artifact, PUBLISHED_SOURCE_ARTIFACT_ID_KEY),
+        artifact,
+        true,
+      );
+
+      const exactSourcePath = normalizeRef(
+        getMetadataString(artifact, PUBLISHED_SOURCE_WORKSPACE_PATH_KEY),
+      );
+      if (exactSourcePath) {
+        addPairedArtifactKey(bySourcePath, exactSourcePath, artifact, true);
+        const exactSourceBasename = basenameOf(exactSourcePath);
+        addPairedArtifactKey(
+          bySourceBasename,
+          exactSourceBasename,
+          artifact,
+          true,
+        );
+      }
     }
 
-    addUniqueArtifactKey(byExactBasename, exactWorkspaceBasename, artifact);
-    addUniqueArtifactKey(
-      byFoldedBasename,
-      exactWorkspaceBasename?.toLowerCase(),
-      artifact,
-    );
+    const exactDisplayName = normalizeRef(artifactDisplayName(artifact));
+    const exactTitle = normalizeRef(artifact.title ?? '');
+    const exactWorkspacePath = normalizeRef(artifact.workspacePath ?? '');
+    const exactWorkspaceBasename = basenameOf(exactWorkspacePath);
+
+    addPairedArtifactKey(byPath, exactWorkspacePath, artifact);
+    addPairedArtifactKey(byLabel, exactDisplayName, artifact);
+    addPairedArtifactKey(byLabel, exactTitle, artifact);
+    addPairedArtifactKey(byBasename, exactWorkspaceBasename, artifact);
 
     searchableTexts.push({
       artifact,
@@ -249,25 +373,49 @@ export function matchStageArtifacts(
   const seenIds = new Set<string>();
 
   for (const ref of artifactRefs) {
-    const exact = normalizeExactArtifactRef(ref);
+    const exact = normalizeRef(ref);
     if (!exact) continue;
     const folded = exact.toLowerCase();
-    const exactBasename = exact.includes('/')
-      ? exact.split('/').at(-1)
-      : undefined;
+    const refPublishedId = extractPublishedArtifactIdFromUrl(exact);
+    const foldedRefPublishedId = refPublishedId?.toLowerCase();
+    const exactBasename = basenameOf(exact);
     const foldedBasename = exactBasename?.toLowerCase();
 
     const lookup = resolveUniqueLookup([
-      [byExactId, exact],
-      [byExactPath, exact],
-      [byExactLabel, exact],
-      [byFoldedId, folded],
-      [byFoldedPath, folded],
-      [byFoldedLabel, folded],
-      [byExactBasename, exact],
-      [byExactBasename, exactBasename],
-      [byFoldedBasename, folded],
-      [byFoldedBasename, foldedBasename],
+      [byId.exact, exact],
+      [byManagedId.exact, exact],
+      [byUrl.exact, exact],
+      [byPath.exact, exact],
+      [byLabel.exact, exact],
+      [byId.folded, folded],
+      [byManagedId.folded, folded],
+      [byUrl.folded, folded],
+      [byPath.folded, folded],
+      [byLabel.folded, folded],
+      [byPublishedUrl.exact, exact],
+      [byPublishedId.exact, exact],
+      [bySourceArtifactId.exact, exact],
+      [bySourcePath.exact, exact],
+      [byPublishedUrl.folded, folded],
+      [byPublishedId.folded, folded],
+      [bySourceArtifactId.folded, folded],
+      [bySourcePath.folded, folded],
+      [byManagedId.exact, refPublishedId],
+      [byUrlId.exact, exact],
+      [byUrlId.exact, refPublishedId],
+      [byPublishedId.exact, refPublishedId],
+      [byManagedId.folded, foldedRefPublishedId],
+      [byUrlId.folded, folded],
+      [byUrlId.folded, foldedRefPublishedId],
+      [byPublishedId.folded, foldedRefPublishedId],
+      [byBasename.exact, exact],
+      [byBasename.exact, exactBasename],
+      [byBasename.folded, folded],
+      [byBasename.folded, foldedBasename],
+      [bySourceBasename.exact, exact],
+      [bySourceBasename.exact, exactBasename],
+      [bySourceBasename.folded, folded],
+      [bySourceBasename.folded, foldedBasename],
     ]);
 
     let artifact = lookup.artifact;
@@ -317,15 +465,11 @@ export function adaptGoalStages(
   const blockedByById = new Map<string, string[]>();
 
   for (const stage of stages) {
-    const list: string[] = [];
-    const seen = new Set<string>();
-    for (const depId of stage.blockedBy) {
-      if (depId === stage.id || !validIds.has(depId) || seen.has(depId)) {
-        continue;
-      }
-      seen.add(depId);
-      list.push(depId);
-    }
+    const list = [
+      ...new Set(
+        stage.blockedBy.filter((id) => id !== stage.id && validIds.has(id)),
+      ),
+    ];
     blockedByById.set(stage.id, list);
   }
 
@@ -361,9 +505,7 @@ export function adaptGoalStages(
       .map((id) => id.trim())
       .filter(Boolean);
     const needsAttention = !goalComplete && pendingAction !== undefined;
-    if (needsAttention) {
-      pendingActionStageIds.add(stage.id);
-    }
+    if (needsAttention) pendingActionStageIds.add(stage.id);
 
     stageDetails.set(stage.id, {
       description: stage.description,

@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -88,9 +89,7 @@ class HostedExternalWorkerRestartIT {
     @Timeout(180)
     void mcpAndHookSessionContinuesAndClosesOnARestartedExternalWorker(boolean replaceHarness) throws Exception {
         boot();
-        String session = api("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
-                "extensionPins", List.of(HostedGateTestSupport.publishExtension(spring, tenant, WORKSPACE, packageSource())),
-                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", ".")), "session", 202).path("id").asText();
+        String session = openSession();
         completeTurn(session, "EXT_BEFORE");
         assertEffects("EXT_BEFORE");
 
@@ -108,6 +107,49 @@ class HostedExternalWorkerRestartIT {
         restartWorker();
         close(session);
         assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(180)
+    void callsApprovedAfterARestartRunOnceOrAreCalledAgain() throws Exception {
+        boot();
+        String session = openSession();
+        String write = submit(session, "EXT_WRITE");
+        awaitApproval(session);
+        restartWorker();
+        awaitCompleted(session, write, "EXT_WRITE");
+        assertThat(mount.resolve("approved.txt")).hasContent("EXT_WRITE");
+
+        String shell = submit(session, "EXT_SHELL");
+        awaitApproval(session);
+        restartWorker();
+        awaitCompleted(session, shell, "EXT_SHELL");
+        assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+
+        String call = submit(session, "EXT_AGAIN");
+        awaitApproval(session);
+        restartWorker();
+        awaitCompleted(session, call, "EXT_AGAIN");
+        assertEffects("EXT_AGAIN");
+        assertThat(jdbc.queryForList("SELECT execution_status FROM ma_tool_execution WHERE harness_session_id = ?"
+                + " ORDER BY id", String.class, session)).containsExactly("success", "success", "not_started", "success");
+        close(session);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private void awaitApproval(String session) {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(requestedActions(session)).hasSize(1));
+    }
+
+    private List<String> requestedActions(String session) {
+        return jdbc.queryForList("SELECT action_id FROM ma_session_record WHERE tenant_id = ?"
+                + " AND session_id = ? AND record_kind = 'ACTION' AND state = 'requested'", String.class, tenant, session);
+    }
+
+    private String openSession() throws Exception {
+        return api("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "extensionPins", List.of(HostedGateTestSupport.publishExtension(spring, tenant, WORKSPACE, packageSource())),
+                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", ".")), "session", 202).path("id").asText();
     }
 
     private void close(String session) throws Exception {
@@ -324,12 +366,19 @@ class HostedExternalWorkerRestartIT {
                     .put("created", 0).put("model", "restart-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
-            boolean call = result == null && !mcpName.isEmpty();
+            String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command").get(prompt);
+            boolean unstarted = result != null && result.toString().contains("this tool was not started");
+            boolean call = (result == null || unstarted) && !mcpName.isEmpty();
             if (call) {
-                delta.putArray("tool_calls").addObject().put("index", 0).put("id", "call_" + prompt).put("type", "function")
-                        .putObject("function").put("name", mcpName).put("arguments", json.writeValueAsString(Map.of("value", prompt)));
+                delta.putArray("tool_calls").addObject().put("index", 0)
+                        .put("id", "call_" + prompt + (unstarted ? "_2" : "")).put("type", "function")
+                        .putObject("function").put("name", nativeTool == null ? mcpName : nativeTool)
+                        .put("arguments", json.writeValueAsString("write_file".equals(nativeTool)
+                                ? Map.of("file_path", "approved.txt", "content", prompt) : nativeTool != null
+                                ? Map.of("command", "printf EXT_SHELL >> shell.txt", "is_background", false)
+                                : Map.of("value", prompt)));
             } else {
-                delta.put("content", result != null && result.toString().contains("EXT_MCP_1_" + prompt)
+                delta.put("content", result != null && (nativeTool != null || result.toString().contains("EXT_MCP_1_" + prompt))
                         ? "EXT_DONE_" + prompt : "EXT_FAILED " + (result == null ? "no MCP tool offered" : result.path("content")));
             }
             choice.putNull("finish_reason");
@@ -347,8 +396,15 @@ class HostedExternalWorkerRestartIT {
     }
 
     private void completeTurn(String session, String prompt) throws Exception {
-        String turn = api("POST", "/v1/agents/sessions/" + session + "/events", Map.of("type", "agent.session.input.message",
+        awaitCompleted(session, submit(session, prompt), prompt);
+    }
+
+    private String submit(String session, String prompt) throws Exception {
+        return api("POST", "/v1/agents/sessions/" + session + "/events", Map.of("type", "agent.session.input.message",
                 "input", List.of(Map.of("type", "input_text", "text", prompt))), prompt, 202).path("turn_id").asText();
+    }
+
+    private void awaitCompleted(String session, String turn, String prompt) throws Exception {
         await().atMost(Duration.ofSeconds(60)).failFast(prompt + " failed, see " + temporary,
                 () -> "FAILED".equals(turnStatus(session, turn))).untilAsserted(() -> allowUntilCompleted(session, turn, prompt));
         assertThat(api("GET", "/v1/agents/sessions/" + session + "/events", null, null, 200).toString())
@@ -357,8 +413,7 @@ class HostedExternalWorkerRestartIT {
 
     private void allowUntilCompleted(String session, String turn, String prompt) throws Exception {
         String route = "/v1/agents/sessions/" + session + "/actions/";
-        for (String action : jdbc.queryForList("SELECT action_id FROM ma_session_record WHERE tenant_id = ?"
-                + " AND session_id = ? AND record_kind = 'ACTION' AND state = 'requested'", String.class, tenant, session)) {
+        for (String action : requestedActions(session)) {
             JsonNode requested = api("GET", route + action, null, null, 200);
             api("POST", route + action + "/responses", Map.of("kind", "permission", "option_id", "allow",
                     "input_revision", requested.path("input_revision").asLong(),
