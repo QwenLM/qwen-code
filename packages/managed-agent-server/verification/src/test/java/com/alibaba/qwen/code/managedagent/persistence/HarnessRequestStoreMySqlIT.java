@@ -49,13 +49,13 @@ public class HarnessRequestStoreMySqlIT extends HarnessRequestStoreTest {
         // two passes each take one kind. None may read the whole backlog and sort it.
         String due = "SELECT id FROM ma_harness_request WHERE state = 'PENDING' AND deadline > "
                 + ManagedSchemaTime.SQL_NOW;
-        assertThat(plan(due + " AND holder_boot_id = 'boot-a' ORDER BY id LIMIT 32"))
+        assertThat(plan(due + " AND holder_boot_id = 'boot-a' ORDER BY id LIMIT 100"))
                 .contains("idx_ma_harness_request_delivery").doesNotContain("Sort");
         assertThat(plan(due + " AND holder_boot_id IS NULL ORDER BY id LIMIT 8"))
                 .contains("idx_ma_harness_request_delivery").doesNotContain("Sort");
-        assertThat(plan(due + " AND holder_boot_id = 'boot-a' AND is_turn_start = 1 ORDER BY id LIMIT 32"))
+        assertThat(plan(due + " AND holder_boot_id = 'boot-a' AND is_turn_start = 1 ORDER BY id LIMIT 100"))
                 .contains("idx_ma_harness_request_turn_delivery").doesNotContain("Sort");
-        assertThat(plan(due + " AND holder_boot_id = 'boot-a' AND is_turn_start = 0 ORDER BY id LIMIT 32"))
+        assertThat(plan(due + " AND holder_boot_id = 'boot-a' AND is_turn_start = 0 ORDER BY id LIMIT 100"))
                 .contains("idx_ma_harness_request_turn_delivery").doesNotContain("Sort");
     }
 

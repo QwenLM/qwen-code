@@ -1145,8 +1145,46 @@ tr:hover .frozenCell.selectedCell {
   cursor: text;
 }
 
+.toolbar:has([data-table-add]) {
+  gap: 3px;
+  padding-inline: 6px;
+}
+
+.toolbar .selectionCopyButton svg {
+  display: none;
+}
+
+[data-table-add] ~ .selectionStatsSecondary {
+  flex: 1 1 72px;
+}
+
 @supports (container-type: inline-size) {
+  @container table-toolbar (max-width: 900px) {
+    .toolbar [data-table-add],
+    [data-table-add] ~ .selectionStats .selectionCopyButton {
+      width: 28px;
+      height: 28px;
+      padding-inline: 0;
+    }
+
+    [data-table-add] ~ .selectionStats .selectionCopyButton svg {
+      display: block;
+    }
+
+    .toolbar [data-table-add] > span,
+    [data-table-add] ~ .selectionStats .selectionCopyButton span {
+      display: none;
+    }
+  }
+
+  @container table-toolbar (max-width: 420px) {
+    .summary:has(~ [data-table-add] ~ .selectionStats) {
+      display: none;
+    }
+  }
+
   @container table-toolbar (max-width: 720px) {
+    [data-table-add] ~ .selectionStats > .selectionMetric:not(:first-child),
     .selectionStatsSecondary {
       display: none;
     }

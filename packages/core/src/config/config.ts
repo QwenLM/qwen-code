@@ -5825,6 +5825,11 @@ export class Config {
         modalities: model.modalities,
         contextWindowSize: model.contextWindowSize,
         thinkingStrength: model.thinkingStrength,
+        defaultEffort:
+          model.capabilities?.reasoning &&
+          'defaultEffort' in model.capabilities.reasoning
+            ? model.capabilities.reasoning.defaultEffort
+            : undefined,
       }));
     this.modelsConfig.setSubscriptionModels(models, metadata);
     if (!this.refreshSubscriptionReasoningSnapshot())
