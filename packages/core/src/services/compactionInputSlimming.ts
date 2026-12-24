@@ -324,6 +324,8 @@ interface SlimOptionsBase {
    * stay intact for providers that validate replayed signatures.
    */
   stripUnsignedThoughts?: boolean;
+  /** Only for summary routes that discard assistant reasoning and signatures. */
+  stripThoughtSignatures?: boolean;
   /**
    * When true, locally fold completed `functionCall`/`functionResponse` pairs
    * into plain text in the working copy before summarization (#20673).
@@ -355,6 +357,7 @@ interface SlimStats {
   documentsStripped: number;
   textPartsTruncated: number;
   thoughtsStripped: number;
+  thoughtSignaturesStripped: number;
   foldedToolCalls: number;
 }
 
@@ -373,6 +376,7 @@ export function slimCompactionInput(
     documentsStripped: 0,
     textPartsTruncated: 0,
     thoughtsStripped: 0,
+    thoughtSignaturesStripped: 0,
     foldedToolCalls: 0,
   };
   let anyChange = false;
@@ -384,7 +388,18 @@ export function slimCompactionInput(
     const keepTyped =
       options?.keepTypedText === true && content.role === 'user';
     const newParts: Part[] = [];
-    for (const part of content.parts) {
+    for (const source of content.parts) {
+      let part = source;
+      if (
+        options?.stripThoughtSignatures &&
+        content.role === 'model' &&
+        source.thoughtSignature
+      ) {
+        part = { ...source };
+        delete part.thoughtSignature;
+        stats.thoughtSignaturesStripped += 1;
+        touched = true;
+      }
       if (
         options?.stripUnsignedThoughts &&
         part.thought === true &&

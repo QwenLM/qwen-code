@@ -2868,8 +2868,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
   'sidebar.sessionPrApprovedCount': (v) => `موافق عليه (${v?.['count'] ?? 0})`,
-  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} آخرين`,
+  'sidebar.sessionPrMore': (v) => `+${v?.['count'] ?? 0} آخرين`,
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `مطلوب تعديلات (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
   'sidebar.sessionPrNewComment': 'تعليق جديد',
   'sidebar.sessionPrNewCommentAt': (v) => `تعليق جديد · ${v?.['time'] ?? ''}`,
@@ -4411,6 +4413,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
   'changeOverview.emptyUncommitted':
     'بعد تعديل ملف في مساحة العمل، حدّث القائمة لرؤية التغييرات غير الملتزم بها.',
+  'changes.scopeTurn': 'الدور',
+  'changes.unifiedDescription':
+    'عرض فروق الدور والتغييرات غير المثبّتة وطلبات السحب.',
   'sessionsOverview.loadFailed': 'فشل تحميل الجلسات',
   'sessionsOverview.loading': 'جارٍ تحميل الجلسات…',
   'sessionsOverview.noData': 'لا توجد جلسات مطابقة',

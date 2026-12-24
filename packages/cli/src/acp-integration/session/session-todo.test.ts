@@ -163,7 +163,6 @@ describe('Session', () => {
         | 'sessionId'
         | 'promptActive'
         | 'activePromptId'
-        | 'pendingPromptList'
         | 'midTurnMessageQueue'
         | 'settledMidTurnMessageIds'
         | 'events'
@@ -172,15 +171,6 @@ describe('Session', () => {
         sessionId: 'test-session-id',
         promptActive: true,
         activePromptId: promptId,
-        pendingPromptList: [
-          {
-            promptId,
-            queuedAt: Date.now(),
-            text: 'finish the task',
-            state: 'running',
-            abortController: new AbortController(),
-          },
-        ],
         midTurnMessageQueue: [],
         settledMidTurnMessageIds: [],
         events: new EventBus(),
@@ -439,7 +429,6 @@ describe('Session', () => {
       queuePendingTodoThenNaturalStops();
       vi.mocked(mockClient.extMethod).mockImplementation(async () => ({
         messages: ['new direction after the stopped tool'],
-        hasQueuedPrompt: false,
       }));
       const messageBus = {
         request: vi.fn().mockImplementation(async (request) => ({
@@ -624,7 +613,6 @@ describe('Session', () => {
         .finally(() => {
           daemon.promptActive = false;
           daemon.activePromptId = undefined;
-          daemon.pendingPromptList.length = 0;
         });
       try {
         await vi.waitFor(() => {
@@ -777,7 +765,6 @@ describe('Session', () => {
         expect((await resultPromise).stopReason).toBe('cancelled');
         daemon.promptActive = false;
         daemon.activePromptId = undefined;
-        daemon.pendingPromptList.length = 0;
         releaseAdmission();
         await vi.waitFor(() =>
           expect(
@@ -914,7 +901,6 @@ describe('Session', () => {
           .finally(() => {
             daemon.promptActive = false;
             daemon.activePromptId = undefined;
-            daemon.pendingPromptList.length = 0;
           });
         try {
           await vi.waitFor(() => {

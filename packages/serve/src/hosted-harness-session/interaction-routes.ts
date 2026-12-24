@@ -653,7 +653,7 @@ export function registerHostedInteractionRoutes(
       const authority = session.managed.authority;
       if (
         authority
-          .eventsInSequenceRange(1, authority.committedSequence)
+          .eventOutline(authority.committedSequence)
           .some(
             (event) =>
               event.kind === 'input.accepted' &&
@@ -686,7 +686,7 @@ export function registerHostedInteractionRoutes(
     const authority = session.managed.authority;
     const owed = () =>
       pendingSessionInputs(
-        authority.eventsInSequenceRange(1, authority.committedSequence),
+        authority.eventOutline(authority.committedSequence),
       ).filter((input) => input.source === SESSION_MESSAGE_INPUT_SOURCE);
     if (owed().length === 0) return;
     await session.monitorWake?.exclusive(async () => {

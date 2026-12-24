@@ -135,14 +135,21 @@ export function operationsDir(runtime: WorkspaceRuntime) {
   );
 }
 
-export function operationPath(runtime: WorkspaceRuntime, operationId: string) {
+export function operationPath(
+  runtime: WorkspaceRuntime,
+  operationId: string,
+  receiverId?: string,
+) {
   return path.join(
     operationsDir(runtime),
-    sha('import\0' + operationKey.parse(operationId)) + '.json',
+    sha(
+      (receiverId ? 'receive\0' + receiverId + '\0' : 'import\0') +
+        operationKey.parse(operationId),
+    ) + '.json',
   );
 }
 
-async function readOperation<T>(file: string): Promise<T | undefined> {
+export async function readOperation<T>(file: string): Promise<T | undefined> {
   try {
     return JSON.parse(await readFile(file, 'utf8')) as T;
   } catch (e) {
@@ -151,14 +158,14 @@ async function readOperation<T>(file: string): Promise<T | undefined> {
   }
 }
 
-async function recordOperation(file: string, state: unknown) {
+export async function recordOperation(file: string, state: unknown) {
   await atomicWriteFile(file, JSON.stringify(state), {
     mode: 0o600,
     flush: true,
   });
 }
 
-async function withOperation<T>(
+export async function withOperation<T>(
   file: string,
   run: () => Promise<T>,
   busy?: () => Promise<T>,
@@ -186,7 +193,9 @@ async function withOperation<T>(
   }
 }
 
-interface ImportRecord {
+export interface ImportRecord {
+  directory?: string;
+  transfer?: { receiverId: string; digest: string; includeArtifacts: boolean };
   input: string;
   historyDigest?: string;
   created?: ImportEntry[];
@@ -291,20 +300,35 @@ async function reconcile(
 }
 
 /** Reconcile a lost acknowledgement only after the original writer left. */
-export async function readImport(ctx: PortableContext, journal: string) {
+function checkDirectory(record: ImportRecord | undefined, directory?: string) {
+  check(
+    !record || record.directory === directory,
+    'target_changed',
+    'Destination directory changed.',
+    409,
+  );
+}
+
+export async function readImport(
+  ctx: PortableContext,
+  journal: string,
+  directory?: string,
+) {
   const previous = await readOperation<ImportRecord>(journal);
+  checkDirectory(previous, directory);
   if (previous?.state.status !== 'pending') return previous;
   return withOperation(
     journal,
     async () => {
       const current = await readOperation<ImportRecord>(journal);
+      checkDirectory(current, directory);
       return current && reconcile(ctx, journal, current);
     },
     async () => previous,
   );
 }
 
-async function verifyImport(ctx: PortableContext, record: ImportRecord) {
+export async function verifyImport(ctx: PortableContext, record: ImportRecord) {
   const { runtime } = ctx;
   const sessionId = importSessionId(record);
   ctx.assertCurrent();
@@ -414,11 +438,29 @@ export async function importSession(
     stage: string;
     operationId: string;
     options: z.infer<typeof importOptions>;
+    transfer?: {
+      directory: string;
+      receiverId: string;
+      sessionId: string;
+      assertGranted: () => void;
+    };
   },
 ) {
   const { runtime } = ctx;
   const { file, filename, digest, stage, operationId, options } = source;
-  const journal = operationPath(runtime, operationId);
+  const { transfer } = source;
+  // Revocation stops further writes. Rollback still needs the original
+  // workspace checks to remove unchanged copies created by this operation.
+  const writer = transfer
+    ? {
+        ...ctx,
+        assertCurrent() {
+          ctx.assertCurrent();
+          transfer.assertGranted();
+        },
+      }
+    : ctx;
+  const journal = operationPath(runtime, operationId, transfer?.receiverId);
   const input = sha(
     JSON.stringify([
       digest,
@@ -431,6 +473,7 @@ export async function importSession(
   const previous = async () => {
     ctx.assertCurrent();
     const existing = await readOperation<ImportRecord>(journal);
+    checkDirectory(existing, transfer?.directory);
     check(
       !existing || existing.input === input,
       'operation_conflict',
@@ -443,6 +486,7 @@ export async function importSession(
     journal,
     async () => {
       const existing = await previous();
+      writer.assertCurrent();
       if (existing) {
         await reconcile(ctx, journal, existing);
         if (
@@ -453,6 +497,14 @@ export async function importSession(
       }
       const record: ImportRecord = {
         input,
+        ...(transfer && {
+          directory: transfer.directory,
+          transfer: {
+            receiverId: transfer.receiverId,
+            digest,
+            includeArtifacts: options.includeArtifacts,
+          },
+        }),
         created: existing?.created?.filter(
           (entry) =>
             options.idPolicy === 'regenerate' &&
@@ -462,7 +514,7 @@ export async function importSession(
         ),
         state: {
           operationId,
-          sessionId: existing?.state.sessionId,
+          sessionId: transfer?.sessionId ?? existing?.state.sessionId,
           workspaceCwd: runtime.workspaceCwd,
           workspaceId: runtime.workspaceId,
           status: 'pending',
@@ -478,6 +530,17 @@ export async function importSession(
           filename,
           options.includeArtifacts ? stage : undefined,
         );
+        if (transfer) {
+          check(
+            bundle.sourceSessionId === transfer.sessionId &&
+              bundle.manifest?.artifactMode ===
+                (options.includeArtifacts ? 'complete' : 'excluded') &&
+              (!options.includeArtifacts ||
+                !bundle.manifest.artifactsIncomplete),
+            'transfer_mismatch',
+            'The session or its files do not match the transfer.',
+          );
+        }
         const regenerate = options.idPolicy === 'regenerate';
         const sessionId =
           record.state.sessionId ??
@@ -493,7 +556,16 @@ export async function importSession(
         if (bundle.manifest)
           check(
             claims.size === original.artifacts.length &&
-              original.artifacts.every((a) => claims.has(a.id)),
+              original.artifacts.every((a) => {
+                const item = claims.get(a.id);
+                if (!item || !transfer) return !!item;
+                if (!options.includeArtifacts)
+                  return item.status === 'excluded';
+                return (
+                  item.status ===
+                  (a.storage === 'external_url' ? 'reference' : 'included')
+                );
+              }),
           );
         ctx.assertCurrent();
         reservation = await deps.requestedSessionIdAdmission.reserveCreate(
@@ -503,7 +575,7 @@ export async function importSession(
         return await deps.archiveCoordinator.runExclusiveAfterShared(
           sessionId,
           async () => {
-            ctx.assertCurrent();
+            writer.assertCurrent();
             const lease = await createWorkspaceRuntimeSessionService(
               runtime,
             ).acquireSessionWriterLease(sessionId, {
@@ -515,7 +587,7 @@ export async function importSession(
               const save = () => recordOperation(journal, record);
               if (bundle.files.size) await save();
               const restoredArtifacts = await restoreFiles(
-                ctx,
+                writer,
                 sessionId,
                 bundle,
                 original,
@@ -562,7 +634,7 @@ export async function importSession(
                 507,
               );
               ctx.assertCurrent();
-              await publish(ctx, record, journal, jsonl, stage, lease);
+              await publish(writer, record, journal, jsonl, stage, lease);
               record.state.status = 'succeeded';
               await save();
             } finally {

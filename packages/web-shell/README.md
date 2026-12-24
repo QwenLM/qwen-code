@@ -1323,8 +1323,9 @@ const modelPicker: WebShellModelPickerOptions = {
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
 `0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
-（含不可用模型）时在顶部显示搜索框。搜索框（及移动端的底部思考强度滑块）保持固定，
-宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+（含不可用模型）时在顶部显示搜索框。桌面浮层将宿主头部固定在最顶部（搜索框上方），
+底部面板将搜索框（及底部思考强度滑块）保持固定，宿主头部放在滚动列表最前面。
+`currentModelId` 始终来自所属输入框实际选中的模型。
 
 桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，

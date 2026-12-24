@@ -8,7 +8,6 @@ import {
   subscriptionQuotaFromError,
   type SubscriptionQuotaDisplay,
 } from '../utils/subscription-quota.js';
-import { getTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
 import type {
   LlmPreparedRequestCallback,
   LlmChatSendOptions,
@@ -49,7 +48,7 @@ import {
   hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
 } from '../tools/tool-search.js';
-import { createUserContent } from './genai-compat.js';
+import { createUserContent, type ProviderCompletion } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
 
@@ -73,7 +72,6 @@ import {
   type ModelPruneOutcome,
 } from './microcompaction-apply.js';
 import { buildLegacyRelevantAutoMemoryPrompt } from '../memory/recall.js';
-import { getExtractNoopSkipTurns } from '../memory/extract-cadence.js';
 import { isBelowCompactionWarn } from '../services/chatCompressionService.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import {
@@ -903,7 +901,6 @@ export class LlmClient {
   // suppressNextSkillListing / "don't re-inject on compact".
   private announcedSkillReminderKeys = new Set<string>();
   private skillRemindersInitialized = false;
-  private announcedTurnSkillView?: string;
   private announcedAgents = new Map<string, string>();
 
   private static skillEntryKey(e: AvailableSkillEntry): string {
@@ -3063,22 +3060,6 @@ export class LlmClient {
       return;
     }
 
-    const turnSkillView = getTurnSkillSnapshot();
-    if (
-      turnSkillView?.skills.length &&
-      this.announcedTurnSkillView !== turnSkillView.id
-    ) {
-      this.announcedTurnSkillView = turnSkillView.id;
-      this.getChat().addHistory({
-        role: 'user',
-        parts: [
-          {
-            text: '<system-reminder>Skill bodies and base directories from earlier turns apply to those turns. Invoke the Skill tool in this turn before using a managed skill or its companion files.</system-reminder>',
-          },
-        ],
-      });
-    }
-
     const currentKeys = new Set(entries.map(LlmClient.skillEntryKey));
     const wasInitialized = this.skillRemindersInitialized;
     const removedNames: string[] = [];
@@ -3753,14 +3734,11 @@ export class LlmClient {
         sessionId,
         history,
         config: this.config,
-        ...(getExtractNoopSkipTurns() > 0 && {
-          // The next prompt's known base; see isBelowCompactionWarn.
-          belowCompactionWarn: isBelowCompactionWarn(
-            this.config,
-            this.getChat().getLastPromptTokenCount() +
-              this.getChat().getLastOutputTokenCount(),
-          ),
-        }),
+        // 合并普通回合前，将上次答复的输出也计入下一次请求的上下文预算。
+        belowCompactionWarn: isBelowCompactionWarn(
+          this.config,
+          this.getChat().peekNextPromptTokenCount(),
+        ),
       })
       .then((result) => result.touchedTopics.length)
       .catch((error: unknown) => {
@@ -6831,7 +6809,9 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
-  ): Promise<GenerateContentResponse> {
+  ): Promise<
+    GenerateContentResponse & { providerCompletion?: ProviderCompletion }
+  > {
     const promptId =
       promptIdOverride ?? promptIdContext.getStore() ?? this.lastPromptId!;
 
