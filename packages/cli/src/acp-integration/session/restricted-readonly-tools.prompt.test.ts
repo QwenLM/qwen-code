@@ -143,6 +143,70 @@ describe('restricted read-only prompt loop', () => {
     });
   });
 
+  it('preserves intermediate thought parts in memory without persisting reasoning content', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const emitted: string[] = [];
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-reasoning',
+      ceiling: 'read-only-workspace',
+    };
+    const reasoningMarker = 'SECRET_REASONING_MARKER';
+    generateContent
+      .mockResolvedValueOnce(
+        modelResponse([
+          { text: reasoningMarker, thought: true },
+          {
+            functionCall: {
+              id: 'c1',
+              name: 'list_directory',
+              args: {},
+            },
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(modelResponse([{ text: 'Done.' }]));
+
+    const response = await runReadOnlyWorkspacePrompt(
+      config,
+      'Check workspace.',
+      'turn-reasoning',
+      new AbortController().signal,
+      async (text) => {
+        emitted.push(text);
+      },
+      capture,
+    );
+
+    expect(response).toEqual({ stopReason: 'end_turn' });
+    expect(capture.generated).toBe(true);
+    expect(emitted).toEqual(['Done.']);
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    const secondRequest = generateContent.mock.calls[1]![0] as Array<{
+      role: string;
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+        functionCall?: { name?: string };
+      }>;
+    }>;
+    const assistant = secondRequest.find((entry) => entry.role === 'model');
+    expect(assistant?.parts?.[0]).toEqual({
+      text: reasoningMarker,
+      thought: true,
+    });
+    expect(assistant?.parts?.[1]?.functionCall?.name).toBe('list_directory');
+    expect(history).toHaveLength(2);
+    expect(JSON.stringify(history)).not.toContain(reasoningMarker);
+    expect(JSON.stringify(emitted)).not.toContain(reasoningMarker);
+    expect(recording.recordAssistantTurn).toHaveBeenCalledWith({
+      model: 'test-model',
+      message: [{ text: 'Done.' }],
+      tokens: undefined,
+    });
+  });
+
   it('renames reused tool call ids across steps without stalling', async () => {
     const { ws } = createWorkspaceFixture();
     const { config, history, generateContent } = createMockConfig(ws);

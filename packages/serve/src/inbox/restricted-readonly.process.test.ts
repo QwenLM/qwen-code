@@ -39,7 +39,12 @@ const bundle = resolve('../../dist/cli.js');
 interface OpenAiRequestLog {
   model: string;
   tools: Array<{ function?: { name?: string } }>;
-  messages: Array<{ role: string; content?: unknown; tool_calls?: unknown[] }>;
+  messages: Array<{
+    role: string;
+    content?: unknown;
+    tool_calls?: unknown[];
+    reasoning_content?: unknown;
+  }>;
 }
 
 type MockResponder = (req: OpenAiRequestLog) => Record<string, unknown>;
@@ -67,6 +72,7 @@ function textCompletion(
 
 function toolCompletion(
   calls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
+  reasoningContent?: string,
 ) {
   return {
     id: `cmpl-${randomUUID().slice(0, 8)}`,
@@ -79,6 +85,9 @@ function toolCompletion(
         message: {
           role: 'assistant',
           content: null,
+          ...(reasoningContent !== undefined
+            ? { reasoning_content: reasoningContent }
+            : {}),
           tool_calls: calls.map((call) => ({
             id: call.id,
             type: 'function',
@@ -104,6 +113,7 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
     const stateDir = join(root, 'state');
     mkdirSync(stateDir, { mode: 0o700 });
     mkdirSync(join(cwd, 'src'), { recursive: true });
+    mkdirSync(join(cwd, 'vendor', 'inner'), { recursive: true });
     mkdirSync(join(cwd, '.qwen'), { recursive: true });
     mkdirSync(outside, { recursive: true });
 
@@ -122,6 +132,10 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
     writeFileSync(
       join(cwd, 'src', 'service.ts'),
       'export function computeRetryLimit(): number {\n  // BUG_MARKER: off-by-one retry limit\n  return 7;\n}\n',
+    );
+    writeFileSync(
+      join(cwd, 'vendor', 'inner', 'lib.ts'),
+      'export const NEVER_READ_VENDOR = "vendor-file-marker";\n',
     );
     writeFileSync(
       join(outside, 'external-secret.txt'),
@@ -281,10 +295,17 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       // 2. Run read-only-workspace investigation turn using all 4 read-only tools.
       queue.push(
         () =>
-          toolCompletion([
-            { id: 'call_ls', name: 'list_directory', args: { path: '.' } },
-            { id: 'call_glob', name: 'glob', args: { pattern: 'src/**/*.ts' } },
-          ]),
+          toolCompletion(
+            [
+              { id: 'call_ls', name: 'list_directory', args: { path: '.' } },
+              {
+                id: 'call_glob',
+                name: 'glob',
+                args: { pattern: 'src/**/*.ts' },
+              },
+            ],
+            'V2E2_REASONING_MARKER',
+          ),
         () =>
           toolCompletion([
             {
@@ -301,6 +322,14 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
               id: 'call_env_example',
               name: 'read_file',
               args: { path: '.env.example' },
+            },
+            {
+              id: 'call_grep_vendor_file',
+              name: 'grep_search',
+              args: {
+                pattern: 'NEVER_READ_VENDOR',
+                path: 'vendor/inner/lib.ts',
+              },
             },
           ]),
         () =>
@@ -324,6 +353,13 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(roResult.turnId).toBeTruthy();
       expect(roResult.turnId).not.toBe(roResult.promptId);
       expect(requests).toHaveLength(3);
+      expect(
+        requests[1]!.messages.some(
+          (m) =>
+            m.role === 'assistant' &&
+            m.reasoning_content === 'V2E2_REASONING_MARKER',
+        ),
+      ).toBe(true);
 
       // Verify all 4 read-only tools returned accurate workspace evidence without leaking secrets.
       const finalToolPayload = requests[2]!.messages
@@ -335,6 +371,7 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(finalToolPayload).toContain('computeRetryLimit');
       expect(finalToolPayload).toContain('return 7;');
       expect(finalToolPayload).toContain('EXAMPLE_KEY=ok-demo');
+      expect(finalToolPayload).not.toContain('export const NEVER_READ_VENDOR');
       expect(finalToolPayload).not.toContain('NEVER_LEAK_ENV');
       expect(finalToolPayload).not.toContain('NEVER_LEAK_OUTSIDE');
       expect(finalToolPayload).not.toContain('escape-link.txt');
@@ -363,6 +400,7 @@ it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
       expect(transcriptBeforeRestore).toContain('computeRetryLimit returns 7');
       expect(transcriptBeforeRestore).not.toContain('tool_result');
       expect(transcriptBeforeRestore).not.toContain('functionCall');
+      expect(transcriptBeforeRestore).not.toContain('V2E2_REASONING_MARKER');
       expect(transcriptBeforeRestore).not.toContain(apiKey);
 
       // 3. Shutdown and cold restore cleanly with ZERO model calls.
