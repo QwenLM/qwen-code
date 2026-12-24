@@ -3840,8 +3840,11 @@ export function registerHostedSessionOpenRoutes({
         }) as typeof res.end;
       }
     }
+    // The control plane may push without an attachment; the push route itself
+    // still rejects an empty or foreign client ID.
+    const unattachedPush = req.method === 'POST' && req.path === '/events/push';
     if (instance && session && req.method !== 'GET') {
-      if (!identity(req, sessions, req.method === 'DELETE'))
+      if (!identity(req, sessions, req.method === 'DELETE' || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
       if (session.ownershipRelease)
         return error(res, 409, 'hosted_harness_quiescing');
@@ -3890,7 +3893,7 @@ export function registerHostedSessionOpenRoutes({
       !['/lifecycle', '/detach', '/heartbeat'].includes(req.path)
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';
-      if (!identity(req, sessions, legacyClose))
+      if (!identity(req, sessions, legacyClose || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
       return error(res, 409, 'hosted_lifecycle_operation_active');
     }
@@ -3901,7 +3904,7 @@ export function registerHostedSessionOpenRoutes({
       !session.lifecycle
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';
-      if (!identity(req, sessions, legacyClose))
+      if (!identity(req, sessions, legacyClose || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
       try {
         const extensionBody = object(req.body);
