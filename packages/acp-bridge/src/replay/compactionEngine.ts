@@ -24,6 +24,7 @@ import {
   normalizeMaxJournalBytes,
   normalizeMaxJournalEvents,
 } from './replayWindowLimits.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export type { CompactionEngine, SessionReplaySnapshot };
 export {
@@ -145,7 +146,7 @@ function replayRecordId(event: BridgeEvent): string | undefined {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
     return undefined;
   }
-  const recordId = (meta as Record<string, unknown>)['qwen.session.recordId'];
+  const recordId = (meta as Record<string, unknown>)[META_KEYS.recordId];
   return typeof recordId === 'string' ? recordId : undefined;
 }
 
@@ -1410,7 +1411,7 @@ function extractSourceRecordIdsFromMeta(
   meta: unknown,
 ): readonly string[] | undefined {
   if (typeof meta !== 'object' || meta === null) return undefined;
-  const transcript = (meta as Record<string, unknown>)['qwenTranscript'];
+  const transcript = (meta as Record<string, unknown>)[META_KEYS.transcript];
   if (typeof transcript !== 'object' || transcript === null) return undefined;
   const ids = (transcript as Record<string, unknown>)['sourceRecordIds'];
   if (!Array.isArray(ids)) return undefined;
@@ -1433,7 +1434,7 @@ function hasDiscreteMessageMeta(meta: unknown): boolean {
   return (
     typeof meta === 'object' &&
     meta !== null &&
-    (meta as Record<string, unknown>)['qwenDiscreteMessage'] === true
+    (meta as Record<string, unknown>)[META_KEYS.discreteMessage] === true
   );
 }
 
@@ -1503,7 +1504,7 @@ function hasUnmodeledTextMeta(meta: unknown): boolean {
       if (hasUnmodelledBackgroundTurnMeta(record)) return true;
       continue;
     }
-    if (key === 'qwenTranscript') {
+    if (key === META_KEYS.transcript) {
       if (typeof value !== 'object' || value === null) return true;
       const transcript = value as Record<string, unknown>;
       for (const [field, fieldValue] of Object.entries(transcript)) {
@@ -1603,7 +1604,7 @@ function mergeTranscriptUpdateMeta(
     ...(incomingRecord ?? {}),
     ...(existingTranscript || incomingTranscript || sourceRecordIds.length > 0
       ? {
-          qwenTranscript: {
+          [META_KEYS.transcript]: {
             ...(existingTranscript ?? {}),
             ...(incomingTranscript ?? {}),
             ...(sourceRecordIds.length > 0 ? { sourceRecordIds } : {}),
@@ -1616,7 +1617,7 @@ function mergeTranscriptUpdateMeta(
 function extractTranscriptMeta(
   meta: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-  const transcript = meta?.['qwenTranscript'];
+  const transcript = meta?.[META_KEYS.transcript];
   return typeof transcript === 'object' && transcript !== null
     ? (transcript as Record<string, unknown>)
     : undefined;

@@ -30,6 +30,42 @@ vi.mock('./debugLogger.js', () => ({
   mockWarn,
 }));
 
+const { mockGetCertificateAuthorities } = vi.hoisted(() => ({
+  mockGetCertificateAuthorities: vi.fn<() => readonly string[] | undefined>(
+    () => undefined,
+  ),
+}));
+
+vi.mock('./certificate-store.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./certificate-store.js')>();
+  return {
+    ...actual,
+    getCertificateAuthorities: mockGetCertificateAuthorities,
+    withBunCertificateAuthorities: (init: RequestInit | undefined) => {
+      const authorities = mockGetCertificateAuthorities();
+      if (!authorities) return init;
+      const bunInit = init as (RequestInit & { tls?: unknown }) | undefined;
+      const existingTls =
+        bunInit?.tls &&
+        typeof bunInit.tls === 'object' &&
+        !Array.isArray(bunInit.tls)
+          ? (bunInit.tls as Record<string, unknown>)
+          : undefined;
+      if (existingTls?.['ca'] !== undefined) {
+        return init;
+      }
+      return {
+        ...(bunInit ?? {}),
+        tls: {
+          ...(existingTls ?? {}),
+          ca: [...authorities],
+        },
+      } as RequestInit;
+    },
+  };
+});
+
 const { mockUndiciFetch } = vi.hoisted(() => ({
   mockUndiciFetch: vi.fn(),
 }));
@@ -702,6 +738,125 @@ describe('extractHostnameFromProxyUrl', () => {
   it('redacts fallback output when no safe hostname can be extracted', () => {
     expect(extractHostnameFromProxyUrl('http://user:secret@')).toBe(
       'http://<redacted>@',
+    );
+  });
+});
+
+describe('buildRuntimeFetchOptions (bun runtime)', () => {
+  const originalBunVersion = process.versions['bun'];
+  const nativeFetch = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    mockGetCertificateAuthorities.mockReset();
+    mockGetCertificateAuthorities.mockReturnValue(undefined);
+    nativeFetch.mockReset();
+    nativeFetch.mockResolvedValue(new Response('ok'));
+    vi.stubGlobal('fetch', nativeFetch);
+    Object.defineProperty(process.versions, 'bun', {
+      value: '1.5.0',
+      configurable: true,
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    if (originalBunVersion === undefined) {
+      delete (process.versions as Record<string, string | undefined>)['bun'];
+    } else {
+      Object.defineProperty(process.versions, 'bun', {
+        value: originalBunVersion,
+        configurable: true,
+      });
+    }
+  });
+
+  const buildForSdk = (sdkType: 'openai' | 'anthropic' | 'gemini') =>
+    sdkType === 'openai'
+      ? buildRuntimeFetchOptions('openai')
+      : sdkType === 'anthropic'
+        ? buildRuntimeFetchOptions('anthropic')
+        : buildRuntimeFetchOptions('gemini');
+
+  it.each(['openai', 'anthropic', 'gemini'] as const)(
+    'forwards resolved CA authorities and timeout:false for %s under Bun',
+    async (sdkType) => {
+      mockGetCertificateAuthorities.mockReturnValue([
+        'bundled-ca',
+        'system-ca',
+      ]);
+      const result = buildForSdk(sdkType);
+      expect(typeof result?.fetch).toBe('function');
+
+      if (sdkType === 'openai') {
+        expect(result?.fetchOptions).toEqual({
+          timeout: false,
+          tls: { ca: ['bundled-ca', 'system-ca'] },
+        });
+      }
+
+      await (result!.fetch as typeof fetch)('https://api.example.test/v1', {
+        method: 'POST',
+      });
+      expect(nativeFetch).toHaveBeenLastCalledWith(
+        'https://api.example.test/v1',
+        {
+          method: 'POST',
+          timeout: false,
+          tls: { ca: ['bundled-ca', 'system-ca'] },
+        },
+      );
+    },
+  );
+
+  it.each(['openai', 'anthropic', 'gemini'] as const)(
+    'omits tls override for %s under Bun when runtime defaults already suffice',
+    async (sdkType) => {
+      const result = buildForSdk(sdkType);
+      if (sdkType === 'openai') {
+        expect(result?.fetchOptions).toEqual({ timeout: false });
+      }
+
+      await (result!.fetch as typeof fetch)('https://api.example.test/v1', {
+        method: 'GET',
+      });
+      expect(nativeFetch).toHaveBeenLastCalledWith(
+        'https://api.example.test/v1',
+        {
+          method: 'GET',
+          timeout: false,
+        },
+      );
+    },
+  );
+
+  it('preserves caller-supplied tls options and explicit tls.ca under Bun', async () => {
+    mockGetCertificateAuthorities.mockReturnValue(['bundled-ca', 'system-ca']);
+    const result = buildRuntimeFetchOptions('anthropic');
+    const bunFetch = result.fetch as typeof fetch;
+
+    await bunFetch('https://api.example.test/merge', {
+      tls: { rejectUnauthorized: false },
+    } as RequestInit);
+    expect(nativeFetch).toHaveBeenLastCalledWith(
+      'https://api.example.test/merge',
+      {
+        timeout: false,
+        tls: {
+          rejectUnauthorized: false,
+          ca: ['bundled-ca', 'system-ca'],
+        },
+      },
+    );
+
+    await bunFetch('https://api.example.test/override', {
+      tls: { ca: ['caller-pinned-ca'] },
+    } as RequestInit);
+    expect(nativeFetch).toHaveBeenLastCalledWith(
+      'https://api.example.test/override',
+      {
+        timeout: false,
+        tls: { ca: ['caller-pinned-ca'] },
+      },
     );
   });
 });

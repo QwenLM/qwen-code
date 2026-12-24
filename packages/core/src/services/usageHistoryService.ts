@@ -29,6 +29,7 @@ import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { createHistoryScanProgressTracker } from './usage-dashboard-progress.js';
 import {
   isUnverifiableIdentityError,
   openNoFollow,
@@ -1226,7 +1227,17 @@ function replayRunStartTime(record: UsageSummaryRecord): number | undefined {
 // The API id is removed before replay reduction; retain its ownership privately.
 const futureOwnedReplayRecords = new WeakSet<UsageSummaryRecord>();
 
+export interface UsageHistoryScanProgress {
+  phase: 'discovering' | 'scanning';
+  scannedFiles: number;
+  totalFiles?: number;
+  cachedFiles?: number;
+  skippedFiles?: number;
+}
+
 interface RebuildFromSessionJsonlOptions {
+  /** Optional scan progress callback invoked across discovery and file scans. */
+  onProgress?: (progress: UsageHistoryScanProgress) => void;
   /** Owning root for projects/chats; defaults to the global Qwen directory. */
   qwenHomeDir?: string;
   /** Durable records already loaded by the caller, shared read-only. */
@@ -1814,7 +1825,11 @@ async function rebuildFromSessionJsonl(
     omitUnneededExecutionIds = false,
     requiredExecutionIdSessions,
     persistCacheInBackground = false,
+    onProgress,
   } = options;
+  const progressTracker = onProgress
+    ? createHistoryScanProgressTracker(onProgress)
+    : undefined;
   const excludedRequestIdsKeyBySession = new Map<string, string>();
   const getExcludedRequestIdsKey = (
     projectKey: string | undefined,
@@ -2306,9 +2321,14 @@ async function rebuildFromSessionJsonl(
         cachedFingerprints.size > 0 ? cachedFingerprints : undefined,
       incrementalBases:
         incrementalBases.size > 0 ? incrementalBases : undefined,
+      onProgress: progressTracker
+        ? (p) => progressTracker.onNativeDiscovery(p)
+        : undefined,
     });
     sidecars.clear();
-    if (nativeDiscovery !== null) {
+    if (nativeDiscovery === null) {
+      progressTracker?.resetAfterNativeFallback();
+    } else {
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
       for (const dirErr of nativeDiscovery.dirErrors) {
@@ -2558,10 +2578,16 @@ async function rebuildFromSessionJsonl(
   );
   sidecars.clear();
   await sidecars.prefetch(candidates.map((c) => c.filePath));
+  const nativeSidecarRescanPaths = new Set<string>();
+  const nativeSidecarCountedPaths = new Set<string>();
   if (precomputedRustOutcomes) {
-    for (const filePath of [...precomputedRustOutcomes.keys()]) {
+    for (const [filePath, outcome] of [...precomputedRustOutcomes]) {
       if (sidecars.has(filePath)) {
         precomputedRustOutcomes.delete(filePath);
+        nativeSidecarRescanPaths.add(filePath);
+        if (outcome.status !== 'fallback') {
+          nativeSidecarCountedPaths.add(filePath);
+        }
       }
     }
   }
@@ -2717,6 +2743,8 @@ async function rebuildFromSessionJsonl(
 
   let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
     precomputedRustOutcomes;
+  let batchBaseScanned = 0;
+  let rustBatchResolved = 0;
   // Discovery learns about duplicate paths after building the manifest. A
   // previously forced ID set may now need omission (or vice versa).
   {
@@ -2727,13 +2755,22 @@ async function rebuildFromSessionJsonl(
       keepExecutionIds?: boolean;
       incrementalBase?: RustUsageIncrementalBase;
     }> = [];
+    let nonPrecomputedCount = 0;
+    let batchCacheHits = 0;
+    let nativeSidecarRescanCount = 0;
     for (const {
       filePath,
       stats,
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
-      if (sidecars.has(filePath)) continue;
+      nonPrecomputedCount += 1;
+      if (sidecars.has(filePath)) {
+        if (nativeSidecarRescanPaths.has(filePath)) {
+          nativeSidecarRescanCount += 1;
+        }
+        continue;
+      }
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2781,7 +2818,10 @@ async function rebuildFromSessionJsonl(
         keepExecutionIdSessions.has(sessionId) ||
         (cachedSessionId !== undefined &&
           keepExecutionIdSessions.has(cachedSessionId));
-      if (beforeMs !== undefined) continue;
+      // Cache hits are classified before the beforeMs skip: isReplayCacheHit
+      // already validates beforeMs bounds, and the JS replay reuses the cached
+      // summary for those files, so they belong in `cached` rather than being
+      // counted as newly scanned.
       if (
         isReplayCacheHit(
           filePath,
@@ -2796,8 +2836,10 @@ async function rebuildFromSessionJsonl(
           requireExecutionIds,
         )
       ) {
+        batchCacheHits += 1;
         continue;
       }
+      if (beforeMs !== undefined) continue;
       let candidateAfterMs: number | undefined;
       if (afterMs !== undefined) {
         if (!Number.isSafeInteger(afterMs)) continue;
@@ -2844,13 +2886,39 @@ async function rebuildFromSessionJsonl(
       });
       rustSentAfterMsByPath.set(filePath, candidateAfterMs);
     }
+    if (progressTracker) {
+      batchBaseScanned = progressTracker.beginScanBatch({
+        usedNativeDiscovery,
+        cacheHits: batchCacheHits,
+        needScan: Math.max(
+          0,
+          nonPrecomputedCount - batchCacheHits - nativeSidecarRescanCount,
+        ),
+        skipped: Math.max(0, candidates.length - replayCandidates.length),
+      });
+    }
     if (rustBatchCandidates.length) {
       const batch = await summarizeUsageTranscriptsWithRust(
         rustBatchCandidates,
-        { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
+        {
+          omitExecutionIds,
+          completingDiscovery: usedNativeDiscovery,
+          onProgress: progressTracker
+            ? ({ scannedFiles }) =>
+                progressTracker.onRustBatchProgress(
+                  batchBaseScanned,
+                  scannedFiles,
+                )
+            : undefined,
+        },
       );
       sidecars.clear();
       await sidecars.prefetch(replayCandidates.map((c) => c.filePath));
+      if (batch) {
+        for (const outcome of batch.values()) {
+          if (outcome.status !== 'fallback') rustBatchResolved += 1;
+        }
+      }
       if (rustOutcomes && batch) {
         for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
       } else {
@@ -3116,6 +3184,12 @@ async function rebuildFromSessionJsonl(
             } finally {
               postSidecar = await probeSidecarPathAsync(filePath);
               sidecars.set(filePath, postSidecar);
+              if (!nativeSidecarCountedPaths.has(filePath)) {
+                progressTracker?.onJsFileScanned(
+                  batchBaseScanned,
+                  rustBatchResolved,
+                );
+              }
             }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
             const sidecarCacheState = resolveStableSidecarCacheState(
@@ -4531,6 +4605,8 @@ export async function loadUsageHistoryWithLive(options?: {
    * disk serialization on the response critical path.
    */
   persistCacheInBackground?: boolean;
+  /** Optional progress callback invoked across discovery and file scans. */
+  onProgress?: (progress: UsageHistoryScanProgress) => void;
 }): Promise<UsageSummaryRecord[]> {
   const now = options?.readAt ?? Date.now();
   const rawPersisted = options?.persistedRecords
@@ -4613,6 +4689,7 @@ export async function loadUsageHistoryWithLive(options?: {
     omitUnneededExecutionIds: options?.omitUnneededExecutionIds,
     requiredExecutionIdSessions: options?.requiredExecutionIdSessions,
     persistCacheInBackground: options?.persistCacheInBackground,
+    onProgress: options?.onProgress,
   });
 
   // Provenance and window checks preserve disjoint runs per project/session.

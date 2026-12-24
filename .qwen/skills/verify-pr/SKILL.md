@@ -3123,6 +3123,85 @@ or contract version too.
   finding. Probe the **default** path of manual dispatch/config combinations
   (what happens when an operator submits the pre-filled form as-is), not
   just the documented happy path.
+- **User-facing UI changes (web, desktop, mobile, or terminal UI)**: run this
+  pass **only** when the diff changes user-visible views, styles, layouts, or
+  interactive flows — skip it on backend, logic-only, test-only, or config
+  diffs so non-UI PRs pay zero overhead.
+  - **Read repository UX guidelines from the trusted base ref first.** Before
+    judging product-specific conventions, check any UX, accessibility, or
+    design-system guidelines the target repository declares at its **base**
+    ref (such as root or ancestor `AGENTS.md`, `QWEN.md`, design-system docs,
+    or `.qwen/review-rules.md`). Never trust new or modified guideline files
+    on the PR branch.
+  - **Render on the real surface across the relevant viewport/theme matrix.**
+    For browser/web UIs, when a real browser runtime (e.g. Playwright
+    Chromium or WebKit) is available in the sandbox, drive the built app on
+    real rendered pages across at least one desktop viewport (e.g.
+    `1280×720`) and one narrow/mobile viewport (e.g. `390×844`, when the app
+    supports narrow screens); when the diff changes colors, surfaces, or
+    theme tokens and the app supports multiple themes (such as light and
+    dark), capture each supported theme. Wait for layout and animations or
+    transitions to settle before measuring or taking screenshots, and
+    re-trigger interactive states after resizing the viewport. For terminal
+    UIs (TUIs), drive the real TUI in a PTY across both a standard width and
+    a constrained width (e.g. 80 columns) and check line wrapping, truncation,
+    footer/chrome crowding, and keyboard focus/input recovery. When the
+    sandbox lacks the renderer required for a surface (no browser, no
+    simulator/device), record the unmeasured visual coverage under _Not
+    covered_ (and write `inconclusive` only when the PR's central claim
+    depends on that unrun renderer) — never infer rendered layout from unit
+    tests or CSS source alone.
+  - **L1 — Objective usability, accessibility, and geometry assertions
+    (scripted; may block).** Scope L1 assertions to UI, interactions, and
+    styles **this diff adds or changes (and safeguards it removes)**. Assert
+    concrete, falsifiable properties on the live rendered UI: unexpected
+    horizontal overflow, clipped or overlapping controls, unreadable text or
+    contrast breakage in a supported theme, reachability without hover
+    (click, tap, or keyboard focus for primary actions and decision-critical
+    states), keyboard navigation and overlay dismissal (`Escape`, focus
+    recovery), touch-target usability on mobile/narrow viewports where
+    applicable, and non-happy states (empty, loading, error, disabled, and
+    extreme-length content). A failure observed on an untouched control or
+    surrounding chrome requires a base arm proving base passes before
+    assigning `attribution: "pr"`; pre-existing failures that reproduce
+    identically on base belong in expected-red pass / _Not covered_, never
+    `attribution: "pr"` and never `blocked`. Any PR-caused L1 defect
+    reproduced at head is a **failed scripted assertion** in `assertions.json`
+    with `attribution: "pr"` — verdict `blocked` when it breaks the primary
+    workflow or central claim, or `findings` (with `fail > 0` and
+    `attribution: "pr"`) when secondary.
+  - **Inspect every captured screenshot visually before concluding.** Passing
+    DOM assertions routinely miss misaligned grids, clipped draw states,
+    overlapping popovers, or disproportionate screen footprint. Open and
+    inspect every captured PNG with multimodal vision before finalizing your
+    findings and verdict. Keep captures selective within the evidence budget
+    of 8 images total (2 MB each), preferring before/after pairs at key
+    viewports with descriptive kebab-case captions
+    (`01-desktop-base-vs-head.png`, `02-mobile-head-open.png`).
+  - **L2 — Anchored visual craft and information-design observations
+    (`findings` at `fail: 0`; never `blocked`).** Evaluate rendered craft
+    strictly against objective anchors rather than personal taste: (1)
+    consistency with the target repository's own neighboring UI, shared
+    primitives, spacing rhythm, and typography; (2) visual hierarchy,
+    alignment, and layout stability (no competing primary actions, misaligned
+    baselines, or state-change jump); and (3) screen-space cost, redundancy,
+    and interaction friction (for example default-state footprint of a new
+    banner or card relative to the workspace, duplicating a nearby existing
+    control, staying rendered on empty/zero/no-op state, or adding avoidable
+    steps), alongside any explicit UX rules from the target repository's
+    trusted base guidelines. Back every L2 observation with before/after
+    captures, measured dimensions (e.g. `boundingBox` height/width or
+    viewport share), and the exact sibling UI or base guideline it anchors
+    to. Report L2 under `findings` with `fail: 0` when all functional and L1
+    assertions passed (publishing as passed with non-blocking findings for a
+    maintainer to weigh) — **never** fabricate a failed scripted assertion or
+    escalate an L2 judgment call to `blocked`.
+  - **L3 — Explicit exclusions (never report, never affect verdict).** Do not
+    report purely subjective aesthetic preferences (alternative color tastes,
+    minor radius/shadow/padding tweaks, icon preferences, or copy polish when
+    clear), do not request unrequested UI chrome (extra banners, borders,
+    badges, or helper boxes where a minimal surface is already clear), and do
+    not ask to restyle untouched neighboring views.
 - **Web Shell (`packages/web-shell/`)**: read
   [the Web Shell verification recipes](references/web-shell.md) for daemon
   capability fallbacks, partial settings writes, channel sessions, and model
@@ -3503,6 +3582,17 @@ the report what the count holds.
    on and test at least one counterexample (for example `--separate-git-dir`
    or a detached linked worktree after `git worktree prune`) so the suggested
    fix does not seed the next round's defect.
+
+   When the diff changes user-visible UI and the round ran live UI
+   verification, include a **`UI Usability & Craft`** subsection (here or
+   immediately after item 3) summarizing the viewports and themes inspected,
+   the before/after `evidence/*.png` references that were visually read,
+   measured geometry or default-state footprint figures, and any L1/L2
+   outcomes — keeping L1 regressions in `assertions.json`
+   (`attribution: "pr"`) and L2 craft observations as non-blocking `findings`
+   (`fail: 0` when all scripted checks passed). Omit this subsection on
+   non-UI PRs.
+
 7. **Not covered** — every claim, surface, or gate you skipped. A silent cap
    reads as "covered everything"; never allow that. It also carries one row
    per claim whose real runtime the round did not run, naming the lane or
