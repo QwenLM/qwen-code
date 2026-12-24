@@ -3746,10 +3746,11 @@ describe('App session callbacks', () => {
     );
   });
 
-  it.each(['composer', 'sidebar', 'switch', 'removed'])(
+  it.each(['composer', 'sidebar', 'switch', 'removed', 'new session'])(
     'uses the activated subscription on first send only while its draft is current (%s)',
     async (action) => {
       mockConnection.sessionId = undefined;
+      mockConnection.capabilities.features = ['session_startup_config'];
       mockConnection.currentModel = 'legacy-api-model(openai)';
       mockWorkspace.capabilities = {
         workspaces: [
@@ -3757,21 +3758,27 @@ describe('App session callbacks', () => {
           { id: 'secondary', cwd: '/other', trusted: true },
         ],
       };
+      const targetCwd = action === 'new session' ? '/workspace' : '/other';
       const props = {
         initialSelectedWorkspaceCwd:
-          action === 'switch' ? '/workspace' : '/other',
+          action === 'switch' ? '/workspace' : targetCwd,
       };
       const { rerender, container } = renderApp({
         ...props,
         subscriptionDraft: { modelId: 'qwen3.8-max' },
       });
       await flush();
+      expect(testState.latestChatEditorProps?.currentModel).toBe(
+        'qwen3.8-max(qwen-subscription)',
+      );
 
       await act(async () => {
-        if (action === 'sidebar') {
+        if (action === 'sidebar' || action === 'new session') {
           container
             .querySelector<HTMLButtonElement>(
-              '[data-testid="select-other-workspace"]',
+              action === 'new session'
+                ? '[data-testid="new-session-primary-workspace"]'
+                : '[data-testid="select-other-workspace"]',
             )!
             .click();
         } else {
@@ -3780,6 +3787,9 @@ describe('App session callbacks', () => {
       });
       await flush();
       if (action === 'removed') rerender(props);
+      if (action === 'new session') {
+        expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+      }
       const keepDraft = action === 'composer' || action === 'sidebar';
       expect(testState.latestChatEditorProps?.currentModel).toBe(
         keepDraft
@@ -3793,7 +3803,7 @@ describe('App session callbacks', () => {
         });
       });
       expect(mockSessionActions.createSession.mock.calls[0]?.[0]).toMatchObject(
-        { workspaceCwd: '/other' },
+        { workspaceCwd: targetCwd },
       );
       const options = mockSessionActions.createSession.mock.calls[0]?.[0];
       if (keepDraft) {
@@ -3802,6 +3812,9 @@ describe('App session callbacks', () => {
         });
       } else {
         expect(options).not.toHaveProperty('startupConfig');
+        expect(options).toMatchObject({
+          modelServiceId: 'legacy-api-model(openai)',
+        });
       }
     },
   );
