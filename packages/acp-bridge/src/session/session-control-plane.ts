@@ -308,7 +308,6 @@ import {
   SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND,
   SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   activeWorkCloseRetryDelayMs,
   getPromptCancelAbortReason,
   isValidTrustedModelPrompt,
@@ -978,8 +977,6 @@ interface SessionEntry {
    * never cached or served.
    */
   rewindGeneration: number;
-  /** Bridge prompt that owns the child Guard wait for this FIFO. */
-  todoStopGuardAwaitingQueuedPromptOwnerPromptId?: string;
   /**
    * Mid-turn user messages pushed by the browser (`POST
    * /session/:id/mid-turn-message`) while a turn is running. The ACP child
@@ -12135,30 +12132,6 @@ export function createSessionControlPlane(
         deadlineTimer = setTimeout(onDeadline, deadlineMs);
         deadlineTimer.unref();
       }
-      const releaseGuardWaitWithoutSuccessor = () => {
-        const ownerPromptId =
-          entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId;
-        if (!ownerPromptId) return;
-        const hasSuccessor = entry.pendingPromptList.some(
-          (candidate) =>
-            candidate.promptId !== ownerPromptId &&
-            !candidate.terminalPublished &&
-            !candidate.abortController.signal.aborted,
-        );
-        if (hasSuccessor) return;
-        delete entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId;
-        void entry.connection
-          .extMethod(TODO_STOP_GUARD_QUEUE_RELEASE_METHOD, {
-            sessionId,
-            promptId: ownerPromptId,
-          })
-          .catch((error) => {
-            writeStderrLine(
-              `qwen serve: Todo Stop Guard queued-prompt release failed for ` +
-                `${JSON.stringify(sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          });
-      };
       const publishPromptFailure = (err: unknown) => {
         publishPromptTerminal(
           entry,
@@ -12175,15 +12148,6 @@ export function createSessionControlPlane(
         }
       };
       if (isQueued) {
-        pendingAbort.signal.addEventListener(
-          'abort',
-          () => {
-            if (pendingEntry.state === 'queued') {
-              releaseGuardWaitWithoutSuccessor();
-            }
-          },
-          { once: true },
-        );
         entry.events.publish({
           type: 'pending_prompt_added',
           promptId: pendingEntry.promptId,
@@ -12203,7 +12167,6 @@ export function createSessionControlPlane(
       // Force the body's sessionId to match the routing id — a client that
       // sent a stale id in the body would otherwise be dispatched to the
       // wrong agent process.
-      let handoffOwnerPromptId: string | undefined;
       const result = entry.promptQueue.then(() =>
         telemetry.runWithContext(capturedContext, async () => {
           const queueWaitMs = Date.now() - queuedAt;
@@ -12240,12 +12203,7 @@ export function createSessionControlPlane(
           // originator suppresses its own stream echo, and a daemon-owned
           // mid-turn message has no client-side row to render.
           if (pendingEntry.state === 'queued' || isPromotedMidTurn) {
-            if (pendingEntry.state === 'queued') {
-              // Promotion can still fail before the child receives the prompt.
-              handoffOwnerPromptId =
-                entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId;
-              pendingEntry.state = 'running';
-            }
+            pendingEntry.state = 'running';
             entry.events.publish({
               type: 'pending_prompt_started',
               promptId: pendingEntry.promptId,
@@ -12796,19 +12754,9 @@ export function createSessionControlPlane(
             kind: 'complete',
             result: promptResult,
           });
-          if (promptResult.stopReason === 'cancelled') {
-            releaseGuardWaitWithoutSuccessor();
-          } else if (
-            handoffOwnerPromptId !== undefined &&
-            entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId ===
-              handoffOwnerPromptId
-          ) {
-            delete entry.todoStopGuardAwaitingQueuedPromptOwnerPromptId;
-          }
         },
         (err) => {
           publishPromptFailure(err);
-          releaseGuardWaitWithoutSuccessor();
         },
       );
       // Tail swallows failures so subsequent prompts still run. The caller
