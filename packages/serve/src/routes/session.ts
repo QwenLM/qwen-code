@@ -75,7 +75,6 @@ import {
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { readArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
-import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type {
   SessionSourceInput,
   ApprovalMode,
@@ -226,9 +225,7 @@ import {
 import {
   InvalidCursorError,
   getWorkspaceSessionInfoForResponse,
-  isBridgeSessionRetirementFenced,
   parseSessionPageSizeQuery,
-  searchWorkspaceSessionsForResponse,
   type ListWorkspaceSessionsOptions,
 } from '../server/session-list.js';
 import {
@@ -238,6 +235,10 @@ import {
   runWithSessionListInvalidation,
 } from './session-catalog.js';
 import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
+import {
+  archiveHistorySessions,
+  unarchiveHistorySessions,
+} from './session/history-archive.js';
 import {
   resolveUsePersistedForSessionList,
   sendSessionListWithEtag,
@@ -256,16 +257,11 @@ import {
 import {
   ArtifactLibraryRequestError,
   artifactLibraryMemberError,
-  removeWorkspaceLibraryArtifact,
   removeWorkspaceLibraryArtifacts,
   type ArtifactLibraryRemovalResult,
   type WorkspaceSessionArtifactsEnvelope,
 } from '../server/session-artifact-library.js';
-import {
-  WORKSPACE_SESSION_READ_SUFFIX,
-  readWorkspaceSessionResource,
-  sendWorkspaceSessionAttachmentResponse,
-} from '../server/workspace-session-context.js';
+import { registerWorkspaceResourceRoutes } from './session/workspace-resources.js';
 import {
   InvalidWorktreeRootError,
   type ParsedWorktreeRoot,
@@ -365,6 +361,7 @@ import {
   resolveWorkspaceRuntimeFromParamAsync,
   resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendUntrustedWorkspaceResponse,
+  sendWorkspaceMismatch as sendWorkspaceMismatchWithoutPaths,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
@@ -438,7 +435,19 @@ import {
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
 
+import {
+  sendHistoryAccessError,
+  type ResolveHistory,
+} from '../persisted-workspace-history.js';
+import {
+  isReadOnlyWorkspaceInspection,
+  runWorkspaceInspectionWithLogPolicy,
+  searchCatalogSessions,
+  sendHistorySessionList,
+} from './session/catalog-reads.js';
+
 interface RegisterSessionRoutesDeps {
+  resolveHistory?: ResolveHistory;
   boundWorkspace: string;
   bridge: AcpSessionBridge;
   workspaceRegistry: WorkspaceRegistry;
@@ -512,20 +521,6 @@ function isPrimaryOrInternalLiveSessionRoute(
   return (
     PRIMARY_OR_INTERNAL_LIVE_SESSION_ROUTES as readonly string[]
   ).includes(route);
-}
-
-function isReadOnlyWorkspaceInspection(runtime: WorkspaceRuntime): boolean {
-  return !runtime.primary && !runtime.trusted;
-}
-
-function runWorkspaceInspectionWithLogPolicy<T>(
-  runtime: WorkspaceRuntime,
-  read: () => Promise<T>,
-): Promise<T> {
-  const readInRuntime = () => runWithWorkspaceRuntimeStorage(runtime, read);
-  return isReadOnlyWorkspaceInspection(runtime)
-    ? runWithoutDebugLogSession(readInRuntime)
-    : readInRuntime();
 }
 
 function requireSessionArtifactClientId(
@@ -2406,7 +2401,7 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const archiveSessions = (
+  const archiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
@@ -2414,6 +2409,12 @@ export function registerSessionRoutes(
     resolveConflicts = false,
     requireIdle = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return archiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -2446,13 +2447,19 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const unarchiveSessions = (
+  const unarchiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
     sessionIds: string[],
     resolveConflicts = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return unarchiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -5345,6 +5352,8 @@ export function registerSessionRoutes(
   );
 
   registerSessionTranscriptRoutes(app, {
+    resolveHistory: deps.resolveHistory,
+    workspaceRegistry,
     archiveCoordinator,
     exportChannel: deps.exportChannel,
     mutate,
@@ -6222,122 +6231,23 @@ export function registerSessionRoutes(
     else app.post(route, handler);
   }
 
-  // Persisted workspace management neither borrows a session client identity
-  // nor loads cold sessions.
-  for (const operation of [
-    'read',
-    'remove',
-    'context',
-    'goal',
-    'attachments',
-    'attachment',
-  ] as const) {
-    const isArtifactOp = operation === 'read' || operation === 'remove';
-    const route =
-      '/workspaces/:workspace/session/:id' +
-      (isArtifactOp
-        ? '/artifact-library' + (operation === 'remove' ? '/:artifactId' : '')
-        : WORKSPACE_SESSION_READ_SUFFIX[operation]);
-    const handler: RequestHandler = async (req, res) => {
-      const sessionId = requireSessionId(req, res);
-      if (sessionId === null) return;
-      const attachmentId =
-        operation === 'attachment' ? req.params['attachmentId'] : undefined;
-      if (operation === 'attachment' && !attachmentId) {
-        res.status(400).json({ error: '`attachmentId` is required' });
-        return;
-      }
-      if (isArtifactOp && deps.sessionArtifactsPersistenceAvailable === false) {
-        res.status(409).json({
-          code: 'artifact_library_unavailable',
-          error: 'Artifact persistence is unavailable',
-        });
-        return;
-      }
-      try {
-        const runtime = await resolveQualifiedSessionRuntime(
-          req,
-          res,
-          route,
-          [sessionId],
-          'any',
-        );
-        if (!runtime) return;
-        const assertOpen = captureRuntimeGenerationAssertion(runtime);
-        const run = async () => {
-          assertOpen?.();
-          const liveOwner =
-            workspaceRegistry.resolveLiveSessionOwner(sessionId);
-          if (liveOwner.kind === 'unavailable') {
-            sendWorkspaceRuntimeUnavailable(res);
-            return undefined;
-          }
-          if (liveOwner.kind === 'ambiguous') {
-            sendAmbiguousSessionOwner(
-              res,
-              route,
-              sessionId,
-              liveOwner.runtimes,
-            );
-            return undefined;
-          }
-          if (liveOwner.kind === 'found' && liveOwner.runtime !== runtime) {
-            sendSessionWorkspaceConflict(
-              res,
-              route,
-              sessionId,
-              runtime,
-              liveOwner.runtime,
-            );
-            return undefined;
-          }
-          if (operation === 'remove')
-            workspaceArtifactCaches.get(runtime)?.invalidate(sessionId);
-          const result = await runWithWorkspaceRuntimeStorage(
-            runtime,
-            async () => {
-              if (operation === 'read')
-                return artifactCache(runtime).read(sessionId);
-              if (operation === 'remove') {
-                return removeWorkspaceLibraryArtifact(
-                  runtime,
-                  sessionId,
-                  req.params['artifactId']!,
-                  () => assertOpen?.(),
-                );
-              }
-              return readWorkspaceSessionResource(
-                operation,
-                runtime,
-                sessionId,
-                liveOwner.kind === 'found',
-                attachmentId,
-              );
-            },
-          );
-          assertOpen?.();
-          return result;
-        };
-        const result = await runOwnerRuntimeActivity(runtime, () =>
-          operation === 'remove'
-            ? archiveCoordinator.runExclusiveMany([sessionId], run)
-            : archiveCoordinator.runSharedMany([sessionId], run),
-        );
-        if (!result) return;
-        if (operation === 'attachment') {
-          sendWorkspaceSessionAttachmentResponse(res, result);
-          return;
-        }
-        res.status(200).set('Cache-Control', 'no-store').json(result);
-      } catch (error) {
-        if (isArtifactOp && sendArtifactValidationError(res, error)) return;
-        sendBridgeError(res, error, { route, sessionId });
-      }
-    };
-    if (operation === 'remove')
-      app.delete(route, mutate({ strict: true }), handler);
-    else app.get(route, handler);
-  }
+  registerWorkspaceResourceRoutes(app, {
+    resolveHistory: deps.resolveHistory,
+    sessionArtifactsPersistenceAvailable:
+      deps.sessionArtifactsPersistenceAvailable,
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    daemonLog,
+    sendBridgeError,
+    sendArtifactValidationError,
+    captureRuntimeGenerationAssertion,
+    resolveQualifiedSessionRuntime,
+    runOwnerRuntimeActivity,
+    artifactCache,
+    invalidateArtifactCache: (runtime, id) =>
+      workspaceArtifactCaches.get(runtime)?.invalidate(id),
+  });
 
   app.get(
     '/session/:id/artifacts',
@@ -8815,6 +8725,20 @@ export function registerSessionRoutes(
     },
   );
 
+  const resolveCatalogSource = async (
+    req: Request,
+    res: Response,
+    paramName: 'id' | 'workspace',
+    route: string,
+  ) => {
+    const history = await deps.resolveHistory?.(
+      req.params[paramName] ?? '',
+      res,
+    );
+    if (history !== undefined) return history;
+    return resolveRuntimeForCatalogRoute(req, res, paramName, route);
+  };
+
   const listWorkspaceSessionsHandler =
     (paramName: 'id' | 'workspace'): RequestHandler =>
     async (req, res) => {
@@ -8828,11 +8752,9 @@ export function registerSessionRoutes(
       const liveRuntime = await resolveLiveCatalogRuntime(req, res, paramName);
       if (liveRuntime === null) return;
       const runtime =
-        liveRuntime ??
-        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
+        liveRuntime ?? (await resolveCatalogSource(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
-      const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
       try {
         const cursor =
           typeof req.query['cursor'] === 'string'
@@ -9000,6 +8922,21 @@ export function registerSessionRoutes(
         res.once('close', onResponseClosed);
         if (req.aborted || res.destroyed) onRequestAborted();
         try {
+          if (!('bridge' in runtime)) {
+            if (liveOnly) {
+              sendWorkspaceMismatchWithoutPaths(res, workspaceRegistry);
+              return;
+            }
+            await sendHistorySessionList(
+              req,
+              res,
+              runtime,
+              options,
+              controller.signal,
+            );
+            return;
+          }
+          const readOnlySecondary = isReadOnlyWorkspaceInspection(runtime);
           if (liveOnly && !runtime.trusted) {
             res.status(403).json({
               error: '`liveOnly` requires a trusted workspace',
@@ -9051,17 +8988,7 @@ export function registerSessionRoutes(
           res.off('close', onResponseClosed);
         }
       } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          (err as { code?: unknown }).code === 'daemon_draining'
-        ) {
-          res.status(503).json({
-            error: 'The daemon is draining and no longer accepts work.',
-            code: 'daemon_draining',
-          });
-          return;
-        }
+        if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
         if (err instanceof InvalidCursorError) {
           res.status(400).json({
             error: err.message,
@@ -9112,8 +9039,7 @@ export function registerSessionRoutes(
       const liveRuntime = await resolveLiveCatalogRuntime(req, res, paramName);
       if (liveRuntime === null) return;
       const runtime =
-        liveRuntime ??
-        (await resolveRuntimeForCatalogRoute(req, res, paramName, route));
+        liveRuntime ?? (await resolveCatalogSource(req, res, paramName, route));
       if (runtime === null) return;
       const key = runtime.workspaceCwd;
       try {
@@ -9167,20 +9093,11 @@ export function registerSessionRoutes(
         if (req.aborted || res.destroyed) onRequestAborted();
         try {
           const search = () =>
-            runWorkspaceInspectionWithLogPolicy(runtime, () =>
-              searchWorkspaceSessionsForResponse(
-                key,
-                trimmedQuery,
-                { ...(maxResults !== undefined ? { maxResults } : {}) },
-                {
-                  allowSidecarWrite: runtime.trusted,
-                  runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                  worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                  signal: controller.signal,
-                  isSessionRetirementFenced: (id) =>
-                    isBridgeSessionRetirementFenced(runtime.bridge, id),
-                },
-              ),
+            searchCatalogSessions(
+              runtime,
+              trimmedQuery,
+              maxResults,
+              controller.signal,
             );
           const result =
             liveRuntime && deps.conversationRuntimeActivity
@@ -9203,17 +9120,7 @@ export function registerSessionRoutes(
           res.off('close', onResponseClosed);
         }
       } catch (err) {
-        if (
-          err &&
-          typeof err === 'object' &&
-          (err as { code?: unknown }).code === 'daemon_draining'
-        ) {
-          res.status(503).json({
-            error: 'The daemon is draining and no longer accepts work.',
-            code: 'daemon_draining',
-          });
-          return;
-        }
+        if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
         writeStderrLine(
           `qwen serve: failed to search sessions for workspace ${safeLogValue(
             key,

@@ -182,7 +182,10 @@ import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../../unavailableModels';
-import { SessionWorkflowInspector } from '../workflow/SessionWorkflowInspector';
+import {
+  SessionWorkflowInspector,
+  type SessionWorkflowGoalContext,
+} from '../workflow/SessionWorkflowInspector';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
@@ -668,6 +671,7 @@ interface ArtifactPanelProps {
     onOpenSubagent: (tool: ACPToolCall) => void;
     onOpenArtifact?: (artifactId: string) => void;
     canvasMode?: boolean;
+    goalContext?: SessionWorkflowGoalContext;
   };
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   liveSessionScheduledTasks?: ReadonlyMap<

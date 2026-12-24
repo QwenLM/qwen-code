@@ -405,6 +405,36 @@ export class StreamingToolCallParser {
     return this.namelessToolCallIndices.size > 0;
   }
 
+  /**
+   * True when at least one named tool call precedes every nameless slot and no
+   * identity or index conflict occurred (such as a trailing nameless delta
+   * fragment emitted at a `finish_reason: "length"` truncation boundary).
+   */
+  hasOnlyTrailingNamelessToolCall(): boolean {
+    if (
+      this.namelessToolCallIndices.size === 0 ||
+      this.conflictingToolCallIdentity ||
+      this.invalidToolCallIndex
+    ) {
+      return false;
+    }
+    let maxNamedIndex = -1;
+    for (const [index, meta] of this.toolCallMeta.entries()) {
+      if (meta.name) {
+        maxNamedIndex = Math.max(maxNamedIndex, index);
+      }
+    }
+    if (maxNamedIndex < 0) {
+      return false;
+    }
+    for (const namelessIndex of this.namelessToolCallIndices) {
+      if (namelessIndex <= maxNamedIndex) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   hasConflictingToolCallIdentity(): boolean {
     return this.conflictingToolCallIdentity;
   }

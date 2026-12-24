@@ -8,6 +8,7 @@ import type { Part } from '@google/genai';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   assertManagedSessionDurableRef,
+  type ManagedSessionEvent,
   type ManagedSessionJsonValue,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 
@@ -186,10 +187,22 @@ export async function readHostedInput(
   promptId: string,
   fallbackText: string,
 ): Promise<ReturnType<typeof parseHostedInput>> {
-  const accepted = session.authority.findLastEvent(
-    (event) =>
-      event.kind === 'input.accepted' && event.payload['inputId'] === promptId,
+  return readAcceptedHostedInput(
+    session,
+    session.authority.findLastEvent(
+      (event) =>
+        event.kind === 'input.accepted' &&
+        event.payload['inputId'] === promptId,
+    ),
+    fallbackText,
   );
+}
+
+export async function readAcceptedHostedInput(
+  session: ManagedSession,
+  accepted: ManagedSessionEvent | undefined,
+  fallbackText: string,
+): Promise<ReturnType<typeof parseHostedInput>> {
   if (accepted?.payload['source'] !== 'hosted-harness')
     return {
       text: fallbackText,

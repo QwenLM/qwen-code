@@ -833,6 +833,7 @@ export interface EditorHandle extends WebShellComposerApi {
   focus(): void;
   getText(): string;
   getTextBeforeCaret?(): string;
+  replaceTextRange?(from: number, to: number, text: string): void;
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
@@ -5999,38 +6000,40 @@ export function useComposerCore(
     viewRef.current?.focus();
   }, [isTouchComposer]);
 
-  const insertText = useCallback(
-    (text: string, options?: WebShellComposerTextOptions) => {
+  const applyTextEdit = useCallback(
+    (
+      text: string,
+      options?: WebShellComposerTextOptions,
+      range?: { from: number; to: number },
+    ) => {
       if (isTouchComposer) {
         const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
-        if (text) {
+        if (text || range) {
           historyBrowseActiveRef.current = false;
           dismissedMobileSlashVersionRef.current = null;
           let nextText: string;
           let caret: number;
-          if (options?.mode === 'replace') {
+          if (!range && options?.mode === 'replace') {
             nextText = text;
             caret = text.length;
             setMobileText(nextText);
           } else {
             const current = mobileTextRef.current;
-            const position = options?.position ?? 'cursor';
-            const start =
-              position === 'start'
+            const pos = options?.position ?? 'cursor';
+            const rawStart = range
+              ? range.from
+              : pos === 'start'
                 ? 0
-                : position === 'end'
+                : pos === 'end'
                   ? current.length
-                  : el
-                    ? el.selectionStart
-                    : current.length;
-            const end =
-              position === 'start'
-                ? 0
-                : position === 'end'
-                  ? current.length
-                  : el
-                    ? el.selectionEnd
-                    : current.length;
+                  : (el?.selectionStart ?? current.length);
+            const rawEnd = range
+              ? range.to
+              : pos === 'cursor'
+                ? (el?.selectionEnd ?? current.length)
+                : rawStart;
+            const start = Math.max(0, Math.min(rawStart, current.length));
+            const end = Math.max(start, Math.min(rawEnd, current.length));
             caret = start + text.length;
             nextText = current.slice(0, start) + text + current.slice(end);
             setMobileText(nextText);
@@ -6060,15 +6063,18 @@ export function useComposerCore(
         return;
       }
       const view = viewRef.current;
-      if (!view || !text) {
+      if (!view || (!text && !range)) {
         view?.focus();
         return;
       }
-      if (options?.mode === 'replace') {
+      if (range || options?.mode === 'replace') {
+        const docLen = view.state.doc.length;
+        const from = range ? Math.max(0, Math.min(range.from, docLen)) : 0;
+        const to = range ? Math.max(from, Math.min(range.to, docLen)) : docLen;
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text },
-          effects: clearInlineTagsEffect.of(),
-          selection: { anchor: text.length },
+          changes: { from, to, insert: text },
+          ...(range ? {} : { effects: clearInlineTagsEffect.of() }),
+          selection: { anchor: from + text.length },
           scrollIntoView: true,
         });
         view.focus();
@@ -6157,6 +6163,16 @@ export function useComposerCore(
       setMobileText,
       setSlashMenu,
     ],
+  );
+  const insertText = useCallback(
+    (text: string, options?: WebShellComposerTextOptions) =>
+      applyTextEdit(text, options),
+    [applyTextEdit],
+  );
+  const replaceTextRange = useCallback(
+    (from: number, to: number, text: string) =>
+      applyTextEdit(text, undefined, { from, to }),
+    [applyTextEdit],
   );
 
   // Touch editing-row keys. The direction keys stay live without a
@@ -7358,6 +7374,7 @@ export function useComposerCore(
       focus,
       getText,
       getTextBeforeCaret,
+      replaceTextRange,
       hasAttachments,
       hasInput,
       getContinuationInput: () => {
@@ -7405,6 +7422,7 @@ export function useComposerCore(
     focus,
     getText,
     getTextBeforeCaret,
+    replaceTextRange,
     hasAttachments,
     hasInput,
     insertText,
