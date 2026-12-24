@@ -85,7 +85,11 @@ function request(url: string, method: string, body?: unknown) {
 /** Creates a session; the runtime may still be starting after /health is up. */
 function createSession(url: string): Promise<Response> {
   return until('POST /session', async () => {
-    const res = await request(`${url}/session`, 'POST', { sessionId: ID });
+    // Web Shell always sends an approval mode.
+    const res = await request(`${url}/session`, 'POST', {
+      sessionId: ID,
+      approvalMode: 'default',
+    });
     return res.status === 503 ? undefined : res;
   });
 }

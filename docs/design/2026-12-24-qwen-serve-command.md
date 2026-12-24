@@ -17,7 +17,7 @@ The daemon lives in `packages/serve` and no longer depends on the 0.x CLI, and t
 ## Non-goals
 
 - Changes to `packages/serve` or `packages/harness`.
-- More private ACP methods, self-update, extensions, and restricted Inbox sessions, whose worker lives in the 0.x CLI.
+- Private ACP methods other than the approval mode, self-update, extensions, and restricted Inbox sessions, whose worker lives in the 0.x CLI.
 - Message channels. `qwen channel` stays a placeholder.
 
 ## Design
@@ -59,6 +59,15 @@ A workspace can list channels under `serve.channels`. The daemon starts `qwen ch
 
 The daemon can keep a pre-warmed child waiting on a private standby handshake. The new CLI does not implement it, so `serve` turns pre-warming off by setting `QWEN_SERVE_ACP_STANDBY` to `0`.
 
+### Approval mode
+
+Web Shell sends an approval mode with every new session, and the daemon applies it through `qwen/control/session/approval_mode`. A child that does not know the method fails the whole request, so the new CLI implements it.
+
+- The names are translated both ways: `auto-edit` is the kernel's `acceptEdits`, and `yolo` is `bypassPermissions` in its thread API. `default` and `auto` are the same.
+- `plan` is not a permission mode in the kernel but a separate state. The response reports `plan` as the mode and the permission mode as `planExecutionMode`.
+- Plan is entered before the permission mode is changed, so a failure in between leaves the session in the more restrictive state.
+- A mode refused because the folder is not trusted answers `-32003` with `errorKind: 'trust_gate'`, as in 0.x. Any other refusal answers `-32602` with the kernel's message.
+
 ### Uncaught errors
 
 `node-pty` reports a terminal that closed during a read or resize as an uncaught exception. As in the 0.x entry, `serve` ignores those, so closing a Web Shell terminal does not end the daemon. Any other uncaught exception prints and exits with status 1.
@@ -76,9 +85,10 @@ Unit tests cover routing inside the entry, removed credentials, the host and eve
 
 Acceptance:
 
-- Without `QWEN_CLI_ENTRY`, Web Shell opens, and a session is created, answers a prompt and closes, on both startup paths.
+- Without `QWEN_CLI_ENTRY`, Web Shell opens, and a session is created with an approval mode, answers a prompt and closes, on both startup paths.
 - `qwen daemon` starts, lists, logs and stops the server.
 - The four options and `--channel` are refused by name with a non-zero status.
+- A switched approval mode takes effect: `default` asks before a shell command and `yolo` does not.
 - Channels in settings are reported and everything else works.
 - `qwen -p` and `qwen --acp` load no daemon code beyond the worker role table and the command names.
 - No process is left after the server stops.

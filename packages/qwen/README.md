@@ -21,7 +21,7 @@ Invoke `dist/main.js` directly rather than `qwen` from `node_modules/.bin`: both
 
 - Usage statistics are off unless `privacy.usageStatisticsEnabled` is set to `true`.
 - Without `security.auth.selectedType`, the CLI uses the OpenAI-compatible provider auth.
-- `qwen serve` and `qwen daemon` run the daemon in `packages/serve` with this CLI as its `qwen --acp` child. Opening Web Shell, creating a session, chatting and closing it work; daemon features that need other private methods do not yet. See the designs for [the commands](../../docs/design/2026-12-24-qwen-serve-command.md) and [the child](../../docs/design/2026-12-24-qwen-acp-server.md).
+- `qwen serve` and `qwen daemon` run the daemon in `packages/serve` with this CLI as its `qwen --acp` child. Opening Web Shell, creating a session, chatting, switching the approval mode and closing it work; daemon features that need other private methods do not yet. See the designs for [the commands](../../docs/design/2026-12-24-qwen-serve-command.md) and [the child](../../docs/design/2026-12-24-qwen-acp-server.md).
 - `qwen serve` refuses `--experimental-lsp`, `--restore-ask-user-question`, `--openai-logging-dir`, `--experimental-paired-engines` and `--channel`. Channels listed in a workspace's `serve.channels` are reported and not started.
 - `serve` and `daemon` must be the first argument: `qwen --debug serve` is refused.
 - `qwen channel` explains that it is not supported yet and exits with status 1.

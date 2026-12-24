@@ -17,7 +17,7 @@ daemon 已搬到 `packages/serve`，不再依赖 0.x CLI；`packages/qwen` 里�
 ## 非目标
 
 - 修改 `packages/serve` 或 `packages/harness`。
-- 更多 ACP 私有方法、自更新、扩展，以及 Inbox 受限会话（它的 worker 在 0.x CLI 里）。
+- 审批模式之外的 ACP 私有方法、自更新、扩展，以及 Inbox 受限会话（它的 worker 在 0.x CLI 里）。
 - 消息渠道。`qwen channel` 保留占位。
 
 ## 设计
@@ -59,6 +59,15 @@ yargs 解析 `serve` 或 `daemon` 之前，会像 daemon 自己那样从用户�
 
 daemon 可以预热一个子进程，让它通过私有的 standby 握手等待使用。新 CLI 没有实现这个握手，所以 `serve` 把 `QWEN_SERVE_ACP_STANDBY` 设为 `0`，关闭预热。
 
+### 审批模式
+
+Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/session/approval_mode` 应用它。子进程不认识这个方法时，整个请求都会失败，所以新 CLI 实现了它。
+
+- 模式名双向转换：`auto-edit` 对应内核的 `acceptEdits`，`yolo` 在内核的线程接口里是 `bypassPermissions`。`default` 和 `auto` 相同。
+- `plan` 在内核里不是权限模式，而是单独的状态。响应里模式报告为 `plan`，权限模式放在 `planExecutionMode`。
+- 先进入 plan，再切换权限模式，中途失败时会话停在更严格的状态。
+- 因目录不受信任而被拒绝的模式返回 `-32003`，带 `errorKind: 'trust_gate'`，与 0.x 一致。其他拒绝返回 `-32602` 和内核给出的消息。
+
 ### 未捕获的错误
 
 终端在读取或调整大小时关闭，`node-pty` 会以未捕获异常的形式报告。和 0.x 入口一样，`serve` 会忽略这类异常，关闭 Web Shell 终端不会结束 daemon。其他未捕获异常会打印出来，并以状态码 1 退出。
@@ -76,9 +85,10 @@ daemon 可以预热一个子进程，让它通过私有的 standby 握手等待�
 
 验收标准：
 
-- 不设 `QWEN_CLI_ENTRY`，两条启动路径都能打开 Web Shell，并完成建会话、回答提示和关闭会话。
+- 不设 `QWEN_CLI_ENTRY`，两条启动路径都能打开 Web Shell，并完成带审批模式的建会话、回答提示和关闭会话。
 - `qwen daemon` 能启动、列出、查看日志和停止服务。
 - 四个选项和 `--channel` 会被点名拒绝，状态码非 0。
+- 切换审批模式会生效：`default` 在执行 shell 命令前询问，`yolo` 不询问。
 - 设置里的渠道会给出提示，其余功能正常。
 - `qwen -p` 和 `qwen --acp` 除 worker 角色表和命令名之外不加载 daemon 代码。
 - 服务停止后没有遗留进程。

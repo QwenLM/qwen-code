@@ -59,6 +59,8 @@ A built-in `PreToolUse` hook sends each `Bash`, `PowerShell` and `Monitor` call 
 | `qwen/status/workspace/resource` | Returns `rssBytes` and `cpuPercent` since the previous poll. Omits `heap`, which the bridge reads as "not measured". |
 | `qwen/control/session/close`     | Validates like the 0.x child and closes through the kernel. An unknown session counts as closed.                     |
 
+[A later change](2026-12-24-qwen-serve-command.md#approval-mode) adds `qwen/control/session/approval_mode`.
+
 Close accepts three conditions:
 
 - `requireFlush` writes a durable checkpoint first. If that fails, the request fails and the session stays open.

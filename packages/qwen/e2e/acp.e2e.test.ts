@@ -30,6 +30,7 @@ import {
 const ID = '11111111-1111-4111-8111-111111111111';
 const CAPABILITY = 'e2e-capability';
 const CLOSE = 'qwen/control/session/close';
+const APPROVAL_MODE = 'qwen/control/session/approval_mode';
 const PREPARE = 'qwen/control/external_tool_guard/prepare';
 const GUARD_READY = 'qwen-code/external-tool-guard-ready';
 
@@ -178,6 +179,40 @@ describe('qwen --acp started by the daemon', () => {
     });
   });
 
+  it('switches the approval mode under the names the daemon uses', async () => {
+    const acp = await startAcp({ daemonGuard: allow });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    const set = (params: Record<string, unknown>) =>
+      acp.connection.extMethod(APPROVAL_MODE, { sessionId: ID, ...params });
+
+    expect(await set({ mode: 'auto-edit' })).toEqual({
+      previous: 'default',
+      current: 'auto-edit',
+    });
+    expect(await set({ mode: 'plan' })).toEqual({
+      previous: 'auto-edit',
+      current: 'plan',
+      planExecutionMode: 'auto-edit',
+    });
+    expect(await set({ mode: 'yolo', planMode: true })).toEqual({
+      previous: 'plan',
+      current: 'plan',
+      planExecutionMode: 'yolo',
+    });
+    expect(await set({ mode: 'yolo' })).toEqual({
+      previous: 'plan',
+      current: 'yolo',
+    });
+    expect(await set({ mode: 'default', planMode: false })).toEqual({
+      previous: 'yolo',
+      current: 'default',
+    });
+    await expect(set({ mode: 'acceptEdits' })).rejects.toMatchObject({
+      code: -32602,
+    });
+  });
+
   it('rejects an invalid session id', async () => {
     const acp = await startAcp({ daemonGuard: allow });
     await acp.initialize(daemonMeta);
@@ -225,6 +260,21 @@ describe('qwen --acp started by the daemon', () => {
     );
     expect(env).toContain('HOME=');
     expect(env).not.toContain('QWEN_CODE_PRIVATE_');
+  });
+
+  it.each([
+    ['yolo', true],
+    ['default', false],
+  ])('in %s mode, runs an unapproved shell command: %s', async (mode, ran) => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      model: shell('touch marker.txt'),
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.connection.extMethod(APPROVAL_MODE, { sessionId: ID, mode });
+    await acp.prompt(ID, 'go');
+    expect(existsSync(path.join(acp.sandbox.project, 'marker.txt'))).toBe(ran);
   });
 
   it.each<[string, GuardReply]>([

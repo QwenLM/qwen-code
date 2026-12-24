@@ -28,6 +28,7 @@ import {
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
 import { handleChannelPing } from './ext/channel-ping.js';
+import { handleSessionApprovalMode } from './ext/session-approval-mode.js';
 import { handleSessionClose } from './ext/session-close.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { parseRequestedSessionId, sessionIdConflict } from './session-id.js';
@@ -66,6 +67,27 @@ export class QwenAcpServer extends AcpServer {
             persist: (sessionId) =>
               this.manager.requireSession(sessionId).persistSessionCheckpoint(),
             close: (sessionId) => this.closeSession({ sessionId }),
+          }),
+      ],
+      [
+        SERVE_CONTROL_EXT_METHODS.sessionApprovalMode,
+        (request) =>
+          handleSessionApprovalMode(request, {
+            isLive: (sessionId) => this.manager.isLive(sessionId),
+            config: (sessionId) =>
+              this.manager.requireSession(sessionId).requireConfig(),
+            setPermissionMode: (sessionId, mode, preservePlanMode) =>
+              this.manager.setPermissionMode(
+                this.getCallContext(sessionId),
+                sessionId,
+                { mode, preservePlanMode },
+              ),
+            enterPlanMode: (sessionId) =>
+              this.manager.setPlanMode(
+                this.getCallContext(sessionId),
+                sessionId,
+                true,
+              ),
           }),
       ],
     ]);

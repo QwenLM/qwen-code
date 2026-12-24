@@ -59,6 +59,8 @@
 | `qwen/status/workspace/resource` | 返回 `rssBytes` 和自上次轮询以来的 `cpuPercent`。不返回 `heap`，bridge 会理解为“没有测量”。 |
 | `qwen/control/session/close`     | 校验与 0.x 子进程一致，通过内核关闭。不存在的会话算作已关闭。                               |
 
+[后续改动](2026-12-24-qwen-serve-command.zh-CN.md#审批模式)添加了 `qwen/control/session/approval_mode`。
+
 关闭接受三种条件：
 
 - `requireFlush` 先写入一个持久化检查点。写入失败时请求失败，会话保持打开。
