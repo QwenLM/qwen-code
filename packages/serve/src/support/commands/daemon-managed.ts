@@ -443,7 +443,14 @@ export async function prepareManagedStartChildEnv(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
-  Object.assign(env, buildManagedLocalWorkerGatewayChildEnv(env, childCwd));
+  Object.assign(
+    env,
+    buildManagedLocalWorkerGatewayChildEnv(
+      env,
+      childCwd,
+      managedConfig.effectiveDataDir,
+    ),
+  );
   await resolveManagedLocalDatabaseConfig(managedConfig, {
     ...deps,
     env,
@@ -909,13 +916,19 @@ export function buildManagedLocalRestartPlan(
   // The replacement `qwen daemon start` runs in this CLI cwd and spawns
   // `qwen serve --managed` inside the first workspace unless --managed-only.
   const workerGatewayCwd = managedOnly ? cwd : (workspaces?.[0] ?? cwd);
+  const workerGatewayDataDirectory =
+    managedLocal.dataDirectory ?? resolveDefaultManagedDataDir(env);
   try {
     Object.assign(
       env,
-      buildManagedLocalWorkerGatewayChildEnv(env, workerGatewayCwd),
+      buildManagedLocalWorkerGatewayChildEnv(
+        env,
+        workerGatewayCwd,
+        workerGatewayDataDirectory,
+      ),
     );
     const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
-      {},
+      { dataDirectory: workerGatewayDataDirectory },
       env,
       workerGatewayCwd,
     );
@@ -1583,6 +1596,7 @@ export function formatManagedLocalOpsDetail(
 export function buildManagedLocalWorkerGatewayChildEnv(
   env: NodeJS.ProcessEnv = {},
   cwd: string = process.cwd(),
+  dataDirectory?: string,
 ): Record<string, string> {
   const rawEnvEnabled =
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]?.trim();
@@ -1609,7 +1623,11 @@ export function buildManagedLocalWorkerGatewayChildEnv(
   // entry file against the actual child cwd, token constraints and gateway
   // management/origin rules) before a caller ever stops a running daemon or
   // spawns a replacement child process.
-  resolveManagedLocalWorkerGatewayConfig({}, result, cwd);
+  resolveManagedLocalWorkerGatewayConfig(
+    dataDirectory !== undefined ? { dataDirectory } : {},
+    result,
+    cwd,
+  );
   return result;
 }
 

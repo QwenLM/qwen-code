@@ -493,6 +493,8 @@ describe('runManagedLocalServe front-door parity', () => {
       await mkdir(dbDirectory);
       const fileParent = path.join(dataDirectory, 'not-a-directory');
       await writeFile(fileParent, 'x');
+      const existingDb = path.join(dataDirectory, 'existing.db');
+      await writeFile(existingDb, '');
       const scenarios = [
         {
           dbPath: dbDirectory,
@@ -501,6 +503,14 @@ describe('runManagedLocalServe front-door parity', () => {
         {
           dbPath: path.join(fileParent, 'worker-gateway.db'),
           expected: /dbPath parent is not a directory/,
+        },
+        {
+          dbPath: `file:${existingDb}?mode=ro`,
+          expected: /cannot use read-only SQLite mode=ro/,
+        },
+        {
+          dbPath: `file:${path.join(dataDirectory, 'dup.db')}?mode=invalid&mode=memory`,
+          expected: /Invalid worker gateway dbPath file URI/,
         },
       ];
       for (const scenario of scenarios) {

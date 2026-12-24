@@ -401,10 +401,15 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   let fileMode: string | undefined;
   if (isFileUri) {
     let rest = rawPath.slice('file:'.length);
-    const suffixIndex = rest.search(/[?#]/);
-    const query = suffixIndex === -1 ? '' : rest.slice(suffixIndex);
-    if (suffixIndex !== -1) {
-      rest = rest.slice(0, suffixIndex);
+    const hashIndex = rest.indexOf('#');
+    if (hashIndex !== -1) {
+      rest = rest.slice(0, hashIndex);
+    }
+    let query = '';
+    const queryIndex = rest.indexOf('?');
+    if (queryIndex !== -1) {
+      query = rest.slice(queryIndex + 1);
+      rest = rest.slice(0, queryIndex);
     }
     if (rest.startsWith('//')) {
       const slashIndex = rest.indexOf('/', 2);
@@ -422,29 +427,33 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
     } catch {
       throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
     }
-    if (query.startsWith('?')) {
-      for (const part of query.slice(1).split('&')) {
+    if (query) {
+      for (const part of query.split('&')) {
         const equalsIndex = part.indexOf('=');
-        const key = (
-          equalsIndex === -1 ? part : part.slice(0, equalsIndex)
-        ).toLowerCase();
-        if (key !== 'mode') {
-          continue;
-        }
-        const value = equalsIndex === -1 ? '' : part.slice(equalsIndex + 1);
+        const rawKey = equalsIndex === -1 ? part : part.slice(0, equalsIndex);
+        const rawValue = equalsIndex === -1 ? '' : part.slice(equalsIndex + 1);
+        let key: string;
+        let value: string;
         try {
-          fileMode = decodeURIComponent(value).toLowerCase();
+          key = decodeURIComponent(rawKey);
+          value = decodeURIComponent(rawValue);
         } catch {
           throw new Error(
             `Invalid worker gateway dbPath file URI: "${rawPath}".`,
           );
         }
+        if (key !== 'mode' || fileMode !== undefined) {
+          continue;
+        }
+        fileMode = value;
       }
     }
-    if (
-      fileMode !== undefined &&
-      !['memory', 'ro', 'rw', 'rwc'].includes(fileMode)
-    ) {
+    if (fileMode === 'ro') {
+      throw new Error(
+        `Worker gateway dbPath cannot use read-only SQLite mode=ro: "${rawPath}".`,
+      );
+    }
+    if (fileMode !== undefined && !['memory', 'rw', 'rwc'].includes(fileMode)) {
       throw new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
     }
     if (fileMode === 'memory') {

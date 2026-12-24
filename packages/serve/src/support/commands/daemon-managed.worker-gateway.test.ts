@@ -16,7 +16,9 @@ import {
   buildManagedLocalWorkerGatewayChildEnv,
   fetchManagedLocalOpsDetail,
   formatManagedLocalOpsDetail,
+  prepareManagedStartChildEnv,
   validateManagedLocalRestartDatabase,
+  validateManagedStartOptions,
 } from './daemon-managed.js';
 
 const VALID_PROVIDER_TOKEN = 'provider-token-valid-1234567890';
@@ -186,6 +188,8 @@ describe('daemon-managed worker-gateway wiring', () => {
       await mkdir(dbDirectory);
       const dbFileParent = path.join(dbRoot, 'not-a-directory');
       await writeFile(dbFileParent, 'x');
+      const existingDb = path.join(dbRoot, 'existing.db');
+      await writeFile(existingDb, '');
       const invalidEnvs: NodeJS.ProcessEnv[] = [
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
@@ -242,6 +246,26 @@ describe('daemon-managed worker-gateway wiring', () => {
             dbFileParent,
             'worker-gateway.db',
           ),
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: `file:${existingDb}?mode=ro`,
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: `file:${existingDb}?mode=MEMORY`,
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: `file:${path.join(dbRoot, 'duplicate.db')}?mode=invalid&mode=memory`,
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH: `file:${path.join(dbRoot, 'missing', 'db')}?MODE=memory`,
         },
       ];
       const stderrSpy = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
@@ -465,11 +489,61 @@ describe('daemon-managed worker-gateway wiring', () => {
         }),
         { mode: 0o600 },
       );
-      await writeFile(path.join(dataDirectory, 'worker-gateway'), 'x');
       const record = makeManagedRecord({
         managedLocal: {
           enabled: true,
           dataDirectory,
+          approvalMode: 'default',
+        },
+      });
+      const gatewayEnv = {
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
+      };
+      const planBefore = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        gatewayEnv,
+      );
+      expect('error' in planBefore).toBe(false);
+      await writeFile(path.join(dataDirectory, 'worker-gateway'), 'x');
+      if (!('error' in planBefore)) {
+        await expect(
+          validateManagedLocalRestartDatabase(record, planBefore),
+        ).rejects.toThrow(/dbPath parent is not a directory/);
+      }
+      const planAfter = buildManagedLocalRestartPlan(
+        record,
+        {},
+        process.execPath,
+        ['cli.js'],
+        gatewayEnv,
+      );
+      expect('error' in planAfter).toBe(true);
+      if ('error' in planAfter) {
+        expect(planAfter.error).toMatch(/dbPath parent is not a directory/);
+      }
+    });
+
+    it('validates worker-gateway preflight against the effective managed data dir instead of the workspace cwd db path', async () => {
+      const workspace = await makeTempDir('gw-datadir-workspace-');
+      const managedDir = await makeTempDir('gw-datadir-managed-');
+      await mkdir(path.join(workspace, 'worker-gateway.db'));
+      const env = {
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: VALID_PROVIDER_TOKEN,
+      };
+      const record = makeManagedRecord({
+        workspaces: [workspace],
+        startupWorkspaces: [workspace],
+        primaryWorkspace: workspace,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: managedDir,
           approvalMode: 'default',
         },
       });
@@ -478,19 +552,32 @@ describe('daemon-managed worker-gateway wiring', () => {
         {},
         process.execPath,
         ['cli.js'],
-        {
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
-          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
-            VALID_PROVIDER_TOKEN,
-        },
+        env,
       );
       expect('error' in plan).toBe(false);
-      if (!('error' in plan)) {
-        await expect(
-          validateManagedLocalRestartDatabase(record, plan),
-        ).rejects.toThrow(/dbPath parent is not a directory/);
+      expect(() =>
+        buildManagedLocalWorkerGatewayChildEnv(env, workspace, managedDir),
+      ).not.toThrow();
+      const managedConfig = validateManagedStartOptions(
+        {
+          managed: true,
+          web: true,
+          'managed-data-dir': managedDir,
+        },
+        {},
+        workspace,
+      );
+      if (!('managed' in managedConfig) || !managedConfig.managed) {
+        throw new Error('expected validated managed options');
       }
+      await expect(
+        prepareManagedStartChildEnv(
+          { PATH: '/usr/bin' },
+          managedConfig,
+          undefined,
+          workspace,
+        ),
+      ).resolves.toBeUndefined();
     });
   });
 

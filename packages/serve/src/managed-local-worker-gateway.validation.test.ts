@@ -252,6 +252,49 @@ describe('managed-local worker-gateway config validation edge cases', () => {
         throw new Error('Expected spawn config');
       }
       expect(existingRwConfig.dbPath).toBe(existingRwUri);
+      for (const invalidModeUri of [
+        `file:${path.join(root, 'upper.db')}?mode=MEMORY`,
+        `file:${path.join(root, 'duplicate.db')}?mode=invalid&mode=memory`,
+        `file:${path.join(root, 'unknown-mode.db')}?mode=readwrite`,
+      ]) {
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: invalidModeUri,
+          }),
+        ).toThrow(/Invalid worker gateway dbPath file URI/);
+      }
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: `file:${path.join(root, 'missing-dir', 'db')}?MODE=memory`,
+        }),
+      ).toThrow(/dbPath parent is not a directory/);
+      expect(() =>
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: `file:${path.join(root, 'existing-rw.db')}?mode=ro`,
+        }),
+      ).toThrow(/cannot use read-only SQLite mode=ro/);
+      for (const acceptedUri of [
+        `file:${path.join(root, 'fragment.db')}?mode=rwc#label`,
+        `file:${directoryTarget}?m%6fde=memory`,
+        `file:${directoryTarget}?mode=memory#label`,
+      ]) {
+        const acceptedConfig = resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: acceptedUri,
+        });
+        expect(acceptedConfig.mode).toBe('spawn');
+        if (acceptedConfig.mode !== 'spawn') {
+          throw new Error('Expected spawn config');
+        }
+        expect(acceptedConfig.dbPath).toBe(acceptedUri);
+      }
       const memoryConfig = resolveManagedLocalWorkerGatewayConfig({
         enabled: true,
         entryPath: process.execPath,
