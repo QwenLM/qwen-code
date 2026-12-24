@@ -3253,6 +3253,7 @@ describe('sub-sessions in another workspace', () => {
       ).rejects.toThrow('approval mode changed during delegation');
       expect(b.prompts).toEqual([]);
       expect(b.closes).toEqual(['sub-1']);
+      expect(a.registerSessionSource).not.toHaveBeenCalled();
     },
   );
 
@@ -3772,8 +3773,9 @@ describe('launches from another daemon', () => {
     async (completion) => {
       let current = true;
       const { fake, launcher } = target({
-        beforePromptDispatch: () => {
+        beforeQueuedDispatch: () => {
           current = false;
+          return Promise.resolve();
         },
       });
       const { info, caller } = linkCaller('a');
@@ -3789,6 +3791,7 @@ describe('launches from another daemon', () => {
       await expect(
         launcher.launchForRemoteCaller({ ...info, completion }, caller),
       ).rejects.toMatchObject({ code: 'unauthorized' });
+      expect(caller.report.started).not.toHaveBeenCalled();
       expect(fake.prompts).toEqual([]);
       expect(fake.closes).toEqual(['sub-1']);
     },

@@ -4,12 +4,61 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { makeFakeBridge } from './__tests__/create-sub-session-fakes.js';
+import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
+import {
+  expectLocalSource,
+  makeFakeBridge,
+} from './__tests__/create-sub-session-fakes.js';
 import { createSubSessionLauncher } from './create-sub-session.js';
 
 describe('sub-session sources', () => {
   const WS = '/tmp/ws';
+
+  it('registers a fresh first turn after dispatch and before the reply', async () => {
+    let dispatch!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      dispatch = resolve;
+    });
+    const queued = vi.fn(() => promise);
+    const fake = makeFakeBridge({
+      approvalModes: { caller: 'default' },
+      beforeQueuedDispatch: queued,
+      blockAfterEvents: true,
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      isTrusted: () => true,
+      resolveWorkspace: () => ({
+        kind: 'found',
+        launcher,
+        workspaceId: 'ws',
+        workspaceCwd: WS,
+        workspaceGeneration: 'gen',
+        assertCurrent: () => {},
+      }),
+    });
+    const launch = launcher.launch({
+      callerSessionId: 'caller',
+      workspace: WS,
+      workspaceGeneration: 'gen',
+      completion: 'first-turn',
+      prompt: 'review',
+    });
+    try {
+      await vi.waitFor(() => expect(queued).toHaveBeenCalledOnce());
+      expect(fake.registerSessionSource).not.toHaveBeenCalled();
+      dispatch();
+      await vi.waitFor(() => expectLocalSource(fake, WS, 'sub-1'));
+      expect(fake.prompts).toHaveLength(1);
+    } finally {
+      dispatch();
+      await launcher.stop();
+    }
+    expect((await launch).stopReason).toBe('shutdown');
+  });
 
   it('registers a named tool launch on the parent without copying the prompt', async () => {
     const fake = makeFakeBridge();
@@ -37,6 +86,30 @@ describe('sub-session sources', () => {
       },
     );
     await launcher.stop();
+  });
+
+  it.each([
+    ['👩‍💻 Review', '👩💻 Review'],
+    ['\u200d', 'sub-1'],
+  ])('produces a valid source for the task name %j', async (name, title) => {
+    const fake = makeFakeBridge();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: path.resolve(WS),
+    });
+    try {
+      await launcher.launch({
+        callerSessionId: 'caller',
+        completion: 'sent',
+        prompt: 'private prompt',
+        name,
+      });
+      expect(fake.registerSessionSource).toHaveBeenCalledOnce();
+      const input = fake.registerSessionSource.mock.calls[0]![1];
+      expect(validateSessionSourceInput(input).title).toBe(title);
+    } finally {
+      await launcher.stop();
+    }
   });
 
   it('does not wait for source persistence or fail the launch on a write error', async () => {

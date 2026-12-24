@@ -36,7 +36,7 @@ export function createSessionSourceRegistrar(
     )
       return;
     await caller.registerSessionSource?.(callerSessionId, {
-      title: title || locator.sessionId,
+      title: title.replace(/[\p{Cc}\p{Cf}]/gu, '').trim() || locator.sessionId,
       locator,
       ...(locator.scope === 'remote'
         ? { description: locator.daemonLink }

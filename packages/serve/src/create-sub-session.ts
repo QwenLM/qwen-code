@@ -545,7 +545,7 @@ export interface CreateSubSessionLauncherOptions {
   /** Sent-mode background-drain ceiling; defaults to
    * {@link SENT_MODE_DRAIN_TIMEOUT_MS}. Exposed for tests. */
   sentModeDrainTimeoutMs?: number;
-  /** Named sent-mode dispatch ceiling. Exposed for tests. */
+  /** Fresh guarded launch dispatch ceiling. Exposed for tests. */
   sentModeDispatchTimeoutMs?: number;
   /** Reconnect backoff after the sent drain's event stream drops. Exposed for
    * tests. */
@@ -2510,8 +2510,7 @@ export function createSubSessionLauncher(
     let queuedTurn: ReturnType<AcpSessionBridge['sendPrompt']> | undefined;
     let onPromptDispatched: (() => void) | undefined;
     const named = remote !== undefined || assertLocalCurrent !== undefined;
-    const guardedSent =
-      info.completion === 'sent' && (named || info.isolation === 'worktree');
+    const guardedLaunch = named || info.isolation === 'worktree';
     let worktree: BridgeSession['worktree'];
     let worktreeAllowedRoots: string[] | undefined;
     const failedSpawnTeardowns: Array<Promise<boolean>> = [];
@@ -2519,12 +2518,11 @@ export function createSubSessionLauncher(
     let rollbackWorktree: (() => Promise<void>) | undefined;
     const followUpDispatchAbort =
       reusing && info.completion === 'sent' ? new AbortController() : undefined;
-    // A new session dispatches at once, so a guarded `sent` launch waits for
-    // that. A follow-up may sit behind a running turn for as long as that
-    // turn takes; it returns once queued, and a prompt the guards refuse when
-    // its turn comes is reported as a failed completion.
+    // A fresh launch can still be refused after admission. Wait for the write
+    // before registering a source or emitting a linked daemon's accepted event.
+    // A sent follow-up can queue behind a running turn and is accepted on enqueue.
     const dispatch =
-      guardedSent && !reusing
+      guardedLaunch && !reusing
         ? new Promise<void>((resolve) => {
             onPromptDispatched = () => {
               promptDispatched = true;
@@ -3036,7 +3034,6 @@ export function createSubSessionLauncher(
           if (promptAdmitted) return;
           promptAdmitted = true;
           markPromptAdmitted();
-          // A guarded fresh send can still be rejected before dispatch.
           if (!dispatch) registerSource(sessionId);
         };
         // A scheduled run's caller is not who sent it.
@@ -3075,8 +3072,7 @@ export function createSubSessionLauncher(
                     ? { _meta: { 'qwen.daemon.followupSuggestionCount': 0 } }
                     : {}),
               } as Parameters<AcpSessionBridge['sendPrompt']>[1],
-              dispatchSignal ??
-                (remote || guardedSent ? stopAc.signal : undefined),
+              dispatchSignal ?? (guardedLaunch ? stopAc.signal : undefined),
               {
                 promptId,
                 // A prompt from another session is input to this one: the
@@ -3093,7 +3089,7 @@ export function createSubSessionLauncher(
                 onPromptAdmitted,
                 onPromptDispatched,
                 dispatchSignal: followUpDispatchAbort?.signal ?? dispatchSignal,
-                ...(named || guardedSent || followUpDispatchAbort
+                ...(guardedLaunch || followUpDispatchAbort
                   ? {
                       onPromptWriteStarted: () => {
                         promptWriteStarted = true;
