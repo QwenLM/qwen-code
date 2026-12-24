@@ -5,10 +5,19 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { stepIn } from './verify-publish-harness.js';
 
 describe('qwen-triage verify multi-upstream OpenAI pool', () => {
@@ -17,9 +26,7 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
     expect(runStep).toContain('UPSTREAM_POOL_FILE="$pool_file"');
     expect(runStep).toContain('UPSTREAM_POOL_OFFSET="half"');
     expect(runStep).toContain('OPENAI_PROXY_CHAT_ONLY=1');
-    expect(runStep).toContain(
-      'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     const proxyCode = readFileSync(
       '.github/scripts/ci/review-openai-proxy.cjs',
       'utf8',
@@ -100,6 +107,165 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
           b: '{"turn":2}',
         },
       ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('pins review-openai-proxy.cjs from github.workflow_sha before PR build scripts run, even on stacked or stale merge-ref bases', () => {
+    const workflow = parse(
+      readFileSync('.github/workflows/qwen-triage.yml', 'utf8'),
+    );
+    const verifySteps = workflow.jobs.verify.steps;
+    const checkoutIdx = verifySteps.findIndex(
+      (s) => s.name === 'Checkout PR merge ref',
+    );
+    const pinInputsIdx = verifySteps.findIndex(
+      (s) => s.name === 'Pin agent inputs from base',
+    );
+    const pinProxyIdx = verifySteps.findIndex(
+      (s) => s.name === 'Pin workflow model proxy',
+    );
+    const buildIdx = verifySteps.findIndex(
+      (s) => s.name === 'Install and build PR app',
+    );
+    expect(checkoutIdx).toBeGreaterThan(-1);
+    expect(pinInputsIdx).toBeGreaterThan(checkoutIdx);
+    expect(pinProxyIdx).toBeGreaterThan(pinInputsIdx);
+    expect(buildIdx).toBeGreaterThan(pinProxyIdx);
+
+    const pinProxyStep = verifySteps[pinProxyIdx];
+    expect(pinProxyStep.env?.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
+    expect(pinProxyStep.env?.PROXY_PIN_PATH).toBe(
+      '/usr/local/share/qwen-verify/review-openai-proxy.cjs',
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-pin-workflow-proxy-'));
+    const sh = (cmd, cwd) => {
+      const res = spawnSync('bash', ['-euo', 'pipefail', '-c', cmd], {
+        cwd,
+        encoding: 'utf8',
+      });
+      expect(res.status, `${cmd}\n${res.stderr}`).toBe(0);
+      return res.stdout.trim();
+    };
+    try {
+      const originDir = join(dir, 'origin.git');
+      const seedDir = join(dir, 'seed');
+      const workDir = join(dir, 'workspace');
+      mkdirSync(originDir, { recursive: true });
+      mkdirSync(seedDir, { recursive: true });
+      mkdirSync(workDir, { recursive: true });
+
+      sh('git init -q --bare .', originDir);
+      // Enable direct SHA fetches (`uploadpack.allowReachableSHA1InWant`) like GitHub.
+      sh('git config uploadpack.allowReachableSHA1InWant true', originDir);
+
+      // Simulate stacked base branch (older commit before pool/nonce proxy) + PR head + merge ref,
+      // while main (`workflowSha`) on origin has advanced with the current proxy script.
+      sh(
+        [
+          'git init -q .',
+          'git config user.email t@t && git config user.name t',
+          'mkdir -p .github/scripts/ci',
+          "printf '%s\\n' '// legacy proxy without nonce' > .github/scripts/ci/review-openai-proxy.cjs",
+          'git add -A && git commit -qm "stacked-base"',
+          'git branch -M stacked-base',
+          `git remote add origin "${originDir}"`,
+          'git push -q origin stacked-base',
+          'git checkout -q -b pr-head',
+          "printf '%s\\n' '// tampered PR proxy' > .github/scripts/ci/review-openai-proxy.cjs",
+          'git commit -qam "pr-head"',
+          'git checkout -q stacked-base',
+          'git merge -q --no-ff pr-head -m "merge-ref"',
+          'git update-ref refs/pull/21984/merge HEAD',
+          'git push -q origin refs/pull/21984/merge:refs/pull/21984/merge',
+          'git checkout -q -b main stacked-base',
+          "printf '%s\\n' '// trusted workflow_sha proxy with nonce+pool' > .github/scripts/ci/review-openai-proxy.cjs",
+          'git commit -qam "main-workflow-head"',
+          'git push -q origin main',
+        ].join(' && '),
+        seedDir,
+      );
+      const workflowSha = sh('git rev-parse main', seedDir);
+
+      // Shallow depth-2 checkout of refs/pull/21984/merge: workflowSha is NOT in local .git yet.
+      sh(
+        [
+          'git init -q .',
+          `git remote add origin "${originDir}"`,
+          'git fetch -q --depth=2 origin refs/pull/21984/merge',
+          'git checkout -q FETCH_HEAD',
+        ].join(' && '),
+        workDir,
+      );
+      const hasBefore = spawnSync(
+        'git',
+        ['cat-file', '-e', `${workflowSha}^{commit}`],
+        { cwd: workDir },
+      );
+      expect(hasBefore.status).not.toBe(0);
+
+      const binDir = join(dir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      // Stock macOS lacks GNU `timeout`, while the scripts Vitest suite runs on
+      // both Linux and macOS CI lanes. Provide a pass-through shim when absent.
+      writeFileSync(
+        join(binDir, 'timeout'),
+        [
+          '#!/usr/bin/env bash',
+          'while [ $# -gt 0 ]; do',
+          '  case "$1" in',
+          '    -k) shift 2 ;;',
+          '    -*) shift ;;',
+          '    [0-9]*) shift; break ;;',
+          '    *) break ;;',
+          '  esac',
+          'done',
+          'exec "$@"',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const pinDir = join(dir, 'pinned-root-dir');
+      const pinPath = join(pinDir, 'review-openai-proxy.cjs');
+      const runPin = (envOverrides) =>
+        spawnSync('bash', ['-c', pinProxyStep.run], {
+          cwd: workDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${process.env.PATH}:${binDir}`,
+            WORKFLOW_SHA: workflowSha,
+            PROXY_PIN_PATH: pinPath,
+            ...envOverrides,
+          },
+        });
+
+      // Valid workflowSha: fetches from origin and pins exact workflow_sha blob with 0700/0600 perms.
+      const ok = runPin({});
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(readFileSync(pinPath, 'utf8').trim()).toBe(
+        '// trusted workflow_sha proxy with nonce+pool',
+      );
+      if (process.platform !== 'win32') {
+        expect(statSync(pinDir).mode & 0o777).toBe(0o700);
+        expect(statSync(pinPath).mode & 0o077).toBe(0);
+      }
+
+      // Invalid SHA fails closed.
+      const badSha = runPin({ WORKFLOW_SHA: 'not-a-sha' });
+      expect(badSha.status).not.toBe(0);
+
+      // Symlinked pin directory fails closed.
+      const targetDir = join(dir, 'symlink-target');
+      const symDir = join(dir, 'sym-pin-dir');
+      mkdirSync(targetDir, { recursive: true });
+      symlinkSync(targetDir, symDir);
+      const badDir = runPin({
+        PROXY_PIN_PATH: join(symDir, 'review-openai-proxy.cjs'),
+      });
+      expect(badDir.status).not.toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -38,9 +38,15 @@ function extractInlineProxy(jobName) {
     /cat > "\$proxy_script" <<'NODE'\n([\s\S]*?)\n\s*NODE/,
   );
   if (match) return match[1];
-  expect(step.run).toContain(
-    'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
+  const pinStep = job.steps.find(
+    (candidate) => candidate.name === 'Pin workflow model proxy',
   );
+  expect(pinStep).toBeDefined();
+  expect(pinStep.env?.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
+  expect(pinStep.run).toContain(
+    'git cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" > "$PROXY_PIN_PATH"',
+  );
+  expect(step.run).toContain('cp -- "$pinned_proxy" "$proxy_script"');
   return readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8');
 }
 
