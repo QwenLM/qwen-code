@@ -519,12 +519,18 @@ changes affect only Sessions created afterwards. The Harness must advertise
 
 - **Workspace layer.** Read with `GET /v1/agents/workspaces/{workspaceId}/instructions`
   (read grant). Replace it with `POST` (operator grant) and
-  `{ "expectedRevision": n, "text": "..." }`, or re-read the repository files
-  with `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that
-  was never set is imported once from the Workspace root on the first Session.
-  `LOCAL` and `SSH_LOCAL` storage only: other storage starts empty.
-- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` to
-  `workspace:materialize-external` and syncs later changes through
+  `{ "expectedRevision": n, "text": "..." }` (overrides every directory), or
+  re-read the repository files with
+  `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that was
+  never set is imported once from the Workspace on the first Session, walking
+  nested `QWEN.md` and `AGENTS.md` files (bounded at 64 files, 512 KiB total,
+  and 30 s) so each Session pins the files along the path from the Workspace
+  root to its logical working directory (`QWEN.md` root-to-leaf, then
+  `AGENTS.md` root-to-leaf). `LOCAL` and `SSH_LOCAL` storage only: other
+  storage starts empty.
+- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` (whose
+  `name` may be a workspace-relative path such as `packages/payments/QWEN.md`)
+  to `workspace:materialize-external` and syncs later changes through
   `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions`.
 - **User layer.** Each actor reads and writes their own text through
   `/v1/agents/me/instructions`. It applies to every Session the actor owns,
@@ -533,11 +539,11 @@ changes affect only Sessions created afterwards. The Harness must advertise
   tenant default applies; the operator sets it through
   `/internal/managed-workspaces/v1/default-user-instructions`.
 
-Each layer is capped at 64 KiB, and writes use `expectedRevision`. Editing a
-repository `QWEN.md` no longer changes running or new Sessions until it is
-re-imported or synced. Existing development databases must be recreated after
-this V1 schema baseline change. See the
-[design](../../docs/design/2026-12-10-hosted-managed-instructions.md).
+Each pinned layer is capped at 64 KiB (with fair truncation across nested
+Workspace files), and writes use `expectedRevision`. Editing a repository
+`QWEN.md` no longer changes running or new Sessions until it is re-imported or
+synced. See the [base design](../../docs/design/2026-12-10-hosted-managed-instructions.md)
+and [hierarchical design](../../docs/design/2026-12-23-hosted-hierarchical-instructions.md).
 
 ## Public Session lifecycle
 
@@ -1089,6 +1095,21 @@ Legacy registrations contain only the numeric device. Ordinary startup preserves
 
 ## Embedded Runtime Broker
 
+### Retry the first lease of a shared external Workspace Worker
+
+An authenticated Workspace operator can send
+`POST /v1/agents/sessions/{sessionId}/runtime/retry` without a request body.
+After a first startup observation blocked the binding, this action checks the
+original Worker using the retained seed and handle. Use it once the provider
+can verify that original Worker again. A `204` means the binding is already
+ready or now has its first lease. A `409` reports ineligible placement or
+unverified identity. A `503` means the check can be retried later, including
+when the HTTP wait ends before the Broker attempt finishes. This action does
+not submit a Turn, create a Worker, or reuse an earlier lease.
+
+See the [English design](../../docs/design/managed-external-workspace-first-lease-retry.md)
+and [Chinese design](../../docs/design/managed-external-workspace-first-lease-retry.zh-CN.md).
+
 ### Retrying the first warm-up of an external Workspace
 
 If the provider reports `GONE` before the first lease, the Broker can retain a
@@ -1568,8 +1589,7 @@ seconds except for `runtime-broker.retention.max-age`,
 which binds as days, and the millisecond-bound settings below.
 Millisecond-bound settings — `auth.allowed-drift` (so
 a stale `300000` keeps meaning five minutes instead of widening the
-signature-replay window to ~83 hours), the sub-second `events.batch-interval`
-and `events.materialize-interval`,
+signature-replay window to ~83 hours), the sub-second `events.materialize-interval`,
 `runtime-broker.child-workspace-git-timeout`, `runtime-broker.retention.scan-delay`,
 `runtime-broker.mcp-parking.idle-duration`, `runtime-broker.mcp-parking.scan-delay`,
 `automation.scan-delay`,
@@ -2270,10 +2290,16 @@ generation:
 
 ```bash
 npm run test:e2e:managed-harness-restart-failover
+npm run test:e2e:managed-harness-restart-before-first-attempt
 npm run test:e2e:managed-harness-restart-inflight-failover
 npm run test:e2e:managed-harness-restart-continuation-failover
 npm run test:e2e:managed-harness-restart-model-round-failover
 ```
+
+The before-first-attempt arm kills the replacement Harness as well, after it
+accepted the second Turn and before it asked the model anything. The third
+Harness must start that Turn from its accepted input: one Turn, one admission
+and one model request, which holds the prompt once.
 
 The model-round arm creates a Session with no Workspace, publishes a prefix
 from its first model round, and kills the Harness twice. Each replacement must

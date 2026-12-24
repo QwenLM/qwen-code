@@ -114,7 +114,7 @@ describe('Hosted Harness Turn-start commit batching', () => {
     {
       load: 'a drive takeover',
       fields: { driveRuntimeRecovery: true },
-      expected: { status: 409, reason: 'model_start', settled: [] },
+      expected: { status: 200, reason: undefined, settled: ['completed'] },
     },
     {
       load: 'a cancellation',
@@ -198,17 +198,25 @@ describe('Hosted Harness Turn-start commit batching', () => {
         const loaded = await headers(
           supertest(await app()).post(`/session/${sessionId}/load`),
         ).send({ managedSessionStore: store(), ...fields });
-        const journal = await LocalJsonlManagedSessionJournalStore.read({
-          transcriptPath,
-          runtimeBaseDir: state.root,
-          sessionKey,
-        });
+        const settled = await vi.waitFor(
+          async () => {
+            const journal = await LocalJsonlManagedSessionJournalStore.read({
+              transcriptPath,
+              runtimeBaseDir: state.root,
+              sessionKey,
+            });
+            const outcomes = journal.events
+              .filter((event) => event.kind === 'turn.settled')
+              .map((event) => event.payload['outcome']);
+            expect(outcomes).not.toEqual([]);
+            return outcomes;
+          },
+          { timeout: settleTimeoutMs() },
+        );
         answers.push({
           status: loaded.status,
           reason: loaded.body.reason,
-          settled: journal.events
-            .filter((event) => event.kind === 'turn.settled')
-            .map((event) => event.payload['outcome']),
+          settled,
         });
       }
       expect(answers).toEqual([expected, expected]);

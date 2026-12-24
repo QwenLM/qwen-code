@@ -215,7 +215,6 @@ public interface ManagedAgentSettings {
         public Duration getReadGrantRecheckInterval();
         public Duration getHeartbeatInterval();
         public Duration getStreamTimeout();
-        public Duration getBatchInterval();
         public Duration getMaterializeInterval();
         public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();

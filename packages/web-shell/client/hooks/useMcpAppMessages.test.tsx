@@ -80,6 +80,7 @@ function setup() {
       resourceUri?: string;
       requiredFeature?: 'generated-ui';
       text?: string;
+      card?: { title: string; documentId: string };
     } = {},
   ) => {
     let result!: ReturnType<McpAppMessages['requestMessage']>;
@@ -90,6 +91,7 @@ function setup() {
         ...(message.requiredFeature
           ? { requiredFeature: message.requiredFeature }
           : {}),
+        ...(message.card ? { card: message.card } : {}),
         text: message.text ?? '<script>untrusted text</script>\nFull message',
         signal,
       });
@@ -154,7 +156,51 @@ const builtIn = {
   text: parameterText,
 };
 
-describe('Generated UI continue action', () => {
+describe('Generated UI view message', () => {
+  const card = { title: 'Fill in\n"RGB"', documentId: 'g1-rgb' };
+  const text = '/clear My RGB values are R=1, G=2, B=3.';
+
+  it('sends the text at once, in full and labelled with its card', async () => {
+    const h = setup();
+    h.submit.mockImplementation(async (_text, submission) => {
+      submission.onDispatched();
+      submission.onAdmitted({ promptId: 'p1' });
+    });
+    expect(
+      await h.request(undefined, {
+        requiredFeature: 'generated-ui',
+        text,
+        card,
+      }),
+    ).toEqual({});
+    expect(h.container.querySelector('[role=dialog]')).toBeNull();
+    expect(h.submit).toHaveBeenCalledTimes(1);
+    const [prompt, options] = h.submit.mock.calls[0];
+    // Its origin leads, so a leading `/` is text rather than a command.
+    const origin = prompt.slice(0, -(text.length + 1));
+    expect(prompt).toBe(`${origin}\n${text}`);
+    expect(origin).toMatch(
+      /^\[Written by the interactive view "Fill in\\n\\"RGB\\""/,
+    );
+    expect(origin).not.toContain('\n');
+    expect(options.inputAnnotations).toEqual([
+      {
+        type: 'reference',
+        start: 0,
+        end: origin.length,
+        text: origin,
+        reference: {
+          id: 'generated-ui:g1-rgb',
+          kind: 'generated-ui',
+          value: 'Sent from: Fill in\n"RGB"',
+          serialized: origin,
+        },
+      },
+    ]);
+  });
+});
+
+describe('continue action of cards recorded with an older App', () => {
   it('recognizes only the built-in parameter message', () => {
     expect(readGeneratedUiParameters(builtIn)).toEqual({
       title: 'Bill splitter',

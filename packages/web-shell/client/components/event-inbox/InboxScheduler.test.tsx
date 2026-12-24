@@ -1312,4 +1312,40 @@ describe('InboxScheduler', () => {
       expect(listInboxCases).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('does not reopen a pending openCase detail after closing it', async () => {
+    const alpha = makeCase({ id: 'alpha', title: 'Alpha case' });
+    const beta = makeCase({ id: 'beta', title: 'Beta case' });
+    const alphaDetail: Sdk.DaemonInboxCaseDetail = {
+      case: alpha,
+      history: [],
+    };
+    const betaDetail: Sdk.DaemonInboxCaseDetail = {
+      case: beta,
+      history: [],
+    };
+    const pendingBeta = deferred<Sdk.DaemonInboxCaseDetail>();
+    const getInboxCase = vi.fn((id: string) =>
+      id === 'alpha' ? Promise.resolve(alphaDetail) : pendingBeta.promise,
+    );
+    const { client } = makeClient(
+      [alpha, beta],
+      { alpha: alphaDetail, beta: betaDetail },
+      { getInboxCase },
+    );
+    renderScheduler(client);
+    await openCase('Alpha case');
+    expect(await screen.findByRole('button', { name: 'Approve' })).toBeTruthy();
+    await openCase('Beta case');
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: /^back$/i }));
+    expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull();
+    await act(async () => {
+      pendingBeta.resolve(betaDetail);
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^back$/i })).toBeNull(),
+    );
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
 });

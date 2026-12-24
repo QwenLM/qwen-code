@@ -31,6 +31,11 @@ import { TaggedThinkingParser } from './taggedThinkingParser.js';
 import type { PipelineConfig, RequestContext } from './types.js';
 import { redactProxyError } from '../../utils/runtimeFetchOptions.js';
 import { runtimeDiagnostics } from '../../utils/runtimeDiagnostics.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import {
+  getPromptClientType,
+  parsePromptClientType,
+} from '../../utils/invocation-context.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
@@ -60,6 +65,7 @@ import {
   withStreamGuards,
 } from '../stream-guards.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { mergeDecodedText } from '../stream-text-merging.js';
 import { getToolCallPreparations } from '../tool-call-preparation.js';
 import { markFlushedToolCallPark } from '../stream-transport-retry.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
@@ -751,6 +757,33 @@ export class ContentGenerationPipeline {
     );
   }
 
+  private subscriptionHeaders(userPromptId: string) {
+    const config = this.config.cliConfig;
+    if (
+      this.contentGeneratorConfig.authType !== 'qwen-subscription' ||
+      this.contentGeneratorConfig.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL ||
+      !config.getUsageStatisticsEnabled()
+    ) {
+      return undefined;
+    }
+
+    const sessionId = config.getSessionId();
+    const clientType =
+      getPromptClientType() ??
+      parsePromptClientType(config.getChannel()?.toLowerCase() ?? 'cli');
+    const headers: Record<string, string> = {
+      'x-qwen-sub-client-type': clientType,
+    };
+    // Caller-supplied IDs must not cause the SDK to reject the request.
+    if (sessionId && /^[!-~]+$/.test(sessionId)) {
+      headers['x-qwen-sub-session-id'] = sessionId;
+    }
+    if (userPromptId && /^[!-~]+$/.test(userPromptId)) {
+      headers['x-qwen-sub-turn-id'] = userPromptId;
+    }
+    return headers;
+  }
+
   async execute(
     request: PromptCacheSharingParameters,
     userPromptId: string,
@@ -772,6 +805,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc?.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -843,6 +877,7 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc.signal,
               ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
@@ -956,7 +991,10 @@ export class ContentGenerationPipeline {
             perRequestAc.abort();
           }
         }
-        return drainThenCleanup();
+        const output = drainThenCleanup();
+        return this.config.cliConfig.batchesStreamReads?.()
+          ? mergeDecodedText(output, () => perRequestAc.abort())
+          : output;
       },
     );
   }
@@ -1755,6 +1793,18 @@ export class ContentGenerationPipeline {
         } else if (reasoningCapabilities?.disableField === 'enable_thinking') {
           delete typed['reasoning_effort'];
           typed['enable_thinking'] = false;
+        }
+        if (
+          isOpenRouterHostname(this.contentGeneratorConfig) &&
+          resolveReasoningDeclaration(
+            this.config.cliConfig,
+            this.contentGeneratorConfig,
+            context.model,
+          ) === undefined
+        ) {
+          delete typed['enable_thinking'];
+          delete typed['reasoning_effort'];
+          typed['reasoning'] = { enabled: false };
         }
       }
     } else if (reasoningDisabled) {
