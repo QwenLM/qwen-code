@@ -118,6 +118,10 @@ const SKILL_RESTORE_BLOCK_REASONS = {
   hidden: 'it is hidden from model invocation',
 } as const;
 
+const AUTOFIX_CI_INACTIVE_HINT =
+  'Skill "autofix-ci" is offered only while this session has activated ' +
+  '/autofix-ci. Start one with /autofix-ci.';
+
 /**
  * What the model is told when it names the bundled /autofix-pr skill while
  * this session holds no watch here. Both validation paths — the pinned-turn
@@ -127,10 +131,6 @@ const SKILL_RESTORE_BLOCK_REASONS = {
  * does not register `/autofix-pr` either, so name that blocker instead of
  * pointing at an unregistered command.
  */
-const AUTOFIX_CI_INACTIVE_HINT =
-  'Skill "autofix-ci" is offered only while this session has activated ' +
-  '/autofix-ci. Start one with /autofix-ci.';
-
 const AUTOFIX_PR_NO_WATCH_HINT =
   'Skill "autofix-pr" is offered only while this session holds an ' +
   '/autofix-pr watch. Start one with /autofix-pr <pr>, or resume one with ' +

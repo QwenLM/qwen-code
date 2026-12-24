@@ -1977,18 +1977,47 @@ type OptionBindingRestore = {
   prev: OptionBinding | null;
   scopeDepth: number;
 };
+type PendingDestructure = {
+  phase: 'pattern' | 'tail' | 'rhs';
+  opener: '{' | '[';
+  pattern: string;
+  patternDepth: number;
+  names: string[];
+  tail: string;
+  rhs: string;
+  rhsDepth: number;
+  depth: number;
+  added: boolean;
+};
+
+type PendingAssignCall = {
+  args: string;
+  parenDepth: number;
+  depth: number;
+  added: boolean;
+};
+
 type OptionBindingState = {
   bindings: Map<string, OptionBinding>;
   restores: OptionBindingRestore[];
+  pendingDestructure: PendingDestructure | null;
+  pendingAssignCall: PendingAssignCall | null;
 };
 
 function createOptionBindingState(): OptionBindingState {
-  return { bindings: new Map(), restores: [] };
+  return {
+    bindings: new Map(),
+    restores: [],
+    pendingDestructure: null,
+    pendingAssignCall: null,
+  };
 }
 
 function clearOptionBindingState(state: OptionBindingState): void {
   state.bindings.clear();
   state.restores.length = 0;
+  state.pendingDestructure = null;
+  state.pendingAssignCall = null;
 }
 
 function restoreOptionBindingsToDepth(
@@ -2070,12 +2099,298 @@ function braceDeltaBefore(line: string, index: number): number {
   return depth;
 }
 
+function findAssignInTail(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if ('([{'.includes(ch)) depth++;
+    else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1);
+    else if (ch === '=' && depth === 0) {
+      const prev = text[i - 1] ?? '';
+      const next = text[i + 1] ?? '';
+      if ('=!<>'.includes(prev) || next === '=' || next === '>') continue;
+      return i;
+    }
+  }
+  return -1;
+}
+
+function destructureTargetNames(pattern: string, opener: '{' | '['): string[] {
+  if (opener === '[') {
+    const names: string[] = [];
+    collectDestructureNames(pattern, names);
+    return [...new Set(names)];
+  }
+  const close = findMatchingDelimiter(pattern, 0, '{', '}');
+  const inner = close >= 0 ? pattern.slice(1, close) : pattern.slice(1);
+  const names: string[] = [];
+  for (const part of splitTopLevelCommas(inner)) {
+    const rest = /^\.\.\.\s*([A-Za-z_$][\w$]*)/.exec(part.trim());
+    if (rest?.[1]) names.push(rest[1]);
+  }
+  return [...new Set(names)];
+}
+
+function consumeDestructurePattern(
+  pending: PendingDestructure,
+  chunk: string,
+): number {
+  const close = pending.opener === '{' ? '}' : ']';
+  for (let i = 0; i < chunk.length; i++) {
+    const ch = chunk[i]!;
+    pending.pattern += ch;
+    if (ch === pending.opener) pending.patternDepth++;
+    else if (ch === close) {
+      pending.patternDepth--;
+      if (pending.patternDepth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function finishPendingDestructure(
+  state: OptionBindingState,
+  pending: PendingDestructure,
+): void {
+  const spread = spreadTaintFromBindings(pending.rhs, state);
+  const reference = referenceTaintFromBindings(pending.rhs, state);
+  const hasTaint =
+    lineHasTruthyOptionProperty(pending.rhs) || spread.hit || reference.hit;
+  const added = pending.added || spread.added || reference.added;
+  for (const name of pending.names) {
+    declareOptionBinding(state, name, pending.depth);
+    if (hasTaint) taintOptionBinding(state, name, pending.depth, added);
+  }
+}
+
+function consumeDestructureRhs(
+  state: OptionBindingState,
+  pending: PendingDestructure,
+  chunk: string,
+): boolean {
+  let consumed = '';
+  for (const ch of chunk) {
+    if ('([{'.includes(ch)) pending.rhsDepth++;
+    else if (')]}'.includes(ch)) {
+      pending.rhsDepth = Math.max(0, pending.rhsDepth - 1);
+    }
+    consumed += ch;
+    if (ch === ';' && pending.rhsDepth === 0) {
+      pending.rhs += consumed;
+      finishPendingDestructure(state, pending);
+      return true;
+    }
+  }
+  pending.rhs += consumed;
+  if (pending.rhsDepth !== 0) return false;
+  const trimmed = pending.rhs.trim();
+  if (!trimmed) return false;
+  const last = trimmed[trimmed.length - 1]!;
+  if ('.,?:+-*/%&|^!~=<>([{'.includes(last)) return false;
+  if (
+    /(?:^|\s)(?:as|satisfies|typeof|keyof|new|await|return|in|instanceof)$/.test(
+      trimmed,
+    )
+  ) {
+    return false;
+  }
+  finishPendingDestructure(state, pending);
+  return true;
+}
+
+function finishPendingDestructureTail(
+  state: OptionBindingState,
+  pending: PendingDestructure,
+  chunk: string,
+): boolean {
+  const combined = pending.tail ? `${pending.tail}\n${chunk}` : chunk;
+  const eq = findAssignInTail(combined);
+  if (eq < 0) {
+    pending.phase = 'tail';
+    pending.tail = combined;
+    return false;
+  }
+  pending.phase = 'rhs';
+  return consumeDestructureRhs(state, pending, combined.slice(eq + 1));
+}
+
+function applyObjectAssignArgs(
+  state: OptionBindingState,
+  args: string,
+  depth: number,
+  added: boolean,
+): void {
+  let nesting = 0;
+  let comma = -1;
+  for (let i = 0; i < args.length; i++) {
+    const ch = args[i]!;
+    if ('([{'.includes(ch)) nesting++;
+    else if (')]}'.includes(ch)) nesting = Math.max(0, nesting - 1);
+    else if (ch === ',' && nesting === 0) {
+      comma = i;
+      break;
+    }
+  }
+  if (comma >= 0) {
+    const target = /^\s*(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*$/.exec(
+      args.slice(0, comma),
+    )?.[1];
+    if (target) {
+      const rest = args.slice(comma + 1);
+      const spread = spreadTaintFromBindings(rest, state);
+      const reference = referenceTaintFromBindings(rest, state);
+      if (lineHasTruthyOptionProperty(rest) || spread.hit || reference.hit) {
+        taintOptionBinding(
+          state,
+          target,
+          depth,
+          added || spread.added || reference.added,
+        );
+      }
+    }
+  }
+  const nestedRe = /(?<![\w$.])Object\.assign\s*\(/g;
+  for (let m = nestedRe.exec(args); m; m = nestedRe.exec(args)) {
+    const openIdx = m.index + m[0].length - 1;
+    const closeIdx = findMatchingDelimiter(args, openIdx, '(', ')');
+    if (closeIdx > openIdx) {
+      applyObjectAssignArgs(
+        state,
+        args.slice(openIdx + 1, closeIdx),
+        depth,
+        added,
+      );
+    }
+  }
+}
+
+function finishPendingAssignCall(
+  state: OptionBindingState,
+  pending: PendingAssignCall,
+): void {
+  applyObjectAssignArgs(state, pending.args, pending.depth, pending.added);
+}
+
+function trackPendingOptionSources(
+  state: OptionBindingState,
+  line: string,
+  isAdded: boolean,
+  lineStartDepth: number,
+): void {
+  if (state.pendingDestructure) {
+    const pending = state.pendingDestructure;
+    pending.added = pending.added || isAdded;
+    if (pending.phase === 'pattern') {
+      pending.pattern += '\n';
+      const closeIdx = consumeDestructurePattern(pending, line);
+      if (closeIdx >= 0) {
+        pending.names = destructureTargetNames(pending.pattern, pending.opener);
+        if (
+          finishPendingDestructureTail(state, pending, line.slice(closeIdx + 1))
+        ) {
+          state.pendingDestructure = null;
+        }
+      }
+    } else if (pending.phase === 'tail') {
+      if (finishPendingDestructureTail(state, pending, line)) {
+        state.pendingDestructure = null;
+      }
+    } else if (consumeDestructureRhs(state, pending, `\n${line}`)) {
+      state.pendingDestructure = null;
+    }
+    return;
+  }
+  if (state.pendingAssignCall) {
+    const pending = state.pendingAssignCall;
+    pending.added = pending.added || isAdded;
+    let piece = '';
+    let closed = false;
+    for (const ch of line) {
+      if (ch === '(') {
+        pending.parenDepth++;
+        piece += ch;
+      } else if (ch === ')') {
+        pending.parenDepth--;
+        if (pending.parenDepth === 0) {
+          closed = true;
+          break;
+        }
+        piece += ch;
+      } else {
+        piece += ch;
+      }
+    }
+    pending.args += `\n${piece}`;
+    if (closed) {
+      finishPendingAssignCall(state, pending);
+      state.pendingAssignCall = null;
+    }
+    return;
+  }
+  const declRe =
+    /(?:^|[;{},])\s*(?:export\s+(?:default\s+)?)?(?:const|let|var)\s*(\{|\[)/g;
+  const decl = declRe.exec(line);
+  if (decl) {
+    const opener = decl[1] as '{' | '[';
+    const openIdx = decl.index + decl[0].length - 1;
+    const pending: PendingDestructure = {
+      phase: 'pattern',
+      opener,
+      pattern: '',
+      patternDepth: 0,
+      names: [],
+      tail: '',
+      rhs: '',
+      rhsDepth: 0,
+      depth: Math.max(0, lineStartDepth + braceDeltaBefore(line, openIdx)),
+      added: isAdded,
+    };
+    const afterOpen = line.slice(openIdx);
+    const closeIdx = consumeDestructurePattern(pending, afterOpen);
+    if (closeIdx >= 0) {
+      pending.names = destructureTargetNames(pending.pattern, pending.opener);
+      if (
+        !finishPendingDestructureTail(
+          state,
+          pending,
+          afterOpen.slice(closeIdx + 1),
+        )
+      ) {
+        state.pendingDestructure = pending;
+      }
+    } else {
+      state.pendingDestructure = pending;
+    }
+    if (state.pendingDestructure) return;
+  }
+  if (!line.includes('Object.assign')) return;
+  const callRe = /(?<![\w$.])Object\.assign\s*\(/g;
+  for (let m = callRe.exec(line); m; m = callRe.exec(line)) {
+    const openIdx = m.index + m[0].length - 1;
+    if (findMatchingDelimiter(line, openIdx, '(', ')') >= 0) continue;
+    const suffix = line.slice(openIdx + 1);
+    let parenDepth = 1;
+    for (const ch of suffix) {
+      if (ch === '(') parenDepth++;
+      else if (ch === ')') parenDepth--;
+    }
+    state.pendingAssignCall = {
+      args: suffix,
+      parenDepth,
+      depth: Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index)),
+      added: isAdded,
+    };
+    break;
+  }
+}
+
 function applyLineOptionBindings(
   state: OptionBindingState,
   line: string,
   isAdded: boolean,
   lineStartDepth: number,
 ): void {
+  trackPendingOptionSources(state, line, isAdded, lineStartDepth);
   const re =
     /(?:^|[;{,]\s*)\s*(?:(?:export\s+(?:default\s+)?)?((?:const|let|var))\s+)?(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*(?::[^=,;{}]*)?\s*=(?![=>])/g;
   const matches: Array<{
@@ -2137,38 +2452,17 @@ function applyLineOptionBindings(
       );
     }
   }
-  const restRe =
-    /(?:^|[;{}])\s*(?:const|let|var)\s*\{[^{}]*\.\.\.\s*([A-Za-z_$][\w$]*)[^{}]*\}\s*=\s*([^;]*)/g;
-  for (const m of line.matchAll(restRe)) {
-    const name = m[1]!;
-    const rhs = m[2]!;
-    const depth = Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index));
-    declareOptionBinding(state, name, depth);
-    const spread = spreadTaintFromBindings(rhs, state);
-    const reference = referenceTaintFromBindings(rhs, state);
-    if (lineHasTruthyOptionProperty(rhs) || spread.hit || reference.hit) {
-      taintOptionBinding(
-        state,
-        name,
-        depth,
-        isAdded || spread.added || reference.added,
-      );
-    }
-  }
-  const assignCallRe =
-    /(?<![\w$.])Object\.assign\(\s*([A-Za-z_$][\w$]*)\s*,([^)]*)\)/g;
-  for (const m of line.matchAll(assignCallRe)) {
-    const args = m[2]!;
-    const spread = spreadTaintFromBindings(args, state);
-    const reference = referenceTaintFromBindings(args, state);
-    if (lineHasTruthyOptionProperty(args) || spread.hit || reference.hit) {
-      taintOptionBinding(
-        state,
-        m[1]!,
-        Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index)),
-        isAdded || spread.added || reference.added,
-      );
-    }
+  const assignCallRe = /(?<![\w$.])Object\.assign\s*\(/g;
+  for (let m = assignCallRe.exec(line); m; m = assignCallRe.exec(line)) {
+    const openIdx = m.index + m[0].length - 1;
+    const closeIdx = findMatchingDelimiter(line, openIdx, '(', ')');
+    if (closeIdx < 0) continue;
+    applyObjectAssignArgs(
+      state,
+      line.slice(openIdx + 1, closeIdx),
+      Math.max(0, lineStartDepth + braceDeltaBefore(line, m.index)),
+      isAdded,
+    );
   }
 }
 
@@ -3306,7 +3600,9 @@ function detectJsTestSkipsInSource(
       destructureAliasState.depth > 0 ||
       destructureAliasState.awaitRoot ||
       destructureAliasState.awaitOpen ||
-      castAliasState.active);
+      castAliasState.active ||
+      optionBindings.pendingDestructure !== null ||
+      optionBindings.pendingAssignCall !== null);
     idx++
   ) {
     const lineNo = idx + 1;
