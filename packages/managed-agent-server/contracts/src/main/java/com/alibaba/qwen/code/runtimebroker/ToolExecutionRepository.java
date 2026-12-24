@@ -177,6 +177,15 @@ public interface ToolExecutionRepository {
     public boolean hasActiveByBinding(String bindingId, long runtimeGeneration);
 
     /**
+     * Checks for non-terminal tool executions excluding interactive Web Terminal
+     * PTY process holds ({@code PREPARED} {@code terminal-attach:*:process}),
+     * which represent live interactive shells rather than model tool calls.
+     */
+    public default boolean hasActiveNonTerminalByBinding(String bindingId, long runtimeGeneration) {
+        return hasActiveByBinding(bindingId, runtimeGeneration);
+    }
+
+    /**
      * Finds a non-terminal execution currently blocking a shared external
      * Workspace dispatch slot on this binding generation, prioritizing
      * {@code UNKNOWN} occupants. Returns {@code null} when no blocker exists.
