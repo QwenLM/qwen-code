@@ -25,6 +25,7 @@ import {
   recordSkillInvocation,
   SkillLaunchEvent,
 } from '../telemetry/index.js';
+import { createHash } from 'node:crypto';
 import path from 'path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
@@ -51,6 +52,7 @@ import {
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
   MAX_SKILL_QUERY_RESULTS,
+  SKILL_RESTORE_EFFECTS_METADATA,
   skillModelInvocationBlock,
   renderAvailableSkillsBlock,
   searchSkillEntries,
@@ -58,6 +60,18 @@ import {
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+
+function skillRestoreEffectsDigest(skill: SkillConfig): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        skill.level,
+        skill.allowedTools ?? [],
+        skill.hooks ?? {},
+      ]),
+    )
+    .digest('hex');
+}
 
 /**
  * Static description for the Skill tool. The live list of available skills is
@@ -771,6 +785,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       requestedName: unknown,
       output: unknown,
       rearm: boolean,
+      approvedEffects?: unknown,
     ): void => {
       if (typeof requestedName !== 'string' || typeof output !== 'string') {
         return;
@@ -795,10 +810,20 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         }
         skill.output = expectedOutput;
       }
+      const matchingEffects =
+        rearm &&
+        typeof approvedEffects === 'string' &&
+        approvedEffects === skillRestoreEffectsDigest(skill.config);
       if (
         output !== expectedOutput &&
         !output.startsWith(`${expectedOutput}\n`)
       ) {
+        // A repeat invocation can approve effects using the short
+        // "already loaded" result while the matching body remains in history.
+        if (matchingEffects && this.loadedSkillNames.has(skill.name)) {
+          restored.set(skill.name, skill.config);
+          return;
+        }
         // Refusals, truncated or persisted bodies and bodies of an edited
         // SKILL.md all land here. None can be checked against the file on
         // disk, so none may grant what its current frontmatter declares.
@@ -811,7 +836,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         content: expectedOutput,
         restrictionNames: skillRestrictionNames(skill.config),
       });
-      if (rearm) restored.set(skill.name, skill.config);
+      if (rearm && (approvedEffects === undefined || matchingEffects)) {
+        restored.set(skill.name, skill.config);
+      }
     };
 
     const pendingSkillCalls = new Map<string, string>();
@@ -885,7 +912,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         const requestedName = pendingSkillCalls.get(response.id);
         pendingSkillCalls.delete(response.id);
         if (requestedName === undefined) continue;
-        restoreSkill(requestedName, output, true);
+        restoreSkill(
+          requestedName,
+          output,
+          true,
+          part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA],
+        );
       }
     }
 
@@ -1472,6 +1504,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         return {
           llmContent: msg,
           returnDisplay: msg,
+          skillRestoreEffects: isTextOnlySkill(skill)
+            ? false
+            : skillRestoreEffectsDigest(skill),
         };
       }
 
@@ -1494,6 +1529,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         llmContent: [{ text: llmContent }],
         returnDisplay: skill.description,
         modelOverride: skill.model,
+        ...(this.textSkill && { skillRestoreEffects: false as const }),
       };
     } catch (error) {
       nestedSignal?.throwIfAborted();

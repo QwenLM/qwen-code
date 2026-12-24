@@ -27,6 +27,9 @@ import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { ToolNames } from './tool-names.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import { convertToFunctionResponse } from '../core/coreToolScheduler.js';
+import type { ChatRecord } from '../services/chatRecordingService.js';
+import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 
 // Type for accessing protected methods in tests
 type SkillToolWithProtectedMethods = SkillTool & {
@@ -1500,6 +1503,71 @@ describe('SkillTool', () => {
         expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
           trustGated: false,
         });
+      });
+
+      it('restores only effects approved after a one-shot text-only load', async () => {
+        const recorded = (id: string, result: ToolResult): Content[] => [
+          content(
+            'model',
+            fnCall(ToolNames.SKILL, { skill: gatedSkill.name }, id),
+          ),
+          content(
+            'user',
+            ...convertToFunctionResponse(
+              ToolNames.SKILL,
+              id,
+              result.llmContent,
+              result,
+            ),
+          ),
+        ];
+        const resume = (history: Content[]) => {
+          const messages: ChatRecord[] = history.map((message, index) => ({
+            uuid: `message-${index}`,
+            parentUuid: index > 0 ? `message-${index - 1}` : null,
+            sessionId: 'test-session',
+            cwd: '/project',
+            version: 'test',
+            timestamp: '2026-12-24T00:00:00Z',
+            type: message.role === 'model' ? 'assistant' : 'tool_result',
+            message,
+          }));
+          return restore(
+            buildSessionHistoryFromConversation({
+              messages: JSON.parse(JSON.stringify(messages)) as ChatRecord[],
+            }).apiHistory,
+          );
+        };
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        loads({ ...gatedSkill, allowedTools: undefined, hooks: undefined });
+        const first = inv(gatedSkill.name);
+        expect(await first.getDefaultPermission()).toBe('allow');
+        const textHistory = recorded('text', await first.execute());
+
+        vi.mocked(config.isInteractive).mockReturnValue(true);
+        await resume(textHistory);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
+
+        loads(gatedSkill);
+        const next = inv(gatedSkill.name);
+        expect(await next.getDefaultPermission()).toBe('ask');
+        const approved = await next.execute();
+        expect(partToString(approved.llmContent)).toContain('already loaded');
+        const history = [...textHistory, ...recorded('approved', approved)];
+        vi.clearAllMocks();
+
+        await resume(history);
+        expect(mockAddSessionAllowRule).toHaveBeenCalledWith('Edit', {
+          trustGated: false,
+        });
+        expect(registerSkillHooks).toHaveBeenCalledTimes(1);
+        vi.clearAllMocks();
+
+        caches([{ ...gatedSkill, allowedTools: ['Write'] }]);
+        await resume(history);
+        expectLoadedNames(gatedSkill.name);
+        expectNoSideEffects();
       });
 
       it('does not re-arm a Skill recorded only inside exec output', async () => {
