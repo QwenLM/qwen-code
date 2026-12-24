@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
+import * as path from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -274,9 +276,24 @@ export async function resolveWorkspacePrRepositoryScope(
 ): Promise<string | undefined> {
   if (repo !== undefined) return repo;
   const local = await resolveLocalGitHubRepoFromConfig(cwd, env);
-  return local
-    ? `${canonicalGhRepoHost(local.host)}/${local.owner}/${local.repo}`
-    : undefined;
+  if (local) {
+    return `${canonicalGhRepoHost(local.host)}/${local.owner}/${local.repo}`;
+  }
+  return hasHiddenGitConfig(cwd) ? `unresolved:${randomUUID()}` : undefined;
+}
+
+function hasHiddenGitConfig(cwd: string): boolean {
+  const gitRoot = findGitRoot(cwd);
+  if (gitRoot === null) return false;
+  try {
+    const dotGit = path.join(gitRoot, '.git');
+    if (statSync(dotGit).isDirectory()) {
+      return existsSync(path.join(dotGit, 'config'));
+    }
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 /**
