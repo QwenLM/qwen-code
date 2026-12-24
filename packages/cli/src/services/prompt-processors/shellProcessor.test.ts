@@ -4,13 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  vi,
+  type Mock,
+} from 'vitest';
 import { ConfirmationRequiredError, ShellProcessor } from './shellProcessor.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import type { CommandContext } from '../../ui/commands/types.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
+import * as gitConfigSafety from '@qwen-code/qwen-code-core/utils/git-config-safety.js';
 import os from 'node:os';
 import { quote } from 'shell-quote';
 import { createPartFromText } from '@google/genai';
@@ -92,6 +101,8 @@ const SUCCESS_RESULT = {
 describe('ShellProcessor', () => {
   let context: CommandContext;
   let mockConfig: Partial<Config>;
+
+  afterEach(() => vi.restoreAllMocks());
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -255,6 +266,7 @@ describe('ShellProcessor', () => {
 
   it.each([
     { first: 'npm test', allow: ['Bash(npm test)'], asks: true },
+    { first: 'git status', allow: ['Bash(git status)'], asks: true },
     {
       first: 'npm test',
       allow: ['Bash(npm test)', 'Bash(cat notes.txt)'],
@@ -264,6 +276,13 @@ describe('ShellProcessor', () => {
   ])(
     'checks a later read before starting either injection ($first, asks=$asks)',
     async ({ first, allow, asks }) => {
+      const cwd = process.cwd();
+      const probe = vi
+        .spyOn(gitConfigSafety, 'getLocalGitConfigRisk')
+        .mockImplementation((directory) => ({
+          diffExternal: false,
+          fsmonitor: directory === cwd,
+        }));
       const pm = new PermissionManager(
         {
           getPermissionsAllow: () => allow,
@@ -274,7 +293,7 @@ describe('ShellProcessor', () => {
       );
       pm.initialize();
       (mockConfig.getPermissionManager as Mock).mockReturnValue(pm);
-      mockConfig.getTargetDir = vi.fn().mockReturnValue(process.cwd());
+      mockConfig.getTargetDir = vi.fn().mockReturnValue(cwd);
       const processor = new ShellProcessor('test-command');
       const read = 'cat notes.txt';
       const prompt = createPromptPipelineContent(`!{${first}}\n!{${read}}`);
@@ -286,6 +305,7 @@ describe('ShellProcessor', () => {
         expect(mockShellExecute).not.toHaveBeenCalled();
         context.session.sessionShellAllowlist.add(read);
       }
+      if (first === 'git status') expect(probe).toHaveBeenCalledWith(cwd);
 
       await processor.process(prompt, context);
       expect(mockShellExecute.mock.calls.map(([command]) => command)).toEqual([

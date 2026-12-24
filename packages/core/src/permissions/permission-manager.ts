@@ -27,9 +27,11 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
-import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
-  classifyShellCommandSafety,
+  isUnpromptedShellRead,
+  shellCommandMayChangePaths,
+} from './shell-read-scope.js';
+import {
   classifyShellCommandSafetyInDirectory,
   collectDescendants,
   getCommandName,
@@ -192,6 +194,30 @@ async function mayChangeDirectory(command: string): Promise<boolean> {
           return name === 'cd' || name === 'pushd' || name === 'popd';
         })
       );
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return true;
+  }
+}
+
+async function pipelineMayChangePaths(
+  command: string,
+  cwd: string,
+): Promise<boolean> {
+  if (!command.includes('|')) return false;
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      if (tree.rootNode.hasError) return true;
+      for (const pipeline of collectDescendants(
+        tree.rootNode,
+        new Set(['pipeline']),
+      )) {
+        if (await shellCommandMayChangePaths(pipeline.text, cwd)) return true;
+      }
+      return false;
     } finally {
       tree.delete();
     }
@@ -844,7 +870,9 @@ export class PermissionManager {
       ) || undefined;
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
     const uncheckedAllowedCommands: string[] = [];
-    let pathsMayChange = false;
+    const cwd = ctx.cwd ?? this.config.getCwd?.() ?? process.cwd();
+    const sandboxed = this.config.getShellExecutionSandbox?.();
+    let pathsMayChange: boolean | undefined;
 
     for (const subCmd of subCommands) {
       const subCtx: PermissionCheckContext = {
@@ -856,9 +884,15 @@ export class PermissionManager {
 
       // Even steps that run in a separate process can replace paths before a
       // later step with no rule gets to use them.
-      if (rawDecision === 'default' && mostRestrictive === 'allow') {
+      if (
+        rawDecision === 'default' &&
+        mostRestrictive === 'allow' &&
+        !sandboxed
+      ) {
+        // Pipeline stages can overlap regardless of their position in the list.
+        pathsMayChange ??= await pipelineMayChangePaths(ctx.command!, cwd);
         for (const earlier of uncheckedAllowedCommands) {
-          if ((await classifyShellCommandSafety(earlier)) === 'read-only') {
+          if (!(await shellCommandMayChangePaths(earlier, cwd))) {
             continue;
           }
           if (!pathsMayChange) {

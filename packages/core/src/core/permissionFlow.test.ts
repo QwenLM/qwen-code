@@ -26,6 +26,7 @@ import { MonitorTool } from '../tools/monitor.js';
 import { ShellToolInvocation } from '../tools/shell.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { applySkillAllowedTools } from '../tools/skill-utils.js';
+import * as gitConfigSafety from '../utils/git-config-safety.js';
 
 // The comment fast path is Bash-only, so pin the shell type the way
 // `permission-manager.test.ts` does rather than depending on the host OS.
@@ -704,6 +705,16 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide('cd .. && cat secret.txt', allow)).toBe('ask');
     });
 
+    it.each([
+      ['cat notes.txt | npm test', 'ask'],
+      ['cat notes.txt |& npm test', 'ask'],
+      ['npm test | cat notes.txt', 'ask'],
+      ['cat notes.txt && npm test', 'allow'],
+      ['cat notes.txt | wc -l', 'allow'],
+    ])('checks overlapping stages in %s', async (command, expected) => {
+      expect(await decide(command, [rule('npm test')])).toBe(expected);
+    });
+
     it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
       'asks for unruled file reads after an allowed step that may write (%#)',
       async ({ allowOnly }) => {
@@ -729,6 +740,41 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     });
   },
 );
+
+it('checks the launch directory for earlier Git effects outside the sandbox', async () => {
+  const launchDirectory = '/worktree';
+  const probe = vi
+    .spyOn(gitConfigSafety, 'getLocalGitConfigRisk')
+    .mockImplementation((cwd) => ({
+      diffExternal: false,
+      fsmonitor: cwd === launchDirectory,
+    }));
+  try {
+    let sandboxed = false;
+    const pm = new PermissionManager(
+      {
+        getPermissionsAllow: () => ['Shell(git status)'],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        getCwd: () => '/other-worktree',
+        getShellExecutionSandbox: () => sandboxed,
+      },
+      () => true,
+    );
+    pm.initialize();
+    const command = 'git status && cat notes.txt';
+    expect(await pm.isCommandAllowed(command)).toBe('allow');
+    expect(await pm.isCommandAllowed(command, launchDirectory)).toBe('ask');
+    expect(probe.mock.calls).toEqual([['/other-worktree'], [launchDirectory]]);
+
+    sandboxed = true;
+    probe.mockClear();
+    expect(await pm.isCommandAllowed(command, launchDirectory)).toBe('ask');
+    expect(probe).not.toHaveBeenCalled();
+  } finally {
+    probe.mockRestore();
+  }
+});
 
 describe('unattended shell file permissions', () => {
   const restricted = [

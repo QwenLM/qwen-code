@@ -15,6 +15,7 @@ import {
   type ShellType,
 } from '../utils/shell-utils.js';
 import {
+  classifyShellCommandSafetyInDirectory,
   collectDescendants,
   getArgumentNodes,
   getCommandName,
@@ -357,6 +358,16 @@ function resolveLocalWindowsPath(filePath: string, hops = 0): string | null {
 
 export function canInspectShellDirectory(directory: string): boolean {
   return !isWindows() || resolveLocalWindowsPath(directory) !== null;
+}
+
+export async function shellCommandMayChangePaths(
+  command: string,
+  cwd: string,
+): Promise<boolean> {
+  return (
+    !canInspectShellDirectory(cwd) ||
+    (await classifyShellCommandSafetyInDirectory(command, cwd)) !== 'read-only'
+  );
 }
 
 function resolveShellPath(filePath: string): string | null {
