@@ -7,7 +7,10 @@
 import fs from 'node:fs';
 import { Storage } from '../config/storage.js';
 import { withHistoryMaintenance } from './history-ownership.js';
-import { acquireSessionArchiveWriteLock } from './session-archive-write-fence.js';
+import {
+  acquireSessionArchiveWriteLock,
+  advanceSessionArchiveGeneration,
+} from './session-archive-write-fence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
 import { SessionTranscriptChangedError } from './session-writer-lease.js';
 import type {
@@ -15,6 +18,81 @@ import type {
   SessionService,
   SessionTranscriptParentIdentity,
 } from './sessionService.js';
+
+export interface TransferTranscriptRemoval {
+  commit?: (
+    assertSourceAbsent: () => void,
+    syncSourceDirectory: () => Promise<void>,
+    saveUsage: () => void,
+  ) => Promise<void>;
+  resume?: boolean;
+}
+
+export function runTransferredSessionRemoval(params: {
+  service: SessionService;
+  root: string;
+  sessionId: string;
+  assertCurrent: () => void;
+  transfer: TransferTranscriptRemoval;
+  remove: (
+    options: RemoveSessionOptions,
+    location: 'active',
+    parent: SessionTranscriptParentIdentity,
+    transfer: TransferTranscriptRemoval,
+  ) => Promise<boolean>;
+  cleanup: (
+    options: RemoveSessionOptions,
+    propagateOrganizationFailure: boolean,
+    transferred: boolean,
+  ) => Promise<void>;
+}): Promise<boolean> {
+  const { service, root, sessionId, assertCurrent, transfer, remove, cleanup } =
+    params;
+  return withTransferCleanup(
+    service,
+    root,
+    sessionId,
+    assertCurrent,
+    async (options, parent) => {
+      if (transfer.resume) {
+        options.assertCanMutate?.();
+        options.assertCleanupOwned?.();
+        await transfer.commit?.(
+          () => options.assertCleanupOwned?.(),
+          () =>
+            service.confirmSessionTranscriptDeletionForLifecycle(
+              'active',
+              parent,
+            ),
+          () => {},
+        );
+      } else if (!(await remove(options, 'active', parent, transfer))) {
+        return false;
+      }
+      await cleanup(options, true, true);
+      return true;
+    },
+    { allowMissing: transfer.resume },
+  );
+}
+
+export function removeTransferredTranscript(
+  file: string,
+  transfer: TransferTranscriptRemoval,
+  options: RemoveSessionOptions,
+  syncSourceDirectory: () => Promise<void>,
+  saveUsage: () => void,
+): Promise<void> | undefined {
+  advanceSessionArchiveGeneration(file);
+  if (transfer.commit)
+    return transfer.commit(
+      () => options.assertCleanupOwned?.(),
+      syncSourceDirectory,
+      saveUsage,
+    );
+  fs.unlinkSync(file);
+  return undefined;
+}
 
 export async function withTransferCleanup(
   service: SessionService,

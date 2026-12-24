@@ -5,7 +5,11 @@
  */
 
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
-import { withTransferCleanup } from './session-transfer-cleanup.js';
+import {
+  removeTransferredTranscript,
+  runTransferredSessionRemoval,
+  type TransferTranscriptRemoval,
+} from './session-transfer-cleanup.js';
 import {
   finalizeSessionRecencyFallback,
   stageTranscriptRecency,
@@ -542,15 +546,6 @@ export interface RemoveSessionsResult {
   removed: string[];
   notFound: string[];
   errors: Array<{ sessionId: string; error: Error }>;
-}
-
-interface TransferTranscriptRemoval {
-  commit?: (
-    assertSourceAbsent: () => void,
-    syncSourceDirectory: () => Promise<void>,
-    saveUsage: () => void,
-  ) => Promise<void>;
-  resume?: boolean;
 }
 
 export interface RemoveSessionOptions {
@@ -5005,45 +5000,15 @@ export class SessionService {
     assertCurrent: () => void,
     transfer: TransferTranscriptRemoval = {},
   ): Promise<boolean> {
-    return withTransferCleanup(
-      this,
-      this.storage.getRuntimeBaseDir(),
+    return runTransferredSessionRemoval({
+      service: this,
+      root: this.storage.getRuntimeBaseDir(),
       sessionId,
       assertCurrent,
-      async (options, parent) => {
-        if (transfer.resume) {
-          options.assertCanMutate?.();
-          options.assertCleanupOwned?.();
-          await transfer.commit?.(
-            () => options.assertCleanupOwned?.(),
-            () =>
-              this.confirmSessionTranscriptDeletionForLifecycle(
-                'active',
-                parent,
-              ),
-            () => {},
-          );
-        } else if (
-          !(await this.removeSessionTranscripts(
-            sessionId,
-            options,
-            'active',
-            parent,
-            transfer,
-          ))
-        ) {
-          return false;
-        }
-        this.cleanupRemovedSessionFiles(sessionId, options, true);
-        await this.removeSessionOrganization(
-          sessionId,
-          options.assertCleanupOwned,
-          true,
-        );
-        return true;
-      },
-      { allowMissing: transfer.resume },
-    );
+      transfer,
+      remove: this.removeSessionTranscripts.bind(this, sessionId),
+      cleanup: this.cleanupRemovedSessionStateInternal.bind(this, sessionId),
+    });
   }
 
   async removeUnusedSubSession(
@@ -5377,16 +5342,14 @@ export class SessionService {
             preparedUsage.get(identity.filePath) ?? null,
           );
         if (transfer) {
-          advanceSessionArchiveGeneration(identity.filePath);
-          if (transfer.commit) {
-            await transfer.commit(
-              () => options.assertCleanupOwned?.(),
-              () => syncDurableDirectory(durableParent!),
-              saveUsage,
-            );
-          } else {
-            fs.unlinkSync(identity.filePath);
-          }
+          const commit = removeTransferredTranscript(
+            identity.filePath,
+            transfer,
+            options,
+            () => syncDurableDirectory(durableParent!),
+            saveUsage,
+          );
+          if (commit) await commit;
         } else {
           this.removeFileIfExists(identity.filePath);
         }
@@ -5437,12 +5400,15 @@ export class SessionService {
     sessionId: string,
     options: RemoveSessionOptions,
     propagateOrganizationFailure: boolean,
+    transferred = false,
   ): Promise<void> {
-    this.cleanupRemovedSessionFiles(sessionId, options);
+    this.cleanupRemovedSessionFiles(sessionId, options, transferred);
     const assertCleanupOwned =
       options.assertCleanupOwned ?? options.assertCanMutate;
-    await this.archiveMeta.del(sessionId, assertCleanupOwned);
-    assertCleanupOwned?.();
+    if (!transferred) {
+      await this.archiveMeta.del(sessionId, assertCleanupOwned);
+      assertCleanupOwned?.();
+    }
     await this.removeSessionOrganization(
       sessionId,
       assertCleanupOwned,
