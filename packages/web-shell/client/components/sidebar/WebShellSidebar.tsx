@@ -258,12 +258,9 @@ import { SessionSearchDialog } from './SessionSearchDialog';
 import { useSidebarPalette } from './command-palette-app-wiring';
 import { useLivePresence } from '../../live/live-presence';
 import {
-  resolveInboxDecisionScope,
   selectEventInboxWorkspaceCwds,
-  useEventInboxAttention,
+  useEventInboxBadgeAttentionCount,
 } from '../event-inbox/event-inbox-attention';
-import { groupInboxCases } from '../event-inbox/inbox-case-groups';
-import { useInboxDecisionSnapshot } from '../event-inbox/use-inbox-decision-snapshot';
 import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
 import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
@@ -4140,36 +4137,19 @@ export function WebShellSidebar({
     }
     return undefined;
   }, [completedUnreadIds, getIdentityForSession, statusSessions]);
-  const inboxDecisions = useInboxDecisionSnapshot(
-    workspace.client,
-    eventInboxNavigationEnabled
-      ? resolveInboxDecisionScope(
-          providedWorkspaces ??
-            connection.capabilities?.workspaces ??
-            workspace.capabilities?.workspaces,
-        )
-      : undefined,
-  );
-  const manualInboxAttention = useEventInboxAttention({
+  const eventInboxAttentionCount = useEventInboxBadgeAttentionCount({
     client: workspace.client,
     enabled: eventInboxNavigationEnabled,
+    workspaces:
+      providedWorkspaces ??
+      connection.capabilities?.workspaces ??
+      workspace.capabilities?.workspaces,
     workspaceCwds: eventInboxWorkspaceCwds,
     sessions: statusSessions,
     standaloneSessions: standaloneAttention.sessions,
     daemonIssues: daemonIssues ?? [],
     prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
   });
-  const eventInboxAttentionCount = useMemo(
-    () =>
-      (inboxDecisions.available
-        ? groupInboxCases(inboxDecisions.cases).length
-        : 0) + manualInboxAttention.count,
-    [
-      inboxDecisions.available,
-      inboxDecisions.cases,
-      manualInboxAttention.count,
-    ],
-  );
   const collapsedSessionStatusLabel = collapsedSessionStatus
     ? t(
         collapsedSessionStatus === 'approval'
@@ -7413,7 +7393,7 @@ export function WebShellSidebar({
               })
             : '';
         const hasArchivedCardMeta = Boolean(
-          prBadge || goalMarker || scheduledTaskMarker || gitIcon,
+          hasPrBadge || goalMarker || scheduledTaskMarker || gitIcon,
         );
         return withDetails(
           <div

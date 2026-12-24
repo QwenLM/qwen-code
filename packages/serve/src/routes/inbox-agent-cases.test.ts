@@ -236,6 +236,58 @@ it('only accepts scoped redirects and forces a new decision', async () => {
 it.each([
   ['reject', 'awaiting_user'],
   ['defer', 'deferred'],
+] as const)(
+  'keeps stale approval blocked but consumes %s',
+  async (choice, state) => {
+    const { post, body, access } = setup();
+    access.revision++;
+    await post({ ...body, choice: 'accept' }).expect(409);
+    const result = (await post({ ...body, choice }).expect(200)).body;
+    expect(result.state).toBe(state);
+    await post({
+      revision: result.revision,
+      decisionId: body.decisionId,
+      choice: 'cancel',
+    })
+      .expect(200)
+      .expect((response) => expect(response.body.state).toBe('cancelled'));
+  },
+);
+
+it('cancels stale proposals and human-review cases without a decision', async () => {
+  const { post, body, access, http, store } = setup();
+  access.revision++;
+  await post(body).expect(409);
+  const cancelled = await post({ ...body, choice: 'cancel' }).expect(200);
+  expect(cancelled.body.state).toBe('cancelled');
+  const human = store.ingest(
+    {
+      workspaceId: 'w',
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+      title: 'Permission required',
+      summary: 'Permission required',
+    },
+    true,
+  ).case;
+  expect(human).toMatchObject({ state: 'awaiting_user' });
+  expect(human.decision).toBeUndefined();
+  await http
+    .post(`${base}/${human.id}/decision`)
+    .set(headers)
+    .send({ revision: human.revision, choice: 'retry' })
+    .expect(409);
+  await http
+    .post(`${base}/${human.id}/decision`)
+    .set(headers)
+    .send({ revision: human.revision, choice: 'cancel' })
+    .expect(200)
+    .expect((response) => expect(response.body.state).toBe('cancelled'));
+});
+
+it.each([
+  ['reject', 'awaiting_user'],
+  ['defer', 'deferred'],
   ['cancel', 'cancelled'],
 ])('consumes %s without dispatch', async (choice, state) => {
   const { post, body, store, id } = setup();

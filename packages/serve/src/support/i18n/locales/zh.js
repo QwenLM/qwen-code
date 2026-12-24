@@ -7,6 +7,11 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '媒体上传失败，未发送视频生成请求。',
+  'Video submission timed out.': '视频提交超时。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 响应无效，请检查基础 URL 和视频协议。',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '视频服务额度已用完或余额不足，请检查剩余额度和账单。',
   'Reopen this session to resume tracking.': '请重新打开此会话以继续跟踪任务。',

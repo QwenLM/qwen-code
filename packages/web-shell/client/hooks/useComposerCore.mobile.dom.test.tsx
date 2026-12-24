@@ -668,6 +668,17 @@ describe('useComposerCore mobile textarea backend', () => {
     expect(latest!.mobileComposer!.value).toBe('');
   });
 
+  it('does not send an unrelated table selection with a history entry', async () => {
+    mockTouchDevice();
+    const { onSubmit } = await mount();
+    const tag = { id: 'a', kind: 'table-selection', value: 'Private cells' };
+    act(() => latest!.addTags([tag]));
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.submitSearchMatch('earlier'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0][0]).toBe('earlier');
+  });
+
   it('restores a history match instead of sending when the touch keyboard presses Enter', async () => {
     mockTouchDevice();
     const { onSubmit } = await mount();
