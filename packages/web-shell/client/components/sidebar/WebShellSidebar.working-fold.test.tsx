@@ -878,4 +878,78 @@ describe('WebShellSidebar working fold integration', () => {
     expect(container.querySelector('input[aria-label^="Rename:"]')).toBeNull();
     expect(workHeader()?.getAttribute('aria-expanded')).toBe('false');
   });
+
+  it('expands the Recent preview when a rename is started from Recent', async () => {
+    const caps = {
+      ...baseCapabilities,
+      features: [
+        ...baseCapabilities.features,
+        'session_organization',
+        'workspace_qualified_rest_core',
+        'workspace_session_metadata',
+      ],
+    };
+    connection.capabilities = caps;
+    workspace.capabilities = caps;
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    writeWorkspaceExpanded('recent-sessions', true);
+    active.sessions = [
+      ...Array.from({ length: 5 }, (_, i) =>
+        makeSession(`recent-idle-${i + 1}`, {
+          displayName: `Recent idle ${i + 1}`,
+          updatedAt: `2026-12-22T0${6 - i}:00:00.000Z`,
+        }),
+      ),
+      makeSession('recent-work-old', {
+        displayName: 'Recent work old',
+        hasActivePrompt: true,
+        updatedAt: '2026-12-21T00:00:00.000Z',
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+    const recent = container.querySelector<HTMLElement>(
+      '[data-testid="recent-sessions"]',
+    );
+    expect(recent).not.toBeNull();
+    const foldButton = recent!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-working-fold] > div > button',
+    );
+    expect(foldButton).not.toBeNull();
+    await pointerClick(foldButton!);
+    await flushSidebar();
+
+    const title = Array.from(
+      recent!.querySelectorAll('[data-web-shell-session-title]'),
+    ).find((node) => node.textContent?.includes('Recent work old'));
+    expect(title).toBeDefined();
+    const row = title!.parentElement?.parentElement;
+    const more = row?.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    );
+    expect(more).not.toBeNull();
+    act(() => {
+      more!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    await flushSidebar();
+    const menu = document.querySelector<HTMLElement>('[role="menu"]');
+    expect(menu).not.toBeNull();
+    const renameItem = Array.from(
+      menu!.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.trim() === 'Rename');
+    expect(renameItem).not.toBeUndefined();
+    act(() => {
+      renameItem!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await flushSidebar();
+
+    expect(
+      recent!.querySelector('input[aria-label^="Rename:"]'),
+    ).not.toBeNull();
+    expect(recent!.textContent).not.toContain('Show 1 more');
+  });
 });
