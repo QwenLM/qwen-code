@@ -99,10 +99,8 @@ const SUPERVISOR_COMPLETION: CompletionOptions = {
 };
 
 function isAnthropicNativeEndpoint(endpoint: string): boolean {
-  const hostname = new URL(endpoint).hostname.toLowerCase();
-  return (
-    hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')
-  );
+  const hostname = new URL(endpoint).hostname.toLowerCase().replace(/\.+$/, '');
+  return hostname === 'anthropic.com' || hostname.endsWith('.anthropic.com');
 }
 
 function isInboxModelProtocol(value: string): value is InboxModelProtocol {

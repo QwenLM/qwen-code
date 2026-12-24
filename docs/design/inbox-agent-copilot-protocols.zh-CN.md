@@ -72,7 +72,7 @@
   - 响应校验：单元素 `choices` 元组；可选 `finish_reason: 'stop'`；`message.role === 'assistant'`；`message.content` 通过 `text` 校验；`tool_calls` 与 `function_call` 必须为 `null` 或 `undefined`。
 - **`'anthropic'`**：
   - 发送前校验输入：非空 `messages` 数组，每项严格为 `{ role: 'user' | 'assistant', content: string }`（拒绝空数组及 `system` / `tool` / 未知角色，剥离额外字段）。
-  - 请求头：`Content-Type: application/json`、`anthropic-version: 2023-06-01`，认证方式和客户端标识与主对话一致。原生 Anthropic 域名（`api.anthropic.com` 或 `*.anthropic.com`）使用 `x-api-key: ${route.apiKey}` 和 `QwenCode` `User-Agent`。其他域名使用 `Authorization: Bearer ${route.apiKey}`、`x-app: cli` 和 `claude-cli/<version> (external, cli)` `User-Agent`。
+  - 请求头：`Content-Type: application/json`、`anthropic-version: 2023-06-01`，认证方式和客户端标识与主对话一致。原生 Anthropic 域名（`anthropic.com` 及其子域名，末尾可以带点）使用 `x-api-key: ${route.apiKey}` 和 `QwenCode` `User-Agent`。其他域名使用 `Authorization: Bearer ${route.apiKey}`、`x-app: cli` 和 `claude-cli/<version> (external, cli)` `User-Agent`。
   - 请求体：`{ model: route.model, max_tokens: 4096, messages }`。
   - 响应校验：`type: 'message'`（代理省略时可选，若存在但非 `'message'` 则拒绝），`role: 'assistant'`，`stop_reason` 可为空/省略字符串且不得为 `'tool_use'`，非空 `content` 数组中每个块都必须满足 `type: 'text'` 且 `text: string`（拒绝 `tool_use`、`thinking` 或任何非文本块），拼接文本须满足 `text` 校验。
 - **`'gemini'`**：

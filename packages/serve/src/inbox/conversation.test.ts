@@ -578,6 +578,8 @@ it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and
 
 it.each([
   ['https://api.anthropic.com', { 'x-api-key': 'secret' }, 'Authorization'],
+  ['https://api.anthropic.com.', { 'x-api-key': 'secret' }, 'Authorization'],
+  ['https://anthropic.com', { 'x-api-key': 'secret' }, 'Authorization'],
   [
     'https://proxy.example/anthropic',
     { Authorization: 'Bearer secret', 'x-app': 'cli' },
