@@ -481,4 +481,90 @@ describe('github-pr-discussion S4 parsing & mutations', () => {
       reactionGroups: [],
     });
   });
+
+  it('rejects incomplete GraphQL mutation payloads instead of returning ok', async () => {
+    const ownerThread = JSON.stringify({
+      data: {
+        node: {
+          __typename: 'PullRequestReviewThread',
+          id: 'PRRT_1',
+          comments: {
+            nodes: [
+              {
+                pullRequest: {
+                  number: 42,
+                  repository: { nameWithOwner: 'QwenLM/qwen-code' },
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    // Reply missing createdAt -> failed (not ok with undefined timestamp).
+    mockExecOnce({ stdout: ownerThread });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          addPullRequestReviewThreadReply: {
+            comment: {
+              id: 'PRRC_new',
+              author: { login: 'wenshao' },
+              body: 'Fixed',
+            },
+          },
+        },
+      }),
+    });
+    const missingCreatedAt = await replyToGitHubPullRequestReviewThread(
+      PR_URL,
+      tmpDir,
+      { threadId: 'PRRT_1', body: 'Fixed' },
+    );
+    expect(missingCreatedAt).toMatchObject({ kind: 'error', reason: 'failed' });
+
+    // Reply missing id -> failed.
+    mockExecOnce({ stdout: ownerThread });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          addPullRequestReviewThreadReply: {
+            comment: {
+              author: { login: 'wenshao' },
+              createdAt: '2026-12-24T01:00:00Z',
+              body: 'Fixed',
+            },
+          },
+        },
+      }),
+    });
+    const missingId = await replyToGitHubPullRequestReviewThread(
+      PR_URL,
+      tmpDir,
+      { threadId: 'PRRT_1', body: 'Fixed' },
+    );
+    expect(missingId).toMatchObject({ kind: 'error', reason: 'failed' });
+
+    // Resolution payload missing isResolved -> failed.
+    mockExecOnce({ stdout: ownerThread });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          resolveReviewThread: {
+            thread: {
+              id: 'PRRT_1',
+              viewerCanResolve: false,
+            },
+          },
+        },
+      }),
+    });
+    const missingResolved = await setGitHubPullRequestReviewThreadResolution(
+      PR_URL,
+      tmpDir,
+      { threadId: 'PRRT_1', resolved: true },
+    );
+    expect(missingResolved).toMatchObject({ kind: 'error', reason: 'failed' });
+  });
 });

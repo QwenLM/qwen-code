@@ -395,7 +395,7 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     expect(onToggleReaction).toHaveBeenCalledWith('PR_42', 'HEART', 'add');
   });
 
-  it('hides interactive controls when S4 actions are unsupported or viewer permissions are false', () => {
+  it('hides interactive controls when the S4 capability is unsupported', () => {
     const { container: rootEl } = mountTimeline({
       discussion: sampleDiscussion(),
       canReplyToThreads: false,
@@ -420,6 +420,72 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
     );
     expect(readOnlyPill?.tagName).toBe('SPAN');
     expect(readOnlyPill?.textContent).toContain('2');
+  });
+
+  it('hides per-thread reply/resolve actions whose viewerCan* permission flags are false', () => {
+    const onReplyToThread =
+      vi.fn<(id: string, body: string) => Promise<void>>();
+    const onSetThreadResolution =
+      vi.fn<(id: string, resolved: boolean) => Promise<void>>();
+    const fixture = sampleDiscussion();
+    fixture.reviewThreads = [
+      ...fixture.reviewThreads,
+      {
+        id: 'PRRT_3',
+        isResolved: false,
+        isOutdated: false,
+        viewerCanReply: false,
+        viewerCanResolve: false,
+        viewerCanUnresolve: true,
+        path: 'src/denied.ts',
+        line: 21,
+        comments: [
+          {
+            id: 'PRRC_3',
+            author: 'reviewer',
+            createdAt: ago(400),
+            body: 'No permission here.',
+          },
+        ],
+      },
+    ];
+
+    const { container: rootEl } = mountTimeline({
+      discussion: fixture,
+      canReplyToThreads: true,
+      onReplyToThread,
+      canResolveThreads: true,
+      onSetThreadResolution,
+    });
+
+    // PRRT_1 grants both permissions.
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-open-PRRT_1"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      rootEl.querySelector('[data-testid="pr-review-thread-resolve-PRRT_1"]'),
+    ).not.toBeNull();
+    // PRRT_2 is resolved: viewerCanReply=false hides Reply while
+    // viewerCanUnresolve=true keeps Unresolve visible.
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-open-PRRT_2"]',
+      ),
+    ).toBeNull();
+    expect(
+      rootEl.querySelector('[data-testid="pr-review-thread-unresolve-PRRT_2"]'),
+    ).not.toBeNull();
+    // PRRT_3 is unresolved with both permissions false.
+    expect(
+      rootEl.querySelector(
+        '[data-testid="pr-review-thread-reply-open-PRRT_3"]',
+      ),
+    ).toBeNull();
+    expect(
+      rootEl.querySelector('[data-testid="pr-review-thread-resolve-PRRT_3"]'),
+    ).toBeNull();
   });
 
   it('serializes concurrent reaction toggles on the same subject to prevent out-of-order overwrites', async () => {

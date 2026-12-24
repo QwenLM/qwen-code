@@ -101,7 +101,10 @@
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
   cursor: pointer;
 }

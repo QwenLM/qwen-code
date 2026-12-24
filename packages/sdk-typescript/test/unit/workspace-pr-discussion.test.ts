@@ -217,4 +217,67 @@ describe('workspace-pr-discussion SDK helpers', () => {
       }),
     ).rejects.toThrow('invalid PR reaction response');
   });
+
+  it('rejects malformed S4 responses even when PR, thread, and subject identifiers match', async () => {
+    const badReplyClient = {
+      workspaceJsonRequest: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 42,
+        threadId: 'PRRT_1',
+        comment: {
+          id: 'PRRC_2',
+          author: 'wenshao',
+          createdAt: '2026-12-24T01:00:00Z',
+          // body omitted
+        },
+      }),
+    };
+    await expect(
+      replyToWorkspaceGitHubPrReviewThread(
+        badReplyClient,
+        'primary',
+        42,
+        'PRRT_1',
+        { body: 'Done!' },
+      ),
+    ).rejects.toThrow('invalid PR review thread reply response');
+
+    const badResolutionClient = {
+      workspaceJsonRequest: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 42,
+        thread: { id: 'PRRT_1' }, // isResolved omitted
+      }),
+    };
+    await expect(
+      setWorkspaceGitHubPrReviewThreadResolution(
+        badResolutionClient,
+        'primary',
+        42,
+        'PRRT_1',
+        { resolved: true },
+      ),
+    ).rejects.toThrow('invalid PR review thread resolution response');
+
+    const badReactionClient = {
+      workspaceJsonRequest: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 42,
+        subjectId: 'IC_1',
+        content: 'THUMBS_UP',
+        viewerHasReacted: true,
+        reactionGroups: 'not-an-array',
+      }),
+    };
+    await expect(
+      setWorkspaceGitHubPrReaction(badReactionClient, 'primary', 42, {
+        subjectId: 'IC_1',
+        content: 'THUMBS_UP',
+        action: 'add',
+      }),
+    ).rejects.toThrow('invalid PR reaction response');
+  });
 });

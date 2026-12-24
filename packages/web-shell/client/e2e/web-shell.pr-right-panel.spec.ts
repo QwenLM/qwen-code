@@ -186,6 +186,26 @@ async function setupPrPanelScenario(
               },
             ],
           },
+          {
+            id: 'rt-2',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: false,
+            viewerCanResolve: false,
+            viewerCanUnresolve: true,
+            path: 'packages/core/src/utils/github-pr-decision.ts',
+            line: 88,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-2',
+                author: 'maintainer-c',
+                createdAt: '2026-12-19T11:12:00Z',
+                body: 'Read-only thread with no reply permission.',
+                url: `${PR_URL}#discussion_r903`,
+              },
+            ],
+          },
         ],
       }),
     );
@@ -637,6 +657,15 @@ test('supports inline review-thread reply, resolve/unresolve, and emoji reaction
     action: 'add',
   });
 
+  // rt-2 denies reply and resolve permissions: those controls must be absent.
+  await expect(panel.getByTestId('pr-review-thread-rt-2')).toBeVisible();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-open-rt-2'),
+  ).toHaveCount(0);
+  await expect(panel.getByTestId('pr-review-thread-resolve-rt-2')).toHaveCount(
+    0,
+  );
+
   // Reply inline to review thread rt-1.
   await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
   await panel
@@ -667,6 +696,22 @@ test('supports inline review-thread reply, resolve/unresolve, and emoji reaction
     { resolved: true },
     { resolved: false },
   ]);
+
+  // Resize to a 390px mobile viewport: with the reaction picker and the inline
+  // reply form open the page must stay at 0px horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toBeVisible();
+  await panel.getByTestId('pr-reaction-add-ic-501').click();
+  await expect(panel.getByTestId('pr-reaction-picker-ic-501')).toBeVisible();
+  await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-input-rt-1'),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    ),
+  ).toBeLessThanOrEqual(1);
 });
 
 test('degrades S4 inline discussion actions cleanly on older daemons without issuing action requests', async ({
