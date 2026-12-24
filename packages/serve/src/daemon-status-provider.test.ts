@@ -14,6 +14,7 @@
  * scan `$PATH` for git/npm/rg and read `process.env`.
  */
 
+import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
@@ -85,8 +86,25 @@ describe('ACP CLI entry preflight', () => {
       expect(await checkEntry(path)).toMatchObject({
         status: 'error',
         errorKind: 'missing_binary',
+        hint: expect.stringContaining('Unset QWEN_CLI_ENTRY'),
         detail: { path, source: 'QWEN_CLI_ENTRY' },
       });
+    }
+  });
+
+  it('reports a permission failure without suggesting a missing binary', async () => {
+    const error = Object.assign(new Error('Permission denied'), {
+      code: 'EACCES',
+    });
+    const stat = vi.spyOn(fs, 'stat').mockRejectedValueOnce(error);
+    try {
+      expect(await checkEntry(import.meta.filename)).toMatchObject({
+        status: 'error',
+        errorKind: 'missing_file',
+        error: error.message,
+      });
+    } finally {
+      stat.mockRestore();
     }
   });
 
