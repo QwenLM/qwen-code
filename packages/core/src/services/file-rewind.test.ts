@@ -5,11 +5,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import * as rewind from './file-rewind.js';
 import {
   FileHistoryService,
   serializeSnapshot,
@@ -49,6 +50,29 @@ describe('local file rewind', () => {
     await writeFile(path, after);
     await record?.(before, after, undefined);
   }
+
+  it('does not save an unreferenced output when another edit records first', async () => {
+    await writeFile(file, original);
+    const first = await service.trackEdit(file);
+    const second = await service.trackEdit(file);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const describeEdit = rewind.describeEdit;
+    vi.spyOn(rewind, 'describeEdit').mockImplementationOnce(async (...args) => {
+      await gate;
+      return describeEdit(...args);
+    });
+    const pending = first!(original, after, undefined);
+    await second!(original, other, undefined);
+    const history = join(dir, 'file-history', 'test');
+    const files = await readdir(history);
+    expect(files).toHaveLength(2);
+    resume();
+    await pending;
+    expect(await readdir(history)).toEqual(files);
+  });
 
   it('previews and restores only the recorded edit, including after resume', async () => {
     await edit(original, after);

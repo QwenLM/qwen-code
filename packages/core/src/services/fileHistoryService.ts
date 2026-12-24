@@ -1008,6 +1008,9 @@ export class FileHistoryService {
                 ? null
                 : resolveBackupPath(backup.backupFileName, this.sessionId),
             );
+            // Another edit can finish while describeEdit reads the backup.
+            if (edits[trackingPath] !== previous)
+              throw new Error('Overlapping file edits');
             const endpoint =
               edit.before === edit.after
                 ? backup
