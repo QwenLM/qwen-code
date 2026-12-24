@@ -282,6 +282,11 @@ interface WorkspaceSectionProps {
    */
   editingSessionId?: string;
   /**
+   * Workspace cwd owning the active rename editor. When present, this section
+   * only matches `editingSessionId` for its own workspace.
+   */
+  editingSessionWorkspaceCwd?: string;
+  /**
    * Whether the sidebar-level Pinned section renders this session. Pinned
    * rows have one owner: a pinned content-search ghost is kept in this
    * list only when the Pinned section does not carry it.
@@ -400,6 +405,7 @@ export function WorkspaceSection({
   activeSessionId,
   isSessionUnread,
   editingSessionId,
+  editingSessionWorkspaceCwd,
   isPinnedSectionMember,
   onOpenPathLocally,
   onOpenTerminalLocally,
@@ -1057,13 +1063,21 @@ export function WorkspaceSection({
   // group sections pass the raw catalog against the fixed preview bound (their
   // expansion count lives inside SessionGroupSection), while the flat list
   // passes rendered tree rows against its live visible count below.
+  const editingSessionIdForWorkspace =
+    editingSessionId !== undefined &&
+    (editingSessionWorkspaceCwd === undefined ||
+      editingSessionWorkspaceCwd === workspace.cwd)
+      ? editingSessionId
+      : undefined;
   const editingIndexBeyond = (index: number, bound: number): boolean =>
-    editingSessionId !== undefined && index >= bound;
+    editingSessionIdForWorkspace !== undefined && index >= bound;
   const revealsEditingSession = (
     items: readonly DaemonSessionSummary[],
   ): boolean =>
     editingIndexBeyond(
-      items.findIndex((session) => session.sessionId === editingSessionId),
+      items.findIndex(
+        (session) => session.sessionId === editingSessionIdForWorkspace,
+      ),
       SIDEBAR_SESSION_PREVIEW_LIMIT,
     );
 
@@ -1121,11 +1135,11 @@ export function WorkspaceSection({
   };
   const isEditingSessionRow = useMemo(
     () =>
-      editingSessionId
+      editingSessionIdForWorkspace
         ? (session: DaemonSessionSummary) =>
-            session.sessionId === editingSessionId
+            session.sessionId === editingSessionIdForWorkspace
         : undefined,
-    [editingSessionId],
+    [editingSessionIdForWorkspace],
   );
   const isGroupExpanded = (
     id: string,

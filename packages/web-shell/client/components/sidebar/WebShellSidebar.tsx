@@ -8092,6 +8092,10 @@ export function WebShellSidebar({
     pinnedSectionHostsEditing || editingRecent
       ? undefined
       : editingSession?.sessionId;
+  const editingSessionWorkspaceCwdForSections =
+    pinnedSectionHostsEditing || editingRecent
+      ? undefined
+      : editingSession?.workspaceCwd;
 
   const buildSessionTreeRows = useCallback(
     (treeSessions: readonly DaemonSessionSummary[]) =>
@@ -10612,6 +10616,9 @@ export function WebShellSidebar({
                     activeSessionId={activeSessionIdFor(ws.cwd)}
                     isSessionUnread={isSessionUnread}
                     editingSessionId={editingSessionIdForSections}
+                    editingSessionWorkspaceCwd={
+                      editingSessionWorkspaceCwdForSections
+                    }
                     untitledSessionLabel={t('sidebar.untitledSession')}
                     pendingSession={
                       livePresence &&
@@ -10999,6 +11006,9 @@ export function WebShellSidebar({
                             }
                             client={workspace.client}
                             editingSessionId={editingSessionIdForSections}
+                            editingSessionWorkspaceCwd={
+                              editingSessionWorkspaceCwdForSections
+                            }
                             untitledSessionLabel={t('sidebar.untitledSession')}
                             reloadToken={workspaceSessionsReloadToken}
                             untrustedLabel={t('sidebar.workspaceUntrusted')}

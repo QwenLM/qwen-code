@@ -249,10 +249,17 @@ export function useSidebarWorkingFold({
   const activityDateProps = useMemo(
     () => ({
       foldWorking: foldWorking && !selectionMode,
+      editingRecent,
       isCurrentSession,
       isSessionUnread,
     }),
-    [foldWorking, isCurrentSession, isSessionUnread, selectionMode],
+    [
+      editingRecent,
+      foldWorking,
+      isCurrentSession,
+      isSessionUnread,
+      selectionMode,
+    ],
   );
 
   return useMemo(

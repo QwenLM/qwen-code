@@ -75,6 +75,8 @@ Additional invariants:
 - **Stable section registration**: The primary sidebar registers existing section ids from the pre-fold catalog so a section that was empty only because its sessions were folded does not auto-collapse (or persist a collapsed preference) when a session wakes for approval/error.
 - **Temporary group expansion while editing**: When the session being renamed moves into a collapsed group/section (for example from the Working fold), that group renders temporarily expanded without mutating the stored collapsed preference; finishing or cancelling the rename restores the user's preference.
 - **Recent-only editing preview inclusion**: When the inline rename is hosted by Recent (`editingRecent`), an exempt editing row beyond the preview quota expands the preview to include it and `visibleKeys` stays synchronized. Workspace-hosted renames do not expand Recent's preview or hide its `Show more` control.
+- **Activity date bucket editing expansion**: In Activity Date view, a date bucket hosting an active inline rename temporarily expands without mutating its collapsed preference and restores on save/cancel; Recent-hosted renames (`editingRecent`) do not expand or otherwise alter date buckets.
+- **Workspace-scoped editing identity**: `WorkspaceSection` matches the active inline rename by `(workspaceCwd, sessionId)` so an identically named session in another workspace neither expands its groups nor leaves the Working fold while another workspace's session is being renamed.
 
 ## UI, Persistence & Space Discipline
 

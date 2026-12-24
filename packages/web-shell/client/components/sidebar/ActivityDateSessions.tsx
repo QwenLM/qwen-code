@@ -107,6 +107,8 @@ interface ActivityDateSessionsProps {
   sessionIdentity: (session: DaemonSessionSummary) => string;
   /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
   foldWorking?: boolean;
+  /** True only when the active rename editor is hosted by Recent. */
+  editingRecent?: boolean;
   isCurrentSession?: (session: DaemonSessionSummary) => boolean;
   isSessionUnread?: (session: DaemonSessionSummary) => boolean;
 }
@@ -122,9 +124,13 @@ export function ActivityDateSessions({
   editingSessionIdentity = null,
   sessionIdentity,
   foldWorking = false,
+  editingRecent = false,
   isCurrentSession,
   isSessionUnread,
 }: ActivityDateSessionsProps) {
+  const effectiveEditingIdentity = editingRecent
+    ? null
+    : editingSessionIdentity;
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [dayStart, setDayStart] = useState(() => localDayStart(Date.now()));
@@ -153,12 +159,12 @@ export function ActivityDateSessions({
         isSessionUnread?.(session) === true ||
         unreadIdentities.has(sessionIdentity(session)),
       isEditingSession:
-        editingSessionIdentity !== null
-          ? (session) => sessionIdentity(session) === editingSessionIdentity
+        effectiveEditingIdentity !== null
+          ? (session) => sessionIdentity(session) === effectiveEditingIdentity
           : undefined,
     });
   }, [
-    editingSessionIdentity,
+    effectiveEditingIdentity,
     entries,
     foldWorking,
     isCurrentSession,
@@ -210,14 +216,14 @@ export function ActivityDateSessions({
               : group.id === 'last30Days'
                 ? t('sidebar.groupLast30Days')
                 : t('sidebar.groupOlder');
-        const expanded = !collapsed.has(group.id);
         const editingIndex =
-          editingSessionIdentity === null
+          effectiveEditingIdentity === null
             ? -1
             : group.entries.findIndex(
                 (entry) =>
-                  sessionIdentity(entry.session) === editingSessionIdentity,
+                  sessionIdentity(entry.session) === effectiveEditingIdentity,
               );
+        const expanded = !collapsed.has(group.id) || editingIndex >= 0;
         return (
           <SessionGroupSection
             key={group.id}

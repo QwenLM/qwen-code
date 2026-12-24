@@ -491,4 +491,65 @@ describe('WorkspaceSection working fold', () => {
     expect(blueHeader()?.getAttribute('aria-expanded')).toBe('false');
     expect(container.querySelector('[data-testid="rename-input"]')).toBeNull();
   });
+
+  it('matches editing sessions by workspace so same-id sessions elsewhere stay folded and collapsed', () => {
+    catalogState.sessions = [
+      makeSession('blue-idle', {
+        workspaceCwd: '/repos/demo',
+        color: 'blue',
+      }),
+      makeSession('shared-run', {
+        workspaceCwd: '/repos/demo',
+        color: 'blue',
+        hasActivePrompt: true,
+      }),
+    ];
+    const renderForEditing = (workspaceCwd?: string) =>
+      renderSection({
+        foldWorking: true,
+        organizationEnabled: true,
+        editingSessionId: 'shared-run',
+        editingSessionWorkspaceCwd: workspaceCwd,
+        renderSession: (session) => (
+          <div
+            key={session.sessionId}
+            data-testid="session-row"
+            data-session-id={session.sessionId}
+          >
+            {session.sessionId === 'shared-run' &&
+            workspaceCwd === '/repos/demo' ? (
+              <input data-testid="rename-input" />
+            ) : (
+              session.displayName
+            )}
+          </div>
+        ),
+      });
+    const blueHeader = () =>
+      Array.from(container.querySelectorAll('button[aria-expanded]')).find(
+        (button) => button.textContent?.includes('Blue'),
+      );
+
+    renderSection({ foldWorking: true, organizationEnabled: true });
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('true');
+    act(() => {
+      blueHeader()?.click();
+    });
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('false');
+
+    renderForEditing('/repos/other');
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="rename-input"]')).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-working-fold] > div > button')
+        ?.textContent,
+    ).toBe('Working· 1');
+
+    renderForEditing('/repos/demo');
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="rename-input"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+  });
 });

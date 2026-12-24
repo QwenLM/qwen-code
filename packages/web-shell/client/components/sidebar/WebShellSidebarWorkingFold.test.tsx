@@ -166,10 +166,12 @@ describe('useSidebarWorkingFold recentProps', () => {
     ).toBe(false);
   });
 
-  it('forwards editingRecent to RecentSessions', () => {
+  it('forwards editingRecent to RecentSessions and ActivityDateSessions', () => {
     renderHook(baseParams({ editingRecent: true }));
     expect(latest?.recentProps.editingRecent).toBe(true);
+    expect(latest?.activityDateProps.editingRecent).toBe(true);
     renderHook(baseParams({ editingRecent: false }));
     expect(latest?.recentProps.editingRecent).toBe(false);
+    expect(latest?.activityDateProps.editingRecent).toBe(false);
   });
 });
