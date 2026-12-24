@@ -1027,6 +1027,13 @@ export function SettingsMessage({
             )}
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
+                {showCodex && codexDiagnostics && (
+                  <Card className="mb-4">
+                    <CardContent className="p-4">
+                      {codexDiagnostics}
+                    </CardContent>
+                  </Card>
+                )}
                 {showModelManagement && modelManagementSectionProps && (
                   <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
                     <ModelManagementSection
@@ -1130,7 +1137,6 @@ export function SettingsMessage({
                     </CardContent>
                   </Card>
                 )}
-                {showCodex && codexDiagnostics}
                 {showAutofixPrCard && (
                   <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
                     <AutofixPrSettingsCard
