@@ -26,7 +26,7 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
   - `packages/serve/src/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`.
   - Unit tests and bundled daemon HTTP process E2E tests.
 - **Out of scope**:
-  - Legacy manual Copilot `packages/serve/src/inbox/plan.ts` (unchanged; does not expose `diagnose_pr_readonly`).
+  - Legacy manual Copilot `packages/serve/src/inbox/plan.ts` (its available playbook set remains unchanged and explicitly excludes `diagnose_pr_readonly`, including after consuming the shared settings vocabulary).
   - Mutating playbooks (`maintain_pr`, `investigate_pr_ci`, `address_pr_review`, `resolve_pr_conflict`, `post_merge_worktree_cleanup`, `retry_transient_error`, `summarize_sub_session`), `resume_session`, or write/shell tools.
   - Any modification to `DaemonClient.ts`, `acpAgent.ts`, `Session.ts`, `server.ts`, or `session-control-plane.ts`.
 
@@ -36,7 +36,7 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 - Add `'diagnose_pr_readonly'` to `serve.inboxAgent` policy `allowedPlaybooks` in `packages/settings/src/config/serve-inbox-agent-schema.ts` and sync `packages/vscode-ide-companion/schemas/settings.schema.json`.
 - Extend `packages/serve/src/inbox/case-plan.ts` (`choice` schema and `supportsInboxPlaybook`) so `diagnose_pr_readonly` matches `pr_attention` facts with `role === 'create'` and any of the four actionable signals (`failingCi`, `conflict`, `changesRequested`, `unresolvedThreads`), including multi-signal PRs in `case-execution.ts`.
-- Leave `packages/serve/src/inbox/plan.ts` untouched.
+- Keep the legacy manual planner's available playbook set unchanged by excluding `diagnose_pr_readonly` from its manual playbook IDs while sharing the settings vocabulary definitions.
 
 ### 2. Action- and Playbook-Level Least Privilege
 
@@ -64,8 +64,8 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 - **`case-store.ts`**:
   - Add optional `playbookId` and `head` to persisted `intents` entries (populated automatically in `reserve`, backward-compatible with legacy `cases.json`).
-  - Add optional `diagnosedHead` to persisted `entry` records and `journal()` output (kept out of the strict public `InboxCase` schema in `case-store.ts`, backward-compatible with legacy `cases.json`).
-  - Add `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary)`: requires `state === 'verifying'`, non-empty `head`, and latest intent being an acknowledged `dispatch_playbook` with `playbookId === 'diagnose_pr_readonly'` and matching `head` (if present). Writes `diagnosedHead`, updates `case.summary` with the sanitized summary (`<= 512` code points, control characters removed, single-line normalized, title preserved), clears the plan, appends `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)`, and commits durably.
+  - Add optional `diagnosedHead`, `diagnosedSummary`, and `diagnosedScope` to persisted `entry` records and `journal()` output (kept out of the strict public `InboxCase` schema in `case-store.ts`, backward-compatible with legacy `cases.json`), plus the latest `eventSummary`.
+  - Add `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary, scope?)`: requires `state === 'verifying'`, non-empty `head`, and latest intent being an acknowledged `dispatch_playbook` with `playbookId === 'diagnose_pr_readonly'` and matching `head` (if present). Persists the sanitized summary with `diagnosedHead`, `diagnosedScope`, and updates `case.summary` with the sanitized summary (`<= 512` code points, control/format characters removed, single-line normalized, title preserved), clears the plan, appends `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)`, and commits durably. On a later event for the same correlation, the prior diagnosis remains visible in `case.summary` with a label naming its diagnosed head and signal scope; when the planner observes a different head, `clearStaleDiagnosis` removes the stored diagnosis fields and restores the latest event summary before planning.
   - Add optional per-intent `failure` (`{ id, sessionId, terminal: 'error' | 'cancelled' }`), independent from `receipt`. `recordFailure(caseId, key, value)` stores a verified failed terminal outcome and moves `dispatching`/`awaiting_user` to `awaiting_user` (`dispatch_failed`); scheduling, ingestion tracking, reconciliation, redirect, undo, and retry treat `receipt || failure` as resolved, while an intent with neither continues to occupy its slot as unknown. `retry` remains available for manual handling.
   - Add `staleReadOnlyDiagnosis(caseId, expectedRevision, head)`: when a running/verifying read-only diagnosis is superseded by a different head, records `history(pending, 'readonly_diagnosis_stale', decisionId)`, clears the plan, preserves the current event summary and `review` marker, and leaves `diagnosedHead` unset so the new head replans.
   - Allow `hold` to transition a `running` case to `awaiting_user` so workspace-head verification failures preserve review state and surface an explicit reason (`workspace_head_mismatch` / `workspace_head_unavailable`).

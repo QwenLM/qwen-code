@@ -358,10 +358,16 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       signal.aborted
     )
       return;
-    const c = store.analyze(before.id, before.revision);
+    let c = store.analyze(before.id, before.revision);
     try {
       const { settings, journal, request, snapshot, result, archive, allowed } =
         context(c, revision);
+      const cleared = store.clearStaleDiagnosis(
+        c.id,
+        c.revision,
+        snapshot.head,
+      );
+      if (cleared) c = cleared;
       if (c.attempts >= settings.limits.maxAttemptsPerCase)
         return hold(c, 'attempt_limit');
       const selected = await resolveInboxSession(
@@ -1071,6 +1077,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           c.revision,
           readOnlyHead ?? intent.head ?? snapshot.head,
           summary,
+          current.evidence.signals,
         );
         return;
       }

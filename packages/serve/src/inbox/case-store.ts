@@ -89,6 +89,9 @@ const entry = z.strictObject({
   evidence: evidence.optional(),
   verified: z.strictObject({ head: id, at: revision }).optional(),
   diagnosedHead: id.optional(),
+  diagnosedSummary: z.string().max(2048).optional(),
+  diagnosedScope: z.array(id).max(32).optional(),
+  eventSummary: z.string().max(2048).optional(),
   case: item,
   seen: z.array(ref).min(1),
   history: z.array(
@@ -466,6 +469,19 @@ export function createInboxCaseStore(deps: Dependencies) {
       c.eventRefs = c.eventRefs.filter((r) => r.id !== event.id).concat(event);
       c.title = input.title;
       c.summary = input.summary;
+      row.eventSummary = input.summary;
+      if (
+        row.diagnosedHead &&
+        row.diagnosedSummary &&
+        (!row.evidence?.head || row.evidence.head === row.diagnosedHead)
+      ) {
+        const scope = row.diagnosedScope?.length
+          ? row.diagnosedScope.join(', ')
+          : 'no actionable signals';
+        c.summary =
+          `Previous read-only diagnosis for head ${row.diagnosedHead.slice(0, 12)} ` +
+          `(scope: ${scope}): ${row.diagnosedSummary}`.slice(0, 2048);
+      }
       const tracking =
         c.state === 'verifying' ||
         c.state === 'dispatching' ||
@@ -558,8 +574,16 @@ export function createInboxCaseStore(deps: Dependencies) {
       return structuredClone({ case: c, history });
     },
     journal(caseId: string) {
-      const { feedback, intents, review, evidence, verified, diagnosedHead } =
-        lookup(caseId);
+      const {
+        feedback,
+        intents,
+        review,
+        evidence,
+        verified,
+        diagnosedHead,
+        diagnosedSummary,
+        diagnosedScope,
+      } = lookup(caseId);
       return structuredClone({
         feedback,
         intents,
@@ -567,6 +591,8 @@ export function createInboxCaseStore(deps: Dependencies) {
         evidence,
         verified,
         diagnosedHead,
+        diagnosedSummary,
+        diagnosedScope,
       });
     },
     analyze(caseId: string, expected: number) {
@@ -860,6 +886,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       expected: number,
       head: string,
       summary: string,
+      scope?: readonly string[],
     ) {
       const row = edit(caseId, expected, ['verifying']);
       check(
@@ -876,9 +903,21 @@ export function createInboxCaseStore(deps: Dependencies) {
           latest.receipt?.turnId &&
           (!latest.head || latest.head === head),
       );
+      const clean = sanitizeReadOnlyDiagnosisSummary(summary);
       row.diagnosedHead = head;
+      row.diagnosedSummary = clean;
+      row.diagnosedScope = [
+        ...new Set(
+          (scope ?? row.evidence?.signals ?? []).filter(
+            (signal): signal is string =>
+              typeof signal === 'string' &&
+              signal.length > 0 &&
+              signal.length <= 512,
+          ),
+        ),
+      ].slice(0, 32);
       row.review = false;
-      row.case.summary = sanitizeReadOnlyDiagnosisSummary(summary);
+      row.case.summary = clean;
       clearPlan(row);
       return save(
         row,
@@ -886,6 +925,16 @@ export function createInboxCaseStore(deps: Dependencies) {
         'readonly_diagnosis_ready',
         latest.decisionId,
       );
+    },
+    clearStaleDiagnosis(caseId: string, expected: number, head: string) {
+      const row = edit(caseId, expected, ['analyzing']);
+      if (!row.diagnosedHead || row.diagnosedHead === head) return undefined;
+      delete row.diagnosedHead;
+      delete row.diagnosedSummary;
+      delete row.diagnosedScope;
+      row.case.summary = row.eventSummary ?? row.case.title;
+      row.review = false;
+      return save(row, 'analyzing', 'diagnosis_superseded');
     },
     finish(
       caseId: string,

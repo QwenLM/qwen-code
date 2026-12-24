@@ -26,7 +26,7 @@
   - `packages/serve/src/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`。
   - 单元测试与真实打包 Daemon HTTP 进程级 E2E 测试。
 - **范围外**：
-  - 旧手动 Copilot 的 `packages/serve/src/inbox/plan.ts`（不改动，不暴露 `diagnose_pr_readonly`）。
+  - 旧手动 Copilot 的 `packages/serve/src/inbox/plan.ts`（其可用剧本集合保持不变并显式排除 `diagnose_pr_readonly`；合入基线后共用 settings 词汇表定义）。
   - 修改型剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）、`resume_session` 或任何写入/Shell 工具。
   - 对 `DaemonClient.ts`、`acpAgent.ts`、`Session.ts`、`server.ts`、`session-control-plane.ts` 的任何修改。
 
@@ -36,7 +36,7 @@
 
 - 在 `packages/settings/src/config/serve-inbox-agent-schema.ts` 的 `serve.inboxAgent` 策略 `allowedPlaybooks` 枚举中新增 `'diagnose_pr_readonly'`，并同步更新 `packages/vscode-ide-companion/schemas/settings.schema.json`。
 - 在 `packages/serve/src/inbox/case-plan.ts`（`choice` schema 与 `supportsInboxPlaybook`）中接入 `diagnose_pr_readonly`，匹配 `role === 'create'` 的 `pr_attention` 四类可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`），并在 `case-execution.ts` 中允许其覆盖多信号 PR。
-- 保持 `packages/serve/src/inbox/plan.ts` 完全不变。
+- 保持旧版手动规划器可用剧本集合不变：从手动 playbook 列表排除 `diagnose_pr_readonly`，同时共用 settings 词汇表定义。
 
 ### 2. 动作级与剧本级最小权限
 
@@ -64,8 +64,8 @@
 
 - **`case-store.ts`**：
   - 在持久化 `intents` 中新增可选 `playbookId` 与 `head`（`reserve` 自动写入，向后兼容旧版 `cases.json`）。
-  - 在持久化 `entry` 与 `journal()` 中新增可选 `diagnosedHead`（不污染 `case-store.ts` 中严格校验的公开 `InboxCase` 结构，向后兼容旧版 `cases.json`）。
-  - 新增 `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary)`：要求 `state === 'verifying'`、非空 `head`、且最新 intent 为已获回执的 `diagnose_pr_readonly`（且若记录了 `intent.head` 则须一致）；写入 `diagnosedHead`、用去控制字符且 `<= 512` 码点截断的摘要更新 `case.summary`（保留 `title`）、清理计划、记录 `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)` 并原子落盘。
+  - 在持久化 `entry` 与 `journal()` 中新增可选 `diagnosedHead`、`diagnosedSummary` 与 `diagnosedScope`（不污染 `case-store.ts` 中严格校验的公开 `InboxCase` 结构，向后兼容旧版 `cases.json`），并记录最近事件摘要 `eventSummary`。
+  - 新增 `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary, scope?)`：要求 `state === 'verifying'`、非空 `head`、且最新 intent 为已获回执的 `diagnose_pr_readonly`（且若记录了 `intent.head` 则须一致）；将清洗后摘要与 `diagnosedHead`、`diagnosedScope` 一起持久化，并用去控制/格式字符且 `<= 512` 码点截断的摘要更新 `case.summary`（保留 `title`）、清理计划、记录 `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)` 并原子落盘。后续同一关联事件到达时，`case.summary` 保留上次诊断并标明其对应 head 与信号检查范围；规划器观察到新 head 时由 `clearStaleDiagnosis` 清除已存诊断字段并恢复最近事件摘要后再规划。
   - 在 intent 增加独立于 `receipt` 的可选 `failure`（`{ id, sessionId, terminal: 'error' | 'cancelled' }`）。`recordFailure(caseId, key, value)` 记录已核实失败终态并将 `dispatching`/`awaiting_user` 转入 `awaiting_user`（`dispatch_failed`）；调度、事件摄入追踪、对账、redirect、undo、retry 将 `receipt || failure` 视为已了结，二者皆无的 intent 继续按未知占位；`retry` 仍可供人工处理。
   - 新增 `staleReadOnlyDiagnosis(caseId, expectedRevision, head)`：当运行/验收中的只读诊断被新 head 取代时，记录 `history(pending, 'readonly_diagnosis_stale', decisionId)`、清理计划、保留新事件摘要与 `review` 标记且不写 `diagnosedHead`，由新 head 重新规划。
   - 允许 `hold` 将 `running` 的 Case 转入 `awaiting_user`，使工作区 HEAD 核验失败时保留复核标记并明确给出原因（`workspace_head_mismatch` / `workspace_head_unavailable`）。

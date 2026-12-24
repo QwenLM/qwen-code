@@ -624,6 +624,81 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.calls).toHaveLength(2);
   });
 
+  it('preserves the prior diagnosis with its scope on same-head new events and clears it on a new head', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    expect(await ctx.runCreate(ac.signal)).toBeTruthy();
+    await ctx.runStep(ac.signal, () =>
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    await ctx.execution.reconcile(ctx.initial.id);
+    expect(ctx.store.get(ctx.initial.id).case.summary).toContain(
+      'src/calc.ts divides by zero',
+    );
+    expect(ctx.calls).toHaveLength(1);
+
+    ctx.settings.limits.maxAttemptsPerCase = 2;
+    ctx.transitionEvent('pr_attention', 'v2-lint', 'PR #42 needs attention');
+    await ctx.execution.decide(ctx.execution.work()[0]!, 1, ac.signal);
+    const afterLimit = ctx.store.get(ctx.initial.id);
+    expect(afterLimit.case.state).toBe('awaiting_user');
+    expect(afterLimit.history.at(-1)?.reason).toBe('attempt_limit');
+    expect(afterLimit.case.summary).toContain('src/calc.ts divides by zero');
+    expect(afterLimit.case.summary).toContain('failingCi');
+    expect(afterLimit.case.summary).toContain(ctx.headA.slice(0, 12));
+    let reloaded = ctx.makeStore();
+    expect(reloaded.get(ctx.initial.id).case.summary).toBe(
+      afterLimit.case.summary,
+    );
+    expect(reloaded.journal(ctx.initial.id).diagnosedHead).toBe(ctx.headA);
+    expect(reloaded.journal(ctx.initial.id).diagnosedScope).toEqual([
+      'failingCi',
+    ]);
+    expect(ctx.calls).toHaveLength(1);
+
+    ctx.settings.limits.maxAttemptsPerCase = 4;
+    ctx.store.retry(ctx.initial.id, afterLimit.case.revision);
+    await ctx.runStep(
+      ac.signal,
+      (p) => {
+        expect(p).not.toContain('"playbookId":"diagnose_pr_readonly"');
+        return planReply({ action: 'escalate_human' });
+      },
+      false,
+    );
+    reloaded = ctx.makeStore();
+    expect(reloaded.get(ctx.initial.id).case.summary).toContain(
+      'src/calc.ts divides by zero',
+    );
+    expect(reloaded.journal(ctx.initial.id).diagnosedHead).toBe(ctx.headA);
+    expect(ctx.calls).toHaveLength(1);
+
+    const headB = await ctx.commitWorkspace('B');
+    ctx.setHead(headB, 'v3');
+    await ctx.runStep(
+      ac.signal,
+      (p) => {
+        expect(p).toContain('"playbookId":"diagnose_pr_readonly"');
+        return planReply({ action: 'escalate_human' });
+      },
+      false,
+    );
+    reloaded = ctx.makeStore();
+    expect(reloaded.get(ctx.initial.id).case.summary).toBe(
+      `CI failed on ${headB.slice(0, 7)}`,
+    );
+    expect(reloaded.get(ctx.initial.id).case.summary).not.toContain(
+      'src/calc.ts divides by zero',
+    );
+    expect(reloaded.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(reloaded.journal(ctx.initial.id).diagnosedSummary).toBeUndefined();
+    expect(reloaded.journal(ctx.initial.id).diagnosedScope).toBeUndefined();
+    expect(ctx.calls).toHaveLength(1);
+  });
+
   it('transitions to completed when PR coincidentally passes after read-only diagnosis', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();
