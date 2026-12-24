@@ -8,7 +8,7 @@
  * Session-only tasks never touch this module.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Mutex } from 'async-mutex';
@@ -763,40 +763,53 @@ async function acquireUpdateLock(
   }
 }
 
+// Match destinations regardless of order, without retaining raw recipients
+// in the deletion log after the task itself is gone.
+function deliveryTargetKey(
+  targets: ReadonlyArray<CronTaskDelivery['target']>,
+): string {
+  const keys = targets
+    .map(({ channelName, type, id }) => JSON.stringify([channelName, type, id]))
+    .sort();
+  return createHash('sha256').update(JSON.stringify(keys)).digest('hex');
+}
+
 // Natural expiry removes the row while earlier fires may still be running.
 // The daemon separately requires an unused interim for the exact fire.
 export function cronTaskExpiryId(
   task: DurableCronTask,
   expiredAt: number | undefined,
 ): string | undefined {
-  if (
-    expiredAt === undefined ||
-    !task.sessionId ||
-    !getCronTaskDeliveries(task).length
-  ) {
-    return undefined;
-  }
-  const key = JSON.stringify([task.sessionId, task.id]);
+  if (expiredAt === undefined || !task.sessionId) return undefined;
+  const targets = getCronTaskDeliveries(task).map(({ target }) => target);
+  if (!targets.length) return undefined;
+  const key = JSON.stringify([
+    task.sessionId,
+    task.id,
+    deliveryTargetKey(targets),
+  ]);
   return `${key}:${task.createdAt}:${expiredAt}`;
 }
 
-export async function hasCronTaskOrExpiryFire(
+export async function isCronDeliveryCurrent(
   projectRoot: string,
   sessionId: string,
   taskId: string,
   firedAt: number,
+  targets: ReadonlyArray<CronTaskDelivery['target']>,
 ): Promise<boolean> {
   const tasks = await readCronTasks(projectRoot);
-  if (
-    tasks.some((task) => task.id === taskId && task.sessionId === sessionId)
-  ) {
-    return true;
+  const task = tasks.find((t) => t.id === taskId && t.sessionId === sessionId);
+  const requested = deliveryTargetKey(targets);
+  if (task) {
+    const current = getCronTaskDeliveries(task).map(({ target }) => target);
+    return current.length > 0 && deliveryTargetKey(current) === requested;
   }
   const state = await readTaskDeletionGenerationsOrUnknown(
     getCronFilePath(projectRoot),
   );
   if (!state) return false;
-  const prefix = JSON.stringify([sessionId, taskId]) + ':';
+  const prefix = JSON.stringify([sessionId, taskId, requested]) + ':';
   for (const key of state.generations.keys()) {
     if (!key.startsWith(prefix)) continue;
     const [createdAt, expiredAt] = key

@@ -43,7 +43,7 @@ export { startEventLoopLagMonitor } from '@qwen-code/qwen-code-core/telemetry/ev
 export { resolveTelemetrySettings } from '@qwen-code/qwen-code-core/telemetry/config.js';
 export {
   readCronTasks,
-  hasCronTaskOrExpiryFire,
+  isCronDeliveryCurrent,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 export { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 

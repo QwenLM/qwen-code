@@ -18,6 +18,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { CronDeleteTool } from '@qwen-code/qwen-code-core/tools/cron-delete.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
+import { registerScheduledTaskDelivery } from './routes/scheduled-tasks.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
 
 async function setupDelivery() {
@@ -107,6 +108,62 @@ it('delivers each pending report once when the later fire expires the task', asy
   }
   expect(deliverChannelMessage).toHaveBeenCalledTimes(8);
 });
+
+it.each([false, true])(
+  'honors delivery disabled by another daemon (refreshed: %s)',
+  async (refresh) => {
+    const { task, runtime, workspace, store, send, deliverChannelMessage } =
+      await setupDelivery();
+    const other = new ChannelDeliveryAuthorizationStore();
+    registerScheduledTaskDelivery(other, workspace, task);
+    await send(100, 'interim');
+    const disabled = { ...task, deliveries: undefined };
+    await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
+      updateCronTasks(workspace, () => [disabled]),
+    );
+    registerScheduledTaskDelivery(other, workspace, disabled);
+    if (refresh) {
+      registerScheduledTaskDelivery(store, workspace, disabled);
+      expect(store.hasScheduledTask(workspace, task.sessionId!, task.id)).toBe(
+        false,
+      );
+    }
+    await expect(send(100, 'final')).resolves.toMatchObject({
+      code: 'channel_delivery_invalid',
+    });
+    expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(['edited', 'expired', 'reordered'])(
+  'checks the full destination set without waiting for a refresh (%s)',
+  async (change) => {
+    const { task, runtime, workspace, send, deliverChannelMessage } =
+      await setupDelivery();
+    await send(100, 'interim');
+    const deliveries = [...task.deliveries!].reverse();
+    if (change !== 'reordered') {
+      const first = deliveries[0]!;
+      deliveries[0] = { ...first, target: { ...first.target, id: 'other' } };
+    }
+    const edited = { ...task, deliveries };
+    await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
+      change === 'expired'
+        ? updateCronTasks(workspace, () => [], {
+            deletionIds: [cronTaskExpiryId(edited, 200)!],
+          })
+        : updateCronTasks(workspace, () => [edited]),
+    );
+    const result = await send(100, 'final');
+    if (change === 'reordered') {
+      expect(result.status).toBe('batch');
+      expect(deliverChannelMessage).toHaveBeenCalledTimes(4);
+    } else {
+      expect(result).toMatchObject({ code: 'channel_delivery_invalid' });
+      expect(deliverChannelMessage).toHaveBeenCalledTimes(2);
+    }
+  },
+);
 
 it.each(['never', 'before interim', 'after interim'])(
   'rejects a pending final after cron_delete (edited to one-shot: %s)',

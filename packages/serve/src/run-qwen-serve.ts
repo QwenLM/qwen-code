@@ -497,9 +497,8 @@ export function createBoundChannelDeliveryHandler(
   runtimeBaseDir?: string,
 ): ChannelDeliveryHandler {
   return async (info): Promise<ChannelDeliveryHostResult> => {
-    // cron_delete bypasses the HTTP routes. Check every still-registered
-    // task, including one edited to fire just once. A consumed one-shot
-    // has already lost its registration and is normally absent from disk.
+    // Another daemon or cron_delete can change the task outside this store.
+    // A consumed one-shot has no registration and is normally absent on disk.
     const { sessionId, taskId, firedAt } = info;
     let taskAllowsFinal = true;
     if (
@@ -512,11 +511,12 @@ export function createBoundChannelDeliveryHandler(
       taskAllowsFinal = await core.Storage.runWithResolvedRuntimeBaseDir(
         runtimeBaseDir ?? core.Storage.getRuntimeBaseDir(),
         () =>
-          core.hasCronTaskOrExpiryFire(
+          core.isCronDeliveryCurrent(
             boundWorkspace,
             sessionId,
             taskId,
             firedAt,
+            'targets' in info ? info.targets : [info.target],
           ),
       );
     }

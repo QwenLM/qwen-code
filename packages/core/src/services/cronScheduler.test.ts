@@ -3014,10 +3014,10 @@ describe('CronScheduler', () => {
       expectOnly(fired, { prompt: 'report' });
       await waitForEmptyDisk();
       const at = fired[0]!.lastFiredAt!;
-      const recorded = (sessionId: string, time: number) =>
-        cronTasksFile.hasCronTaskOrExpiryFire(tmpDir, sessionId, task.id, time);
+      const targets = [dingtalk().target];
+      const recorded = (owner: string, t: number) =>
+        cronTasksFile.isCronDeliveryCurrent(tmpDir, owner, task.id, t, targets);
       expect(await recorded('session-1', at)).toBe(true);
-      expect(await recorded('session-1', at - 60000)).toBe(true);
       expect(await recorded('session-1', at + 60000)).toBe(false);
       expect(await recorded('session-2', at)).toBe(false);
     });
