@@ -105,6 +105,9 @@ export interface DaemonDeleteSessionsResult {
 
 export type DaemonDeleteErrorPhase = 'close' | 'remove' | 'delete';
 
+const LIVE_SESSION_MUTATION_BLOCKED_MESSAGE =
+  'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.';
+
 export class DaemonDrainingError extends Error {
   override readonly name = 'DaemonDrainingError';
   readonly code = 'daemon_draining';
@@ -876,9 +879,7 @@ export async function deleteDaemonSessions(params: {
         if (isProtectedLiveSession?.(sessionId)) {
           return {
             kind: 'error' as const,
-            error: new Error(
-              'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.',
-            ),
+            error: new Error(LIVE_SESSION_MUTATION_BLOCKED_MESSAGE),
             mutationApplied: false,
           };
         }
@@ -1285,6 +1286,7 @@ export async function archiveDaemonSessions(params: {
   coordinatorLockHeld?: boolean;
   resolveConflicts?: boolean;
   requireIdle?: boolean;
+  isProtectedLiveSession?: (sessionId: string) => boolean;
   assertCanMutate?: () => void;
   assertCanMutateAfterClose?: () => void;
   verifyAfterClose?: () => Promise<void>;
@@ -1302,6 +1304,7 @@ export async function archiveDaemonSessions(params: {
     coordinatorLockHeld = false,
     resolveConflicts = false,
     requireIdle = false,
+    isProtectedLiveSession,
     assertCanMutate,
     assertCanMutateAfterClose,
     verifyAfterClose,
@@ -1323,6 +1326,14 @@ export async function archiveDaemonSessions(params: {
       try {
         const mutateSession = async () => {
           assertCanMutate?.();
+          // A Live call can start while a queued batch item is waiting.
+          if (isProtectedLiveSession?.(sessionId)) {
+            return {
+              kind: 'error' as const,
+              error: new Error(LIVE_SESSION_MUTATION_BLOCKED_MESSAGE),
+              mutationApplied: false,
+            };
+          }
           try {
             await bridge.closeSession(sessionId, undefined, {
               requireAgentClose: true,

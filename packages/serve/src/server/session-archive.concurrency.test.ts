@@ -376,6 +376,169 @@ describe('session-archive bounded batch concurrency', () => {
     }
   });
 
+  it('skips a queued archive item that becomes an active Live Voice session while waiting', async () => {
+    const sessionIds = Array.from({ length: 5 }, (_, index) =>
+      makeSessionId(600 + index),
+    );
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
+    const liveIds = new Set<string>();
+    let releaseFirstFour!: () => void;
+    const firstFourGate = new Promise<void>((resolve) => {
+      releaseFirstFour = resolve;
+    });
+    let startedCount = 0;
+    let resolveStarted!: () => void;
+    const firstFourStarted = new Promise<void>((resolve) => {
+      resolveStarted = resolve;
+    });
+    const closeSession = vi.fn(async (sessionId: string) => {
+      if (sessionIds.indexOf(sessionId) < 4) {
+        startedCount += 1;
+        if (startedCount === 4) resolveStarted();
+        await firstFourGate;
+      }
+    });
+
+    const pending = archiveDaemonSessions({
+      sessionIds,
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession },
+      coordinator: new SessionArchiveCoordinator(),
+      isProtectedLiveSession: (sessionId) => liveIds.has(sessionId),
+    });
+
+    await firstFourStarted;
+    // The 5th item is still queued behind the four in-flight closes.
+    liveIds.add(sessionIds[4]!);
+    releaseFirstFour();
+    const result = await pending;
+
+    expect(result.archived).toEqual(sessionIds.slice(0, 4));
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]?.sessionId).toBe(sessionIds[4]);
+    expect(String(result.errors[0]?.error)).toContain('Live Voice');
+    expect(closeSession.mock.calls.map(([id]) => id)).toEqual(
+      sessionIds.slice(0, 4),
+    );
+    expect(
+      fs.existsSync(sessionPath(workspaceDir, sessionIds[4]!, 'active')),
+    ).toBe(true);
+    expect(
+      fs.existsSync(sessionPath(workspaceDir, sessionIds[4]!, 'archived')),
+    ).toBe(false);
+  });
+
+  it('keeps running pre-admitted internal-runtime batches when sealed mid-batch', async () => {
+    const sessionIds = Array.from({ length: 12 }, (_, index) =>
+      makeSessionId(700 + index),
+    );
+    const makeGate = () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    };
+
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
+    const deleteGate = makeGate();
+    const deleteCoordinator = new SessionArchiveCoordinator();
+    let deleteStarted = 0;
+    let deleteResolveFour!: () => void;
+    const deleteFourStarted = new Promise<void>((resolve) => {
+      deleteResolveFour = resolve;
+    });
+    const deletePending = deleteDaemonSessions({
+      sessionIds,
+      service: new SessionService(workspaceDir),
+      bridge: {
+        closeSession: vi.fn(async () => {
+          deleteStarted += 1;
+          if (deleteStarted === 4) deleteResolveFour();
+          await deleteGate.promise;
+        }),
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator: deleteCoordinator,
+      coordinatorLockHeld: true,
+    });
+    await deleteFourStarted;
+    await deleteCoordinator.sealMaintenanceAndWait();
+    expect(deleteStarted).toBe(4);
+    deleteGate.release();
+    const deleted = await deletePending;
+    expect(deleted.removed).toEqual(sessionIds);
+
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
+    const archiveGate = makeGate();
+    const archiveCoordinator = new SessionArchiveCoordinator();
+    let archiveStarted = 0;
+    let archiveResolveFour!: () => void;
+    const archiveFourStarted = new Promise<void>((resolve) => {
+      archiveResolveFour = resolve;
+    });
+    const archivePromise = archiveDaemonSessions({
+      sessionIds,
+      service: new SessionService(workspaceDir),
+      bridge: {
+        closeSession: vi.fn(async () => {
+          archiveStarted += 1;
+          if (archiveStarted === 4) archiveResolveFour();
+          await archiveGate.promise;
+        }),
+      },
+      coordinator: archiveCoordinator,
+      coordinatorLockHeld: true,
+    });
+    await archiveFourStarted;
+    await archiveCoordinator.sealMaintenanceAndWait();
+    expect(archiveStarted).toBe(4);
+    archiveGate.release();
+    const archived = await archivePromise;
+    expect(archived.archived).toEqual(sessionIds);
+
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'archived');
+    }
+    const unarchiveService = new SessionService(workspaceDir);
+    const originalGetLocation =
+      unarchiveService.getMaintainableSessionLocation.bind(unarchiveService);
+    const unarchiveGate = makeGate();
+    const unarchiveCoordinator = new SessionArchiveCoordinator();
+    let unarchiveStarted = 0;
+    let unarchiveResolveFour!: () => void;
+    const unarchiveFourStarted = new Promise<void>((resolve) => {
+      unarchiveResolveFour = resolve;
+    });
+    vi.spyOn(
+      unarchiveService,
+      'getMaintainableSessionLocation',
+    ).mockImplementation(async (sessionId: string) => {
+      unarchiveStarted += 1;
+      if (unarchiveStarted === 4) unarchiveResolveFour();
+      await unarchiveGate.promise;
+      return await originalGetLocation(sessionId);
+    });
+    const unarchivePromise = unarchiveDaemonSessions({
+      sessionIds,
+      service: unarchiveService,
+      coordinator: unarchiveCoordinator,
+      coordinatorLockHeld: true,
+    });
+    await unarchiveFourStarted;
+    await unarchiveCoordinator.sealMaintenanceAndWait();
+    expect(unarchiveStarted).toBe(4);
+    unarchiveGate.release();
+    const unarchived = await unarchivePromise;
+    expect(unarchived.unarchived).toEqual(sessionIds);
+  });
+
   it('stops launching queued delete items after DaemonDrainingError while draining in-flight work', async () => {
     const sessionIds = Array.from({ length: 20 }, (_, index) =>
       makeSessionId(300 + index),

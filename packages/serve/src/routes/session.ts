@@ -2427,6 +2427,7 @@ export function registerSessionRoutes(
               coordinatorLockHeld,
               resolveConflicts,
               requireIdle,
+              isProtectedLiveSession: deps.isLiveSessionActive,
               assertCanMutate,
             }),
           ),
