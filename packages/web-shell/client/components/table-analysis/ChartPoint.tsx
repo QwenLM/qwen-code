@@ -27,14 +27,16 @@ export function ChartPoint({
   index: number;
   dimension?: Column;
   measure: Column;
-  onAdd?: (point: TableSelection) => boolean;
+  onAdd?: (point: TableSelection) => boolean | 'unavailable';
 }) {
   const { language, t } = useI18n();
   const blank = (
     <em className="text-muted-foreground">{t('markdownTable.emptyValue')}</em>
   );
   const m = chartMessages[language];
-  const [blocked, setBlocked] = useState(false);
+  const [blocked, setBlocked] = useState<
+    'blocked' | 'unavailable' | undefined
+  >();
   const row = sample.rows[index]!;
   const address = (c: Column) => `${c.letter}${row}`;
   const add = () => {
@@ -50,7 +52,13 @@ export function ChartPoint({
       heading: (id) => column(id).name,
       value: (_, id) => column(id).cells[index]!,
     });
-    setBlocked(!added);
+    setBlocked(
+      added === true
+        ? undefined
+        : added === 'unavailable'
+          ? 'unavailable'
+          : 'blocked',
+    );
   };
   return (
     <div
@@ -91,7 +99,11 @@ export function ChartPoint({
           <span className="text-muted-foreground">{m.single}</span>
         )}
         {blocked && (
-          <span role="status">{selectionMessages[language].blocked}</span>
+          <span role="status">
+            {blocked === 'unavailable'
+              ? m.unavailable
+              : selectionMessages[language].blocked}
+          </span>
         )}
       </div>
       <details>

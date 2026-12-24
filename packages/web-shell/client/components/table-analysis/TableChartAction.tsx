@@ -130,7 +130,7 @@ export function TableChartAction({
             selection={resolveSelection(button)}
             onAdd={(point) => {
               if (hidden(button) || !isCurrent() || afterClose.current)
-                return false;
+                return 'unavailable' as const;
               const reveal = onAdd(point);
               if (!reveal) return false;
               afterClose.current = reveal;

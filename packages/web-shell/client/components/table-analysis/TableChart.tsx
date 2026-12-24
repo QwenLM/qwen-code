@@ -17,7 +17,7 @@ export function TableChart({
   onAdd,
 }: {
   selection: TableSelection;
-  onAdd?: (point: TableSelection) => boolean;
+  onAdd?: (point: TableSelection) => boolean | 'unavailable';
 }) {
   const { language } = useI18n();
   const m = chartMessages[language];
