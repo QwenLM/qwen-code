@@ -9,6 +9,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadServerHierarchicalMemory } from '../memory/memoryDiscovery.js';
+import { FileDiscoveryService } from './fileDiscoveryService.js';
 import { GitWorktreeService, worktreeHasWork } from './gitWorktreeService.js';
 import { isLazyWorktree, materializeLazyWorktree } from './lazy-worktree.js';
 
@@ -140,18 +142,110 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(await isLazyWorktree(cwd)).toBe(false);
     expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('dirty');
   });
-  it.each(['.mcp.json', 'src/AGENTS.md', '.gitattributes'])(
-    'uses full checkout for %s',
-    async (name) => {
-      await fs.writeFile(path.join(root, name), '');
-      git(root, 'add', name);
-      git(root, 'commit', '-qm', 'startup');
-      base = git(root, 'rev-parse', 'HEAD');
-      const cwd = await create();
-      expect(await isLazyWorktree(cwd)).toBe(false);
-      expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe(
-        'original',
+  it('keeps nested startup files and uses Git attributes for deferred siblings', async () => {
+    git(root, 'config', 'extensions.worktreeConfig', 'true');
+    git(root, 'config', 'core.hooksPath', '.hooks/_');
+    await fs.mkdir(path.join(root, '.hooks'));
+    await fs.mkdir(path.join(root, '.qwen/skills/test'), { recursive: true });
+    const inputs = {
+      'AGENTS.md': 'Use `@scope/project`',
+      'src/AGENTS.md': 'nested only',
+      'src/.gitignore': 'build/',
+      'src/.gitattributes': 'a text eol=crlf\n*.bin binary\n',
+      '.hooks/pre-commit': '#!/bin/sh\n',
+      '.qwen/skills/test/SKILL.md': 'skill',
+    };
+    for (const [name, text] of Object.entries(inputs))
+      await fs.writeFile(path.join(root, name), text);
+    await fs.writeFile(path.join(root, 'src/a'), 'line\n');
+    const binary = Buffer.from([0, 10, 13, 10, 255]);
+    await fs.writeFile(path.join(root, 'src/x.bin'), binary);
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'nested');
+    base = git(root, 'rev-parse', 'HEAD');
+    const cwd = await create();
+    expect(await isLazyWorktree(cwd)).toBe(true);
+    expect(git(cwd, 'config', 'core.hooksPath')).toBe('.hooks/_');
+    for (const [name, text] of Object.entries(inputs))
+      if (!name.startsWith('.hooks'))
+        expect(await fs.readFile(path.join(cwd, name), 'utf8')).toBe(text);
+    for (const dir of [cwd, path.join(cwd, 'src')]) {
+      const { memoryContent } = await loadServerHierarchicalMemory(
+        dir,
+        [],
+        new FileDiscoveryService(dir),
+        [],
+        true,
       );
-    },
-  );
+      expect(memoryContent).toContain('Use `@scope/project`');
+      expect(memoryContent.includes('nested only')).toBe(dir !== cwd);
+    }
+    expect(await fs.readdir(path.join(cwd, 'src'))).not.toContain('a');
+    expect(await worktreeHasWork(cwd)).toBe(false);
+    await materializeLazyWorktree(cwd);
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('line\r\n');
+    expect(await fs.readFile(path.join(cwd, 'src/x.bin'))).toEqual(binary);
+    expect(git(cwd, 'status', '--porcelain')).toBe('');
+  });
+  it('rejects a changed nested attribute file before writing siblings', async () => {
+    await fs.writeFile(
+      path.join(root, 'src/.gitattributes'),
+      'a text eol=lf\n',
+    );
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'attributes');
+    base = git(root, 'rev-parse', 'HEAD');
+    const cwd = await create();
+    await fs.writeFile(
+      path.join(cwd, 'src/.gitattributes'),
+      'a text eol=crlf\n',
+    );
+    await expect(materializeLazyWorktree(cwd)).rejects.toThrow();
+    expect(await fs.readdir(path.join(cwd, 'src'))).toEqual(['.gitattributes']);
+    expect(await isLazyWorktree(cwd)).toBe(true);
+  });
+  it('refuses a user file beside nested instructions before writing any source', async () => {
+    await fs.writeFile(path.join(root, 'src/AGENTS.md'), 'local');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'instructions');
+    base = git(root, 'rev-parse', 'HEAD');
+    const cwd = await create();
+    await fs.writeFile(path.join(cwd, 'src/a'), 'user');
+    await expect(materializeLazyWorktree(cwd)).rejects.toThrow(/conflicts/);
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('user');
+    expect(await fs.readdir(cwd)).not.toContain('space\nand newline');
+  });
+  it('honors a source-only executable relative post-checkout in the target cwd', async () => {
+    git(root, 'config', 'core.hooksPath', '.hooks/_');
+    await fs.appendFile(path.join(root, '.git/info/exclude'), '\n.hooks/\n');
+    await fs.mkdir(path.join(root, '.hooks/_'), { recursive: true });
+    await fs.writeFile(
+      path.join(root, '.hooks/_/post-checkout'),
+      '#!/bin/sh\ntest -f src/a && pwd > hook-ran\n',
+      { mode: 0o755 },
+    );
+    const cwd = await create();
+    expect(await isLazyWorktree(cwd)).toBe(false);
+    expect((await fs.readFile(path.join(cwd, 'hook-ran'), 'utf8')).trim()).toBe(
+      cwd,
+    );
+  });
+  it.each([
+    ['.mcp.json', '{}'],
+    ['src/AGENTS.md', '@./a'],
+    ['.gitattributes', '* filter=custom'],
+    ['.qwen/settings.json', '{}'],
+    ['.qwen/QWEN.local.md', '@./src/a'],
+    ['.gitattributes', '[attr]custom filter=smudge\n* custom'],
+    ['.gitattributes', '*.txt working-tree-encoding=UTF-16'],
+  ])('uses full checkout for %s', async (name, text) => {
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await fs.writeFile(path.join(root, name), text);
+    git(root, 'add', name);
+    git(root, 'commit', '-qm', 'startup');
+    base = git(root, 'rev-parse', 'HEAD');
+    const cwd = await create();
+    expect(await isLazyWorktree(cwd)).toBe(false);
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+  });
 });

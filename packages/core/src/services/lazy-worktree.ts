@@ -15,6 +15,7 @@ import { NO_EXEC_CONFIG, readFirstLineNoFollow } from '../utils/gitUtils.js';
 import {
   DEFAULT_CONTEXT_FILENAME,
   AGENT_CONTEXT_FILENAME,
+  LOCAL_CONTEXT_FILENAME,
 } from '../utils/memory-constants.js';
 import { getQwenIgnoreFileNames } from '../utils/qwenIgnoreParser.js';
 
@@ -22,9 +23,33 @@ const startup = new Set([
   AGENT_CONTEXT_FILENAME,
   DEFAULT_CONTEXT_FILENAME,
   '.gitignore',
+  '.gitattributes',
   ...getQwenIgnoreFileNames(),
 ]);
 const commit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+function startupFile(name: string) {
+  return (
+    startup.has(path.basename(name)) || /(^|\/)(\.qwen|\.agents)\//.test(name)
+  );
+}
+
+function ordinaryAttributes(text: string) {
+  return text.split('\n').every((line) => {
+    const [pattern, ...attrs] = line.trim().split(/\s+/);
+    return (
+      !pattern ||
+      pattern.startsWith('#') ||
+      (!pattern.startsWith('[attr]') &&
+        attrs.length > 0 &&
+        attrs.every((attr) =>
+          /^(?:-?text|text=auto|eol=(?:lf|crlf)|binary|(?:linguist-[\w-]+|whitespace)=\S+)$/.test(
+            attr,
+          ),
+        ))
+    );
+  });
+}
 
 async function exists(file: string) {
   try {
@@ -50,26 +75,39 @@ export async function planLazyCheckout(root: string, base: string) {
     )
       return undefined;
     if (
-      (await exists(path.join(root, '.husky'))) ||
+      (await exists(path.join(gitDir, 'config.worktree'))) ||
       (await exists(path.join(gitDir, 'info/attributes')))
     )
       return undefined;
     const config = await runGit(root, ['config', '--list', '--name-only']);
     if (
-      /^(core\.(sparsecheckout|worktree|fsmonitor)|extensions\.worktreeconfig|index\.sparse)$/m.test(
+      /^(?:core\.(?:sparsecheckout|worktree|fsmonitor|attributesfile)$|index\.sparse$|includeif\.)/m.test(
         config,
       )
     )
       return undefined;
-    const hooks = path.join(gitDir, 'hooks');
-    if (
-      /^core\.hookspath$/m.test(config) &&
-      (await runGit(root, ['config', 'core.hooksPath'])).trim() !== hooks
-    )
+    // worktree add finds a relative hook in the source but runs it in the new cwd.
+    const hooks = (
+      await runGit(root, ['rev-parse', '--git-path', 'hooks'])
+    ).replace(/\n$/, '');
+    if (!hooks || hooks.includes('\n') || hooks.split('/').includes('..'))
       return undefined;
+    const hookDir = path.resolve(root, hooks);
+    const checkoutHooks = [
+      'post-checkout',
+      'post-index-change',
+      'reference-transaction',
+    ];
+    for (const hook of checkoutHooks) {
+      const file = path.join(hookDir, hook);
+      if (await exists(file)) {
+        const stat = await fs.lstat(file);
+        if (!stat.isFile() || (stat.mode & 0o111) !== 0) return undefined;
+      }
+    }
     if (
-      (await exists(hooks)) &&
-      (await fs.readdir(hooks)).some((name) => !name.endsWith('.sample'))
+      (await exists(path.join(root, '.husky'))) &&
+      !/^core\.hookspath$/m.test(config)
     )
       return undefined;
     if (
@@ -92,22 +130,31 @@ export async function planLazyCheckout(root: string, base: string) {
       )
         return undefined;
       const name = record.slice(record.indexOf('\t') + 1);
-      if (startup.has(name)) {
-        if (
-          name.endsWith('.md') &&
-          (await runGit(root, ['show', `${base}:${name}`])).includes('@')
-        )
-          return undefined;
-      } else {
-        if (
-          startup.has(path.basename(name)) ||
-          /(^|\/)(\.qwen|\.claude|\.agents|\.husky|\.mcp\.json|\.gitattributes|\.gitmodules|\.qwen-session)(\/|$)/.test(
-            name,
-          )
-        )
-          return undefined;
-        deferred.push(name);
-      }
+      const leaf = path.basename(name);
+      if (
+        /(^|\/)(\.claude|\.mcp\.json|\.gitmodules|\.qwen-session|\.env)(\/|$)/.test(
+          name,
+        ) ||
+        /(^|\/)\.qwen\/(?:settings[^/]*|hooks|extensions|worktrees|commands|rules|mcp)(\/|$)/.test(
+          name,
+        ) ||
+        (checkoutHooks.includes(leaf) &&
+          path.dirname(path.join(root, name)) === hookDir)
+      )
+        return undefined;
+      if (
+        leaf === '.gitattributes' &&
+        !ordinaryAttributes(await runGit(root, ['show', `${base}:${name}`]))
+      )
+        return undefined;
+      if (
+        (leaf === AGENT_CONTEXT_FILENAME ||
+          leaf === DEFAULT_CONTEXT_FILENAME ||
+          leaf === LOCAL_CONTEXT_FILENAME) &&
+        /(?:^|\s)@/.test(await runGit(root, ['show', `${base}:${name}`]))
+      )
+        return undefined;
+      if (!startupFile(name)) deferred.push(name);
     }
     if (
       !deferred.length ||
@@ -204,19 +251,58 @@ async function verifyLazyIndex(cwd: string, pending: string, listing: string) {
   await verifyCheckout(cwd, pending, base);
   await runGit(cwd, ['diff-index', '--quiet', '--cached', base, '--']);
   const files: string[] = [];
+  const initial = new Set<string>();
   for (const entry of listing.split('\0')) {
     if (!entry) continue;
     const name = entry.slice(2);
     if (
-      startup.has(name)
-        ? !entry.startsWith('H ')
-        : !entry.startsWith('S ') || name.includes('\uFFFD')
+      name.includes('\uFFFD') ||
+      !entry.startsWith(startupFile(name) ? 'H ' : 'S ')
     )
       throw new Error('Lazy worktree index changed');
     if (entry.startsWith('S ')) files.push(name);
+    else initial.add(name);
   }
   if (!files.length) throw new Error('Missing lazy worktree index');
-  return { base, files };
+  return { base, files, initial };
+}
+
+async function checkStartupFiles(
+  cwd: string,
+  initial: Set<string>,
+  files: string[],
+) {
+  const dirs = new Set(['.']);
+  for (const name of initial) {
+    for (let dir = path.dirname(name); !dirs.has(dir); dir = path.dirname(dir))
+      dirs.add(dir);
+  }
+  // Only descend through directories that Git created for startup inputs.
+  const present = new Set<string>();
+  const pending = ['.'];
+  while (pending.length) {
+    const dir = pending.pop()!;
+    for (const entry of await fs.readdir(path.join(cwd, dir), {
+      withFileTypes: true,
+    })) {
+      const name = path.join(dir, entry.name);
+      if (entry.isDirectory() && dirs.has(name)) pending.push(name);
+      else if (
+        dirs.has(name) ||
+        (entry.name === '.gitattributes' && !initial.has(name))
+      )
+        throw new Error('Lazy checkout startup directory changed');
+      else present.add(name);
+    }
+  }
+  for (const file of files) {
+    let candidate = file;
+    while (!dirs.has(path.dirname(candidate)))
+      candidate = path.dirname(candidate);
+    if (present.has(candidate))
+      throw new Error('Lazy checkout conflicts with existing worktree files');
+  }
+  await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
 }
 
 export async function matchesLazyIndex(cwd: string, listing: string) {
@@ -236,14 +322,12 @@ export async function materializeLazyWorktree(cwd: string) {
   });
   try {
     if (!(await exists(pending))) return;
-    const { base, files } = await verifyLazyIndex(
+    const { base, files, initial } = await verifyLazyIndex(
       cwd,
       pending,
       await runGit(cwd, ['ls-files', '-v', '-z']),
     );
-    const present = new Set(await fs.readdir(cwd));
-    if (files.some((name) => present.has(name.split('/', 1)[0])))
-      throw new Error('Lazy checkout conflicts with existing worktree files');
+    await checkStartupFiles(cwd, initial, files);
     await gitPaths(
       cwd,
       ['checkout-index', '--ignore-skip-worktree-bits'],
