@@ -40,10 +40,13 @@ This guide provides solutions to common issues and debugging tips, including top
   - A: If you installed Qwen Code with the standalone installer, rerun the standalone install command. If you installed it globally via `npm`, update it using the command `npm install -g @qwen-code/qwen-code@latest`. If you compiled it from source, pull the latest changes from the repository, and then rebuild using the command `npm run build`.
 
 - **Q: Where are the Qwen Code configuration or settings files stored?**
-  - A: The Qwen Code configuration is stored in two `settings.json` files:
+  - A: The Qwen Code configuration uses these `settings.json` files:
     1. In your home directory: `~/.qwen/settings.json`.
     2. In your project's root directory: `./.qwen/settings.json`.
+    3. System defaults: Linux `/etc/qwen-code/system-defaults.json`, Windows `C:\ProgramData\qwen-code\system-defaults.json`, or macOS `/Library/Application Support/QwenCode/system-defaults.json`. Override this path with `QWEN_CODE_SYSTEM_DEFAULTS_PATH`.
+    4. System settings: Linux `/etc/qwen-code/settings.json`, Windows `C:\ProgramData\qwen-code\settings.json`, or macOS `/Library/Application Support/QwenCode/settings.json`. Override this path with `QWEN_CODE_SYSTEM_SETTINGS_PATH`.
 
+    Configuration precedence (lowest to highest): defaults → system defaults → user → project → system settings → environment variables → CLI arguments.
     Refer to [Qwen Code Configuration](../configuration/settings) for more details.
 
 - **Q: Why don't I see cached token counts in my stats output?**

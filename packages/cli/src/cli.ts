@@ -610,6 +610,13 @@ export async function runCliEntry(
     }
     return;
   }
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
+    );
+    return runRestrictedWorker();
+  }
   const workerRole = resolveWorkerRole(rawArgv);
   if (workerRole?.skipsStartup) {
     await workerRole.run();

@@ -18,6 +18,12 @@ function counted(one, few, many) {
 }
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
+  'Video submission timed out.':
+    'Истекло время ожидания отправки запроса на генерацию видео.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Недопустимый ответ JSON. Проверьте базовый URL и протокол видео.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Исчерпана квота или баланс видеосервиса. Проверьте остаток и счета.',
   'Reopen this session to resume tracking.':

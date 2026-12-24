@@ -154,6 +154,7 @@ const replayReport: DaemonInboxReplayReport = {
   estimatedHumanDelta: -4,
   estimatedCallsSaved: 2,
   modeShiftCounts: {
+    toOff: 0,
     toObserve: 0,
     toAssist: 3,
     toAutomatic: 0,
@@ -445,6 +446,19 @@ const routes: Array<{
         samples: Array.from({ length: 51 }, () => replaySample),
       },
       { ...replayReport, samples: [{ ...replaySample, verdict: 'invalid' }] },
+      {
+        ...replayReport,
+        modeShiftCounts: { ...replayReport.modeShiftCounts, toOff: -1 },
+      },
+      {
+        ...replayReport,
+        modeShiftCounts: {
+          toObserve: 0,
+          toAssist: 3,
+          toAutomatic: 0,
+          unchanged: 7,
+        },
+      },
     ],
   },
   {
@@ -526,6 +540,79 @@ describe('DaemonClient inbox learning & management (Phase 2)', () => {
       }
     },
   );
+
+  it('accepts replay reports for automatic and disabled candidates with toOff counted', async () => {
+    const automatic: DaemonInboxReplayReport = {
+      ...replayReport,
+      sampleCount: 1,
+      matchedCount: 1,
+      eligibleCount: 1,
+      agreementRate: 0,
+      exactActionMatchCount: 0,
+      falsePositiveCount: 1,
+      estimatedHumanDelta: 0,
+      estimatedCallsSaved: 0,
+      modeShiftCounts: {
+        toOff: 0,
+        toObserve: 0,
+        toAssist: 0,
+        toAutomatic: 1,
+        unchanged: 0,
+      },
+      samples: [
+        {
+          ...replaySample,
+          eventKind: 'turn_completed',
+          prSignals: [],
+          baselineMode: 'assist',
+          candidateMode: 'automatic',
+          baselineAllowed: false,
+          candidateAllowed: true,
+          humanAction: 'reject',
+          verdict: 'false_positive',
+        },
+      ],
+    };
+    const disabled: DaemonInboxReplayReport = {
+      ...automatic,
+      eligibleCount: 0,
+      agreementRate: 1,
+      falsePositiveCount: 0,
+      modeShiftCounts: {
+        toOff: 1,
+        toObserve: 0,
+        toAssist: 0,
+        toAutomatic: 0,
+        unchanged: 0,
+      },
+      samples: [
+        {
+          ...automatic.samples[0]!,
+          baselineMode: 'assist',
+          candidateMode: 'off',
+          baselineAllowed: true,
+          candidateAllowed: false,
+          humanAction: 'accept',
+          verdict: 'unmatched',
+        },
+      ],
+    };
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(automatic))
+      .mockResolvedValueOnce(Response.json(disabled));
+    const client = new DaemonClient({ baseUrl, fetch });
+    try {
+      await expect(
+        client.inboxLearning.replayInboxPolicy(replayReq),
+      ).resolves.toEqual(automatic);
+      await expect(
+        client.inboxLearning.replayInboxPolicy(replayReq),
+      ).resolves.toEqual(disabled);
+    } finally {
+      client.dispose();
+    }
+  });
 
   it('surfaces 409 conflicts without replaying mutations', async () => {
     const cases: LearningCall[] = [
