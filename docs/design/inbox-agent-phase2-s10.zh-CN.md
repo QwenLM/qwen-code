@@ -10,7 +10,7 @@
   - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposal-scope.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
   - `packages/serve/src/routes/inbox-agent-learning-proposals.ts` + `inbox-agent-learning-proposals.test.ts`
   - `docs/design/inbox-agent-phase2-s10.md` + `docs/design/inbox-agent-phase2-s10.zh-CN.md`
-- **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts`、`policy.ts`、`packages/settings/`、`packages/sdk-typescript/` 与 `packages/web-shell/` 保持零修改，确保第二阶段并行切片文件写边界完全互斥。
+- **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts`、`packages/settings/` 与 `packages/sdk-typescript/` 保持零修改。`policy.ts` 仅将零命中匹配改为返回 `mode: 'off'` 且 `allows() === false`；`packages/web-shell/client/components/event-inbox/InboxLearningPanel.tsx` 仅在编辑确认前运行候选回放。
 - **SDK 严格对齐**：提案与响应沿用 `learningValidators()` 在 `packages/sdk-typescript/src/daemon/inbox-learning.ts` 中定义的字段与类型约束（`DaemonInboxPolicyProposal`、`DaemonInboxProposalList`、`DaemonInboxMineProposalsResult`、`DaemonInboxProposalDecideResult`、`DaemonInboxProposalRollbackResult`），零多余字段。
 
 ## 私有原子存储与生命周期对账
@@ -19,7 +19,7 @@
 
 - **安全 fail-closed 存储**：读取使用 `openSyncNoFollow(..., { nonBlocking: true })`，校验常规文件、`nlink === 1`、有界大小（`<= 16 MiB`）、非空严格 schema（`{ version: 1, proposals }`）、无重复 ID，并在 POSIX 上校验属主 `uid === process.getuid()` 与权限 `mode & 0o077 === 0`。写入前通过 `lstatSync` 复核目标路径，创建 `0700` 父目录并以 `atomicWriteFileSync(..., { mode: 0o600, forceMode: true, noFollow: true })` 原子落盘。任意不安全或损坏存储均 fail-closed 返回 `503`，不污染内存状态。
 - **Snooze 到期自动唤醒**：在读取、挖掘或决策前对账，将 `snoozed` 且 `snoozeUntil <= now` 的提案自动恢复为 `pending` 并清除 `snoozeUntil`。未到期的 `snoozed` 提案不可直接决策（返回 `409`）。
-- **作用域变化自动 superseded**：以下情形会将受影响的 `pending`/`snoozed` 提案标记为 `superseded`：工作区失去可见性或移出 `settings.workspaceIds`、`targetPolicyId` 被删除/禁用/扩为多工作区、`create_policy` 的策略 ID 与既有策略冲突，或全局设置变化（`mode`、`allowCreate`、`useWorktree` 或原有 `automatic` 授权撤销）导致草案不再满足不扩权不变量。
+- **作用域变化自动 superseded**：以下情形会将受影响的 `pending`/`snoozed` 提案标记为 `superseded`：工作区失去可见性或移出 `settings.workspaceIds`、`targetPolicyId` 被删除/禁用/扩为多工作区、待审 `update_policy`/`tighten_policy` 提案保存的 `previousPolicy` 目标快照与当前目标内容不再一致、`create_policy` 的策略 ID 与既有策略冲突，或全局设置变化（`mode`、`allowCreate`、`useWorktree` 或原有 `automatic` 授权撤销）导致草案不再满足不扩权不变量。
 - **工作区撤权立即可见性隔离**：当 `isWorkspaceVisible(workspaceId)` 为 `false` 时，`list()` 立即隐藏该工作区提案，`list({ workspaceId })` 返回 `403`，`get`/`decide`/`rollback` 返回 `404`。
 
 ## 确定性模式挖掘与 S11 回放评估
@@ -43,14 +43,15 @@
 `assertDraftPolicyNoEscalation` 在提案落盘前以及采纳 `draftPolicy` 或 `editedPolicy` 前强制执行，违例一律抛 `403`：
 
 1. **工作区严格绑定**：`draftPolicy` 必须通过 `inboxAgentSettingsSchema` 策略校验，`draftPolicy.workspaceIds` 严格等于 `[proposal.workspaceId]`，且 `proposal.workspaceId` 同时可见并属于当前全局 `currentSettings.workspaceIds`。
-2. **模式上限约束**：`draftPolicy.mode` 不得高于当前全局 `currentSettings.mode`。逐事件、逐 `pr_attention` 信号核对同工作区已有授权。每个作用域都必须有匹配规则，且所有匹配的启用规则均须允许 `automatic` 及提议的全部动作和剧本，否则 `draftPolicy.mode` 最高为 `'assist'`。限定信号的规则不能授权不限定信号的草案。对 `tighten_policy`，`draftPolicy` 绝不允许提高 `mode` 或扩大 `allowedActions`、`allowedPlaybooks`、`eventKinds` 或 `prSignals`。替换或停用目标策略时，也不得因移除该规则的覆盖范围，而通过与其他已启用策略的交集解锁更高的有效模式、额外的动作或剧本，或解除原先阻止执行的指令冲突。
-3. **生产能力集合求交**：`allowedActions` 仅允许 `defer`、`escalate_human`、`dismiss_event`、`archive_session`，以及仅在 `session.allowCreate === true && session.useWorktree === false` 时允许的 `create_session`。`allowedPlaybooks` 取 Settings 的 `INBOX_AGENT_PLAYBOOK_IDS` 与 S11 模拟标识 `diagnose_pr_readonly` 的交集。当前交集为空，拒绝所有 `dispatch_playbook`（包括空剧本列表）；未来只有显式注册并指定该只读剧本时才可提议派发。严禁 `resume_session`、`complete_case` 及全部修改型/未支持剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）。
+2. **模式上限约束**：`draftPolicy.mode` 不得高于当前全局 `currentSettings.mode`。逐事件、逐 `pr_attention` 信号核对同工作区已有授权。每个作用域都必须有匹配规则，且所有匹配的启用规则均须允许 `automatic` 及提议的全部动作和剧本，否则 `draftPolicy.mode` 最高为 `'assist'`。限定信号的规则不能授权不限定信号的草案。对 `tighten_policy`，`draftPolicy` 绝不允许提高 `mode` 或扩大 `allowedActions`、`allowedPlaybooks`、`eventKinds` 或 `prSignals`。替换或停用目标策略时，也不得因移除该规则的覆盖范围，而通过与其他已启用策略的交集解锁更高的有效模式、额外的动作或剧本，或解除原先阻止执行的指令冲突；该比较按实际匹配语义覆盖每个目标作用域以及 `pr_attention` 信号的每一种组合。
+3. **零命中语义**：没有任何启用策略匹配时，`matchInboxPolicies` 返回 `mode: 'off'` 且 `allows() === false`，使预览、S11 回放、规划器与提案检查一致，不再回退到 `assist` 或空数组放行动作。
+4. **生产能力集合求交**：`allowedActions` 仅允许 `defer`、`escalate_human`、`dismiss_event`、`archive_session`，以及仅在 `session.allowCreate === true && session.useWorktree === false` 时允许的 `create_session`。`allowedPlaybooks` 取 Settings 的 `INBOX_AGENT_PLAYBOOK_IDS` 与 S11 模拟标识 `diagnose_pr_readonly` 的交集。当前交集为空，拒绝所有 `dispatch_playbook`（包括空剧本列表）；未来只有显式注册并指定该只读剧本时才可提议派发。严禁 `resume_session`、`complete_case` 及全部修改型/未支持剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）。
 
 ## 原子 CAS 采纳与一键回滚
 
 - **`decide(id, { settingsRevision, choice, editedPolicy?, snoozeDays? })`**：
   - 对账后校验提案可见性（缺失或不可见返回 `404`）与 `pending` 状态（已处理、已 `superseded` 或未到期 `snoozed` 返回 `409`）。
-  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
+  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。携带 `editedPolicy` 采纳时会对实际候选重新执行 S11 工作区样本回放并将报告写入 `replaySummary`；Web Shell 在编辑确认前运行候选回放，出现误判警示时须再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
   - 以 `choice: 'accept'` 采纳 `experience_candidate` 时拒绝携带 `editedPolicy`（`400`），校验工作区授权（`403`）与 `settingsRevision`（`409`）后写入 `experienceStore.upsert(...)`，更新为 `status: 'accepted'` 并返回 `{ proposal }`。若提案落盘失败，使用完整 S9 存储时通过 `delete` 尽力移除刚创建的经验。两份文件不共享事务。
   - `choice: 'dismiss'` 校验 `settingsRevision`（`409`）并落盘 `status: 'dismissed'`。
   - `choice: 'snooze'` 校验 `settingsRevision`（`409`）与 `snoozeDays`（`1..30`，默认 `7`），落盘 `status: 'snoozed'` 与 `snoozeUntil`。

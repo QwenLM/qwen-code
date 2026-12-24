@@ -759,6 +759,36 @@ export function InboxLearningPanel({
                       onClick={() =>
                         void runAction(
                           async (signal) => {
+                            const replayKey = candidateReplayKey(
+                              view.revision,
+                              proposal,
+                              editedPolicy,
+                            );
+                            if (replays[proposal.id]?.key !== replayKey) {
+                              const report = await learning.replayInboxPolicy(
+                                {
+                                  settings: buildCandidateSettings(
+                                    view.settings,
+                                    proposal,
+                                    editedPolicy,
+                                  ),
+                                  workspaceIds: [proposal.workspaceId],
+                                },
+                                signal,
+                              );
+                              if (signal.aborted) return;
+                              setReplays((prev) => ({
+                                ...prev,
+                                [proposal.id]: { key: replayKey, report },
+                              }));
+                              if (report.falsePositiveCount > 0) {
+                                setNotice({
+                                  kind: 'alert',
+                                  text: `${label('falsePositiveWarning')}: ${report.falsePositiveCount}`,
+                                });
+                                return;
+                              }
+                            }
                             const res = await learning.decideInboxProposal(
                               proposal.id,
                               {

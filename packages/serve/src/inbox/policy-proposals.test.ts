@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   chmodSync,
   linkSync,
@@ -42,7 +41,6 @@ import {
   resolveInboxProposalsFilePath,
   type InboxProposalRationalePolisher,
 } from './policy-proposals.js';
-
 type EpisodeTemplate = Omit<
   InboxEpisodeInput,
   'correlationKey' | 'recordedAt' | 'source'
@@ -59,13 +57,11 @@ const dismissTurn: EpisodeTemplate = {
   summary: 'Dismiss completed turn',
 };
 const tempDirs: string[] = [];
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function makePolicy(
   overrides: Partial<InboxAgentPolicy> = {},
 ): InboxAgentPolicy {
@@ -83,7 +79,6 @@ function makePolicy(
     ...overrides,
   };
 }
-
 function makeSettings(
   overrides: Partial<InboxAgentSettings> = {},
   learningOverrides: Partial<InboxAgentLearningSettings> = {},
@@ -104,7 +99,6 @@ function makeSettings(
     ...overrides,
   };
 }
-
 function createHarness(options?: {
   initialSettings?: InboxAgentSettings;
   visibleWorkspaces?: string[];
@@ -178,7 +172,6 @@ function createHarness(options?: {
       now: () => state.nowMs,
     });
   const service = makeService();
-
   function addEpisodes(
     count: number,
     template: EpisodeTemplate,
@@ -193,7 +186,6 @@ function createHarness(options?: {
       });
     }
   }
-
   return {
     file,
     state,
@@ -205,7 +197,6 @@ function createHarness(options?: {
     addEpisodes,
   };
 }
-
 describe('resolveInboxProposalsFilePath & private 0600 storage security', () => {
   it('resolves sibling proposals file paths and enforces 0600 + reload round-trip', async () => {
     expect(
@@ -214,10 +205,8 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
     expect(resolveInboxProposalsFilePath('/var/lib/qwen/serve/inbox/a')).toBe(
       '/var/lib/qwen/serve/inbox/a.proposals.json',
     );
-
     const h = createHarness();
     h.addEpisodes(3, dismissTurn);
-
     const mined = await h.service.mine();
     expect(mined.created).toHaveLength(1);
     if (process.platform !== 'win32') {
@@ -240,7 +229,6 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
     expect(restored.status).toBe('dismissed');
     expect(restored.replaySummary).toStrictEqual(proposal.replaySummary);
     expect(restored.replaySummary.modeShiftCounts.toOff).toBe(0);
-
     for (const invalid of [
       { toOff: undefined },
       { toOff: -1 },
@@ -267,7 +255,6 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
       expect.objectContaining({ status: 503 }),
     );
   });
-
   it('fails closed with 503 on symlink, hardlink, permissive mode, empty, or corrupt store', () => {
     const dir = mkdtempSync(join(tmpdir(), 'inbox-prop-sec-'));
     tempDirs.push(dir);
@@ -280,7 +267,6 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
         settingsService: h.settingsService,
         experienceStore: h.experienceStore,
       });
-
     const realFile = join(dir, 'real.json');
     const linkFile = join(dir, 'sym.proposals.json');
     writeFileSync(realFile, '{"version":1,"proposals":[]}', { mode: 0o600 });
@@ -289,7 +275,6 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
     expect(() => open(linkFile)).toThrowError(
       expect.objectContaining({ status: 503 }),
     );
-
     const hardA = join(dir, 'hard-a.proposals.json');
     const hardB = join(dir, 'hard-b.proposals.json');
     writeFileSync(hardA, '{"version":1,"proposals":[]}', { mode: 0o600 });
@@ -297,7 +282,6 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
     expect(() => open(hardA)).toThrowError(
       expect.objectContaining({ status: 503 }),
     );
-
     if (process.platform !== 'win32') {
       const worldFile = join(dir, 'world.proposals.json');
       writeFileSync(worldFile, '{"version":1,"proposals":[]}', { mode: 0o644 });
@@ -306,13 +290,11 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
         expect.objectContaining({ status: 503 }),
       );
     }
-
     const emptyFile = join(dir, 'empty.proposals.json');
     writeFileSync(emptyFile, '', { mode: 0o600 });
     expect(() => open(emptyFile)).toThrowError(
       expect.objectContaining({ status: 503 }),
     );
-
     const badJson = join(dir, 'bad.proposals.json');
     writeFileSync(badJson, '{"version":2,"proposals":[]}', { mode: 0o600 });
     expect(() => open(badJson)).toThrowError(
@@ -320,7 +302,6 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
     );
   });
 });
-
 describe('mine(): fail-closed, correction priority, positive patterns, replay, polisher, dedup', () => {
   it('fails closed with 403 when learning is disabled or requested workspace is unauthorized', async () => {
     const disabled = createHarness({
@@ -329,7 +310,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     await expect(disabled.service.mine()).rejects.toMatchObject({
       status: 403,
     });
-
     const enabled = createHarness({
       initialSettings: makeSettings({ workspaceIds: ['ws-a'] }),
       visibleWorkspaces: ['ws-a', 'ws-b'],
@@ -347,7 +327,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       status: 400,
     });
   });
-
   it('prioritizes correction-driven tighten_policy (narrow prSignals, drop action, downgrade mode) and deduplicates', async () => {
     const h = createHarness({
       initialSettings: makeSettings({
@@ -362,6 +341,7 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
             id: 'p-multi-sig',
             prSignals: ['failingCi', 'conflict'],
             mode: 'assist',
+            allowedActions: ['create_session', 'defer'],
           }),
           makePolicy({
             id: 'p-multi-act',
@@ -379,7 +359,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         ],
       }),
     });
-
     h.addEpisodes(2, {
       ...dismissTurn,
       eventKind: 'pr_attention',
@@ -432,11 +411,9 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       },
       30_000,
     );
-
     const first = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(first.skippedExisting).toBe(0);
     expect(first.created).toHaveLength(3);
-
     const byTarget = new Map(first.created.map((p) => [p.targetPolicyId, p]));
     const sigProp = byTarget.get('p-multi-sig')!;
     expect(sigProp.kind).toBe('tighten_policy');
@@ -456,22 +433,18 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     expect(h.makeService().get(sigProp.id).replaySummary).toStrictEqual(
       sigProp.replaySummary,
     );
-
     const actProp = byTarget.get('p-multi-act')!;
     expect(actProp.draftPolicy?.allowedActions).toEqual(['defer']);
     expect(actProp.draftPolicy?.allowedPlaybooks).toEqual([]);
-
     const autoProp = byTarget.get('p-auto')!;
     expect(autoProp.draftPolicy?.mode).toBe('assist');
     expect(
       autoProp.replaySummary.modeShiftCounts.toAssist,
     ).toBeGreaterThanOrEqual(2);
-
     const second = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(second.created).toHaveLength(0);
     expect(second.skippedExisting).toBe(3);
   });
-
   it('emits experience_candidate for already-observe, shared multi-workspace, or unmatched corrections', async () => {
     const h = createHarness({
       initialSettings: makeSettings({
@@ -494,7 +467,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         ],
       }),
     });
-
     h.addEpisodes(2, {
       workspaceId: 'ws-a',
       eventKind: 'pr_attention',
@@ -536,7 +508,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       },
       10_000,
     );
-
     const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(mined.created).toHaveLength(3);
     expect(mined.created.every((p) => p.kind === 'experience_candidate')).toBe(
@@ -548,7 +519,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       expect(p.replaySummary.corpusDigest).toMatch(/^[0-9a-f]{64}$/);
     }
   });
-
   it('mines create_policy/update_policy, respects thresholds & capability filters, and isolates rationale polisher', async () => {
     const polisher = vi.fn<InboxProposalRationalePolisher>((input) => {
       if (input.draftPolicy) {
@@ -560,7 +530,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       if (input.kind === 'update_policy') throw new Error('model offline');
       return 'Polished\nrationale Bearer supersecrettoken12345 \u0007\u202E';
     });
-
     const h = createHarness({
       initialSettings: makeSettings({
         mode: 'automatic',
@@ -581,7 +550,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       }),
       polishRationale: polisher,
     });
-
     h.addEpisodes(3, { ...dismissTurn, summary: 'Dismiss turn' });
     h.addEpisodes(
       3,
@@ -668,11 +636,9 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         offset,
       );
     }
-
     const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(mined.created).toHaveLength(2);
     expect(polisher).toHaveBeenCalledTimes(2);
-
     const createProp = mined.created.find((p) => p.kind === 'create_policy')!;
     expect(createProp.draftPolicy?.mode).toBe('assist');
     expect(createProp.draftPolicy?.allowedActions).toEqual(['dismiss_event']);
@@ -680,13 +646,11 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     expect(createProp.rationale).toContain('[REDACTED]');
     expect(createProp.rationale).not.toContain('supersecrettoken');
     expect(createProp.rationale).not.toMatch(/[\p{Cc}\p{Cf}]/u);
-
     const updateProp = mined.created.find((p) => p.kind === 'update_policy')!;
     expect(updateProp.targetPolicyId).toBe('p-obs-ci');
     expect(updateProp.draftPolicy?.mode).toBe('assist');
     expect(updateProp.rationale).toContain('Update policy');
   });
-
   it('does not round support up to the agreement threshold', async () => {
     const h = createHarness({
       initialSettings: makeSettings({}, { minAgreementRate: 0.71429 }),
@@ -708,7 +672,6 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     h.state.settings = makeSettings({}, { minAgreementRate: 5 / 7 });
     expect((await h.service.mine()).created).toHaveLength(1);
   });
-
   it('deduplicates equivalent proposals across distinct sessionOwnership groups without inflating skippedExisting', async () => {
     const h = createHarness();
     h.addEpisodes(3, { ...dismissTurn, summary: 'Dev dismiss' });
@@ -721,22 +684,55 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
       },
       10_000,
     );
-
     const first = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(first.created).toHaveLength(1);
     expect(first.skippedExisting).toBe(0);
-
     const second = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(second.created).toHaveLength(0);
     expect(second.skippedExisting).toBe(1);
   });
 });
-
+describe('Edited acceptance replay', () => {
+  it('replays the edited candidate policy and persists its report', async () => {
+    const h = createHarness();
+    const deferTurn: EpisodeTemplate = {
+      ...dismissTurn,
+      proposedAction: 'defer',
+      proposedMode: 'assist',
+    };
+    h.addEpisodes(3, { ...deferTurn, humanAction: 'defer' });
+    h.addEpisodes(
+      1,
+      { ...deferTurn, humanAction: 'reject', outcome: 'escalated' },
+      10_000,
+    );
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.kind).toBe('create_policy');
+    expect(proposal!.replaySummary.falsePositiveCount).toBe(0);
+    expect(proposal!.replaySummary.agreementRate).toBe(1);
+    const editedPolicy = {
+      ...proposal!.draftPolicy!,
+      allowedActions: [
+        ...proposal!.draftPolicy!.allowedActions,
+        'dismiss_event' as const,
+      ],
+    };
+    const accepted = h.service.decide(proposal!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+      editedPolicy,
+    });
+    expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
+    expect(accepted.proposal.replaySummary.agreementRate).toBe(0);
+    expect(h.makeService().get(proposal!.id).replaySummary).toStrictEqual(
+      accepted.proposal.replaySummary,
+    );
+  });
+});
 describe('Hard non-escalation invariants (403 enforcement)', () => {
   const disallowedPlaybooks = INBOX_AGENT_PLAYBOOK_IDS.filter(
     (id: string) => id !== 'diagnose_pr_readonly',
   );
-
   it.each(disallowedPlaybooks)(
     'rejects disallowed playbook %s with 403',
     (playbook) => {
@@ -755,7 +751,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
       ).toThrowError(expect.objectContaining({ status: 403 }));
     },
   );
-
   it('never borrows automatic from another event, signal or a union of partial grants', async () => {
     const grant = makePolicy({ mode: 'automatic' });
     const h = createHarness({
@@ -799,7 +794,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
     expect(h.service.get(proposal!.id).status).toBe('pending');
     expect(h.state.revision).toBe(10);
   });
-
   it('rejects workspace/mode/action/tighten escalations with 403 and permits valid automatic & create_session grants', () => {
     const visible = (ws: string) => ws === 'ws-a' || ws === 'ws-b';
     const baseSettings = makeSettings({
@@ -810,7 +804,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         useWorktree: true,
       },
     });
-
     for (const badWs of [['ws-a', 'ws-b'], ['ws-b'], ['ws-other']]) {
       expect(() =>
         assertDraftPolicyNoEscalation({
@@ -822,7 +815,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         }),
       ).toThrowError(expect.objectContaining({ status: 403 }));
     }
-
     expect(() =>
       assertDraftPolicyNoEscalation({
         kind: 'create_policy',
@@ -832,7 +824,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         isWorkspaceVisible: visible,
       }),
     ).toThrowError(expect.objectContaining({ status: 403 }));
-
     // automatic requires enabled automatic grant in SAME workspace
     const noGrantSettings = makeSettings({
       mode: 'automatic',
@@ -868,7 +859,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         isWorkspaceVisible: visible,
       }),
     ).toThrowError(expect.objectContaining({ status: 403 }));
-
     // Valid automatic grant in same workspace passes
     const grantedSettings = makeSettings({
       mode: 'automatic',
@@ -889,7 +879,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         isWorkspaceVisible: visible,
       }),
     ).not.toThrow();
-
     // Disallowed actions & create_session gated on allowCreate && !useWorktree
     for (const act of [
       'dispatch_playbook',
@@ -930,7 +919,6 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         isWorkspaceVisible: visible,
       }),
     ).not.toThrow();
-
     // tighten_policy cannot raise mode or expand actions/playbooks/eventKinds/prSignals
     const target = makePolicy({
       id: 'p-target',

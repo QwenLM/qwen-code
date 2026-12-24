@@ -915,6 +915,16 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       within(editor).getByRole('button', { name: 'Confirm edited policy' }),
     );
     await waitFor(() => {
+      expect(inboxLearning.replayInboxPolicy).toHaveBeenCalledTimes(1);
+    });
+    expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+    expect(screen.getByTestId('inbox-learning-notice').textContent).toContain(
+      'False-positive risk',
+    );
+    fireEvent.click(
+      within(editor).getByRole('button', { name: 'Confirm edited policy' }),
+    );
+    await waitFor(() => {
       expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
         'prop-1',
         expect.objectContaining({

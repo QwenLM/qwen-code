@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +30,6 @@ import {
   resolveInboxProposalsFilePath,
   type InboxProposalRationalePolisher,
 } from './policy-proposals.js';
-
 const DAY_MS = 86_400_000;
 type EpisodeTemplate = Omit<
   InboxEpisodeInput,
@@ -57,13 +55,11 @@ const rejectCi: EpisodeTemplate = {
   outcome: 'escalated',
 };
 const tempDirs: string[] = [];
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function makePolicy(
   overrides: Partial<InboxAgentPolicy> = {},
 ): InboxAgentPolicy {
@@ -81,7 +77,6 @@ function makePolicy(
     ...overrides,
   };
 }
-
 function makeSettings(
   overrides: Partial<InboxAgentSettings> = {},
 ): InboxAgentSettings {
@@ -100,7 +95,6 @@ function makeSettings(
     ...overrides,
   };
 }
-
 function createHarness(options?: {
   initialSettings?: InboxAgentSettings;
   visibleWorkspaces?: string[];
@@ -172,7 +166,6 @@ function createHarness(options?: {
     polishRationale: options?.polishRationale,
     now: () => state.nowMs,
   });
-
   function addEpisodes(
     count: number,
     template: EpisodeTemplate,
@@ -187,7 +180,6 @@ function createHarness(options?: {
       });
     }
   }
-
   return {
     file,
     state,
@@ -197,15 +189,12 @@ function createHarness(options?: {
     addEpisodes,
   };
 }
-
 describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scope superseding, and races', () => {
   it('supports snooze -> expiry auto-wake -> CAS accept (editedPolicy) -> rollback preserving concurrent edits', async () => {
     const h = createHarness();
     h.addEpisodes(3, dismissTurn);
-
     const [proposal] = (await h.service.mine()).created;
     expect(proposal).toBeDefined();
-
     expect(() =>
       h.service.decide(proposal!.id, {
         settingsRevision: h.state.revision,
@@ -213,7 +202,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         snoozeDays: 0,
       }),
     ).toThrowError(expect.objectContaining({ status: 400 }));
-
     const snoozed = h.service.decide(proposal!.id, {
       settingsRevision: h.state.revision,
       choice: 'snooze',
@@ -222,7 +210,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(snoozed.proposal.status).toBe('snoozed');
     expect(snoozed.proposal.snoozeUntil).toBe(h.state.nowMs + 3 * DAY_MS);
     expect(snoozed.settingsView).toBeUndefined();
-
     // Unexpired snoozed proposal rejects decide (409) and deduplicates on re-mine
     expect(() =>
       h.service.decide(proposal!.id, {
@@ -231,7 +218,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
     expect((await h.service.mine()).skippedExisting).toBe(1);
-
     // Preview must see the wake-up without changing either the file or in-memory rows.
     const before = readFileSync(h.file, 'utf8');
     h.state.nowMs += 3 * DAY_MS;
@@ -245,7 +231,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     const woken = h.service.list({ status: 'pending' }).items;
     expect(woken).toHaveLength(1);
     expect(woken[0]!.snoozeUntil).toBeUndefined();
-
     // Stale settingsRevision -> 409 without changing proposal status
     expect(() =>
       h.service.decide(proposal!.id, {
@@ -254,7 +239,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
     expect(h.service.get(proposal!.id).status).toBe('pending');
-
     // Escalating editedPolicy -> 403 without changing proposal status
     expect(() =>
       h.service.decide(proposal!.id, {
@@ -267,7 +251,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 403 }));
     expect(h.service.get(proposal!.id).status).toBe('pending');
-
     // Accept with safe editedPolicy (including custom policy id) -> CAS commits, previousPolicy: null
     const edited: InboxAgentPolicy = {
       ...proposal!.draftPolicy!,
@@ -284,7 +267,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(accepted.proposal.previousPolicy).toBeNull();
     expect(accepted.proposal.targetPolicyId).toBe('custom-dismiss-policy');
     expect(accepted.settingsView?.settings.policies).toContainEqual(edited);
-
     // Concurrent operator edit adds unrelated policy + updates instructions
     const concurrentPolicy = makePolicy({
       id: 'p-concurrent',
@@ -301,7 +283,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         ],
       },
     });
-
     // Stale rollback -> 409 & status stays accepted
     expect(() =>
       h.service.rollback(proposal!.id, {
@@ -309,7 +290,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
     expect(h.service.get(proposal!.id).status).toBe('accepted');
-
     // Rollback with latest revision removes ONLY created policy and preserves concurrent edits
     const rolled = h.service.rollback(proposal!.id, {
       settingsRevision: concurrentView.revision,
@@ -319,7 +299,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       'Concurrent preference',
     );
     expect(rolled.settingsView.settings.policies).toEqual([concurrentPolicy]);
-
     // Second rollback returns 409
     expect(() =>
       h.service.rollback(proposal!.id, {
@@ -327,7 +306,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
   });
-
   it('blocks direct rollback removal that broadens effective access', async () => {
     const h = createHarness({
       initialSettings: makeSettings({ policies: [] }),
@@ -365,7 +343,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     const h = createHarness({
       initialSettings: makeSettings({ policies: [original] }),
     });
-
     h.addEpisodes(2, { ...rejectCi, policyIds: ['p-ci'] });
     h.addEpisodes(
       2,
@@ -378,13 +355,11 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       },
       5_000,
     );
-
     const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
     const tighten = mined.created.find((p) => p.kind === 'tighten_policy')!;
     const expProp = mined.created.find(
       (p) => p.kind === 'experience_candidate',
     )!;
-
     const acceptedTighten = h.service.decide(tighten.id, {
       settingsRevision: h.state.revision,
       choice: 'accept',
@@ -393,7 +368,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(
       acceptedTighten.settingsView!.settings.policies[0]!.prSignals,
     ).toEqual(['conflict']);
-
     const otherPolicy = makePolicy({ id: 'p-other', workspaceIds: ['ws-b'] });
     const afterOther = h.settingsService.update({
       revision: acceptedTighten.settingsView!.revision,
@@ -405,7 +379,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         ],
       },
     });
-
     const rolled = h.service.rollback(tighten.id, {
       settingsRevision: afterOther.revision,
     });
@@ -413,7 +386,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       original,
       otherPolicy,
     ]);
-
     expect(() =>
       h.service.decide(expProp.id, {
         settingsRevision: rolled.settingsView.revision - 1,
@@ -421,7 +393,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
     expect(h.experienceStore.list()).toHaveLength(0);
-
     if (process.platform !== 'win32') {
       const { upsert } = h.experienceStore;
       vi.spyOn(h.experienceStore, 'upsert').mockImplementationOnce((input) => {
@@ -445,14 +416,12 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(acceptedExp.proposal.status).toBe('accepted');
     expect(acceptedExp.settingsView).toBeUndefined();
     expect(h.experienceStore.list({ workspaceId: 'ws-a' })).toHaveLength(1);
-
     expect(() =>
       h.service.rollback(expProp.id, {
         settingsRevision: rolled.settingsView.revision,
       }),
     ).toThrowError(expect.objectContaining({ status: 400 }));
   });
-
   it.each(['create', 'tighten'])(
     'refuses rollback of a removed, changed or repurposed %s target even at the latest revision',
     async (kind) => {
@@ -494,7 +463,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }
     },
   );
-
   it('supersedes pending proposals on scope changes, isolates revoked workspaces, and fails closed on runtime store tamper or async polisher race', async () => {
     let triggerConcurrentChange = false;
     const h = createHarness({
@@ -509,15 +477,12 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         return input.deterministicRationale;
       },
     });
-
     h.addEpisodes(3, { ...dismissTurn, summary: 'WS A pattern' });
-
     // Async polisher race: global mode lowered from assist -> observe mid-mine blocks assist candidate!
     triggerConcurrentChange = true;
     const raced = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(raced.created).toHaveLength(0);
     triggerConcurrentChange = false;
-
     // Restore assist mode and mine for ws-a and ws-b
     h.settingsService.update({
       revision: h.state.revision,
@@ -532,7 +497,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(mined.created).toHaveLength(2);
     const propA = mined.created.find((p) => p.workspaceId === 'ws-a')!;
     const propB = mined.created.find((p) => p.workspaceId === 'ws-b')!;
-
     // Runtime file mode tampering before decide fails closed with 503 BEFORE mutating settings
     if (process.platform !== 'win32') {
       const revBefore = h.state.revision;
@@ -546,7 +510,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       expect(h.state.revision).toBe(revBefore);
       chmodSync(h.file, 0o600);
     }
-
     // Global mode lowered to observe -> pending assist proposals become superseded
     h.settingsService.update({
       revision: h.state.revision,
@@ -559,7 +522,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         choice: 'accept',
       }),
     ).toThrowError(expect.objectContaining({ status: 409 }));
-
     // Revoke ws-a live -> hidden from list(), 403 on workspaceId filter, 404 on get/decide
     h.state.visible.delete('ws-a');
     expect(h.service.list().items.map((p) => p.id)).toEqual([propB.id]);
@@ -576,7 +538,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 404 }));
   });
-
   it('tightens policy whose mode exceeds lowered global mode down to global mode', async () => {
     const h = createHarness({
       initialSettings: makeSettings({
@@ -585,7 +546,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     });
     h.addEpisodes(2, { ...rejectCi, policyIds: ['p-higher'] });
-
     const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(mined.created).toHaveLength(1);
     expect(mined.created[0]!.kind).toBe('tighten_policy');
@@ -627,5 +587,61 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         }),
       ).toThrowError(expect.objectContaining({ status: 403 }));
     }
+    const combo = makeSettings({
+      mode: 'automatic',
+      policies: [
+        { ...target, mode: 'automatic', instructions: 'one' },
+        { ...target, id: 'r', prSignals: ['behind'], instructions: 'two' },
+        { ...target, id: 'e', prSignals: ['failingCi'] },
+      ],
+    });
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'tighten_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: { ...combo.policies[0]!, prSignals: ['conflict'] },
+        currentSettings: combo,
+        isWorkspaceVisible: () => true,
+        targetPolicy: combo.policies[0],
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+  });
+  it('supersedes stale update proposals when another update changes the same target', async () => {
+    const original = makePolicy({ prSignals: ['failingCi'] });
+    const h = createHarness({
+      initialSettings: makeSettings({ policies: [original] }),
+    });
+    const signals = ['changesRequested', 'conflict'] as const;
+    for (const [i, prSignal] of signals.entries())
+      h.addEpisodes(
+        3,
+        {
+          ...rejectCi,
+          prSignals: [prSignal],
+          proposedMode: 'assist',
+          humanAction: 'accept',
+        },
+        1_000 + i * 10_000,
+      );
+    const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
+    expect(mined.created).toHaveLength(2);
+    expect(mined.created.every((p) => p.kind === 'update_policy')).toBe(true);
+    const [first, second] = mined.created;
+    const accepted = h.service.decide(first!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    const updatedSignals =
+      accepted.settingsView!.settings.policies[0]!.prSignals;
+    expect(updatedSignals).toContain('failingCi');
+    expect(() =>
+      h.service.decide(second!.id, {
+        choice: 'accept',
+        settingsRevision: accepted.settingsView!.revision,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 409 }));
+    expect(h.service.get(second!.id).status).toBe('superseded');
+    expect(h.service.get(first!.id).status).toBe('accepted');
+    expect(h.state.settings.policies[0]!.prSignals).toEqual(updatedSignals);
   });
 });
