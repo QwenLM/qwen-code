@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   cleanupMounted,
@@ -998,6 +998,83 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
         '0 matching settings',
       );
       expect(section?.textContent).toContain('No settings match');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps a running Codex diagnostics probe mounted when search clears', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
+    try {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let mounts = 0;
+      function StatefulProbe() {
+        const [status, setStatus] = useState<'idle' | 'busy' | 'done'>('idle');
+        useEffect(() => {
+          mounts += 1;
+        }, []);
+        return (
+          <div>
+            <span data-testid="codex-probe-state">{status}</span>
+            <button
+              type="button"
+              disabled={status === 'busy'}
+              onClick={() => {
+                setStatus('busy');
+                void pending.then(() => setStatus('done'));
+              }}
+            >
+              Test connection
+            </button>
+          </div>
+        );
+      }
+      const container = renderPanel(
+        makeState(multiCategorySettings(), vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          codexDiagnostics: <StatefulProbe />,
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      setSearchValue(container, 'Codex CLI');
+      const probeButton = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((el) => el.textContent === 'Test connection')!;
+      const probeState = () =>
+        container.querySelector('[data-testid="codex-probe-state"]')
+          ?.textContent;
+
+      expect(probeState()).toBe('idle');
+      act(() => probeButton().click());
+      expect(probeState()).toBe('busy');
+      setSearchValue(container, '');
+      expect(probeState()).toBe('busy');
+      expect(probeButton().disabled).toBe(true);
+      expect(mounts).toBe(1);
+
+      await act(async () => {
+        finish();
+        await pending;
+        await Promise.resolve();
+      });
+      expect(probeState()).toBe('done');
+      expect(probeButton().disabled).toBe(false);
+      expect(mounts).toBe(1);
     } finally {
       vi.unstubAllGlobals();
     }

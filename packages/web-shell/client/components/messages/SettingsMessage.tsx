@@ -717,6 +717,9 @@ export function SettingsMessage({
     activeGroup?.id !== 'Connections' && !showArchivedSessions;
   const showFilterToolbar =
     Boolean(activeGroup) && showScopeTabs && !showInitialLoading;
+  const showFilteredResults = Boolean(
+    activeGroup && isFiltering && showFilterToolbar,
+  );
 
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
@@ -768,6 +771,9 @@ export function SettingsMessage({
     normalizedQuery.length > 0 &&
     matchesCodexDiagnosticsQuery(normalizedQuery, t);
   const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const showCodexCard =
+    Boolean(codexDiagnostics) &&
+    (showFilteredResults ? codexSearchMatch : showCodex);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
     showCodex ||
@@ -913,8 +919,8 @@ export function SettingsMessage({
                 </EmptyHeader>
               </Empty>
             )}
-            {activeGroup && isFiltering && showFilterToolbar && (
-              <div className="mx-auto w-full max-w-5xl space-y-4">
+            {showFilteredResults && (
+              <div className="mx-auto mb-4 w-full max-w-5xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
@@ -934,6 +940,17 @@ export function SettingsMessage({
                     {t('settings.search.clearFilters')}
                   </Button>
                 </div>
+              </div>
+            )}
+            {activeGroup && showCodexCard && codexDiagnostics && (
+              <div className="mx-auto mb-4 w-full max-w-5xl">
+                <Card>
+                  <CardContent className="p-4">{codexDiagnostics}</CardContent>
+                </Card>
+              </div>
+            )}
+            {showFilteredResults && (
+              <div className="mx-auto w-full max-w-5xl space-y-4">
                 {filteredCategories.length === 0 && !codexSearchMatch ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
@@ -967,73 +984,56 @@ export function SettingsMessage({
                     </EmptyContent>
                   </Empty>
                 ) : (
-                  <>
-                    {filteredCategories.map((group) => {
-                      const rowItems = group.items.filter(
-                        (item) => item.type !== 'model-management',
-                      );
-                      const hasModelMgmt =
-                        rowItems.length !== group.items.length;
-                      return (
-                        <div key={group.id} className="space-y-4">
-                          {hasModelMgmt && modelManagementSectionProps && (
-                            <ModelManagementSection
-                              {...modelManagementSectionProps}
-                              workspaceSettings={
-                                modelManagementSectionProps.workspaceSettings ??
-                                settingsState.settings
-                              }
-                              defaults={modelDefaults.defaultsState}
-                              defaultsController={modelDefaults.controller}
-                              externalQuery={
-                                modelDefaults.filterMatch?.kind === 'model'
-                                  ? searchQuery
-                                  : undefined
-                              }
-                              modifiedOnly={modifiedOnly}
-                            />
-                          )}
-                          {rowItems.length > 0 && (
-                            <Card>
-                              <CardHeader>
-                                <CardTitle className="flex items-center gap-2">
-                                  <CategoryIcon category={group.id} />
-                                  <span>{group.label}</span>
-                                  <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                                    {rowItems.length}
-                                  </span>
-                                </CardTitle>
-                              </CardHeader>
-                              <CardContent className="-mb-(--card-spacing) p-0">
-                                <FieldGroup className="gap-0">
-                                  {rowItems.map(renderRow)}
-                                </FieldGroup>
-                              </CardContent>
-                            </Card>
-                          )}
-                        </div>
-                      );
-                    })}
-                    {codexSearchMatch && (
-                      <Card>
-                        <CardContent className="p-4">
-                          {codexDiagnostics}
-                        </CardContent>
-                      </Card>
-                    )}
-                  </>
+                  filteredCategories.map((group) => {
+                    const rowItems = group.items.filter(
+                      (item) => item.type !== 'model-management',
+                    );
+                    const hasModelMgmt = rowItems.length !== group.items.length;
+                    return (
+                      <div key={group.id} className="space-y-4">
+                        {hasModelMgmt && modelManagementSectionProps && (
+                          <ModelManagementSection
+                            {...modelManagementSectionProps}
+                            workspaceSettings={
+                              modelManagementSectionProps.workspaceSettings ??
+                              settingsState.settings
+                            }
+                            defaults={modelDefaults.defaultsState}
+                            defaultsController={modelDefaults.controller}
+                            externalQuery={
+                              modelDefaults.filterMatch?.kind === 'model'
+                                ? searchQuery
+                                : undefined
+                            }
+                            modifiedOnly={modifiedOnly}
+                          />
+                        )}
+                        {rowItems.length > 0 && (
+                          <Card>
+                            <CardHeader>
+                              <CardTitle className="flex items-center gap-2">
+                                <CategoryIcon category={group.id} />
+                                <span>{group.label}</span>
+                                <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                                  {rowItems.length}
+                                </span>
+                              </CardTitle>
+                            </CardHeader>
+                            <CardContent className="-mb-(--card-spacing) p-0">
+                              <FieldGroup className="gap-0">
+                                {rowItems.map(renderRow)}
+                              </FieldGroup>
+                            </CardContent>
+                          </Card>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             )}
-            {activeGroup && (!isFiltering || !showFilterToolbar) && (
+            {activeGroup && !showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl">
-                {showCodex && codexDiagnostics && (
-                  <Card className="mb-4">
-                    <CardContent className="p-4">
-                      {codexDiagnostics}
-                    </CardContent>
-                  </Card>
-                )}
                 {showModelManagement && modelManagementSectionProps && (
                   <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
                     <ModelManagementSection
