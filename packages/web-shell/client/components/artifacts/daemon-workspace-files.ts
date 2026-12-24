@@ -70,25 +70,22 @@ export function reconcileDaemonFilesTabs<
   tabs: readonly T[],
   scope: { id: string; workspaceCwd: string; workspaceId?: string },
 ): { tabs: T[]; staleIds: string[] } {
-  const stale = tabs.filter(
-    (tab) =>
-      tab.kind === 'files' &&
-      tab.id !== scope.id &&
-      tab.workspaceCwd === scope.workspaceCwd &&
-      tab.workspaceId === scope.workspaceId,
-  );
+  const localId =
+    scope.workspaceId !== undefined ? `files:${scope.workspaceId}` : undefined;
+  const matchesScope = (tab: T) =>
+    tab.kind === 'files' &&
+    tab.id !== scope.id &&
+    tab.workspaceCwd === scope.workspaceCwd &&
+    tab.workspaceId === scope.workspaceId &&
+    (tab.id === localId || tab.id.startsWith('files:['));
+  const stale = tabs.filter(matchesScope);
   if (stale.length === 0) return { tabs: [...tabs], staleIds: [] };
   let assigned = tabs.some(
     (tab) => tab.kind === 'files' && tab.id === scope.id,
   );
   const next: T[] = [];
   for (const tab of tabs) {
-    if (
-      tab.kind !== 'files' ||
-      tab.id === scope.id ||
-      tab.workspaceCwd !== scope.workspaceCwd ||
-      tab.workspaceId !== scope.workspaceId
-    ) {
+    if (!matchesScope(tab)) {
       next.push(tab);
       continue;
     }

@@ -96,6 +96,11 @@ describe('daemon workspace Files', () => {
       tabs: [active, other],
       staleIds: [stale.id],
     });
+    const custom = { ...active, id: 'files:stored' };
+    expect(reconcileDaemonFilesTabs([custom], active)).toEqual({
+      tabs: [custom],
+      staleIds: [],
+    });
   });
 
   it('keeps legacy daemons readable without edit and stabilizes worktree paths', async () => {

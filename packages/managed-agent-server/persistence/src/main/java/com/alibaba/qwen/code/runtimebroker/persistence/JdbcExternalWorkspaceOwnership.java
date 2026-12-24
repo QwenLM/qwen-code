@@ -26,10 +26,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /** EXTERNAL physical ownership under the caller's transaction; never contacts a worker. */
 public final class JdbcExternalWorkspaceOwnership {
@@ -649,6 +654,25 @@ public final class JdbcExternalWorkspaceOwnership {
                         String.class, binding.getTenantId(), binding.getStorageId())
                 .stream()
                 .anyMatch(kind -> Set.of("EXTERNAL", "EPHEMERAL").contains(kind));
+    }
+
+    public static Set<String> externalStorageIds(JdbcTemplate jdbc,
+            String tenantId, Collection<String> storageIds) {
+        Set<String> distinct = storageIds.stream().filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (tenantId == null || distinct.isEmpty()) {
+            return Set.of();
+        }
+        String placeholders = String.join(", ",
+                Collections.nCopies(distinct.size(), "?"));
+        List<Object> arguments = new ArrayList<>(distinct.size() + 1);
+        arguments.add(tenantId);
+        arguments.addAll(distinct);
+        return Set.copyOf(jdbc.queryForList(
+                "SELECT storage_id FROM ma_storage WHERE tenant_id = ?"
+                        + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
+                        + " AND storage_id IN (" + placeholders + ")",
+                String.class, arguments.toArray()));
     }
 
     private static void requireStopped(Connection connection, RuntimeBindingRecord current,

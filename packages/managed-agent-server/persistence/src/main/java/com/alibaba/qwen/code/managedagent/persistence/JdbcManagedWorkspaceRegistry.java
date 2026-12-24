@@ -130,6 +130,13 @@ public class JdbcManagedWorkspaceRegistry
         return JdbcExternalWorkspaceOwnership.externalStorage(jdbc, binding);
     }
 
+    @Override
+    public Set<String> externalStorageIds(String tenantId,
+            Collection<String> storageIds) {
+        return JdbcExternalWorkspaceOwnership.externalStorageIds(jdbc,
+                tenantId, storageIds);
+    }
+
     public boolean externalFilesAllowed(ContextBinding binding) {
         return externalFilesAvailable() && externalBindingCurrent(binding, WorkspaceToolProfiles.EXTERNAL_FILES);
     }
