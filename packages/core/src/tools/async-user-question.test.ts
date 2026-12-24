@@ -132,7 +132,12 @@ describe('asynchronous questions', () => {
     const waited = await registry.getTool(wait)!.build({}).execute(signal);
     expect(waited.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);
     expect(waited.llmContent).toContain('Do not call this tool again');
-    expect(waited.llmContent).toContain('end your turn');
+    expect(waited.llmContent).toContain(
+      'end your turn and wait only if a completion notification will reach this session or a follow-up is already scheduled',
+    );
+    expect(waited.llmContent).toContain(
+      'Otherwise, arrange a follow-up before ending your turn',
+    );
 
     const asked = await registry.getTool(ask)!.build(params).execute(signal);
     expect(asked.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);

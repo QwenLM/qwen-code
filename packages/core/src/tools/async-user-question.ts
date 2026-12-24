@@ -47,7 +47,7 @@ class UserInputInvocation<
       const message =
         'questions' in this.params
           ? 'Asynchronous questions are unavailable in this turn.'
-          : 'No reply can arrive in this turn, so there is nothing to wait for. Do not call this tool again. To wait for background work, end your turn; its notification starts a new one.';
+          : 'No reply can arrive in this turn. Do not call this tool again. For background work, end your turn and wait only if a completion notification will reach this session or a follow-up is already scheduled. Otherwise, arrange a follow-up before ending your turn.';
       return {
         llmContent: message,
         returnDisplay: message,
