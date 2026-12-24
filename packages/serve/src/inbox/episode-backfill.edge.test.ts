@@ -414,6 +414,37 @@ describe('episode-backfill edge cases', () => {
             },
           ],
         },
+        {
+          case: {
+            id: 'case-cleared',
+            correlationKey: JSON.stringify([
+              'ws-a',
+              'pr',
+              'github.com/org/repo-a',
+              503,
+            ]),
+            workspaceId: 'ws-a',
+            policyIds: [],
+            state: 'pending',
+            title: 'PR #503 cleared',
+            updatedAt: nowMs - dayMs,
+          },
+          history: [
+            {
+              at: nowMs - 2 * dayMs,
+              state: 'pending',
+              reason: 'redirect',
+              decisionId: 'dec-cleared',
+            },
+            {
+              at: nowMs - dayMs,
+              state: 'pending',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-cleared',
+            },
+          ],
+          feedback: [],
+        },
       ]),
       { mode: 0o600 },
     );
@@ -463,6 +494,7 @@ describe('episode-backfill edge cases', () => {
     expect(items.some((e) => e.outcome === 'readonly_diagnosis_ready')).toBe(
       false,
     );
+    expect(items.some((e) => e.caseId === 'case-cleared')).toBe(false);
   });
 
   it('ignores audit and case files that are not private', async () => {
