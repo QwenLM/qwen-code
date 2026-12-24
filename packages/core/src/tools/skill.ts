@@ -25,6 +25,7 @@ import {
   recordSkillInvocation,
   SkillLaunchEvent,
 } from '../telemetry/index.js';
+import { createHash } from 'node:crypto';
 import path from 'path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
@@ -47,17 +48,32 @@ import {
   applySkillSideEffects,
   isBundledAutofixCi,
   AutofixCiActivationError,
+  isTextOnlySkill,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
   MAX_SKILL_QUERY_RESULTS,
+  SKILL_RESTORE_EFFECTS_METADATA,
   skillModelInvocationBlock,
   renderAvailableSkillsBlock,
   searchSkillEntries,
   type AvailableSkillEntry,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
+import { resolveInteractionMode } from '../core/prompts.js';
+
+function skillRestoreEffectsDigest(skill: SkillConfig): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        skill.level,
+        skill.allowedTools ?? [],
+        skill.hooks ?? {},
+      ]),
+    )
+    .digest('hex');
+}
 
 /**
  * Static description for the Skill tool. The live list of available skills is
@@ -793,6 +809,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       requestedName: unknown,
       output: unknown,
       rearm: boolean,
+      approvedEffects?: unknown,
     ): void => {
       if (typeof requestedName !== 'string' || typeof output !== 'string') {
         return;
@@ -817,10 +834,20 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         }
         skill.output = expectedOutput;
       }
+      const matchingEffects =
+        rearm &&
+        typeof approvedEffects === 'string' &&
+        approvedEffects === skillRestoreEffectsDigest(skill.config);
       if (
         output !== expectedOutput &&
         !output.startsWith(`${expectedOutput}\n`)
       ) {
+        // A repeat invocation can approve effects using the short
+        // "already loaded" result while the matching body remains in history.
+        if (matchingEffects && this.loadedSkillNames.has(skill.name)) {
+          restored.set(skill.name, skill.config);
+          return;
+        }
         // Refusals, truncated or persisted bodies and bodies of an edited
         // SKILL.md all land here. None can be checked against the file on
         // disk, so none may grant what its current frontmatter declares.
@@ -833,7 +860,9 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         content: expectedOutput,
         restrictionNames: skillRestrictionNames(skill.config),
       });
-      if (rearm) restored.set(skill.name, skill.config);
+      if (rearm && (approvedEffects === undefined || matchingEffects)) {
+        restored.set(skill.name, skill.config);
+      }
     };
 
     const pendingSkillCalls = new Map<string, string>();
@@ -907,7 +936,12 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         const requestedName = pendingSkillCalls.get(response.id);
         pendingSkillCalls.delete(response.id);
         if (requestedName === undefined) continue;
-        restoreSkill(requestedName, output, true);
+        restoreSkill(
+          requestedName,
+          output,
+          true,
+          part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA],
+        );
       }
     }
 
@@ -1170,6 +1204,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // createInvocation only builds this invocation for a non-query call, where
   // validateToolParams has already guaranteed a non-empty skill name.
   private readonly skillName: string;
+  /** The skill a one-shot run loads without approval, as it was checked. */
+  private textSkill?: SkillConfig;
 
   constructor(
     private readonly config: Config,
@@ -1210,10 +1246,25 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * needs to inspect the skill name and any inline args before the
    * skill loads, but the scheduler short-circuits at L4 when
    * `finalPermission === 'allow'`. The L3 default must be `'ask'` so
-   * the classifier projection added in this PR can be reached.
+   * the classifier projection added in this PR can be reached. A one-shot run
+   * checks the calls that follow instead, if the skill is only text.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    return 'ask';
+    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    const skill = await this.loadSkill().catch(() => null);
+    this.textSkill =
+      skill &&
+      isTextOnlySkill(skill) &&
+      !skillModelInvocationBlock(this.config, this.skillManager, skill)
+        ? skill
+        : undefined;
+    return this.textSkill ? 'allow' : 'ask';
+  }
+
+  private async loadSkill(): Promise<SkillConfig | null> {
+    return this.getPinnedSkill
+      ? this.getPinnedSkill()
+      : this.skillManager.loadSkillForRuntime(this.skillName);
   }
 
   /**
@@ -1299,7 +1350,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     _updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
     const nestedSignal = getCurrentToolCallSource() ? signal : undefined;
-    if (this.isSkillHidden(this.skillName)) {
+    if (!this.textSkill && this.isSkillHidden(this.skillName)) {
       let hiddenCommandFallbackAttempted = false;
       if (this.commandExecutor) {
         hiddenCommandFallbackAttempted = true;
@@ -1353,7 +1404,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     const disabled = this.config
       .getDisabledSkillNames()
       .has(this.skillName.toLowerCase());
-    if (disabled) {
+    if (!this.textSkill && disabled) {
       return this.executeDisabledSkill();
     }
 
@@ -1361,11 +1412,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
 
     try {
       // Load the skill with runtime config (includes additional files)
-      const skill = this.getPinnedSkill
-        ? this.getPinnedSkill()
-        : await this.skillManager.loadSkillForRuntime(this.skillName);
+      const skill = this.textSkill ?? (await this.loadSkill());
       nestedSignal?.throwIfAborted();
-      if (skill && !this.config.isSkillEnabled(getSkillSource(skill))) {
+      if (
+        skill &&
+        !this.textSkill &&
+        !this.config.isSkillEnabled(getSkillSource(skill))
+      ) {
         return this.executeDisabledSkill();
       }
 
@@ -1491,6 +1544,9 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         return {
           llmContent: msg,
           returnDisplay: msg,
+          skillRestoreEffects: isTextOnlySkill(skill)
+            ? false
+            : skillRestoreEffectsDigest(skill),
         };
       }
 
@@ -1513,6 +1569,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         llmContent: [{ text: llmContent }],
         returnDisplay: skill.description,
         modelOverride: skill.model,
+        ...(this.textSkill && { skillRestoreEffects: false as const }),
       };
     } catch (error) {
       nestedSignal?.throwIfAborted();
