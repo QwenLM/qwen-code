@@ -48,7 +48,7 @@ export function useCollapsedDictation(
       !core.hasInput() &&
       !core.submitBlocked &&
       !core.submitPreparing &&
-      !/^[!/]/.test(text);
+      !/^\s*[!/]/.test(text);
     // Never replace a hidden selection or focus the touch keyboard.
     const separator = draft && !/\s$/.test(draft) ? ' ' : '';
     core.setText(`${draft}${separator}${text} `);
