@@ -122,7 +122,7 @@ import {
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
 import { resolveInteractionMode } from '../../core/prompts.js';
-import { checkOneShotLaunch } from './one-shot-launch.js';
+import { checkLaunch } from './launch-check.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
 import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
@@ -1714,7 +1714,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private callId?: string;
   private executionBackend?: 'container';
   private attributedDurationMs?: number;
-  private checkedLaunch?: ReturnType<typeof checkOneShotLaunch>;
+  /** What the permission check read, so that this runs. */
+  private checkedLaunch?: ReturnType<typeof checkLaunch>;
 
   constructor(
     private readonly config: Config,
@@ -2030,12 +2031,26 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
     if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
-    this.checkedLaunch = checkOneShotLaunch(
+    return (await this.launchEffects()).length ? 'ask' : 'allow';
+  }
+
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const effects = await this.launchEffects();
+    if (details.type === 'info' && effects.length) {
+      details.autoEditAsks = true;
+      details.prompt += `\n\n${effects.join(' ')}`;
+    }
+    return details;
+  }
+
+  private launchEffects(): Promise<string[]> {
+    this.checkedLaunch ??= checkLaunch(
       this.params,
       this.getLaunchTeam(),
       this.subagentManager,
     );
-    return this.checkedLaunch.permission;
+    return this.checkedLaunch.effects;
   }
 
   /**
@@ -2807,7 +2822,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     // sub-agent's `name` falls through to the normal path.
     const team = this.getLaunchTeam();
     if (this.checkedLaunch && this.checkedLaunch.team !== team) {
-      return this.buildTeamChangedResult();
+      // Another team can select another definition, so check that one.
+      this.checkedLaunch = undefined;
+      if ((await this.launchEffects()).length) {
+        return this.buildTeamChangedResult();
+      }
     }
     if (team && this.params.name) {
       if (this.params.model !== undefined) {

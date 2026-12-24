@@ -30,7 +30,7 @@ function makeTeam() {
   return { manager, spawnTeammate };
 }
 
-async function setup() {
+async function setup(overrides: Partial<Config> = {}) {
   const loadSubagent = vi
     .fn<SubagentManager['loadSubagent']>()
     .mockResolvedValue(definition);
@@ -55,6 +55,7 @@ async function setup() {
     isInteractive: () => false,
     isAgentTeamEnabled: () => true,
     isTodoWriteEnabled: () => false,
+    ...overrides,
   } as unknown as Config;
   const tool = new AgentTool(config);
   await tool.refreshSubagents();
@@ -67,6 +68,61 @@ async function setup() {
     });
   return { build, createAgentHeadless, getTeamManager, loadSubagent, tool };
 }
+
+describe('AgentTool launch approvals with somebody to answer', () => {
+  const confirm = async (
+    extra: Partial<SubagentConfig> | null,
+    params: Partial<AgentParams> = {},
+  ) => {
+    const context = await setup({ isInteractive: () => true });
+    context.loadSubagent.mockResolvedValue(
+      extra && { ...definition, ...extra },
+    );
+    const invocation = context.build(params);
+    expect(await invocation.getDefaultPermission()).toBe('ask');
+    const details = await invocation.getConfirmationDetails(
+      new AbortController().signal,
+    );
+    return { ...context, invocation, details };
+  };
+
+  it.each<[string, Partial<SubagentConfig>, Partial<AgentParams>]>([
+    ['This agent starts an external executor.', { executor }, {}],
+    ['This agent starts MCP servers.', { mcpServers: { db: {} } }, {}],
+    ['This agent starts hooks.', { hooks: { PreToolUse: [] } }, {}],
+    [
+      'This agent starts an external executor, hooks. It creates a Git worktree.',
+      { executor, hooks: { Stop: [] } },
+      { isolation: 'worktree' },
+    ],
+    ['It works in the Git worktree `review`.', {}, { working_dir: 'review' }],
+  ])('tells the user: %s', async (text, extra, params) => {
+    expect((await confirm(extra, params)).details).toMatchObject({
+      type: 'info',
+      prompt: `Search files\n\n${text}`,
+      autoEditAsks: true,
+    });
+  });
+
+  it.each<[string, Partial<SubagentConfig>, Partial<AgentParams>]>([
+    ['a plain agent', {}, {}],
+    ['a fork', { executor }, { subagent_type: 'fork' }],
+  ])('confirms %s as before', async (_name, extra, params) => {
+    const { details } = await confirm(extra, params);
+    expect(details).toMatchObject({ type: 'info', prompt: 'Search files' });
+    expect(details).not.toHaveProperty('autoEditAsks');
+  });
+
+  it('runs the definition it confirmed, not a later one', async () => {
+    const { createAgentHeadless, details, invocation, loadSubagent } =
+      await confirm(null, { run_in_background: false });
+    expect(details).not.toHaveProperty('autoEditAsks');
+    loadSubagent.mockResolvedValue({ ...definition, executor });
+    const result = await invocation.execute(new AbortController().signal);
+    expect(partToString(result.llmContent)).toContain('not found');
+    expect(createAgentHeadless).not.toHaveBeenCalled();
+  });
+});
 
 describe('AgentTool one-shot launch approvals', () => {
   it.each<[string, Partial<SubagentConfig>, 'allow' | 'ask']>([
@@ -144,29 +200,57 @@ describe('AgentTool one-shot launch approvals', () => {
     },
   );
 
-  it.each([
-    ['appears', false, true],
-    ['is removed', true, false],
-    ['is replaced', true, true],
-  ] as const)(
-    'rejects a launch when the team %s after the permission check',
-    async (_change, hadTeam, hasTeam) => {
-      const { build, createAgentHeadless, getTeamManager } = await setup();
+  describe('when the team changes after the permission check', () => {
+    const launch = async (
+      hadTeam: boolean,
+      hasTeam: boolean,
+      extra: Partial<SubagentConfig>,
+      params: Partial<AgentParams>,
+    ) => {
+      const context = await setup();
+      const { build, getTeamManager, loadSubagent } = context;
       const before = makeTeam();
       const after = makeTeam();
+      const agentDefinition = { ...definition, ...extra };
+      loadSubagent.mockResolvedValue(agentDefinition);
       getTeamManager.mockReturnValue(hadTeam ? before.manager : null);
-      const invocation = build({ name: 'reviewer', subagent_type: 'fork' });
-      expect(await invocation.getDefaultPermission()).toBe('allow');
+      const invocation = build({ name: 'reviewer', ...params });
+      await invocation.getDefaultPermission();
       getTeamManager.mockReturnValue(hasTeam ? after.manager : null);
-
       const result = await invocation.execute(new AbortController().signal);
-
-      expect(result.error?.message).toMatch(/team.*changed/i);
       expect(before.spawnTeammate).not.toHaveBeenCalled();
-      expect(after.spawnTeammate).not.toHaveBeenCalled();
-      expect(createAgentHeadless).not.toHaveBeenCalled();
-    },
-  );
+      return { ...context, after, agentDefinition, result };
+    };
+
+    it.each([
+      ['appears', false, true, 'fork'],
+      ['is removed', true, false, definition.name],
+      ['is replaced', true, true, 'fork'],
+    ] as const)(
+      'rejects an agent that starts programs if the team %s',
+      async (_change, hadTeam, hasTeam, subagent_type) => {
+        const { after, createAgentHeadless, result } = await launch(
+          hadTeam,
+          hasTeam,
+          { executor },
+          { subagent_type },
+        );
+        expect(result.error?.message).toMatch(/team.*changed/i);
+        expect(after.spawnTeammate).not.toHaveBeenCalled();
+        expect(createAgentHeadless).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([false, true])(
+      'starts a plain agent in the new team (had a team=%s)',
+      async (hadTeam) => {
+        const { after, agentDefinition } = await launch(hadTeam, true, {}, {});
+        expect(after.spawnTeammate).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ agentDefinition }),
+        );
+      },
+    );
+  });
 
   it.each<[string, Partial<AgentParams>]>([
     ['create a worktree', { isolation: 'worktree' }],

@@ -46,6 +46,7 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  canApplySkillSideEffects,
   isTextOnlySkill,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
@@ -1169,6 +1170,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // createInvocation only builds this invocation for a non-query call, where
   // validateToolParams has already guaranteed a non-empty skill name.
   private readonly skillName: string;
+  /** The skill the permission check read, so that this loads. */
+  private loadedSkill?: Promise<SkillConfig | null>;
   /** The skill a one-shot run loads without approval, as it was checked. */
   private textSkill?: SkillConfig;
 
@@ -1226,10 +1229,35 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     return this.textSkill ? 'allow' : 'ask';
   }
 
-  private async loadSkill(): Promise<SkillConfig | null> {
-    return this.getPinnedSkill
-      ? this.getPinnedSkill()
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const skill = await this.loadSkill().catch(() => null);
+    if (
+      details.type === 'info' &&
+      skill &&
+      skill.level !== 'bundled' &&
+      !isTextOnlySkill(skill) &&
+      canApplySkillSideEffects(skill, this.config)
+    ) {
+      const effects = [
+        ...(Object.keys(skill.hooks ?? {}).length ? ['runs hooks'] : []),
+        ...(skill.allowedTools?.length
+          ? [
+              `allows ${skill.allowedTools.map((rule) => `\`${rule}\``).join(', ')} for this session`,
+            ]
+          : []),
+      ];
+      details.autoEditAsks = true;
+      details.prompt += `\n\nThis skill ${effects.join(' and ')}.`;
+    }
+    return details;
+  }
+
+  private loadSkill(): Promise<SkillConfig | null> {
+    this.loadedSkill ??= this.getPinnedSkill
+      ? Promise.resolve(this.getPinnedSkill())
       : this.skillManager.loadSkillForRuntime(this.skillName);
+    return this.loadedSkill;
   }
 
   /**
