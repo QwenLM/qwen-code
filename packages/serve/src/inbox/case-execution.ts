@@ -226,26 +226,27 @@ async function readWorkspaceCheckout(rt: WorkspaceRuntime) {
     );
     const head = stdout.trim();
     if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head)) return undefined;
-    try {
-      await execFileAsync(
-        'git',
-        [
-          ...NO_EXEC_CONFIG,
-          'diff',
-          '--quiet',
-          '--no-ext-diff',
-          '--no-textconv',
-          'HEAD',
-          '--',
-        ],
-        options,
-      );
-      return { head, dirty: false };
-    } catch (error) {
-      if ((error as { code?: unknown }).code === 1)
-        return { head, dirty: true };
-      return undefined;
+    for (const args of [
+      [
+        'diff',
+        '--cached',
+        '--quiet',
+        '--no-ext-diff',
+        '--no-textconv',
+        'HEAD',
+        '--',
+      ],
+      ['diff', '--quiet', '--no-ext-diff', '--no-textconv', '--'],
+    ]) {
+      try {
+        await execFileAsync('git', [...NO_EXEC_CONFIG, ...args], options);
+      } catch (error) {
+        if ((error as { code?: unknown }).code === 1)
+          return { head, dirty: true };
+        return undefined;
+      }
     }
+    return { head, dirty: false };
   } catch {
     return undefined;
   }
@@ -372,16 +373,17 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       allowed,
     };
   }
-  function hold(c: InboxCase, reason: string) {
+  function hold(c: InboxCase, reason: string, manual = false) {
     if (store.get(c.id).case.revision === c.revision)
-      store.hold(c.id, c.revision, reason);
+      store.hold(c.id, c.revision, reason, manual);
   }
   const decide: InboxRunnerOptions['decide'] = async (
     row,
     revision,
     signal,
   ) => {
-    const before = store.get(row.key).case;
+    const detail = store.get(row.key);
+    const before = detail.case;
     if (
       before.revision !== row.revision ||
       before.workspaceId !== row.workspaceId ||
@@ -389,6 +391,27 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     )
       return;
     const beforeSnapshot = deps.snapshot(before);
+    const previousIntent = store.journal(before.id).intents.at(-1);
+    if (
+      before.state === 'pending' &&
+      previousIntent?.failure &&
+      detail.history.at(-1)?.reason === 'dispatch_failed'
+    ) {
+      const inspected =
+        beforeSnapshot &&
+        previousIntent.head &&
+        beforeSnapshot.head !== previousIntent.head
+          ? inspectCaseResult(
+              before,
+              beforeSnapshot,
+              store.journal(before.id).intents.flatMap((i) => i.threads ?? []),
+            )
+          : undefined;
+      if (!inspected?.current || !inspected.actionable) {
+        hold(before, 'dispatch_failed');
+        return;
+      }
+    }
     const c = store.analyze(before.id, before.revision, beforeSnapshot?.head);
     try {
       const { settings, journal, request, snapshot, result, archive, allowed } =
@@ -1002,7 +1025,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         latest.number !== snapshot.number
       )
         return;
-      hold(c, 'pr_closed_before_verification');
+      hold(c, 'pr_closed_before_verification', true);
       return;
     }
     const merged =
@@ -1048,7 +1071,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         JSON.stringify(current.evidence) !== JSON.stringify(result.evidence)
       )
         return;
-      hold(c, 'pr_merged_before_verification');
+      hold(c, 'pr_merged_before_verification', true);
       return;
     }
     const acceptable = (value: {

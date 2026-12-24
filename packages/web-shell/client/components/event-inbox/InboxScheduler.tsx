@@ -355,10 +355,12 @@ export function InboxScheduler({
     !!proposal &&
     (rejected || proposal.caseRevision === item.revision);
   const manualNotice =
-    !proposal &&
-    (lastReason === 'human_review' ||
-      lastReason === 'pr_ready_to_merge' ||
-      lastReason === 'pr_merged_cleanup');
+    item?.manual === true ||
+    lastReason === 'human_review' ||
+    lastReason === 'pr_ready_to_merge' ||
+    lastReason === 'pr_merged_cleanup' ||
+    lastReason === 'pr_merged_before_verification' ||
+    lastReason === 'pr_closed_before_verification';
   const diagnosisReady =
     item?.state === 'awaiting_user' &&
     !proposal &&

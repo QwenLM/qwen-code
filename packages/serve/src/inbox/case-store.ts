@@ -64,6 +64,7 @@ const item = z.strictObject({
   workspaceId: id,
   eventRefs: z.array(ref).min(1),
   sessionId: id.optional(),
+  manual: z.boolean().optional(),
   policyIds: z.array(id),
   state: caseState,
   title: z.string().max(512),
@@ -205,8 +206,13 @@ function unresolved(row: Entry) {
 }
 function manualNotice(row: Entry) {
   if (row.manual !== undefined) return row.manual;
-  if (row.case.decision) return false;
   const reason = row.history.at(-1)?.reason;
+  if (
+    reason === 'pr_merged_before_verification' ||
+    reason === 'pr_closed_before_verification'
+  )
+    return true;
+  if (row.case.decision) return false;
   return (
     reason === 'human_review' ||
     reason === 'pr_ready_to_merge' ||
@@ -278,6 +284,8 @@ export function createInboxCaseStore(deps: Dependencies) {
     c.state = state;
     c.updatedAt = at;
     c.revision++;
+    if (row.manual !== undefined) c.manual = row.manual;
+    else delete c.manual;
     row.history.push({ at, state, reason, decisionId });
     if (state !== 'ready') delete row.ready;
     return entry.parse(row);
@@ -725,7 +733,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (choice === 'redirect') clearPlan(row);
       return save(row, state, choice, decisionId);
     },
-    hold(caseId: string, expected: number, reason: string) {
+    hold(caseId: string, expected: number, reason: string, manual = false) {
       const row = edit(caseId, expected, [
         'ready',
         'analyzing',
@@ -733,8 +741,13 @@ export function createInboxCaseStore(deps: Dependencies) {
         'verifying',
         'pending',
       ]);
+      const decisionId = row.case.decision?.id;
       record(row, 'result', reason);
-      return save(row, 'awaiting_user', reason);
+      if (manual) {
+        row.manual = true;
+        clearPlan(row);
+      }
+      return save(row, 'awaiting_user', reason, decisionId);
     },
     replan(caseId: string, expected: number) {
       const row = edit(caseId, expected, ['verifying']);
@@ -809,6 +822,10 @@ export function createInboxCaseStore(deps: Dependencies) {
           ),
       );
       intent.failure = failure.parse(value);
+      if (row.case.state !== 'cancelled' && row.manual !== true && row.review) {
+        clearPlan(row);
+        return save(row, 'pending', 'dispatch_failed', intent.decisionId);
+      }
       return save(
         row,
         row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',

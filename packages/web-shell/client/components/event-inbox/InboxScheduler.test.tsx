@@ -1095,6 +1095,34 @@ describe('InboxScheduler', () => {
     },
   );
 
+  it.each([
+    ['manual failure', true, 'dispatch_failed', decision],
+    ['pr closed', false, 'pr_closed_before_verification', undefined],
+    ['pr merged', false, 'pr_merged_before_verification', undefined],
+  ] as const)(
+    'hides retry for manual final states (%s)',
+    async (_name, manual, reason, proposal) => {
+      const item = {
+        ...makeCase({
+          id: 'manual-final',
+          title: 'Manual final',
+          revision: 5,
+          decision: proposal,
+        }),
+        ...(manual ? { manual: true } : {}),
+      };
+      const { client } = makeClient([item], {
+        [item.id]: {
+          case: item,
+          history: [{ at: 1, state: 'awaiting_user', reason }],
+        },
+      });
+      renderScheduler(client);
+      await openCase('Manual final');
+      expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    },
+  );
+
   it.each(['success', 'conflict', 'lost'] as const)(
     'invalidates the prior proposal when detail reload fails after a %s decision',
     async (outcome) => {

@@ -532,13 +532,16 @@ async function setupExecution(
     ) => {
       eventKind = kind;
       eventRef = { id: 'ev-1', version };
-      store.ingest({
-        workspaceId: f.workspaceId,
-        source: { repository: 'github.com/org/repo', pr: 42 },
-        event: eventRef,
-        title: summary,
-        summary,
-      });
+      store.ingest(
+        {
+          workspaceId: f.workspaceId,
+          source: { repository: 'github.com/org/repo', pr: 42 },
+          event: eventRef,
+          title: summary,
+          summary,
+        },
+        kind === 'pr_attention' ? false : kind,
+      );
       return store.get(initial.id).case;
     },
     setChecks: (next: 'failed' | 'passed' | 'pending', changes = false) => {
@@ -977,6 +980,83 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.execution.work()).toEqual([]);
   });
 
+  it('replans a new head after an old diagnosis failure without retrying the failed head', async () => {
+    const gate = deferred<void>();
+    const ctx = await setupExecution({
+      terminal: 'error',
+      hangBeforeReply: gate,
+    });
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    const diag = planReply({
+      action: 'dispatch_playbook',
+      playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+    });
+    await ctx.runStep(ac.signal, diag, false);
+    const running = ctx.execution.execute(
+      ctx.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    await vi.waitFor(() => expect(ctx.calls).toHaveLength(1));
+    const headB = await ctx.commitWorkspace('B');
+    ctx.setHead(headB, 'v-b');
+    gate.resolve();
+    await running;
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('pending');
+    expect(after.history.at(-1)?.reason).toBe('dispatch_failed');
+    expect(after.case.decision).toBeUndefined();
+    await ctx.runStep(ac.signal, diag, false);
+    expect(ctx.workerPrompts).toHaveLength(1);
+    await ctx.execution.execute(
+      ctx.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    expect(ctx.calls).toHaveLength(2);
+    expect(ctx.workerPrompts[1]).toContain(headB);
+  });
+
+  it('keeps manual review protection when an old dispatch fails after a ready event', async () => {
+    const gate = deferred<void>();
+    const ctx = await setupExecution({
+      terminal: 'error',
+      hangBeforeReply: gate,
+    });
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+      false,
+    );
+    const running = ctx.execution.execute(
+      ctx.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    await vi.waitFor(() => expect(ctx.calls).toHaveLength(1));
+    ctx.transitionEvent('pr_ready_to_merge', 'v-ready', 'PR ready');
+    gate.resolve();
+    await running;
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case).toMatchObject({ state: 'awaiting_user', manual: true });
+    expect(after.history.at(-1)?.reason).toBe('dispatch_failed');
+    expect(() =>
+      ctx.store.decide(after.case.id, {
+        revision: after.case.revision,
+        choice: 'retry',
+      }),
+    ).toThrow('409');
+  });
+
   it('settles a pending-checks PR when an actionable review signal remains and the proof is valid', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();
@@ -1066,16 +1146,19 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
       action: 'dispatch_playbook',
       playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
     });
-    for (const staged of [false, true]) {
+    for (const mode of ['unstaged', 'staged', 'cancelled', 'added'] as const) {
       const ctx = await setupExecution();
       await ctx.runCreate(ac.signal);
       await ctx.runStep(ac.signal, diag, false);
-      await writeFile(join(ctx.f.ws, 'state.txt'), 'LOCAL_ONLY');
-      if (staged) {
-        execFileSync('git', ['add', 'state.txt'], {
-          cwd: ctx.f.ws,
-          stdio: 'pipe',
-        });
+      if (mode === 'unstaged')
+        await writeFile(join(ctx.f.ws, 'state.txt'), 'LOCAL_ONLY');
+      else {
+        const file = mode === 'added' ? 'staged.txt' : 'state.txt';
+        await writeFile(join(ctx.f.ws, file), 'LOCAL_ONLY');
+        execFileSync('git', ['add', file], { cwd: ctx.f.ws, stdio: 'pipe' });
+        if (mode === 'cancelled')
+          await writeFile(join(ctx.f.ws, 'state.txt'), 'A');
+        if (mode === 'added') await rm(join(ctx.f.ws, file), { force: true });
       }
       await ctx.execution.execute(
         ctx.execution.work()[0]!,
@@ -1194,8 +1277,15 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     ctx.transitionEvent('pr_merged_cleanup', 'v-merged', 'PR #42 merged');
     await ctx.execution.reconcile(ctx.initial.id);
     const after = ctx.store.get(ctx.initial.id);
-    expect(after.case.state).toBe('awaiting_user');
+    expect(after.case).toMatchObject({ state: 'awaiting_user', manual: true });
+    expect(after.case.decision).toBeUndefined();
     expect(after.history.at(-1)?.reason).toBe('pr_merged_before_verification');
+    expect(() =>
+      ctx.store.decide(after.case.id, {
+        revision: after.case.revision,
+        choice: 'retry',
+      }),
+    ).toThrow('409');
     expect(after.case.summary).toBe('PR #42 merged');
     expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
     expect(ctx.execution.work()).toEqual([]);
@@ -1227,8 +1317,15 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     ctx.setClosed();
     await ctx.execution.reconcile(ctx.initial.id);
     const after = ctx.store.get(ctx.initial.id);
-    expect(after.case.state).toBe('awaiting_user');
+    expect(after.case).toMatchObject({ state: 'awaiting_user', manual: true });
+    expect(after.case.decision).toBeUndefined();
     expect(after.history.at(-1)?.reason).toBe('pr_closed_before_verification');
+    expect(() =>
+      ctx.store.decide(after.case.id, {
+        revision: after.case.revision,
+        choice: 'retry',
+      }),
+    ).toThrow('409');
     expect(after.case.summary).toBe('CI failed on unit tests');
     expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
     expect(ctx.execution.work()).toEqual([]);
