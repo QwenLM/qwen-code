@@ -10,10 +10,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { DEFAULT_SESSION_BATCH_CONCURRENCY } from './bounded-batch.js';
+import { SessionArchivingError } from '../acp-session-bridge.js';
 import {
   archiveDaemonSessions,
   DaemonDrainingError,
+  DEFAULT_SESSION_BATCH_CONCURRENCY,
   deleteDaemonSessions,
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
@@ -69,6 +70,16 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+async function expectSettledImmediately(promise: Promise<void>): Promise<void> {
+  const outcome = await Promise.race([
+    promise.then(() => 'settled' as const),
+    new Promise<'pending'>((resolve) => {
+      setImmediate(() => resolve('pending'));
+    }),
+  ]);
+  expect(outcome).toBe('settled');
 }
 
 describe('session-archive bounded batch concurrency', () => {
@@ -539,6 +550,161 @@ describe('session-archive bounded batch concurrency', () => {
     expect(unarchived.unarchived).toEqual(sessionIds);
   });
 
+  it('reserves coordinator exclusivity only for the first synchronous batch wave', async () => {
+    const sessionIds = Array.from({ length: 10 }, (_, index) =>
+      makeSessionId(800 + index),
+    );
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
+    const coordinator = new SessionArchiveCoordinator();
+    let releaseFirstFour!: () => void;
+    const firstFourGate = new Promise<void>((resolve) => {
+      releaseFirstFour = resolve;
+    });
+    let started = 0;
+    let resolveFourth!: () => void;
+    const fourthStarted = new Promise<void>((resolve) => {
+      resolveFourth = resolve;
+    });
+    const closeSession = vi.fn(async (sessionId: string) => {
+      const index = sessionIds.indexOf(sessionId);
+      if (index >= 0 && index < DEFAULT_SESSION_BATCH_CONCURRENCY) {
+        started += 1;
+        if (started === DEFAULT_SESSION_BATCH_CONCURRENCY) resolveFourth();
+        await firstFourGate;
+      }
+    });
+
+    const pending = archiveDaemonSessions({
+      sessionIds,
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession },
+      coordinator,
+    });
+
+    await fourthStarted;
+    await expect(
+      coordinator.runExclusiveMany([sessionIds[0]!], async () => 'first'),
+    ).rejects.toThrow(SessionArchivingError);
+    await expect(
+      coordinator.runExclusiveMany(
+        [sessionIds[sessionIds.length - 1]!],
+        async () => 'queued',
+      ),
+    ).resolves.toBe('queued');
+
+    releaseFirstFour();
+    const result = await pending;
+    expect(result.archived).toEqual(sessionIds);
+  });
+
+  it('keeps delete coordinator exclusivity narrowed to the first synchronous wave', async () => {
+    const sessionIds = Array.from({ length: 10 }, (_, index) =>
+      makeSessionId(900 + index),
+    );
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'active');
+    }
+    const coordinator = new SessionArchiveCoordinator();
+    let releaseFirstFour!: () => void;
+    const firstFourGate = new Promise<void>((resolve) => {
+      releaseFirstFour = resolve;
+    });
+    let started = 0;
+    let resolveFourth!: () => void;
+    const fourthStarted = new Promise<void>((resolve) => {
+      resolveFourth = resolve;
+    });
+    const closeSession = vi.fn(async (sessionId: string) => {
+      const index = sessionIds.indexOf(sessionId);
+      if (index >= 0 && index < DEFAULT_SESSION_BATCH_CONCURRENCY) {
+        started += 1;
+        if (started === DEFAULT_SESSION_BATCH_CONCURRENCY) resolveFourth();
+        await firstFourGate;
+      }
+    });
+
+    const pending = deleteDaemonSessions({
+      sessionIds,
+      service: new SessionService(workspaceDir),
+      bridge: {
+        closeSession,
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator,
+    });
+
+    await fourthStarted;
+    await expect(
+      coordinator.runExclusiveMany([sessionIds[0]!], async () => 'first'),
+    ).rejects.toThrow(SessionArchivingError);
+    await expect(
+      coordinator.runExclusiveMany(
+        [sessionIds[sessionIds.length - 1]!],
+        async () => 'queued',
+      ),
+    ).resolves.toBe('queued');
+
+    releaseFirstFour();
+    const result = await pending;
+    expect(result.removed).toEqual(sessionIds);
+  });
+
+  it('keeps unarchive coordinator exclusivity narrowed to the first synchronous wave', async () => {
+    const sessionIds = Array.from({ length: 10 }, (_, index) =>
+      makeSessionId(1000 + index),
+    );
+    for (const sessionId of sessionIds) {
+      writeSessionFile(workspaceDir, sessionId, 'archived');
+    }
+    const service = new SessionService(workspaceDir);
+    const originalGetLocation =
+      service.getMaintainableSessionLocation.bind(service);
+    const coordinator = new SessionArchiveCoordinator();
+    let releaseFirstFour!: () => void;
+    const firstFourGate = new Promise<void>((resolve) => {
+      releaseFirstFour = resolve;
+    });
+    let started = 0;
+    let resolveFourth!: () => void;
+    const fourthStarted = new Promise<void>((resolve) => {
+      resolveFourth = resolve;
+    });
+    vi.spyOn(service, 'getMaintainableSessionLocation').mockImplementation(
+      async (sessionId: string) => {
+        const index = sessionIds.indexOf(sessionId);
+        if (index >= 0 && index < DEFAULT_SESSION_BATCH_CONCURRENCY) {
+          started += 1;
+          if (started === DEFAULT_SESSION_BATCH_CONCURRENCY) resolveFourth();
+          await firstFourGate;
+        }
+        return await originalGetLocation(sessionId);
+      },
+    );
+
+    const pending = unarchiveDaemonSessions({
+      sessionIds,
+      service,
+      coordinator,
+    });
+
+    await fourthStarted;
+    await expect(
+      coordinator.runExclusiveMany([sessionIds[0]!], async () => 'first'),
+    ).rejects.toThrow(SessionArchivingError);
+    await expect(
+      coordinator.runExclusiveMany(
+        [sessionIds[sessionIds.length - 1]!],
+        async () => 'queued',
+      ),
+    ).resolves.toBe('queued');
+
+    releaseFirstFour();
+    const result = await pending;
+    expect(result.unarchived).toEqual(sessionIds);
+  });
+
   it('stops launching queued delete items after DaemonDrainingError while draining in-flight work', async () => {
     const sessionIds = Array.from({ length: 20 }, (_, index) =>
       makeSessionId(300 + index),
@@ -567,13 +733,14 @@ describe('session-archive bounded batch concurrency', () => {
     ).rejects.toThrow(DaemonDrainingError);
 
     expect(sealed).toBeDefined();
+    expect(
+      fs.existsSync(sessionPath(workspaceDir, sessionIds[0]!, 'active')),
+    ).toBe(false);
+    await expectSettledImmediately(sealed!);
     await sealed;
     expect(runExclusiveSpy).toHaveBeenCalledTimes(
       DEFAULT_SESSION_BATCH_CONCURRENCY,
     );
-    expect(
-      fs.existsSync(sessionPath(workspaceDir, sessionIds[0]!, 'active')),
-    ).toBe(false);
     for (const queuedId of sessionIds.slice(
       DEFAULT_SESSION_BATCH_CONCURRENCY,
     )) {
@@ -610,13 +777,14 @@ describe('session-archive bounded batch concurrency', () => {
     ).rejects.toThrow(DaemonDrainingError);
 
     expect(sealed).toBeDefined();
+    expect(
+      fs.existsSync(sessionPath(workspaceDir, sessionIds[0]!, 'archived')),
+    ).toBe(true);
+    await expectSettledImmediately(sealed!);
     await sealed;
     expect(runExclusiveSpy).toHaveBeenCalledTimes(
       DEFAULT_SESSION_BATCH_CONCURRENCY,
     );
-    expect(
-      fs.existsSync(sessionPath(workspaceDir, sessionIds[0]!, 'archived')),
-    ).toBe(true);
     for (const queuedId of sessionIds.slice(
       DEFAULT_SESSION_BATCH_CONCURRENCY,
     )) {
@@ -658,13 +826,14 @@ describe('session-archive bounded batch concurrency', () => {
     ).rejects.toThrow(DaemonDrainingError);
 
     expect(sealed).toBeDefined();
+    expect(
+      fs.existsSync(sessionPath(workspaceDir, sessionIds[0]!, 'active')),
+    ).toBe(true);
+    await expectSettledImmediately(sealed!);
     await sealed;
     expect(runExclusiveSpy).toHaveBeenCalledTimes(
       DEFAULT_SESSION_BATCH_CONCURRENCY,
     );
-    expect(
-      fs.existsSync(sessionPath(workspaceDir, sessionIds[0]!, 'active')),
-    ).toBe(true);
     for (const queuedId of sessionIds.slice(
       DEFAULT_SESSION_BATCH_CONCURRENCY,
     )) {

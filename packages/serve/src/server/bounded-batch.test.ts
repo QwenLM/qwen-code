@@ -5,11 +5,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_SESSION_BATCH_CONCURRENCY,
-  mapBounded,
-  mapSettledBounded,
-} from './bounded-batch.js';
+import { mapBounded, mapSettledBounded } from '../concurrency.js';
+import { DEFAULT_SESSION_BATCH_CONCURRENCY } from './session-archive.js';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -17,7 +14,7 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-describe('bounded-batch', () => {
+describe('bounded concurrency mappers', () => {
   it('exports a positive bounded default session batch concurrency', () => {
     expect(DEFAULT_SESSION_BATCH_CONCURRENCY).toBe(4);
   });

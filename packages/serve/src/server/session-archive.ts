@@ -69,11 +69,7 @@ import {
   triggerWorktreeRetentionSweep,
   triggerWorktreeRetentionSweepForCoordinator,
 } from './worktree-retention-scheduler.js';
-import {
-  DEFAULT_SESSION_BATCH_CONCURRENCY,
-  mapBounded,
-  mapSettledBounded,
-} from './bounded-batch.js';
+import { mapBounded, mapSettledBounded } from '../concurrency.js';
 
 export interface DaemonArchiveSessionOutcome {
   applied: boolean;
@@ -107,6 +103,8 @@ export type DaemonDeleteErrorPhase = 'close' | 'remove' | 'delete';
 
 const LIVE_SESSION_MUTATION_BLOCKED_MESSAGE =
   'An active Live Voice session cannot be closed, deleted, or archived. Stop or replace the Live call first.';
+
+export const DEFAULT_SESSION_BATCH_CONCURRENCY = 4;
 
 export class DaemonDrainingError extends Error {
   override readonly name = 'DaemonDrainingError';
