@@ -8124,6 +8124,22 @@ export class DaemonClient {
     signal?: AbortSignal,
   ): Promise<void> | undefined {
     signal?.throwIfAborted();
+    // JavaScript and structurally typed callers can still pass removed options.
+    for (const field of [
+      'pinSkills',
+      'requireSessionSkillEffects',
+      'expectedSkillDigest',
+    ] as const) {
+      const value: unknown = Reflect.get(req, field);
+      if (
+        value !== undefined &&
+        (field === 'expectedSkillDigest' || value !== false)
+      ) {
+        throw new Error(
+          'Skill snapshots are no longer supported. Remove ' + field,
+        );
+      }
+    }
     const generation = req.expectedExtensionGeneration;
     if (
       req.pinExtensions

@@ -7256,6 +7256,7 @@ export function registerSessionRoutes(
             if (
               !runtime.trusted ||
               runtime.routeFileSystemFactory.sshWorkspace ||
+              runtime.bridge.supportsTurnExtensionStoreLease !== true ||
               !runtime.bridge.updateTurnSkillLease
             ) {
               res.status(409).json({
