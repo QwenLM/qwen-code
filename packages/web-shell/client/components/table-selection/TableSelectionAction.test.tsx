@@ -263,6 +263,22 @@ describe('table draft references', () => {
     }
   });
 
+  it('does not add when the visibility fallback hides the button', async () => {
+    await render(file);
+    search('ok');
+    const addButton = button()!;
+    Object.defineProperty(addButton, 'checkVisibility', {
+      configurable: true,
+      value: undefined,
+    });
+    addButton.style.visibility = 'hidden';
+    act(() => addButton.click());
+    expect(editor.addTags).not.toHaveBeenCalled();
+    addButton.style.visibility = '';
+    act(() => addButton.click());
+    expect(editor.addTags).toHaveBeenCalledOnce();
+  });
+
   it('references sorted TSV records, not ranks; extends with Shift and drops a hidden selection', async () => {
     await render(file);
     act(() =>

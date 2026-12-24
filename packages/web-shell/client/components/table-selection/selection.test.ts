@@ -321,6 +321,8 @@ describe('table selection snapshot', () => {
       )!.dataRevision;
     };
     expect(splitHeaders(['ab', 'c'])).not.toBe(splitHeaders(['a', 'bc']));
+    expect(splitCells(['a\0', 'b'])).not.toBe(splitCells(['a', '\0b']));
+    expect(splitHeaders(['a\0', 'b'])).not.toBe(splitHeaders(['a', '\0b']));
     const visible = row('East', '8');
     const hidden = row('Hidden', '1');
     const inserted = row('Inserted', '2');
@@ -353,6 +355,36 @@ describe('table selection snapshot', () => {
     expect(before.sourceRow(0)).toBe(2);
     expect(after.sourceRow(0)).toBe(3);
     expect(after.dataRevision).not.toBe(before.dataRevision);
+    const reordered = markdownSelection(
+      {
+        rows: [visible, hidden],
+        columnCount: 2,
+        headers: row('City', 'Sales').cells,
+      },
+      [visible],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(reordered.sourceRow(0)).toBe(1);
+    expect(reordered.dataRevision).not.toBe(before.dataRevision);
+    const trailing = row('Trailing', '9');
+    const appended = markdownSelection(
+      {
+        rows: [hidden, visible, trailing],
+        columnCount: 2,
+        headers: row('City', 'Sales').cells,
+      },
+      [visible],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(appended.dataRevision).not.toBe(before.dataRevision);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {
