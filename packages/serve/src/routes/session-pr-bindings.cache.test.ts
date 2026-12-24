@@ -107,6 +107,55 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     );
     return { transcriptPath, prPath };
   }
+  const writeRuntimeStatus = (runtimeStatusPath: string) =>
+    fsp.writeFile(
+      runtimeStatusPath,
+      JSON.stringify({
+        schema_version: 1,
+        pid: 4242,
+        session_id: SESSION_A,
+        work_dir: workspaceCwd,
+        hostname: 'test-host',
+        started_at: 1_800_000_000_000,
+        qwen_version: '0.30.9',
+      }),
+      'utf8',
+    );
+  async function setTranscriptCwd(
+    transcriptPath: string,
+    cwd: string,
+  ): Promise<void> {
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = cwd;
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+  }
+  function gateOwnershipCheck() {
+    const original =
+      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
+    let entered!: () => void;
+    let release!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(
+      SessionService.prototype,
+      'sessionPrSidecarBelongsToCurrentProject',
+    ).mockImplementationOnce(async function (
+      this: SessionService,
+      ...args: Parameters<typeof original>
+    ) {
+      const result = await original.apply(this, args);
+      entered();
+      await gate;
+      return result;
+    });
+    return { atGate, release };
+  }
   it('hits memory cache with zero transcript/sidecar reads on unchanged stamps and invalidates on edits', async () => {
     const { prPath } = await seedSession(SESSION_A, [101]);
     const runtime = makeRuntime(workspaceCwd);
@@ -343,26 +392,9 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   it('revalidates ownership when the runtime-status sidecar appears or disappears', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
     // Make the transcript cwd mismatch so ownership depends on runtime status.
-    const record = JSON.parse(
-      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
-    );
-    record.cwd = path.join(tmpRoot, 'other-repo');
-    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
     const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
-    const writeStatus = () =>
-      fsp.writeFile(
-        runtimeStatusPath,
-        JSON.stringify({
-          schema_version: 1,
-          pid: 4242,
-          session_id: SESSION_A,
-          work_dir: workspaceCwd,
-          hostname: 'test-host',
-          started_at: 1_800_000_000_000,
-          qwen_version: '0.30.9',
-        }),
-        'utf8',
-      );
+    const writeStatus = () => writeRuntimeStatus(runtimeStatusPath);
     await writeStatus();
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
@@ -401,58 +433,21 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   });
   it('prevents a slow earlier scan from overwriting newer ownership after runtime status appears', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
-    const record = JSON.parse(
-      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
-    );
-    record.cwd = path.join(tmpRoot, 'other-repo');
-    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
     const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-    const originalBelongs =
-      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
-    let enteredA!: () => void;
-    let resumeA!: () => void;
-    const atGate = new Promise<void>((resolve) => {
-      enteredA = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      resumeA = resolve;
-    });
-    vi.spyOn(
-      SessionService.prototype,
-      'sessionPrSidecarBelongsToCurrentProject',
-    ).mockImplementationOnce(async function (
-      this: SessionService,
-      ...args: Parameters<typeof originalBelongs>
-    ) {
-      const result = await originalBelongs.apply(this, args);
-      enteredA();
-      await gate;
-      return result;
-    });
+    const { atGate, release } = gateOwnershipCheck();
     const outA: SessionPrBindingSummary[] = [];
     const scanA = scanWorkspaceBindings(runtime, outA);
     await atGate;
-    await fsp.writeFile(
-      runtimeStatusPath,
-      JSON.stringify({
-        schema_version: 1,
-        pid: 4242,
-        session_id: SESSION_A,
-        work_dir: workspaceCwd,
-        hostname: 'test-host',
-        started_at: 1_800_000_000_000,
-        qwen_version: '0.30.9',
-      }),
-      'utf8',
-    );
+    await writeRuntimeStatus(runtimeStatusPath);
     fakeNow += 10_000;
     const outB: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
     expect(outB[0]?.prs.map((p) => p.number)).toEqual([101]);
-    resumeA();
+    release();
     expect(await scanA).toBe(false);
     expect(outA).toHaveLength(0);
     for (const view of ['delivery', 'links'] as const) {
@@ -465,50 +460,13 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   });
   it('prevents a slow earlier scan from overwriting newer rejection after runtime status is removed', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
-    const record = JSON.parse(
-      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
-    );
-    record.cwd = path.join(tmpRoot, 'other-repo');
-    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
     const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
-    await fsp.writeFile(
-      runtimeStatusPath,
-      JSON.stringify({
-        schema_version: 1,
-        pid: 4242,
-        session_id: SESSION_A,
-        work_dir: workspaceCwd,
-        hostname: 'test-host',
-        started_at: 1_800_000_000_000,
-        qwen_version: '0.30.9',
-      }),
-      'utf8',
-    );
+    await writeRuntimeStatus(runtimeStatusPath);
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-    const originalBelongs =
-      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
-    let enteredA!: () => void;
-    let resumeA!: () => void;
-    const atGate = new Promise<void>((resolve) => {
-      enteredA = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      resumeA = resolve;
-    });
-    vi.spyOn(
-      SessionService.prototype,
-      'sessionPrSidecarBelongsToCurrentProject',
-    ).mockImplementationOnce(async function (
-      this: SessionService,
-      ...args: Parameters<typeof originalBelongs>
-    ) {
-      const result = await originalBelongs.apply(this, args);
-      enteredA();
-      await gate;
-      return result;
-    });
+    const { atGate, release } = gateOwnershipCheck();
     const outA: SessionPrBindingSummary[] = [];
     const scanA = scanWorkspaceBindings(runtime, outA);
     await atGate;
@@ -517,7 +475,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const outB: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
     expect(outB).toHaveLength(0);
-    resumeA();
+    release();
     await scanA;
     for (const view of ['delivery', 'links'] as const) {
       const outC: SessionPrBindingSummary[] = [];
@@ -529,25 +487,9 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   });
   it('does not cache a negative ownership verdict when runtime status read fails transiently', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
-    const record = JSON.parse(
-      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
-    );
-    record.cwd = path.join(tmpRoot, 'other-repo');
-    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
     const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
-    await fsp.writeFile(
-      runtimeStatusPath,
-      JSON.stringify({
-        schema_version: 1,
-        pid: 4242,
-        session_id: SESSION_A,
-        work_dir: workspaceCwd,
-        hostname: 'test-host',
-        started_at: 1_800_000_000_000,
-        qwen_version: '0.30.9',
-      }),
-      'utf8',
-    );
+    await writeRuntimeStatus(runtimeStatusPath);
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
@@ -579,28 +521,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-    const originalBelongs =
-      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
-    let enteredA!: () => void;
-    let resumeA!: () => void;
-    const atGate = new Promise<void>((resolve) => {
-      enteredA = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      resumeA = resolve;
-    });
-    vi.spyOn(
-      SessionService.prototype,
-      'sessionPrSidecarBelongsToCurrentProject',
-    ).mockImplementationOnce(async function (
-      this: SessionService,
-      ...args: Parameters<typeof originalBelongs>
-    ) {
-      const result = await originalBelongs.apply(this, args);
-      enteredA();
-      await gate;
-      return result;
-    });
+    const { atGate, release } = gateOwnershipCheck();
     const outA: SessionPrBindingSummary[] = [];
     const scanA = scanWorkspaceBindings(runtime, outA);
     await atGate;
@@ -613,7 +534,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const outB: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
     expect(outB[0]?.prs.map((p) => p.number)).toEqual([101]);
-    resumeA();
+    release();
     expect(await scanA).toBe(false);
     expect(outA).toHaveLength(0);
     for (const view of ['delivery', 'links'] as const) {

@@ -137,13 +137,38 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+  const routeDefaults = () => ({
+    workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
+    sendBridgeError,
+    isAllowedHost: async () => true,
+  });
+  const mountDecision = (
+    app: express.Express,
+    overrides: Partial<
+      Parameters<typeof registerWorkspaceGitHubPrDecisionRoutes>[1]
+    >,
+  ) =>
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      ...routeDefaults(),
+      ...overrides,
+    });
+  const mountDiscussion = (
+    app: express.Express,
+    overrides: Partial<
+      Parameters<typeof registerWorkspaceGitHubPrDiscussionRoutes>[1]
+    >,
+  ) =>
+    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+      ...routeDefaults(),
+      mutate: passthroughMutate,
+      ...overrides,
+    });
   it('decision cache serves stale immediately with single-flight background refresh, lets refresh=1 join, honors canCommit, and hard-expires after ttl+stale', async () => {
     expect(WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS).toBe(300_000);
     let now = 1_000;
     const cache = createWorkspacePrDecisionCache({
       now: () => now,
       ttlMs: 30_000,
-      staleTtlMs: 300_000,
     });
     const v1: FetchGitHubPullRequestDecisionResult = {
       kind: 'ok',
@@ -228,15 +253,11 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       );
     const guard = createWorkspaceGenerationGuard();
     const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    mountDecision(app, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(tmpDir, { generationGuard: guard }),
       ]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -299,15 +320,10 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const cache = createWorkspacePrDiscussionCache({
       now: () => now,
       ttlMs: 30_000,
-      staleTtlMs: 300_000,
     });
     const app = express();
     app.use(express.json());
-    registerWorkspaceGitHubPrDiscussionRoutes(app, {
-      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
-      sendBridgeError,
-      mutate: passthroughMutate,
-      isAllowedHost: async () => true,
+    mountDiscussion(app, {
       fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
       cache,
       now: () => now,
@@ -369,14 +385,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .mockResolvedValueOnce({ reports: [{ tag: 'reports-A' }] })
       .mockResolvedValue({ reports: [{ tag: 'reports-B' }] });
     const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
-      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
+    mountDecision(app, {
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -459,14 +470,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       return { reports: [{ tag: `reports-${headSha[0]}` }] };
     });
     const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
-      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
+    mountDecision(app, {
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -526,14 +532,10 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .mockResolvedValue({ reports: [{ tag: 'reports-gen2' }] });
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    mountDecision(app, {
       workspaceRegistry: registry,
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -580,17 +582,13 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       }),
     );
     const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    mountDecision(app, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(subA, { workspaceId: 'primary' }),
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
       ]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -647,13 +645,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       });
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    mountDecision(app, {
       workspaceRegistry: registry,
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -718,14 +712,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     const app = express();
     app.use(express.json());
-    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+    mountDiscussion(app, {
       workspaceRegistry: registry,
-      sendBridgeError,
-      mutate: passthroughMutate,
-      isAllowedHost: async () => true,
       fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
     const first = await request(app).get(
@@ -769,18 +758,20 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       await Promise.allSettled([oldPromise, freshPromise]);
     }
   });
-  it('scopes decision and discussion caches by resolved repository across remote switch', async () => {
-    const cfg = (name: string) =>
-      `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
+  it('scopes decision and discussion caches across a remote switch and discards mid-request results', async () => {
+    const setRemote = (name: string) =>
+      fs.writeFileSync(
+        path.join(tmpDir, '.git', 'config'),
+        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`,
+      );
     fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, '.git', 'config'), cfg('a'));
-    const decisionA = sampleDecision({
-      url: 'https://github.com/org/a/pull/42',
-    });
-    const decisionB = sampleDecision({
-      url: 'https://github.com/org/b/pull/42',
-    });
-    const discussion = (name: string) => {
+    setRemote('a');
+    const decision = (name: string, number = 42) =>
+      sampleDecision({
+        number,
+        url: `https://github.com/org/${name}/pull/${number}`,
+      });
+    const discussion = (name: string, number = 42) => {
       const base = sampleDiscussion() as Extract<
         FetchGitHubPullRequestDiscussionResult,
         { kind: 'ok' }
@@ -789,36 +780,42 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         ...base,
         discussion: {
           ...base.discussion,
-          url: `https://github.com/org/${name}/pull/42`,
+          url: `https://github.com/org/${name}/pull/${number}`,
         },
       };
     };
     const fetchDecision = vi
       .fn()
-      .mockResolvedValueOnce({ kind: 'ok', decision: decisionA })
-      .mockResolvedValueOnce({ kind: 'ok', decision: decisionB });
+      .mockResolvedValueOnce({ kind: 'ok', decision: decision('a') })
+      .mockResolvedValueOnce({ kind: 'ok', decision: decision('b') })
+      .mockImplementationOnce(async () => {
+        setRemote('b');
+        return { kind: 'ok' as const, decision: decision('a', 43) };
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        decision: decision('b', 43),
+      });
     const fetchDiscussion = vi
       .fn()
       .mockResolvedValueOnce(discussion('a'))
-      .mockResolvedValueOnce(discussion('b'));
+      .mockResolvedValueOnce(discussion('b'))
+      .mockImplementationOnce(async () => {
+        setRemote('b');
+        return discussion('a', 43);
+      })
+      .mockResolvedValueOnce(discussion('b', 43));
     const app = express();
     app.use(express.json());
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    mountDecision(app, {
       workspaceRegistry: registry,
-      sendBridgeError,
       fetchWorkspaceDecision: fetchDecision as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => 10_000,
     });
-    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+    mountDiscussion(app, {
       workspaceRegistry: registry,
-      sendBridgeError,
-      mutate: passthroughMutate,
       fetchWorkspaceDiscussion: fetchDiscussion as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => 10_000,
     });
     const d1 = await request(app).get(
@@ -829,7 +826,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     );
     expect(d1.status).toBe(200);
     expect(q1.status).toBe(200);
-    fs.writeFileSync(path.join(tmpDir, '.git', 'config'), cfg('b'));
+    setRemote('b');
     const d2 = await request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .set('If-None-Match', d1.headers['etag']!);
@@ -844,7 +841,31 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(JSON.parse(q2.text).discussion.url).toBe(
       'https://github.com/org/b/pull/42',
     );
-    expect(fetchDecision).toHaveBeenCalledTimes(2);
-    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+    setRemote('a');
+    const midDecision = await request(app).get(
+      '/workspaces/primary/github/prs/43/decision',
+    );
+    expect(midDecision.status).toBe(502);
+    const decisionB = await request(app).get(
+      '/workspaces/primary/github/prs/43/decision',
+    );
+    expect(decisionB.status).toBe(200);
+    expect(JSON.parse(decisionB.text).decision.url).toBe(
+      'https://github.com/org/b/pull/43',
+    );
+    expect(fetchDecision).toHaveBeenCalledTimes(4);
+    setRemote('a');
+    const midDiscussion = await request(app).get(
+      '/workspaces/primary/github/prs/43/discussion',
+    );
+    expect(midDiscussion.status).toBe(502);
+    const discussionB = await request(app).get(
+      '/workspaces/primary/github/prs/43/discussion',
+    );
+    expect(discussionB.status).toBe(200);
+    expect(JSON.parse(discussionB.text).discussion.url).toBe(
+      'https://github.com/org/b/pull/43',
+    );
+    expect(fetchDiscussion).toHaveBeenCalledTimes(4);
   });
 });

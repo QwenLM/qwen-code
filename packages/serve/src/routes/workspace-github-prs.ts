@@ -348,6 +348,21 @@ export async function repositoryScopeStillCurrent(
   );
 }
 
+export function repositoryScopeResolvesSameRepo(
+  recorded: string | undefined,
+  current: string | undefined,
+): boolean {
+  if (recorded === current) return true;
+  if (recorded === undefined || current === undefined) return false;
+  if (recorded.startsWith('unresolved:') && current.startsWith('unresolved:')) {
+    return true;
+  }
+  if (!current.startsWith('inferred:')) return false;
+  const [host, owner, repo] = current.slice('inferred:'.length).split('/');
+  if (!host || !owner || !repo) return false;
+  return repositoryScopeMatchesTarget(recorded, { host, owner, repo });
+}
+
 function hasHiddenGitConfig(cwd: string): boolean {
   const gitRoot = findGitRoot(cwd);
   if (gitRoot === null) return false;

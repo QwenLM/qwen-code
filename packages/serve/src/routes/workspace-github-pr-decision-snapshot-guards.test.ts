@@ -90,6 +90,10 @@ function makeRuntime(
     bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
   } as unknown as WorkspaceRuntime;
 }
+const getDecision = (app: express.Express, workspace = 'primary') =>
+  request(app)
+    .get(`/workspaces/${workspace}/github/prs/42/decision`)
+    .then((response) => response);
 describe('workspace GitHub PR decision snapshot and runtime guards', () => {
   let tmpDir: string;
   beforeEach(() => {
@@ -129,9 +133,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       makeRuntime(tmpDir, { trusted: false }),
       'rev-2',
     );
-    const blocked = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const blocked = await getDecision(app);
     expect(blocked.status).toBe(403);
     resolveDecision({
       kind: 'ok',
@@ -165,19 +167,13 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-    const first = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const first = await getDecision(app);
     expect(first.status).toBe(200);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
     now = 40_000;
-    const stale = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const stale = await getDecision(app);
     expect(stale.status).toBe(200);
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
@@ -222,36 +218,26 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-    const first = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const first = await getDecision(app);
     expect(first.body.automationReports).toEqual([
       { tag: 'reports-a', currentHeadSha: 'a'.repeat(40) },
     ]);
     now = 33_000;
-    const staleA = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const staleA = await getDecision(app);
     expect(staleA.status).toBe(200);
     await vi.waitFor(() =>
       expect(fetchAutomationReports).toHaveBeenCalledTimes(2),
     );
     await new Promise((r) => setTimeout(r, 15));
-    const freshB = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const freshB = await getDecision(app);
     expect(freshB.status).toBe(200);
     expect(freshB.body.decision.headSha).toBe('b'.repeat(40));
     expect(freshB.body.automationReports).toBeUndefined();
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
     now = 313_000;
-    const staleB = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const staleB = await getDecision(app);
     expect(staleB.status).toBe(200);
     expect(staleB.body.decision.headSha).toBe('b'.repeat(40));
     expect(staleB.body.automationReports).toBeUndefined();
@@ -305,9 +291,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     resolveOld({ reports: [{ tag: 'reports-v1' }] });
     await firstPromise;
     await new Promise((r) => setTimeout(r, 15));
-    const next = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const next = await getDecision(app);
     expect(next.status).toBe(200);
     expect(next.body.decision.title).toBe('V2');
     expect(next.body.automationReports).toEqual([{ tag: 'reports-v2' }]);
@@ -340,30 +324,20 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-    const primary1 = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const primary1 = await getDecision(app);
     expect(primary1.body.automationReports).toEqual([{ tag: 'v1-primary' }]);
-    const secondary1 = await request(app).get(
-      '/workspaces/secondary/github/prs/42/decision',
-    );
+    const secondary1 = await getDecision(app, 'secondary');
     expect(secondary1.body.automationReports).toEqual([
       { tag: 'v1-secondary' },
     ]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
     now += 24 * 60 * 60 * 1000;
     rule = 'v2';
-    const primary2 = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const primary2 = await getDecision(app);
     expect(primary2.body.automationReports).toEqual([{ tag: 'v2-primary' }]);
-    const secondary2 = await request(app).get(
-      '/workspaces/secondary/github/prs/42/decision',
-    );
+    const secondary2 = await getDecision(app, 'secondary');
     expect(secondary2.body.decision.headSha).toBe('a'.repeat(40));
     expect(secondary2.body.automationReports).toEqual([
       { tag: 'v2-secondary' },
@@ -401,17 +375,11 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
-      cacheTtlMs: 30_000,
-      cacheStaleTtlMs: 300_000,
       now: () => now,
     });
-    const primary = await request(app).get(
-      '/workspaces/primary/github/prs/42/decision',
-    );
+    const primary = await getDecision(app);
     expect(primary.body.automationReports).toEqual([{ tag: 'v1-primary' }]);
-    const before = await request(app).get(
-      '/workspaces/secondary/github/prs/42/decision',
-    );
+    const before = await getDecision(app, 'secondary');
     expect(before.body.automationReports).toEqual([{ tag: 'v1-secondary' }]);
     expect(registry.beginDrain(secondary1)).toBe(true);
     registry.commitDrain(secondary1);
@@ -422,9 +390,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
       ),
     ).toBeUndefined();
-    const after = await request(app).get(
-      '/workspaces/secondary/github/prs/42/decision',
-    );
+    const after = await getDecision(app, 'secondary');
     expect(after.status).toBe(200);
     expect(after.body.decision.headSha).toBe('a'.repeat(40));
     expect(after.body.automationReports).toEqual([{ tag: 'v2-secondary' }]);

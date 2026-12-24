@@ -133,6 +133,17 @@ const writeGitConfig = (dir: string, body: string): void => {
   fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.git', 'config'), body);
 };
+async function withTempDir<T>(
+  prefix: string,
+  fn: (dir: string) => Promise<T>,
+): Promise<T> {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  try {
+    return await fn(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 describe('workspace GitHub PR list and files SWR + ETag/304', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -162,7 +173,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(first.headers['cache-control']).toBe('no-store');
     expect(first.body.pullRequests).toEqual([PR_V1]);
     expect(fetchPrsMock).toHaveBeenCalledTimes(1);
-    // Matching If-None-Match hits 304 without spawning gh.
     const notMod = await request(app)
       .get('/workspaces/primary/github/prs')
       .set('If-None-Match', first.headers['etag']!);
@@ -170,8 +180,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(notMod.headers['etag']).toBe(first.headers['etag']);
     expect(notMod.text).toBe('');
     expect(fetchPrsMock).toHaveBeenCalledTimes(1);
-    // Advance past fresh TTL into stale SWR window: two concurrent callers
-    // immediately get cached v1 (or 304) and coalesce onto ONE background load.
+    // Advance into the stale SWR window and coalesce one background refresh.
     clock = 45_000;
     const staleA = await request(app).get('/workspaces/primary/github/prs');
     const staleB = await request(app)
@@ -182,7 +191,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(staleA.body.fetchedAt).toBe(10_000);
     expect(staleB.status).toBe(304);
     expect(fetchPrsMock).toHaveBeenCalledTimes(2);
-    // Complete background refresh -> next call sees v2 and a new ETag.
     clock = 46_000;
     resolveBg({ kind: 'ok', pullRequests: [PR_V2] });
     await new Promise((r) => setTimeout(r, 10));
@@ -239,7 +247,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(bgSignals[0]!.aborted).toBe(true);
     resolveBg1({ kind: 'ok', pullRequests: [PR_V2] });
     await new Promise((r) => setTimeout(r, 10));
-    // Cache remains invalidated, so the next GET reloads synchronously.
     clock = 16_000;
     const afterInvalidate = await request(app).get(
       '/workspaces/primary/github/prs',
@@ -247,8 +254,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(afterInvalidate.status).toBe(200);
     expect(afterInvalidate.body.pullRequests).toEqual([PR_V1]);
     expect(fetchPrsMock).toHaveBeenCalledTimes(3);
-    // Close generationGuard while background refresh is in flight -> must not
-    // commit stale generation output.
+    // Close generationGuard mid-refresh; stale generation output must not commit.
     clock = 30_000;
     await request(app).get('/workspaces/primary/github/prs');
     expect(bgSignals).toHaveLength(2);
@@ -292,8 +298,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       .mockResolvedValueOnce(filesV2);
     const { app, invalidatePrsCache } = mount('/work/swr-files', {
       fetchViewedFiles: unavailableViewedFiles,
-      filesCacheTtlMs: 30_000,
-      filesStaleTtlMs: 300_000,
       now: () => clock,
     });
     const first = await request(app).get(
@@ -302,13 +306,11 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(first.status).toBe(200);
     expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
     expect(first.body.headSha).toBe('1'.repeat(40));
-    // Fresh hit + 304.
     const notMod = await request(app)
       .get('/workspaces/primary/github/prs/42/files')
       .set('If-None-Match', first.headers['etag']!);
     expect(notMod.status).toBe(304);
     expect(fetchFilesMock).toHaveBeenCalledTimes(1);
-    // Enter SWR window: returns v1 immediately and refreshes in background once.
     clock = 40_000;
     const stale = await request(app).get(
       '/workspaces/primary/github/prs/42/files',
@@ -324,7 +326,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(afterBg.status).toBe(200);
     expect(afterBg.body.headSha).toBe('2'.repeat(40));
     expect(afterBg.headers['etag']).not.toBe(first.headers['etag']);
-    // Invalidate PR #42 forces next request to reload.
     invalidatePrsCache('/work/swr-files', 42);
     const reloaded = await request(app).get(
       '/workspaces/primary/github/prs/42/files',
@@ -333,8 +334,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(fetchFilesMock).toHaveBeenCalledTimes(3);
   });
   it('isolates /github/prs cache across distinct effectiveEnv tokens within the same git root', async () => {
-    const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-gh-prs-env-'));
-    try {
+    await withTempDir('ws-gh-prs-env-', async (repoRoot) => {
       fs.mkdirSync(path.join(repoRoot, '.git'));
       const subA = path.join(repoRoot, 'a');
       const subB = path.join(repoRoot, 'b');
@@ -358,9 +358,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(resA.body.pullRequests).toEqual([PR_V1]);
       expect(resB.body.pullRequests).toEqual([PR_V2]);
       expect(fetchPrsMock).toHaveBeenCalledTimes(2);
-    } finally {
-      fs.rmSync(repoRoot, { recursive: true, force: true });
-    }
+    });
   });
   it('answers 304 on matching If-None-Match even when the request sends Cache-Control: no-cache', async () => {
     fetchPrsMock.mockResolvedValueOnce({
@@ -402,8 +400,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       makeRuntime('primary', '/work/replaced-runtime'),
       'rev-2',
     );
-    // Same cwd/env/PR, but a new runtime generation must not read the old
-    // snapshot or join an old in-flight request.
+    // A new runtime generation must not reuse the old snapshot or in-flight.
     const second = await request(app).get('/workspaces/primary/github/prs');
     expect(second.status).toBe(200);
     expect(second.body.pullRequests).toEqual([PR_V2]);
@@ -474,8 +471,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     ]);
     const { app } = mount(registry, {
       fetchViewedFiles: unavailableViewedFiles,
-      filesCacheTtlMs: 30_000,
-      filesStaleTtlMs: 300_000,
       now: () => clock,
     });
     const first = await request(app).get(
@@ -573,8 +568,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       ]),
       {
         fetchViewedFiles: unavailableViewedFiles,
-        filesCacheTtlMs: 30_000,
-        filesStaleTtlMs: 300_000,
         now: () => clock,
       },
     );
@@ -629,8 +622,6 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     ]);
     const { app } = mount(registry, {
       fetchViewedFiles,
-      filesCacheTtlMs: 30_000,
-      filesStaleTtlMs: 300_000,
       now: () => clock,
     });
     const first = await request(app).get(
@@ -699,18 +690,23 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       { path: 'z.ts', additions: 1, deletions: 0, viewedState: 'UNVIEWED' },
     ]);
   });
-  it('uses a per-request scope when local git config cannot be resolved', async () => {
-    const dir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-scope-unresolved-')),
-    );
-    try {
+  it('uses a per-request scope for linked worktrees with hidden git config', async () => {
+    await withTempDir('pr-scope-unresolved-', async (dir) => {
       const cfg =
         '[remote "origin"]\n\turl = https://github.com/org/a.git\n[include]\n\tpath = extra.inc\n';
       writeGitConfig(dir, cfg);
+      const worktreeDir = path.join(dir, 'wt');
+      fs.mkdirSync(worktreeDir);
+      fs.writeFileSync(
+        path.join(worktreeDir, '.git'),
+        `gitdir: ${path.join(dir, '.git')}\n`,
+      );
       fetchFilesMock
         .mockResolvedValueOnce(makeFilesResult('1'))
         .mockResolvedValueOnce(makeFilesResult('2'));
-      const { app } = mount(dir, { fetchViewedFiles: unavailableViewedFiles });
+      const { app } = mount(worktreeDir, {
+        fetchViewedFiles: unavailableViewedFiles,
+      });
       const first = await request(app).get(
         '/workspaces/primary/github/prs/42/files',
       );
@@ -721,15 +717,10 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchFilesMock).toHaveBeenCalledTimes(2);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
   });
   it('keeps an explicit repository selector out of local remote scope resolution', async () => {
-    const dir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-scope-explicit-')),
-    );
-    try {
+    await withTempDir('pr-scope-explicit-', async (dir) => {
       writeGitConfig(
         dir,
         '[remote "origin"]\n\turl = https://github.com/org/a.git\n',
@@ -740,9 +731,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(await resolveWorkspacePrRepositoryScope(dir, undefined, {})).toBe(
         'inferred:github.com/org/a',
       );
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
   });
   it('skips viewed enrichment when its in-flight files entry was invalidated', async () => {
     let resolveFiles!: (v: FetchGitHubPullRequestFilesResult) => void;
@@ -792,10 +781,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(fetchFilesMock).not.toHaveBeenCalled();
   });
   it('discards a mid-request inferred files result and keeps explicit repo separate', async () => {
-    const dir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-scope-mid-switch-')),
-    );
-    try {
+    await withTempDir('pr-scope-mid-switch-', async (dir) => {
       const cfg = (name: string) =>
         `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
       writeGitConfig(dir, cfg('a'));
@@ -829,15 +815,10 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchFilesMock).toHaveBeenCalledTimes(2);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    });
   });
-  it('scopes the PR list cache by resolved repository across an in-place remote switch', async () => {
-    const dir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-list-scope-switch-')),
-    );
-    try {
+  it('discards a mid-request PR list result and scopes the list cache across an in-place remote switch', async () => {
+    await withTempDir('pr-list-scope-switch-', async (dir) => {
       const cfg = (name: string) =>
         `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
       writeGitConfig(dir, cfg('a'));
@@ -846,26 +827,37 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         url: `https://github.com/org/${name}/pull/42`,
       });
       fetchPrsMock
-        .mockResolvedValueOnce({ kind: 'ok', pullRequests: [prIn('a')] })
-        .mockResolvedValueOnce({ kind: 'ok', pullRequests: [prIn('b')] });
-      const { app } = mount(dir, { cacheTtlMs: 30_000, staleTtlMs: 300_000 });
+        .mockImplementationOnce(async () => {
+          writeGitConfig(dir, cfg('b'));
+          return { kind: 'ok' as const, pullRequests: [prIn('a')] };
+        })
+        .mockResolvedValueOnce({
+          kind: 'ok' as const,
+          pullRequests: [prIn('a')],
+        })
+        .mockResolvedValueOnce({
+          kind: 'ok' as const,
+          pullRequests: [prIn('b')],
+        });
+      const { app } = mount(dir);
+      const midSwitch = await request(app).get(
+        '/workspaces/primary/github/prs',
+      );
+      expect(midSwitch.status).toBe(502);
+      writeGitConfig(dir, cfg('a'));
       const first = await request(app).get('/workspaces/primary/github/prs');
+      expect(first.body.pullRequests[0].url).toContain('/org/a/');
       writeGitConfig(dir, cfg('b'));
       const second = await request(app)
         .get('/workspaces/primary/github/prs')
         .set('If-None-Match', first.headers['etag']!);
       expect(second.status).toBe(200);
       expect(second.body.pullRequests[0].url).toContain('/org/b/');
-      expect(fetchPrsMock).toHaveBeenCalledTimes(2);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+      expect(fetchPrsMock).toHaveBeenCalledTimes(3);
+    });
   });
   it('rejects an implicit viewed write after a mid-request remote switch and writes explicit repo A', async () => {
-    const repoDir = fs.realpathSync(
-      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-mid-switch-')),
-    );
-    try {
+    await withTempDir('pr-viewed-mid-switch-', async (repoDir) => {
       const cfg = '[remote "origin"]\n\turl = https://github.com/org/a.git\n';
       fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
       fs.writeFileSync(path.join(repoDir, '.git', 'config'), cfg);
@@ -932,9 +924,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         repoDir,
         expect.objectContaining({ prNodeId: 'PR_kwDO42' }),
       );
-    } finally {
-      fs.rmSync(repoDir, { recursive: true, force: true });
-    }
+    });
   });
 
   it('re-checks the viewed generation guard after scope resolution before resolving URLs', async () => {
@@ -960,5 +950,49 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       .send({ path: 'src/a.ts', viewed: true });
     expect(res.status).toBe(503);
     expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+  });
+  it('discards a files result after its viewed enrichment observes a remote switch', async () => {
+    await withTempDir('pr-files-viewed-switch-', async (dir) => {
+      const cfg = (name: string) =>
+        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
+      writeGitConfig(dir, cfg('a'));
+      const withUrl = (name: string, sha: string) => {
+        const base = makeFilesResult(sha);
+        return {
+          ...base,
+          files: {
+            ...base.files,
+            prUrl: `https://github.com/org/${name}/pull/42`,
+          },
+        };
+      };
+      fetchFilesMock
+        .mockResolvedValueOnce(withUrl('a', '1'))
+        .mockResolvedValueOnce(withUrl('b', '2'));
+      const fetchViewedFiles = vi.fn(async () => {
+        writeGitConfig(dir, cfg('b'));
+        return {
+          kind: 'ok' as const,
+          snapshot: {
+            prNodeId: 'PR_A',
+            url: 'https://github.com/org/a/pull/42',
+            headSha: '1'.repeat(40),
+            files: [{ path: '1.ts', viewedState: 'UNVIEWED' as const }],
+            truncated: false,
+          },
+        };
+      });
+      const { app } = mount(dir, { fetchViewedFiles });
+      const first = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(first.status).toBe(502);
+      const second = await request(app).get(
+        '/workspaces/primary/github/prs/42/files',
+      );
+      expect(second.status).toBe(200);
+      expect(second.body.headSha).toBe('2'.repeat(40));
+      expect(fetchViewedFiles).toHaveBeenCalledTimes(2);
+    });
   });
 });

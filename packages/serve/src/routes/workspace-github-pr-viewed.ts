@@ -39,6 +39,7 @@ import {
   sendActionError,
 } from './session-pr-actions-route.js';
 import {
+  repositoryScopeResolvesSameRepo,
   repositoryScopeStillCurrent,
   resolveWorkspacePrRepositoryScope,
 } from './workspace-github-prs.js';
@@ -448,7 +449,10 @@ export function registerWorkspaceGitHubPrViewedRoutes(
       if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
       if (canonicalRepo === undefined) {
         const latestRead = deps.latestFilesRepoScope?.(cwd, prNumber);
-        if (latestRead !== undefined && latestRead.repoScope !== repoScope) {
+        if (
+          latestRead !== undefined &&
+          !repositoryScopeResolvesSameRepo(latestRead.repoScope, repoScope)
+        ) {
           sendActionError(res, {
             status: 409,
             code: 'github_action_failed',
@@ -618,15 +622,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           return;
         }
 
-        const target = targetUrl
-          ? parseGitHubPullRequestTarget(targetUrl)
-          : undefined;
-        if (
-          targetUrl &&
-          targetHost &&
-          target !== undefined &&
-          target.number === prNumber
-        ) {
+        if (targetUrl && targetHost) {
           prNodeIdCache.set(rootKey, envFp, repoScope, prNumber, {
             url: targetUrl,
             host: targetHost,

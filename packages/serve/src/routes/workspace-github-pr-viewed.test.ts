@@ -994,4 +994,136 @@ describe('workspace GitHub PR viewed files routes', () => {
     expect(res.body.viewedStateStatus).toBe('unavailable');
     expect(fetchViewedFiles).not.toHaveBeenCalled();
   });
+  it('writes implicitly viewed files for hidden-config checkouts and explicit repo reads', async () => {
+    const repoDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-scope-same-repo-')),
+    );
+    try {
+      const cfg = (name: string) =>
+        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
+      const configPath = path.join(repoDir, '.git', 'config');
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fetchGitHubPullRequestFilesMock.mockReset();
+      const resolvePullRequestUrl = vi.fn(async () => {
+        const repo = /org\/([a-z]+)/.exec(
+          fs.readFileSync(configPath, 'utf8'),
+        )![1];
+        return {
+          kind: 'ok' as const,
+          url: `https://github.com/org/${repo}/pull/42`,
+          host: 'github.com',
+          number: 42,
+          state: 'open' as const,
+        };
+      });
+      const okViewed = vi.fn().mockResolvedValue({
+        kind: 'ok',
+        path: 'src/a.ts',
+        viewed: true,
+        viewedState: 'VIEWED',
+        prNodeId: 'PR_kwDO42',
+      });
+      const { app } = makeApp({
+        runtimes: [makeRuntime('primary', repoDir, true)],
+        fetchViewedFiles: vi.fn().mockResolvedValue({
+          kind: 'error',
+          reason: 'failed',
+          message: 'unavailable',
+        }),
+        deps: { setFileViewedState: okViewed, resolvePullRequestUrl },
+      });
+      const post = () =>
+        request(app)
+          .post('/workspaces/primary/github/prs/42/files/viewed')
+          .send({ path: 'src/a.ts', viewed: true });
+      const steps = [
+        { config: `${cfg('a')}[include]\n\tpath = extra.inc\n`, repo: 'a' },
+        { config: `${cfg('b')}[include]\n\tpath = extra.inc\n`, repo: 'b' },
+        { config: cfg('a'), repo: 'a', query: '?repo=github.com%2Forg%2Fa' },
+      ];
+      for (const step of steps) {
+        fs.writeFileSync(configPath, step.config);
+        const url = `https://github.com/org/${step.repo}/pull/42`;
+        fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+          singleFileFilesResult(url),
+        );
+        expect(
+          (
+            await request(app).get(
+              `/workspaces/primary/github/prs/42/files${step.query ?? ''}`,
+            )
+          ).status,
+        ).toBe(200);
+        expect((await post()).status).toBe(200);
+        expect(okViewed).toHaveBeenLastCalledWith(
+          url,
+          repoDir,
+          expect.objectContaining({ prNodeId: 'PR_kwDO42' }),
+        );
+      }
+      expect(okViewed).toHaveBeenCalledTimes(3);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+  it('ignores a cached node ID URL for another pull request number', async () => {
+    const repoDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-cached-number-')),
+    );
+    try {
+      const configPath = path.join(repoDir, '.git', 'config');
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(
+        configPath,
+        '[remote "origin"]\n\turl = https://github.com/org/a.git\n',
+      );
+      const filesUrl = 'https://github.com/org/a/pull/42';
+      fetchGitHubPullRequestFilesMock.mockReset();
+      fetchGitHubPullRequestFilesMock.mockResolvedValue(
+        singleFileFilesResult(filesUrl),
+      );
+      const resolvePullRequestUrl = vi.fn().mockResolvedValue({
+        kind: 'ok',
+        url: filesUrl,
+        host: 'github.com',
+        number: 42,
+        state: 'open',
+      });
+      const setFileViewedState = vi.fn().mockResolvedValue({
+        kind: 'ok',
+        path: 'src/a.ts',
+        viewed: true,
+        viewedState: 'VIEWED',
+        prNodeId: 'PR_RIGHT',
+      });
+      const { app } = makeApp({
+        runtimes: [makeRuntime('primary', repoDir, true)],
+        fetchViewedFiles: vi
+          .fn()
+          .mockResolvedValue(
+            viewedFilesResult('PR_WRONG', 'https://github.com/org/a/pull/43'),
+          ),
+        deps: { resolvePullRequestUrl, setFileViewedState },
+      });
+      expect(
+        (await request(app).get('/workspaces/primary/github/prs/42/files'))
+          .status,
+      ).toBe(200);
+      const post = () =>
+        request(app)
+          .post('/workspaces/primary/github/prs/42/files/viewed')
+          .send({ path: 'src/a.ts', viewed: true });
+      expect((await post()).status).toBe(200);
+      expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
+      expect(setFileViewedState).toHaveBeenLastCalledWith(
+        filesUrl,
+        repoDir,
+        expect.objectContaining({ prNodeId: 'PR_kwDO42' }),
+      );
+      expect((await post()).status).toBe(200);
+      expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
