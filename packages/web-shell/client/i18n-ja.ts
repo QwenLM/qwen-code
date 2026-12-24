@@ -1572,6 +1572,9 @@ ${v.url}`
   'restartRecovery.inFlight': 'プロセスが中断されました',
   'restartRecovery.daemonShutdown': 'デーモンを再起動しました',
   'restartRecovery.interrupted': '中断',
+  'restartRecovery.workspaceRemoved': 'ワークスペースが削除されました',
+  'restartRecovery.trustReconfigured':
+    'ワークスペースの信頼設定が変更されました',
   'restartRecovery.cancellationNeedsConversation':
     'このキャンセルを確認するには、会話を開いてください。',
   'restartRecovery.notContinuable': 'このタスクは復旧待ちではなくなりました。',
