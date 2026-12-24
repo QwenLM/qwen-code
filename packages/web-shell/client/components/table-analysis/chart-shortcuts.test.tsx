@@ -27,6 +27,11 @@ it('leaves the conversation intact while a viewer dialog owns the keyboard', asy
   expect(shortcut('y')).toBe(false);
   expect(mockStore.reset).not.toHaveBeenCalled();
   panel.dataset.state = 'closed';
+  panel.dataset.webShellAnalysisPanel = 'dock';
+  expect(shortcut('l')).toBe(false);
+  expect(shortcut('y')).toBe(false);
+  expect(mockStore.reset).not.toHaveBeenCalled();
+  delete panel.dataset.webShellAnalysisPanel;
   expect(shortcut('l')).toBe(true);
   expect(shortcut('y')).toBe(true);
   expect(mockStore.reset).toHaveBeenCalledOnce();

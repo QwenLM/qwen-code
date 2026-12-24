@@ -2655,7 +2655,12 @@ export function EnhancedTable({
         (node) =>
           node instanceof Element && node.hasAttribute('data-copy-menu'),
       );
-      if (shell && !path.includes(shell) && !isCopyMenuClick) {
+      if (
+        shell &&
+        !path.includes(shell) &&
+        !isCopyMenuClick &&
+        !shell.querySelector('[data-web-shell-analysis-active]')
+      ) {
         stopDragging();
         setSelection(null);
       }

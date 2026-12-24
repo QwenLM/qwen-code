@@ -135,26 +135,14 @@ describe('createServeApp', () => {
           ).toContain(feature);
           continue;
         }
-        if (feature === 'turn_extension_store_lease') {
+        if (
+          feature === 'turn_extension_store_lease' ||
+          feature === 'turn_extension_lease_only'
+        ) {
           expect(predicate({ turnExtensionStoreLeaseAvailable: true })).toBe(
             true,
           );
           expect(predicate({})).toBe(false);
-          continue;
-        }
-        if (
-          feature === 'turn_skill_file_snapshot' ||
-          feature === 'turn_skill_session_effects_check'
-        ) {
-          expect(predicate({ turnSkillFileSnapshotAvailable: true })).toBe(
-            true,
-          );
-          expect(predicate({})).toBe(false);
-          expect(
-            getAdvertisedServeFeatures(undefined, {
-              turnSkillFileSnapshotAvailable: true,
-            }),
-          ).toContain(feature);
           continue;
         }
         if (feature === 'require_auth') {
@@ -341,6 +329,7 @@ describe('createServeApp', () => {
           feature === 'workspace_artifact_library' ||
           feature === 'workspace_artifact_library_stream' ||
           feature === 'session_sources' ||
+          feature === 'session_source_sessions' ||
           feature === 'generated_ui_state'
         ) {
           expect(

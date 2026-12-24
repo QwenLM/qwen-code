@@ -489,7 +489,7 @@ export default function DelimitedTablePreview({
   return (
     <div
       data-web-shell-delimited-preview
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground has-[[data-web-shell-analysis-panel]]:grid has-[[data-web-shell-analysis-panel]]:grid-cols-1 has-[[data-web-shell-analysis-panel]]:grid-rows-[auto_auto_auto_minmax(0,1fr)] has-[[data-web-shell-analysis-panel]]:overflow-y-auto"
     >
       <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-2.5 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -697,7 +697,7 @@ export default function DelimitedTablePreview({
               ref={scrollRef}
               dir="ltr"
               data-web-shell-delimited-scroll
-              className="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
+              className="col-start-1 row-start-4 min-h-0 flex-1 overflow-auto [overflow-anchor:none] [&[inert]]:invisible"
               tabIndex={0}
               role="region"
               aria-label={t('csv.tableRegion', { name: fileLabel })}

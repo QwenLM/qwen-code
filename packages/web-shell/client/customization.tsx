@@ -245,6 +245,11 @@ export type WebShellRightPanelItem =
   | 'terminal'
   | 'webPreview'
   | 'trajectory'
+  /**
+   * Enables git delivery-unit scopes (Uncommitted, bound PRs, commits) inside
+   * the unified Changes panel; `'review'` and `'changeOverview'` render a
+   * single Changes entry when listed together.
+   */
   | 'changeOverview';
 
 export interface WebShellRightPanelOptions {
