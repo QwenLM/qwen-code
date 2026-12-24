@@ -74,13 +74,14 @@ for (const theme of ['light', 'dark']) {
       .getByRole('button', { name: 'Search sessions', exact: true })
       .first();
     await trigger.click();
-    const dialog = page.getByRole('dialog', { name: 'Search sessions' });
+    const dialog = page.getByRole('dialog', { name: 'Command palette' });
     const input = dialog.getByRole('textbox', {
-      name: 'Search sessions',
+      name: 'Command palette',
       exact: true,
     });
     await expect(dialog).toBeVisible();
     await expect(input).toBeFocused();
+    await dialog.getByRole('tab', { name: 'Sessions', exact: true }).click();
     await expect(dialog.getByRole('option')).toHaveCount(2);
     await page.screenshot({ path: `${output}/after-${theme}-recent.png` });
     await input.press('ArrowDown');
@@ -101,7 +102,9 @@ for (const theme of ['light', 'dark']) {
     await input.fill('nothing-matches-here');
     await expect(dialog.getByRole('option')).toHaveCount(0);
     await expect(
-      dialog.getByText('No sessions found', { exact: false }),
+      dialog.getByText('No matching sessions, settings, or commands', {
+        exact: false,
+      }),
     ).toBeVisible();
     await page.screenshot({ path: `${output}/after-${theme}-empty.png` });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -158,7 +161,7 @@ test('workspace-qualified identity and standalone search navigate correctly', as
     .getByRole('button', { name: 'Search sessions', exact: true })
     .first();
   await trigger.click();
-  const dialog = page.getByRole('dialog', { name: 'Search sessions' });
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
   await expect(dialog.getByText('Primary shared session')).toBeVisible();
   await expect(dialog.getByText('Secondary shared session')).toBeVisible();
   await expect(dialog.getByText('Independent planning')).toBeVisible();
@@ -200,7 +203,7 @@ test('collapsed preview keeps the search dialog open and restores usable focus',
     exact: true,
   });
   await trigger.click();
-  const dialog = page.getByRole('dialog', { name: 'Search sessions' });
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
   const input = dialog.getByRole('textbox');
   await expect(input).toBeFocused();
   await input.fill('e2e');
@@ -279,7 +282,7 @@ test('pending and failed content requests keep local matches and discard stale r
     .getByRole('button', { name: 'Search sessions', exact: true })
     .first()
     .click();
-  const dialog = page.getByRole('dialog', { name: 'Search sessions' });
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
   const input = dialog.getByRole('textbox');
   await input.fill('old-query');
   await expect

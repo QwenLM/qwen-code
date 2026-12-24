@@ -301,4 +301,193 @@ describe('SettingsMessage command palette focus', () => {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
   });
+
+  it('returns to Model and focuses a freshly requested target after the user switched categories while initialCategory stayed unchanged', async () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    const settings = [
+      makeSetting({
+        key: 'ui.theme',
+        category: 'UI',
+        type: 'enum',
+        label: 'Theme',
+        options: [
+          { value: 'light', label: 'Light' },
+          { value: 'dark', label: 'Dark' },
+        ],
+      }),
+      makeSetting({
+        key: 'model.reasoningEffort',
+        category: 'Model',
+        label: 'Reasoning effort',
+      }),
+    ];
+    const state = makeState(
+      settings,
+      vi.fn(async () => ({
+        key: 'model.reasoningEffort',
+        scope: 'workspace' as const,
+        effective: 'high',
+        requiresRestart: false,
+      })),
+    );
+    const renderSettings = async (focusRequest?: {
+      targetId: string;
+      nonce: number;
+    }) => {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={state}
+              embedded
+              initialCategory="Model"
+              focusRequest={focusRequest}
+              chatWidthMode="1000"
+              onChatWidthModeChange={vi.fn()}
+            />
+          </I18nProvider>,
+        ),
+      );
+    };
+
+    try {
+      await renderSettings();
+      const categoryButton = (label: string) =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('nav button'),
+        ).find((button) => button.textContent?.startsWith(label));
+      const modelButton = categoryButton('Model');
+      expect(modelButton?.getAttribute('aria-current')).toBe('page');
+
+      const uiButton = categoryButton('UI');
+      expect(uiButton).not.toBeUndefined();
+      await act(async () => uiButton!.click());
+      expect(uiButton?.getAttribute('aria-current')).toBe('page');
+      expect(
+        container.querySelector(
+          '[data-settings-focus-id="setting:model.reasoningEffort"]',
+        ),
+      ).toBeNull();
+
+      // initialCategory deliberately stays "Model": a fresh focusRequest must
+      // pull the active category back to the requested target's category.
+      await renderSettings({
+        targetId: 'setting:model.reasoningEffort',
+        nonce: 1,
+      });
+
+      const modelRow = container.querySelector<HTMLElement>(
+        '[data-settings-focus-id="setting:model.reasoningEffort"]',
+      );
+      expect(modelRow).not.toBeNull();
+      expect(modelRow?.getAttribute('data-settings-focused')).toBe('true');
+      expect(modelRow?.contains(document.activeElement)).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('returns to User scope and focuses a fresh target after the user switched scope while initialScope stayed unchanged', async () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+
+    const settings = [
+      makeSetting({
+        key: 'ui.customUserOnlyFlag',
+        category: 'UI',
+        type: 'boolean',
+        label: 'Custom user-only UI flag',
+        scopePolicy: 'user-only',
+      }),
+    ];
+    const state = makeState(
+      settings,
+      vi.fn(async () => ({
+        key: 'ui.customUserOnlyFlag',
+        scope: 'user' as const,
+        effective: true,
+        requiresRestart: false,
+      })),
+    );
+    const renderSettings = async (focusRequest?: {
+      targetId: string;
+      nonce: number;
+    }) => {
+      await act(async () =>
+        root.render(
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={state}
+              embedded
+              initialCategory="UI"
+              initialScope="user"
+              focusRequest={focusRequest}
+              chatWidthMode="1000"
+              onChatWidthModeChange={vi.fn()}
+            />
+          </I18nProvider>,
+        ),
+      );
+    };
+
+    try {
+      await renderSettings();
+      expect(
+        container.querySelector(
+          '[data-settings-focus-id="setting:ui.customUserOnlyFlag"]',
+        ),
+      ).not.toBeNull();
+
+      const workspaceTab = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.startsWith('Workspace'));
+      expect(workspaceTab).not.toBeUndefined();
+      await act(async () => {
+        workspaceTab!.focus();
+        workspaceTab!.click();
+      });
+      expect(workspaceTab?.getAttribute('aria-selected')).toBe('true');
+      expect(
+        container.querySelector(
+          '[data-settings-focus-id="setting:ui.customUserOnlyFlag"]',
+        ),
+      ).toBeNull();
+
+      // initialScope deliberately stays "user": a fresh focusRequest must
+      // restore the User scope before focusing the user-only target.
+      await renderSettings({
+        targetId: 'setting:ui.customUserOnlyFlag',
+        nonce: 1,
+      });
+
+      const targetRow = container.querySelector<HTMLElement>(
+        '[data-settings-focus-id="setting:ui.customUserOnlyFlag"]',
+      );
+      expect(targetRow).not.toBeNull();
+      expect(targetRow?.getAttribute('data-settings-focused')).toBe('true');
+      expect(targetRow?.contains(document.activeElement)).toBe(true);
+      expect(scrollIntoView).toHaveBeenCalled();
+    } finally {
+      rafSpy.mockRestore();
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });
