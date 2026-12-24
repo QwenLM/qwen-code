@@ -11,6 +11,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -39,6 +40,12 @@ beforeAll(() => {
   fs.mkdirSync(path.join(workspace, 'top'));
   fs.writeFileSync(path.join(workspace, 'notes.txt'), 'notes');
   fs.writeFileSync(path.join(base, 'secret.txt'), 'secret');
+});
+
+beforeEach(() => {
+  vi.stubEnv('GREP_OPTIONS', undefined);
+  vi.stubEnv('POSIXLY_CORRECT', undefined);
+  vi.stubEnv('RIPGREP_CONFIG_PATH', undefined);
 });
 
 afterAll(() => {
@@ -212,6 +219,31 @@ describe('isUnpromptedShellRead', () => {
     expect(await runs('pwd', base)).toBe(true);
   });
 
+  it('asks for status expansion in file arguments and redirects', async () => {
+    expect(await runs('head "$?"')).toBe(false);
+    expect(await runs('cat < "$?"')).toBe(false);
+    expect(await runs('echo $?')).toBe(true);
+    expect(await runs("head '$?'")).toBe(true);
+  });
+
+  it('asks for grep with inherited options', async () => {
+    vi.stubEnv('GREP_OPTIONS', '--ignore-case');
+    expect(await runs('grep note notes.txt')).toBe(false);
+  });
+
+  it('asks for grep with an inherited change to option parsing', async () => {
+    vi.stubEnv('POSIXLY_CORRECT', '');
+    expect(await runs('grep note notes.txt')).toBe(false);
+  });
+
+  it('asks for inherited ripgrep configuration unless an option disables it', async () => {
+    vi.stubEnv('RIPGREP_CONFIG_PATH', path.join(workspace, '.ripgreprc'));
+    expect(await runs('rg note notes.txt')).toBe(false);
+    expect(await runs('rg -e --no-config notes.txt')).toBe(false);
+    expect(await runs('rg -- note --no-config')).toBe(false);
+    expect(await runs('rg --no-config note notes.txt')).toBe(true);
+  });
+
   it.each([
     ['sed -n p notes.txt -n', '-n'],
     ["awk '{print}' notes.txt -F ,", '-F'],
@@ -274,6 +306,16 @@ describe('isUnpromptedShellRead', () => {
     expect(await runs('cat notes.txt')).toBe(true);
   });
 
+  it.each(['cmd', 'powershell'])(
+    'asks for parent directory segments under Windows %s',
+    async (type) => {
+      shell.type = type;
+      shell.windows = true;
+      expect(await runs('cat src/../notes.txt')).toBe(false);
+      expect(await runs('cat src/notes.txt')).toBe(true);
+    },
+  );
+
   // Creating a link needs extra rights on Windows.
   describe.skipIf(process.platform === 'win32')('links', () => {
     beforeAll(() => {
@@ -297,6 +339,28 @@ describe('isUnpromptedShellRead', () => {
       );
       expect(canRead).toHaveBeenCalledWith(
         path.join(workspace, 'src', 'notes.txt'),
+      );
+    });
+
+    it('checks both parent directories when Bash can inherit a logical cwd', async () => {
+      const cwd = path.join(workspace, 'src', 'deep');
+      const canRead = vi.fn(() => true);
+      vi.stubEnv('PWD', path.join(workspace, 'inside'));
+      expect(
+        await isUnpromptedShellRead('cd .. && cat notes.txt', cwd, canRead),
+      ).toBe(true);
+      expect(canRead).toHaveBeenCalledWith(path.join(workspace, 'notes.txt'));
+      expect(canRead).toHaveBeenCalledWith(
+        path.join(workspace, 'src', 'notes.txt'),
+      );
+
+      canRead.mockClear();
+      vi.stubEnv('PWD', path.join(workspace, 'top'));
+      expect(
+        await isUnpromptedShellRead('cd .. && cat notes.txt', cwd, canRead),
+      ).toBe(true);
+      expect(canRead).not.toHaveBeenCalledWith(
+        path.join(workspace, 'notes.txt'),
       );
     });
 

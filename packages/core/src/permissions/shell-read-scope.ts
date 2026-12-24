@@ -9,7 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { isNodeError } from '../utils/errors.js';
 import { hasShellBraceExpansion } from '../utils/shell-safety-rules.js';
-import { getShellConfiguration, isWindows } from '../utils/shell-utils.js';
+import {
+  getShellConfiguration,
+  isWindows,
+  type ShellType,
+} from '../utils/shell-utils.js';
 import {
   collectDescendants,
   getArgumentNodes,
@@ -345,6 +349,29 @@ function followLinks(directory: string, target: string): string | null {
   return current;
 }
 
+function isSameDirectory(cwd: string, logicalCwd: string): boolean {
+  try {
+    const cwdStat = fs.statSync(cwd);
+    const logicalStat = fs.statSync(logicalCwd);
+    return cwdStat.dev === logicalStat.dev && cwdStat.ino === logicalStat.ino;
+  } catch {
+    return false;
+  }
+}
+
+function hasInheritedSearchOptions(
+  program: 'grep' | 'rg' | 'ripgrep',
+): boolean {
+  const windows = isWindows();
+  return Object.entries(process.env).some(([name, value]) => {
+    const key = windows ? name.toUpperCase() : name;
+    if (program === 'grep') {
+      return key === 'POSIXLY_CORRECT' || (key === 'GREP_OPTIONS' && !!value);
+    }
+    return key === 'RIPGREP_CONFIG_PATH' && !!value;
+  });
+}
+
 /**
  * Splits off the operands of a command. Returns null for an option that is
  * not accepted, or one whose file is not readable.
@@ -357,9 +384,11 @@ function readOperands(
   const table = OPTION_TABLES.get(program);
   const refused = COMMANDS_WITHOUT_TABLE.get(program);
   if (!table && refused === undefined) return null;
+  if (program === 'grep' && hasInheritedSearchOptions(program)) return null;
 
   const operands: Word[] = [];
   let firstIsPattern = COMMANDS_WITH_PATTERN.has(program);
+  let noConfig = false;
   const optionsMayEndAtFirstOperand = program === 'sed' || program === 'awk';
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
@@ -390,6 +419,7 @@ function readOperands(
     const name = word.value.slice(0, nameEnd);
     const kind = table.get(name);
     if (!kind) return null;
+    if (word.value === '--no-config') noConfig = true;
     if (OPTION_REPLACING_PATTERN.test(name)) firstIsPattern = false;
     const attached = word.value.slice(isLong ? nameEnd + 1 : nameEnd);
     if (kind === 'attached') continue;
@@ -419,6 +449,13 @@ function readOperands(
       return null;
     }
   }
+  if (
+    (program === 'rg' || program === 'ripgrep') &&
+    !noConfig &&
+    hasInheritedSearchOptions(program)
+  ) {
+    return null;
+  }
   if (firstIsPattern && operands[0] && !operands[0].wildcard) operands.shift();
   return operands;
 }
@@ -432,24 +469,25 @@ async function namesOnlyReadablePaths(
   command: string,
   cwd: string,
   canRead: (filePath: string) => boolean,
-  windowsBash: boolean,
+  shell: ShellType,
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
     const { rootNode } = tree;
-    if (
-      collectDescendants(rootNode, SHELL_EXPANSION_TYPES).some(
-        ({ text }) => text !== '$?',
-      )
-    ) {
-      return false;
-    }
+    const expansions = collectDescendants(rootNode, SHELL_EXPANSION_TYPES);
+    if (expansions.some(({ text }) => text !== '$?')) return false;
 
+    const windows = isWindows();
+    const windowsBash = windows && shell === 'bash';
+    let inheritedPwd = shell === 'bash' ? process.env['PWD'] : undefined;
     // The command may be in any of these, as a `cd` can fail or be skipped.
     let directories = [cwd];
     const isReadable = ({ value, wildcard }: Word): boolean => {
       // MSYS resolves rooted paths through its own mount table.
       if (windowsBash && (path.isAbsolute(value) || /^[A-Za-z]:/.test(value))) {
+        return false;
+      }
+      if (windows && !windowsBash && /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) {
         return false;
       }
       if (value === '-' || /^\/dev\/(?:null|stdin)$/.test(value)) return true;
@@ -472,10 +510,20 @@ async function namesOnlyReadablePaths(
       new Set(['command', 'file_redirect']),
     )) {
       const isCommand = node.type === 'command';
+      const name = isCommand ? (getCommandName(node) ?? '') : '';
       const wordNodes = isCommand
         ? getArgumentNodes(node)
         : node.childrenForFieldName('destination');
       if (hasUnreadQuoting(node, wordNodes)) return false;
+      if (
+        expansions.length > 0 &&
+        name !== 'echo' &&
+        wordNodes.some(
+          (word) => collectDescendants(word, SHELL_EXPANSION_TYPES).length > 0,
+        )
+      ) {
+        return false;
+      }
       const words: Word[] = [];
       for (const wordNode of wordNodes) {
         const word = readWord(wordNode);
@@ -487,7 +535,6 @@ async function namesOnlyReadablePaths(
         continue;
       }
 
-      const name = getCommandName(node) ?? '';
       if (COMMANDS_THAT_OPEN_NO_FILES.has(name)) {
         if (!words.every((word) => !word.wildcard || isReadable(word))) {
           return false;
@@ -495,6 +542,17 @@ async function namesOnlyReadablePaths(
         continue;
       }
       if (name === 'cd') {
+        // Bash keeps an inherited logical PWD when it names the launch directory.
+        if (
+          inheritedPwd &&
+          inheritedPwd !== cwd &&
+          path.isAbsolute(inheritedPwd)
+        ) {
+          if (windowsBash) return false;
+          if (isSameDirectory(cwd, inheritedPwd))
+            directories.push(inheritedPwd);
+        }
+        inheritedPwd = undefined;
         const target = words[0];
         if (
           !target ||
@@ -557,15 +615,14 @@ export async function isUnpromptedShellRead(
   if (shell !== 'bash' && !/^[\w\s./"*?=|&~+-]*$/.test(command)) {
     return false;
   }
-  const windowsBash = shell === 'bash' && isWindows();
   return (
-    (await namesOnlyReadablePaths(command, cwd, canRead, windowsBash)) &&
+    (await namesOnlyReadablePaths(command, cwd, canRead, shell)) &&
     (!command.includes('\\\n') ||
       (await namesOnlyReadablePaths(
         command.replaceAll('\\\n', ''),
         cwd,
         canRead,
-        windowsBash,
+        shell,
       )))
   );
 }

@@ -150,7 +150,7 @@ A command runs without approval when it passes three checks. Otherwise the resul
 - For an unquoted wildcard, the directory before it is checked. This also holds for the exempt words, because the shell itself lists that directory. Patterns that can climb (`.*/x`, `*/../x`) ask.
 - Input redirections are paths. The current directory is a path too, as commands such as `ls` read it.
 - After `cd`, a relative path must be readable from every directory the command may be in: the starting one and each `cd` target. For a target such as `link/..` that is both the directory without the link, where bash goes first, and the one behind it, where bash goes if the first does not exist. While `CDPATH` is set, a `cd` to a plain name asks.
-- What cannot be resolved without running the command asks: variables other than `$?` anywhere in the command, including here-strings and here-documents, brace lists, `$"..."`, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`, which can add input files. If the shell parser is unavailable, every command asks.
+- What cannot be resolved without running the command asks. This includes variable expansions, brace lists, `$"..."`, `~user`, `cd -`, and `awk` programs that mention `ARGV` or `ARGC`. The exit status can appear in `echo` arguments and here-string or here-document content. File operands and redirection targets still need to be known before execution. If the shell parser is unavailable, every command asks.
 - The words are read as bash reads them. Under cmd and PowerShell, a command asks if it contains a character that they read differently, such as `\`, `%`, `,` or `'`.
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.

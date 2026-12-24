@@ -6461,6 +6461,10 @@ describe('ShellTool', () => {
 
   describe('getDefaultPermission and getConfirmationDetails', () => {
     beforeEach(() => {
+      vi.stubEnv('PWD', mockConfig.getTargetDir());
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
       const realpath = vi
         .spyOn(fs.realpathSync, 'native')
         .mockImplementation((filePath) => path.resolve(String(filePath)));

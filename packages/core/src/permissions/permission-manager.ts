@@ -28,7 +28,12 @@ import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
-import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
+import {
+  classifyShellCommandSafetyInDirectory,
+  collectDescendants,
+  getCommandName,
+  parseShellCommand,
+} from '../utils/shellAstParser.js';
 import {
   getShellConfiguration,
   normalizeMonitorCommand,
@@ -172,6 +177,25 @@ function splitCommandForRules(command: string, toolName: string): string[] {
   }
 
   return splitCompoundCommand(command);
+}
+
+async function mayChangeDirectory(command: string): Promise<boolean> {
+  try {
+    const tree = await parseShellCommand(command);
+    try {
+      return (
+        tree.rootNode.hasError ||
+        collectDescendants(tree.rootNode, new Set(['command'])).some((node) => {
+          const name = getCommandName(node);
+          return name === 'cd' || name === 'pushd';
+        })
+      );
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -796,9 +820,9 @@ export class PermissionManager {
     };
 
     let mostRestrictive: ResolvedDecision = 'allow';
-    const changesDirectory = subCommands.some((command) =>
-      /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
-    );
+    let changesDirectory: boolean | undefined =
+      subCommands.some((command) => /^\s*(?:cd|pushd)(?:\s|$)/.test(command)) ||
+      undefined;
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
 
     for (const subCmd of subCommands) {
@@ -817,7 +841,9 @@ export class PermissionManager {
       if (rawDecision === 'default') {
         if (mostRestrictive === 'ask') {
           decision = 'ask';
-        } else if (changesDirectory) {
+        } else if (
+          (changesDirectory ??= await mayChangeDirectory(ctx.command!))
+        ) {
           fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
             ctx.command!,
             ctx.cwd ?? this.config.getCwd?.(),

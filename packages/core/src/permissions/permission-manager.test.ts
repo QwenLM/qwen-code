@@ -4025,17 +4025,20 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     // Also verify `fullCommandDefaultDecision ??=` memoization directly when
     // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
     // short-circuit does not trigger).
-    resolveSpy.mockClear().mockResolvedValue('allow');
-    const readOnlyCdCmd = 'cd /tmp && ls && pwd && echo a && echo b && echo c';
-    expect(
-      await pm.evaluate({
-        toolName: 'run_shell_command',
-        command: readOnlyCdCmd,
-        cwd: '/repo',
-      }),
-    ).toBe('allow');
-    expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(readOnlyCdCmd, '/repo');
+    for (const command of [
+      'cd /tmp && ls && pwd && echo a && echo b && echo c',
+      '! cd src; ls',
+    ]) {
+      resolveSpy.mockClear().mockResolvedValue('allow');
+      expect(
+        await pm.evaluate({
+          toolName: 'run_shell_command',
+          command,
+          cwd: '/repo',
+        }),
+      ).toBe('allow');
+      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(command, '/repo');
+    }
   });
 
   it('skips further resolveDefaultPermission calls once mostRestrictive is ask while still catching trailing deny rules', async () => {
