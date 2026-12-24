@@ -666,7 +666,6 @@ import {
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
-  resolveSettingsVoiceTarget,
   runAuxModelSettingWrite,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
@@ -28096,27 +28095,6 @@ export function App({
   ): React.ReactNode => {
     switch (panel) {
       case 'settings': {
-        const dictationTarget = resolveSettingsVoiceTarget({
-          scope: 'workspace',
-          secondarySettingsWorkspaceCwd,
-          mainVoiceTarget,
-          capabilities: workspace.capabilities,
-          ordinaryWorkspaces,
-          hasWorkspaceCatalog: Boolean(
-            workspace.capabilities?.workspaces || lockedWorkspaceCapability,
-          ),
-        });
-        const dictationWorkspace = ordinaryWorkspaces.find(
-          (entry) => entry.cwd === dictationTarget?.cwd,
-        );
-        const canEditDictation =
-          projectFeaturesAvailable &&
-          mainView === 'chat' &&
-          workspaceContextActive &&
-          (!settingsWorkspaceCwd ||
-            settingsWorkspaceCwd === dictationTarget?.cwd) &&
-          !dictationWorkspace?.ssh &&
-          dictationWorkspace?.trusted !== false;
         const renderSettingsPanel = (
           panelSettingsState: SettingsMessageSettingsState,
           refreshOptions?: { includeWorkspaceScope?: boolean },
@@ -28130,13 +28108,20 @@ export function App({
               ),
               {
                 client: workspace.client,
-                status:
-                  !secondarySettingsWorkspaceCwd &&
-                  mainVoiceTarget?.route === 'workspace-qualified'
-                    ? qualifiedWorkspaceSettings
-                    : panelSettingsState.status,
-                target: canEditDictation ? dictationTarget : undefined,
-                features: workspace.capabilities?.features ?? [],
+                enabled:
+                  projectFeaturesAvailable &&
+                  mainView === 'chat' &&
+                  workspaceContextActive,
+                settingsWorkspaceCwd,
+                secondarySettingsWorkspaceCwd,
+                mainVoiceTarget,
+                qualifiedWorkspaceSettings,
+                capabilities: workspace.capabilities,
+                ordinaryWorkspaces,
+                hasWorkspaceCatalog: Boolean(
+                  workspace.capabilities?.workspaces ||
+                    lockedWorkspaceCapability,
+                ),
                 bumpVoiceRevision,
                 unavailable: t('session.workspaceActionUnavailable'),
               },

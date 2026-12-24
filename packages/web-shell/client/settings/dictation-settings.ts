@@ -7,6 +7,7 @@
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import type { SettingsMessageSettingsState } from '../components/messages/SettingsMessage';
 import { DICTATION_SETTINGS } from '../settings';
+import { resolveSettingsVoiceTarget } from './model-setting-target';
 import {
   qualifiedWorkspaceClient,
   supportsVoiceCapture,
@@ -19,20 +20,17 @@ export function withDictationSettings(
   state: SettingsMessageSettingsState,
   {
     client,
-    status,
-    target,
-    features,
+    enabled,
+    settingsWorkspaceCwd,
+    qualifiedWorkspaceSettings,
     bumpVoiceRevision,
     unavailable,
-  }: {
+    ...context
+  }: Omit<Parameters<typeof resolveSettingsVoiceTarget>[0], 'scope'> & {
     client: DaemonClient;
-    status:
-      | (SettingsMessageSettingsState['status'] & {
-          dictationSettings?: SettingsMessageSettingsState['settings'];
-        })
-      | undefined;
-    target: VoiceWorkspaceTarget | undefined;
-    features: readonly string[];
+    enabled: boolean;
+    settingsWorkspaceCwd?: string;
+    qualifiedWorkspaceSettings: SettingsMessageSettingsState['status'];
     bumpVoiceRevision: (
       target: VoiceWorkspaceTarget,
       scope: 'workspace' | 'user',
@@ -40,7 +38,25 @@ export function withDictationSettings(
     unavailable: string;
   },
 ): SettingsMessageSettingsState {
+  const target = resolveSettingsVoiceTarget({ ...context, scope: 'workspace' });
+  const workspace = context.ordinaryWorkspaces?.find(
+    (entry) => entry.cwd === target?.cwd,
+  );
+  const features = context.capabilities?.features ?? [];
+  const status:
+    | (SettingsMessageSettingsState['status'] & {
+        dictationSettings?: SettingsMessageSettingsState['settings'];
+      })
+    | undefined =
+    !context.secondarySettingsWorkspaceCwd &&
+    context.mainVoiceTarget?.route === 'workspace-qualified'
+      ? qualifiedWorkspaceSettings
+      : state.status;
   const supported =
+    enabled &&
+    (!settingsWorkspaceCwd || settingsWorkspaceCwd === target?.cwd) &&
+    !workspace?.ssh &&
+    workspace?.trusted !== false &&
     features.includes(WORKSPACE_SETTINGS_FEATURE) &&
     supportsVoiceCapture(target, features) &&
     supportsVoiceModelSettings(target, features);
