@@ -767,4 +767,137 @@ describe('useGoalStagesProjection & useGoalStagesWorkflow', () => {
       root.unmount();
     });
   });
+
+  const refreshFailureCases = [
+    ['goal snapshot refresh fails', true, false],
+    ['goal snapshot and stage refreshes both fail', true, true],
+    ['stage refresh fails', false, true],
+  ] as const;
+
+  it.each(refreshFailureCases)(
+    'rolls back blocked-banner acknowledgement when the %s after confirming the final stage',
+    async (_label, refreshGoalFails, stagesRefreshFails) => {
+      const t = getTranslator('en');
+      const blockedGoal: GoalSnapshotV2 = {
+        ...sampleGoal,
+        goal: {
+          ...sampleGoal.goal!,
+          goalId: 'goal-refresh-fail',
+          revision: 7,
+          status: 'blocked',
+          lastReason: 'Review plan.md and confirm execution',
+        },
+      };
+      const clearedStages: DaemonSessionGoalStage[] = [
+        sampleStages[0]!,
+        { ...sampleStages[1]!, status: 'completed', pendingAction: undefined },
+      ];
+      const getGoalStages = vi
+        .fn()
+        .mockResolvedValueOnce({ stages: sampleStages })
+        .mockImplementation(() =>
+          stagesRefreshFails
+            ? Promise.reject(new Error('503 Unavailable'))
+            : Promise.resolve({ stages: clearedStages }),
+        );
+      const acknowledgeGoalStage = vi
+        .fn()
+        .mockResolvedValue({ stages: clearedStages });
+      const controlGoal = vi.fn().mockResolvedValue({ snapshot: blockedGoal });
+      const sessionActions = {
+        getGoalStages,
+        acknowledgeGoalStage,
+        controlGoal,
+      };
+      const sessionOwnerGuard = { capture: () => ({ isCurrent: () => true }) };
+      const workspaceSettings = [
+        { key: 'experimental.goalStages', values: { effective: true } },
+      ];
+      const workspaceSettingsState = { status: 'loaded' };
+      const connection = {
+        status: 'connected' as const,
+        sessionId: 'sess-refresh-fail',
+      };
+      const toolActivityMessages: Message[] = [];
+      const refreshGoal = vi
+        .fn()
+        .mockImplementation(() =>
+          refreshGoalFails
+            ? Promise.reject(new Error('503 Unavailable'))
+            : Promise.resolve(blockedGoal),
+        );
+      let capturedState: GoalStagesState | undefined;
+      let capturedWorkflow:
+        | ReturnType<typeof useGoalStagesWorkflow>
+        | undefined;
+
+      function Harness() {
+        const state = useGoalStages({
+          workspaceSettings,
+          workspaceSettingsState,
+          sessionWorkflowEnabled: false,
+          connection,
+          logicalSessionKey: 'sess-refresh-fail',
+          goalSnapshot: blockedGoal,
+          toolActivityMessages,
+          sessionActions,
+          sessionOwnerGuard,
+          streamingState: 'idle',
+          sessionHasActivePrompt: false,
+        });
+        const projection = useGoalStagesProjection(state, [], [], []);
+        capturedState = state;
+        capturedWorkflow = useGoalStagesWorkflow({
+          state,
+          workflow: projection,
+          goalSnapshotRef: { current: blockedGoal },
+          goalControlBusy: false,
+          approvalOverlayActive: false,
+          artifacts: [],
+          selectedWorkflowTodoId: undefined,
+          setSelectedWorkflowTodoId: vi.fn(),
+          mainView: 'chat',
+          refreshGoal,
+          runGoalControl: vi.fn(),
+          sendPrompt: vi.fn().mockResolvedValue(true),
+          openWorkflowInspector: vi.fn(),
+          expandWorkflowGraph: vi.fn(),
+          openSubagentPanel: vi.fn(),
+          openArtifactPanel: vi.fn(),
+          t,
+        });
+        return null;
+      }
+
+      const container = document.createElement('div');
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(<Harness />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        capturedWorkflow?.inlineCardProps?.goalContext.onConfirmContinue?.(
+          '2',
+          'Review plan.md and confirm execution',
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(controlGoal).not.toHaveBeenCalled();
+      expect(
+        capturedState?.effectiveGoalStages[1]?.pendingAction,
+      ).toBeUndefined();
+      expect(capturedState?.blockedBannerAcknowledged).toBe(false);
+      expect(capturedState?.showAttentionDot).toBe(true);
+
+      act(() => {
+        root.unmount();
+      });
+    },
+  );
 });

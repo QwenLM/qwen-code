@@ -281,6 +281,13 @@ describe('matchStageArtifacts', () => {
         (artifact) => artifact.id,
       ),
     ).toEqual(['5fed556e5c7a5e9c']);
+
+    // A recorded basename without its workspace directory still resolves
+    expect(
+      matchStageArtifacts(['overview.html'], persistedSnapshots).map(
+        (artifact) => artifact.id,
+      ),
+    ).toEqual(['5fed556e5c7a5e9c']);
   });
 
   it('disambiguates republished snapshots of the same publishedUrl by recency without hiding live matches or unrelated collisions', () => {

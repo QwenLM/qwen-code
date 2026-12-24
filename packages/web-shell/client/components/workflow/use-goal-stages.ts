@@ -565,7 +565,10 @@ export function useGoalStagesWorkflow({
             applyServerStages(latestStagesRes.stages);
           }
           let autoResumeFailed = false;
-          if (beforeGoal && latestStagesRes) {
+          if (beforeGoal && !latestSnapshot) {
+            // A failed snapshot refresh cannot prove the Goal left `blocked`.
+            autoResumeFailed = true;
+          } else if (beforeGoal && latestStagesRes) {
             if (
               shouldAutoResumeGoalAfterConfirmation({
                 beforeGoal,
