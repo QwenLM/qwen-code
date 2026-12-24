@@ -486,6 +486,7 @@ import {
   installManagedSkill,
   setManagedSkillEnabled,
 } from './skill-management.js';
+import { handleSessionTeamStatusExtMethod } from './session-team-status.js';
 import { buildSessionAgentsStatus } from './session/tasksSnapshot.js';
 import {
   collectHistoryReplayUpdates,
@@ -11371,6 +11372,13 @@ class QwenAgent implements Agent {
         }
         return (await this.buildSessionAgentsStatus(
           sessionId,
+        )) as unknown as Record<string, unknown>;
+      }
+      case SERVE_STATUS_EXT_METHODS.sessionTeam: {
+        return (await handleSessionTeamStatusExtMethod(
+          params,
+          (id) => this.sessionOrThrow(id),
+          (id) => this.activePromptCalls.has(id),
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionAgentTrace: {

@@ -144,6 +144,7 @@ export const SERVE_STATUS_EXT_METHODS = {
   sessionTasks: 'qwen/status/session/tasks',
   sessionTaskRuntime: 'qwen/status/session/task_runtime',
   sessionAgents: 'qwen/status/session/agents',
+  sessionTeam: 'qwen/status/session/team',
   sessionAgentTrace: 'qwen/status/session/agent_trace',
   sessionStats: 'qwen/status/session/stats',
   sessionLspStatus: 'qwen/status/session/lsp',
@@ -1439,6 +1440,8 @@ export interface ServeSessionAgentsStatus {
   now: number;
   tasks: ServeSessionAgentTaskStatus[];
 }
+
+export type * from './session-team-status.js';
 
 export interface ServeAgentTraceNode {
   agentId: string;

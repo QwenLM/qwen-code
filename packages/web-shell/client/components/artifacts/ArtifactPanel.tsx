@@ -15,7 +15,7 @@ import type {
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
-import type { ACPToolCall, TodoItem } from '../../adapters/types';
+import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import type { WebShellRightPanelItem } from '../../customization';
 import {
   useConnection,
@@ -180,6 +180,8 @@ import {
   SessionWorkflowInspector,
   type SessionWorkflowGoalContext,
 } from '../workflow/SessionWorkflowInspector';
+import { TeamPanelTabHost, TeamPanelTabIcon } from '../team/TeamPanelTabHost';
+import type { TeamPanelTabData } from '../team/team-tab-persistence';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
@@ -466,6 +468,7 @@ export type ArtifactPanelTab =
       title: string;
       sessionId?: string;
     }
+  | TeamPanelTabData
   | {
       id: 'turn_calls';
       kind: 'turn_calls';
@@ -666,6 +669,12 @@ interface ArtifactPanelProps {
     canvasMode?: boolean;
     goalContext?: SessionWorkflowGoalContext;
   };
+  teamPanelMessages?: readonly Message[];
+  onOpenTeamMemberSession?: (target: {
+    sessionId: string;
+    workspaceCwd: string;
+    label: string;
+  }) => void;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   liveSessionScheduledTasks?: ReadonlyMap<
     string,
@@ -881,6 +890,8 @@ export function ArtifactPanel({
   unavailableModels,
   mountUnavailableModelTooltip,
   workflow,
+  teamPanelMessages,
+  onOpenTeamMemberSession,
   onImageIngestionNotice,
   liveSessionScheduledTasks,
   liveSessionScheduledTasksOwnerSessionId,
@@ -1045,6 +1056,8 @@ export function ArtifactPanel({
       <FilesIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'workflow' ? (
       <NetworkIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'team' ? (
+      <TeamPanelTabIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'file' ? (
       <FileTypeIcon
         name={tab.workspacePath}
@@ -1609,6 +1622,14 @@ export function ArtifactPanel({
             ) : (
               <div className={styles.empty}>{t('workflow.empty.title')}</div>
             )
+          ) : activeTab.kind === 'team' ? (
+            <TeamPanelTabHost
+              tab={activeTab}
+              workspaceCwd={workspaceCwd}
+              messages={teamPanelMessages ?? []}
+              onOpenMemberSession={onOpenTeamMemberSession}
+              onOpenMemberSubagent={onOpenNestedSubagent}
+            />
           ) : isWorkspaceScopedTab(activeTab) &&
             (activeTab.kind !== 'scheduled_task' || activeTab.task.durable) &&
             (activeTab.kind !== 'file' || !activeTab.previewOnly) &&

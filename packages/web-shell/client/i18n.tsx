@@ -60,6 +60,7 @@ import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observab
 import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_EN } from './components/dialogs/portable-session-messages.js';
 import { GOAL_STAGES_MESSAGES_EN } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_EN } from './components/team/team-messages.js';
 import { EVENT_INBOX_MESSAGES_EN } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_EN } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_EN } from './components/workspaces/workspace-removal-messages.js';
@@ -6314,6 +6315,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...NEW_SESSION_POLICY_MESSAGES_EN,
   ...PORTABLE_SESSION_MESSAGES_EN,
   ...GOAL_STAGES_MESSAGES_EN,
+  ...TEAM_PANEL_MESSAGES_EN,
   ...EVENT_INBOX_MESSAGES_EN,
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
