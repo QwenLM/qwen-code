@@ -366,6 +366,10 @@ export const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
     [
+      './client/components/composer/shell-mode-messages.ts',
+      './client/components/composer/shell-mode-messages.transcript-stub.ts',
+    ],
+    [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
     ],
@@ -518,6 +522,18 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/typography/font-scale-messages.transcript-stub.ts',
     ],
     [
+      './client/chat-noise-mode/chat-noise-mode-messages.ts',
+      './client/chat-noise-mode/chat-noise-mode-messages.transcript-stub.ts',
+    ],
+    [
+      './client/chat-noise-mode/use-chat-noise-mode-filter.ts',
+      './client/chat-noise-mode/use-chat-noise-mode-filter.transcript-stub.ts',
+    ],
+    [
+      './client/components/HistoryScrollSnapshot.tsx',
+      './client/components/HistoryScrollSnapshot.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-hooks-messages.ts',
       './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
     ],
@@ -544,6 +560,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/workspaces/workspace-removal-messages.ts',
       './client/components/workspaces/workspace-removal-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/portable-session-messages.ts',
+      './client/components/dialogs/portable-session-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/daemon-ops-messages.ts',
@@ -574,6 +594,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/pr-panel/pr-link.transcript-stub.ts',
     ],
     [
+      './client/components/messages/image-proxy-auth.ts',
+      './client/components/messages/image-proxy-auth.transcript-stub.ts',
+    ],
+    [
       './client/components/autofixPr/watch-fleet-messages.ts',
       './client/components/autofixPr/watch-fleet-messages.transcript-stub.ts',
     ],
@@ -602,6 +626,22 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
     ],
     [
+      './client/components/workflow/goal-stages-messages.ts',
+      './client/components/workflow/goal-stages-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/team-messages.ts',
+      './client/components/team/team-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/TeamOpenActions.tsx',
+      './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/new-session-policy-messages.ts',
+      './client/components/new-session-policy-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/tasks/ShellTaskDetail.tsx',
       './client/components/tasks/ShellTaskDetail.transcript-stub.tsx',
     ],
@@ -623,6 +663,7 @@ export const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
+    ['./client/i18n-ja.ts', './client/i18n-ja.transcript-stub.ts'],
     ['./client/i18n-ru-part1.ts', './client/i18n-ru-part1.transcript-stub.ts'],
     ['./client/i18n-ru-part2.ts', './client/i18n-ru-part2.transcript-stub.ts'],
     ['./client/i18n-ru-part3.ts', './client/i18n-ru-part3.transcript-stub.ts'],

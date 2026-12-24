@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code",
   "private": true,
-  "version": "0.30.8",
+  "version": "0.31.1",
   "description": "Qwen Code",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
     "dist"
   ],
   "config": {
-    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.30.8"
+    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.31.1"
   },
   "dependencies": {
     "@a2a-js/sdk": "^1.1.0",
@@ -49,6 +49,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.9.0",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/acp-protocol": "file:../acp-protocol",
     "@qwen-code/audio-capture": "file:../audio-capture",
     "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/channel-dingtalk": "file:../channels/dingtalk",
@@ -69,6 +70,7 @@
     "@qwen-code/web-templates": "file:../web-templates",
     "ansi-escapes": "^7.3.0",
     "ansi-regex": "^6.2.2",
+    "busboy": "^1.6.0",
     "chalk": "^4.1.2",
     "chokidar": "4.0.3",
     "command-exists": "^1.2.9",
@@ -115,6 +117,7 @@
     "yaml": "^2.8.1",
     "yargs": "^17.7.2",
     "yauzl": "^3.4.0",
+    "yazl": "^3.3.1",
     "zod": "^4.6.6"
   },
   "devDependencies": {
@@ -123,6 +126,7 @@
     "@opentui/react": "0.5.10",
     "@testing-library/react": "^16.3.0",
     "@types/archiver": "^6.0.3",
+    "@types/busboy": "^1.5.4",
     "@types/command-exists": "^1.2.3",
     "@types/dotenv": "^6.1.1",
     "@types/express": "^5.0.3",
@@ -139,6 +143,7 @@
     "@types/ws": "^8.5.0",
     "@types/yargs": "^17.0.32",
     "@types/yauzl": "^2.9.1",
+    "@types/yazl": "^3.3.0",
     "ajv": "^8.17.1",
     "archiver": "^7.0.1",
     "ink-testing-library": "^4.0.0",

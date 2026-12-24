@@ -57,6 +57,10 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.u
 final class RuntimeObservationCoordinator {
     private static final int DEFAULT_MAX_ENTRIES = 64;
 
+    private enum SessionLookup {
+        OBSERVATION, REQUEST, CLAIMED_MOUNT
+    }
+
     private final HarnessSessionResolver sessionResolver;
     private final RuntimeBindingRegistry bindingRegistry;
     private final RuntimeBindingProvisioning bindingProvisioning;
@@ -173,16 +177,22 @@ final class RuntimeObservationCoordinator {
 
     CompletionStage<SessionContext> requireOrAdoptReadySession(
             String harnessSessionId, String runtimeSessionId) {
-        return resolveReadySession(harnessSessionId, runtimeSessionId, true);
+        return resolveReadySession(harnessSessionId, runtimeSessionId, SessionLookup.OBSERVATION);
     }
 
     CompletionStage<SessionContext> requireRequestSession(
             String harnessSessionId, String runtimeSessionId) {
-        return resolveReadySession(harnessSessionId, runtimeSessionId, false);
+        return resolveReadySession(harnessSessionId, runtimeSessionId, SessionLookup.REQUEST);
+    }
+
+    CompletionStage<SessionContext> requireOrAdoptClaimedMount(
+            String harnessSessionId, String runtimeSessionId) {
+        return resolveReadySession(harnessSessionId, runtimeSessionId, SessionLookup.CLAIMED_MOUNT);
     }
 
     private CompletionStage<SessionContext> resolveReadySession(
-            String harnessSessionId, String runtimeSessionId, boolean observation) {
+            String harnessSessionId, String runtimeSessionId, SessionLookup lookup) {
+        boolean observation = lookup != SessionLookup.REQUEST;
         String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId");
         if (bindingRegistry.session(runtimeId) != null) {
@@ -197,6 +207,10 @@ final class RuntimeObservationCoordinator {
                                 "Runtime Session is not active in this Broker process");
                     }
                     if (saved.getState() != RuntimeSessionRecord.State.READY) {
+                        // A lost terminal release reply can leave a mount handback owed by the old caller.
+                        if (lookup == SessionLookup.CLAIMED_MOUNT && saved.getState() == RuntimeSessionRecord.State.RELEASED) {
+                            throw unavailable("runtime_reconciliation_required", "Original Runtime Session was already released");
+                        }
                         throw conflict("runtime_session_not_ready", "Runtime Session is not ready");
                     }
                     if (binding == null || binding.getGeneration() != saved.getRuntimeGeneration()

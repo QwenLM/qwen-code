@@ -26,6 +26,7 @@ import {
 import {
   EditorState,
   Compartment,
+  MapMode,
   Prec,
   Transaction,
   StateEffect,
@@ -69,6 +70,11 @@ import {
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import {
+  followupCursorAtEnd,
+  getFollowupCompletion,
+  visibleFollowupGhost,
+} from './useFollowupListPresentation';
+import {
   getImplicitTabCompletion,
   getMissingSlashPrefixCompletion,
   getSlashCommandCompletionResult,
@@ -80,6 +86,13 @@ import {
   DEFAULT_COMMAND_CATEGORY_ORDER,
   type CommandDisplayCategoryOrder,
 } from '../utils/commandDisplay';
+import {
+  collectPromptLinkFillMarkers,
+  promptLinkFillInvertedEffects,
+  withPromptLinkFillEffect,
+  type ComposerTextReplacementOptions,
+  type PromptLinkFillMarker,
+} from '../utils/prompt-link-fill';
 import {
   getPromptHistoryStorageKey,
   getShellHistoryStorageKey,
@@ -100,6 +113,7 @@ import {
   type AtMentionWorkspaceActions,
 } from './useAtMentionMenu';
 import { SESSION_PROVIDER_ID } from './useAtMentionSources';
+import { createSessionReferenceSearch } from './session-reference-search';
 import { useI18n } from '../i18n';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import {
@@ -193,9 +207,14 @@ import {
 } from './composer-draft-session';
 import {
   createPastedTextFile,
+  detectTablePaste,
+  isPastedTable,
   shouldFoldPastedText,
+  type TablePaste,
 } from '../utils/largePaste';
 import { ensureTooltipStyles } from './composer-tooltip-styles';
+import { useComposerShellModeInput } from './useComposerShellModeInput';
+import * as shellModeInput from '../components/composer/shell-mode-input';
 
 const EMPTY_ATTACHMENTS: ComposerDraftAttachments = { images: [], files: [] };
 // Acceptance callbacks can outlive the composer instance that submitted them.
@@ -210,6 +229,18 @@ interface ComposerDraftAssignment {
 
 function markComposerDraftEdited(key: string | undefined): void {
   if (key) composerDraftEdits.set(key, (composerDraftEdits.get(key) ?? 0) + 1);
+}
+
+function nameNewFiles(
+  existing: readonly PromptFile[],
+  incoming: readonly PromptFile[],
+) {
+  const taken = new Set(existing.map((file) => file.name));
+  return incoming.map((file) => {
+    const name = dedupeAttachmentName(sanitizeAttachmentName(file.name), taken);
+    taken.add(name);
+    return { ...file, name };
+  });
 }
 
 /**
@@ -292,6 +323,7 @@ interface InlineTagRange {
   from: number;
   to: number;
   tag: InlineComposerTag;
+  sessionPrefix?: '' | ' ';
 }
 
 interface InlineTagDecorationSpec {
@@ -343,17 +375,63 @@ const inlineTagRemoveLabelField = StateField.define<(name: string) => string>({
   },
 });
 
-function normalizeInlineTagRemovalChanges(
+// A separator can outlive the first of several consecutive session chips.
+const sessionSpaces = StateField.define<Map<number, 'before' | 'after'>>({
+  create: () => new Map(),
+  update(spaces, tr) {
+    if (!tr.docChanged || (!spaces.size && !tr.effects.length)) return spaces;
+    const next = new Map<number, 'before' | 'after'>();
+    for (const [pos, side] of spaces) {
+      const mapped = tr.changes.mapPos(pos, 1, MapMode.TrackAfter);
+      if (mapped !== null) next.set(mapped, side);
+    }
+    for (const effect of tr.effects) {
+      if (!effect.is(addInlineTagEffect)) continue;
+      const { from, to, sessionPrefix } = effect.value;
+      if (sessionPrefix === undefined) continue;
+      if (sessionPrefix) next.set(from - 1, 'before');
+      next.set(to, 'after');
+    }
+    return next;
+  },
+});
+
+function removeInlineTagsFromView(
   view: EditorView,
-  changes: Array<{ from: number; to: number; insert: string }>,
+  predicate?: (tag: WebShellComposerTag) => boolean,
 ) {
-  let remaining = view.state.doc.toString();
-  for (const change of changes.slice().reverse()) {
-    remaining = remaining.slice(0, change.from) + remaining.slice(change.to);
-  }
-  return remaining.trim().length === 0
-    ? [{ from: 0, to: view.state.doc.length, insert: '' }]
-    : changes;
+  const { doc } = view.state;
+  const spaces = view.state.field(sessionSpaces);
+  const ranges: InlineTagRange[] = [];
+  view.state
+    .field(inlineComposerTagField)
+    .between(0, doc.length, (from, to, value) => {
+      const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
+      if (tag && (!predicate || predicate(tag))) {
+        ranges.push({ from, to, tag });
+      }
+    });
+  if (ranges.length === 0) return;
+  let remaining = doc.toString();
+  const changes = ranges.reverse().map((range) => {
+    let { from, to } = range;
+    if (range.tag.kind === 'session') {
+      if (spaces.get(to) === 'after') to++;
+      if (to === remaining.length && spaces.get(from - 1) === 'before') from--;
+    }
+    remaining = remaining.slice(0, from) + remaining.slice(to);
+    return { from, to, insert: '' };
+  });
+  const preserveSpaces =
+    spaces.size > 0 && ranges.every((range) => range.tag.kind === 'session');
+  view.dispatch({
+    changes:
+      !preserveSpaces && !remaining.trim()
+        ? { from: 0, to: doc.length, insert: '' }
+        : changes.reverse(),
+    effects: removeInlineTagEffect.of({ predicate }),
+    scrollIntoView: true,
+  });
 }
 
 let nextComposerTagTooltipId = 0;
@@ -611,23 +689,10 @@ class ComposerTagWidget extends WidgetType {
     });
     remove.addEventListener('click', (event) => {
       event.stopPropagation();
-      const changes: Array<{ from: number; to: number; insert: string }> = [];
-      view.state
-        .field(inlineComposerTagField)
-        .between(0, view.state.doc.length, (from, to, value) => {
-          const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
-          if (tag?.id === this.tag.id && tag.removable !== false) {
-            changes.push({ from, to, insert: '' });
-          }
-        });
-      if (changes.length === 0) return;
-      view.dispatch({
-        changes: normalizeInlineTagRemovalChanges(view, changes),
-        effects: removeInlineTagEffect.of({
-          predicate: (tag) => tag.id === this.tag.id,
-        }),
-        scrollIntoView: true,
-      });
+      removeInlineTagsFromView(
+        view,
+        (tag) => tag.id === this.tag.id && tag.removable !== false,
+      );
       view.focus();
     });
     remove.addEventListener('mouseenter', () => {
@@ -782,6 +847,8 @@ export interface EditorHandle extends WebShellComposerApi {
   clearText(): void;
   focus(): void;
   getText(): string;
+  getTextBeforeCaret?(): string;
+  replaceTextRange?(from: number, to: number, text: string): void;
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
@@ -805,16 +872,7 @@ export const editableCompartment = new Compartment();
 export const placeholderCompartment = new Compartment();
 export const followupGhostCompartment = new Compartment();
 
-export function getFollowupCompletion(
-  text: string,
-  suggestion: string | null | undefined,
-): string | null {
-  return suggestion &&
-    suggestion.length > text.length &&
-    suggestion.startsWith(text)
-    ? suggestion
-    : null;
-}
+export { getFollowupCompletion };
 
 function getFollowupRemainder(
   text: string,
@@ -948,13 +1006,11 @@ function createFollowupGhostExtension(suggestion: string | null) {
       }
 
       private buildDecorations(view: EditorView): DecorationSet {
-        if (!suggestion) return Decoration.none;
-        const selection = view.state.selection.main;
+        if (!suggestion || !followupCursorAtEnd(view.state))
+          return Decoration.none;
         const text = view.state.doc.toString();
         const remainder = getFollowupRemainder(text, suggestion);
-        if (!remainder || !selection.empty || selection.head !== text.length) {
-          return Decoration.none;
-        }
+        if (!remainder) return Decoration.none;
         return Decoration.set([
           Decoration.widget({
             widget: new FollowupGhostWidget(remainder),
@@ -981,6 +1037,7 @@ export interface ComposerSubmitMetadata {
   ) => Promise<unknown>;
   isCurrentDraft?: (options?: { allowSessionAssignment?: boolean }) => boolean;
   inputAnnotations?: DaemonInputAnnotation[];
+  shellMode?: boolean;
   continuationCommand?: { text: string; referenceId: string };
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
@@ -1024,6 +1081,8 @@ export interface UseComposerCoreOptions {
    */
   prepareSubmit?: () => Promise<void>;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
+  onDraftReplaced?: () => void;
   onCycleMode?: () => void;
   cycleModeOnTab?: boolean;
   onToggleShortcuts?: () => void;
@@ -1053,6 +1112,9 @@ export interface UseComposerCoreOptions {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  /** A model suggestion list is currently visible and can be ignored by Esc. */
+  hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -1066,6 +1128,8 @@ export interface UseComposerCoreOptions {
   shellModeEnabled?: boolean;
   oneShotShellMode?: boolean;
   attachmentsEnabled?: boolean;
+  textAttachmentsEnabled?: boolean;
+  onTablePaste?: (paste: TablePaste) => void;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   persistFileReferences?: boolean;
@@ -1500,7 +1564,7 @@ export interface UseComposerCoreReturn {
   pressEditingKey: (key: 'up' | 'down' | 'right' | 'slash' | 'at') => void;
   resetVerticalColumn: () => void;
   setComposing: (active: boolean) => void;
-  setText: (text: string) => void;
+  setText: (text: string, options?: ComposerTextReplacementOptions) => void;
   submit: (input?: WebShellComposerInput) => void;
   /**
    * Submit a follow-up chip's text through the host, with no attachments.
@@ -1521,7 +1585,7 @@ export interface UseComposerCoreReturn {
   followupState: UseDaemonFollowupSuggestionReturn['followupState'];
   disabled: boolean;
   onAcceptFollowup: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
-  onDismissFollowup: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   slashMenu: SlashMenuState | null;
   openSlashMenu: () => boolean;
   closeSlashMenu: () => void;
@@ -1546,6 +1610,8 @@ export function useComposerCore(
     onSubmit,
     prepareSubmit,
     onInputTextChange,
+    onPromptLinkFillMarkers,
+    onDraftReplaced,
     onCycleMode,
     cycleModeOnTab = false,
     onToggleShortcuts,
@@ -1564,9 +1630,9 @@ export function useComposerCore(
     currentMode = 'default',
     onFocusFooter,
     dialogOpen = false,
-    followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    hasFollowupGroup = false,
     sessionId,
     continuationDraft,
     sessionName,
@@ -1580,6 +1646,8 @@ export function useComposerCore(
     shellModeEnabled = true,
     oneShotShellMode = false,
     attachmentsEnabled = true,
+    textAttachmentsEnabled = attachmentsEnabled,
+    onTablePaste,
     workspaceFeaturesEnabled = true,
     fileReferenceActions,
     persistFileReferences = false,
@@ -1744,6 +1812,10 @@ export function useComposerCore(
   onSubmitRef.current = onSubmit;
   const onInputTextChangeRef = useRef(onInputTextChange);
   onInputTextChangeRef.current = onInputTextChange;
+  const onPromptLinkFillMarkersRef = useRef(onPromptLinkFillMarkers);
+  onPromptLinkFillMarkersRef.current = onPromptLinkFillMarkers;
+  const onDraftReplacedRef = useRef(onDraftReplaced);
+  onDraftReplacedRef.current = onDraftReplaced;
   // Mirrors the CodeMirror updateListener contract: every draft change —
   // typing or programmatic (setText, clear, history restore, post-submit
   // clear) — notifies onInputTextChange, so parent trackers never go stale.
@@ -1831,6 +1903,8 @@ export function useComposerCore(
   fileDragEnabledRef.current = fileDragEnabled;
   const attachmentsEnabledRef = useRef(attachmentsEnabled);
   attachmentsEnabledRef.current = attachmentsEnabled;
+  const textAttachmentsEnabledRef = useRef(textAttachmentsEnabled);
+  textAttachmentsEnabledRef.current = textAttachmentsEnabled;
   const workspaceUploadBusyRef = useRef(workspaceUploadBusy);
   workspaceUploadBusyRef.current = workspaceUploadBusy;
   const commandsRef = useRef(commands);
@@ -1849,12 +1923,14 @@ export function useComposerCore(
   queuedMessagesRef.current = queuedMessages;
   const onPopQueuedMessagesRef = useRef(onPopQueuedMessages);
   onPopQueuedMessagesRef.current = onPopQueuedMessages;
+  const [shellMode, setShellModeState] = useState(false);
+  const followupState = shellMode ? undefined : options.followupState;
+  const cursorChange = useRef(options.onFollowupCursorChange);
+  cursorChange.current = options.onFollowupCursorChange;
   const followupStateRef = useRef(followupState);
   followupStateRef.current = followupState;
   const onAcceptFollowupRef = useRef(onAcceptFollowup);
   onAcceptFollowupRef.current = onAcceptFollowup;
-  const onDismissFollowupRef = useRef(onDismissFollowup);
-  onDismissFollowupRef.current = onDismissFollowup;
   const onImageIngestionNoticeRef = useRef(onImageIngestionNotice);
   onImageIngestionNoticeRef.current = onImageIngestionNotice;
   const onFocusFooterRef = useRef(onFocusFooter);
@@ -1863,6 +1939,17 @@ export function useComposerCore(
   languageRef.current = language;
   const workspaceActionsRef = useRef<AtMentionWorkspaceActions | undefined>(
     undefined,
+  );
+  const sessionSearch = useMemo(
+    () =>
+      workspace?.client && atWorkspaceCwd
+        ? createSessionReferenceSearch(
+            workspace.client,
+            workspace.capabilities,
+            atWorkspaceCwd,
+          )
+        : undefined,
+    [workspace?.client, workspace?.capabilities, atWorkspaceCwd],
   );
   if (fileReferenceActions) {
     workspaceActionsRef.current = fileReferenceActions;
@@ -1882,6 +1969,7 @@ export function useComposerCore(
       referenceWorkspace.kind !== 'live'
         ? {
             currentSessionId: sessionId,
+            ...sessionSearch,
             listSessionReferences: () =>
               client.listWorkspaceSessions({
                 archiveState: 'active',
@@ -1977,7 +2065,6 @@ export function useComposerCore(
     },
     [],
   );
-  const [shellMode, setShellModeState] = useState(false);
   const shellModeEnabledRef = useRef(shellModeEnabled);
   shellModeEnabledRef.current = shellModeEnabled;
   const oneShotShellModeRef = useRef(oneShotShellMode);
@@ -2073,7 +2160,7 @@ export function useComposerCore(
     shellModeRef,
     shellKind: resolveShellKind(workspace?.capabilities?.shell),
     workspaceActionsRef,
-    workspaceKey: fileReferenceActions?.scopeKey ?? atWorkspaceCwd,
+    workspaceKey: workspaceActionsRef.current?.scopeKey ?? atWorkspaceCwd,
     workspaceClient: workspace?.client,
     builtinProviders: builtinAtProviders,
     providers: atProviders,
@@ -2089,6 +2176,22 @@ export function useComposerCore(
   const refreshAtMenuForTextarea = atMenu.refreshForTextarea;
   const moveAtSelection = atMenu.moveSelection;
   const acceptAtSelection = atMenu.accept;
+  const dismissFollowup = useRef<() => boolean>(() => false);
+  dismissFollowup.current = () => {
+    if (!onDismissFollowup || shellMode || atMenu.state || disabled)
+      return false;
+    if (!hasFollowupGroup) {
+      if (!followupState?.isVisible || !followupState.suggestion) return false;
+      const view = viewRef.current;
+      const input = mobileTextareaRef.current;
+      if (view && !visibleFollowupGhost(view)) return false;
+      if (!view && input?.value !== '') return false;
+      if (input?.checkVisibility?.({ checkVisibilityCSS: true }) === false)
+        return false;
+    }
+    onDismissFollowup();
+    return true;
+  };
 
   useEffect(() => {
     const view = viewRef.current;
@@ -2119,21 +2222,38 @@ export function useComposerCore(
 
   const toggleShellMode = useCallback(() => {
     if (!shellModeEnabledRef.current) return;
-    if (followupStateRef.current?.isVisible) {
-      onDismissFollowupRef.current?.();
-    }
     setShellMode((value) => !value);
     viewRef.current?.focus();
   }, [setShellMode]);
   const enterShellModeFromBang = useCallback(() => {
-    if (!oneShotShellModeRef.current) {
-      toggleShellMode();
-      return;
-    }
-    onDismissFollowupRef.current?.();
     setShellMode(true);
     viewRef.current?.focus();
-  }, [setShellMode, toggleShellMode]);
+  }, [setShellMode]);
+  const shellInput = useComposerShellModeInput({
+    viewRef,
+    mobileTextRef,
+    mobileTextareaRef,
+    expandedTextareaRef,
+    composingRef,
+    disabledRef,
+    shellModeRef,
+    shellModeEnabledRef,
+    mobileSelectionRef,
+    pendingMobileCaretRef,
+    setShellMode,
+    setMobileText,
+    enterShellModeFromBang,
+    removeLastMobileDraftItem: () =>
+      shellModeInput.removeLastMobileShellDraftItem({
+        pendingBatches: imageIngestionLaneRef.current.pendingBatches,
+        tags: composerTagsRef.current,
+        removeTag: removeTopTag,
+        files: pastedFilesRef.current,
+        removeFile,
+        images: pastedImagesRef.current,
+        removeImage,
+      }),
+  });
   const [searchMode, setSearchMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchItems, setSearchItems] = useState<RankedInputHistoryMatch[]>([]);
@@ -2501,26 +2621,22 @@ export function useComposerCore(
               );
             setPastedImages(next);
           }
-          if (fileResult.accepted.length > 0) {
-            const taken = new Set(
-              pastedFilesRef.current.map((file) => file.name),
+          const files = textAttachmentsEnabledRef.current
+            ? fileResult.accepted
+            : [];
+          if (files.length !== fileResult.accepted.length) {
+            emitImageIngestionNotice(
+              'warning',
+              tRef.current('managed.acp.attachments.fileUnsupported'),
             );
-            const named = fileResult.accepted.map((file) => {
-              const name = dedupeAttachmentName(
-                sanitizeAttachmentName(file.name),
-                taken,
-              );
-              taken.add(name);
-              return { ...file, name };
-            });
+          }
+          if (files.length > 0) {
+            const named = nameNewFiles(pastedFilesRef.current, files);
             const next = [...pastedFilesRef.current, ...named];
             pastedFilesRef.current = next;
             setPastedFiles(next);
           }
-          if (
-            imageResult.accepted.length > 0 ||
-            fileResult.accepted.length > 0
-          ) {
+          if (imageResult.accepted.length > 0 || files.length > 0) {
             syncDraftAttachments(draftIdentityRef.current.storageKey);
           }
           const rejected = [
@@ -2595,21 +2711,20 @@ export function useComposerCore(
     if (mobileTextareaRef.current === target) return true;
     return viewRef.current?.dom.contains(target) ?? false;
   }, []);
-  /**
-   * Folds an oversized paste into an attachment card. Returns whether the
-   * caller should stop the browser's own insertion: a short paste stays inline,
-   * and a disabled composer, a shell command, or a host with attachments turned
-   * off has no card to fold into, so each leaves today's behavior alone.
-   */
-  const foldPastedTextIntoCard = useCallback(
-    (text: string, textarea = mobileTextareaRef.current): boolean => {
+  const handleTextPaste = useCallback(
+    (
+      text: string,
+      clipboard: DataTransfer,
+      textarea = mobileTextareaRef.current,
+    ): boolean => {
       // The exemptions are checked before the measurement: sizing a paste costs a
       // full UTF-8 encode, which a multi-megabyte paste in shell mode should not
       // pay for something that is about to be discarded.
       if (
         disabledRef.current ||
         shellModeRef.current ||
-        !attachmentsEnabledRef.current
+        !attachmentsEnabledRef.current ||
+        !textAttachmentsEnabled
       ) {
         return false;
       }
@@ -2631,6 +2746,20 @@ export function useComposerCore(
       ) {
         return false;
       }
+      if (
+        onTablePaste &&
+        !autoTriggerRef.current &&
+        !dialogOpen &&
+        (view?.state.selection.ranges.length ?? 1) === 1 &&
+        text.includes('\t') &&
+        !hasFileTransferPayload(clipboard)
+      ) {
+        const table = detectTablePaste(text, draft, caret);
+        if (table) {
+          onTablePaste(table);
+          return true;
+        }
+      }
       if (!shouldFoldPastedText(text)) return false;
       const taken = new Set(pastedFilesRef.current.map((file) => file.name));
       const next = [
@@ -2642,12 +2771,13 @@ export function useComposerCore(
       syncDraftAttachments(draftIdentityRef.current.storageKey);
       return true;
     },
-    [syncDraftAttachments],
+    [dialogOpen, onTablePaste, syncDraftAttachments, textAttachmentsEnabled],
   );
   const imageTransferHandlers = useMemo<ComposerImageTransferHandlers>(
     () => ({
       onPasteCapture: (event) => {
         const pastedText = event.clipboardData.getData('text/plain');
+        if (shellInput.handlePasteCapture(event, pastedText)) return;
         if (pastedText) {
           const isEditorPaste =
             pastedInEditor(event.target) ||
@@ -2681,8 +2811,9 @@ export function useComposerCore(
           // only a paste aimed at the editor may be folded.
           if (
             isEditorPaste &&
-            foldPastedTextIntoCard(
+            handleTextPaste(
               pastedText,
+              event.clipboardData,
               event.target instanceof HTMLTextAreaElement
                 ? event.target
                 : undefined,
@@ -2757,9 +2888,10 @@ export function useComposerCore(
       clearImageDragState,
       enqueueExtractedTransfer,
       enqueueImageTransfer,
-      foldPastedTextIntoCard,
+      handleTextPaste,
       isTouchComposer,
       pastedInEditor,
+      shellInput,
     ],
   );
   useEffect(() => {
@@ -2950,10 +3082,12 @@ export function useComposerCore(
           : historyActionsRef.current;
       history.reset();
       historyDraftComposerTagsRef.current[kind] = null;
+      onDraftReplacedRef.current?.();
       if (!view) {
         if (isTouchComposer) {
           // Plain-text restore: inline tag chips are not recreated on the
           // textarea backend.
+          clearRestoredComposerTags();
           setMobileText(text);
         }
         return;
@@ -2961,6 +3095,7 @@ export function useComposerCore(
       restoreHistoryEntry(view, text);
     },
     [
+      clearRestoredComposerTags,
       isTouchComposer,
       restoreHistoryEntry,
       restoreDeferredDraftReferences,
@@ -3876,6 +4011,8 @@ export function useComposerCore(
       pendingMobileCaretRef.current = null;
       const target = event.target;
       const nextValue = target.value;
+      const inputType = (event.nativeEvent as InputEvent)?.inputType;
+      if (shellInput.handleMobileChange(target, nextValue, inputType)) return;
       setMobileText(nextValue);
       if (target === expandedTextareaRef.current) {
         setSlashMenu(null);
@@ -3895,6 +4032,7 @@ export function useComposerCore(
       refreshSlashMenuForMobile,
       setMobileText,
       setSlashMenu,
+      shellInput,
     ],
   );
 
@@ -3918,7 +4056,9 @@ export function useComposerCore(
 
   const handleMobileKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (shellInput.handleMobileKeyDown(event)) return;
       if (event.currentTarget === expandedTextareaRef.current) return;
+      if (event.defaultPrevented) return;
       if (
         composingRef.current ||
         event.nativeEvent.isComposing ||
@@ -3941,12 +4081,13 @@ export function useComposerCore(
         return;
       }
       const current = slashMenuRef.current;
-      if (!current) return;
       if (event.key === 'Escape') {
+        if (current) closeSlashMenu();
+        else if (!dismissFollowup.current()) return;
         event.preventDefault();
-        closeSlashMenu();
         return;
       }
+      if (!current) return;
       if (event.key === 'ArrowUp') {
         event.preventDefault();
         moveSlashCompletionSelection('up');
@@ -3984,6 +4125,7 @@ export function useComposerCore(
       closeSlashMenu,
       moveAtSelection,
       moveSlashCompletionSelection,
+      shellInput,
     ],
   );
 
@@ -4393,7 +4535,6 @@ export function useComposerCore(
         recordSlashHistory();
         return;
       }
-      onDismissFollowupRef.current?.();
       if (isShellMode) {
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
@@ -4425,7 +4566,6 @@ export function useComposerCore(
       if (draftAssignment.assignedSessionId)
         forgetDraftAttachments(currentIdentity.draftStorageKey);
       setSlashMenu(null);
-      onDismissFollowupRef.current?.();
       composerTagsRef.current = [];
       setComposerTags([]);
       pastedImagesRef.current = [];
@@ -4457,6 +4597,7 @@ export function useComposerCore(
       commitAccepted,
       {
         ...(inputAnnotations.length > 0 ? { inputAnnotations } : {}),
+        ...(isShellMode ? { shellMode: true } : {}),
         ...(continuationCommand ? { continuationCommand } : {}),
         ...(tags.length > 0 ? { draftTags: tags } : {}),
         draftText: text,
@@ -4480,30 +4621,22 @@ export function useComposerCore(
   const acceptFollowupIntoEditor = useCallback(
     (view: EditorView, method: 'tab' | 'right') => {
       const followup = followupStateRef.current;
-      const { doc, selection } = view.state;
+      const { doc } = view.state;
       if (
         !followup?.isVisible ||
         followupBlockedRef.current ||
         slashMenuRef.current ||
         view.compositionStarted ||
         completionStatus(view.state) !== null ||
-        selection.ranges.length !== 1 ||
-        !selection.main.empty ||
-        selection.main.head !== doc.length
+        !followupCursorAtEnd(view.state)
       )
         return false;
       const completion = getFollowupCompletion(
         doc.toString(),
         followup.suggestion,
       );
-      const hint = view.contentDOM.querySelector('.cm-followup-ghost');
-      if (
-        !completion ||
-        !hint ||
-        hint.textContent !== completion.slice(doc.length) ||
-        hint.checkVisibility?.({ checkVisibilityCSS: true }) === false
-      )
-        return false;
+      const ghost = visibleFollowupGhost(view);
+      if (!completion || ghost !== completion.slice(doc.length)) return false;
       view.dispatch({
         changes: { from: doc.length, insert: completion.slice(doc.length) },
         selection: { anchor: completion.length },
@@ -4587,8 +4720,8 @@ export function useComposerCore(
     let imeKey = false;
     let attachmentKeyRepeat = false;
     const removeLastAttachment = (view: EditorView): boolean => {
-      if (imageIngestionLaneRef.current.pendingBatches > 0) return false;
       if (view.state.doc.length > 0) return false;
+      if (imageIngestionLaneRef.current.pendingBatches > 0) return true;
       if (pastedFilesRef.current.length > 0) {
         const next = pastedFilesRef.current.slice(0, -1);
         pastedFilesRef.current = next;
@@ -4626,7 +4759,11 @@ export function useComposerCore(
               break;
             }
           }
-          if (removableIndex < 0) return removeLastAttachment(view);
+          if (removableIndex < 0)
+            return (
+              removeLastAttachment(view) ||
+              shellInput.handleEditorBackspace(view)
+            );
           setComposerTags((current) =>
             current.filter((_, index) => index !== removableIndex),
           );
@@ -4730,14 +4867,16 @@ export function useComposerCore(
           if (closeAtMenuIfOpen()) {
             return true;
           }
-          if (slashMenuRef.current?.items.length) {
+          if (slashMenuRef.current) {
+            const hadItems = slashMenuRef.current.items.length > 0;
             closeSlashMenu();
-            return true;
+            return hadItems;
           }
           if (shellModeRef.current) {
             setShellMode(false);
             return true;
           }
+          if (dismissFollowup.current()) return true;
           // Don't clear the queue on Escape — let it fall through to the
           // window handler, where Escape cancels the in-flight turn (queued
           // prompts are preserved and drain once it settles).
@@ -4801,6 +4940,7 @@ export function useComposerCore(
             if (!isBrowsingHistory) restoreDeferredDraftReferences();
             rememberHistoryDraftTags();
             historyBrowseActiveRef.current = true;
+            onDraftReplacedRef.current?.();
             restoreHistoryEntry(view, prev);
             return true;
           }
@@ -4822,6 +4962,7 @@ export function useComposerCore(
           if (!isBrowsingHistory) restoreDeferredDraftReferences();
           rememberHistoryDraftTags();
           historyBrowseActiveRef.current = true;
+          onDraftReplacedRef.current?.();
           restoreHistoryEntry(view, prev);
           return true;
         },
@@ -4867,6 +5008,7 @@ export function useComposerCore(
             if (next === null) return true;
             const returningToShellDraft = !history.isNavigating();
             historyBrowseActiveRef.current = !returningToShellDraft;
+            onDraftReplacedRef.current?.();
             restoreHistoryEntry(view, next);
             if (returningToShellDraft) {
               restoreHistoryDraftTags();
@@ -4880,6 +5022,7 @@ export function useComposerCore(
           }
           const returningToPromptDraft = !history.isNavigating();
           historyBrowseActiveRef.current = !returningToPromptDraft;
+          onDraftReplacedRef.current?.();
           restoreHistoryEntry(view, next);
           if (returningToPromptDraft) {
             restoreHistoryDraftTags();
@@ -4989,6 +5132,9 @@ export function useComposerCore(
         historyBrowseActiveRef.current = false;
       }
       if (update.docChanged || update.selectionSet) {
+        const atEnd = followupCursorAtEnd(update.state);
+        if (atEnd !== followupCursorAtEnd(update.startState))
+          cursorChange.current?.(atEnd);
         refreshSlashMenuForView(update.view);
         // Match slash command behavior: history-recalled text like "@foo"
         // should stay as plain recalled input until the user edits it.
@@ -5061,6 +5207,7 @@ export function useComposerCore(
         Prec.highest(submitKeymap),
         minimalSetup,
         history(),
+        promptLinkFillInvertedEffects,
         keymap.of([...defaultKeymap, ...historyKeymap]),
         autocompletion({
           override: [],
@@ -5115,10 +5262,15 @@ export function useComposerCore(
           () => (name: string) => tRef.current('composer.removeTag', { name }),
         ),
         inlineComposerTagField,
+        sessionSpaces,
         composerUpdateListener,
         triggerCleanupListener,
         // Update hasContent state when document changes
         EditorView.updateListener.of((update) => {
+          const fillMarkers = collectPromptLinkFillMarkers(update.transactions);
+          if (fillMarkers.length > 0) {
+            onPromptLinkFillMarkersRef.current?.(fillMarkers);
+          }
           const inlineTagsChanged =
             update.docChanged ||
             update.transactions.some((transaction) =>
@@ -5184,15 +5336,8 @@ export function useComposerCore(
           if (inlineTagsChanged) publishDraftContentRef.current();
         }),
         EditorView.inputHandler.of((view, from, to, insert) => {
-          if (
-            insert === '!' &&
-            shellModeEnabledRef.current &&
-            view.state.doc.toString() === '' &&
-            completionStatus(view.state) !== 'active'
-          ) {
-            enterShellModeFromBang();
+          if (shellInput.handleEditorInsert(view, from, to, insert))
             return true;
-          }
           if (
             insert === '?' &&
             onToggleShortcutsRef.current &&
@@ -5205,6 +5350,7 @@ export function useComposerCore(
           return false;
         }),
         EditorView.domEventHandlers({
+          ...shellInput.domEventHandlers,
           blur(event) {
             closeSlashMenu();
             if (
@@ -5268,6 +5414,7 @@ export function useComposerCore(
     }
 
     // Initial check
+    cursorChange.current?.(followupCursorAtEnd(view.state));
     const initialTextValue = view.state.doc.toString();
     const initialText = initialTextValue.trim();
     if (initialTextValue) {
@@ -5323,6 +5470,15 @@ export function useComposerCore(
     const wasSearchingHistory = searchModeRef.current;
 
     if (!sessionChanged && !workspaceChanged && !draftStorageChanged) return;
+    if (
+      shellModeRef.current &&
+      shellModeInput.resetShellModeForIdentity(previousDraftIdentity, {
+        sessionId,
+        workspaceCwd: storageScopeKey,
+        assignment: draftSessionAssignmentRef.current,
+      })
+    )
+      setShellMode(false);
     const previousReferences = referenceDraft(view);
     const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {
@@ -5572,6 +5728,7 @@ export function useComposerCore(
     resetImageIngestion,
     sessionId,
     setComposerTags,
+    setShellMode,
     setMobileText,
     setSlashMenu,
     syncDraftAttachments,
@@ -5767,7 +5924,8 @@ export function useComposerCore(
       // wrapper) parks focus without intent to interact, so it counts as
       // body focus too — otherwise clicking the pane silences "type anywhere".
       const target = event.target as Node;
-      const isWithinContainer = containerRef.current?.contains(target);
+      const editor = containerRef.current ?? mobileTextareaRef.current;
+      const isWithinContainer = editor?.contains(target);
       // The focused element must be read from the container's own root: in a
       // shadow-root mount `document.activeElement` and `event.target` both
       // retarget to the host, which would make a parked focus region look
@@ -5775,28 +5933,49 @@ export function useComposerCore(
       // composer: two managed shells can share one shadow root, and their
       // parked wrappers are then siblings, so the attribute alone would let
       // one shell capture the keystrokes aimed at the other.
-      const activeRegion = getShadowAwareActiveElement(containerRef.current);
+      const activeRegion = getShadowAwareActiveElement(editor);
+      const root = editor?.getRootNode();
+      const focusScope =
+        activeRegion ??
+        (root instanceof Document || root instanceof ShadowRoot ? root : null);
       const isBodyFocused =
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
-          activeRegion.contains(containerRef.current));
+          activeRegion.contains(editor));
       if (!isWithinContainer && !isBodyFocused) return;
       const view = viewRef.current;
       if (
-        view &&
-        !view.hasFocus &&
-        isBodyFocused &&
-        (event.key === 'Tab' || event.key === 'ArrowRight') &&
-        !event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.isComposing &&
-        event.keyCode !== 229 &&
-        !isEditableTarget(event.target) &&
-        acceptFollowupIntoEditor(view, event.key === 'Tab' ? 'tab' : 'right')
+        event.key === 'Escape' ||
+        event.key === 'Tab' ||
+        event.key === 'ArrowRight'
       ) {
-        event.preventDefault();
+        if (
+          view?.hasFocus ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          isEditableTarget(event.target) ||
+          slashMenuRef.current ||
+          (!isWithinContainer &&
+            (!focusScope ||
+              !focusScope.contains(editor) ||
+              focusScope.querySelectorAll('[data-web-shell-composer-editor]')
+                .length !== 1))
+        )
+          return;
+        const handled =
+          event.key === 'Escape'
+            ? dismissFollowup.current()
+            : view &&
+              isBodyFocused &&
+              !event.shiftKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              acceptFollowupIntoEditor(
+                view,
+                event.key === 'Tab' ? 'tab' : 'right',
+              );
+        if (handled) event.preventDefault();
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -5806,14 +5985,7 @@ export function useComposerCore(
       if (!view || view.hasFocus) return;
 
       event.preventDefault();
-      if (
-        event.key === '!' &&
-        shellModeEnabledRef.current &&
-        view.state.doc.toString() === ''
-      ) {
-        enterShellModeFromBang();
-        return;
-      }
+      if (shellInput.handleWindowKey(view, event.key)) return;
       const selection = view.state.selection.main;
       view.dispatch({
         changes: { from: selection.from, to: selection.to, insert: event.key },
@@ -5845,7 +6017,7 @@ export function useComposerCore(
     searchMode,
     dialogOpen,
     refreshSlashMenuForView,
-    enterShellModeFromBang,
+    shellInput,
   ]);
 
   // ---- Imperative methods ----
@@ -5859,38 +6031,40 @@ export function useComposerCore(
     viewRef.current?.focus();
   }, [isTouchComposer]);
 
-  const insertText = useCallback(
-    (text: string, options?: WebShellComposerTextOptions) => {
+  const applyTextEdit = useCallback(
+    (
+      text: string,
+      options?: WebShellComposerTextOptions,
+      range?: { from: number; to: number },
+    ) => {
       if (isTouchComposer) {
         const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
-        if (text) {
+        if (text || range) {
           historyBrowseActiveRef.current = false;
           dismissedMobileSlashVersionRef.current = null;
           let nextText: string;
           let caret: number;
-          if (options?.mode === 'replace') {
+          if (!range && options?.mode === 'replace') {
             nextText = text;
             caret = text.length;
             setMobileText(nextText);
           } else {
             const current = mobileTextRef.current;
-            const position = options?.position ?? 'cursor';
-            const start =
-              position === 'start'
+            const pos = options?.position ?? 'cursor';
+            const rawStart = range
+              ? range.from
+              : pos === 'start'
                 ? 0
-                : position === 'end'
+                : pos === 'end'
                   ? current.length
-                  : el
-                    ? el.selectionStart
-                    : current.length;
-            const end =
-              position === 'start'
-                ? 0
-                : position === 'end'
-                  ? current.length
-                  : el
-                    ? el.selectionEnd
-                    : current.length;
+                  : (el?.selectionStart ?? current.length);
+            const rawEnd = range
+              ? range.to
+              : pos === 'cursor'
+                ? (el?.selectionEnd ?? current.length)
+                : rawStart;
+            const start = Math.max(0, Math.min(rawStart, current.length));
+            const end = Math.max(start, Math.min(rawEnd, current.length));
             caret = start + text.length;
             nextText = current.slice(0, start) + text + current.slice(end);
             setMobileText(nextText);
@@ -5920,15 +6094,18 @@ export function useComposerCore(
         return;
       }
       const view = viewRef.current;
-      if (!view || !text) {
+      if (!view || (!text && !range)) {
         view?.focus();
         return;
       }
-      if (options?.mode === 'replace') {
+      if (range || options?.mode === 'replace') {
+        const docLen = view.state.doc.length;
+        const from = range ? Math.max(0, Math.min(range.from, docLen)) : 0;
+        const to = range ? Math.max(from, Math.min(range.to, docLen)) : docLen;
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: text },
-          effects: clearInlineTagsEffect.of(),
-          selection: { anchor: text.length },
+          changes: { from, to, insert: text },
+          ...(range ? {} : { effects: clearInlineTagsEffect.of() }),
+          selection: { anchor: from + text.length },
           scrollIntoView: true,
         });
         view.focus();
@@ -6018,10 +6195,16 @@ export function useComposerCore(
       setSlashMenu,
     ],
   );
-
-  const setComposing = useCallback((active: boolean) => {
-    composingRef.current = active;
-  }, []);
+  const insertText = useCallback(
+    (text: string, options?: WebShellComposerTextOptions) =>
+      applyTextEdit(text, options),
+    [applyTextEdit],
+  );
+  const replaceTextRange = useCallback(
+    (from: number, to: number, text: string) =>
+      applyTextEdit(text, undefined, { from, to }),
+    [applyTextEdit],
+  );
 
   // Touch editing-row keys. The direction keys stay live without a
   // suggestion (caret navigation the soft keyboard lacks); Up/Down mirror
@@ -6160,6 +6343,7 @@ export function useComposerCore(
           verticalLayoutKeyRef.current = null;
           closeSlashMenu();
           clearRestoredComposerTags();
+          onDraftReplacedRef.current?.();
           setMobileText(nextText);
           const restoreCaret = () => {
             if (!el.isConnected) return;
@@ -6281,6 +6465,18 @@ export function useComposerCore(
     return viewRef.current?.state.doc.toString() ?? '';
   }, [isTouchComposer]);
 
+  const getTextBeforeCaret = useCallback(() => {
+    if (isTouchComposer) {
+      const current = mobileTextRef.current;
+      const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
+      const start = el ? el.selectionStart : current.length;
+      return current.slice(0, start);
+    }
+    const view = viewRef.current;
+    if (!view) return '';
+    return view.state.doc.sliceString(0, view.state.selection.main.from);
+  }, [isTouchComposer]);
+
   const saveDraftToHistory = useCallback(
     (kind: 'prompt' | 'shell') => {
       if (!composerMountedRef.current) return;
@@ -6321,7 +6517,7 @@ export function useComposerCore(
   }, [saveDraftToHistory]);
 
   const setText = useCallback(
-    (text: string) => {
+    (text: string, options?: ComposerTextReplacementOptions) => {
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
@@ -6350,9 +6546,10 @@ export function useComposerCore(
       }
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: text },
-        effects: clearInlineTagsEffect.of(),
+        effects: withPromptLinkFillEffect(clearInlineTagsEffect.of(), options),
         selection: { anchor: text.length },
         scrollIntoView: true,
+        annotations: options?.isolateHistory ? [isolateHistory.of('full')] : [],
       });
       view.focus();
     },
@@ -6372,21 +6569,7 @@ export function useComposerCore(
       const view = viewRef.current;
       if (!view) return;
       if (!historyBrowseActiveRef.current) restoreDeferredDraftReferences();
-      const changes: Array<{ from: number; to: number; insert: string }> = [];
-      view.state
-        .field(inlineComposerTagField)
-        .between(0, view.state.doc.length, (from, to, value) => {
-          const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
-          if (tag && (!predicate || predicate(tag))) {
-            changes.push({ from, to, insert: '' });
-          }
-        });
-      if (changes.length === 0) return;
-      view.dispatch({
-        changes: normalizeInlineTagRemovalChanges(view, changes),
-        effects: removeInlineTagEffect.of({ predicate }),
-        scrollIntoView: true,
-      });
+      removeInlineTagsFromView(view, predicate);
     },
     [restoreDeferredDraftReferences],
   );
@@ -6468,7 +6651,15 @@ export function useComposerCore(
         const insert = tags
           .map((tag) => {
             const tagText = serializeComposerTag(tag);
-            ranges.push({ from: at, to: at + tagText.length, tag });
+            const range: InlineTagRange = {
+              from: at,
+              to: at + tagText.length,
+              tag,
+            };
+            if (appendToEnd && tag.kind === 'session') {
+              range.sessionPrefix = ranges.length ? '' : separator;
+            }
+            ranges.push(range);
             at += tagText.length + 1;
             return tagText;
           })
@@ -6609,6 +6800,7 @@ export function useComposerCore(
           return;
         commitAccepted();
       };
+      onDraftReplacedRef.current?.();
       const accepted = onSubmitRef.current(text, undefined, undefined, commit);
       if (accepted !== false) commit();
       return committed;
@@ -6622,6 +6814,7 @@ export function useComposerCore(
       (e) => !e.startsWith('/') && !e.startsWith('!'),
     );
     if (!last) return;
+    onDraftReplacedRef.current?.();
     const accepted = onSubmitRef.current(last);
     if (accepted === false) return;
     for (const image of pastedImagesRef.current) discardPastedImage(image);
@@ -6829,7 +7022,8 @@ export function useComposerCore(
 
   const submitSearchMatch = useCallback(
     (match: string) => {
-      if (submitGuardsBlock()) return;
+      if (submitGuardsBlock() || pastedFilesRef.current.some(isPastedTable))
+        return;
       const view = viewRef.current;
       if (!view && !isTouchComposer) return;
       closeSearch(false);
@@ -6854,7 +7048,6 @@ export function useComposerCore(
       const commitAccepted = () => {
         if (committed) return;
         committed = true;
-        onDismissFollowupRef.current?.();
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
         historyDraftComposerTagsRef.current.shell = null;
@@ -6887,6 +7080,7 @@ export function useComposerCore(
         images.length > 0 ? [...images] : undefined,
         files.length > 0 ? [...files] : undefined,
         commitAccepted,
+        { shellMode: true },
       );
       if (accepted === false) {
         restoreSelectedHistoryMatch(match);
@@ -7098,15 +7292,12 @@ export function useComposerCore(
   );
   const restoreFiles = useCallback(
     (files: readonly PromptFile[]) => {
-      const taken = new Set(pastedFilesRef.current.map((file) => file.name));
-      const named = files.map((file) => {
-        const name = dedupeAttachmentName(
-          sanitizeAttachmentName(file.name),
-          taken,
-        );
-        taken.add(name);
-        return { ...file, name };
-      });
+      const named = nameNewFiles(pastedFilesRef.current, files);
+      if (historyBrowseActiveRef.current && named.some(isPastedTable)) {
+        historyBrowseActiveRef.current = false;
+        publishDraftContentRef.current();
+        scheduleDraftSaveRef.current();
+      }
       const next = [...pastedFilesRef.current, ...named];
       pastedFilesRef.current = next;
       setPastedFiles(next);
@@ -7195,6 +7386,7 @@ export function useComposerCore(
   );
   const editShellCommand = useCallback(
     (command: string) => {
+      onDraftReplacedRef.current?.();
       saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
       clear();
       const shellMode = shellModeEnabledRef.current;
@@ -7210,6 +7402,8 @@ export function useComposerCore(
       clear,
       focus,
       getText,
+      getTextBeforeCaret,
+      replaceTextRange,
       hasAttachments,
       hasInput,
       getContinuationInput: () => {
@@ -7256,6 +7450,8 @@ export function useComposerCore(
     editShellCommand,
     focus,
     getText,
+    getTextBeforeCaret,
+    replaceTextRange,
     hasAttachments,
     hasInput,
     insertText,
@@ -7345,7 +7541,7 @@ export function useComposerCore(
     insertText,
     pressEditingKey,
     resetVerticalColumn,
-    setComposing,
+    setComposing: shellInput.setComposing,
     setText,
     submit,
     selectFollowupChip,
@@ -7382,8 +7578,7 @@ export function useComposerCore(
     disabled,
     onAcceptFollowup:
       onAcceptFollowup as UseDaemonFollowupSuggestionReturn['onAcceptFollowup'],
-    onDismissFollowup:
-      onDismissFollowup as UseDaemonFollowupSuggestionReturn['onDismissFollowup'],
+    onDismissFollowup,
     slashMenu,
     openSlashMenu,
     closeSlashMenu,

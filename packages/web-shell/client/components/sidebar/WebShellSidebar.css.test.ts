@@ -357,8 +357,23 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchButton.get('height')).toBe('36px');
     expect(touchButton.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
-      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;/,
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;[^}]*gap:\s*2px;/,
     );
+    expect(touchMedia).toMatch(
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s+\.workspaceHeaderAction\s*\{[^}]*width:\s*36px;[^}]*min-width:\s*36px;[^}]*height:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);[^}]*flex:\s*0 0 36px;/,
+    );
+    const drawerWorkspaceAction = declsOf(
+      '.sidebar.mobileOpen .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction',
+    );
+    expect(drawerWorkspaceAction.get('width')).toBe('36px');
+    expect(drawerWorkspaceAction.get('min-width')).toBe('36px');
+    expect(drawerWorkspaceAction.get('height')).toBe(
+      'var(--sidebar-touch-target)',
+    );
+    expect(drawerWorkspaceAction.get('min-height')).toBe(
+      'var(--sidebar-touch-target)',
+    );
+    expect(drawerWorkspaceAction.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
       /\.sessionGroupHeaderActions\s*\{[^}]*opacity:\s*1;/,
     );
@@ -877,7 +892,7 @@ describe('detailed row branch badge truncation', () => {
 
   it('keeps action-sheet detailed rows and the status dot tied to the scaled title', () => {
     const actionText = declsOf(
-      '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+      ".sidebar[data-action-sheet] .detailedRow:not([data-has-tree-toggle='true']) .sessionText",
     );
     expect(actionText.get('line-height')).toBe('1.23077');
     expect(

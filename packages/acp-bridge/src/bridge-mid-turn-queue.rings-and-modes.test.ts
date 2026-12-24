@@ -54,7 +54,11 @@ describe('createAcpSessionBridge — mid-turn message queue (rings and admission
         { clientId: session.clientId },
         'stable-promoted',
       ),
-    ).toEqual({ accepted: true, messageId: 'stable-promoted' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'stable-promoted',
+      duplicate: true,
+    });
     await new Promise((r) => setTimeout(r, 20));
     expect(prompts).toEqual(['promote once']);
     await bridge.shutdown();
@@ -98,7 +102,11 @@ describe('createAcpSessionBridge — mid-turn message queue (rings and admission
         'stable-image-promoted',
         { content: [image] },
       ),
-    ).toEqual({ accepted: true, messageId: 'stable-image-promoted' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'stable-image-promoted',
+      duplicate: true,
+    });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(prompts).toHaveLength(1);
     await bridge.shutdown();
@@ -299,7 +307,11 @@ describe('createAcpSessionBridge — mid-turn message queue (rings and admission
         undefined,
         'stable-owned',
       ),
-    ).toEqual({ accepted: true, messageId: 'stable-owned' });
+    ).toEqual({
+      accepted: true,
+      messageId: 'stable-owned',
+      duplicate: true,
+    });
     expect(
       bridge.enqueueMidTurnMessage(session.sessionId, 'race the teardown'),
     ).toEqual({ accepted: false });

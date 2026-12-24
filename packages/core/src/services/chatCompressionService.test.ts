@@ -25,6 +25,7 @@ import {
 import type { CompressOptions } from './chatCompressionService.js';
 import type { Content, Part } from '@google/genai';
 import { CompressionStatus, isCompressionFailureStatus } from '../core/turn.js';
+import { setGenAiUsageProvenance } from '../telemetry/gen-ai-usage.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { LlmChat } from '../core/llm-chat.js';
@@ -123,7 +124,11 @@ function expectCompressed(result: CompressResult) {
 /** Chat whose getHistory and getHistoryShallow share one mock. */
 function fakeChat(history: Content[]): LlmChat {
   const getHistory = vi.fn().mockReturnValue(history);
-  return { getHistory, getHistoryShallow: getHistory } as unknown as LlmChat;
+  return {
+    getHistory,
+    getHistoryShallow: getHistory,
+    peekHistory: getHistory,
+  } as unknown as LlmChat;
 }
 
 /**
@@ -233,6 +238,7 @@ describe('ChatCompressionService', () => {
       getHistoryShallow: vi.fn((curated?: boolean) =>
         mockChat.getHistory(curated),
       ),
+      peekHistory: vi.fn(() => mockChat.getHistory()),
       appendSystemInstruction: vi.fn(),
     } as unknown as LlmChat;
     mockGetHookSystem = vi.fn().mockReturnValue({ isManaged: () => false });
@@ -1514,6 +1520,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
     const chat = {
       getHistory,
       getHistoryShallow: getHistory,
+      peekHistory: getHistory,
       getGenerationConfig: vi.fn().mockReturnValue({
         systemInstruction: mainSystemInstruction,
         tools,
@@ -1997,13 +2004,17 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expect(result.info.newTokenCount).toBeGreaterThan(100_000);
   });
 
+  const unreported = { cachedContentTokenCount: 0 };
+  setGenAiUsageProvenance(unreported, { cachedInputTokensReported: false });
+
   it.each([
     { usage: undefined, expected: 'unknown' },
+    { usage: unreported, expected: 'unknown' },
     { usage: {}, expected: 'unknown' },
     { usage: { cachedContentTokenCount: 0 }, expected: '0' },
     { usage: { cachedContentTokenCount: 160_000 }, expected: '160000' },
   ])(
-    'logs the shared cache count for usage $usage',
+    'logs the shared cache count as $expected for usage $usage',
     async ({ usage, expected }) => {
       const { config, generateText, run } = makeFixture({
         history: turns('x'.repeat(40_000), 'ack'),
@@ -3696,6 +3707,7 @@ describe('issue #7960: compression side-query output budget vs small windows', (
       getHistoryShallow: vi.fn((curated?: boolean) =>
         mockChat.getHistory(curated),
       ),
+      peekHistory: vi.fn(() => mockChat.getHistory()),
     } as unknown as LlmChat;
     mockConfig = {
       getChatCompression: vi.fn(),

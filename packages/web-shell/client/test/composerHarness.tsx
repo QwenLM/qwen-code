@@ -72,11 +72,14 @@ export type ComposerHarnessProps = {
   atWorkspaceCwd?: string;
   expanded?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   fileReferenceActions?: UseComposerCoreOptions['fileReferenceActions'];
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
   /** Reports the value of the composer textarea on every blur. */
   onBlurObserved?: (valueAtBlur: string) => void;
   /** Receives the hook result of every render. */
@@ -105,11 +108,14 @@ export function ComposerHarness({
   atWorkspaceCwd,
   expanded = false,
   shellModeEnabled,
+  oneShotShellMode,
   fileReferenceActions,
   persistFileReferences,
   attachmentsEnabled,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
 }: ComposerHarnessProps) {
   const composer = useComposerCore({
     onSubmit,
@@ -126,11 +132,14 @@ export function ComposerHarness({
     sessionId,
     atWorkspaceCwd,
     shellModeEnabled,
+    oneShotShellMode,
     fileReferenceActions,
     persistFileReferences,
     attachmentsEnabled,
     followupState,
     onAcceptFollowup,
+    onDismissFollowup,
+    hasFollowupGroup,
   });
   onComposer?.(composer);
 
@@ -141,6 +150,8 @@ export function ComposerHarness({
           ref={composer.mobileComposer.textareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onCompositionStart={() => composer.setComposing(true)}
+          onCompositionEnd={() => composer.setComposing(false)}
           onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
@@ -169,6 +180,8 @@ export function ComposerHarness({
           ref={composer.mobileComposer.expandedTextareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onCompositionStart={() => composer.setComposing(true)}
+          onCompositionEnd={() => composer.setComposing(false)}
           onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
@@ -176,6 +189,7 @@ export function ComposerHarness({
           }}
           onSelect={() => composer.resetVerticalColumn()}
           onPasteCapture={composer.imageTransferHandlers.onPasteCapture}
+          onKeyDown={composer.mobileComposer.onKeyDown}
           readOnly={composer.disabled}
           aria-disabled={composer.disabled || undefined}
           data-expanded

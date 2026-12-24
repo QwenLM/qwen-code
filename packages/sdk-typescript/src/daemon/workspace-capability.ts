@@ -17,6 +17,8 @@ export interface DaemonWorkspaceCapability {
    * refuse a re-registered runtime. Absent from daemons that predate it.
    */
   workspaceGeneration?: string;
+  /** This workspace supports cross-workspace session references and their picker. */
+  crossWorkspaceSessionReferences?: boolean;
   /** Whether persistent Agent collaboration is enabled for this workspace. */
   agentCollaborationEnabled?: boolean;
   /** Whether new sessions in this workspace can use Workflow. */

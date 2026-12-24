@@ -112,7 +112,6 @@ async function snapshotGeometry(page: Page) {
     const labelEl = directSpans.length === 3 ? directSpans[1] : null;
     const metaEl =
       directSpans.length >= 2 ? directSpans[directSpans.length - 1] : null;
-    const triggerEl = stream?.querySelector('button[aria-expanded]') ?? null;
     return {
       direction:
         row && getComputedStyle(row).direction === 'rtl' ? 'rtl' : 'ltr',
@@ -128,7 +127,6 @@ async function snapshotGeometry(page: Page) {
         : false,
       meta: box(metaEl),
       metaText: metaEl?.textContent ?? null,
-      trigger: box(triggerEl),
       childOverhang: worstOverhang(row ? Array.from(row.children) : []),
       controlOverhang: worstOverhang(
         row ? Array.from(row.querySelectorAll('button')) : [],
@@ -299,7 +297,6 @@ test('keeps long peer background turn and shell chips on one line across desktop
     expect(g.chips).not.toBeNull();
     expect(g.label).not.toBeNull();
     expect(g.meta).not.toBeNull();
-    expect(g.trigger).not.toBeNull();
 
     // Single horizontal row: status and 3 shells share one line (~26px tall).
     expect(g.row!.height).toBeLessThanOrEqual(36);
@@ -310,8 +307,7 @@ test('keeps long peer background turn and shell chips on one line across desktop
     expectWithinComposer(g.controlOverhang);
 
     // Compact peer label sits on a single truncated line with full attribution
-    // preserved in title, while metadata stays on one line and the minigame
-    // trigger keeps its declared 22px width.
+    // preserved in title, while metadata stays on one line.
     expect(g.labelText).toMatch(
       /^From another session \(qwen-code-9f\): S2 round 5/,
     );
@@ -325,7 +321,6 @@ test('keeps long peer background turn and shell chips on one line across desktop
       expect(g.metaText).toMatch(/\b\d+ tok\b/);
     }
     expect(g.metaText).not.toContain('tokens');
-    expect(g.trigger!.width).toBeGreaterThanOrEqual(21);
   }
 
   // Narrow container on a wide desktop viewport (> 700px): simulates an open

@@ -113,6 +113,7 @@ interface ResponseState {
 interface ToolBatch {
   readonly agentContext: AgentLoopContext;
   readonly config: Config;
+  readonly sessionId?: string;
   readonly toolCallScopeId: string;
   readonly parentCallId?: string;
   readonly subagent?: string;
@@ -281,6 +282,10 @@ export class StreamingToolExecutor implements ToolExecutor {
     const existing = this.batches.get(ctx.responseId);
     if (existing) return existing;
     const agent = ctx.agentContext;
+    const sessionId =
+      ctx.sessionId ??
+      ctx.toolUseContext.sessionId ??
+      agent.config.getSessionId?.();
     const toolCallScopeId = resolveToolCallScopeId(agent);
     const subagent = ctx.agentType ?? agent.agentType;
     const state = new ToolCallStateManager(
@@ -299,7 +304,11 @@ export class StreamingToolExecutor implements ToolExecutor {
           agent.config,
           event,
         )) {
-          publishQueryFact(eventName, attributes, agent.config);
+          publishQueryFact(
+            eventName,
+            { ...attributes, session_id: sessionId },
+            agent.config,
+          );
         }
 
         const uiEvent = {
@@ -365,6 +374,7 @@ export class StreamingToolExecutor implements ToolExecutor {
     coreEvents.on(CoreEvent.McpProgress, handleMcpProgress);
     const batch: ToolBatch = {
       agentContext: agent,
+      sessionId,
       unsubscribeMcpProgress: () =>
         coreEvents.off(CoreEvent.McpProgress, handleMcpProgress),
       config: agent.config,
@@ -618,6 +628,7 @@ export class StreamingToolExecutor implements ToolExecutor {
         parentBusinessInfo: ctx.businessInfo,
         fileReadState:
           ctx.toolUseContext.fileReadState ?? batch.agentContext.fileReadState,
+        activeSkill: ctx.toolUseContext.activeSkill,
         skillPermissionOverlay: ctx.toolUseContext.skillPermissionOverlay,
         skillHookContext: toolUseContext.skillHookContext,
         pendingHookAttachments: ctx.toolUseContext.pendingHookAttachments,
@@ -798,7 +809,7 @@ export class StreamingToolExecutor implements ToolExecutor {
     try {
       const reporter = new ToolLifecycleReporter({
         config: batch.config,
-        sessionId: toolUseContext?.sessionId,
+        sessionId: batch.sessionId,
         toolCallId: block.id,
         toolName: getOriginalToolName(block.name),
         model: toolUseContext?.modelKey ?? toolUseContext?.modelDisplayName,
@@ -906,7 +917,12 @@ export class StreamingToolExecutor implements ToolExecutor {
           typeof content === 'string'
             ? content
             : content.map(toolResultPartToTranscriptBlock),
-          { isMeta: true },
+          {
+            isMeta: true,
+            ...(message.invokedSkill
+              ? { invokedSkill: message.invokedSkill }
+              : {}),
+          },
         ),
       );
     }
