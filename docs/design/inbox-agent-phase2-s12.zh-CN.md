@@ -1,0 +1,42 @@
+# Inbox Agent 第二阶段：自然语言策略与学习管理（S12）
+
+[English](inbox-agent-phase2-s12.md) | [简体中文](inbox-agent-phase2-s12.zh-CN.md)
+
+2026-12-23 · P2-PR 6 实现[第二阶段契约](inbox-agent-phase2.zh-CN.md)中的管理服务和独立路由。**本切片不在守护进程中挂载路由。**
+
+## 问题与范围
+
+已有 `POST /daemon/inbox/agent` 仅做只读分诊。操作者还需要解释历史决策、审阅拟议变更，但不应授予模型工具或直接写权限。管理流程单独确认，沿用 [SDK 与 Web Shell 契约](inbox-agent-phase2-ui-sdk.zh-CN.md)。不新增执行能力、设置、模型注册、剧本注册或界面。
+
+- `packages/serve/src/inbox/manage-agent.ts`：`createInboxManageAgent` 协调案例库、[行为账本](inbox-agent-phase2-s8.zh-CN.md)、[经验](inbox-agent-phase2-s9.zh-CN.md)、[提案](inbox-agent-phase2-s10.zh-CN.md)、[回放](inbox-agent-phase2-s11.zh-CN.md)与设置服务。
+- `packages/serve/src/routes/inbox-agent-manage.ts`：显式注册 `registerInboxAgentManageRoutes` 后提供两个进程全局控制面接口。两者均要求 `strictGate` 和主运行时凭证，设置 `Cache-Control: no-store`。客户端断开与 60 秒超时通过 `AbortSignal` 传给规划器。
+- 测试：模块旁的 `manage-agent.test.ts`、`manage-agent.apply.test.ts` 与 `inbox-agent-manage.test.ts`。响应必须通过 `packages/sdk-typescript/src/daemon/inbox-learning.ts` 中的真实校验器。
+
+## 只读规划
+
+`POST /daemon/inbox/agent/manage` 仅接收 `{ message, conversationId?, workspaceId? }`。服务端先求已配置工作区、实时设置作用域和当前可见范围的交集，再按请求收窄至指定工作区。构造提示词前过滤案例、策略引用、近期样本、经验标题与活跃提案。提案 `list` 和 `get` 依赖 S10 的 `preview` 读取模式：计算暂缓到期等生命周期变化，但不持久化，也不替换内存记录。
+
+`completeInboxDecision` 通过已注册模型路由无工具调用。仅 `operatorMessage` 表达意图，摘要、指令、标题和理由均为不可信数据。历史按工作区作用域和会话 ID 隔离，最多四轮、15 分钟，默认 32 个会话。规划器仅接受不超过 32 KiB 的单个 JSON 对象，模型返回后复核授权与修订号，响应二选一：
+
+- `answer`：最多 16 KiB 的脱敏文本，以及模型调用前后均可见、去重的 `caseIds`、`episodeIds`、`policyIds`。
+- `proposal`：服务端生成的 ID、`settingsRevision`、操作、脱敏摘要、服务端计算的 `diffPreview`、`expiresAt`；策略或模式变更还附带针对受影响工作区冻结样本的 S11 `replayReport`。模型不提供提交令牌，也不调用写操作。
+
+## 七类操作及限制
+
+- `patch_mode` 仅更改全局模式。所有受影响工作区必须在作用域内，`off` 也不例外。启用须已配置注册模型，且至少有一个授权工作区。
+- `upsert_policy` 新建单工作区策略或编辑已有策略，编辑不得迁移作用域、放宽授权或重新启用已停用规则。`disable_policy` 停用可见且已启用的策略。限定工作区的请求不能修改范围外共享规则。
+- `apply_proposal` 采纳待处理的 S10 策略或经验候选。`editedPolicy` 只能收窄学习到的规则，不得改换目标或放宽权限。`dismiss_proposal` 只忽略待处理提案。
+- `rollback_policy` 仅在当前目标仍匹配已采纳草案时撤销策略。删除新建策略与恢复旧策略分开处理，恢复须通过当前授权与策略校验。
+- `update_experience` 新增或编辑经验，不得迁移工作区。每个引用样本在预览与确认时都必须在目标工作区可见，包括沿用的引用。期间经验被修改则预览失效。
+
+策略校验逐工作区复用 S10 `assertDraftPolicyNoEscalation`，包括全局模式上限及 `automatic` 既有匹配授权。禁止 `resume_session` 和写剧本。`create_session` 要求已允许 `allowCreate` 且未启用 `useWorktree`。`dispatch_playbook` 必须指定 `SUPPORTED_PROPOSAL_PLAYBOOKS` 中的剧本，即实际注册词表与 S11 只读模拟 ID 的交集。交集为空时不得分发，仅有模拟 ID 不构成授权。
+
+## 确认与失败处理
+
+`POST /daemon/inbox/agent/manage/apply` 仅接收 `{ proposalId, settingsRevision }`。私有待审表默认 128 条，TTL 最长 15 分钟。重启或淘汰后 ID 失效。确认时核对绑定和实时修订号、受影响的工作区、目标状态、证据与能力限制，再调用既有的同步设置 CAS、经验写入、提案决定或回滚 API。各存储间没有共享事务。记录从 `pending` 转入 `applying`，成功后标记 `applied`；失败恢复 `pending`，重试仍需复核。成功返回 `{ applied: true, settingsView?, proposal? }`。
+
+错误：`400` 非法请求、空变更或无效证据；`401` 严格鉴权失败；`403` 非主凭证、作用域或能力违规；`404` 未知记录；`409` 修订冲突、目标变化、记录过期或已消费；`503` 依赖不可用、超时或模型响应非法。依赖故障不得泄露私有路径或凭据。
+
+## 验收、风险与后续
+
+使用真实存储及 `DaemonClient` 运行服务和 HTTP 回环测试。验证七类操作、确认前零写入、引用隔离、规划中和确认前撤权、拒绝不安全编辑和回滚、CAS 冲突、到期、防重放、写入失败恢复、鉴权、取消和错误脱敏。不启用剧本，覆盖两种注册状态。模型响应可能畸形，此时拒绝请求。待审 ID 不持久化。生产接线和守护进程/Web Shell 联调归 PR 7，本切片无其他待定集成决策。
