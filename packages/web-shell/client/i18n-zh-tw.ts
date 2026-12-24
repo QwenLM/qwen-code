@@ -6867,6 +6867,21 @@ export const ZH_TW: Record<string, MessageValue> = {
     '選擇已設定影片協定和 API 金鑰的影片生成模型。',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
+  'settings.label.general.voice.enabled': '語音聽寫',
+  'settings.description.general.voice.enabled':
+    '請使用 HTTPS 或 localhost。首次在輸入框聽寫時，請允許瀏覽器使用麥克風。',
+  'settings.dictation.chooseModel': '請先選擇語音轉寫模型，再開啟聽寫。',
+  'settings.dictation.realtime': '即時轉寫',
+  'settings.dictation.batch': '錄完後轉寫',
+  'settings.label.general.voice.mode': '聽寫方式',
+  'settings.description.general.voice.mode':
+    '按住說話、放開停止，或點一下開始、再點一下停止。',
+  'settings.option.general.voice.mode.hold': '按住說話',
+  'settings.option.general.voice.mode.tap': '點選切換',
+  'settings.label.general.voice.language': '聽寫辨識語言',
+  'settings.description.general.voice.language':
+    '輸入語言代碼（如 zh 或 en），留空則自動辨識。',
+  'settings.dictation.auto': '自動辨識',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
   'settings.description.compactionModel':
     '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',

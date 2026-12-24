@@ -3918,14 +3918,7 @@ export function EnhancedTable({
             onClearAllFilters={clearAllFilters}
           />
           {selectedCount > 0 && selectionStatistics && (
-            <div
-              className={styles.selectionStats}
-              style={
-                scope
-                  ? { display: 'flex', gap: 'inherit', flexShrink: 0 }
-                  : undefined
-              }
-            >
+            <div className={styles.selectionStats}>
               <span className={styles.selectionMetric}>
                 {t('markdownTable.selection.selected')}{' '}
                 <strong className={styles.selectionMetricValue}>
