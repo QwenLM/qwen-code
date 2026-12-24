@@ -78,7 +78,7 @@ export function TableAnalysisPanel({
       aria-label={title}
       className={`flex min-w-0 flex-col bg-background text-sm text-foreground ${
         preview
-          ? 'col-start-1 row-start-4 min-h-0'
+          ? 'col-start-1 row-start-4 min-h-[12rem]'
           : drawer
             ? 'min-h-0 flex-1'
             : 'w-[min(440px,34%)] shrink-0 border-s pt-[var(--web-shell-desktop-titlebar-height,0px)]'

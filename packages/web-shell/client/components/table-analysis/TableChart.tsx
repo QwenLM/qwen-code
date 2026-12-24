@@ -18,7 +18,7 @@ export function TableChart({
   children,
 }: {
   selection: TableSelection;
-  onAdd?: (point: TableSelection) => boolean;
+  onAdd?: (point: TableSelection) => boolean | 'unavailable';
   children?: (chart: ReactNode, sample: ChartSample) => ReactNode;
 }) {
   const { language } = useI18n();

@@ -366,6 +366,8 @@ describe('chart point', () => {
     await render(<TableSelectionAction selection={sample} />);
     await open();
     expect(details()).toBeNull();
+    expect(add()).toBeNull();
+    expect(trigger()).not.toBeNull();
     expect(
       dialog()!.querySelector('[data-web-shell-table-chart-trigger]'),
     ).toBeNull();
@@ -453,6 +455,49 @@ describe('chart point', () => {
       rows: [{ row: 2, values: ['0', '1'] }],
     });
     expect(tag.serialized).not.toContain('Team');
+  });
+
+  it('tabs to the first valid point after a leading gap and clamps arrow keys and modifiers', async () => {
+    const leading = {
+      ...selection,
+      columns: [2, 0],
+      value: (i: number, c: number) =>
+        c === 2 ? 'East' : ['', '3', '4', '5'][i]!,
+    };
+    await render(<TableSelectionAction selection={leading} />);
+    await open();
+    expect(point(0).disabled).toBe(true);
+    expect(point(1).tabIndex).toBe(0);
+    expect(point(2).tabIndex).toBe(-1);
+    expect(point(3).tabIndex).toBe(-1);
+    expect(add()).toBeNull();
+    const press = (target: HTMLButtonElement, key: string, modifier?: string) =>
+      act(() => {
+        target.focus();
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            bubbles: true,
+            cancelable: true,
+            ...(modifier ? { [modifier]: true } : {}),
+          }),
+        );
+      });
+    press(point(1), 'ArrowRight');
+    expect(document.activeElement).toBe(point(2));
+    press(point(2), 'End');
+    expect(document.activeElement).toBe(point(3));
+    press(point(3), 'ArrowRight');
+    expect(document.activeElement).toBe(point(3));
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+      press(point(2), 'ArrowRight', modifier);
+      expect(document.activeElement).toBe(point(2));
+    }
+    press(point(2), 'Home');
+    expect(document.activeElement).toBe(point(1));
+    press(point(1), 'ArrowLeft');
+    expect(document.activeElement).toBe(point(1));
+    expect(details()).toBeNull();
   });
 
   it('keeps equivalent samples but invalidates same-size replacements and never resurrects an old point', async () => {
@@ -654,6 +699,26 @@ describe('chart point', () => {
     expect(details()!.textContent).not.toContain('private');
   });
 
+  it('rejects a chart point after its shadow host is detached', async () => {
+    const outer = document.createElement('div');
+    document.body.append(outer);
+    outer.attachShadow({ mode: 'open' }).append(host);
+    try {
+      await render();
+      await open();
+      clickMark(1);
+      await act(async () => {
+        outer.remove();
+        add()!.click();
+      });
+      expect(draft).not.toHaveBeenCalled();
+      expect(dialog()).not.toBeNull();
+      expect(details()!.textContent).toContain(chartMessages.en.unavailable);
+    } finally {
+      outer.remove();
+    }
+  });
+
   it('checks a shadow host synchronously before the portaled action can escape a hidden pane', async () => {
     const outer = document.createElement('div');
     document.body.append(outer);
@@ -720,6 +785,18 @@ describe('table chart', () => {
     expect(dialog()!.querySelector('bdi[title="-2"]')).not.toBeNull();
     expect(value).toHaveBeenCalledTimes(12);
     expect(draft).not.toHaveBeenCalled();
+  });
+
+  it('inspects a directly rendered chart without offering an unwired add action', async () => {
+    await render(<TableChart selection={selection} />);
+    const mark = host.querySelector('svg [data-selection-index="1"]')!;
+    act(() => {
+      mark.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(
+      host.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    expect(host.querySelector('[data-web-shell-chart-point-add]')).toBeNull();
   });
 
   it('discloses both caps and preview truncation even without a numeric column', async () => {

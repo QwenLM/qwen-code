@@ -694,10 +694,7 @@ test.describe('enhanced table fullscreen', () => {
   test('adds a chart point from a fullscreen shadow portal without sending', async ({
     page,
   }, testInfo) => {
-    test.skip(
-      process.env['TABLE_FULLSCREEN_BUILT'] === '1',
-      'The production bundle does not include test-only host harnesses.',
-    );
+    test.skip(process.env.TABLE_FULLSCREEN_BUILT === '1', 'No test harnesses.');
     const { daemon } = await openFixture(page, testInfo, {
       shadow: true,
       markdown:

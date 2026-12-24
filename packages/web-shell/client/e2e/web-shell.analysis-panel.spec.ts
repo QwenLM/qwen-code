@@ -12,7 +12,12 @@ import {
   turnCompleteEvent,
 } from './utils/mockDaemon';
 
-async function openFile(page: Page, baseURL: string, mobile: boolean) {
+async function openFile(
+  page: Page,
+  baseURL: string,
+  mobile: boolean,
+  rowCount = 50,
+) {
   const name = mobile ? 'metrics.tsv' : 'metrics.csv';
   const path = `reports/${name}`;
   const content = [
@@ -20,7 +25,7 @@ async function openFile(page: Page, baseURL: string, mobile: boolean) {
     'North,11,17',
     'East,2,3',
     'East,91,4',
-    ...Array.from({ length: 50 }, (_, i) => `East,${i + 3},9`),
+    ...Array.from({ length: rowCount }, (_, i) => `East,${i + 3},9`),
   ]
     .join('\n')
     .replaceAll(',', mobile ? '\t' : ',');
@@ -254,6 +259,10 @@ for (const mobile of [false, true]) {
             await expect(grid).toBeHidden();
             await expect(preview).toHaveCSS('display', 'grid');
             await expect(preview).toHaveCSS('overflow-y', 'auto');
+            await expect(grid).toHaveCSS('grid-column-start', '1');
+            await expect(grid).toHaveCSS('grid-row-start', '4');
+            await expect(panel).toHaveCSS('grid-column-start', '1');
+            await expect(panel).toHaveCSS('grid-row-start', '4');
           }
         };
         await move();
@@ -342,3 +351,74 @@ for (const mobile of [false, true]) {
     }
   });
 }
+
+test.describe('short viewport preview', () => {
+  test.use({
+    serviceWorkers: 'block',
+    viewport: { width: 1280, height: 400 },
+  });
+
+  test('keeps bottom scroll position when preview analysis panel closes below 12rem', async ({
+    page,
+    baseURL,
+  }) => {
+    await openFile(page, baseURL!, false, 200);
+    const preview = page.locator('[data-web-shell-delimited-preview]');
+    const grid = preview.locator('[data-web-shell-delimited-scroll]');
+    const panel = preview.locator('[data-web-shell-analysis-panel="preview"]');
+    await expect(grid).toBeVisible();
+    const initialHeight = await grid.evaluate((node) => node.clientHeight);
+    expect(initialHeight).toBeLessThan(192);
+    const readScroll = () =>
+      grid.evaluate((node) => {
+        const rows = [
+          ...node.querySelectorAll<HTMLElement>('tbody tr[data-index]'),
+        ];
+        const last = rows[rows.length - 1];
+        const gridRect = node.getBoundingClientRect();
+        return {
+          scrollTop: node.scrollTop,
+          clientHeight: node.clientHeight,
+          maxScrollTop: node.scrollHeight - node.clientHeight,
+          lastVisible:
+            !!last &&
+            last.getBoundingClientRect().bottom <= gridRect.bottom + 1 &&
+            last.getBoundingClientRect().bottom > gridRect.top,
+        };
+      });
+    await expect
+      .poll(async () => {
+        await grid.evaluate((node) => {
+          node.scrollTop = node.scrollHeight;
+        });
+        const state = await readScroll();
+        return state.lastVisible && state.maxScrollTop - state.scrollTop <= 1;
+      })
+      .toBe(true);
+    const bottom = await readScroll();
+    expect(bottom.scrollTop).toBeGreaterThan(0);
+
+    const trigger = page.locator('[data-web-shell-table-chart-trigger]');
+    await trigger.click();
+    await page.locator('[data-web-shell-analysis-open]').click();
+    await expect(panel).toBeVisible();
+    await expect(grid).toHaveCSS('grid-column-start', '1');
+    await expect(grid).toHaveCSS('grid-row-start', '4');
+    await expect(panel).toHaveCSS('grid-column-start', '1');
+    await expect(panel).toHaveCSS('grid-row-start', '4');
+    await expect(grid).toBeHidden();
+    expect(await grid.evaluate((node) => node.clientHeight)).toBe(
+      initialHeight,
+    );
+    expect((await readScroll()).scrollTop).toBe(bottom.scrollTop);
+    expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(192);
+
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(grid).toBeVisible();
+    const after = await readScroll();
+    expect(after.clientHeight).toBe(initialHeight);
+    expect(after.scrollTop).toBe(bottom.scrollTop);
+    expect(after.lastVisible).toBe(true);
+  });
+});
