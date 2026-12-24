@@ -695,4 +695,54 @@ describe('WebShellSidebar working fold integration', () => {
       ),
     ).toBeNull();
   });
+
+  it('starts a brand-new color section collapsed when a session is colored mid-session', async () => {
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    const orgCapabilities = {
+      ...baseCapabilities,
+      features: [...baseCapabilities.features, 'session_organization'],
+    };
+    connection.capabilities = orgCapabilities;
+    workspace.capabilities = orgCapabilities;
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [{ id: 'group-1', name: 'Work', color: 'blue' }],
+      colorOptions: ['blue'],
+    });
+    active.sessions = [
+      makeSession('group-idle', {
+        displayName: 'Group idle',
+        groupId: 'group-1',
+      }),
+      makeSession('plain-idle', { displayName: 'Plain idle' }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+    expect(
+      Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Blue'),
+      ),
+    ).toBeUndefined();
+
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === 'plain-idle'
+        ? { ...session, color: 'blue' }
+        : session,
+    );
+    active.data = active.sessions;
+    await renderSidebar();
+    await flushSidebar();
+
+    const blueHeader = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.includes('Blue'),
+    );
+    expect(blueHeader).toBeDefined();
+    expect(blueHeader?.getAttribute('aria-expanded')).toBe('false');
+    const collapsed = JSON.parse(
+      window.localStorage.getItem(COLLAPSED_SESSION_SECTIONS_STORAGE_KEY) ??
+        '[]',
+    ) as string[];
+    expect(collapsed).toContain('color:blue');
+  });
 });
