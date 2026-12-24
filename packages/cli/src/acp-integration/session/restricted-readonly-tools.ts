@@ -488,6 +488,7 @@ interface WalkOutcome {
 function readDirectoryEntriesBounded(
   dirPath: string,
   limit: number,
+  onEntryRead?: () => void,
 ): { entries: Dirent[]; hasMore: boolean } {
   const dir = opendirSync(dirPath);
   try {
@@ -496,8 +497,11 @@ function readDirectoryEntriesBounded(
       const entry = dir.readSync();
       if (entry === null) return { entries, hasMore: false };
       entries.push(entry);
+      onEntryRead?.();
     }
-    return { entries, hasMore: dir.readSync() !== null };
+    const hasMore = dir.readSync() !== null;
+    if (hasMore) onEntryRead?.();
+    return { entries, hasMore };
   } finally {
     dir.closeSync();
   }
@@ -544,12 +548,13 @@ function walkWorkspaceFiles(
     );
     let read: { entries: Dirent[]; hasMore: boolean };
     try {
-      read = readDirectoryEntriesBounded(current.dir, limit);
+      read = readDirectoryEntriesBounded(current.dir, limit, () => {
+        visitedEntries++;
+      });
     } catch {
       truncated = true;
       continue;
     }
-    visitedEntries += read.entries.length + (read.hasMore ? 1 : 0);
     if (read.hasMore) {
       truncated = true;
       if (limit < RESTRICTED_READONLY_LIMITS.maxDirScanEntries) {

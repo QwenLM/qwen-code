@@ -4,12 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const enumerated = vi.hoisted(() => ({ entries: 0 }));
+const failRead = vi.hoisted(() => ({
+  afterByPath: new Map<string, number>(),
+}));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -18,8 +27,16 @@ vi.mock('node:fs', async (importOriginal) => {
     opendirSync: (...args: Parameters<typeof actual.opendirSync>) => {
       const dir = actual.opendirSync(...args);
       const readSync = dir.readSync.bind(dir);
+      const failAfter = failRead.afterByPath.get(String(args[0]));
+      let reads = 0;
       dir.readSync = () => {
+        if (failAfter !== undefined && reads >= failAfter) {
+          throw Object.assign(new Error('EIO: i/o error, read'), {
+            code: 'EIO',
+          });
+        }
         const entry = readSync();
+        reads++;
         if (entry !== null) enumerated.entries++;
         return entry;
       };
@@ -124,6 +141,63 @@ describe('restricted read-only directory scan bounds', () => {
     expect(result.files).toEqual([]);
     expect(result.truncated).toBe(true);
     expect(result.skippedLargeDirs).toBe(4);
+    expect(enumerated.entries).toBe(RESTRICTED_READONLY_LIMITS.maxWalkEntries);
+  });
+
+  it('charges partially enumerated directories on mid-scan failure against the walk budget', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ro-midread-fail-'));
+    onTestFinished(() => {
+      failRead.afterByPath.clear();
+      rmSync(root, { recursive: true, force: true });
+    });
+    const canonicalRoot = realpathSync(root);
+    const sizes = { a: 500, b: 1000, c: 1000, d: 1000, e: 1000, f: 600 };
+    for (const [name, count] of Object.entries(sizes)) {
+      const dir = join(root, name);
+      mkdirSync(dir);
+      for (let i = 0; i < count; i++) {
+        const marker = name === 'f' && i === 0;
+        writeFileSync(
+          join(dir, marker ? 'marker.txt' : `f${i}.txt`),
+          marker ? 'MID_READ_FAIL_MARKER\n' : 'x\n',
+        );
+      }
+    }
+    failRead.afterByPath.set(join(canonicalRoot, 'a'), 500);
+
+    enumerated.entries = 0;
+    const globFailed = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'glob', {
+        pattern: '**/marker.txt',
+      }),
+    );
+    expect(globFailed.files).toEqual([]);
+    expect(globFailed.truncated).toBe(true);
+    expect(enumerated.entries).toBeLessThanOrEqual(
+      RESTRICTED_READONLY_LIMITS.maxWalkEntries,
+    );
+
+    enumerated.entries = 0;
+    const grepFailed = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'grep_search', {
+        pattern: 'MID_READ_FAIL_MARKER',
+      }),
+    );
+    expect(grepFailed.matches).toEqual([]);
+    expect(grepFailed.truncated).toBe(true);
+    expect(enumerated.entries).toBeLessThanOrEqual(
+      RESTRICTED_READONLY_LIMITS.maxWalkEntries,
+    );
+
+    failRead.afterByPath.clear();
+    enumerated.entries = 0;
+    const globControl = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'glob', {
+        pattern: '**/marker.txt',
+      }),
+    );
+    expect(globControl.files).toEqual([]);
+    expect(globControl.truncated).toBe(true);
     expect(enumerated.entries).toBe(RESTRICTED_READONLY_LIMITS.maxWalkEntries);
   });
 
