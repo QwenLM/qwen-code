@@ -418,6 +418,10 @@ import {
   type BridgeModRowAnswer,
   type ServeSessionContextStatus,
 } from '@qwen-code/acp-bridge/status';
+import {
+  CHILD_NOTIFICATIONS,
+  START_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
@@ -4132,7 +4136,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification('qwen/notify/session/model-update', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -6439,7 +6443,7 @@ export class Session implements SessionContext {
           );
           if (ac.signal.aborted) return report('aborted');
           await this.client.extNotification(
-            'qwen/notify/session/prompt-suggestion',
+            CHILD_NOTIFICATIONS.promptSuggestion,
             { v: 1, ...payload },
           );
         } else {
@@ -10968,7 +10972,7 @@ export class Session implements SessionContext {
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/recency', {
+          .extNotification(CHILD_NOTIFICATIONS.recency, {
             v: 1,
             sessionId,
             timestamp,
@@ -10980,7 +10984,7 @@ export class Session implements SessionContext {
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.((timestamp, sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/last-user-prompt', {
+          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
             v: 1,
             sessionId,
             timestamp: timestamp ?? null,
@@ -11024,7 +11028,7 @@ export class Session implements SessionContext {
               // Best-effort, matching the vendor notification below.
             });
           void this.client
-            .extNotification('qwen/notify/session/title-update', {
+            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
               v: 1,
               sessionId,
               title: customTitle,
@@ -11046,7 +11050,7 @@ export class Session implements SessionContext {
       .getSessionService()
       .setSessionPrBoundCallback((sessionId, pr) => {
         void this.client
-          .extNotification('qwen/notify/session/pr-binding', {
+          .extNotification(CHILD_NOTIFICATIONS.prBinding, {
             v: 1,
             sessionId,
             pr: { number: pr.number, url: pr.url },
@@ -11065,10 +11069,7 @@ export class Session implements SessionContext {
       .getSessionService()
       .setSessionGoalChangedCallback((sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/goal-changed', {
-            v: 1,
-            sessionId,
-          })
+          .extNotification(CHILD_NOTIFICATIONS.goalChanged, { v: 1, sessionId })
           .catch(() => {
             // Best-effort: a dropped notification only delays the marker
             // until the client's next catalog refresh.
@@ -11078,14 +11079,11 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(
-            'qwen/notify/session/recording-degraded',
-            {
-              v: 1,
-              sessionId: event.sessionId,
-              reason: 'write_failed',
-            },
-          ),
+          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+            v: 1,
+            sessionId: event.sessionId,
+            reason: 'write_failed',
+          }),
       );
     }
   }
@@ -11890,7 +11888,7 @@ export class Session implements SessionContext {
               // prompt, and the settle/close loop. A timeout rethrows into the
               // outer catch, which retains the item via #deferBackgroundAdmission.
               admission = await Promise.race([
-                this.client.extMethod('_qwencode/start_turn', {
+                this.client.extMethod(START_TURN_METHOD, {
                   sessionId: this.sessionId,
                   source: 'background_notification',
                   ...turn,
@@ -12233,7 +12231,7 @@ export class Session implements SessionContext {
     turnId?: string,
   ): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/end_turn', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason,
         ...(turnId ? { turnId } : {}),
@@ -12254,7 +12252,7 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/start_turn', {
+      await this.client.extNotification(START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
@@ -12272,7 +12270,7 @@ export class Session implements SessionContext {
     subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/end_turn', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
@@ -12544,7 +12542,7 @@ export class Session implements SessionContext {
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
     void this.client
-      .extNotification('qwen/notify/session/mode-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: approvalMode,
@@ -12748,7 +12746,7 @@ export class Session implements SessionContext {
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
     void this.client
-      .extNotification('qwen/notify/session/model-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId: currentAcpModelId,
@@ -12868,7 +12866,7 @@ export class Session implements SessionContext {
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     void this.client
-      .extNotification('qwen/notify/session/model-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -13118,7 +13116,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification('qwen/notify/session/mode-update', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,
@@ -18601,7 +18599,7 @@ export class Session implements SessionContext {
 
   #sendTerminalSequence(terminalSequence: string): void {
     void this.client
-      .extNotification('qwen/notify/session/terminal-sequence', {
+      .extNotification(CHILD_NOTIFICATIONS.terminalSequence, {
         v: 1,
         sessionId: this.sessionId,
         terminalSequence,
