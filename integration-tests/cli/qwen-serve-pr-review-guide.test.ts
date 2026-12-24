@@ -42,7 +42,7 @@ const SHA3 = '3'.repeat(40);
 const BASE_SHA = '0'.repeat(40);
 
 const GUIDE_CONTENT = JSON.stringify({
-  summary: 'Adds an end-to-end PR review guide feature.',
+  summary: 'Adds an end-to-end\nPR review guide feature.',
   stops: [
     {
       id: 'core-logic',
@@ -394,6 +394,7 @@ process.exit(1);
     });
     const guide = generated.body['guide'] as {
       headSha: string;
+      summary: string;
       totalFiles: number;
       stops: Array<{
         id: string;
@@ -403,6 +404,7 @@ process.exit(1);
       mechanicalFiles: Array<{ path: string; reason: string }>;
     };
     expect(guide.headSha).toBe(SHA1);
+    expect(guide.summary).toBe('Adds an end-to-end PR review guide feature.');
     expect(guide.totalFiles).toBe(4);
     expect(guide.stops).toHaveLength(2);
     expect(guide.stops[0]?.id).toBe('core-logic');
@@ -475,6 +477,17 @@ process.exit(1);
       SHA2,
     );
     expect(fakeServer.requests).toHaveLength(2);
+
+    const forced = await api(
+      'POST',
+      `/workspaces/${wsSelector}/github/prs/42/review-guide`,
+      { force: true },
+    );
+    expect(forced.body).toMatchObject({
+      status: 'ready',
+      currentHeadSha: SHA2,
+    });
+    expect(fakeServer.requests).toHaveLength(3);
   }, 60_000);
 
   it('coalesces concurrent generations for the same head and enforces workspace boundaries', async () => {

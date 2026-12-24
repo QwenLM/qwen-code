@@ -424,6 +424,45 @@ describe('normalizePrReviewGuide', () => {
     ]);
   });
 
+  it('turns embedded newlines into spaces instead of gluing inline words together', () => {
+    const guide = normalizePrReviewGuide(
+      JSON.stringify({
+        summary: 'Line one\nLine two',
+        stops: [
+          {
+            id: 's',
+            title: 'Title A\nTitle B',
+            summary: 'Sum one\r\nSum two',
+            files: [
+              { path: 'packages/core/src/schema.ts', note: 'Note A\nNote B' },
+            ],
+            changes: ['chg one\nchg two'],
+          },
+        ],
+        mechanicalFiles: [],
+      }),
+      makeInput([
+        {
+          path: 'packages/core/src/schema.ts',
+          status: 'added',
+          additions: 3,
+          deletions: 0,
+        },
+      ]),
+    );
+    expect(guide).not.toBeNull();
+    expect(guide!.summary).toBe('Line one Line two');
+    expect(guide!.stops[0]!.title).toBe('Title A Title B');
+    expect(guide!.stops[0]!.summary).toBe('Sum one Sum two');
+    expect(guide!.stops[0]!.files[0]!.note).toBe('Note A Note B');
+    expect(guide!.stops[0]!.changes).toEqual(['chg one chg two']);
+
+    const prompt = buildPrReviewGuidePrompt(
+      makeInput([], { title: 'Title A\nTitle B' }),
+    );
+    expect(prompt).toContain('PR: #42 — Title A Title B');
+  });
+
   it('returns null for unparseable or structurally empty model output', () => {
     expect(
       normalizePrReviewGuide('not valid json', makeInput(sampleFiles)),

@@ -183,7 +183,12 @@ function stripDisallowedControlChars(
 
 function cleanInlineText(value: unknown, maxChars: number): string {
   if (typeof value !== 'string') return '';
-  const collapsed = stripDisallowedControlChars(value, false)
+  // Convert line breaks to spaces before stripping control characters so
+  // multi-line model text does not glue adjacent words together.
+  const collapsed = stripDisallowedControlChars(
+    value.replace(/\r\n?|\n/g, ' '),
+    false,
+  )
     .replace(/\s+/g, ' ')
     .trim();
   if (collapsed.length <= maxChars) return collapsed;

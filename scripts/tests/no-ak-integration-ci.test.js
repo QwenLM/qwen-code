@@ -289,6 +289,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/mods-acp.test.ts',
       './cli/qwen-serve-conversations-root.test.ts',
       './cli/qwen-serve-routes.test.ts',
+      './cli/qwen-serve-pr-review-guide.test.ts',
       './cli/qwen-serve-sub-session-task-registry.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',

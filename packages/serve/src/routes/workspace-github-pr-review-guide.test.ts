@@ -5,6 +5,8 @@
  */
 
 import * as fs from 'node:fs';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express, { type RequestHandler } from 'express';
@@ -716,5 +718,125 @@ describe('workspace-github-pr-review-guide routes', () => {
       stale: false,
       guide: null,
     });
+  });
+
+  it('regenerates even when the same headSha is cached when force is true', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const { app } = createApp({ runtimes: [primary] });
+
+    const first = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(first.status).toBe(200);
+    expect(first.body.cached).toBe(false);
+    expect(generateFn).toHaveBeenCalledTimes(1);
+
+    const cached = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(cached.status).toBe(200);
+    expect(cached.body.cached).toBe(true);
+    expect(generateFn).toHaveBeenCalledTimes(1);
+
+    const forced = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({ force: true });
+    expect(forced.status).toBe(200);
+    expect(forced.body.cached).toBe(false);
+    expect(forced.body.guide?.headSha).toBe(HEAD_SHA_1);
+    expect(generateFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts the upstream generation when the last subscriber disconnects and allows a fresh retry', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    let callCount = 0;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    const generateFn = vi.fn(async function* (
+      _prompt: string,
+      signal: AbortSignal,
+    ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent> {
+      callCount += 1;
+      if (callCount === 1) {
+        capturedSignal = signal;
+        startedResolve();
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 5000);
+          signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return;
+      }
+      yield {
+        type: 'delta',
+        requestId: `req-${callCount}`,
+        seq: 0,
+        text: VALID_MODEL_JSON,
+      };
+      yield {
+        type: 'done',
+        requestId: `req-${callCount}`,
+        model: 'qwen3-coder',
+        modelSource: 'fast',
+      };
+    });
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const { app } = createApp({ runtimes: [primary] });
+    const server = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const { port } = server.address() as AddressInfo;
+      const controller = new AbortController();
+      const pending = fetch(
+        `http://127.0.0.1:${port}/workspaces/${primary.workspaceId}/github/prs/42/review-guide`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+          signal: controller.signal,
+        },
+      ).catch(() => undefined);
+
+      await started;
+      expect(capturedSignal?.aborted).toBe(false);
+      controller.abort();
+      await pending;
+
+      await vi.waitFor(() => expect(capturedSignal?.aborted).toBe(true));
+
+      const during = await request(app).get(
+        `/workspaces/${primary.workspaceId}/github/prs/42/review-guide?repo=QwenLM/qwen-code&headSha=${HEAD_SHA_1}`,
+      );
+      expect(during.body.status).toBe('empty');
+      expect(during.body.inFlight).toBe(false);
+
+      const retry = await request(app)
+        .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+        .send({});
+      expect(retry.status).toBe(200);
+      expect(retry.body.status).toBe('ready');
+      expect(retry.body.guide?.headSha).toBe(HEAD_SHA_1);
+      expect(callCount).toBe(2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

@@ -491,19 +491,19 @@
 }
 
 .statusAdded {
-  color: #16a34a;
+  color: var(--success-color, #16a34a);
 }
 
 .statusRemoved {
-  color: #dc2626;
+  color: var(--error-color, #dc2626);
 }
 
 .statusModified {
-  color: #d97706;
+  color: var(--warning-color, #d97706);
 }
 
 .statusRenamed {
-  color: #2563eb;
+  color: var(--session-running-color, #2563eb);
 }
 
 .filePath {
@@ -529,11 +529,11 @@
 }
 
 .statAdd {
-  color: #16a34a;
+  color: var(--success-color, #16a34a);
 }
 
 .statDel {
-  color: #dc2626;
+  color: var(--error-color, #dc2626);
 }
 
 .fileNote {
