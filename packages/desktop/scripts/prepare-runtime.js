@@ -27,6 +27,23 @@ if (refreshChecksums !== -1) {
   console.log(`Refreshed desktop runtime checksums at ${root}`);
   process.exit(0);
 }
+// Offline, the cached checksum list is the only authority left, so the
+// cache must be named explicitly before anything runs — the build stage
+// first of all: the predictable tmp default must not be trusted silently,
+// and a sandboxed build must not pay for work the gate is about to refuse.
+if (
+  process.env.QWEN_DESKTOP_OFFLINE === '1' &&
+  !process.env.QWEN_DESKTOP_NODE_CACHE_DIR
+) {
+  throw new Error(
+    'QWEN_DESKTOP_OFFLINE=1 trusts the cache as downloaded, so the cache ' +
+      'must be named explicitly: set QWEN_DESKTOP_NODE_CACHE_DIR to a ' +
+      `prepared cache instead of falling back to ${path.join(
+        os.tmpdir(),
+        'qwen-desktop-node-cache',
+      )}.`,
+  );
+}
 // sourceRoot is this repository unless QWEN_CODE_ROOT points at another
 // checkout, which may predate the x64 session-scan helpers (0.30.8 declares
 // ripgrep only there). Let the selected checkout's own matrix decide which
@@ -183,24 +200,6 @@ try {
   fs.mkdirSync(libDir, { recursive: true });
   fs.writeFileSync(path.join(packageRoot, '.gitkeep'), '');
   fs.mkdirSync(binDir, { recursive: true });
-  // Offline, the cached checksum list is the only authority left, so the
-  // cache must be named explicitly before anything is staged, let alone a
-  // package installed: the predictable tmp default must not be trusted
-  // silently, and a sandboxed build must not pay for work the gate is about
-  // to refuse.
-  if (
-    process.env.QWEN_DESKTOP_OFFLINE === '1' &&
-    !process.env.QWEN_DESKTOP_NODE_CACHE_DIR
-  ) {
-    throw new Error(
-      'QWEN_DESKTOP_OFFLINE=1 trusts the cache as downloaded, so the cache ' +
-        'must be named explicitly: set QWEN_DESKTOP_NODE_CACHE_DIR to a ' +
-        `prepared cache instead of falling back to ${path.join(
-          os.tmpdir(),
-          'qwen-desktop-node-cache',
-        )}.`,
-    );
-  }
   copyDirectory(distDir, libDir);
   // --skip-build can reuse an npm-prepared dist with all POSIX architectures.
   // Desktop dependency scans must only encounter the selected target's library.

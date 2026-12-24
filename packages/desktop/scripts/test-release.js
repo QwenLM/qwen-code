@@ -1730,6 +1730,11 @@ function testRuntimeTargetMappings() {
     path.join(packageDir, 'scripts', 'prepare-runtime.js'),
     'utf8',
   );
+  assert.ok(
+    prepareRuntime.indexOf('QWEN_DESKTOP_OFFLINE') <
+      prepareRuntime.indexOf('QWEN_DESKTOP_SKIP_BUILD'),
+    'the offline cache precondition must precede the build stage',
+  );
   const literal =
     /const NODE_PTY_PREBUILD_PACKAGE = new Map\(\[([\s\S]*?)\]\);/.exec(
       prepareRuntime,
@@ -1963,7 +1968,7 @@ for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
   if (spec.endsWith('.tgz')) {
     const match = path
       .basename(spec)
-      .match(/^@lydell__(.+)-(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)\\.tgz$/);
+      .match(/^@lydell__(.+?)-(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?)\\.tgz$/);
     if (!match) continue;
     name = '@lydell/' + match[1];
     version = match[2];
@@ -2019,6 +2024,9 @@ globalThis.fetch = async (url) => {
 
   const buildEnv = () => ({
     ...process.env,
+    QWEN_DESKTOP_OFFLINE: '1',
+    qwen_desktop_offline: '1',
+    QWEN_DESKTOP_PTY_TARBALLS: 'one.tgz,two.tgz',
     QWEN_CODE_COMMIT: 'test-commit',
     QWEN_CODE_ROOT: sourceRoot,
     QWEN_DESKTOP_NODE_CACHE_DIR: cacheRoot,
@@ -2036,31 +2044,13 @@ globalThis.fetch = async (url) => {
       .join(' '),
     npm_execpath: npmStub,
   });
-  // A sandboxed build exports the documented offline setting, so the
-  // environment is built with it exported: the gate is opt-in and must not
-  // switch the networked arms offline. Environment names are case-insensitive
-  // on Windows, hence the lower-case twin and the regular expression. The
-  // offline arms set both variables explicitly.
+  // A sandboxed build exports the documented offline setting, so buildEnv()
+  // runs with it exported — in both letter cases, since environment names
+  // are case-insensitive on Windows: the gate is opt-in and must not switch
+  // the networked arms offline. The sanitize loop removes all of it again;
+  // the assertion pins the loop (deleting or narrowing it fails here).
   const offlineSetting = /^qwen_desktop_(offline|pty_tarballs)$/i;
-  const ambientOffline = {
-    QWEN_DESKTOP_OFFLINE: '1',
-    qwen_desktop_offline: '1',
-    QWEN_DESKTOP_PTY_TARBALLS: 'one.tgz,two.tgz',
-  };
-  const exportedBefore = Object.keys(ambientOffline).map((name) => [
-    name,
-    process.env[name],
-  ]);
-  Object.assign(process.env, ambientOffline);
-  let env;
-  try {
-    env = buildEnv();
-  } finally {
-    for (const [name, value] of exportedBefore) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
+  const env = buildEnv();
   for (const name of Object.keys(env)) {
     if (offlineSetting.test(name)) delete env[name];
   }
@@ -2389,6 +2379,10 @@ globalThis.fetch = async (url) => {
   // Fully populated stores: the whole runtime staging resolves offline, the
   // npm call runs with --offline, and the fetch log stays empty.
   fs.rmSync(fetchLog, { force: true });
+  const checksumListBefore = fs.readFileSync(
+    path.join(cacheDir, 'SHASUMS256.txt'),
+    'utf8',
+  );
   const npmLogBeforeHit = fs.readFileSync(npmLog, 'utf8');
   const offlineHit = spawnSync(process.execPath, [testScript], offlineArgs());
   assert.equal(offlineHit.status, 0, offlineHit.stderr);
@@ -2402,6 +2396,14 @@ globalThis.fetch = async (url) => {
     offlineHit.stderr,
     /Could not refresh the runtime cache/,
     'an offline cache hit has no fresh list to persist and must skip the refresh',
+  );
+  // The offline contract is read-only: list and archive stay exactly as
+  // they were.
+  assert.ok(fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')));
+  assert.equal(
+    fs.readFileSync(path.join(cacheDir, 'SHASUMS256.txt'), 'utf8'),
+    checksumListBefore,
+    'an offline cache hit must leave the prepared cache untouched',
   );
   // Only what this run appended: the log is append-only, and an earlier arm
   // already wrote a line that would satisfy a whole-log search.
@@ -2499,8 +2501,19 @@ globalThis.fetch = async (url) => {
     'the foreign-list arm must not fetch anything',
   );
 
-  // PTY tarball validation: count and name/version against the pins.
+  // PTY tarball validation: count and name/version against the pins. From
+  // here on, nothing may reach npm and no throwaway install directory may
+  // appear until a list is accepted.
   restoreCache();
+  const npmLogBefore = fs.existsSync(npmLog)
+    ? fs.readFileSync(npmLog, 'utf8')
+    : '';
+  const ptyInstallDirs = () =>
+    fs
+      .readdirSync(os.tmpdir())
+      .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
+      .sort();
+  const ptyInstallDirsBefore = ptyInstallDirs();
   const offlineWrongCount = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env: {
@@ -2571,16 +2584,6 @@ globalThis.fetch = async (url) => {
   // Tarball paths are validated before npm sees them: a relative path, a
   // missing file and an operand npm would parse as an option are each
   // refused by name, and no npm call happens.
-  const npmLogBefore = fs.existsSync(npmLog)
-    ? fs.readFileSync(npmLog, 'utf8')
-    : '';
-  // ...and before the throwaway install directory is created.
-  const ptyInstallDirs = () =>
-    fs
-      .readdirSync(os.tmpdir())
-      .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
-      .sort();
-  const ptyInstallDirsBefore = ptyInstallDirs();
   // Not path.relative(process.cwd(), …): on Windows it returns the absolute
   // path unchanged as soon as cwd and the temp directory sit on different
   // drives, and the arm would feed an absolute operand.
