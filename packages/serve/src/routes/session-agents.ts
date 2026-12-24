@@ -174,7 +174,11 @@ export function registerSessionAgentRoutes(
       (deps.trustedLoopbackMode &&
         detectFromLoopback(req) &&
         listenerIdentityOf(req).kind === 'primary'));
-  const codexCwd = (runtime: WorkspaceRuntime, sessionId: string) => {
+  const codexCwd = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    requireProjectRoot = true,
+  ) => {
     const owner = deps.workspaceRegistry.resolveLiveSessionOwner(sessionId);
     const env = runtime.env.effectiveEnv;
     if (
@@ -200,14 +204,15 @@ export function registerSessionAgentRoutes(
     if (
       session.sourceType === AGENT_SESSION_SOURCE_TYPE ||
       session.workspaceCwd !== runtime.workspaceCwd ||
-      session.isArchived ||
-      cwd !== (session.worktree?.path ?? runtime.workspaceCwd) ||
-      (session.worktree &&
-        !isWorktreePathInManagedRoots(
-          realpathSync(cwd),
-          [runtime.workspaceCwd],
-          readRuntimeWorktreeRoot(runtime),
-        ))
+      (requireProjectRoot &&
+        (session.isArchived ||
+          cwd !== (session.worktree?.path ?? runtime.workspaceCwd) ||
+          (session.worktree &&
+            !isWorktreePathInManagedRoots(
+              realpathSync(cwd),
+              [runtime.workspaceCwd],
+              readRuntimeWorktreeRoot(runtime),
+            ))))
     )
       throw new SessionAgentError(
         409,
@@ -245,7 +250,7 @@ export function registerSessionAgentRoutes(
         return undefined;
       }
       try {
-        codexCwd(runtime, id);
+        codexCwd(runtime, id, scope === 'codex');
       } catch (error) {
         fail(res, error);
         return undefined;
@@ -386,7 +391,8 @@ export function registerSessionAgentRoutes(
         if (
           runtime.trusted &&
           !runtime.generationGuard?.closed &&
-          deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd)
+          (deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd) ||
+            (deps.codexOnly === true && deps.allowLocalCodex === true))
         ) {
           orchestratorFor(runtime);
         }
@@ -439,10 +445,8 @@ export function registerSessionAgentRoutes(
       void disposeAllSessionAgentOrchestrators().catch(() => {});
     };
   };
-  if (!deps.codexOnly) {
-    startTeardown();
-    teardownCheck();
-  }
+  startTeardown();
+  teardownCheck();
 
   app.get(
     `${prefix}/sessions/:sessionId/runs`,

@@ -30,8 +30,14 @@ export function originalCodexPrompt(
   ids: readonly string[],
 ) {
   if (ids.length !== 1) return undefined;
+  const pending = ids[0].startsWith('pending:')
+    ? ids[0].slice('pending:'.length)
+    : undefined;
   const record = records.find(
-    (item) => item.uuid === ids[0] && item.subtype === 'agent_mention',
+    (item) =>
+      item.subtype === 'agent_mention' &&
+      (item.uuid === ids[0] ||
+        (pending !== undefined && item.externalRecordKey === pending)),
   );
   const payload = record?.systemPayload as
     | { displayText?: unknown; mentionedAgentIds?: unknown }

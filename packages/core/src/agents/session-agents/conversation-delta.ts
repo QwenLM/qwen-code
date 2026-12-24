@@ -39,6 +39,8 @@ export interface ConversationRecordLike {
   isSidechain?: boolean;
   /** Set on background-subagent records (and on `agent_message` records). */
   agentId?: string;
+  /** Idempotency key of an external-agent record, once it has landed. */
+  externalRecordKey?: string;
   message?: {
     parts?: ReadonlyArray<{ text?: string; thought?: boolean }>;
   };

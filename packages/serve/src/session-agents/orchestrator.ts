@@ -1017,12 +1017,16 @@ export class SessionAgentOrchestrator {
     }
     const triggerId = triggerIdFor(record, recordKey);
     if (!record.created) {
-      // A replayed request: the first one already queued its runs.
+      // A replayed request: the first one already queued its runs. A run
+      // queued while the record was deferred keeps the `pending:` trigger id.
+      const triggerIds = new Set([triggerId, `pending:${recordKey}`]);
       return {
         recordId: record.recordId,
         ...(record.deferred ? { deferred: true } : {}),
         runs: state.file.runs
-          .filter((run) => run.triggerRecordIds.includes(triggerId))
+          .filter((run) =>
+            run.triggerRecordIds.some((id) => triggerIds.has(id)),
+          )
           .map((run) => ({
             runId: run.id,
             agentId: run.agentId,
@@ -1904,8 +1908,12 @@ export class SessionAgentOrchestrator {
     this.states.set(file.sessionId, state);
     const now = this.now();
     let changed = false;
+    const agentFor = (run: SessionAgentRun) =>
+      run.agentId === BUILTIN_CODEX.id
+        ? BUILTIN_CODEX
+        : roster?.find((candidate) => candidate.id === run.agentId);
     const authorOf = (run: SessionAgentRun): SessionAgentAuthor => {
-      const agent = roster?.find((candidate) => candidate.id === run.agentId);
+      const agent = agentFor(run);
       return agent
         ? authorFor(
             agent,
@@ -1934,7 +1942,7 @@ export class SessionAgentOrchestrator {
         continue;
       }
       if (this.live.has(run.id)) continue;
-      const agent = roster?.find((candidate) => candidate.id === run.agentId);
+      const agent = agentFor(run);
       const remoteAgent =
         agent !== undefined && agent.execution?.mode === 'managed-host';
       if (run.status === 'queued' && remoteAgent) {

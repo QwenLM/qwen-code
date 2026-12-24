@@ -108,6 +108,7 @@ function setup(
     caps?: SseAdmissionCaps;
     local?: boolean;
     worktree?: string;
+    currentCwd?: string;
   } = {},
 ) {
   const runtime = {
@@ -120,7 +121,8 @@ function setup(
         workspaceCwd: '/work/ws',
         worktree: options.worktree ? { path: options.worktree } : undefined,
       }),
-      getSessionCurrentCwd: () => options.worktree ?? '/work/ws',
+      getSessionCurrentCwd: () =>
+        options.currentCwd ?? options.worktree ?? '/work/ws',
     },
   } as unknown as WorkspaceRuntime;
   const registry = {
@@ -143,6 +145,7 @@ function setup(
     daemonLoopbackBaseUrl: () => 'http://127.0.0.1:4170/',
     sseAdmissionCaps: options.caps,
     allowLocalCodex: options.local,
+    codexOnly: !(options.enabled ?? true),
     trustedLoopbackMode: options.local,
   });
   apps.push(app);
@@ -150,6 +153,16 @@ function setup(
 }
 
 describe('session agent routes', () => {
+  it('brings up recovery for the local-only surface before any request', () => {
+    setup({ enabled: false, local: true });
+    expect(ensureOrchestrator).toHaveBeenCalledTimes(1);
+    expect(ensureOrchestrator.mock.calls[0]![0]).toMatchObject({
+      workspaceCwd: '/work/ws',
+    });
+    ensureOrchestrator.mockClear();
+    setup({ enabled: false, local: true, trusted: false });
+    expect(ensureOrchestrator).not.toHaveBeenCalled();
+  });
   it('probes and dispatches only installed Codex for an owned live session', async () => {
     const app = setup({ local: true, enabled: false });
     const input = { text: '@codex hi', clientMessageId: 'abc' };
@@ -248,6 +261,45 @@ describe('session agent routes', () => {
       vi.unstubAllEnvs();
     }
     expect(orchestrator.mention).not.toHaveBeenCalled();
+  });
+  it('keeps Codex controls usable after the session leaves the project root', async () => {
+    const app = setup({
+      enabled: false,
+      local: true,
+      currentCwd: '/work/ws/sub',
+    });
+    const codex = {
+      type: 'run',
+      author: { agentId: 'builtin:codex' },
+      runId: 'sr_codex_1',
+    };
+    orchestrator.snapshot.mockResolvedValueOnce([codex]);
+    expect((await request(app).get(`${BASE}/runs`)).body.frames).toEqual([
+      codex,
+    ]);
+    orchestrator.cancel.mockResolvedValueOnce(true);
+    expect(
+      (await request(app).post(`${BASE}/runs/sr_codex_1/cancel`)).status,
+    ).toBe(200);
+    orchestrator.stopAll.mockResolvedValueOnce(['sr_codex_1']);
+    expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
+      stopped: ['sr_codex_1'],
+    });
+    const vote = await request(app)
+      .post(`${BASE}/runs/sr_codex_1/permission/p1`)
+      .send({ optionId: 'yes' });
+    expect(vote.status).toBe(200);
+    expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'codex');
+    expect(orchestrator.resolvePermission).toHaveBeenCalledWith(
+      SESSION,
+      'sr_codex_1',
+      'p1',
+      'yes',
+      { fromLoopback: true },
+    );
+    // Starting or discovering Codex still requires the project root.
+    expect((await request(app).post(`${BASE}/codex`)).status).toBe(409);
+    expect((await request(app).get(`${BASE}/codex`)).status).toBe(409);
   });
   it('returns the run snapshot', async () => {
     orchestrator.snapshot.mockResolvedValue([{ type: 'run', runId: 'r1' }]);
