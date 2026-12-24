@@ -5390,6 +5390,10 @@ describe('release workflow', () => {
       steps.find((step) => step.id === 'push_release_branch').env.CI_BOT_PAT,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
     expect(
+      steps.find((step) => step.name === 'Stage Draft GitHub Release').env
+        .GITHUB_TOKEN,
+    ).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(
       steps.find((step) => step.name === 'Create GitHub Release and Tag').env
         .GITHUB_TOKEN,
     ).toBe('${{ secrets.CI_BOT_PAT }}');
