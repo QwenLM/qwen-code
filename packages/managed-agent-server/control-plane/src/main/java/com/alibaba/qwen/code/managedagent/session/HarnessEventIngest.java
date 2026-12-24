@@ -51,6 +51,10 @@ public class HarnessEventIngest {
         this.renewInterval = properties.getDispatch().getLeaseRenewInterval();
         this.batchMaxEvents = properties.getEvents().getBatchMaxEvents();
         this.batchMaxBytes = properties.getEvents().getBatchMaxBytes();
+        if (batchMaxEvents <= 0 || batchMaxBytes <= 0) {
+            throw new IllegalStateException(
+                    "Managed event batch limits must be positive");
+        }
     }
 
     public IngestReceipt ingest(String tenantId, String sessionId, String writerToken,
@@ -130,7 +134,7 @@ public class HarnessEventIngest {
     private boolean record(TurnRecord turn, String owner, IngestEventsRequest request,
             List<SourceEvent> events, long cursor, long deltaCursor) {
         HarnessEventRecorder recorder = new HarnessEventRecorder(store, projector, turn, owner,
-                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes, false, () -> {});
+                request.writerId(), request.eventEpoch(), batchMaxEvents, batchMaxBytes);
         for (SourceEvent event : events) {
             boolean fresh = event.ephemeralDelta()
                     ? event.id() >= cursor && event.deltaSeq() > deltaCursor

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import ts from 'typescript';
+import packageJson from '../package.json';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages';
 import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
@@ -99,12 +100,68 @@ function hasDescendantWildcardAfterHas(selector: string): boolean {
       else if (selector[cursor] === ')') depth -= 1;
       cursor += 1;
     }
-    if (depth === 0 && /^\s*\*/.test(selector.slice(cursor))) {
+    // A bare :not(...) filters a universal subject. Both it and > * can
+    // invalidate an entire subtree in hosts with their own :has() rules.
+    const tail = selector.slice(cursor);
+    if (
+      depth === 0 &&
+      (/^\s*\*/.test(tail) ||
+        /^[^,]*>\s*(?:\*|:not\([^()]+\))(?=,|$)/.test(tail))
+    ) {
       return true;
     }
     index = selector.indexOf(':has(', index + 1);
   }
   return false;
+}
+
+function findLastTopLevelCombinator(selector: string): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let last = -1;
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      (ch === ' ' || ch === '>' || ch === '+' || ch === '~')
+    ) {
+      last = i;
+    }
+  }
+  return last;
+}
+
+function hasBroadHasInvalidation(selector: string): string | null {
+  if (!selector.includes(':has(')) return null;
+  if (/:not\(\s*:has\(/.test(selector)) return 'negated :has()';
+  if (/:has\(\s*\+\s*\*/.test(selector)) return 'universal sibling :has(+ *)';
+  if (/(?:^|[\s>+~])(?:\*|:where\(:scope\))?:has\(/.test(selector)) {
+    return 'universal subject :has()';
+  }
+  if (/(?:^|[\s>+~])(?:div|button)(?::where\(:scope\))?:has\(/.test(selector)) {
+    return 'bare tag subject :has()';
+  }
+  const lastCombinator = findLastTopLevelCombinator(selector);
+  if (
+    lastCombinator !== -1 &&
+    selector.lastIndexOf(':has(', lastCombinator) !== -1
+  ) {
+    const subject = selector.slice(lastCombinator + 1).trim();
+    if (
+      /^(?:(?:svg|span|button|div|a)\b|:where\([^)]*\b(?:svg|span|button|div|a)\b[^)]*\)|:is\([^)]*\b(?:svg|span|button|div|a)\b[^)]*\)|\[data-slot=[^\]]+\]|\[role=[^\]]+\])(?:$|:|\[)/.test(
+        subject,
+      ) &&
+      !subject.replace(/:not\([^)]*\)/g, '').includes('.')
+    ) {
+      return 'non-subject :has() ending in broad tag/attr';
+    }
+  }
+  return null;
 }
 
 const EXPECTED_SCOPE_ROOTS = [
@@ -120,6 +177,27 @@ function hasWebShellScope(scopeParams: string | undefined): boolean {
 }
 
 describe('build artifact — package boundary', () => {
+  it('emits public declarations without test helpers', () => {
+    const publicEntries = Object.values(packageJson.exports).map(
+      ({ types }) => types,
+    );
+    expect(
+      publicEntries.filter(
+        (file) => !existsSync(resolve(DIST_DIR, '..', file)),
+      ),
+    ).toEqual([]);
+
+    const testHelpers = [
+      'voice/useVoiceCapture.test-helpers',
+      'components/overview/overview-monitor-view.harness',
+    ];
+    expect(
+      testHelpers.filter((file) =>
+        existsSync(resolve(DIST_DIR, `types/${file}.d.ts`)),
+      ),
+    ).toEqual([]);
+  });
+
   it('keeps Generated UI retention out of the read-only transcript runtime', () => {
     const withoutCss = (javascript: string) =>
       javascript.replace(/^const __qwenWebShellCss=.*\n/gm, '');
@@ -317,6 +395,7 @@ describe('build artifact — package boundary', () => {
       const unscoped: string[] = [];
       const legacyWhereScoped: string[] = [];
       const descendantHasWildcards: string[] = [];
+      const broadHasInvalidations: string[] = [];
       const nestedGlobals: string[] = [];
 
       root.walkRules((rule) => {
@@ -343,6 +422,12 @@ describe('build artifact — package boundary', () => {
         if (hasDescendantWildcardAfterHas(rule.selector)) {
           descendantHasWildcards.push(rule.selector);
         }
+        for (const sel of rule.selectors) {
+          const broadHasReason = hasBroadHasInvalidation(sel);
+          if (broadHasReason) {
+            broadHasInvalidations.push(`${broadHasReason}: ${sel}`);
+          }
+        }
       });
 
       root.walkAtRules((atRule) => {
@@ -360,6 +445,7 @@ describe('build artifact — package boundary', () => {
       expect(unscoped).toEqual([]);
       expect(legacyWhereScoped).toEqual([]);
       expect(descendantHasWildcards).toEqual([]);
+      expect(broadHasInvalidations).toEqual([]);
       expect(nestedGlobals).toEqual([]);
     }
   });
@@ -970,6 +1056,33 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(transcript).toContain('localFiles.blocker.insecureContext');
   });
 
+  it('keeps first-task welcome copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'welcome.explore',
+      'welcome.explorePrompt',
+      'welcome.run',
+      'welcome.runPrompt',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // Sibling welcome keys stay: only the first-task suggestions are pruned.
+    expect(transcript).toContain('welcome.taskSuggestions');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
@@ -978,6 +1091,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('用量加载失败。');
     expect(interactive).toContain('الاستخدام والوقت');
     expect(interactive).toContain('نسبة التخزين المؤقت:');
+  });
+
+  it('keeps context compression mode copy and slash hints in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toMatch(/["'`]contextCompressionModes\./);
+    expect(transcript).not.toContain('local.compressArgumentHint');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('contextCompressionModes.addInstructions');
+    expect(interactive).toContain('+ Add focus instructions (optional)');
+    expect(interactive).toContain('+ 添加保留说明（可选）');
+    expect(interactive).toContain('[保留重点说明]');
+    expect(interactive).toContain(
+      'contextCompressionModes.compressWithInstructions',
+    );
   });
 
   it('carries no Live Voice strings and looks none up', () => {
@@ -1036,6 +1163,13 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js.includes('managed.tasks.')).toBe(false);
   });
 
+  it('keeps Managed deliverable panel copy in the interactive entry', () => {
+    expect(readPackageJavascript()).toContain(
+      'managed.deliverables.turnHistory',
+    );
+    expect(readTranscriptBundle()).not.toContain('managed.deliverables.');
+  });
+
   it('keeps browser notification strings and lookups in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,
@@ -1072,6 +1206,36 @@ describe('build artifact — transcript entry (#11031)', () => {
     // ar-transcript.ts would strip the exported document's UI copy while
     // the absence assertions below still pass.
     expect(transcript).toContain(AR_TRANSCRIPT_MESSAGES['footnotes.preview']);
+    const transcriptCatalog: Record<string, unknown> = AR_TRANSCRIPT_MESSAGES;
+    const interactiveCatalog: Record<string, unknown> = AR_INTERACTIVE_MESSAGES;
+    for (const key of [
+      'shell.card.aborted',
+      'shell.card.timedOut',
+      'shell.card.failed',
+      'shell.card.exitCode',
+      'shell.card.rerun',
+      'shell.card.edit',
+      'shell.card.stop',
+      'shell.card.openTerminal',
+      'shell.card.expand',
+      'shell.card.collapse',
+      'shell.card.copyOutput',
+    ]) {
+      expect(transcriptCatalog[key]).toBeDefined();
+      expect(interactiveCatalog[key]).toBeUndefined();
+    }
+    for (const value of [
+      AR_TRANSCRIPT_MESSAGES['shell.card.rerun'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.edit'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.stop'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.openTerminal'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.expand'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.collapse'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.copyOutput'],
+    ]) {
+      expect(typeof value).toBe('string');
+      expect(transcript).toContain(value as string);
+    }
     expect(Object.keys(AR_INTERACTIVE_MESSAGES).length).toBeGreaterThan(500);
     for (const key of [
       'subscription.entryDescription',
@@ -1276,6 +1440,26 @@ describe('build artifact — transcript entry (#11031)', () => {
     const interactive = readPackageJavascript();
     expect(interactive).toContain('搜索表格…');
     expect(interactive).toContain('Нет строк, соответствующих поиску.');
+  });
+
+  it('keeps image-proxy-auth stubbed in the transcript bundle so tldts stays in interactive only', () => {
+    const config = readFileSync(
+      resolve(__dirname, '../vite.lib.config.ts'),
+      'utf8',
+    );
+    expect(config).toContain(
+      "'./client/components/messages/image-proxy-auth.ts'",
+    );
+    expect(config).toContain(
+      "'./client/components/messages/image-proxy-auth.transcript-stub.ts'",
+    );
+
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toContain('evervault');
+    expect(transcript).not.toContain('allowPrivateDomains');
+
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('allowPrivateDomains');
   });
 
   it('keeps all eight CI zero-daemon bundle-gate markers alive in the built daemon package', () => {

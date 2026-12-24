@@ -210,6 +210,7 @@ describe('GetGoalTool', () => {
       getDisabledTools: () => new Set<string>(),
       getVisibleTools: () => visibleTools,
       getGoalRuntime: () => undefined as never,
+      getGoalProposalHostSupported: () => false,
       isGoalProposalAvailable: () => true,
     } as unknown as Config & GoalToolConfig;
     const registry = new ToolRegistry(config);
@@ -530,6 +531,79 @@ describe('UpdateGoalTool', () => {
       evidenceCursor: { recordId: 'cursor-1' },
       updatedAt: 1,
     });
+
+  it('reserves only the next turn for a live shell without proposing completion or counting idle work', async () => {
+    const journal = fakeGoalJournal();
+    const runtime = createGoalRuntime({
+      journal,
+      ledger: { takeGoalTurnTokens: () => 0, takeGoalTurnToolResults: () => 0 },
+    });
+    const starts: Array<Parameters<GoalTurnHost['startGoalTurn']>[0]> = [];
+    let running = true;
+    runtime.bindHost({
+      async startGoalTurn(input) {
+        starts.push(input);
+      },
+      preemptGoalTurn: vi.fn(),
+      isBackgroundShellRunning: (id) => id === 'bg_1' && running,
+    });
+    await runtime.dispatch({
+      action: 'create',
+      objective: 'verify the result',
+    });
+    const turn = starts[0]!.permit;
+    const config = { ...makeConfig(runtime), isInteractive: () => true };
+    const wait = (task_id: string) =>
+      buildUpdate(config, turn, {
+        status: 'waiting',
+        task_id,
+        reason: 'Need the result',
+      }).execute(new AbortController().signal);
+    runtime.markTurnDelivered(`goal-runtime:${turn.turnId}`);
+    await expect(wait('unknown')).rejects.toThrow(/cannot wait/i);
+    expect(await wait('bg_1')).toMatchObject({ terminateTurn: true });
+    expect(runtime.getPendingShellWait?.()).toBe('bg_1');
+    const writing = deferred<void>();
+    const written = deferred<void>();
+    vi.spyOn(journal, 'recordGoalState').mockImplementationOnce(async () => {
+      writing.resolve();
+      await written.promise;
+    });
+    const finishing = runtime.finishTurn(turn);
+    await writing.promise;
+    running = false; // Notification can arrive before the turn settles.
+    expect(runtime.getPendingShellWait?.()).toBe('bg_1');
+    written.resolve();
+    await finishing;
+    expect(runtime.getPendingShellWait?.()).toBeUndefined();
+    expect(runtime.getSnapshot().goal?.status).toBe('active');
+    expect(runtime.getSnapshot().goal?.noProgressTurns ?? 0).toBe(0);
+    expect(runtime.takePendingTerminalProposal()).toBeUndefined();
+    expect(starts[1]?.waitForShellId).toBe('bg_1');
+    await expect(wait('bg_1')).rejects.toThrow(
+      'Goal turn permit is no longer valid',
+    );
+    await runtime.finishTurn(starts[1]!.permit);
+    expect(starts).toHaveLength(3);
+    expect(starts[2]?.waitForShellId).toBeUndefined();
+  });
+
+  it('requires a task id and only offers waiting on interactive hosts', () => {
+    const config = makeConfig({});
+    const interactive = { ...config, isInteractive: () => true };
+    const params = { status: 'waiting' as const, reason: 'Need the result' };
+    expect(() => buildUpdate(interactive, permit, params)).toThrow(/task_id/);
+    expect(() =>
+      buildUpdate(config, permit, { ...params, task_id: 'bg_1' }),
+    ).toThrow();
+    expect(() =>
+      buildUpdate(interactive, permit, {
+        ...params,
+        status: 'complete',
+        task_id: 'bg_1',
+      }),
+    ).toThrow(/task_id/);
+  });
 
   it('exposes the transcript-tail evidence contract', () => {
     const tool = new UpdateGoalTool(makeConfig({}));
@@ -1062,6 +1136,8 @@ describe('ProposeGoalTool', () => {
       getGoalRuntimeReady: async () => getGoalRuntime(),
       isTrustedFolder: () => true,
       getApprovalMode: () => ApprovalMode.DEFAULT,
+      getGoalProposalHostSupported: () => false,
+      isGoalProposalAvailable: () => true,
       hasPendingGoalProposal: () => parked !== undefined,
       setPendingGoalProposal,
       pending: () => parked,
@@ -1105,6 +1181,29 @@ describe('ProposeGoalTool', () => {
     new ProposeGoalTool(config)
       .build(params)
       .getConfirmationDetails(new AbortController().signal);
+
+  it('declares ACP proposals up front but checks the turn before and after approval', async () => {
+    let armed = false;
+    const config = proposeConfig(idleRuntime().runtime, {
+      getGoalProposalHostSupported: () => true,
+      isGoalProposalAvailable: () => armed,
+    });
+    const tool = new ProposeGoalTool(config);
+    expect(tool.shouldDefer).toBe(false);
+    await expect(openDialog(config)).rejects.toThrow(
+      PROPOSE_GOAL_NO_TURN_MESSAGE,
+    );
+    armed = true;
+    const { invocation } = await confirm(
+      tool,
+      ToolConfirmationOutcome.ProceedOnce,
+    );
+    armed = false;
+    expect((await execute(invocation)).llmContent).toBe(
+      PROPOSE_GOAL_NO_TURN_MESSAGE,
+    );
+    expect(config.pending()).toBeUndefined();
+  });
 
   it('uses the canonical name, stays deferred, and always goes through the dialog', async () => {
     const tool = new ProposeGoalTool(proposeConfig(idleRuntime().runtime));

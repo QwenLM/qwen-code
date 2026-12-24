@@ -68,7 +68,7 @@ vi.mock(
     writeStderrLine,
   }),
 );
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   initializeI18n,
   resolveLanguageSetting,
   t: (key: string, params?: Record<string, string>) =>
@@ -338,6 +338,53 @@ describe('update command', () => {
     expect(writeStdoutLine).toHaveBeenCalledWith('Downloading update...');
     expect(writeStdoutLine).toHaveBeenCalledWith(
       'Update successful! The new version will be used on your next run.',
+    );
+  });
+
+  it('forwards discovered releaseTag for isolated Bun AOT preview updates', async () => {
+    checkForUpdatesDetailed.mockResolvedValue({
+      status: 'update',
+      info: {
+        message: 'Qwen Code update available! 0.30.8 → 0.30.9',
+        update: {
+          current: '0.30.8',
+          latest: '0.30.9',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+    });
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/tmp/qwen-aot',
+    });
+    performStandaloneUpdate.mockResolvedValue('done');
+
+    await updateCommand.handler(updateArgs);
+
+    expect(performStandaloneUpdate).toHaveBeenCalledWith(
+      '/tmp/qwen-aot',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
+    );
+  });
+
+  it('accepts an explicit bun-aot-preview release tag via --target-version', async () => {
+    getInstallationInfo.mockReturnValue({
+      isStandalone: true,
+      standaloneDir: '/tmp/qwen-aot',
+    });
+    performStandaloneUpdate.mockResolvedValue('done');
+
+    await updateCommand.handler({
+      ...updateArgs,
+      targetVersion: 'bun-aot-preview-v0.30.9-r2',
+    });
+
+    expect(checkForUpdatesDetailed).not.toHaveBeenCalled();
+    expect(performStandaloneUpdate).toHaveBeenCalledWith(
+      '/tmp/qwen-aot',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
     );
   });
 

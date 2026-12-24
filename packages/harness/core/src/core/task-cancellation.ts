@@ -26,12 +26,25 @@ import type {
  */
 export class TaskCancellationScope {
   private active:
-    | { taskId: string; promptId: string; reported: boolean; config?: Config }
+    | {
+        taskId: string;
+        promptId: string;
+        reported: boolean;
+        config?: Config;
+        sessionId?: string;
+      }
     | undefined;
 
   /** Begin a task's cancel scope, replacing any previous one. */
   arm(taskId: string, promptId: string, config?: Config): void {
-    this.active = { taskId, promptId, reported: false, config };
+    // A late cancellation still belongs to the task that armed the scope.
+    this.active = {
+      taskId,
+      promptId,
+      reported: false,
+      config,
+      sessionId: config?.getSessionId(),
+    };
   }
 
   /** Clear the scope, but only if `taskId` still owns it. */
@@ -64,6 +77,14 @@ export class TaskCancellationScope {
       cancel_source: options.source ?? 'unknown',
       cancel_origin: options.origin ?? 'programmatic',
     } satisfies CancelReportParams;
-    publishQueryFact(EVENT_NAMES.CANCEL, attributes, active.config);
+    publishQueryFact(
+      EVENT_NAMES.CANCEL,
+      {
+        ...attributes,
+        ...(active.sessionId ? { session_id: active.sessionId } : {}),
+      },
+      active.config,
+    );
+
   }
 }

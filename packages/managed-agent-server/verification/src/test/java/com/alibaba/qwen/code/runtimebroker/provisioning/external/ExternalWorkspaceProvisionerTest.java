@@ -279,6 +279,14 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
+    void aSharedRegistrationCannotProvisionASeparateSessionWorker() {
+        var registered = new ExternalStorageRegistry.RegisteredExternalStorage(PROVIDER, PHYSICAL, 1, ALIAS, ALIAS_PATH, MOUNT, null, "workspace");
+        var refused = failure(provisioner(registered).ensureResource(request(), seed("wrong-isolation"), null));
+        assertEquals("external_storage_registration_mismatch", refused.getCode());
+        assertTrue(client.provisions.isEmpty());
+    }
+
+    @Test
     void aRegistrationForAnotherMountRootIsRefused() {
         RuntimeBrokerException refused = failure(provisioner(
                 registration(PROVIDER, 1, "/workspace/other")).ensureResource(request(), seed("mount"), null));
@@ -693,15 +701,23 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @ValueSource(strings = {"session files", "shared files", "ephemeral extension"})
     void savedOriginalDrainsAfterAdapterRestartWithoutObservingOrAllocating(
-            boolean ephemeralExtension, @TempDir Path extensionCache) throws Exception {
-        var registered = ephemeralExtension ? ephemeralRegistration(3) : registration(PROVIDER, 3, MOUNT);
+            String placement, @TempDir Path extensionCache) throws Exception {
+        boolean sharedFiles = "shared files".equals(placement);
+        boolean ephemeralExtension = "ephemeral extension".equals(placement);
+        var registered = switch (placement) {
+            case "shared files" -> new ExternalStorageRegistry.RegisteredExternalStorage(PROVIDER, PHYSICAL,
+                    3, ALIAS, ALIAS_PATH, MOUNT, null, "workspace");
+            case "ephemeral extension" -> ephemeralRegistration(3);
+            default -> registration(PROVIDER, 3, MOUNT);
+        };
         ExternalStorageRegistry registry = (tenant, alias) -> Optional.of(registered);
         String cache = ephemeralExtension ? extensionCache.toString() : null;
         provisioner = new ExternalWorkspaceProvisioner(client, registry, PROVIDER, Duration.ofSeconds(5), cache);
         var request = ephemeralExtension ? provisioner.createRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
-                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null) : request();
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null)
+                : sharedFiles ? residentRequest() : request();
         Map<String, Object> extensionConfiguration = ephemeralExtension ? Map.of("enabled", true, "mode",
                 "developer-process-group", "cacheDirectory", cache) : null;
         var seed = seed("stop");

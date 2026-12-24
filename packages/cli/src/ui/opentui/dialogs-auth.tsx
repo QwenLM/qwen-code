@@ -48,18 +48,20 @@ import {
   QWENCLOUD_PROVIDERS,
   ALIBABA_PROVIDERS,
   THIRD_PARTY_PROVIDERS,
-  AuthEvent,
-  AuthType,
-  applyProviderInstallPlan,
+  findProviderById,
+} from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { applyProviderInstallPlan } from '@qwen-code/qwen-code-core/providers/install.js';
+import { discoverProviderModels } from '@qwen-code/qwen-code-core/providers/model-discovery.js';
+import { customProvider } from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
+import {
   buildInstallPlan,
   getModelsForProviderProtocol,
-  customProvider,
-  discoverProviderModels,
   findExistingProviderModels,
-  findProviderById,
-  getErrorMessage,
-  logAuth,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
+import { logAuth } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { AuthEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   createLoadedSettingsAdapter,
@@ -375,7 +377,11 @@ function FieldText({
       );
     return (
       <>
-        <text id={`screen-reader-caret-active-${caret}`} bg={C.accent}>
+        <text
+          id={`screen-reader-caret-active-${caret}`}
+          fg={C.hover}
+          bg={C.accent}
+        >
           {placeholder.slice(0, 1)}
         </text>
         <text fg={C.dim}>{placeholder.slice(1)}</text>
@@ -392,7 +398,11 @@ function FieldText({
           highlight says which field the caret is in. Dropping it while inactive
           would print a value one character shorter than the one held. */}
       {active ? (
-        <text id={`screen-reader-caret-active-${caret}`} bg={C.accent}>
+        <text
+          id={`screen-reader-caret-active-${caret}`}
+          fg={C.hover}
+          bg={C.accent}
+        >
           {sanitizeTerminalText(spans.at) || ' '}
         </text>
       ) : (

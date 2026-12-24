@@ -10,6 +10,7 @@ import {
   sanitizeControlChars,
   truncateText,
 } from './toolFormatting';
+import { formatLiveElapsed } from './tools/toolDisplay';
 import styles from './LiveCommandSummary.module.css';
 
 export function liveCommands(tools: ACPToolCall[]) {
@@ -49,9 +50,18 @@ function describeCommand(tool: ACPToolCall) {
     }
   }
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
-  const prefix = command
-    .slice(0, 256)
-    .replace(/^[ \t]*(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)*/, '');
+  const head = command.slice(0, 256).replace(/^[ \t]+/, '');
+  const raw =
+    command.length > 256 && /[^ \t;&|\r\n]/.test(command.charAt(256))
+      ? head.replace(/[^ \t;&|\r\n]+$/, '')
+      : head;
+  const afterCd = raw.replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '');
+  const afterEnv = afterCd.replace(/^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)+/, '');
+  const prefix = afterEnv
+    .replace(/^timeout[ \t]+\d+[smhd]?[ \t]+/, '')
+    .replace(/^corepack[ \t]+(?=(?:pnpm|yarn)[ \t])/, '')
+    .replace(/^npx[ \t]+(?=(?:vitest|tsc)(?:[ \t]|$))/, '');
+  const strippedWrapper = afterCd !== raw || prefix !== afterEnv;
   const [program, action, script] = prefix
     .split(/[;&|\r\n]/, 1)[0]
     .split(/[ \t]+/, 3);
@@ -65,7 +75,28 @@ function describeCommand(tool: ACPToolCall) {
     program === 'git' &&
     /^(status|diff|log|show|fetch|pull|push|commit)$/.test(action)
   ) {
-    return { core: `git ${action}` };
+    const pair =
+      command.length <= 256 &&
+      /^git[ \t]+(?:status|diff|log|show|fetch|pull|push|commit)(?:[ \t]+[\w./-]+)*[ \t]*&&[ \t]*git[ \t]+(?:status|diff|log|show|fetch|pull|push|commit)(?:[ \t]+[\w./-]+)*[ \t]*$/.test(
+        prefix,
+      );
+    return { core: `git ${action}${pair ? ' +1' : ''}` };
+  }
+  if (
+    program === 'gh' &&
+    action === 'pr' &&
+    /^(checks|view|list)$/.test(script)
+  ) {
+    return { core: `gh pr ${script}` };
+  }
+  if (program === 'vitest' && action === 'run') return { core: 'vitest run' };
+  if (program === 'mvn' && action === 'test') return { core: 'mvn test' };
+  if (
+    /^(cd|timeout|corepack|npx)$/.test(program) ||
+    (strippedWrapper &&
+      !/^(tsc|vitest|node|python3|mvn|git|gh|npm|pnpm|yarn)$/.test(program))
+  ) {
+    return { core: 'Shell' };
   }
   return { core: /^[a-zA-Z][\w.-]{0,31}$/.test(program) ? program : 'Shell' };
 }
@@ -84,33 +115,54 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
       {tools.map((tool) => {
         const { core, seconds } = describeCommand(tool);
         const description = getShellToolSemanticDescription(tool);
+        const formattedDescription = description
+          ? sanitizeControlChars(truncateText(description, 120))
+          : undefined;
+        const inlineCommand = !formattedDescription && seconds === undefined;
+        const showSecondaryRow =
+          seconds !== undefined ||
+          (formattedDescription !== undefined && core !== 'Shell');
         const start = tool.startTime;
         const elapsed =
           start && Number.isFinite(start)
             ? Math.max(0, (now - start) / 1000)
             : undefined;
         return (
-          <span className={styles.row} key={tool.callId}>
+          <span
+            className={styles.row}
+            key={tool.callId}
+            data-waiting={seconds !== undefined || undefined}
+            data-has-command={showSecondaryRow || undefined}
+          >
             <span className={styles.label}>
-              {t(
-                seconds === undefined
-                  ? 'runningCommands.live.running'
-                  : 'runningCommands.live.waiting',
+              {seconds === undefined ? (
+                <span className="sr-only">
+                  {t('runningCommands.live.running')}
+                </span>
+              ) : (
+                t('runningCommands.live.waiting')
               )}
-              {description && (
-                <bdi className={styles.description}>
-                  {sanitizeControlChars(truncateText(description, 120))}
-                </bdi>
+              {formattedDescription && (
+                <bdi className={styles.description}>{formattedDescription}</bdi>
+              )}
+              {inlineCommand && (
+                <code className={styles.inlineCommand}>
+                  <MachineText>{core}</MachineText>
+                </code>
               )}
             </span>
             {elapsed !== undefined && (
               <time dir="ltr" dateTime={`PT${Math.floor(elapsed)}S`}>
-                {clock(Math.floor(elapsed))}
+                {elapsed < 1
+                  ? '0s'
+                  : formatLiveElapsed(Math.floor(elapsed) * 1000)}
               </time>
             )}
-            <code className={styles.command}>
-              <MachineText>{core}</MachineText>
-            </code>
+            {showSecondaryRow && (
+              <code className={styles.command}>
+                <MachineText>{core}</MachineText>
+              </code>
+            )}
             {elapsed !== undefined && seconds !== undefined && (
               <span>
                 {t('runningCommands.live.remaining', {

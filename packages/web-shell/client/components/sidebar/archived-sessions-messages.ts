@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { plural, ruPlural } from '../../utils/plural.js';
+import { arPlural, plural, ruPlural } from '../../utils/plural.js';
 
 type MessageEntry =
   | string
@@ -38,6 +38,35 @@ export const ARCHIVED_SESSIONS_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.showAllWorkspaces': 'Show all workspaces',
   'sidebar.archivedPaginationHint':
     'Sorting applies to loaded conversations in each workspace. Load more to include older items.',
+};
+export const ARCHIVED_SESSIONS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'sidebar.archiveFilterAndSort': 'アーカイブした会話をフィルター・並べ替え',
+  'sidebar.archiveType': '種類',
+  'sidebar.archiveTypeAll': 'すべての会話',
+  'sidebar.archiveTypeLocal': 'ローカル',
+  'sidebar.archiveTypeCloud': 'クラウド',
+  'sidebar.archivedSearchPlaceholder': 'アーカイブした会話を検索',
+  'sidebar.clearSearch': '検索をクリア',
+  'sidebar.sortArchived': 'アーカイブ済み',
+  'sidebar.sortUpdated': '更新済み',
+  'sidebar.sortCreated': '作成済み',
+  'sidebar.sortAlphabetical': 'アルファベット順',
+  'sidebar.archivedAtLabel': (v) => `アーカイブ: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.updatedAtLabel': (v) => `更新: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.createdAtLabel': (v) => `作成: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.lastQuestionAtLabel': (v) =>
+    `最後の質問: ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.allWorkspaces': 'すべてのワークスペース',
+  'sidebar.archivedCount': (v) => `${v?.['count'] ?? 0} 会話`,
+  'sidebar.archivedCountMore': (v) => `${v?.['count'] ?? 0}+ 件の会話`,
+  'sidebar.archivedLoadMore': 'さらに読み込む',
+  'sidebar.archivedFilteredEmpty': '一致するアーカイブ済み会話はありません。',
+  'sidebar.archivedWorkspaceEmpty':
+    'このワークスペースにアーカイブされた会話はありません。',
+  'sidebar.clearFilters': 'フィルターをクリア',
+  'sidebar.showAllWorkspaces': 'すべてのワークスペースを表示',
+  'sidebar.archivedPaginationHint':
+    '並べ替えは、各ワークスペースで読み込まれた会話に適用されます。古い項目を含めるには、さらに読み込んでください。',
 };
 
 export const ARCHIVED_SESSIONS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -98,4 +127,45 @@ export const ARCHIVED_SESSIONS_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.showAllWorkspaces': 'Показать все рабочие области',
   'sidebar.archivedPaginationHint':
     'Сортировка применяется к загруженным диалогам в каждой рабочей области. Загрузите ещё, чтобы включить более ранние.',
+};
+
+export const ARCHIVED_SESSIONS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'sidebar.archiveFilterAndSort': 'تصفية وفرز المحادثات المؤرشفة',
+  'sidebar.archiveType': 'النوع',
+  'sidebar.archiveTypeAll': 'كل المحادثات',
+  'sidebar.archiveTypeLocal': 'محلي',
+  'sidebar.archiveTypeCloud': 'سحابي',
+  'sidebar.archivedSearchPlaceholder': 'البحث في المحادثات المؤرشفة',
+  'sidebar.clearSearch': 'مسح البحث',
+  'sidebar.sortArchived': 'تاريخ الأرشفة',
+  'sidebar.sortUpdated': 'تاريخ التحديث',
+  'sidebar.sortCreated': 'تاريخ الإنشاء',
+  'sidebar.sortAlphabetical': 'أبجديًا',
+  'sidebar.archivedAtLabel': (v) => `أُرشفت في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.updatedAtLabel': (v) => `حُدّثت في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.createdAtLabel': (v) => `أُنشئت في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.lastQuestionAtLabel': (v) =>
+    `آخر سؤال في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.allWorkspaces': 'كل مساحات العمل',
+  'sidebar.archivedCount': (v) => {
+    const c = v?.['count'] ?? 0;
+    return arPlural(
+      c,
+      '0 محادثات',
+      'محادثة واحدة',
+      'محادثتان',
+      `${c} محادثات`,
+      `${c} محادثة`,
+      `${c} محادثة`,
+    );
+  },
+  'sidebar.archivedCountMore': (v) => `${v?.['count'] ?? 0}+ محادثة`,
+  'sidebar.archivedLoadMore': 'تحميل المزيد',
+  'sidebar.archivedFilteredEmpty': 'لا توجد محادثات مؤرشفة مطابقة.',
+  'sidebar.archivedWorkspaceEmpty':
+    'لا توجد محادثات مؤرشفة في مساحة العمل هذه.',
+  'sidebar.clearFilters': 'مسح عوامل التصفية',
+  'sidebar.showAllWorkspaces': 'عرض كل مساحات العمل',
+  'sidebar.archivedPaginationHint':
+    'ينطبق الفرز على المحادثات المحمّلة في كل مساحة عمل. حمّل المزيد لتضمين العناصر الأقدم.',
 };

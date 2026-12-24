@@ -806,6 +806,8 @@ describe('model configuration manifest', () => {
       ['none', 'low', 'medium', 'xhigh'],
     ],
     ['qwen4-plus', 'xhigh', ['none', 'low', 'medium', 'xhigh']],
+    ['vendor/qwen3.8-max', 'xhigh', ['none', 'low', 'medium', 'xhigh']],
+    ['vendor/qwen4-max', 'high', ['none', 'low', 'high', 'xhigh']],
     ['qwen4-max', 'high', ['none', 'low', 'high', 'xhigh']],
     ['qwen4-35b-a3b', 'high', ['none', 'low', 'high', 'xhigh']],
   ] as const)(
@@ -988,24 +990,23 @@ describe('model configuration manifest', () => {
   );
 
   it.each([
-    'qwen3.8-max',
-    'qwen3.8-flash',
-    'qwen3.7-plus',
-    'future-served-model',
-  ])(
-    'shows the subscription default for %s in the workspace preview',
-    (modelId) => {
+    ['qwen4-max', 'high', 'low'],
+    ['qwen3.8-max', 'xhigh', 'low'],
+    ['qwen3.8-flash', 'xhigh', 'low'],
+    ['qwen3.7-plus', 'default', 'default'],
+    ['future-served-model', undefined, undefined],
+  ] as const)(
+    'uses the model preview for %s without subscription tiers',
+    (modelId, initial, selected) => {
       const generation = {
         model: modelId,
         authType: AuthType.QWEN_SUBSCRIPTION,
       };
       const reasoning = resolveReasoningForModel(undefined, generation);
-      expect(
-        buildModelReasoningRoutePreview(generation, reasoning, undefined, true),
-      ).toMatchObject([{ currentValue: 'medium' }]);
-      expect(
-        buildModelReasoningRoutePreview(generation, reasoning, 'xhigh', true),
-      ).toMatchObject([{ currentValue: 'xhigh' }]);
+      const preview = (selection?: string) =>
+        buildModelReasoningRoutePreview(generation, reasoning, selection, true);
+      expect(preview()?.[0].currentValue).toBe(initial);
+      expect(preview('low')?.[0].currentValue).toBe(selected);
     },
   );
 
@@ -1059,7 +1060,10 @@ describe('model configuration manifest', () => {
     'qwen3.8-max-preview',
     'qwen3.8-max-latest',
     'qwen3.8-max-2026-08-12',
-    'vendor/qwen3.8-max',
+    'vendor/qwen3.8-max-preview',
+    'a/b/qwen3.8-flash',
+    'qwen4-proxy/other-model',
+    '$runtime|vendor/qwen3.8-flash',
     'qwen3.7-plus-latest',
     'vendor/qwen3.7-plus',
     'QWEN3.7-PLUS',
@@ -1068,6 +1072,32 @@ describe('model configuration manifest', () => {
     'qwen3-coder-next',
   ])('does not broaden the manifest to %s', (modelId) => {
     expect(getModelConfiguration(modelId)).toBeUndefined();
+  });
+
+  it('uses the routed Flash tiers for /effort and honors explicit overrides', () => {
+    const model = 'qwen-token-plan/qwen3.8-flash';
+    const config = { getModel: () => model } as unknown as Config;
+    expect(getReasoningEffortsForConfig(config)).toEqual([
+      'low',
+      'medium',
+      'xhigh',
+    ]);
+    expect(isReasoningSelectionSupported(model, 'high')).toBe(false);
+    expect(isReasoningSelectionSupported(model, 'medium')).toBe(true);
+    expect(isReasoningSelectionSupported('qwen-proxy/other', 'default')).toBe(
+      true,
+    );
+    expect(isReasoningSelectionSupported('qwen/qwen3.7-plus', 'default')).toBe(
+      false,
+    );
+    const declared = resolveReasoningCapabilities(
+      { model, authType: AuthType.USE_OPENAI },
+      { profile: 'openai-effort', efforts: ['high'], defaultEffort: 'high' },
+    );
+    expect(buildModelReasoningConfigOption(model, {}, declared)).toMatchObject({
+      currentValue: 'high',
+      options: [{ value: 'none' }, { value: 'high' }],
+    });
   });
 
   it('preserves reasoning siblings when returning to the model default', () => {
@@ -1349,6 +1379,30 @@ describe('getReasoningEffortsForConfig', () => {
       expect(generation.reasoning).toEqual(reasoning);
     },
   );
+
+  it.each([
+    ['low', 'low'],
+    ['medium', 'high'],
+    ['xhigh', 'high'],
+    ['max', 'max'],
+  ] as const)(
+    'normalizes %s to %s in getReasoningEffortForDisplay for DeepSeek Anthropic proxies',
+    (effort, expected) => {
+      const generation: ContentGeneratorConfig = {
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://idealab.alibaba-inc.com/api/anthropic',
+        reasoning: { effort },
+      };
+      const config = {
+        getModel: () => generation.model,
+        getAuthType: () => AuthType.USE_ANTHROPIC,
+        getContentGeneratorConfig: () => generation,
+        getReasoningEffort: () => effort,
+      } as unknown as Config;
+      expect(getReasoningEffortForDisplay(config)).toBe(expected);
+    },
+  );
   it('uses the account declaration and exposes budget descriptions in protocol previews', () => {
     const thinkingStrength = [
       { level: 'xhigh' as const, budget_tokens: 32768 },
@@ -1469,6 +1523,21 @@ describe('getReasoningEffortsForConfig', () => {
       getReasoningEffortsForConfig(configWith(undefined, 'qwen3.7-max')),
     ).toEqual([]);
   });
+
+  it.each([
+    ['qwen4-max', ['low', 'high', 'xhigh']],
+    ['qwen3.6-plus', []],
+    ['future-served-model', REASONING_EFFORT_TIERS],
+  ] as const)(
+    'uses model tiers for %s without subscription metadata',
+    (modelId, tiers) => {
+      expect(
+        getReasoningEffortsForConfig(
+          configWith(undefined, modelId, AuthType.QWEN_SUBSCRIPTION),
+        ),
+      ).toEqual(tiers);
+    },
+  );
 
   it('offers only the native Gemini 4 tiers on a Gemini route', () => {
     expect(

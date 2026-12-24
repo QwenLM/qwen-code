@@ -60,6 +60,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonTranscriptStore,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonStandaloneCreationRecovery,
   DaemonStandaloneWorkingDirectory,
@@ -67,6 +68,8 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -76,6 +79,7 @@ import type {
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
 import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
+import type { DaemonConnectionRetryStatus } from './retry-status.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -170,6 +174,8 @@ export interface DaemonConnectionState {
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
+  /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
+  retryStatus?: DaemonConnectionRetryStatus;
   /** Browser-owned send, including the gap before an authoritative user echo. */
   localPrompt?: {
     sessionId: string;
@@ -180,10 +186,12 @@ export interface DaemonConnectionState {
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
   backgroundTurnObservedAt?: number;
+  contextSummaryCount?: number;
   /** Current context-window occupancy, used with contextWindow for percentages. */
   tokenCount?: number;
   contextWindow?: number;
   providers?: DaemonWorkspaceProvidersStatus;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
@@ -191,6 +199,13 @@ export interface DaemonConnectionState {
   loadingTranscript?: boolean;
   /** True while replaying buffered events after a reconnect. */
   catchingUp?: boolean;
+  /**
+   * True when the active session was freshly created by this client
+   * (`attached === false`, empty replay snapshot, no active prompt or
+   * background work). Cleared automatically on the first session activity,
+   * reload, or reconnect.
+   */
+  freshEmptySession?: boolean;
   /**
    * Restored artifact snapshot embedded in the load response. Available before
    * the replay renders so a session-level artifact entry can appear early;
@@ -406,6 +421,7 @@ export type DaemonNoticeOperation =
   | 'continue_session'
   | 'send_shell_command'
   | 'switch_model'
+  | 'retry_now'
   | 'set_reasoning_effort'
   | 'set_workflow_mode'
   | 'set_approval_mode'
@@ -418,6 +434,7 @@ export type DaemonNoticeOperation =
   | 'close_session'
   | 'rename_session'
   | 'bind_session_pr'
+  | 'unbind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -479,9 +496,11 @@ export type AddDaemonSessionNotice = (
 ) => DaemonSessionNotice;
 
 export interface DaemonModelInfo {
+  channelKey?: string;
   id: string;
   baseModelId?: string;
   label: string;
+  description?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -492,6 +511,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }
@@ -536,6 +558,9 @@ export interface SendPromptOptions {
   onAdmissionStarted?: () => void;
   /** Caller-generated key used to deduplicate retried prompt admissions. */
   idempotencyKey?: string;
+  /** Tracked prompt link id & edit flag attributed to this prompt send. */
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   /** Client-only revalidation, awaited before every HTTP attempt including recovery. */
   beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
   /**
@@ -670,6 +695,8 @@ export interface DaemonSessionActions {
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
+      | 'promptLinkId'
+      | 'promptLinkEdited'
       | 'onAdmissionStarted'
       | 'onAdmitted'
     > & {
@@ -678,6 +705,7 @@ export interface DaemonSessionActions {
     },
   ): Promise<SubmitPromptResult>;
   cancel(): Promise<void>;
+  retryNow(): Promise<{ skipped: boolean }>;
   setModel(modelId: string): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {
@@ -788,7 +816,9 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -830,7 +860,14 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
-  recapSession(): Promise<DaemonSessionRecapResult>;
+  /** Explicitly remove a bound GitHub PR from the current session. */
+  unbindSessionPr(target: {
+    number: number;
+    url?: string;
+  }): Promise<SessionMetadataResult>;
+  recapSession(options?: {
+    trigger?: 'automatic';
+  }): Promise<DaemonSessionRecapResult>;
   /**
    * Report a per-turn satisfied/not-satisfied mark to telemetry.
    * Best-effort: with no live session this is a no-op, and failures are
@@ -903,6 +940,8 @@ export interface DaemonSessionActions {
       signal?: AbortSignal;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
       onAdmissionStarted?: () => void;
     },
   ): Promise<DaemonMidTurnMessageResult>;
@@ -945,6 +984,7 @@ export interface DaemonSessionActions {
     opts?: PendingPromptActionOptions,
   ): Promise<DaemonRemovePendingPromptResult>;
   sendShellCommand(command: string): Promise<DaemonShellCommandResult>;
+  cancelShellCommand?(command?: string, executionId?: string): void;
   getTasks(opts?: GetTasksActionOptions): Promise<DaemonSessionTasksStatus>;
   getTaskRuntime(
     taskId: string,
@@ -958,6 +998,10 @@ export interface DaemonSessionActions {
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ retried: boolean }>;
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
@@ -979,6 +1023,10 @@ export interface DaemonSessionActions {
     name: string,
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
+  getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse | undefined>;
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse>;
   /**
    * Install a Goal snapshot obtained outside the session action layer — a
@@ -1064,6 +1112,8 @@ export interface DaemonWorkspaceEventSignals {
 export interface ActivePrompt {
   controller: AbortController;
   promptId?: string;
+  command?: string;
+  executionId?: string;
   deferDetach?: (
     session: DaemonSessionClient,
     detach: () => Promise<void>,

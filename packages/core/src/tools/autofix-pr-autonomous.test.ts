@@ -99,6 +99,21 @@ describe('autofix_pr tool auto_workspace & autonomous support', () => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
+  it('forwards strict only for prepare without requesting autonomy', () => {
+    const base = { command: 'prepare', pr: 12, repo: 'o/r' } as const;
+    expect(validateAutofixPrParams({ ...base, strict: true })).toBeNull();
+    expect(autofixPrArgs({ ...base, strict: true })).toEqual([
+      'prepare',
+      '12',
+      '--repo=o/r',
+      '--strict',
+    ]);
+    expect(autofixPrArgs({ ...base, strict: false })).not.toContain('--strict');
+    expect(
+      validateAutofixPrParams({ command: 'status', pr: 12, strict: true }),
+    ).toContain('strict');
+  });
+
   it('validates auto_workspace and autonomous options and builds CLI argv', () => {
     expect(
       validateAutofixPrParams({

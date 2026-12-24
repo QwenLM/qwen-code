@@ -33,6 +33,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -379,12 +380,18 @@ public final class WorkspaceIdentityReattestationStore {
     }
 
     private void lock(JsonNode request) {
+        var guards = new TreeSet<String>();
         for (JsonNode alias : request.path("inventory").path("aliases")) {
-            WorkspaceStorageKindGuard.lockDomain(jdbc, alias.path("tenant_id").asText());
+            guards.add(alias.path("tenant_id").asText());
+        }
+        guards.add("local-storage-host/" + text(request, "hostId"));
+        for (String guard : guards) {
+            WorkspaceStorageKindGuard.lockDomain(jdbc, guard);
+        }
+        for (JsonNode alias : request.path("inventory").path("aliases")) {
             jdbc.queryForList("SELECT tenant_id, storage_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ? FOR UPDATE",
                     alias.path("tenant_id").asText(), alias.path("storage_id").asText());
         }
-        WorkspaceStorageKindGuard.lockDomain(jdbc, "local-storage-host/" + text(request, "hostId"));
     }
 
     private void requireFences(JsonNode request) {

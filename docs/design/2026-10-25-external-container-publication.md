@@ -32,7 +32,7 @@ The trust chain is central registration → broker storage provision → adapter
 
 ## Publication contract
 
-Successful external admission starts the ordinary worker listener on port `43190` and a separate publication listener on `43191`, both inside the container. The ready receipt adds `publication: { url, paths }`. The adapter must forward the publication port explicitly. It is not a public HTTP service. Publication paths are absent from the ordinary listener and from v1, local v2 and CSI workers.
+Successful external admission starts the ordinary worker listener on the configured control port (default `43190`) and a separate publication listener on reserved port `43191`, both inside the container. The ready receipt adds `publication: { url, paths }`. The adapter must forward the publication port explicitly. It is not a public HTTP service. Publication paths are absent from the ordinary listener and from v1, local v2 and CSI workers.
 
 All publication routes are POST, use `Cache-Control: no-store`, the existing bearer token and lease ID/epoch headers, and additionally require `X-Qwen-Managed-Runtime-Incarnation` and `X-Qwen-Managed-Storage-Revision`. Request bodies are closed JSON bounded to 64 KiB; responses remain within 64 KiB except `publication:read`, which is bounded to 512 KiB to accommodate a 256 KiB base64-encoded block plus receipt metadata. Authentication, lease, revision and incarnation failures return `401` or `409 managed_runtime_identity_conflict` without leaking storage identity or raw error details.
 

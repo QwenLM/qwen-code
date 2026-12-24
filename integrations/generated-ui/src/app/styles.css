@@ -25,14 +25,9 @@ body {
 .card {
   padding: 12px 14px 14px;
 }
+/* Keeps the title clear of a menu the host may lay over the corner. */
 header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.heading {
-  min-width: 0;
+  padding-right: 32px;
 }
 h1 {
   margin: 0;
@@ -40,11 +35,6 @@ h1 {
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-.actions {
-  display: flex;
-  flex: none;
-  gap: 6px;
 }
 p {
   margin: 0;
@@ -84,59 +74,25 @@ button.primary:hover:not(:disabled) {
   background: var(--color-background-inverse, CanvasText);
   opacity: 0.9;
 }
-button.ghost {
-  padding: 3px 10px;
-  color: var(--frame-muted);
-}
-button.link {
-  padding: 0;
-  border: 0;
-  color: var(--frame-muted);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-button.link:hover:not(:disabled) {
-  background: transparent;
-  color: inherit;
-}
-/* One line, so status changes during an interaction never move the view
-   and its controls; the full text stays available as the title. */
 #status {
   margin-top: 2px;
   color: var(--frame-muted);
   font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 #status[data-state='error'] {
   color: var(--frame-danger);
-  white-space: pre-wrap;
-}
-.summary-box {
-  margin-top: 8px;
 }
 #summary {
-  color: var(--frame-muted);
-}
-#summary[data-collapsed='true'] {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-}
-#summary-toggle {
-  margin-top: 2px;
-  font-size: 12px;
+  margin-top: 8px;
 }
 #notice {
   margin-top: 8px;
   color: var(--frame-warning);
 }
+/* Cancels the view document's own margin, so content lines up with the title. */
 .view {
   position: relative;
-  margin-top: 10px;
+  margin-inline: -12px;
 }
 iframe {
   display: block;
@@ -164,13 +120,8 @@ iframe {
 #stopped-title {
   font-weight: 600;
 }
-#stopped-body,
-.muted {
+#stopped-body {
   color: var(--frame-muted);
-}
-#local-notice {
-  margin-top: 6px;
-  font-size: 12px;
 }
 footer {
   margin-top: 12px;
@@ -179,24 +130,16 @@ footer button {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-#continuation-help {
-  margin-top: 6px;
-  color: var(--frame-muted);
-  font-size: 12px;
-}
-#continuation-status {
+#message-status {
   margin-top: 6px;
 }
-#continuation-status[data-state='unconfirmed'] {
+#message-status[data-state='unconfirmed'] {
   color: var(--frame-warning);
 }
 [hidden] {
   display: none !important;
 }
 @media (max-width: 420px) {
-  .card {
-    padding: 10px;
-  }
   footer button {
     width: 100%;
   }

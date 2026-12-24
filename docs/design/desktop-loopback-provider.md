@@ -10,7 +10,7 @@
 
 Keep `POST /workspace/auth/provider` on the existing strict, primary-workspace mutation path. Use the launch environment captured at startup, never a client claim or a workspace setting. The exception requires `QWEN_CODE_DESKTOP=1`, a loopback bind, required bearer authentication, a non-hosted profile and a request on the primary listener. Local Control and Remote Access use separate listeners even when they share the same app.
 
-For the OpenAI protocol of `custom-openai-compatible` (including its default), allow the parsed HTTP(S) host to be `localhost`, `127.0.0.1` or `[::1]`. Keep rejecting credentials in the URL. This lets the operator direct model traffic to a local service, so the operator must trust that service. The exception excludes voice and image purposes, provider presets and other protocols. Keep the existing private URL flag independent. Provider persistence and runtime synchronization stay unchanged.
+For the OpenAI protocol of `custom-openai-compatible` (including its default), allow the parsed HTTP(S) host to be `localhost`, `127.0.0.1` or `[::1]`. Keep rejecting credentials in the URL. This lets the operator direct model traffic to a local service, so the operator must trust that service. The exception excludes voice, image, auxiliary and video purposes, provider presets and other protocols. Keep the existing private URL flag independent. Provider persistence and runtime synchronization stay unchanged.
 
 ## Verification
 

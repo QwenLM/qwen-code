@@ -7,7 +7,6 @@
 import {
   setupSessionTests,
   debugLoggerDebugSpy,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   createEmptyStream,
   createStreamWithChunks,
   mockChat,
@@ -21,7 +20,6 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   mockConfirmingTool,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -31,8 +29,6 @@ import {
   GOAL_PAUSE_REASON_USER_INTERRUPT,
 } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
-
-import type { DaemonTodoStopGuard } from './daemon-todo-stop-guard.js';
 
 describe('Session', () => {
   setupSessionTests();
@@ -95,6 +91,10 @@ describe('Session', () => {
     beforeEach(() => {
       pending = undefined;
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
+      const turnKeys = vi.mocked(mockConfig.setGoalProposalTurnKey);
+      mockConfig.isGoalProposalAvailable = vi.fn(
+        () => turnKeys.mock.calls.at(-1)?.[0] !== undefined,
+      );
       mockConfig.hasPendingGoalProposal = vi.fn(() => pending !== undefined);
       mockConfig.setPendingGoalProposal = vi.fn((proposal) => {
         if (pending) return false;
@@ -288,7 +288,7 @@ describe('Session', () => {
       });
     });
 
-    it('arms and clears declarations only for an approval-capable user turn', async () => {
+    it('arms and clears approval without changing declarations', async () => {
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
 
       await prompt();
@@ -301,20 +301,7 @@ describe('Session', () => {
         2,
         undefined,
       );
-      expect(mockLlmClient.setTools).toHaveBeenCalledTimes(2);
-      // propose_goal is natively deferred: the arm/clear pair must also
-      // reveal/unreveal it, or the tool is filtered out of every
-      // announcement and no ACP/daemon model can ever discover it.
-      expect(mockToolRegistry.revealDeferredTool).toHaveBeenCalledWith(
-        'propose_goal',
-      );
-      expect(mockToolRegistry.unrevealDeferredTool).toHaveBeenCalledWith(
-        'propose_goal',
-      );
       vi.mocked(mockConfig.setGoalProposalTurnKey).mockClear();
-      mockLlmClient.setTools.mockClear();
-      mockToolRegistry.revealDeferredTool.mockClear();
-      mockToolRegistry.unrevealDeferredTool.mockClear();
       await session.prompt({
         sessionId: 'test-session-id',
         prompt: [{ type: 'text', text: 'An unarmed turn.' }],
@@ -423,7 +410,7 @@ describe('Session', () => {
       expect(mockConfig.setGoalProposalTurnKey).toHaveBeenLastCalledWith(
         undefined,
       );
-      expect(mockLlmClient.setTools).toHaveBeenCalled();
+      expect(mockLlmClient.setTools).not.toHaveBeenCalled();
     });
 
     it('discards approval on cancellation before acknowledgement ends', async () => {
@@ -819,248 +806,6 @@ describe('Session', () => {
           }),
         }),
       );
-    });
-
-    it('does not start a Goal when a queued prompt takes priority', async () => {
-      const internals = session as unknown as {
-        todoStopGuardQueuedPromptPriority: boolean;
-      };
-      const coreSettler = new core.LlmClient(mockConfig) as unknown as {
-        settlePendingGoalProposal: (
-          turnEnded: boolean,
-          signal: AbortSignal,
-          loadGoalRuntime: (
-            required: boolean,
-          ) => Promise<core.GoalRuntime | undefined>,
-          turnKey: string,
-          reportFailure: (message: string) => void,
-        ) => Promise<void>;
-      };
-      mockConfig.setPendingGoalProposal = vi.fn((proposal) => {
-        pending = proposal;
-        internals.todoStopGuardQueuedPromptPriority = true;
-        return true;
-      });
-      mockChat.sendMessageStream = vi
-        .fn()
-        .mockResolvedValueOnce(proposalStream())
-        .mockImplementationOnce(async () => {
-          await coreSettler.settlePendingGoalProposal(
-            true,
-            new AbortController().signal,
-            async () => mockGoalRuntime as unknown as core.GoalRuntime,
-            'test-session-id########1',
-            vi.fn(),
-          );
-          return createEmptyStream();
-        });
-
-      await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-    });
-
-    it('does not start a Goal when an empty drain yields to a queued prompt', async () => {
-      const internals = session as unknown as {
-        todoStopGuard: DaemonTodoStopGuard;
-      };
-      Object.defineProperty(internals.todoStopGuard, 'needsStopInspection', {
-        configurable: true,
-        get: () => true,
-      });
-      vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-        if (method === 'craft/drainMidTurnQueue') {
-          return { messages: [], hasQueuedPrompt: true };
-        }
-        if (method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD) {
-          return { claimed: false, hasQueuedPrompt: true };
-        }
-        return {};
-      });
-
-      await expect(
-        prompt({
-          version: 1,
-          sessionId: 'test-session-id',
-          promptId: 'queued-prompt-owner',
-        }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-    });
-
-    it('does not start a Goal when a guard continuation yields to a queued prompt before sending', async () => {
-      const internals = session as unknown as {
-        todoStopGuard: DaemonTodoStopGuard;
-      };
-      vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-        kind: 'continue',
-        attempt: 1,
-        maxAttempts: 2,
-        unfinishedCount: 1,
-      });
-      vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-        if (method === 'craft/drainMidTurnQueue') {
-          return { messages: [], hasQueuedPrompt: true };
-        }
-        if (method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD) {
-          return { claimed: false, hasQueuedPrompt: true };
-        }
-        return {};
-      });
-
-      await expect(
-        prompt({
-          version: 1,
-          sessionId: 'test-session-id',
-          promptId: 'queued-prompt-owner',
-        }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            sessionUpdate: 'agent_message_chunk',
-            content: expect.objectContaining({
-              text: expect.stringContaining('/goal set'),
-            }),
-          }),
-        }),
-      );
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            content: expect.objectContaining({
-              text: expect.stringContaining(objective),
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('does not start a Goal when a guard continuation stops on an unreliable queue drain', async () => {
-      pinLegacyLoop();
-      const internals = session as unknown as {
-        todoStopGuard: DaemonTodoStopGuard;
-      };
-      vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-        kind: 'continue',
-        attempt: 1,
-        maxAttempts: 2,
-        unfinishedCount: 1,
-      });
-      // A response with no 'messages'/'items' payload fails validation, so
-      // the continuation is skipped without ever consulting the claim.
-      vi.mocked(mockClient.extMethod).mockImplementation(async () => ({}));
-
-      await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            sessionUpdate: 'agent_message_chunk',
-            content: expect.objectContaining({
-              text: expect.stringContaining('/goal set'),
-            }),
-          }),
-        }),
-      );
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            content: expect.objectContaining({
-              text: expect.stringContaining(objective),
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('does not start a Goal when a queued prompt claims the guard continuation at send time', async () => {
-      const internals = session as unknown as {
-        todoStopGuard: DaemonTodoStopGuard;
-      };
-      vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-        kind: 'continue',
-        attempt: 1,
-        maxAttempts: 2,
-        unfinishedCount: 1,
-      });
-      vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-        if (method === 'craft/drainMidTurnQueue') {
-          return { messages: [], hasQueuedPrompt: false };
-        }
-        if (method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD) {
-          return { claimed: false, hasQueuedPrompt: true };
-        }
-        return {};
-      });
-
-      await expect(
-        prompt({
-          version: 1,
-          sessionId: 'test-session-id',
-          promptId: 'queued-prompt-owner',
-        }),
-      ).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            sessionUpdate: 'agent_message_chunk',
-            content: expect.objectContaining({
-              text: expect.stringContaining('/goal set'),
-            }),
-          }),
-        }),
-      );
-      expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          update: expect.objectContaining({
-            content: expect.objectContaining({
-              text: expect.stringContaining(objective),
-            }),
-          }),
-        }),
-      );
-    });
-
-    it('does not start a Goal when the Todo Stop Guard is exhausted', async () => {
-      const internals = session as unknown as {
-        todoStopGuard: {
-          decide: () => {
-            kind: 'exhausted';
-            attempt: number;
-            maxAttempts: number;
-            unfinishedCount: number;
-          };
-        };
-      };
-      vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-        kind: 'exhausted',
-        attempt: 2,
-        maxAttempts: 2,
-        unfinishedCount: 1,
-      });
-
-      await expect(prompt()).resolves.toEqual({ stopReason: 'end_turn' });
-
-      expect(mockConfig.setPendingGoalProposal).toHaveBeenCalledOnce();
-      expect(mockGoalRuntime.dispatch).not.toHaveBeenCalled();
-      expect(pending).toBeUndefined();
     });
 
     it('discards approval when new user input is injected after the tool result', async () => {

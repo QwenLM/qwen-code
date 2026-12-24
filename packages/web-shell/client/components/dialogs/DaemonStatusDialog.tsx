@@ -40,7 +40,20 @@ import {
   resolveRecoverableChannelIssue,
   resolveRestartTargetChannels,
   type ChannelRecoveryTarget,
+  type DiagnosticsSessionFilter,
 } from './daemon-ops/daemon-ops-model';
+import {
+  DAEMON_METRICS_GROUPS,
+  countDaemonMetricsGroupCharts,
+  isDaemonMetricsChartVisible,
+  type DaemonMetricsChartId,
+  type DaemonMetricsGroupId,
+} from './daemon-metrics-groups';
+import { resolveDaemonIssueNavigation } from './daemon-issue-navigation';
+import {
+  DaemonUpdateStatusRow,
+  type DaemonUpdateStatusClient,
+} from './DaemonUpdateStatusRow';
 import {
   getAllowedDaemonOrigin,
   getDaemonToken,
@@ -64,8 +77,15 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { RemoteComputeNodesCard } from '../managed/compute-nodes/RemoteComputeNodesCard';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
-import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
+import {
+  combineDaemonStatusWithManagedOps,
+  deriveManagedLocalOpsIssues,
+  useManagedLocalOps,
+  type ManagedLocalOpsSyncUpdate,
+} from '../managed/managed-local-ops-diagnostics';
+import { hasManagedAppMarker } from '../../utils/managed-app-marker';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -89,6 +109,14 @@ import {
 } from './daemon-overload-copy';
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import {
+  DaemonCleanupSection,
+  type DaemonCleanupClient,
+} from './DaemonCleanupSection';
+import {
+  DaemonModelPerformanceSection,
+  type DaemonModelPerformanceClient,
+} from './DaemonModelPerformanceSection';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -104,6 +132,8 @@ import {
   formatUptime,
 } from './daemon-status-format';
 import {
+  AcpPreAttachSummary,
+  ChannelQuarantineDetails,
   ChannelWorkersCard,
   MemoryPressureCard,
   NativeScannerRow,
@@ -115,6 +145,12 @@ import {
   DaemonStatusDiagnosticsDetail,
   LogsAndStartupCard,
 } from './DaemonStatusDiagnosticsDetail';
+import {
+  DaemonStatusWorkspaceDiagnosticsSwitch,
+  resolveDiagnosticsWorkspaceId,
+} from './DaemonStatusAcpDiagnostics';
+import { DaemonPerfSummaryCard } from './DaemonPerfSummaryCard';
+import type { DaemonWorkspaceRuntimeStopClient } from './daemon-ops/WorkspaceRuntimeStopAction';
 import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
@@ -158,6 +194,13 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'daemon_host_memory_critical',
   'daemon_disk_low',
   'daemon_disk_critical',
+  'daemon_fd_high',
+  'daemon_fd_critical',
+  'daemon_inotify_high',
+  'daemon_inotify_critical',
+  'daemon_process_tree_memory_high',
+  'daemon_process_tree_memory_critical',
+  'daemon_acp_rpc_timeouts_high',
   'native_scanner_unavailable',
 ]);
 
@@ -187,13 +230,37 @@ const CONNECTION_STATUS_KEYS = {
 // busy daemon is actually stalling.
 interface MetricsChartSelection {
   index: number;
-  sourceId: string;
+  sourceId: DaemonMetricsChartId;
   mode: ChartInteractionMode;
   timestamp?: number;
 }
 
-function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
+interface MetricsChartSpec {
+  id: DaemonMetricsChartId;
+  titleKey: string;
+  helpKey: string;
+  format: (v: number) => string;
+  lines: ChartSeries[];
+}
+
+function MetricsCharts({
+  series,
+  requestedGroup,
+}: {
+  series: DaemonMetricsSeriesBucket[];
+  requestedGroup?: { group: DaemonMetricsGroupId; key: number };
+}) {
   const { t } = useI18n();
+  const [group, setGroup] = useState<DaemonMetricsGroupId>(
+    requestedGroup?.group ?? 'all',
+  );
+  const lastRequestedGroupKeyRef = useRef(requestedGroup?.key);
+  useEffect(() => {
+    if (!requestedGroup) return;
+    if (lastRequestedGroupKeyRef.current === requestedGroup.key) return;
+    lastRequestedGroupKeyRef.current = requestedGroup.key;
+    setGroup(requestedGroup.group);
+  }, [requestedGroup]);
   const [selection, setSelection] = useState<MetricsChartSelection | null>(
     null,
   );
@@ -266,12 +333,13 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     isPinned,
     (target) =>
       target instanceof Element &&
-      // Keep the comparison bar and chart help triggers/popovers inside the
-      // interactive surface so tapping Clear or checking a chart's ⓘ info
-      // popover does not drop the pinned crosshair before its click runs.
+      // Keep the comparison bar, group chips, and chart help triggers/popovers
+      // inside the interactive surface so tapping Clear, a group filter, or a
+      // chart's ⓘ info popover does not drop the pinned crosshair before its
+      // click runs.
       Boolean(
         target.closest(
-          '[data-chart-interactive],[data-metrics-sync-bar],[data-info-hint-trigger],[data-info-hint-popover]',
+          '[data-chart-interactive],[data-metrics-sync-bar],[data-metrics-group-bar],[data-info-hint-trigger],[data-info-hint-popover]',
         ),
       ),
     clearSelection,
@@ -288,12 +356,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
         firstTime: undefined as number | undefined,
         lastTime: undefined as number | undefined,
         windowSpan: '',
-        charts: [] as Array<{
-          titleKey: string;
-          helpKey: string;
-          format: (v: number) => string;
-          lines: ChartSeries[];
-        }>,
+        charts: [] as MetricsChartSpec[],
       };
     }
     const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
@@ -313,6 +376,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
       windowSpan: nextSpan,
       charts: [
         {
+          id: 'concurrency',
           titleKey: 'daemon.charts.concurrency',
           helpKey: 'daemon.charts.concurrency.help',
           format: formatCount,
@@ -335,6 +399,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'requests',
           titleKey: 'daemon.charts.requests',
           helpKey: 'daemon.charts.requests.help',
           format: formatCount,
@@ -357,6 +422,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'apiLatency',
           titleKey: 'daemon.charts.apiLatency',
           helpKey: 'daemon.charts.apiLatency.help',
           format: formatDurationMs,
@@ -374,6 +440,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'llmLatency',
           titleKey: 'daemon.charts.llmLatency',
           helpKey: 'daemon.charts.llmLatency.help',
           format: formatDurationMs,
@@ -395,6 +462,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
         // fields (older daemon, newer web shell) so the chart reads clean zero
         // rather than gapping.
         {
+          id: 'apiHealth',
           titleKey: 'daemon.charts.apiHealth',
           helpKey: 'daemon.charts.apiHealth.help',
           format: formatCount,
@@ -412,6 +480,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'promptLatency',
           titleKey: 'daemon.charts.promptLatency',
           helpKey: 'daemon.charts.promptLatency.help',
           format: formatDurationMs,
@@ -429,6 +498,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'eventLoop',
           titleKey: 'daemon.charts.eventLoop',
           helpKey: 'daemon.charts.eventLoop.help',
           format: formatDurationMs,
@@ -441,6 +511,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'cpu',
           titleKey: 'daemon.charts.cpu',
           helpKey: 'daemon.charts.cpu.help',
           format: formatPercent,
@@ -458,6 +529,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'memory',
           titleKey: 'daemon.charts.memory',
           helpKey: 'daemon.charts.memory.help',
           format: formatBytes,
@@ -480,6 +552,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'pipe',
           titleKey: 'daemon.charts.pipe',
           helpKey: 'daemon.charts.pipe.help',
           format: formatBytes,
@@ -497,6 +570,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'connections',
           titleKey: 'daemon.charts.connections',
           helpKey: 'daemon.charts.connections.help',
           format: formatCount,
@@ -519,6 +593,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           ],
         },
         {
+          id: 'tokens',
           titleKey: 'daemon.charts.tokens',
           helpKey: 'daemon.charts.tokens.help',
           format: formatCount,
@@ -535,9 +610,24 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
             },
           ],
         },
-      ],
+      ] as MetricsChartSpec[],
     };
   }, [series, t]);
+
+  const visibleCharts = useMemo(
+    () => charts.filter((c) => isDaemonMetricsChartVisible(group, c.id)),
+    [charts, group],
+  );
+  const visibleChartIds = useMemo(
+    () => new Set(visibleCharts.map((c) => c.id)),
+    [visibleCharts],
+  );
+
+  useEffect(() => {
+    if (!selection) return;
+    if (visibleChartIds.has(selection.sourceId)) return;
+    clearSelection();
+  }, [selection, visibleChartIds, clearSelection]);
 
   if (series.length === 0) {
     return (
@@ -550,7 +640,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     resolvedIndex !== null ? series[resolvedIndex]?.t : undefined;
 
   const handleChartActiveChange = (
-    chartId: string,
+    chartId: DaemonMetricsChartId,
     index: number | null,
     mode: ChartInteractionMode = 'hover',
   ) => {
@@ -670,9 +760,36 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           </>
         )}
       </div>
+      <div
+        className={styles.metricsGroupBar}
+        role="group"
+        aria-label={t('daemon.charts.groupLabel')}
+        data-metrics-group-bar=""
+      >
+        {DAEMON_METRICS_GROUPS.map((g) => {
+          const active = group === g.id;
+          return (
+            <button
+              key={g.id}
+              type="button"
+              className={`${styles.metricsGroupChip} ${
+                active ? styles.metricsGroupChipActive : ''
+              }`}
+              aria-pressed={active}
+              data-metrics-group={g.id}
+              onClick={() => setGroup(g.id)}
+            >
+              <span>{t(g.labelKey)}</span>
+              <span className={styles.metricsGroupCount}>
+                {countDaemonMetricsGroupCharts(g.id)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
       <div className={`${styles.grid} ${styles.chartsGrid}`}>
-        {charts.map((c) => (
-          <Card key={c.titleKey} title={t(c.titleKey)} help={t(c.helpKey)}>
+        {visibleCharts.map((c) => (
+          <Card key={c.id} title={t(c.titleKey)} help={t(c.helpKey)}>
             <SvgLineChart
               series={c.lines}
               timestamps={times}
@@ -681,9 +798,9 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
               peakLabel={t('daemon.charts.peak')}
               syncedIndex={resolvedIndex}
               syncedPinned={isPinned}
-              showTooltip={selection?.sourceId === c.titleKey}
+              showTooltip={selection?.sourceId === c.id}
               onActiveIndexChange={(idx, mode) =>
-                handleChartActiveChange(c.titleKey, idx, mode)
+                handleChartActiveChange(c.id, idx, mode)
               }
             />
           </Card>
@@ -932,9 +1049,11 @@ function DaemonStatusDialogInner({
   overloadHint,
   overloadHintSource,
   onSummarySync,
+  onManagedLocalOpsSync,
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
+  onOpenWorktrees,
   currentSessionId,
   managedLocalOpsEnabled = hasManagedAppMarker(),
 }: {
@@ -946,9 +1065,11 @@ function DaemonStatusDialogInner({
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onManagedLocalOpsSync?: (update: ManagedLocalOpsSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
   currentSessionId?: string;
   managedLocalOpsEnabled?: boolean;
 }) {
@@ -997,6 +1118,20 @@ function DaemonStatusDialogInner({
       setActiveTab(initialTab);
     }
   }, [initialTab, tabRequestKey]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const navigationKeyRef = useRef(0);
+  const [sessionFilterRequest, setSessionFilterRequest] = useState<{
+    filter: DiagnosticsSessionFilter;
+    key: number;
+  }>();
+  const [metricsGroupRequest, setMetricsGroupRequest] = useState<{
+    group: DaemonMetricsGroupId;
+    key: number;
+  }>();
+  const [pendingSectionScroll, setPendingSectionScroll] = useState<{
+    tab: DaemonTab;
+    section: string;
+  } | null>(null);
   const overloadCopy = getDaemonOverloadCopy(language);
   // WAI-ARIA tabs keyboard support: roving tabindex (only the active tab is in
   // the tab order) + Arrow/Home/End moving focus and selection across the
@@ -1030,6 +1165,9 @@ function DaemonStatusDialogInner({
     setActiveTab(DAEMON_TABS[next].id);
     tabRefs.current[next]?.focus();
   };
+  const [diagnosticsWorkspaceId, setDiagnosticsWorkspaceId] = useState<
+    string | undefined
+  >(undefined);
   // Two independent fetches: the summary drives the always-live top cards and
   // rides the auto-refresh interval; the full report backs the detail sections
   // and is only pulled on open (autoLoad) and on manual refresh.
@@ -1038,9 +1176,16 @@ function DaemonStatusDialogInner({
     detail: 'summary',
     incrementalMetrics: true,
   });
+  const requestDiagnosticsWorkspaceId = resolveDiagnosticsWorkspaceId(
+    diagnosticsWorkspaceId,
+    summary.report?.workspaces,
+  );
   const full = useStatusReport({
     autoLoad: !connectionsOnly,
     detail: 'full',
+    ...(requestDiagnosticsWorkspaceId !== undefined
+      ? { workspaceId: requestDiagnosticsWorkspaceId }
+      : {}),
   });
   const workspaceActions = useWorkspaceActions();
   // `reload` is a stable callback; depend on it (not the hook object, which is
@@ -1051,6 +1196,27 @@ function DaemonStatusDialogInner({
 
   const [autoRefreshPaused, setAutoRefreshPaused] = useState(false);
   const [diagnosticsCopied, flashDiagnosticsCopied] = useCopiedFlash();
+
+  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
+  const [managedOpsPollKey, setManagedOpsPollKey] = useState(0);
+  const managedOpsClient = (workspace as { client?: DaemonClient }).client;
+  const managedOpsRequester = useMemo(
+    () =>
+      createDaemonRestRequest(
+        workspace.baseUrl,
+        workspace.token || getDaemonToken(),
+        managedOpsClient,
+      ),
+    [workspace.baseUrl, workspace.token, managedOpsClient],
+  );
+  const managedOpsActive = !connectionsOnly && Boolean(managedLocalOpsEnabled);
+  const managedOps = useManagedLocalOps({
+    enabled: managedOpsActive,
+    requester: managedOpsRequester,
+    refreshKey: managedOpsRefreshKey,
+    pollKey: managedOpsPollKey,
+    onSync: onManagedLocalOpsSync,
+  });
 
   // Skip a tick when auto-refresh is paused, when the tab is backgrounded
   // (matching the sidebar poll), or when the previous poll is still
@@ -1063,18 +1229,20 @@ function DaemonStatusDialogInner({
     const timer = window.setInterval(() => {
       if (document.hidden || summaryPollInFlightRef.current) return;
       summaryPollInFlightRef.current = true;
+      if (managedOpsActive) setManagedOpsPollKey((count) => count + 1);
       void summaryReload().finally(() => {
         summaryPollInFlightRef.current = false;
       });
     }, DAEMON_HEALTH_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [connectionsOnly, autoRefreshPaused, summaryReload]);
+  }, [connectionsOnly, autoRefreshPaused, summaryReload, managedOpsActive]);
 
   const toggleAutoRefresh = useCallback(() => {
     if (autoRefreshPaused) {
       setAutoRefreshPaused(false);
       if (!document.hidden && !summaryPollInFlightRef.current) {
         summaryPollInFlightRef.current = true;
+        if (managedOpsActive) setManagedOpsPollKey((count) => count + 1);
         void summaryReload().finally(() => {
           summaryPollInFlightRef.current = false;
         });
@@ -1082,7 +1250,7 @@ function DaemonStatusDialogInner({
     } else {
       setAutoRefreshPaused(true);
     }
-  }, [autoRefreshPaused, summaryReload]);
+  }, [autoRefreshPaused, summaryReload, managedOpsActive]);
 
   const onSummarySyncRef = useRef(onSummarySync);
   onSummarySyncRef.current = onSummarySync;
@@ -1111,7 +1279,6 @@ function DaemonStatusDialogInner({
     };
   }, [connectionsOnly, autoRefreshPaused]);
 
-  const [managedOpsRefreshKey, setManagedOpsRefreshKey] = useState(0);
   const refreshAll = useCallback(() => {
     void summaryReload();
     void fullReload();
@@ -1119,6 +1286,16 @@ function DaemonStatusDialogInner({
   }, [summaryReload, fullReload]);
 
   const opsClient = (workspace as { client?: DaemonOpsClient }).client;
+  const updateStatusClient = connectionsOnly
+    ? undefined
+    : (workspace as { client?: DaemonUpdateStatusClient }).client;
+  const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const modelPerfClient = (
+    workspace as { client?: DaemonModelPerformanceClient }
+  ).client;
+  const runtimeStopClient = (
+    workspace as { client?: DaemonWorkspaceRuntimeStopClient }
+  ).client;
   const mountedRef = useRef(true);
   useEffect(() => {
     // Reset on mount: StrictMode replays mount→unmount→mount and the ref
@@ -1138,6 +1315,7 @@ function DaemonStatusDialogInner({
     if (prevBaseUrlRef.current === workspace.baseUrl) return;
     prevBaseUrlRef.current = workspace.baseUrl;
     channelBusyRef.current.clear();
+    setDiagnosticsWorkspaceId(undefined);
     setChannelRecoveryState((prev) =>
       Object.keys(prev).length === 0 ? prev : {},
     );
@@ -1260,6 +1438,89 @@ function DaemonStatusDialogInner({
   // the full report so the dashboard still renders if only that has landed.
   const report = summary.report ?? full.report;
   const fullReport = full.report;
+  const diagnosticsWorkspaces = report?.workspaces;
+  const activeDiagnosticsWorkspaceId = resolveDiagnosticsWorkspaceId(
+    diagnosticsWorkspaceId,
+    diagnosticsWorkspaces,
+  );
+  useEffect(() => {
+    if (!diagnosticsWorkspaceId || !diagnosticsWorkspaces) return;
+    if (activeDiagnosticsWorkspaceId === undefined) {
+      setDiagnosticsWorkspaceId(undefined);
+    }
+  }, [
+    diagnosticsWorkspaceId,
+    diagnosticsWorkspaces,
+    activeDiagnosticsWorkspaceId,
+  ]);
+  const fullTargetMatchesSelection =
+    activeDiagnosticsWorkspaceId === undefined
+      ? fullReport?.full?.workspaceTarget === undefined
+      : fullReport?.full?.workspaceTarget?.id === activeDiagnosticsWorkspaceId;
+  const diagnosticsWorkspaceSwitch =
+    report && diagnosticsWorkspaces && diagnosticsWorkspaces.length > 1 ? (
+      <DaemonStatusWorkspaceDiagnosticsSwitch
+        workspaces={diagnosticsWorkspaces}
+        selectedWorkspaceId={activeDiagnosticsWorkspaceId}
+        onSelectWorkspace={(workspaceId) =>
+          setDiagnosticsWorkspaceId(workspaceId)
+        }
+        loading={full.loading}
+        error={full.error}
+        workspaceTarget={
+          fullTargetMatchesSelection
+            ? fullReport?.full?.workspaceTarget
+            : undefined
+        }
+        fullLoaded={fullReport?.full !== undefined}
+      />
+    ) : undefined;
+  const fullDiagnosticsReady =
+    Boolean(fullReport?.full) && fullTargetMatchesSelection;
+  const fullDiagnosticsLoading = full.loading;
+  useEffect(() => {
+    if (!pendingSectionScroll) return;
+    const finishNavigation = () => {
+      setPendingSectionScroll(null);
+      // Drop the consumed filter/group request so a remount after manual
+      // changes starts from the user's choice instead of replaying the jump.
+      setSessionFilterRequest(undefined);
+      setMetricsGroupRequest(undefined);
+    };
+    if (pendingSectionScroll.tab !== activeTab) {
+      finishNavigation();
+      return;
+    }
+    if (
+      pendingSectionScroll.tab === 'diagnostics' &&
+      pendingSectionScroll.section !== 'logs' &&
+      !fullDiagnosticsReady &&
+      fullDiagnosticsLoading
+    ) {
+      return;
+    }
+    const root = dialogRef.current;
+    if (!root) {
+      finishNavigation();
+      return;
+    }
+    const target = root.querySelector<HTMLElement>(
+      `[data-daemon-section="${pendingSectionScroll.section}"]`,
+    );
+    if (!target) {
+      finishNavigation();
+      return;
+    }
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    finishNavigation();
+  }, [
+    activeTab,
+    fullDiagnosticsLoading,
+    fullDiagnosticsReady,
+    pendingSectionScroll,
+  ]);
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
@@ -1276,7 +1537,8 @@ function DaemonStatusDialogInner({
     fullReport !== undefined &&
     (!summaryReport ||
       isFullReportFresher(summaryTs, fullTs, Boolean(summary.error)));
-  const overloadReport = fullFresherThanSummary ? fullReport : report;
+  const overloadReport =
+    fullFresherThanSummary && fullTargetMatchesSelection ? fullReport : report;
   const liveLoadAdmission = overloadReport?.runtime.loadAdmission;
 
   // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
@@ -1702,9 +1964,34 @@ function DaemonStatusDialogInner({
     }
   };
 
+  const handleIssueNavigation = (issue: { code: string }): void => {
+    const navigation = resolveDaemonIssueNavigation(issue);
+    if (!navigation) return;
+    const key = (navigationKeyRef.current += 1);
+    const target = navigation.target;
+    if (target.tab === 'metrics') {
+      setMetricsGroupRequest({ group: target.metricsGroup, key });
+    } else if (target.tab === 'diagnostics' && target.sessionFilter) {
+      setSessionFilterRequest({ filter: target.sessionFilter, key });
+    }
+    setActiveTab(target.tab);
+    setPendingSectionScroll({
+      tab: target.tab,
+      section: target.section,
+    });
+  };
+
   const { daemon, runtime, security, limits, capabilities } = report;
   const resolvedOverloadReport = overloadReport ?? report;
   const liveDiskSpace = resolvedOverloadReport.runtime.diskSpace;
+  const liveCleanup = resolvedOverloadReport.runtime.cleanup;
+  const freshDaemon = resolvedOverloadReport.daemon;
+  const logsDaemon =
+    freshDaemon.logHealth !== undefined ||
+    freshDaemon.logMode !== undefined ||
+    freshDaemon.startup !== undefined
+      ? freshDaemon
+      : (fullReport?.daemon ?? freshDaemon);
   const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
@@ -1909,13 +2196,28 @@ function DaemonStatusDialogInner({
       ),
     ];
   })();
+  const managedLocalIssues = managedOpsActive
+    ? deriveManagedLocalOpsIssues(
+        managedOps.status,
+        managedOps.error,
+        managedOps.hidden,
+      )
+    : [];
+  const allDisplayedIssues =
+    managedLocalIssues.length > 0
+      ? [...displayedIssues, ...managedLocalIssues]
+      : displayedIssues;
+  const allExportIssues =
+    managedLocalIssues.length > 0
+      ? [...exportIssues, ...managedLocalIssues]
+      : exportIssues;
   const liveDiskCritical = Boolean(
     liveDiskSpace?.enabled && liveDiskSpace.level === 'critical',
   );
   // Combine full-report status with live overload/hint/disk transitions and any
   // live issues reported by the fresher summary so the toolbar badge never
   // contradicts the diagnostics cards, issues list, or runtime rows.
-  const effectiveStatus: DaemonStatusReportLevel =
+  const baseEffectiveStatus: DaemonStatusReportLevel =
     resolvedOverloadReport !== rollupReport
       ? liveDiskCritical ||
         displayedIssues.some((issue) => issue.severity === 'error') ||
@@ -1938,6 +2240,15 @@ function DaemonStatusDialogInner({
               displayedIssues.length === 0
             ? 'ok'
             : rollupReport.status;
+  const effectiveStatus: DaemonStatusReportLevel = managedOpsActive
+    ? combineDaemonStatusWithManagedOps(
+        baseEffectiveStatus,
+        managedOps.status,
+        managedOps.error,
+        managedOps.hidden,
+        managedLocalIssues,
+      )
+    : baseEffectiveStatus;
   const acp = runtime.transport.acp;
   const rateRejected = Object.values(
     runtime.rateLimit.rejectedSinceStart,
@@ -1946,7 +2257,7 @@ function DaemonStatusDialogInner({
     value === null ? t('daemon.limits.unlimited') : value;
 
   return (
-    <div className={styles.dialog}>
+    <div ref={dialogRef} className={styles.dialog}>
       <div className={styles.toolbar}>
         <span
           role="status"
@@ -1989,11 +2300,19 @@ function DaemonStatusDialogInner({
             onClick={() => {
               const text = formatDaemonDiagnosticsSummary({
                 report,
-                fullReport,
+                fullReport: fullTargetMatchesSelection ? fullReport : undefined,
                 effectiveStatus,
-                issues: exportIssues,
+                issues: allExportIssues,
                 overloadHint,
                 summaryErrored: Boolean(summary.error),
+                managedLocalOps:
+                  managedOpsActive && !managedOps.hidden
+                    ? managedOps.status
+                    : undefined,
+                managedLocalOpsError:
+                  managedOpsActive && !managedOps.hidden
+                    ? managedOps.error
+                    : undefined,
               });
               void writeClipboardText(text).then(
                 flashDiagnosticsCopied,
@@ -2045,15 +2364,18 @@ function DaemonStatusDialogInner({
           diskSpace={liveDiskSpace}
           language={language}
           copy={diskCopy}
+          cleanup={liveCleanup ?? runtime.cleanup}
+          onOpenWorktrees={onOpenWorktrees}
         />
       )}
 
-      {displayedIssues.length > 0 && (
+      {allDisplayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
-          {displayedIssues.map((issue, index) => {
+          {allDisplayedIssues.map((issue, index) => {
             const recoveryTarget = handleRestartChannelTarget
               ? resolveRecoverableChannelIssue(issue, resolvedOverloadReport)
               : null;
+            const issueNavigation = resolveDaemonIssueNavigation(issue);
             return (
               <div key={`${issue.code}-${index}`} className={styles.issueRow}>
                 <span
@@ -2076,6 +2398,16 @@ function DaemonStatusDialogInner({
                       feedback={channelRecoveryState[recoveryTarget.key]}
                       onTrigger={handleRestartChannelTarget}
                     />
+                  )}
+                  {issueNavigation && (
+                    <button
+                      type="button"
+                      className={styles.issueNavAction}
+                      data-daemon-issue-nav={issue.code}
+                      onClick={() => handleIssueNavigation(issue)}
+                    >
+                      {t(issueNavigation.actionKey)}
+                    </button>
                   )}
                 </div>
               </div>
@@ -2122,7 +2454,7 @@ function DaemonStatusDialogInner({
           className={styles.overviewPanel}
         >
           <div className={styles.grid}>
-            <Card title={t('daemon.runtime.title')}>
+            <Card title={t('daemon.runtime.title')} dataSection="runtime">
               {/* The counters below read as plausible zeros while the daemon
                 runtime is still coming up or has failed; call that out so they
                 are not mistaken for a healthy idle daemon. */}
@@ -2139,6 +2471,13 @@ function DaemonStatusDialogInner({
                 label={t('daemon.runtime.activeSessions')}
                 value={runtime.sessions.active}
               />
+              {runtime.sessions.admissionInFlight !== undefined &&
+                runtime.sessions.admissionInFlight > 0 && (
+                  <Row
+                    label={t('daemon.runtime.admissionInFlight')}
+                    value={runtime.sessions.admissionInFlight}
+                  />
+                )}
               {/* Activity counters (daemons predating this omit the sub-object). */}
               {runtime.activity && (
                 <>
@@ -2172,6 +2511,7 @@ function DaemonStatusDialogInner({
                     : t('daemon.runtime.channelDown')
                 }
               />
+              <ChannelQuarantineDetails channel={runtime.channel} />
               {/* Surface why a channel worker is unhealthy instead of leaving the
                 operator with a bare "down" — these fields are already fetched.
                 When multi-workspace channelWorkers are reported, render them in
@@ -2259,10 +2599,23 @@ function DaemonStatusDialogInner({
               )}
             </Card>
 
+            <DaemonCleanupSection
+              cleanup={liveCleanup ?? runtime.cleanup}
+              client={cleanupClient}
+              onCleanupComplete={refreshAll}
+              onOpenWorktrees={onOpenWorktrees}
+            />
+
             <MemoryPressureCard
-              processMemory={runtime.process}
-              runtimeMemory={runtime.memory}
-              hostMemory={runtime.hostMemory}
+              processMemory={
+                resolvedOverloadReport.runtime.process ?? runtime.process
+              }
+              runtimeMemory={
+                resolvedOverloadReport.runtime.memory ?? runtime.memory
+              }
+              hostMemory={
+                resolvedOverloadReport.runtime.hostMemory ?? runtime.hostMemory
+              }
               memoryLimits={limits.memory}
             />
 
@@ -2304,6 +2657,9 @@ function DaemonStatusDialogInner({
                     label={t('daemon.transport.pendingRequests')}
                     value={acp.pendingClientRequests}
                   />
+                  {acp.preAttach && (
+                    <AcpPreAttachSummary preAttach={acp.preAttach} />
+                  )}
                 </>
               ) : (
                 <div className={styles.empty}>
@@ -2327,6 +2683,10 @@ function DaemonStatusDialogInner({
                   value={daemon.qwenCodeVersion}
                 />
               )}
+              <DaemonUpdateStatusRow
+                client={updateStatusClient}
+                currentVersion={daemon.qwenCodeVersion}
+              />
               <Row label={t('daemon.overview.pid')} value={daemon.pid} />
               <Row label={t('daemon.overview.mode')} value={daemon.mode} />
               <Row
@@ -2352,7 +2712,11 @@ function DaemonStatusDialogInner({
               </div>
             </Card>
 
-            <WorkspacesCard workspaces={report.workspaces} />
+            <WorkspacesCard
+              workspaces={report.workspaces}
+              runtimeStopClient={runtimeStopClient}
+              onRuntimeStopped={refreshAll}
+            />
 
             <ChannelWorkersCard
               workers={runtime.channelWorkers}
@@ -2366,16 +2730,32 @@ function DaemonStatusDialogInner({
           </div>
 
           {managedLocalOpsEnabled && (
-            <ErrorBoundary
-              label="managed-local-ops"
-              fallback={
-                <div className={styles.empty}>
-                  {t('managedLocalOps.loadFailed')}
-                </div>
-              }
-            >
-              <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
-            </ErrorBoundary>
+            <>
+              <ErrorBoundary
+                label="managed-local-ops"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <ManagedLocalOpsCard controller={managedOps} />
+              </ErrorBoundary>
+              <ErrorBoundary
+                label="remote-compute-nodes"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <RemoteComputeNodesCard
+                  request={managedOpsRequester}
+                  gatewayOrigin={workspace.baseUrl}
+                  refreshKey={managedOpsRefreshKey}
+                />
+              </ErrorBoundary>
+            </>
           )}
 
           <StaticConfigCollapsibleSection
@@ -2416,6 +2796,7 @@ function DaemonStatusDialogInner({
           id="daemon-tabpanel-metrics"
           aria-labelledby="daemon-tab-metrics"
           tabIndex={0}
+          data-daemon-section="metrics"
           className={styles.metricsPanel}
         >
           {/* Same arbitrated source as the badge and the overload card: a
@@ -2433,7 +2814,14 @@ function DaemonStatusDialogInner({
                 />
               </Card>
             )}
-          <MetricsCharts series={report.runtime.metrics?.series ?? []} />
+          <DaemonPerfSummaryCard
+            perf={resolvedOverloadReport.runtime.perf ?? report.runtime.perf}
+          />
+          <DaemonModelPerformanceSection client={modelPerfClient} />
+          <MetricsCharts
+            series={report.runtime.metrics?.series ?? []}
+            requestedGroup={metricsGroupRequest}
+          />
         </div>
       )}
 
@@ -2460,15 +2848,32 @@ function DaemonStatusDialogInner({
                   the operator at "Failed to load diagnostics" after the summary
                   issue told them to inspect full status. Full-only rows keep
                   their own undefined guards. */}
-              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
-              {fullReport?.full ? (
+              <div
+                className={styles.diagnosticsSection}
+                data-daemon-section="logs"
+              >
+                <LogsAndStartupCard
+                  daemon={logsDaemon}
+                  detailDaemon={fullReport?.daemon}
+                />
+              </div>
+              {fullReport?.full && fullTargetMatchesSelection ? (
                 <DaemonStatusDiagnosticsDetail
                   report={fullReport}
+                  workspaceSwitch={diagnosticsWorkspaceSwitch}
                   currentSessionId={currentSessionId}
                   onOpenSession={onOpenSession}
                   onCancelSession={handleCancelSession}
                   onReleaseSession={handleReleaseSession}
+                  requestedSessionFilter={sessionFilterRequest}
                 />
+              ) : diagnosticsWorkspaceSwitch ? (
+                <Card
+                  title={t('daemon.full.workspace.title')}
+                  dataSection="workspace"
+                >
+                  {diagnosticsWorkspaceSwitch}
+                </Card>
               ) : full.loading ? (
                 <div className={styles.empty}>
                   {t('daemon.details.loading')}
@@ -2503,9 +2908,11 @@ export function DaemonStatusDialog({
   overloadHint,
   overloadHintSource,
   onSummarySync,
+  onManagedLocalOpsSync,
   onPollingActiveChange,
   onOpenDaemonSettings,
   onOpenSession,
+  onOpenWorktrees,
   currentSessionId,
   managedLocalOpsEnabled,
 }: {
@@ -2515,9 +2922,11 @@ export function DaemonStatusDialog({
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onManagedLocalOpsSync?: (update: ManagedLocalOpsSyncUpdate) => void;
   onPollingActiveChange?: (active: boolean) => void;
   onOpenDaemonSettings?: () => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onOpenWorktrees?: () => void;
   currentSessionId?: string;
   managedLocalOpsEnabled?: boolean;
 } = {}) {
@@ -2540,9 +2949,11 @@ export function DaemonStatusDialog({
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
         onSummarySync={onSummarySync}
+        onManagedLocalOpsSync={onManagedLocalOpsSync}
         onPollingActiveChange={onPollingActiveChange}
         onOpenDaemonSettings={onOpenDaemonSettings}
         onOpenSession={onOpenSession}
+        onOpenWorktrees={onOpenWorktrees}
         currentSessionId={currentSessionId}
         managedLocalOpsEnabled={managedLocalOpsEnabled}
       />

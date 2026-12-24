@@ -694,6 +694,60 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.lstatSync(chatsDir).isSymbolicLink()).toBe(true);
   });
 
+  it('rejects an intermediate symlink that stays inside projectsDir, where realpath containment still passes', async () => {
+    // Decoy lives INSIDE the managed root and holds a file, so it is preserved
+    // as non-empty and its empty archive/ subdir must survive too. Because the
+    // swap target resolves inside projectsDir, the realpath parent-containment
+    // clause passes and only the per-component symlink check can reject it.
+    const decoy = mkProjectTree(
+      projectsDir,
+      '-home-decoy-with-file',
+      ['archive'],
+      oldDate,
+    );
+    fs.writeFileSync(path.join(decoy, 'keep.jsonl'), '{"type":"user"}\n');
+    setDirMtimeRecursive(decoy, oldDate);
+    const decoyArchive = path.join(decoy, 'archive');
+
+    const projectDir = mkProjectTree(
+      projectsDir,
+      '-tmp-inside-root-swap',
+      ['chats/archive'],
+      oldDate,
+    );
+    const chatsDir = path.join(projectDir, 'chats');
+    const archiveDir = path.join(chatsDir, 'archive');
+
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let swapped = false;
+    vi.spyOn(fs.promises, 'readdir').mockImplementation((async (
+      target: fs.PathLike,
+      options?: unknown,
+    ) => {
+      const entries = await realReaddir(target, options as never);
+      if (!swapped && String(target) === archiveDir) {
+        swapped = true;
+        fs.rmSync(chatsDir, { recursive: true, force: true });
+        fs.symlinkSync(decoy, chatsDir);
+      }
+      return entries;
+    }) as typeof fs.promises.readdir);
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+
+    expect(swapped).toBe(true);
+    expect(result).toEqual({
+      scanned: 2,
+      removed: 0,
+      skipped: 2,
+      errors: 0,
+      completed: true,
+    });
+    expect(fs.existsSync(decoyArchive)).toBe(true);
+    expect(fs.existsSync(path.join(decoy, 'keep.jsonl'))).toBe(true);
+    expect(fs.lstatSync(chatsDir).isSymbolicLink()).toBe(true);
+  });
+
   it('fails closed on subtrees deeper than the depth cap or wider than the dir cap', async () => {
     const deep = mkProjectTree(
       projectsDir,
@@ -910,5 +964,31 @@ describe('cleanupEmptyProjectDirs', () => {
       errors: 0,
       completed: false,
     });
+  });
+
+  it('fails closed with zero removals when the managed root cannot be resolved', async () => {
+    const victim = mkProjectTree(
+      projectsDir,
+      '-tmp-unresolvable-root',
+      ['chats'],
+      oldDate,
+    );
+    const realRealpath = fs.promises.realpath.bind(fs.promises);
+    vi.spyOn(fs.promises, 'realpath').mockImplementation((async (
+      target: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (String(target) === projectsDir) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return realRealpath(target, ...(rest as []));
+    }) as typeof fs.promises.realpath);
+
+    const result = await cleanupEmptyProjectDirs({ projectsDir });
+
+    expect(result.removed).toBe(0);
+    expect(result.errors).toBeGreaterThan(0);
+    expect(result.completed).toBe(false);
+    expect(fs.existsSync(victim)).toBe(true);
   });
 });
