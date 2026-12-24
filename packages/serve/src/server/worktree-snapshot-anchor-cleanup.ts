@@ -15,12 +15,226 @@ import {
 import {
   isNonGitSnapshotAnchorError,
   withWorktreeSnapshotAnchorOp,
+  worktreeSnapshotAnchorKey,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
-import type { logWorktreeCleanupPreserve } from './worktree-orphan-cleanup.js';
+import type {
+  logWorktreeCleanupPreserve,
+  WorktreeCleanupPlan,
+} from './worktree-orphan-cleanup.js';
 
 import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js';
 
 type SnapshotAnchorCleanupLogger = typeof logWorktreeCleanupPreserve;
+
+export interface SnapshotAnchorRepoIdentity {
+  repoCommonDir: string | undefined;
+  unresolved: boolean;
+}
+
+export function resolveSnapshotAnchorRepoKey(
+  cache: Map<string | undefined, Promise<SnapshotAnchorRepoIdentity>>,
+  runtimeWorkspaceCwd: string | undefined,
+  repoDir: string | undefined,
+): Promise<SnapshotAnchorRepoIdentity> {
+  const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
+  if (!authorizedRepo) {
+    return Promise.resolve({ repoCommonDir: undefined, unresolved: false });
+  }
+  let key = cache.get(authorizedRepo);
+  if (!key) {
+    key = worktreeSnapshotAnchorKey(authorizedRepo).then(
+      (repoCommonDir) => ({ repoCommonDir, unresolved: false }),
+      () => ({ repoCommonDir: undefined, unresolved: true }),
+    );
+    cache.set(authorizedRepo, key);
+  }
+  return key;
+}
+
+export interface WorktreeAnchorReleaseGroup {
+  repoDir: string | undefined;
+  expectedRepoCommonDir: string | undefined;
+  repositoryIdentityUnresolved: boolean;
+  sessions: string[];
+  locks: Map<string, () => void>;
+}
+
+interface WorktreeAnchorReleaseCoordinatorOptions {
+  service: SnapshotAnchorCleanupParams['service'];
+  runtimeWorkspaceCwd?: string;
+  withSnapshotConsumers: SnapshotAnchorCleanupParams['withSnapshotConsumers'];
+  logPreserve: SnapshotAnchorCleanupLogger;
+  acquireCleanupLock: (plan: WorktreeCleanupPlan) => Promise<() => void>;
+  releaseSessionAnchor: typeof releaseDetachedSnapshotAnchorIfUnused;
+  releaseGroupAnchors: typeof releaseDetachedSnapshotAnchorsIfUnused;
+  isDrainingError: (error: unknown) => boolean;
+  onReleaseError: (sessionId: string, error: unknown) => void;
+}
+
+export class WorktreeAnchorReleaseCoordinator {
+  private readonly groups = new Map<string, WorktreeAnchorReleaseGroup>();
+  private readonly repoKeys = new Map<
+    string | undefined,
+    Promise<SnapshotAnchorRepoIdentity>
+  >();
+  private readonly deferred = new Map<
+    string,
+    { sessionId: string; group: WorktreeAnchorReleaseGroup }
+  >();
+  private readonly waiters = new Map<string, number>();
+
+  constructor(
+    private readonly options: WorktreeAnchorReleaseCoordinatorOptions,
+  ) {}
+
+  private makeGroup(
+    repoDir: string | undefined,
+    identity: SnapshotAnchorRepoIdentity,
+  ): WorktreeAnchorReleaseGroup {
+    return {
+      repoDir,
+      expectedRepoCommonDir: identity.repoCommonDir,
+      repositoryIdentityUnresolved: identity.unresolved,
+      sessions: [],
+      locks: new Map(),
+    };
+  }
+
+  private repoKey(
+    identity: SnapshotAnchorRepoIdentity,
+    repoDir: string | undefined,
+  ): string {
+    return (
+      identity.repoCommonDir ??
+      `unresolved:${repoDir ?? this.options.runtimeWorkspaceCwd ?? 'unknown'}`
+    );
+  }
+
+  private resolveIdentity(
+    repoDir: string | undefined,
+  ): Promise<SnapshotAnchorRepoIdentity> {
+    return resolveSnapshotAnchorRepoKey(
+      this.repoKeys,
+      this.options.runtimeWorkspaceCwd,
+      repoDir,
+    );
+  }
+
+  private removeSession(
+    group: WorktreeAnchorReleaseGroup,
+    sessionId: string,
+  ): void {
+    group.sessions = group.sessions.filter((id) => id !== sessionId);
+    group.locks.delete(sessionId);
+    if (group.sessions.length === 0) {
+      for (const [repoKey, candidate] of this.groups) {
+        if (candidate === group) this.groups.delete(repoKey);
+      }
+    }
+  }
+
+  private async releaseSession(
+    sessionId: string,
+    group: WorktreeAnchorReleaseGroup,
+    releaseLock?: () => void,
+  ): Promise<void> {
+    this.removeSession(group, sessionId);
+    try {
+      await this.options.releaseSessionAnchor({
+        service: this.options.service,
+        sessionId,
+        runtimeWorkspaceCwd: this.options.runtimeWorkspaceCwd,
+        repoDir: group.repoDir,
+        expectedRepoCommonDir: group.expectedRepoCommonDir,
+        repositoryIdentityUnresolved: group.repositoryIdentityUnresolved,
+        withSnapshotConsumers: this.options.withSnapshotConsumers,
+        logPreserve: this.options.logPreserve,
+      });
+    } catch (error) {
+      if (this.options.isDrainingError(error)) throw error;
+      this.options.onReleaseError(sessionId, error);
+    } finally {
+      releaseLock?.();
+    }
+  }
+
+  async acquireCleanupLock(plan: WorktreeCleanupPlan): Promise<() => void> {
+    const deferred = this.deferred.get(plan.lockKey);
+    if (deferred) {
+      this.deferred.delete(plan.lockKey);
+      await this.releaseSession(
+        deferred.sessionId,
+        deferred.group,
+        deferred.group.locks.get(deferred.sessionId),
+      );
+    }
+    const waiting = (this.waiters.get(plan.lockKey) ?? 0) + 1;
+    this.waiters.set(plan.lockKey, waiting);
+    try {
+      return await this.options.acquireCleanupLock(plan);
+    } finally {
+      const remaining = (this.waiters.get(plan.lockKey) ?? 1) - 1;
+      if (remaining > 0) this.waiters.set(plan.lockKey, remaining);
+      else this.waiters.delete(plan.lockKey);
+    }
+  }
+
+  async releaseOrDeferLockedSession(
+    sessionId: string,
+    lockKey: string,
+    repoDir: string | undefined,
+    releaseLock: () => void,
+  ): Promise<boolean> {
+    const identity = await this.resolveIdentity(repoDir);
+    const baseGroup = this.makeGroup(repoDir, identity);
+    if ((this.waiters.get(lockKey) ?? 0) > 0) {
+      await this.releaseSession(sessionId, baseGroup);
+      return false;
+    }
+    const repoKey = this.repoKey(identity, repoDir);
+    const group = this.groups.get(repoKey) ?? baseGroup;
+    group.sessions.push(sessionId);
+    group.locks.set(sessionId, releaseLock);
+    this.groups.set(repoKey, group);
+    this.deferred.set(lockKey, { sessionId, group });
+    return true;
+  }
+
+  async queueAnchorRelease(
+    sessionId: string,
+    repoDir: string | undefined,
+  ): Promise<void> {
+    const identity = await this.resolveIdentity(repoDir);
+    const repoKey = this.repoKey(identity, repoDir);
+    const group = this.groups.get(repoKey) ?? this.makeGroup(repoDir, identity);
+    group.sessions.push(sessionId);
+    this.groups.set(repoKey, group);
+  }
+
+  pendingReleaseGroups(): WorktreeAnchorReleaseGroup[] {
+    return [...this.groups.values()];
+  }
+
+  releaseGroupAnchors(group: WorktreeAnchorReleaseGroup): Promise<void> {
+    return this.options.releaseGroupAnchors({
+      service: this.options.service,
+      sessionIds: group.sessions,
+      runtimeWorkspaceCwd: this.options.runtimeWorkspaceCwd,
+      repoDir: group.repoDir,
+      expectedRepoCommonDir: group.expectedRepoCommonDir,
+      repositoryIdentityUnresolved: group.repositoryIdentityUnresolved,
+      withSnapshotConsumers: this.options.withSnapshotConsumers,
+      logPreserve: this.options.logPreserve,
+    });
+  }
+
+  releasePendingLocks(): void {
+    this.deferred.clear();
+    for (const group of this.groups.values()) {
+      for (const release of group.locks.values()) release();
+    }
+  }
+}
 
 interface SnapshotAnchorCleanupParams {
   service: Pick<SessionService, 'getWorktreeSessionPathForArchiveState'>;

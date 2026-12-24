@@ -6,10 +6,7 @@
 
 import { readdir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
-import {
-  withWorktreeSnapshotAnchorOp,
-  worktreeSnapshotAnchorKey,
-} from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import { withWorktreeSnapshotAnchorOp } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
   updateCronTasks,
@@ -68,6 +65,7 @@ import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js'
 import {
   releaseDetachedSnapshotAnchorIfUnused,
   releaseDetachedSnapshotAnchorsIfUnused,
+  WorktreeAnchorReleaseCoordinator,
 } from './worktree-snapshot-anchor-cleanup.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
 import {
@@ -714,39 +712,17 @@ export async function deleteDaemonSessions(params: {
     return sidecarIndexPromise;
   };
   const releaseErrors = new Map<string, unknown>();
-  const anchorReleasesByRepo = new Map<
-    string,
-    {
-      repoDir: string | undefined;
-      expectedRepoCommonDir: string | undefined;
-      repositoryIdentityUnresolved: boolean;
-      sessions: string[];
-    }
-  >();
-  const anchorReleaseRepoKeys = new Map<
-    string | undefined,
-    Promise<{ repoCommonDir: string | undefined; unresolved: boolean }>
-  >();
-  const resolveAnchorReleaseRepoKey = (
-    repoDir: string | undefined,
-  ): Promise<{ repoCommonDir: string | undefined; unresolved: boolean }> => {
-    const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
-    if (!authorizedRepo) {
-      return Promise.resolve({
-        repoCommonDir: undefined,
-        unresolved: false,
-      });
-    }
-    let key = anchorReleaseRepoKeys.get(authorizedRepo);
-    if (!key) {
-      key = worktreeSnapshotAnchorKey(authorizedRepo).then(
-        (repoCommonDir) => ({ repoCommonDir, unresolved: false }),
-        () => ({ repoCommonDir: undefined, unresolved: true }),
-      );
-      anchorReleaseRepoKeys.set(authorizedRepo, key);
-    }
-    return key;
-  };
+  const anchorReleaseCoordinator = new WorktreeAnchorReleaseCoordinator({
+    service,
+    runtimeWorkspaceCwd,
+    withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+    logPreserve: logWorktreeCleanupPreserve,
+    acquireCleanupLock: acquireWorktreeCleanupLock,
+    releaseSessionAnchor: releaseDetachedSnapshotAnchorIfUnused,
+    releaseGroupAnchors: releaseDetachedSnapshotAnchorsIfUnused,
+    isDrainingError: (error) => error instanceof DaemonDrainingError,
+    onReleaseError: (sessionId, error) => releaseErrors.set(sessionId, error),
+  });
   if (!coordinatorLockHeld) {
     for (const sessionId of uniqueSessionIds) {
       coordinator.assertNotTransitioning(sessionId);
@@ -793,18 +769,7 @@ export async function deleteDaemonSessions(params: {
       repoDir?: string,
     ): Promise<DeleteOneResult> => {
       if (result.kind !== 'removed') return result;
-      const identity = await resolveAnchorReleaseRepoKey(repoDir);
-      const repoKey =
-        identity.repoCommonDir ??
-        `unresolved:${repoDir ?? runtimeWorkspaceCwd ?? 'unknown'}`;
-      const group = anchorReleasesByRepo.get(repoKey) ?? {
-        repoDir,
-        expectedRepoCommonDir: identity.repoCommonDir,
-        repositoryIdentityUnresolved: identity.unresolved,
-        sessions: [],
-      };
-      group.sessions.push(sessionId);
-      anchorReleasesByRepo.set(repoKey, group);
+      await anchorReleaseCoordinator.queueAnchorRelease(sessionId, repoDir);
       return result;
     };
     // Fast path for sessions with no worktree sidecar at either
@@ -838,7 +803,9 @@ export async function deleteDaemonSessions(params: {
       targetSessionIds.length > 1
         ? await getSidecarIndex(cleanupPlan)
         : undefined;
-    const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
+    const releaseCleanupLock =
+      await anchorReleaseCoordinator.acquireCleanupLock(cleanupPlan);
+    let deferCleanupLock = false;
     try {
       let ownership = await verifyWorktreeCleanupOwnership(
         cleanupPlan,
@@ -906,23 +873,13 @@ export async function deleteDaemonSessions(params: {
           const repoDir = runtimeWorkspaceCwd
             ? cleanupPlan.sidecar.originalCwd
             : undefined;
-          try {
-            const identity = await resolveAnchorReleaseRepoKey(repoDir);
-            await releaseDetachedSnapshotAnchorIfUnused({
-              service,
+          deferCleanupLock =
+            await anchorReleaseCoordinator.releaseOrDeferLockedSession(
               sessionId,
-              runtimeWorkspaceCwd,
+              cleanupPlan.lockKey,
               repoDir,
-              expectedRepoCommonDir: identity.repoCommonDir,
-              repositoryIdentityUnresolved: identity.unresolved,
-              withSnapshotConsumers:
-                coordinator.withSharedAnchorSnapshotConsumers,
-              logPreserve: logWorktreeCleanupPreserve,
-            });
-          } catch (error) {
-            if (error instanceof DaemonDrainingError) throw error;
-            releaseErrors.set(sessionId, error);
-          }
+              releaseCleanupLock,
+            );
           return result;
         }
         return releaseSnapshotAnchor(
@@ -932,7 +889,7 @@ export async function deleteDaemonSessions(params: {
       }
       return result;
     } finally {
-      releaseCleanupLock();
+      if (!deferCleanupLock) releaseCleanupLock();
     }
   };
   const deletionTasks = targetSessionIds.map(async (sessionId) => {
@@ -1043,48 +1000,43 @@ export async function deleteDaemonSessions(params: {
     }
   });
   const results: DeleteOneResult[] = [];
-  const sessionResults = await Promise.allSettled(deletionTasks);
-  const releaseGroups = [...anchorReleasesByRepo.values()];
-  const releaseResults = await Promise.allSettled(
-    releaseGroups.map((group) =>
-      releaseDetachedSnapshotAnchorsIfUnused({
-        service,
-        sessionIds: group.sessions,
-        runtimeWorkspaceCwd,
-        repoDir: group.repoDir,
-        expectedRepoCommonDir: group.expectedRepoCommonDir,
-        repositoryIdentityUnresolved: group.repositoryIdentityUnresolved,
-        withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
-        logPreserve: logWorktreeCleanupPreserve,
-      }),
-    ),
-  );
-  const drainingFailure = [...sessionResults, ...releaseResults].find(
-    (result): result is PromiseRejectedResult =>
-      result.status === 'rejected' &&
-      result.reason instanceof DaemonDrainingError,
-  );
-  if (drainingFailure) throw drainingFailure.reason;
-  const sessionFailures = sessionResults.filter(
-    (result): result is PromiseRejectedResult => result.status === 'rejected',
-  );
-  if (sessionFailures.length === 1) throw sessionFailures[0]!.reason;
-  if (sessionFailures.length > 1) {
-    throw new AggregateError(
-      sessionFailures.map((result) => result.reason),
-      'Some snapshot-anchor lifecycle operations failed',
+  try {
+    const sessionResults = await Promise.allSettled(deletionTasks);
+    const releaseGroups = anchorReleaseCoordinator.pendingReleaseGroups();
+    const releaseResults = await Promise.allSettled(
+      releaseGroups.map((group) =>
+        anchorReleaseCoordinator.releaseGroupAnchors(group),
+      ),
     );
-  }
-  for (let index = 0; index < releaseGroups.length; index++) {
-    const result = releaseResults[index]!;
-    if (result.status === 'rejected') {
-      for (const sessionId of releaseGroups[index]!.sessions) {
-        releaseErrors.set(sessionId, result.reason);
+    const drainingFailure = [...sessionResults, ...releaseResults].find(
+      (result): result is PromiseRejectedResult =>
+        result.status === 'rejected' &&
+        result.reason instanceof DaemonDrainingError,
+    );
+    if (drainingFailure) throw drainingFailure.reason;
+    const sessionFailures = sessionResults.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (sessionFailures.length === 1) throw sessionFailures[0]!.reason;
+    if (sessionFailures.length > 1) {
+      throw new AggregateError(
+        sessionFailures.map((result) => result.reason),
+        'Some snapshot-anchor lifecycle operations failed',
+      );
+    }
+    for (let index = 0; index < releaseGroups.length; index++) {
+      const result = releaseResults[index]!;
+      if (result.status === 'rejected') {
+        for (const sessionId of releaseGroups[index]!.sessions) {
+          releaseErrors.set(sessionId, result.reason);
+        }
       }
     }
-  }
-  for (const result of sessionResults) {
-    if (result.status === 'fulfilled') results.push(result.value);
+    for (const result of sessionResults) {
+      if (result.status === 'fulfilled') results.push(result.value);
+    }
+  } finally {
+    anchorReleaseCoordinator.releasePendingLocks();
   }
   const removed: string[] = [];
   const notFound: string[] = [];
