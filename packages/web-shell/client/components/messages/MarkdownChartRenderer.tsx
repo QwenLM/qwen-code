@@ -154,6 +154,11 @@ export function hasAssistantChartBlock(
   content: string | undefined,
   chartRegistry?: ChartLanguageRegistry | null,
 ): boolean {
+  // The transcript entry's only consumer renders with `renderMode="document"`,
+  // where `resolveAssistantMarkdownChart` yields no chart customization, so
+  // every caller passes a null registry and this already returned false. The
+  // guard keeps the fence scanner out of that bundle's byte budget.
+  if (import.meta.env.MODE === 'transcript') return false;
   return hasRenderedChartBlock(content, resolveChartRegistry(chartRegistry));
 }
 
