@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   existsSync,
   mkdirSync,
@@ -31,15 +30,12 @@ import {
   createInboxActionExecutor,
   DEFAULT_INBOX_AUDIT_FILE_BYTES,
 } from './executor.js';
-
 const tempDirs: string[] = [];
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 function makeRuntime(
   workspaceId: string,
   workspaceCwd: string,
@@ -47,19 +43,16 @@ function makeRuntime(
 ): BackfillTrustedRuntime {
   return { workspaceId, workspaceCwd, trusted: true, sessionRuntimeBaseDir };
 }
-
 function enabledLearning(
   overrides: Partial<InboxAgentLearningSettings> = {},
 ): InboxAgentLearningSettings {
   return { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true, ...overrides };
 }
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function writePrSidecar(
   runtime: BackfillTrustedRuntime,
   sessionId: string,
@@ -82,7 +75,6 @@ function writePrSidecar(
   }
   return prPath;
 }
-
 function prEntry(
   number: number,
   state: 'open' | 'merged' = 'open',
@@ -98,7 +90,6 @@ function prEntry(
     ...overrides,
   };
 }
-
 function auditEntry(
   workspaceId: string,
   executionId: string,
@@ -117,10 +108,8 @@ function auditEntry(
     ...overrides,
   };
 }
-
 const confirmedUndo = (ws: string, id: string, title: string, at: number) =>
   auditEntry(ws, id, title, { status: 'undone', undoneAt: at });
-
 function auditBackfill(
   snapshot: unknown,
   { padTo, workspaces = ['a'] }: { padTo?: number; workspaces?: string[] } = {},
@@ -155,10 +144,15 @@ function auditBackfill(
       backfill({ workspaceIds: ids, sinceDays: 1, maxSessions: 1 }),
   };
 }
-
-const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
-const ONE = { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 };
-
+const ZERO = counts(0, 0, 0);
+const ONE = counts(1, 1, 0);
+function counts(
+  scannedSessions: number,
+  addedEpisodes: number,
+  skippedDuplicates: number,
+) {
+  return { scannedSessions, addedEpisodes, skippedDuplicates };
+}
 describe('episode-backfill', () => {
   it('blocks when learning is disabled, workspace is unauthorized/untrusted/internal, or request is invalid', async () => {
     const dir = makeTempDir('backfill-gates-');
@@ -224,12 +218,10 @@ describe('episode-backfill', () => {
       isWorkspaceAuthorized: (ws) => authorized.has(ws),
       resolveTrustedRuntime: (ws) => runtimes.get(ws),
     });
-    // Disabled -> 403 and zero file written.
     await expect(
       backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 }),
     ).rejects.toMatchObject({ status: 403 });
     expect(existsSync(episodesFile)).toBe(false);
-    // Enable learning; test invalid requests -> 400.
     learning.enabled = true;
     for (const bad of [
       { workspaceIds: [], sinceDays: 7, maxSessions: 10 },
@@ -242,7 +234,6 @@ describe('episode-backfill', () => {
     ]) {
       await expect(backfill(bad)).rejects.toMatchObject({ status: 400 });
     }
-    // Unauthorized / untrusted / internal / closed workspaces -> 403.
     for (const ws of [
       'ws-unknown',
       'ws-untrusted',
@@ -262,7 +253,6 @@ describe('episode-backfill', () => {
     const runtimeBaseDir = join(dir, 'runtime');
     const projectA = join(dir, 'project-a');
     mkdirSync(projectA, { recursive: true });
-    // Place decoy .env with secrets inside project root; must never be read or persisted.
     writeFileSync(
       join(projectA, '.env'),
       'DECOY_ENV_SECRET=super_secret_env_value_12345\n',
@@ -273,7 +263,6 @@ describe('episode-backfill', () => {
     const sess2 = '22222222-2222-4222-8222-222222222222';
     const sessOld = '33333333-3333-4333-8333-333333333333';
     const sessLink = '44444444-4444-4444-8444-444444444444';
-    // Write decoy transcript .jsonl alongside sidecars; must never be scanned.
     const serviceA = new SessionService(projectA, { runtimeBaseDir });
     const transcriptPath = serviceA.getSessionTranscriptPath(sess1);
     mkdirSync(dirname(transcriptPath), { recursive: true });
@@ -285,7 +274,6 @@ describe('episode-backfill', () => {
       }) + '\n',
       { mode: 0o600 },
     );
-    // Sidecar 1 (active): open PR with failing CI + decoy raw PR comment body.
     writePrSidecar(
       runtimeA,
       sess1,
@@ -303,7 +291,6 @@ describe('episode-backfill', () => {
               },
             },
           }),
-          // Cross-repo PR in same chatsDir should be excluded by repo URL matcher.
           prEntry(999, 'merged', 'create', {
             url: 'https://github.com/org/other-repo/pull/999',
             createdAt: '2026-12-21T10:00:00.000Z',
@@ -312,7 +299,6 @@ describe('episode-backfill', () => {
       },
       nowMs - 1000,
     );
-    // Sidecar 2 (archived): merged PR.
     writePrSidecar(
       runtimeA,
       sess2,
@@ -324,7 +310,6 @@ describe('episode-backfill', () => {
       ],
       nowMs - 2000,
     );
-    // Sidecar 3 (active): older than sinceDays -> skipped by time window.
     writePrSidecar(
       runtimeA,
       sessOld,
@@ -336,13 +321,11 @@ describe('episode-backfill', () => {
       ],
       nowMs - 30 * dayMs,
     );
-    // Symlink sidecar must be skipped safely.
     const symlinkPrPath = serviceA.getPrSessionPathForArchiveState(
       sessLink,
       'active',
     );
     symlinkSync(join(projectA, '.env'), symlinkPrPath);
-    // Private audit log with authorized ws-a and unauthorized ws-other entries.
     const auditFilePath = join(dir, 'inbox.audit.json');
     writeFileSync(
       auditFilePath,
@@ -377,7 +360,6 @@ describe('episode-backfill', () => {
       }),
       { mode: 0o600 },
     );
-    // Private case journal with operator feedback + readonly_diagnosis_ready.
     const caseFilePath = `${auditFilePath}.cases`;
     writeFileSync(
       caseFilePath,
@@ -460,28 +442,18 @@ describe('episode-backfill', () => {
       caseFilePath,
       now: () => nowMs,
     });
-    // Limit maxSessions=2 picks the 2 newest sidecars (sess-1, sess-2) and skips sess-old.
     const first = await backfill({
       workspaceIds: ['ws-a'],
       sinceDays: 7,
       maxSessions: 2,
     });
-    expect(first).toEqual({
-      scannedSessions: 2,
-      addedEpisodes: 5,
-      skippedDuplicates: 0,
-    });
-    // Second run is 100% idempotent by (source, workspaceId, correlationKey, recordedAt).
+    expect(first).toEqual(counts(2, 5, 0));
     const second = await backfill({
       workspaceIds: ['ws-a'],
       sinceDays: 7,
       maxSessions: 2,
     });
-    expect(second).toEqual({
-      scannedSessions: 2,
-      addedEpisodes: 0,
-      skippedDuplicates: 5,
-    });
+    expect(second).toEqual(counts(2, 0, 5));
     const items = store.list().items;
     expect(items).toHaveLength(5);
     expect(items.every((e) => e.source === 'backfill')).toBe(true);
@@ -495,7 +467,6 @@ describe('episode-backfill', () => {
     expect(items.some((e) => e.outcome === 'readonly_diagnosis_ready')).toBe(
       true,
     );
-    // Persisted file must never contain secrets, chat transcripts, PR comments, or cross-repo PRs.
     const persistedRaw = readFileSync(episodesFile, 'utf8');
     expect(persistedRaw).not.toContain('DECOY_ENV_SECRET');
     expect(persistedRaw).not.toContain('DECOY_CHAT_TRANSCRIPT_BODY');
@@ -687,11 +658,7 @@ describe('episode-backfill', () => {
     });
     expect(
       await backfill({ workspaceIds: ['ws-a'], sinceDays: 1, maxSessions: 1 }),
-    ).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 3,
-      skippedDuplicates: 0,
-    });
+    ).toEqual(counts(0, 3, 0));
     expect(
       store
         .list()

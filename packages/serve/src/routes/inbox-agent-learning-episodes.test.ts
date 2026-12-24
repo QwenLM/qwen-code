@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,17 +20,14 @@ import {
 } from '../inbox/episode-backfill.js';
 import { createInboxEpisodeStore } from '../inbox/episode-store.js';
 import { registerInboxAgentLearningEpisodeRoutes } from './inbox-agent-learning-episodes.js';
-
 const base = '/daemon/inbox/agent/learning';
 const headers = { Authorization: 'Bearer primary-token', 'x-gate': 'yes' };
 const tempDirs: string[] = [];
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'episodes-http-'));
   tempDirs.push(dir);
@@ -53,8 +49,6 @@ function setup() {
     trusted: true,
     sessionRuntimeBaseDir: runtimeBaseDir,
   };
-
-  // Seed one PR sidecar for backfill tests.
   const serviceA = new SessionService(projectA, { runtimeBaseDir });
   const prPath = serviceA.getPrSessionPathForArchiveState(
     'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -76,19 +70,16 @@ function setup() {
     }),
     { mode: 0o600 },
   );
-
   const checkVisible = (ws: string) => {
     if (state.offline) throw new Error('storage unavailable');
     return state.visible.has(ws);
   };
-
   const store = createInboxEpisodeStore({
     file: join(dir, 'episodes.json'),
     visible: checkVisible,
     learning: () => learning,
     now: () => nowMs,
   });
-
   store.append({
     source: 'live',
     workspaceId: 'ws-a',
@@ -117,7 +108,6 @@ function setup() {
     summary: 'Episode B1',
     recordedAt: nowMs - 1000,
   });
-
   const backfill = createInboxEpisodeBackfill({
     store,
     learning: () => learning,
@@ -126,7 +116,6 @@ function setup() {
     listWorkspaceDirectories: () => [runtimeA],
     now: () => nowMs,
   });
-
   const app = express();
   app.use(express.json());
   registerInboxAgentLearningEpisodeRoutes(app, {
@@ -139,12 +128,16 @@ function setup() {
     backfill,
     isWorkspaceVisible: checkVisible,
   });
-
   return { http: request(app), state, learning, store };
 }
-
-const ONE = { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 };
-
+const ONE = counts(1, 1, 0);
+function counts(
+  scannedSessions: number,
+  addedEpisodes: number,
+  skippedDuplicates: number,
+) {
+  return { scannedSessions, addedEpisodes, skippedDuplicates };
+}
 describe('inbox-agent-learning-episodes routes', () => {
   it('enforces strictGate, primary credential, and Cache-Control: no-store on every route', async () => {
     const { http } = setup();
@@ -169,7 +162,6 @@ describe('inbox-agent-learning-episodes routes', () => {
       .expect(403)
       .expect('Cache-Control', 'no-store');
   });
-
   it('lists, paginates, filters, rechecks workspace visibility, and handles errors', async () => {
     const { http, state } = setup();
     const page1 = await http
@@ -180,7 +172,6 @@ describe('inbox-agent-learning-episodes routes', () => {
     expect(page1.body.items).toHaveLength(1);
     expect(page1.body.items[0].workspaceId).toBe('ws-b');
     expect(page1.body.nextCursor).toBeDefined();
-
     const page2 = await http
       .get(
         `${base}/episodes?limit=1&cursor=${encodeURIComponent(page1.body.nextCursor)}`,
@@ -190,15 +181,11 @@ describe('inbox-agent-learning-episodes routes', () => {
     expect(page2.body.items).toHaveLength(1);
     expect(page2.body.items[0].workspaceId).toBe('ws-a');
     expect(page2.body.nextCursor).toBeUndefined();
-
-    // Filter by workspaceId and eventKind.
     const filtered = await http
       .get(`${base}/episodes?workspaceId=ws-a&eventKind=pr_attention`)
       .set(headers)
       .expect(200);
     expect(filtered.body.items).toHaveLength(1);
-
-    // Invalid queries -> 400.
     for (const q of [
       'limit=0',
       'limit=101',
@@ -208,8 +195,6 @@ describe('inbox-agent-learning-episodes routes', () => {
     ]) {
       await http.get(`${base}/episodes?${q}`).set(headers).expect(400);
     }
-
-    // Revoking ws-b immediately hides it from list and rejects scoped query with 403.
     state.visible.delete('ws-b');
     const afterRevoke = await http
       .get(`${base}/episodes`)
@@ -221,15 +206,12 @@ describe('inbox-agent-learning-episodes routes', () => {
       .get(`${base}/episodes?workspaceId=ws-b`)
       .set(headers)
       .expect(403);
-
-    // Dependency failure -> 503.
     state.offline = true;
     await http
       .get(`${base}/episodes`)
       .set(headers)
       .expect(503, { error: 'Inbox learning episodes unavailable' });
   });
-
   it('handles explicit backfill and idempotency with 400/403/503 enforcement', async () => {
     const { http, learning, state } = setup();
     const res1 = await http
@@ -239,19 +221,12 @@ describe('inbox-agent-learning-episodes routes', () => {
       .expect(200)
       .expect('Cache-Control', 'no-store');
     expect(res1.body).toEqual(ONE);
-
     const res2 = await http
       .post(`${base}/backfill`)
       .set(headers)
       .send({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 })
       .expect(200);
-    expect(res2.body).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 0,
-      skippedDuplicates: 1,
-    });
-
-    // Invalid body / unknown fields -> 400.
+    expect(res2.body).toEqual(counts(1, 0, 1));
     await http
       .post(`${base}/backfill`)
       .set(headers)
@@ -262,23 +237,17 @@ describe('inbox-agent-learning-episodes routes', () => {
       .set(headers)
       .send({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10, extra: 1 })
       .expect(400);
-
-    // Unauthorized or missing trusted runtime -> 403.
     await http
       .post(`${base}/backfill`)
       .set(headers)
       .send({ workspaceIds: ['ws-b'], sinceDays: 7, maxSessions: 10 })
       .expect(403);
-
-    // Learning disabled -> 403.
     learning.enabled = false;
     await http
       .post(`${base}/backfill`)
       .set(headers)
       .send({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 })
       .expect(403);
-
-    // Offline dependency -> 503.
     learning.enabled = true;
     state.offline = true;
     await http
@@ -287,25 +256,18 @@ describe('inbox-agent-learning-episodes routes', () => {
       .send({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 })
       .expect(503);
   });
-
   it('clears episodes per-workspace or globally with strict validation', async () => {
     const { http, state } = setup();
-
-    // Unknown query or unexpected body -> 400.
     await http.delete(`${base}/episodes?extra=1`).set(headers).expect(400);
     await http
       .delete(`${base}/episodes`)
       .set(headers)
       .send({ unexpected: true })
       .expect(400);
-
-    // Unauthorized workspace clear -> 403.
     await http
       .delete(`${base}/episodes?workspaceId=ws-denied`)
       .set(headers)
       .expect(403);
-
-    // Scoped clear removes only ws-a.
     await http
       .delete(`${base}/episodes?workspaceId=ws-a`)
       .set(headers)
@@ -317,19 +279,43 @@ describe('inbox-agent-learning-episodes routes', () => {
       .expect(200);
     expect(remaining.body.items).toHaveLength(1);
     expect(remaining.body.items[0].workspaceId).toBe('ws-b');
-
-    // Global clear removes remaining records.
     await http
       .delete(`${base}/episodes`)
       .set(headers)
       .expect(200, { deletedCount: 1 });
     await http.get(`${base}/episodes`).set(headers).expect(200, { items: [] });
-
-    // Dependency offline -> 503.
     state.offline = true;
     await http
       .delete(`${base}/episodes?workspaceId=ws-a`)
       .set(headers)
       .expect(503);
+  });
+  it('accepts pagination cursors for maximum-length UTF-8 ids', async () => {
+    const { http, store } = setup();
+    store.append({
+      source: 'live',
+      id: '测'.repeat(512),
+      workspaceId: 'ws-a',
+      correlationKey: 'k-long',
+      eventKind: 'pr_attention',
+      prSignals: [],
+      sessionOwnership: 'developer',
+      hadActiveWatch: false,
+      humanAction: 'none',
+      outcome: 'completed',
+      summary: 'Long id',
+      recordedAt: Date.parse('2026-12-22T12:00:00.000Z') + 1,
+    });
+    const page = await http
+      .get(`${base}/episodes?workspaceId=ws-a&limit=1`)
+      .set(headers)
+      .expect(200);
+    expect(page.body.nextCursor.length).toBeGreaterThan(2048);
+    await http
+      .get(
+        `${base}/episodes?workspaceId=ws-a&limit=1&cursor=${encodeURIComponent(page.body.nextCursor)}`,
+      )
+      .set(headers)
+      .expect(200);
   });
 });

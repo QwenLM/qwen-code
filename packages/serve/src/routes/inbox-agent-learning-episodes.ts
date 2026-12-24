@@ -11,6 +11,7 @@ import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import type { InboxEpisodeBackfillRunner } from '../inbox/episode-backfill.js';
 import {
   InboxEpisodeError,
+  MAX_INBOX_EPISODE_CURSOR_LENGTH,
   MAX_INBOX_EPISODE_PAGE_LIMIT,
   type InboxEpisodeStore,
 } from '../inbox/episode-store.js';
@@ -28,7 +29,7 @@ const opaqueId = z
 const listQuerySchema = z.strictObject({
   workspaceId: opaqueId.optional(),
   eventKind: inboxAgentEventKindSchema.optional(),
-  cursor: z.string().min(1).max(2048).optional(),
+  cursor: z.string().min(1).max(MAX_INBOX_EPISODE_CURSOR_LENGTH).optional(),
   limit: z
     .string()
     .regex(/^[1-9]\d{0,2}$/)

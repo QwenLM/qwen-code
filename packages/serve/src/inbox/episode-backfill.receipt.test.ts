@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   mkdirSync,
   mkdtempSync,
@@ -23,24 +22,20 @@ import {
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
-
 const NOW_MS = Date.parse('2026-12-22T12:00:00.000Z');
 const HOUR_MS = 3600_000;
 const REQUEST = { workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 };
 const tempDirs: string[] = [];
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function auditRecord(
   status: 'succeeded' | 'undone',
   overrides: Record<string, unknown> = {},
@@ -58,7 +53,6 @@ function auditRecord(
     ...overrides,
   };
 }
-
 function caseUndoRow() {
   return {
     evidence: { signals: ['merged'] },
@@ -108,7 +102,6 @@ function caseUndoRow() {
     ],
   };
 }
-
 function makeFixture(
   prefix: string,
   auditSnapshot: unknown,
@@ -154,7 +147,13 @@ function makeFixture(
   };
   return { caseFilePath, createRunner };
 }
-
+function counts(
+  scannedSessions: number,
+  addedEpisodes: number,
+  skippedDuplicates: number,
+) {
+  return { scannedSessions, addedEpisodes, skippedDuplicates };
+}
 describe('episode-backfill archive receipt merge', () => {
   it('imports one undo when audit and case journal share an archive receipt', async () => {
     const fixture = makeFixture(
@@ -175,11 +174,7 @@ describe('episode-backfill archive receipt merge', () => {
       [caseUndoRow()],
     );
     const { store, backfill } = fixture.createRunner();
-    expect(await backfill(REQUEST)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 2,
-      skippedDuplicates: 0,
-    });
+    expect(await backfill(REQUEST)).toEqual(counts(0, 2, 0));
     const items = store.list().items;
     expect(items.filter((e) => e.humanAction === 'undo')).toHaveLength(2);
     expect(items.find((e) => e.caseId === 'case-undo')).toMatchObject({
@@ -200,11 +195,7 @@ describe('episode-backfill archive receipt merge', () => {
       suppressions: [auditRecord('undone')],
     });
     const beforeSync = fixture.createRunner();
-    expect(await beforeSync.backfill(REQUEST)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(await beforeSync.backfill(REQUEST)).toEqual(counts(0, 1, 0));
     expect(beforeSync.store.list().items).toEqual([
       expect.objectContaining({
         humanAction: 'undo',
@@ -216,11 +207,7 @@ describe('episode-backfill archive receipt merge', () => {
       mode: 0o600,
     });
     const afterSync = fixture.createRunner();
-    expect(await afterSync.backfill(REQUEST)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(await afterSync.backfill(REQUEST)).toEqual(counts(0, 1, 0));
     expect(afterSync.store.list().items).toEqual([
       expect.objectContaining({
         caseId: 'case-undo',
@@ -230,11 +217,7 @@ describe('episode-backfill archive receipt merge', () => {
       }),
     ]);
     const reopened = fixture.createRunner();
-    expect(await reopened.backfill(REQUEST)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 1,
-    });
+    expect(await reopened.backfill(REQUEST)).toEqual(counts(0, 0, 1));
     expect(reopened.store.list().items).toEqual([
       expect.objectContaining({ caseId: 'case-undo' }),
     ]);
@@ -250,11 +233,7 @@ describe('episode-backfill archive receipt merge', () => {
     writeFileSync(fixture.caseFilePath, JSON.stringify(caseRows), {
       mode: 0o600,
     });
-    expect(await reopened.backfill(REQUEST)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 0,
-      skippedDuplicates: 1,
-    });
+    expect(await reopened.backfill(REQUEST)).toEqual(counts(0, 0, 1));
     expect(reopened.store.list().items).toEqual([
       expect.objectContaining({
         caseId: 'case-undo',

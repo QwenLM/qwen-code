@@ -683,13 +683,10 @@ function mapFeedbackHumanAction(
 
 function mapFeedbackOutcome(
   humanAction: InboxEpisodeHumanAction,
-  caseState: string,
 ): InboxEpisodeOutcome {
   if (humanAction === 'undo') return 'reverted';
   if (humanAction === 'cancel') return 'cancelled';
-  if (humanAction === 'accept') {
-    return caseState === 'completed' ? 'completed' : 'escalated';
-  }
+  if (humanAction === 'accept') return 'completed';
   return 'escalated';
 }
 
@@ -799,7 +796,7 @@ function scanCaseJournal(
         ...(proposedPlaybook ? { proposedPlaybook } : {}),
         policyIds: row.case.policyIds,
         humanAction,
-        outcome: mapFeedbackOutcome(humanAction, row.case.state),
+        outcome: mapFeedbackOutcome(humanAction),
         caseId: row.case.id,
         decisionId: fb.decisionId,
         summary,
@@ -1021,6 +1018,7 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
       if (!raw) continue;
       const expectedRepoKey = repoKeys.get(sidecar.workspaceId);
       for (const pr of parseSidecarPrList(raw)) {
+        if (pr.source === 'review') continue;
         const prRepoKey = normalizeRepoCanonicalKey(pr.url);
         if (expectedRepoKey && prRepoKey !== expectedRepoKey) continue;
         const classified = classifySidecarPr(pr);
@@ -1031,15 +1029,19 @@ export function createInboxEpisodeBackfill(deps: InboxEpisodeBackfillDeps) {
           sidecar.mtimeMs;
         if (recordedAt < sinceMs) continue;
         const repoSegment = prRepoKey ?? pr.url;
+        const correlationKeyParts: Array<string | number> = [
+          sidecar.workspaceId,
+          'pr',
+          repoSegment,
+          pr.number,
+        ];
+        if (classified.eventKind === 'pr_merged_cleanup') {
+          correlationKeyParts.push('merged');
+        }
         candidates.push({
           source: 'backfill',
           workspaceId: sidecar.workspaceId,
-          correlationKey: JSON.stringify([
-            sidecar.workspaceId,
-            'pr',
-            repoSegment,
-            pr.number,
-          ]),
+          correlationKey: JSON.stringify(correlationKeyParts),
           eventKind: classified.eventKind,
           prSignals: classified.prSignals,
           sessionOwnership: mapOwnershipFromPr(pr),

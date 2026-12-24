@@ -28,6 +28,7 @@ export const MAX_INBOX_EPISODE_SUMMARY_CODE_POINTS = 256;
 export const MAX_INBOX_EPISODE_CORRELATION_KEY_LENGTH = 4096;
 export const DEFAULT_INBOX_EPISODE_PAGE_LIMIT = 25;
 export const MAX_INBOX_EPISODE_PAGE_LIMIT = 100;
+export const MAX_INBOX_EPISODE_CURSOR_LENGTH = 4096;
 
 const DAY_MS = 86_400_000;
 const MAX_EPISODE_FILE_BYTES = 16 * 1024 * 1024;
@@ -498,9 +499,19 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
     let skippedDuplicates = 0;
     let seqCursor = nextSeq;
     let replacedExisting = false;
+    const singleEnvelopeBytes =
+      Buffer.byteLength('{"version":1,"episodes":[', 'utf8') +
+      Buffer.byteLength(']}', 'utf8');
 
     for (const input of inputs) {
       const normalized = normalizeEpisode(input);
+      if (
+        singleEnvelopeBytes +
+          Buffer.byteLength(JSON.stringify(normalized), 'utf8') >
+        MAX_EPISODE_FILE_BYTES
+      ) {
+        throw new InboxEpisodeError(503, 'Inbox episode store is too large');
+      }
       const dedupKey = computeInboxEpisodeDedupKey(normalized);
       if (dedupKeys.has(dedupKey)) {
         skippedDuplicates++;

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   existsSync,
   mkdirSync,
@@ -28,15 +27,12 @@ import {
   type BackfillWorkspaceDirectory,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
-
 const tempDirs: string[] = [];
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 function makeRuntime(
   workspaceId: string,
   workspaceCwd: string,
@@ -44,19 +40,16 @@ function makeRuntime(
 ): BackfillTrustedRuntime {
   return { workspaceId, workspaceCwd, trusted: true, sessionRuntimeBaseDir };
 }
-
 function enabledLearning(
   overrides: Partial<InboxAgentLearningSettings> = {},
 ): InboxAgentLearningSettings {
   return { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true, ...overrides };
 }
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function writePrSidecar(
   runtime: BackfillTrustedRuntime,
   sessionId: string,
@@ -79,7 +72,6 @@ function writePrSidecar(
   }
   return prPath;
 }
-
 function createOwnershipFixture(
   storeFile: string,
   learning: InboxAgentLearningSettings,
@@ -111,10 +103,15 @@ function createOwnershipFixture(
   });
   return { store, backfill };
 }
-
-const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
-const ONE = { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 };
-
+const ZERO = counts(0, 0, 0);
+const ONE = counts(1, 1, 0);
+function counts(
+  scannedSessions: number,
+  addedEpisodes: number,
+  skippedDuplicates: number,
+) {
+  return { scannedSessions, addedEpisodes, skippedDuplicates };
+}
 describe('episode-backfill ownership', () => {
   it('attributes shared-chatsDir sidecars by recorded cwd and skips ambiguous conflicts', async () => {
     const dir = makeTempDir('backfill-owner-');
@@ -399,16 +396,8 @@ describe('episode-backfill ownership', () => {
     );
     for (const [workspaceIds, expected, workspaceId] of [
       [['ws-a'], zeros, undefined],
-      [
-        ['ws-b'],
-        { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 },
-        'ws-b',
-      ],
-      [
-        ['ws-a', 'ws-b'],
-        { scannedSessions: 1, addedEpisodes: 1, skippedDuplicates: 0 },
-        'ws-b',
-      ],
+      [['ws-b'], counts(1, 1, 0), 'ws-b'],
+      [['ws-a', 'ws-b'], counts(1, 1, 0), 'ws-b'],
     ] as const) {
       const fixture = createFixture(
         join(dir, `episodes-owned-${workspaceIds.join('-')}.json`),

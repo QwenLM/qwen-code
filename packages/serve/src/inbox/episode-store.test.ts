@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   chmodSync,
   existsSync,
@@ -33,15 +32,12 @@ import {
   sanitizeInboxEpisodeSummary,
   type InboxEpisodeInput,
 } from './episode-store.js';
-
 const tempDirs: string[] = [];
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 function openStore(
   file: string,
   learning: InboxAgentLearningSettings,
@@ -55,19 +51,16 @@ function openStore(
     now,
   });
 }
-
 function enabledLearning(
   overrides: Partial<InboxAgentLearningSettings> = {},
 ): InboxAgentLearningSettings {
   return { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true, ...overrides };
 }
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function baseEpisode(
   overrides: Partial<InboxEpisodeInput> = {},
 ): InboxEpisodeInput {
@@ -93,7 +86,6 @@ function baseEpisode(
     ...overrides,
   };
 }
-
 describe('episode-store', () => {
   it('resolves private sibling episodes path outside project roots', () => {
     expect(
@@ -144,17 +136,14 @@ describe('episode-store', () => {
     if (process.platform !== 'win32') {
       expect(lstatSync(file).mode & 0o777).toBe(0o600);
     }
-    // Deduplicates identically by (source, workspaceId, correlationKey, recordedAt).
     const dup = store.append(baseEpisode({ recordedAt: nowMs }));
     expect(dup.added).toBe(false);
     expect(store.size()).toBe(1);
     expect(computeInboxEpisodeDedupKey(first.episode!)).toBe(
       computeInboxEpisodeDedupKey(baseEpisode({ recordedAt: nowMs })),
     );
-    // Reload from disk preserves persisted record.
     const reloaded = openStore(file, learning, () => nowMs);
     expect(reloaded.list().items).toEqual([first.episode]);
-    // Overly permissive mode is refused on load.
     if (process.platform !== 'win32') {
       chmodSync(file, 0o644);
       expect(() => openStore(file, learning, () => nowMs)).toThrowError(
@@ -162,13 +151,11 @@ describe('episode-store', () => {
       );
       chmodSync(file, 0o600);
     }
-    // Symlink target is refused on load.
     const link = join(dir, 'episodes-link.json');
     symlinkSync(file, link);
     expect(() => openStore(link, learning, () => nowMs)).toThrowError(
       InboxEpisodeError,
     );
-    // Corrupt JSON is refused on load.
     writeFileSync(file, '{broken', { mode: 0o600 });
     expect(() => openStore(file, learning, () => nowMs)).toThrowError(
       InboxEpisodeError,
@@ -182,7 +169,6 @@ describe('episode-store', () => {
     let nowMs = 1_700_000_000_000;
     const learning = enabledLearning({ maxEpisodes: 3, retentionDays: 10 });
     const store = openStore(file, learning, () => nowMs);
-    // Add 4 episodes with same timestamp to verify FIFO eviction order.
     for (let i = 1; i <= 4; i++) {
       store.append(
         baseEpisode({
@@ -196,12 +182,10 @@ describe('episode-store', () => {
     const summaries = store.list().items.map((e) => e.summary);
     expect(summaries).not.toContain('entry-1');
     expect(summaries.sort()).toEqual(['entry-2', 'entry-3', 'entry-4']);
-    // Advance time beyond retentionDays; read hides expired records without mutating file.
     const beforeMtime = lstatSync(file).mtimeMs;
     nowMs += 11 * dayMs;
     expect(store.list().items).toEqual([]);
     expect(lstatSync(file).mtimeMs).toBe(beforeMtime);
-    // Explicit prune persists eviction.
     expect(store.prune()).toEqual({ evictedCount: 3 });
     expect(store.size()).toBe(0);
     expect(JSON.parse(readFileSync(file, 'utf8')).episodes).toEqual([]);
@@ -227,7 +211,6 @@ describe('episode-store', () => {
         }),
       );
     }
-    // Cursor pagination walks deterministically in recordedAt desc order.
     const p1 = store.list({ limit: 2 });
     expect(p1.items).toHaveLength(2);
     expect(p1.nextCursor).toBeDefined();
@@ -239,18 +222,15 @@ describe('episode-store', () => {
     expect(p3.nextCursor).toBeUndefined();
     const seenIds = [...p1.items, ...p2.items, ...p3.items].map((e) => e.id);
     expect(new Set(seenIds).size).toBe(5);
-    // Filter by eventKind.
     expect(store.list({ eventKind: 'pr_merged_cleanup' }).items).toHaveLength(
       1,
     );
-    // Invalid cursor / limit rejected with 400.
     expect(() => store.list({ cursor: 'bad-cursor' })).toThrowError(
       expect.objectContaining({ status: 400 }),
     );
     expect(() => store.list({ limit: 101 })).toThrowError(
       expect.objectContaining({ status: 400 }),
     );
-    // Revoking ws-b hides its episodes immediately and rejects scoped query with 403.
     visibleWorkspaces.delete('ws-b');
     expect(store.list().items.every((e) => e.workspaceId === 'ws-a')).toBe(
       true,
@@ -258,7 +238,6 @@ describe('episode-store', () => {
     expect(() => store.list({ workspaceId: 'ws-b' })).toThrowError(
       expect.objectContaining({ status: 403 }),
     );
-    // Clear per-workspace and global.
     expect(store.clear('ws-a')).toEqual({ deletedCount: 3 });
     expect(store.size()).toBe(2);
     expect(store.clear()).toEqual({ deletedCount: 2 });
@@ -346,7 +325,6 @@ describe('episode-store', () => {
       now: () => 1_700_000_000_000,
       onError,
     });
-    // Disabled -> zero writes, no file created.
     expect(
       recorder.recordCaseDecision({
         workspaceId: 'ws-a',
@@ -361,7 +339,6 @@ describe('episode-store', () => {
       }),
     ).toBeUndefined();
     expect(existsSync(file)).toBe(false);
-    // Enabled, unauthorized workspace -> zero writes.
     learning.enabled = true;
     expect(
       recorder.recordCaseDecision({
@@ -377,7 +354,6 @@ describe('episode-store', () => {
       }),
     ).toBeUndefined();
     expect(existsSync(file)).toBe(false);
-    // Enabled, authorized workspace -> captures decision, undo, and outcome hooks.
     const decided = recorder.recordCaseDecision({
       workspaceId: 'ws-a',
       correlationKey: 'k-3',
@@ -432,7 +408,6 @@ describe('episode-store', () => {
       outcome: 'readonly_diagnosis_ready',
     });
     expect(store.size()).toBe(3);
-    // Disk failure must never throw and must notify onError.
     const failingRecorder = createInboxEpisodeRecorder({
       store: {
         append: () => {
@@ -527,6 +502,26 @@ describe('episode-store', () => {
     expect(lstatSync(file).size).toBe(sizeBefore);
     const reloaded = openStore(file, learning, () => nowMs);
     expect(reloaded.list().items).toEqual([base.episode]);
+    const capped = openStore(
+      join(dir, 'episodes-capped.json'),
+      enabledLearning({ maxEpisodes: 1, retentionDays: 365 }),
+      () => nowMs,
+    );
+    const previous = capped.append(
+      baseEpisode({ correlationKey: 'k-old', recordedAt: nowMs }),
+    );
+    expect(() =>
+      capped.appendBatch([
+        baseEpisode({
+          correlationKey: 'k-big',
+          policyIds,
+          recordedAt: nowMs + 1,
+        }),
+        baseEpisode({ correlationKey: 'k-new', recordedAt: nowMs + 2 }),
+      ]),
+    ).toThrowError(expect.objectContaining({ status: 503 }));
+    expect(capped.size()).toBe(1);
+    expect(capped.list().items[0]!.id).toBe(previous.episode!.id);
   });
   it('rejects an oversized episode between existing entries without evicting them', () => {
     const dir = makeTempDir('episodes-middle-oversized-');

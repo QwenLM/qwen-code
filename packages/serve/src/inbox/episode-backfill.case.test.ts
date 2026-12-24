@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,21 +17,17 @@ import {
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore, type InboxEpisode } from './episode-store.js';
-
 const tempDirs: string[] = [];
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function makeFixture(prefix: string) {
   const dir = makeTempDir(prefix);
   const projectA = join(dir, 'project-a');
@@ -58,7 +53,6 @@ function makeFixture(prefix: string) {
 }
 type Fixture = ReturnType<typeof makeFixture>;
 type CaseItem = ReturnType<Fixture['caseStore']['ingest']>['case'];
-
 function ingestEvent(
   fixture: Fixture,
   pr: number,
@@ -74,12 +68,10 @@ function ingestEvent(
     event: { id: eventId, version },
   }).case;
 }
-
 function analyzed(fixture: Fixture, pr: number, title: string): CaseItem {
   const item = ingestEvent(fixture, pr, title);
   return fixture.caseStore.analyze(item.id, item.revision);
 }
-
 function propose(
   fixture: Fixture,
   item: CaseItem,
@@ -114,7 +106,6 @@ function propose(
     { head: 'a'.repeat(40), threads: [], signals },
   );
 }
-
 function redirect(
   fixture: Fixture,
   item: CaseItem,
@@ -127,7 +118,6 @@ function redirect(
     sessionId: targetSessionId,
   });
 }
-
 function acceptAndAcknowledge(
   fixture: Fixture,
   item: CaseItem,
@@ -153,7 +143,6 @@ function acceptAndAcknowledge(
   });
   return next;
 }
-
 function archiveDecision(fixture: Fixture, pr: number, title: string) {
   let item = analyzed(fixture, pr, title);
   item = propose(fixture, item, {
@@ -187,9 +176,14 @@ async function backfillFixture(
   });
   return { result, items: store.list().items };
 }
-
-const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
-
+const ZERO = counts(0, 0, 0);
+function counts(
+  scannedSessions: number,
+  addedEpisodes: number,
+  skippedDuplicates: number,
+) {
+  return { scannedSessions, addedEpisodes, skippedDuplicates };
+}
 describe('episode-backfill case attribution', () => {
   it('imports redirect feedback after the case store clears the decision', async () => {
     const fixture = makeFixture('backfill-redirect-');
@@ -202,11 +196,7 @@ describe('episode-backfill case attribution', () => {
     item = redirect(fixture, item, 'sess-r2');
     expect(item.decision).toBeUndefined();
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(counts(0, 1, 0));
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       humanAction: 'redirect',
@@ -229,11 +219,7 @@ describe('episode-backfill case attribution', () => {
     item = fixture.caseStore.recordUndo(item.id, item.revision, decisionId);
     expect(item.decision).toBeUndefined();
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 2,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(counts(0, 2, 0));
     expect(
       items.map((episode) => [episode.humanAction, episode.decisionId]).sort(),
     ).toEqual([
@@ -255,6 +241,7 @@ describe('episode-backfill case attribution', () => {
       items.find((episode) => episode.humanAction === 'accept'),
     ).toMatchObject({
       humanAction: 'accept',
+      outcome: 'completed',
       proposedAction: 'archive_session',
       decisionId,
       policyIds: [],
@@ -339,11 +326,7 @@ describe('episode-backfill case attribution', () => {
     expect(latestDecisionId).not.toBe(firstDecisionId);
     item = redirect(fixture, item, 'sess-r3');
     const { result, items } = await backfillFixture(fixture);
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(counts(0, 1, 0));
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
       humanAction: 'redirect',

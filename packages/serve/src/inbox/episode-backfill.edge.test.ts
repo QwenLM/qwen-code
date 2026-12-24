@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import {
   chmodSync,
   mkdirSync,
@@ -26,15 +25,12 @@ import {
   type BackfillTrustedRuntime,
 } from './episode-backfill.js';
 import { createInboxEpisodeStore } from './episode-store.js';
-
 const tempDirs: string[] = [];
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 function makeRuntime(
   workspaceId: string,
   workspaceCwd: string,
@@ -42,19 +38,16 @@ function makeRuntime(
 ): BackfillTrustedRuntime {
   return { workspaceId, workspaceCwd, trusted: true, sessionRuntimeBaseDir };
 }
-
 function enabledLearning(
   overrides: Partial<InboxAgentLearningSettings> = {},
 ): InboxAgentLearningSettings {
   return { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true, ...overrides };
 }
-
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
-
 function writePrSidecar(
   runtime: BackfillTrustedRuntime,
   sessionId: string,
@@ -77,9 +70,14 @@ function writePrSidecar(
   }
   return prPath;
 }
-
-const ZERO = { scannedSessions: 0, addedEpisodes: 0, skippedDuplicates: 0 };
-
+const ZERO = counts(0, 0, 0);
+function counts(
+  scannedSessions: number,
+  addedEpisodes: number,
+  skippedDuplicates: number,
+) {
+  return { scannedSessions, addedEpisodes, skippedDuplicates };
+}
 describe('episode-backfill edge cases', () => {
   it('blocks disabled backfill before any runtime lookup', async () => {
     const dir = makeTempDir('backfill-disabled-');
@@ -280,11 +278,7 @@ describe('episode-backfill edge cases', () => {
       sinceDays: 7,
       maxSessions: 10,
     });
-    expect(result).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 3,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(counts(1, 3, 0));
     const items = store.list().items;
     expect(items.every((e) => e.eventKind !== 'turn_errored')).toBe(true);
     expect(
@@ -472,11 +466,7 @@ describe('episode-backfill edge cases', () => {
       sinceDays: 7,
       maxSessions: 10,
     });
-    expect(result).toEqual({
-      scannedSessions: 1,
-      addedEpisodes: 2,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(counts(1, 2, 0));
     const items = store.list().items;
     expect(items.map((e) => e.summary).sort()).toEqual([
       'PR #502 CI failure',
@@ -591,11 +581,7 @@ describe('episode-backfill edge cases', () => {
       sinceDays: 7,
       maxSessions: 10,
     });
-    expect(allowed).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 2,
-      skippedDuplicates: 0,
-    });
+    expect(allowed).toEqual(counts(0, 2, 0));
   });
   it('imports PR feedback from a journal written by the real Phase 1 case store', async () => {
     const dir = makeTempDir('backfill-real-case-');
@@ -684,11 +670,7 @@ describe('episode-backfill edge cases', () => {
       sinceDays: 7,
       maxSessions: 10,
     });
-    expect(result).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(result).toEqual(counts(0, 1, 0));
     const items = store.list().items;
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({
@@ -799,11 +781,7 @@ describe('episode-backfill edge cases', () => {
       choice: 'reject',
       decisionId: secondDecisionId,
     });
-    expect(await backfill(request)).toEqual({
-      scannedSessions: 0,
-      addedEpisodes: 1,
-      skippedDuplicates: 0,
-    });
+    expect(await backfill(request)).toEqual(counts(0, 1, 0));
     expect(store.list().items).toHaveLength(1);
     expect(store.list().items[0]).toMatchObject({
       decisionId: secondDecisionId,
@@ -814,5 +792,122 @@ describe('episode-backfill edge cases', () => {
       humanAction: 'reject',
       outcome: 'escalated',
     });
+  });
+  it('filters review-only sidecars and keeps merged events distinct after refresh', async () => {
+    const dir = makeTempDir('backfill-review-merge-');
+    const nowMs = Date.parse('2026-12-22T12:00:00.000Z');
+    const runtimeBaseDir = join(dir, 'runtime');
+    const projectA = join(dir, 'project-a');
+    mkdirSync(projectA, { recursive: true });
+    const runtimeA = makeRuntime('ws-a', projectA, runtimeBaseDir);
+    const learning = enabledLearning();
+    let seq = 0;
+    const createRunner = () => {
+      const store = createInboxEpisodeStore({
+        file: join(dir, `episodes-${seq++}.json`),
+        visible: (ws) => ws === 'ws-a',
+        learning: () => learning,
+        now: () => nowMs,
+      });
+      const backfill = createInboxEpisodeBackfill({
+        store,
+        learning: () => learning,
+        isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+        resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtimeA : undefined),
+        resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+        listWorkspaceDirectories: () => [runtimeA],
+        now: () => nowMs,
+      });
+      return { store, backfill };
+    };
+    const request = { workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 10 };
+    const pr = (
+      number: number,
+      source: string,
+      overrides: Record<string, unknown> = {},
+    ) => ({
+      number,
+      url: `https://github.com/org/repo-a/pull/${number}`,
+      createdAt: new Date(nowMs - 3600_000).toISOString(),
+      state: 'open',
+      source,
+      activity: {
+        observedAt: new Date(nowMs - 1800_000).toISOString(),
+        checks: 'failing',
+      },
+      ...overrides,
+    });
+    const reviewOnlyPath = writePrSidecar(
+      runtimeA,
+      '55555555-5555-4555-8555-555555555555',
+      'active',
+      { prs: [pr(601, 'review')] },
+      nowMs - 1000,
+    );
+    const reviewOnly = createRunner();
+    expect(await reviewOnly.backfill(request)).toEqual(counts(1, 0, 0));
+    expect(reviewOnly.store.list().items).toEqual([]);
+    rmSync(reviewOnlyPath);
+    const createPath = writePrSidecar(
+      runtimeA,
+      '66666666-6666-4666-8666-666666666666',
+      'active',
+      { prs: [pr(602, 'create')] },
+      nowMs - 1000,
+    );
+    const reviewPath = writePrSidecar(
+      runtimeA,
+      '77777777-7777-4777-8777-777777777777',
+      'active',
+      { prs: [pr(602, 'review')] },
+      nowMs - 2000,
+    );
+    for (const reviewNewer of [true, false]) {
+      const reviewTime = reviewNewer ? nowMs - 500 : nowMs - 3000;
+      const createTime = reviewNewer ? nowMs - 3000 : nowMs - 500;
+      utimesSync(reviewPath, reviewTime / 1000, reviewTime / 1000);
+      utimesSync(createPath, createTime / 1000, createTime / 1000);
+      const fx = createRunner();
+      expect(await fx.backfill(request)).toEqual(counts(2, 1, 0));
+      expect(fx.store.list().items[0]).toMatchObject({
+        eventKind: 'pr_attention',
+        sessionOwnership: 'developer',
+      });
+    }
+    rmSync(createPath);
+    rmSync(reviewPath);
+    writePrSidecar(
+      runtimeA,
+      '88888888-8888-4888-8888-888888888888',
+      'active',
+      { prs: [pr(603, 'create')] },
+      nowMs - 1000,
+    );
+    const mergeFx = createRunner();
+    expect(await mergeFx.backfill(request)).toEqual(counts(1, 1, 0));
+    writePrSidecar(
+      runtimeA,
+      '88888888-8888-4888-8888-888888888888',
+      'active',
+      { prs: [pr(603, 'create', { state: 'merged' })] },
+      nowMs - 500,
+    );
+    expect(await mergeFx.backfill(request)).toEqual(counts(1, 1, 0));
+    expect(await mergeFx.backfill(request)).toEqual(counts(1, 0, 1));
+    expect(
+      mergeFx.store
+        .list()
+        .items.map((episode) => episode.eventKind)
+        .sort(),
+    ).toEqual(['pr_attention', 'pr_merged_cleanup']);
+    const fresh = createRunner();
+    expect(await fresh.backfill(request)).toEqual(counts(1, 1, 0));
+    expect(fresh.store.list().items).toEqual([
+      expect.objectContaining({
+        eventKind: 'pr_merged_cleanup',
+        prSignals: ['merged'],
+        sessionOwnership: 'developer',
+      }),
+    ]);
   });
 });
