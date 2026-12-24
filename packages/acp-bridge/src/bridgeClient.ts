@@ -71,7 +71,6 @@ import type {
   BridgeGenerationNotificationEvent,
   BridgePendingInteraction,
   MidTurnQueueEntry,
-  PendingPromptEntry,
   SessionPrInfo,
   SessionRetryStatus,
 } from './bridgeTypes.js';
@@ -821,8 +820,6 @@ export interface BridgeClientSessionEntry {
   midTurnDrainsAnswering?: number;
   /** A send-now request held until those drains have answered. */
   sendNowAfterDrains?: () => void;
-  /** Complete prompts waiting behind the currently running prompt. */
-  pendingPromptList: PendingPromptEntry[];
   /** Tail of the session's prompt FIFO, including prompts not yet dispatched. */
   promptQueue?: Promise<void>;
   /**

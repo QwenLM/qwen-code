@@ -64,7 +64,6 @@ import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
-  PendingPromptEntry,
 } from './bridgeTypes.js';
 import { MID_TURN_RECONCILIATION_RING_SIZE } from './bridgeTypes.js';
 import type {
@@ -4229,7 +4228,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
           sessionId: string;
           midTurnMessageQueue: MidTurnQueueEntry[];
           settledMidTurnMessageIds?: string[];
-          pendingPromptList?: PendingPromptEntry[];
           events: { publish: ReturnType<typeof vi.fn> };
           backgroundTurn?: BridgeClientSessionEntry['backgroundTurn'];
           activePromptId?: string;
@@ -4243,7 +4241,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       ? {
           ...entry,
           attachments: entry.attachments ?? new SessionAttachmentStore(),
-          pendingPromptList: entry.pendingPromptList ?? [],
           settledMidTurnMessageIds: entry.settledMidTurnMessageIds ?? [],
         }
       : undefined;
@@ -4317,7 +4314,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       },
       midTurnMessageQueue: queue,
       settledMidTurnMessageIds,
-      pendingPromptList: [],
       events: { publish: vi.fn().mockReturnValue(true) },
     });
     const result = await client.extMethod('craft/drainMidTurnQueue', {
@@ -4351,7 +4347,6 @@ describe('BridgeClient — mid-turn queue drain (craft/drainMidTurnQueue)', () =
       },
       midTurnMessageQueue: queue,
       settledMidTurnMessageIds,
-      pendingPromptList: [],
       events: { publish },
     });
 
