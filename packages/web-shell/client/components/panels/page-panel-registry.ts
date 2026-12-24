@@ -12,7 +12,6 @@ export type BuiltinActivePanel =
   | 'settings'
   | 'status'
   | 'sessions'
-  | 'monitor'
   | 'extensions'
   | 'mcp'
   | 'skills'
@@ -76,13 +75,6 @@ export const INLINE_PAGE_PANELS: Readonly<
     id: 'sessions',
     mount: 'inline',
     titleKey: 'sessionsOverview.title',
-    ownHeader: false,
-    shadowDom: false,
-  },
-  monitor: {
-    id: 'monitor',
-    mount: 'inline',
-    titleKey: 'monitor.title',
     ownHeader: false,
     shadowDom: false,
   },

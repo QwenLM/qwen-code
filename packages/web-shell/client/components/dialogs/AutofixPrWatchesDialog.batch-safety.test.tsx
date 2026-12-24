@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -19,7 +18,6 @@ import {
   type AutofixPrContextValue,
 } from '../autofixPr/AutofixPrContext';
 import { AutofixPrWatchesDialog } from './AutofixPrWatchesDialog';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const listPrLinks = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ links: [], partial: false }),
@@ -36,7 +34,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     useWorkspace: () => ({ client }),
   };
 });
-
 const workspaces = ['/main', '/other'].map((cwd, i) => ({
   id: i ? 'other' : 'main',
   cwd,
@@ -90,7 +87,6 @@ afterEach(() => {
   vi.clearAllMocks();
   listPrLinks.mockReset().mockResolvedValue({ links: [], partial: false });
 });
-
 async function render(
   main: DaemonAutofixPrWatchList,
   other?: DaemonAutofixPrWatchList,
@@ -168,7 +164,63 @@ const row = (pr: number) =>
   view.querySelector(`[data-pr-link="github.com/o/r#${pr}"]`)!;
 const click = (id: string) =>
   act(() => view.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click());
-
+it('gates Ready to Merge on both workspaces watch-list readiness and restores it', async () => {
+  const at = '2026-12-21T10:00:00.000Z';
+  const ready = {
+    observedAt: at,
+    commentsObservedAt: at,
+    headSha: 'a'.repeat(40),
+    isDraft: false,
+    reviewDecision: 'approved' as const,
+    checks: 'passing' as const,
+    unresolvedReviewThreads: 0,
+    mergeable: 'mergeable' as const,
+    mergeStateStatus: 'clean' as const,
+  };
+  listPrLinks.mockImplementation(async (cwd) => ({
+    links: [
+      {
+        url: `https://github.com/o/r/pull/${cwd === '/main' ? 12 : 13}`,
+        sessionId: 's',
+        kind: 'binding' as const,
+        role: 'fix' as const,
+        activity: ready,
+      },
+    ],
+    partial: false,
+  }));
+  const main = { available: true, root: '/main', watches: [watch(12)] };
+  const other = { available: true, root: '/other', watches: [watch(13)] };
+  const lists = new Map([
+    ['', main],
+    ['other', other],
+  ]);
+  const watchIndex = indexAutofixPrWatches(
+    lists,
+    new Map([
+      ['', '/main'],
+      ['other', '/other'],
+    ]),
+  );
+  const merges = () =>
+    view.querySelectorAll('[data-testid="watch-fleet-row-merge"]').length;
+  const renderWith = (readyState: boolean, error: string | null) =>
+    render(main, other, error, () => readyState, {
+      lists,
+      watchIndex,
+      error,
+      isWatchStateReady: () => readyState,
+    });
+  await renderWith(true, null);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(merges()).toBe(2);
+  await renderWith(false, 'batch failed');
+  expect(merges()).toBe(0);
+  await renderWith(true, null);
+  expect(merges()).toBe(2);
+});
 it('revokes selection after a failed reload even when the retained list still reports ready', async () => {
   const main = { available: true, root: '/main', watches: [watch(12)] };
   await render(main);
@@ -185,7 +237,6 @@ it('revokes selection after a failed reload even when the retained list still re
   await render(main);
   expect(row(12).getAttribute('data-selected')).toBe('false');
 });
-
 it('keeps healthy workspaces selectable when another workspace refresh fails', async () => {
   listPrLinks.mockImplementation(async (cwd) => ({
     links: cwd === '/main' ? [binding] : [],
@@ -214,7 +265,6 @@ it('keeps healthy workspaces selectable when another workspace refresh fails', a
   // locally admitted so it cannot be selected again immediately.
   expect(row(12).querySelector('input[type="checkbox"]')).toBeNull();
 });
-
 it('keeps healthy workspace actions and add-watch available when another workspace fails', async () => {
   await render(
     { available: true, root: '/main', watches: [watch(12)] },
@@ -236,7 +286,6 @@ it('keeps healthy workspace actions and add-watch available when another workspa
     ),
   ).toBe(true);
 });
-
 it('never pairs an unowned watch with a session in another clone', async () => {
   listPrLinks
     .mockResolvedValueOnce({ links: [], partial: false })
@@ -255,7 +304,6 @@ it('never pairs an unowned watch with a session in another clone', async () => {
   expect(request).toMatchObject({ prNumber: 12, workspaceCwd: '/main' });
   expect(request).not.toHaveProperty('sessionId');
 });
-
 it('blocks single starts from retained links until the list recovers', async () => {
   listPrLinks.mockImplementation(async (cwd) => ({
     links: cwd === '/main' ? [binding] : [],
@@ -277,7 +325,6 @@ it('blocks single starts from retained links until the list recovers', async () 
     expect.objectContaining({ sessionId: 'binding', workspaceCwd: '/main' }),
   );
 });
-
 it('blocks an already open start form without losing its draft on refresh failure', async () => {
   const main = { available: true, root: '/main', watches: [] };
   await render(main);
@@ -314,7 +361,6 @@ it('blocks an already open start form without losing its draft on refresh failur
     expect.objectContaining({ sessionTitle: 'Watch PR #12' }),
   );
 });
-
 it('blocks an unreadable PR but not another PR in the same workspace', async () => {
   listPrLinks.mockResolvedValueOnce({ links: [binding], partial: false });
   await render({
@@ -332,7 +378,6 @@ it('blocks an unreadable PR but not another PR in the same workspace', async () 
   );
   expect(row(12).querySelector('[data-testid="autofix-pr-action"]')).toBeNull();
 });
-
 it('keeps only the visible clone’s row action when the first clone is hidden, and still batches unrelated PRs', async () => {
   await render(
     {
@@ -377,7 +422,6 @@ it('keeps only the visible clone’s row action when the first clone is hidden, 
     expect.objectContaining({ prNumber: 13, workspaceCwd: '/main' }),
   ]);
 });
-
 it('keeps one batch target for two linked checkouts sharing a clone', async () => {
   const list = { available: true, root: '/main', watches: [watch(12)] };
   await render(list, list);
@@ -401,7 +445,6 @@ it('keeps one batch target for two linked checkouts sharing a clone', async () =
     expect.objectContaining({ prNumber: 12, workspaceCwd: '/main' }),
   ]);
 });
-
 it('treats an unavailable workspace list as not batch-selectable', async () => {
   listPrLinks.mockResolvedValueOnce({ links: [binding], partial: false });
   await render({ available: false, root: '/main', watches: [] });
@@ -417,7 +460,6 @@ it('treats an unavailable workspace list as not batch-selectable', async () => {
     )?.disabled,
   ).toBe(true);
 });
-
 it('routes manual refresh through the context refresh and falls back to reload', async () => {
   const main = { available: true, root: '/main', watches: [] };
   const refresh = vi.fn().mockResolvedValue({ ok: true, error: null });
@@ -431,7 +473,6 @@ it('routes manual refresh through the context refresh and falls back to reload',
   });
   expect(refresh).toHaveBeenCalledOnce();
   expect(reload).not.toHaveBeenCalled();
-
   const reloadOnly = vi.fn().mockResolvedValue(undefined);
   await render(main, undefined, null, undefined, { reload: reloadOnly });
   reloadOnly.mockClear();
@@ -443,7 +484,6 @@ it('routes manual refresh through the context refresh and falls back to reload',
   expect(reloadOnly).toHaveBeenCalledOnce();
   expect(refresh).toHaveBeenCalledOnce();
 });
-
 it('hides watch-row single actions while the list request has an error', async () => {
   const main = { available: true, root: '/main', watches: [watch(12)] };
   const ensureExpanded = () => {
@@ -459,17 +499,49 @@ it('hides watch-row single actions while the list request has an error', async (
     Array.from(row(12).querySelectorAll('button')).map(
       (button) => button.textContent,
     );
-
   await render(main);
   ensureExpanded();
   expect(buttonLabels()).toContain('Restart watch');
-
   await render(main, undefined, 'reload failed');
   ensureExpanded();
   expect(buttonLabels()).not.toContain('Restart watch');
   expect(row(12).querySelector('[data-testid="autofix-pr-action"]')).toBeNull();
-
   await render(main);
   ensureExpanded();
   expect(buttonLabels()).toContain('Restart watch');
+});
+it('keeps native stalled watch resume and stop actions available on a healthy workspace when another workspace errored', async () => {
+  const stalledNative: DaemonAutofixPrWatch = {
+    ...watch(12),
+    health: 'stalled',
+    nativeWorkspaceId: 'main',
+    watch: {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'abcdef123456',
+    },
+  };
+  const main = { available: true, root: '/main', watches: [stalledNative] };
+  const other = { available: false, root: '/other', watches: [] };
+  await render(
+    main,
+    other,
+    'other workspace failed',
+    (cwd) => cwd === '/main',
+    {
+      resolveNativeWatchOwnerCwd: (w) =>
+        w.nativeWorkspaceId === 'main' ? '/main' : undefined,
+    },
+  );
+  act(() =>
+    row(12)
+      .querySelector<HTMLElement>('[data-testid="watch-compact-toggle"]')!
+      .click(),
+  );
+  const buttonLabels = Array.from(row(12).querySelectorAll('button')).map(
+    (button) => button.textContent,
+  );
+  expect(buttonLabels).toContain('Resume watch');
+  expect(buttonLabels).toContain('Stop watch');
 });

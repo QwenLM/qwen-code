@@ -618,6 +618,12 @@ describe('ModelsConfig', () => {
       "Realtime-only model 'omni-realtime' cannot be used as the primary model",
     ));
 
+  it('rejects a video-only model as the primary model', () =>
+    expectRefusedAsPrimary(
+      { id: 'clip', videoOnly: true },
+      "Video-only model 'clip' cannot be used as the primary model",
+    ));
+
   it('rejects image-only models as the primary model', async () => {
     const modelsConfig = openaiConfig([
       { id: 'chat-model' },

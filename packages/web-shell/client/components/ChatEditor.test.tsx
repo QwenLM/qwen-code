@@ -977,6 +977,32 @@ describe('ChatEditor simple composer', () => {
     expect(container.textContent).toContain('Host right action');
   });
 
+  it('exposes the context ring in simple mode only at high watermark or while compressing', () => {
+    const base: ChatEditorRenderProps = {
+      customization: simple,
+      visibleToolbarActions: ['contextUsage'],
+      tokenCount: 79_000,
+      contextWindow: 100_000,
+      contextUsageKnown: true,
+      onShowContextUsage: vi.fn(),
+    };
+    const container = renderChatEditor(base);
+    const ring = () =>
+      container.querySelector('[data-web-shell-context-usage]');
+    expect(ring()).toBeNull();
+    rerenderChatEditor(container, { ...base, tokenCount: 84_200 });
+    expect(ring()?.getAttribute('aria-label')).toBe('84.2% context used');
+    const compress = vi.fn().mockResolvedValue(undefined);
+    rerenderChatEditor(container, {
+      ...base,
+      tokenCount: 0,
+      contextWindow: 0,
+      contextUsageKnown: false,
+      contextUsageControls: { canCompress: false, compressing: true, compress },
+    });
+    expect(ring()?.getAttribute('data-compressing')).toBe('true');
+  });
+
   it('keeps excluded optional actions out of the simple input and menu', async () => {
     const container = renderChatEditor({
       customization: simple,
@@ -5715,6 +5741,9 @@ describe('ChatEditor model picker host content', () => {
       '[data-testid="custom-model-header"]',
     )!;
     expect(
+      document.querySelector('[data-desktop-model-list]')!.contains(header),
+    ).toBe(false);
+    expect(
       header.compareDocumentPosition(row(modelA.id)) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -5730,6 +5759,33 @@ describe('ChatEditor model picker host content', () => {
     );
     act(() => row(modelA.id).focus());
     expect(update.mock.lastCall?.[0].currentModelId).toBe(modelB.id);
+
+    const searchable = {
+      ...props,
+      availableModels: [modelA, modelB, ...extraModels],
+    };
+    rerenderChatEditor(container, searchable);
+    const search = document.querySelector('input[type="search"]')!;
+    const list = document.querySelector('[data-desktop-model-list]')!;
+    expect(list.contains(header)).toBe(false);
+    expect(
+      header.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    open(container);
+    const restore = mockCoarsePointerMedia();
+    try {
+      open(renderChatEditor(searchable));
+      const sheet = document.querySelector(
+        '[data-web-shell-model-sheet-list]',
+      )!;
+      const sh = sheet.querySelector('[data-testid="custom-model-header"]')!;
+      const ss = sheet.querySelector('input[type="search"]')!;
+      expect(
+        ss.compareDocumentPosition(sh) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      restore();
+    }
   });
 
   it('opens the model picker as a bottom sheet on coarse pointers', async () => {
@@ -6656,7 +6712,7 @@ describe('ChatEditor mobile composer actions', () => {
     ).not.toBeNull();
     const shellButton = () =>
       container.querySelector<HTMLButtonElement>(
-        'button[aria-label="Shell mode"]',
+        'button[aria-label="Run command"]',
       );
     expect(shellButton()).toBeNull();
     rerenderChatEditor(container, { visibleToolbarActions: [] });
@@ -6671,7 +6727,7 @@ describe('ChatEditor mobile composer actions', () => {
     renderChatEditor({ visibleToolbarActions: ['addMenu'] });
     await clickButton('Add to message');
     composerCoreState.focus.mockClear();
-    await clickButton('Shell mode');
+    await clickButton('Run command');
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(composerCoreState.focus).toHaveBeenCalledOnce();
     expect(
@@ -6976,7 +7032,7 @@ describe('ChatEditor mobile composer actions', () => {
       'button[aria-label="Input history"]',
     )!;
     const shellButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Shell mode"]',
+      'button[aria-label="Run command"]',
     )!;
     expect(
       historyButton.closest('[data-web-shell-mobile-editing-actions]'),
@@ -7031,7 +7087,7 @@ describe('ChatEditor mobile composer actions', () => {
       mobileComposer();
       renderChatEditor({ visibleToolbarActions: actions });
       await clickButton('Input history');
-      await clickButton('Shell mode');
+      await clickButton('Run command');
       expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
       expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
       expect(
@@ -7069,7 +7125,7 @@ describe('ChatEditor mobile composer actions', () => {
         '[data-web-shell-composer-submit]',
       )!.disabled,
     ).toBe(true);
-    await clickButton('Exit Shell');
+    await clickButton('Exit shell mode');
     expect(composerCoreState.toggleShellMode).not.toHaveBeenCalled();
   });
 
@@ -7673,7 +7729,14 @@ describe('ChatEditor mobile composer actions', () => {
     composerCoreState.shellMode = true;
     const onCancel = vi.fn();
     renderChatEditor({ isRunning: true, onCancel });
-    await clickButton('Exit Shell');
+    const toggle = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Exit shell mode"]:not([data-web-shell-shell-mode-exit])',
+    );
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.toggleShellMode).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();
   });

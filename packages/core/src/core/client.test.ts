@@ -817,6 +817,8 @@ describe('Gemini Client (client.ts)', () => {
   /** Stubs `client.chat` with addHistory/getHistory([]) plus overrides. */
   const installChat = <T extends object>(overrides: T = {} as T) => {
     const chat = {
+      getLastPromptTokenCount: vi.fn().mockReturnValue(0),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       peekLastHistoryEntry: vi.fn().mockReturnValue(undefined),
@@ -948,6 +950,7 @@ describe('Gemini Client (client.ts)', () => {
       authType: AuthType.USE_GEMINI,
     };
     mockConfig = {
+      getAutoCompactThreshold: vi.fn().mockReturnValue(undefined),
       refreshWorkflowMode: vi.fn(),
       resetWorkflowModeContext: vi.fn(),
       prepareWorkflowMode: vi.fn().mockReturnValue({}),
@@ -3939,6 +3942,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(client.consumeManagedAutoMemoryRecall).toHaveBeenCalledWith(
         'tool_result',
       );
+      expect(mockTurnRunFn.mock.lastCall?.[4]?.toolResultsOnly).toBe(true);
       expect(lastRequest()).toEqual(
         expect.arrayContaining([
           '<system-reminder>unfinished todo: run tests</system-reminder>',
@@ -3958,6 +3962,7 @@ describe('Gemini Client (client.ts)', () => {
         ],
         'prompt-tool-result',
       );
+      expect(mockTurnRunFn.mock.lastCall?.[4]?.toolResultsOnly).toBeFalsy();
 
       const request = lastRequest();
       const functionResponseIndex = request.findIndex(
@@ -7473,11 +7478,9 @@ describe('Gemini Client (client.ts)', () => {
           yield { type: LlmEventType.Content, value: 'ok' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         setHistory: vi.fn(),
-      } as unknown as LlmChat;
+      });
       mockMemoryManager.markAllMemoryBodiesEvictedFromHistory.mockClear();
 
       await collect(
@@ -7824,10 +7827,7 @@ Other open files:
           yield { type: 'content', value: 'Hello' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       for (const id of ['first', 'second']) {
         await collect(
@@ -8039,6 +8039,8 @@ Other open files:
     });
 
     it('records fast-delivery dedup state only after delivery is committed', async () => {
+      const usage = { record: vi.fn(), beginTurn: vi.fn() };
+      Object.assign(mockMemoryManager, { usage });
       const fast = {
         treeSnapshot: fastTreeSnapshot('pending-revision'),
         focusedPrompt: '## Memory focus for this turn\n\nPending focus',
@@ -8070,9 +8072,35 @@ Other open files:
 
       const retryDelivery =
         await client.consumeManagedAutoMemoryRecall('initial');
+      expect(usage.record).not.toHaveBeenCalled();
       client.commitManagedAutoMemoryRecallDelivery(retryDelivery);
+      expect(usage.record).toHaveBeenCalledExactlyOnceWith(
+        mockConfig,
+        '/m/pending.md',
+        'surfaced',
+      );
       expect(handle.fastDelivered).toBe(true);
       expect(handle.fastDeliveredRefs).toEqual(new Set(['user:pending.md']));
+    });
+
+    it('resets usage dedup per user turn only, even with recall disabled', async () => {
+      const usage = { record: vi.fn(), beginTurn: vi.fn() };
+      Object.assign(mockMemoryManager, { usage });
+      vi.mocked(mockConfig.getManagedAutoMemoryEnabled).mockReturnValue(false);
+      mockTurnRunFn.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'ok' };
+      });
+      client['chat'] = { addHistory: vi.fn(), getHistory: () => [] } as never;
+      const sig = new AbortController().signal;
+      for (const id of ['t1', 't2'])
+        await collect(client.sendMessageStream([{ text: id }], sig, id));
+      // A tool-result continuation stays in the same logical turn.
+      await collect(
+        client.sendMessageStream([{ text: 'r' }], sig, 't2', {
+          type: SendMessageType.ToolResult,
+        }),
+      );
+      expect(usage.beginTurn).toHaveBeenCalledTimes(2);
     });
 
     it('keeps router_delivered true when a prepared delivery is discarded', async () => {
@@ -8367,10 +8395,7 @@ Other open files:
           yield { type: 'content', value: 'Hello' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       await collect(
         client.sendMessageStream(
@@ -8433,6 +8458,8 @@ Other open files:
         ...requestWith(
           memoryRecallPart(expect.stringContaining('Unique strong hit.')),
         ),
+        undefined,
+        { toolResultsOnly: true },
       );
       expect(logMemoryRecallDelivery).toHaveBeenCalledWith(
         mockConfig,
@@ -8470,6 +8497,8 @@ Other open files:
         ...requestWith(
           memoryRecallPart(expect.stringContaining('Refined model result.')),
         ),
+        undefined,
+        { toolResultsOnly: true },
       );
     });
 
@@ -8882,10 +8911,7 @@ Other open files:
           yield { type: 'content', value: 'Hello' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       for await (const _ of client.sendMessageStream(
         [{ text: 'First question' }],
@@ -9023,10 +9049,7 @@ Other open files:
           })(),
         );
 
-        client['chat'] = {
-          addHistory: vi.fn(),
-          getHistory: vi.fn().mockReturnValue([]),
-        } as unknown as LlmChat;
+        installChat();
 
         const stream = client.sendMessageStream(
           [{ text: 'Quick question' }],
@@ -10091,6 +10114,24 @@ Other open files:
       expect(client['pendingMemoryPrefetch']).toBeUndefined();
     });
 
+    it('preserves a stalled-tool stop and cancels the pending prefetch', async () => {
+      const recallAborted = hangRecall();
+      installChat(noHistory());
+      const loop = {
+        type: LlmEventType.LoopDetected,
+        value: { loopType: LoopType.STALLED_TOOL_CALLS },
+      } as const;
+      mockTurnRunFn.mockImplementation(async function* () {
+        yield loop;
+        yield { type: LlmEventType.Content, value: 'unreachable' };
+      });
+      const events = await run([{ text: 'trigger a loop' }], 'stall', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(events.at(-1)).toEqual(loop);
+      expect(recallAborted()).toBe(true);
+    });
+
     it('drops the pending calls when the tool-call cap halts the turn', async () => {
       const recallAborted = hangRecall();
       installChat(noHistory());
@@ -10558,6 +10599,7 @@ Other open files:
       expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith({
         projectRoot: '/test/project/root',
         sessionId: 'test-session-id',
+        belowCompactionWarn: false,
         history: recordedHistory,
         config: mockConfig,
       });
@@ -10585,43 +10627,34 @@ Other open files:
       });
     });
 
-    it('passes the compaction-warning gate the cadence experiment arms on', async () => {
-      vi.stubEnv('QWEN_CODE_MEMORY_EXTRACT_NOOP_SKIP_TURNS', '2');
-      mockConfig.getAutoCompactThreshold = vi.fn().mockReturnValue(undefined);
-      try {
-        const { warn } = computeThresholds(200_000);
-        mockTurnRunFn.mockReturnValue(textTurn('Done'));
+    it('checks the compaction warning before batching by default', async () => {
+      const { warn } = computeThresholds(200_000);
+      mockTurnRunFn.mockReturnValue(textTurn('Done'));
 
-        const runTurn = async (
-          outputTokens: number,
-          belowCompactionWarn: boolean,
-          promptId: string,
-        ) => {
-          mockMemoryManager.scheduleExtract.mockClear();
-          installChat({
-            getHistory: vi
-              .fn()
-              .mockReturnValue([
-                userText('Please answer tersely'),
-                modelText('Done'),
-              ]),
-            getLastPromptTokenCount: vi.fn().mockReturnValue(warn - 1),
-            getLastOutputTokenCount: vi.fn().mockReturnValue(outputTokens),
-          });
-          await run([{ text: 'Please answer tersely' }], promptId);
-          expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith(
-            expect.objectContaining({ belowCompactionWarn }),
-          );
-        };
+      const runTurn = async (
+        nextPromptTokens: number,
+        belowCompactionWarn: boolean,
+        promptId: string,
+      ) => {
+        mockMemoryManager.scheduleExtract.mockClear();
+        installChat({
+          getHistory: vi
+            .fn()
+            .mockReturnValue([
+              userText('Please answer tersely'),
+              modelText('Done'),
+            ]),
+          peekNextPromptTokenCount: vi.fn().mockReturnValue(nextPromptTokens),
+        });
+        await run([{ text: 'Please answer tersely' }], promptId);
+        expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledWith(
+          expect.objectContaining({ belowCompactionWarn }),
+        );
+      };
 
-        // warn - 1 on the prompt alone is below the tier; adding the two
-        // retained output tokens puts the sum at the tier.
-        await runTurn(0, true, 'prompt-id-warn-below');
-        await runTurn(2, false, 'prompt-id-warn-at-tier');
-      } finally {
-        vi.unstubAllEnvs();
-        delete (mockConfig as Partial<Config>).getAutoCompactThreshold;
-      }
+      await runTurn(0, false, 'prompt-id-warn-unknown');
+      await runTurn(warn - 1, true, 'prompt-id-warn-below');
+      await runTurn(warn, false, 'prompt-id-warn-at-tier');
     });
 
     it('does not wait for metadata migration before completing the user turn', async () => {
@@ -10641,10 +10674,7 @@ Other open files:
           yield { type: LlmEventType.Content, value: 'Done' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
-      } as unknown as LlmChat;
+      installChat();
 
       await expect(
         collect(
@@ -10735,14 +10765,12 @@ Other open files:
         yield { type: LlmEventType.Content, value: 'Done' };
       })();
       mockTurnRunFn.mockReturnValue(mockStream);
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         getHistoryShallow: vi.fn().mockReturnValue([]),
         setHistory,
         setSystemInstruction: vi.fn(),
         setTools: vi.fn(),
-      } as unknown as LlmChat;
+      });
 
       await collect(
         client.sendMessageStream(
@@ -11088,12 +11116,10 @@ Other open files:
           yield { type: LlmEventType.Content, value: 'Done' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         getHistoryShallow: vi.fn().mockReturnValue([]),
         setSystemInstruction: vi.fn(),
-      } as unknown as LlmChat;
+      });
 
       await collect(
         client.sendMessageStream(
@@ -11135,13 +11161,11 @@ Other open files:
           yield { type: LlmEventType.Content, value: 'Done' };
         })(),
       );
-      client['chat'] = {
-        addHistory: vi.fn(),
-        getHistory: vi.fn().mockReturnValue([]),
+      installChat({
         getHistoryShallow: vi.fn().mockReturnValue([]),
         setSystemInstruction: vi.fn(),
         setTools: vi.fn(),
-      } as unknown as LlmChat;
+      });
 
       await collect(
         client.sendMessageStream(
@@ -13025,8 +13049,10 @@ Other open files:
           }),
         };
 
+        const onChannelSample = vi.fn();
         await run([{ text: 'acp turn' }], 'session########8', {
           type: SendMessageType.UserQuery,
+          onChannelSample,
           retractToolCallsOnRetry: true,
           stopPolicies: [stopPolicy],
         });
@@ -13034,6 +13060,8 @@ Other open files:
         expect(mockTurnConstructorFn).toHaveBeenCalledTimes(2);
         expect(mockTurnConstructorFn.mock.calls[0]?.[12]).toBe(true);
         expect(mockTurnConstructorFn.mock.calls[1]?.[12]).toBe(true);
+        expect(mockTurnConstructorFn.mock.calls[0]?.[14]).toBe(onChannelSample);
+        expect(mockTurnConstructorFn.mock.calls[1]?.[14]).toBe(onChannelSample);
       });
 
       it('excludes a concurrent side query and its unflagged continuation', async () => {
@@ -13553,12 +13581,14 @@ Other open files:
           turnEnded = true;
         })();
 
+        await vi.waitFor(() =>
+          expect(mockMessageBus.request).toHaveBeenCalledTimes(1),
+        );
         // Give the generator ample time to run to its end if it (wrongly)
         // didn't wait for the hook delivery.
-        for (let i = 0; i < 20; i++) {
+        for (let i = 0; i < 100; i++) {
           await Promise.resolve();
         }
-        expect(mockMessageBus.request).toHaveBeenCalledTimes(1);
         // Regression: in a short-lived process (headless -p), returning here
         // would drop the queued is_final payload on process exit.
         expect(turnEnded).toBe(false);
@@ -16997,10 +17027,10 @@ Other open files:
           }),
         ),
       );
-      // Avoid needing a real chat — the method calls getHistoryShallow().
-      (
-        client as unknown as { getHistoryShallow: () => unknown[] }
-      ).getHistoryShallow = () => [];
+      client['chat'] = {
+        getHistory: () => [],
+        peekNextPromptTokenCount: () => 0,
+      } as unknown as LlmChat;
 
       const runBgTasks = (
         client as unknown as {

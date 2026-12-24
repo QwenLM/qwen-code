@@ -649,6 +649,9 @@ export interface ToolResult {
    */
   persistedOutputFiles?: string[];
 
+  /** Reusable producer artifact to reference only if finalization cannot write. */
+  fallbackPersistedOutputFiles?: string[];
+
   /** Producer-owned reason and recovery handle, preserved as one unit. */
   recoveryText?: string;
 
@@ -1077,6 +1080,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {
@@ -1219,6 +1223,8 @@ export interface ToolEditConfirmationDetails {
 }
 
 export interface ToolConfirmationPayload {
+  /** Result of an operation committed by the trusted confirmation host. */
+  hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
@@ -1312,6 +1318,7 @@ export interface AutoModeFallbackConfirmation {
     | 'consecutive_unavailable'
     | 'total_denial'
     | 'external_write'
+    | 'external_read'
     | 'external_directory'
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';

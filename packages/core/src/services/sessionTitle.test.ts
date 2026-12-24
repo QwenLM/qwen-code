@@ -330,6 +330,64 @@ describe('tryGenerateSessionTitle', () => {
     expect(outcome).toEqual({ ok: false, reason: 'model_error' });
   });
 
+  it.each([
+    [
+      'rate_limited',
+      () => Object.assign(new Error('too many requests'), { status: 429 }),
+    ],
+    [
+      'rate_limited',
+      () =>
+        new Error('Failed to generate JSON content: 429', {
+          cause: Object.assign(new Error('429'), { status: 429 }),
+        }),
+    ],
+    [
+      'auth_error',
+      () => Object.assign(new Error('unauthorized'), { status: 401 }),
+    ],
+    [
+      'network_error',
+      () =>
+        Object.assign(new TypeError('fetch failed'), {
+          cause: Object.assign(new Error('socket reset'), {
+            code: 'ECONNRESET',
+          }),
+        }),
+    ],
+    [
+      'timeout',
+      () =>
+        Object.assign(new Error('request timed out'), {
+          name: 'TimeoutError',
+        }),
+    ],
+    ['timeout', () => new Error('The operation timed out')],
+    [
+      'timeout',
+      () => Object.assign(new Error('socket'), { code: 'ETIMEDOUT' }),
+    ],
+    [
+      'invalid_response',
+      () => new Error('Invalid side query response: title is required'),
+    ],
+    [
+      'invalid_response',
+      () => new Error('API returned an empty response for generateJson.'),
+    ],
+  ])('classifies a model failure as %s', async (expectedReason, makeError) => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      history: DIALOG_HISTORY,
+      generateJsonResult: () => Promise.reject(makeError()),
+    });
+    const outcome = await tryGenerateSessionTitle(
+      config,
+      new AbortController().signal,
+    );
+    expect(outcome).toEqual({ ok: false, reason: expectedReason });
+  });
+
   it('returns {ok:false, reason:"aborted"} when the user cancels', async () => {
     const controller = new AbortController();
     const { config } = makeConfig({

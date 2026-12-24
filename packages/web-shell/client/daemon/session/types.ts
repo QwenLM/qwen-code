@@ -60,6 +60,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonTranscriptStore,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonStandaloneCreationRecovery,
   DaemonStandaloneWorkingDirectory,
@@ -67,6 +68,10 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -188,6 +193,7 @@ export interface DaemonConnectionState {
   tokenCount?: number;
   contextWindow?: number;
   providers?: DaemonWorkspaceProvidersStatus;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
@@ -430,6 +436,7 @@ export type DaemonNoticeOperation =
   | 'close_session'
   | 'rename_session'
   | 'bind_session_pr'
+  | 'unbind_session_pr'
   | 'release_session'
   | 'list_sessions'
   | 'load_context'
@@ -491,6 +498,7 @@ export type AddDaemonSessionNotice = (
 ) => DaemonSessionNotice;
 
 export interface DaemonModelInfo {
+  channelKey?: string;
   id: string;
   baseModelId?: string;
   label: string;
@@ -505,6 +513,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }
@@ -549,6 +560,9 @@ export interface SendPromptOptions {
   onAdmissionStarted?: () => void;
   /** Caller-generated key used to deduplicate retried prompt admissions. */
   idempotencyKey?: string;
+  /** Tracked prompt link id & edit flag attributed to this prompt send. */
+  promptLinkId?: string;
+  promptLinkEdited?: boolean;
   /** Client-only revalidation, awaited before every HTTP attempt including recovery. */
   beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
   /**
@@ -683,6 +697,8 @@ export interface DaemonSessionActions {
       | 'inputAnnotations'
       | 'retry'
       | 'idempotencyKey'
+      | 'promptLinkId'
+      | 'promptLinkEdited'
       | 'onAdmissionStarted'
       | 'onAdmitted'
     > & {
@@ -804,7 +820,7 @@ export interface DaemonSessionActions {
     sourceType?: string;
     displayName?: string;
     titleSource?: 'manual' | 'auto';
-    worktree?: { slug?: string };
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -846,6 +862,11 @@ export interface DaemonSessionActions {
   bindSessionPr(
     pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
   ): Promise<SessionMetadataResult>;
+  /** Explicitly remove a bound GitHub PR from the current session. */
+  unbindSessionPr(target: {
+    number: number;
+    url?: string;
+  }): Promise<SessionMetadataResult>;
   recapSession(options?: {
     trigger?: 'automatic';
   }): Promise<DaemonSessionRecapResult>;
@@ -921,6 +942,8 @@ export interface DaemonSessionActions {
       signal?: AbortSignal;
       messageId?: string;
       content?: PromptContentBlock[];
+      promptLinkId?: string;
+      promptLinkEdited?: boolean;
       onAdmissionStarted?: () => void;
     },
   ): Promise<DaemonMidTurnMessageResult>;
@@ -977,6 +1000,10 @@ export interface DaemonSessionActions {
     kind: DaemonSessionCancelableTaskKind,
     source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }>;
+  retryVideoDownload?(
+    sessionId: string,
+    taskId: string,
+  ): Promise<{ retried: boolean }>;
   controlWorkflowTask(
     taskId: string,
     action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
@@ -998,6 +1025,11 @@ export interface DaemonSessionActions {
     name: string,
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
+  getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse | undefined>;
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse>;
   /**
    * Install a Goal snapshot obtained outside the session action layer — a

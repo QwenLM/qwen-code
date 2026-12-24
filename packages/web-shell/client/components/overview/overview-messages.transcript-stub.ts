@@ -9,3 +9,4 @@ export const OVERVIEW_MESSAGES_ZH = {};
 export const OVERVIEW_MESSAGES_ZH_TW = {};
 export const OVERVIEW_MESSAGES_RU = {};
 export const OVERVIEW_MESSAGES_AR = {};
+export const OVERVIEW_MESSAGES_JA = {};

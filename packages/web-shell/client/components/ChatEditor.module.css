@@ -163,7 +163,7 @@
 .editorShell[data-web-shell-composer-variant='simple'] .toolbarRight > button,
 .editorShell[data-web-shell-composer-variant='simple']
   [data-web-shell-simple-voice]
-  button:has(> svg) {
+  button[data-web-shell-voice-icon-btn] {
   width: 44px;
   min-width: 44px;
   height: 44px;
@@ -243,6 +243,27 @@
   );
 }
 
+.editorShell[data-web-shell-shell-mode]
+  .container:not([data-image-drag-active])
+  .content,
+.editorShell[data-web-shell-shell-mode]
+  .container:focus-within:not([data-image-drag-active])
+  .content {
+  border-color: color-mix(in srgb, var(--warning-color) 72%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--warning-color) 7%,
+    var(--chat-editor-bg-primary)
+  );
+}
+
+.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content),
+.editorShell[data-web-shell-shell-mode] .mobileTextarea,
+.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea,
+.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
 @supports (selector(:has(*))) {
   .container:has([aria-expanded='true']) .content {
     border-color: color-mix(
@@ -253,7 +274,8 @@
   }
 }
 
-.container[data-image-drag-active] .content {
+.container[data-image-drag-active] .content,
+.container[data-session-drag-active] .content {
   border-color: var(--primary);
   background: color-mix(
     in srgb,
@@ -1439,19 +1461,6 @@
   min-height: 0;
 }
 
-.shellPrefix {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  padding-top: 1px;
-  color: var(--chat-editor-accent-color);
-  font-family: var(--font-mono);
-  font-size: var(--web-shell-text-base, 14px);
-  font-weight: 600;
-  line-height: var(--web-shell-leading-body, 1.6);
-  user-select: none;
-  pointer-events: none;
-}
-
 .editorArea .cm-content {
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
@@ -2004,7 +2013,7 @@
 .editorShell
   .toolbarRight
   [data-web-shell-simple-voice]
-  button:has(> svg):not(:disabled):hover {
+  button[data-web-shell-voice-icon-btn]:not(:disabled):hover {
   background: radial-gradient(closest-side, var(--secondary) 99%, transparent)
     center / 32px 32px no-repeat;
 }
@@ -2037,8 +2046,178 @@
 
 .dropdownSearch {
   position: relative;
-  flex: none;
+  flex: 1 1 auto;
+  min-width: 0;
   margin-bottom: 8px;
+}
+
+.dropdownSearchRow {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dropdownSearchRow .dropdownSearch {
+  margin-bottom: 0;
+}
+
+.modelHealthSortBar {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  margin-bottom: 2px;
+}
+
+.modelHealthSortBtn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.modelHealthSortBtn:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.modelHealthSortBtnActive {
+  border-color: color-mix(in oklab, var(--primary) 45%, var(--border));
+  background: color-mix(in oklab, var(--primary) 10%, transparent);
+  color: var(--foreground);
+}
+
+.modelHealthSortBtnTouch {
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.modelHealthMeta {
+  display: flex;
+  flex: none;
+  max-width: 76px;
+  justify-content: center;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.modelHealthMetaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelHealthMetaBaseline {
+  opacity: 0.78;
+}
+
+.modelHealthDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+
+.modelHealthDotBaseline {
+  background: transparent;
+  border: 1.5px solid var(--muted-foreground);
+}
+
+.modelHealthDotHealthy {
+  background: var(--success-color, #22c55e);
+}
+
+.modelHealthDotDegraded {
+  background: var(--warning-color, #f59e0b);
+}
+
+.modelHealthDotUnhealthy {
+  background: var(--error-color, #ef4444);
+}
+
+.dropdownCheck .dropdownItem:has(.modelHealthMeta) .dropdownItemLabel,
+.mobileHealthRow .dropdownItem .dropdownItemLabel {
+  white-space: nowrap;
+}
+
+.dropdownItem:has(.modelHealthMeta) .dropdownItemNameRow,
+.mobileHealthRow .dropdownItemNameRow {
+  flex-wrap: nowrap;
+}
+
+.mobileHealthRow {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.mobileHealthDetail {
+  grid-column: 1 / -1;
+  padding: 6px 10px;
+  font-size: var(--web-shell-text-xs, 12px);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  background: var(--muted);
+  border-radius: 6px;
+}
+
+:global(
+  [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+      [data-web-shell-compact-overlay]
+    )
+):has(.modelHealthMeta) {
+  width: min(
+    420px,
+    var(--radix-popover-content-available-width, 420px),
+    calc(100vw - 16px)
+  );
+  min-width: 0;
+}
+
+:global(
+    [data-web-shell-toolbar-popover][data-web-shell-model-picker]:not(
+        [data-web-shell-compact-overlay]
+      )
+  )
+  .dropdownCheck:has(.modelHealthMeta) {
+  max-height: min(
+    480px,
+    60dvh,
+    var(--radix-popover-content-available-height, 480px)
+  );
+}
+
+.modelTriggerHealthDot {
+  position: absolute;
+  top: 3px;
+  inset-inline-end: 3px;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  pointer-events: none;
 }
 
 .dropdownSearch > svg {
@@ -2348,33 +2527,39 @@
 .hoverCardReasoningHeader {
   color: var(--muted-foreground);
   font-size: var(--web-shell-text-xs, 12px);
-  line-height: 16px;
+  line-height: 1.33333;
 }
 
 .hoverCardEffortRow {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 18px;
+  column-gap: 4px;
+  row-gap: 6px;
+  margin-inline: -6px;
 }
 
 .hoverCardEffortOption {
   display: inline-flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 2px 0;
+  gap: 3px;
+  padding: 3px 6px 2px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
   font-size: var(--web-shell-text-sm, 13px);
   font-weight: 400;
-  line-height: 18px;
+  line-height: 1.38462;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
 .hoverCardEffortOption:hover:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
   color: var(--foreground);
 }
 
@@ -2572,7 +2757,8 @@
   :global([data-web-shell-model-sheet]) [data-web-shell-effort-range],
   :global([data-web-shell-model-sheet]) .effortStopBtn,
   :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-retry],
-  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done] {
+  :global([data-web-shell-model-sheet]) [data-web-shell-model-sheet-done],
+  :global([data-web-shell-model-sheet]) .mobileHealthRow > button {
     min-width: 44px;
     min-height: 44px;
   }
@@ -2858,32 +3044,6 @@
   height: 18px;
 }
 
-.contextUsageBtn {
-  flex-shrink: 0;
-  gap: 5px;
-  padding: 0 6px;
-}
-
-.contextUsagePercentage {
-  display: none;
-  font-size: var(--web-shell-text-xs, 12px);
-  font-weight: 500;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.contextUsagePercentage[data-level='normal'] {
-  color: var(--chat-editor-text-secondary);
-}
-
-.contextUsagePercentage[data-level='warning'] {
-  color: var(--warning-color);
-}
-
-.contextUsagePercentage[data-level='error'] {
-  color: var(--error-color);
-}
-
 .contextTooltip {
   --muted-foreground: var(--chat-editor-text-secondary);
   --destructive: var(--error-color);
@@ -2922,6 +3082,7 @@
   display: block;
   height: 100%;
   background: var(--agent-blue-500);
+  transition: width 0.25s ease;
 }
 
 .contextTooltipMeter > span[data-level='warning'] {
@@ -2955,33 +3116,8 @@
   border-top: 1px solid var(--border);
 }
 
-@supports (container-type: inline-size) {
-  @container (min-width: 521px) {
-    .contextUsagePercentage {
-      display: inline;
-    }
-  }
-}
-
-.contextRingTrack {
-  stroke: var(--border);
-}
-
-.contextRingValue {
-  stroke: var(--agent-blue-500);
-  transition: stroke-dashoffset 0.25s ease;
-}
-
-.contextRingValueWarning {
-  stroke: var(--warning-color);
-}
-
-.contextRingValueError {
-  stroke: var(--error-color);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .contextRingValue {
+  .contextTooltipMeter > span {
     transition: none;
   }
 }
@@ -3270,6 +3406,42 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.imagePreviewTrigger {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.imagePreviewTrigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.draftImagePreview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+}
+
+.draftImagePreview img {
+  width: 100%;
+  height: clamp(
+    40px,
+    calc((100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px)) * 0.28),
+    320px
+  );
+  object-fit: contain;
 }
 
 .imageUploadStatus {
@@ -3785,26 +3957,26 @@
 }
 
 .welcome
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow) {
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true'] {
   order: 1;
   margin-block: 0 -4px;
 }
 
 .welcome
-  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .content:not([data-mobile-editing-active='true'])
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true']
   .mobileEditingKeys
   > button,
 .welcome
-  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .content:not([data-mobile-editing-active='true'])
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true']
   .mobileKeyboardPlaceholder {
   display: none;
 }
 
 .welcome
-  .content:not(:has(textarea:focus, .mobileEditingKeys:focus-within))
-  .mobileEditingActions[data-mobile-layout='medium']:has(.mobileContextRow)
+  .content:not([data-mobile-editing-active='true'])
+  .mobileEditingActions[data-mobile-layout='medium'][data-has-context-row='true']
   [data-web-shell-git-branch-label] {
   display: block;
   max-width: 112px;
@@ -3812,14 +3984,14 @@
 }
 
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']
   [data-slot='select-value'] {
   display: none;
 }
 
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']:has(
     [data-web-shell-git-branch] + button
   ) {
@@ -3828,13 +4000,13 @@
 }
 
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']:has(
     [data-web-shell-git-branch] + button
   )
   .mobileEditingKeys,
 .welcome
-  .content:has(textarea:focus, .mobileEditingKeys:focus-within)
+  .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']:has(
     [data-web-shell-git-branch] + button
   )
@@ -3859,7 +4031,7 @@
 .welcome
   .content:not(:focus-within)
   .mobileEditingActions[data-mobile-layout='narrow']:not(
-    :has([data-web-shell-mobile-collapse-composer])
+    [data-has-collapse-composer='true']
   ) {
   display: none;
 }
@@ -3875,17 +4047,8 @@
 }
 
 @container (min-width: 330px) {
-  .welcome
-    .toolbar:not(
-      :has(
-        .toolbarRight button:not(.sendBtn),
-        .planControl,
-        .planChip,
-        .toolbarStart,
-        .toolbarEnd,
-        .toolbarRightCustom
-      )
-    )
+  .editorShell[data-web-shell-mobile-composer].welcome
+    .toolbar
     > .mobileControlsRow {
     order: 0;
     flex: 1 1 0;
@@ -3897,6 +4060,33 @@
 
     & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
       display: none;
+    }
+  }
+
+  .editorShell[data-web-shell-mobile-composer].welcome
+    .toolbar:has(
+      .toolbarRight button:not(.sendBtn),
+      .planControl,
+      .planChip,
+      .toolbarStart,
+      .toolbarEnd,
+      .toolbarRightCustom
+    )
+    > .mobileControlsRow {
+    order: -1;
+    flex: 0 1 100%;
+
+    & .toolBtn:not(.toolBtnCompact) {
+      padding-inline: 8px;
+      gap: 4px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) {
+      padding-inline: 6px;
+    }
+
+    & .modelToolBtn:not(.toolBtnCompact) .toolBtnModelIcon {
+      display: inline-flex;
     }
   }
 }
@@ -3976,10 +4166,6 @@
   justify-content: center;
 }
 
-.editorShell[data-web-shell-mobile-composer] .contextUsageBtn {
-  padding: 0;
-}
-
 .mobileEditingActions,
 .mobileContextRow,
 .mobileExpandedHeader {
@@ -3995,7 +4181,7 @@
   margin-top: -6px;
 }
 
-.mobileEditingActions:has(.mobileContextRow) {
+.mobileEditingActions[data-has-context-row='true'] {
   gap: 4px;
   margin-top: -4px;
 }
@@ -4026,13 +4212,16 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .mobileContextRow
-  > :has([data-web-shell-git-branch]) {
+  > [data-web-shell-git-branch-wrap],
+.editorShell[data-web-shell-mobile-composer]
+  .mobileContextRow
+  > [data-web-shell-git-branch] {
   min-width: 44px;
 }
 
 .mobileEditingActions[data-mobile-layout='medium']
   .mobileContextRow
-  > :has([data-web-shell-git-branch]),
+  > [data-web-shell-git-branch-wrap],
 .mobileEditingActions[data-mobile-layout='medium']
   .mobileContextRow
   > [data-web-shell-git-branch] {
@@ -4043,7 +4232,7 @@
 /* Host Git can shrink, but the built-in wrapper must fit its 44px chip. */
 .mobileEditingActions[data-mobile-layout='medium']
   .mobileContextRow
-  > :has([data-web-shell-git-branch-label]) {
+  > [data-web-shell-git-branch-builtin] {
   flex: 0 0 auto;
 }
 
@@ -4072,7 +4261,7 @@
   gap: 2px;
 }
 
-.mobileEditingActions:has(.mobileContextRow) .mobileEditingKeys {
+.mobileEditingActions[data-has-context-row='true'] .mobileEditingKeys {
   flex: 0 1 auto;
   min-height: 44px;
 }
@@ -4086,7 +4275,7 @@
   margin-inline-start: auto;
 }
 
-.mobileEditingActions:has(.mobileContextRow) .mobileEditingTail {
+.mobileEditingActions[data-has-context-row='true'] .mobileEditingTail {
   margin-inline-start: 2px;
 }
 
@@ -4150,7 +4339,7 @@
 
 .editorShell[data-web-shell-mobile-composer]
   .contextRow
-  .workspaceSelectTrigger:has(+ *) {
+  .workspaceSelectTriggerPaired {
   max-width: 58%;
 }
 
@@ -4230,7 +4419,7 @@
 
 @container (min-width: 270px) {
   .editorShell
-    .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) {
+    .mobileEditingActions[data-idle='true']:not([data-focus-visible='true']) {
     align-self: flex-end;
     position: relative;
     margin: -5px 0 -39px;
@@ -4262,16 +4451,21 @@
 
     & ~ .inputRow .editorArea {
       margin-inline-end: 88px;
-
-      & .mobileTextarea::placeholder {
-        white-space: nowrap;
-        text-overflow: ellipsis;
-      }
     }
 
-    &:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea {
+    &[data-has-collapse-composer='true'] ~ .inputRow .editorArea {
       margin-inline-end: 132px;
     }
+  }
+
+  /* Keep the placeholder rule out of nested selectors and free of `:has()`. */
+  .editorShell
+    .mobileEditingActions[data-idle='true']:not([data-focus-visible='true'])
+    ~ .inputRow
+    .editorArea
+    .mobileTextarea::placeholder {
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
 }
 

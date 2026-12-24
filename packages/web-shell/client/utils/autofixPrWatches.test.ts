@@ -14,12 +14,14 @@ import {
   getWatchActiveStatus,
   indexAutofixPrWatches,
   isPrOpenForAutofix,
+  isRecoverableAutofixWatchHealth,
   isValidAutofixPrWatchInterval,
   isWatchActivePhase,
   nonEmptyCwd,
   normalizePrUrlKey,
   parseAutofixPrInput,
   parseAutofixPrTick,
+  resolveConfirmedNativeWatchOwnerCwd,
   resolveSessionAutofixPrAction,
   resumeCommand,
   stopCommand,
@@ -139,6 +141,13 @@ describe('watchPhase', () => {
     );
     expect(watchPhase(watch())).toBe('watching');
     expect(watchPhase(watch({ checkedRecently: false }))).toBe('idle');
+    // Under the health protocol, fixing never degrades to abandonedFix without
+    // a file marker, paused never maps to abandonedFix, and watch:null stays unscheduled.
+    expect(watchPhase(watch({ health: 'fixing', fix: null }))).toBe('fixing');
+    expect(
+      watchPhase(watch({ health: 'paused', fix: { ...fix, fresh: false } })),
+    ).toBe('idle');
+    expect(watchPhase(watch({ watch: null }))).toBe('unscheduled');
   });
 });
 
@@ -1026,5 +1035,123 @@ describe('indexAutofixPrWatches and helpers', () => {
         canStartInWorkspace: true,
       }),
     ).toMatchObject({ kind: 'open', entry: { watch: activeA } });
+  });
+
+  it('gates health resume on task, identity, and fleet pause and never marks paused health overdue', () => {
+    const url = 'https://github.com/o/r/pull/12';
+    const stalled = watch({
+      session: 'sess-own',
+      health: 'stalled',
+      checkedRecently: false,
+    });
+    const resolve = (
+      target: DaemonAutofixPrWatch,
+      fleetPaused = false,
+      nativeOwnerCwd?: string,
+    ) => {
+      const list = { available: true, watches: [target] };
+      return resolveSessionAutofixPrAction({
+        prUrl: url,
+        prState: 'open',
+        sessionId: 'sess-own',
+        sessionWorkspaceCwd: '/repo',
+        watchIndex: indexAutofixPrWatches(new Map([['', list]])),
+        sessionWatchList: list,
+        watchStateReady: true,
+        canStartInWorkspace: true,
+        fleetPaused,
+        resolveNativeWatchOwnerCwd: nativeOwnerCwd
+          ? () => nativeOwnerCwd
+          : undefined,
+      });
+    };
+    expect(resolve(stalled)).toMatchObject({
+      kind: 'resume',
+      prompt: '/autofix-pr resume 12',
+    });
+    expect(
+      resolve(
+        watch({
+          ...stalled,
+          watch: { every: 2, reply: true, instructions: '' },
+        }),
+      ),
+    ).toBeNull();
+    expect(resolve({ ...stalled, host: 'other.example' })).toBeNull();
+    expect(resolve({ ...stalled, pr: 99 })).toBeNull();
+    expect(resolve(stalled, true)).toBeNull();
+    expect(resolve({ ...stalled, health: 'paused' })).toBeNull();
+    expect(resolve({ ...stalled, health: 'completed' })).toBeNull();
+    const nativeStalled = { ...stalled, nativeWorkspaceId: 'ws-native' };
+    expect(resolve(nativeStalled)).toBeNull();
+    expect(resolve(nativeStalled, false, '/repo')).toMatchObject({
+      kind: 'resume',
+    });
+    expect(resolve(nativeStalled, false, '/elsewhere')).toBeNull();
+    expect(
+      resolve({
+        ...stalled,
+        health: 'degraded',
+        fix: { attempt: null, startedAt: null, fresh: false },
+      }),
+    ).toMatchObject({ kind: 'resume' });
+
+    for (const health of ['paused', 'stalled', 'degraded'] as const) {
+      const paused = watch({ health, checkedRecently: false });
+      const list = { available: true, watches: [paused] };
+      expect(getWatchActiveStatus(paused)).toBeNull();
+      expect(
+        summarizeSessionPrWatchStatus(
+          indexAutofixPrWatches(new Map([['', list]])),
+          [{ url, state: 'open' }],
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it('confirms native ownership independently of per-listing derived health', () => {
+    const owner = watch({
+      session: 'sess-own',
+      nativeWorkspaceId: 'ws-native',
+      health: 'stalled',
+    });
+    const aggregate = watch({
+      ...owner,
+      health: 'watching',
+    });
+    const ownList = {
+      available: true,
+      root: '/clone',
+      watches: [aggregate],
+    };
+    const workspaces = [
+      { id: 'ws-native', cwd: '/clone', trusted: true, primary: true },
+    ];
+    const keyForWorkspaceId = () => '';
+    expect(
+      resolveConfirmedNativeWatchOwnerCwd(
+        owner,
+        '/clone',
+        new Map([['', ownList]]),
+        workspaces,
+        keyForWorkspaceId,
+      ),
+    ).toBe('/clone');
+    expect(
+      resolveConfirmedNativeWatchOwnerCwd(
+        {
+          ...owner,
+          watch: { ...owner.watch!, task: 'ffffffffffff' },
+        },
+        '/clone',
+        new Map([['', ownList]]),
+        workspaces,
+        keyForWorkspaceId,
+      ),
+    ).toBeUndefined();
+    expect(isRecoverableAutofixWatchHealth('stalled')).toBe(true);
+    expect(isRecoverableAutofixWatchHealth('degraded')).toBe(true);
+    expect(isRecoverableAutofixWatchHealth('paused')).toBe(false);
+    expect(isRecoverableAutofixWatchHealth(undefined)).toBe(false);
   });
 });

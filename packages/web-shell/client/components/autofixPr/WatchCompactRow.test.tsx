@@ -8,7 +8,10 @@
 import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonPrWatchDiagnosticEntry,
+} from '../../daemon/workspace/types';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import {
@@ -406,5 +409,207 @@ describe('WatchCompactRow', () => {
     expect(toggleButton()?.getAttribute('aria-label')).toBe('展开 o/r#12');
     await click(toggleButton());
     expect(toggleButton()?.getAttribute('aria-label')).toBe('收起 o/r#12');
+  });
+
+  it('shows a diagnostic badge and expanded diagnostic details only for abnormal watches', async () => {
+    const diagnostic: DaemonPrWatchDiagnosticEntry = {
+      key: 'github.com/o/r#12',
+      observedAt: '2026-01-01T00:00:00.000Z',
+      eval: {
+        awaitingBaseline: 'checks',
+        checksPending: true,
+        checksAwaitedSince: '2026-01-01T00:00:00.000Z',
+      },
+      ended: false,
+      pendingCount: 1,
+      pendingKinds: ['checks_passed'],
+    };
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow()}
+        watchDiagnostic={diagnostic}
+      />,
+    );
+    expect(
+      container
+        ?.querySelector('[data-testid="watch-diagnostic-badge"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('Pending watch events: 1');
+    expect(
+      container?.querySelector('[data-testid="watch-diagnostic-details"]'),
+    ).toBeNull();
+    await click(toggleButton());
+    expect(details()?.textContent).toContain('github.com/o/r#12');
+    expect(details()?.textContent).toContain('checks not confirmed');
+    expect(details()?.textContent).toContain('1 pending: checks_passed');
+
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow()}
+        watchDiagnostic={{
+          ...diagnostic,
+          pendingCount: 0,
+          eval: { checksPending: false },
+        }}
+      />,
+    );
+    expect(
+      container?.querySelector('[data-testid="watch-diagnostic-badge"]'),
+    ).toBeNull();
+  });
+
+  it('renders health labels/data-phase on collapsed watch and catalog rows with terminal precedence', async () => {
+    const cases: Array<
+      [
+        NonNullable<DaemonAutofixPrWatch['health']>,
+        string,
+        string,
+        'merged' | null,
+      ]
+    > = [
+      ['initializing', 'First round', 'initializing', null],
+      ['stalled', 'Interrupted', 'stalled', null],
+      ['degraded', 'Degraded', 'degraded', null],
+      ['paused', 'Paused', 'paused', null],
+      ['needs_human', 'Needs your decision', 'needs_human', null],
+      ['completed', 'Completed', 'completed', null],
+      ['completed', 'PR merged — the watch can be stopped', 'merged', 'merged'],
+    ];
+    for (const [health, label, phase, stopped] of cases) {
+      const base = makeWatchRow();
+      await render(
+        <WatchCompactRow
+          kind="watch"
+          row={{ ...base, watch: { ...base.watch, health, stopped } }}
+        />,
+      );
+      const chip = row()?.querySelector<HTMLElement>('[data-phase]');
+      expect([chip?.dataset['phase'], chip?.textContent]).toEqual([
+        phase,
+        label,
+      ]);
+    }
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={{
+          ...makeCatalogItem(),
+          bucket: 'needs_human',
+          needsHumanCount: 0,
+          watchEntry: {
+            watch: { ...makeWatchRow().watch, health: 'stalled' },
+            phase: 'idle',
+            idleCheckedOnce: true,
+            needsHumanCount: 0,
+          },
+        }}
+      />,
+    );
+    expect(row()?.textContent).toContain('Interrupted');
+  });
+
+  it('renders optional quickAction slot on the collapsed row without expanding', async () => {
+    const onQuick = vi.fn();
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({ bucket: 'ready_to_merge' })}
+        quickAction={
+          <button
+            type="button"
+            data-testid="custom-quick-merge"
+            onClick={onQuick}
+          >
+            Merge
+          </button>
+        }
+      />,
+    );
+    expect(details()).toBeNull();
+    const btn = container?.querySelector<HTMLButtonElement>(
+      '[data-testid="custom-quick-merge"]',
+    );
+    await click(btn ?? null);
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(details()).toBeNull();
+  });
+
+  it('includes Verification failed text in collapsed catalog-only activity meta when hasFailingVerification is set', async () => {
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({
+          bucket: 'needs_human',
+          hasFailingVerification: true,
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            checks: 'passing',
+            reviewDecision: 'approved',
+          },
+        })}
+      />,
+    );
+    // Collapsed row has no expanded WatchFleetPrBadges, so text must come from activityParts meta.
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+  });
+
+  it('shows Verification failed in collapsed meta for watch and link-only rows with current-head failure', async () => {
+    const head = 'a'.repeat(40);
+    const observedAt = '2026-12-19T00:00:00Z';
+    const verification = {
+      status: 'failed' as const,
+      headSha: head.slice(0, 7),
+      updatedAt: observedAt,
+    };
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow({
+          watch: makeWatch({ headSha: head }),
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            reviewDecision: 'approved',
+            verification: {
+              ...verification,
+              headSha: verification.headSha.toUpperCase(),
+            },
+          },
+        })}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+
+    const baseLink = makeLinkGroup().links[0]!;
+    const group: WatchCompactRowLinkGroup = {
+      ...makeLinkGroup(),
+      links: [
+        {
+          ...baseLink,
+          role: 'fix',
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            mergeable: 'mergeable',
+            verification,
+          },
+        },
+      ],
+    };
+    await render(
+      <WatchCompactRow
+        kind="link-only"
+        group={group}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
   });
 });

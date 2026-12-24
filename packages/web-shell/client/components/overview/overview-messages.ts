@@ -5,12 +5,21 @@
  */
 
 import { arPlural, plural, ruPlural } from '../../utils/plural.js';
+import {
+  OVERVIEW_PR_BATCH_MESSAGES_AR,
+  OVERVIEW_PR_BATCH_MESSAGES_EN,
+  OVERVIEW_PR_BATCH_MESSAGES_JA,
+  OVERVIEW_PR_BATCH_MESSAGES_RU,
+  OVERVIEW_PR_BATCH_MESSAGES_ZH,
+  OVERVIEW_PR_BATCH_MESSAGES_ZH_TW,
+} from './overview-pr-batch-messages.js';
 
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
 export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_EN,
   'sessionsOverview.modelColumn': 'Model',
   'sessionsOverview.selectGroup': 'Select group',
   'sessionsOverview.model.all': 'All models',
@@ -45,6 +54,68 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': 'Waiting for input',
   'sessionsOverview.view.sessions': 'Sessions',
   'sessionsOverview.view.subSessions': 'SubSessions',
+  'sessionsOverview.view.supervisor': 'AI triage',
+  'supervisor.workspace': 'Choose a trusted workspace',
+  'supervisor.unavailable':
+    'No trusted sessions available. Check filters or refresh.',
+  'supervisor.model': 'Choose a model',
+  'supervisor.modelUnavailable': 'Saved model unavailable. Choose again.',
+  'supervisor.noModels':
+    'No models available. Check the workspace and try again.',
+  'supervisor.loading': 'Loading…',
+  'supervisor.notice':
+    'Select up to 100 sessions in batches of 24. Triage sends identifiers, PR signals and bounded excerpts of goals and last replies to the selected model. Triage cannot use tools.',
+  'supervisor.coverage':
+    'Eligible sessions in loaded results only (other pages excluded)',
+  'supervisor.recent': 'Last 24 hours',
+  'supervisor.idle': 'Idle',
+  'supervisor.openPr': 'Open PR',
+  'supervisor.clear': 'Clear selection',
+  'supervisor.progress': 'Processed successfully',
+  'supervisor.cancelled': 'Cancelled · Unfinished',
+  'supervisor.cancel': 'Cancel triage',
+  'supervisor.retry': 'Retry failed only',
+  'supervisor.incompatible':
+    'Round mismatch. Update the SDK and daemon or select up to 24 sessions.',
+  'supervisor.run': 'Run triage',
+  'supervisor.failure':
+    'Triage failed. Check model and daemon support, then retry.',
+  'supervisor.decision': 'Needs your decision',
+  'supervisor.followup': 'Suggested follow-up',
+  'supervisor.waiting': 'Waiting',
+  'supervisor.running': 'Running',
+  'supervisor.completed': 'Completed',
+  'supervisor.unknown': 'Unknown',
+  'supervisor.excerpted': 'Based on excerpts · View original session',
+  'supervisor.diagnostic.insufficient': 'Insufficient evidence',
+  'supervisor.diagnostic.uncertain': 'Model uncertain',
+  'supervisor.diagnostic.rateLimited': 'Rate limited. Retry later.',
+  'supervisor.diagnostic.timeout': 'Request timed out',
+  'supervisor.diagnostic.unavailable': 'Service unavailable',
+  'supervisor.diagnostic.invalid': 'Invalid model response',
+  'supervisor.stale': 'Stale evidence',
+  'supervisor.uncovered': 'Not covered',
+  'supervisor.identityId': 'ID',
+  'supervisor.followUp.pending': 'Checking…',
+  'supervisor.followUp.sent': 'Sent',
+  'supervisor.followUp.stale': 'Out of date',
+  'supervisor.followUp.busy': 'Busy',
+  'supervisor.followUp.watched': 'Already watched',
+  'supervisor.followUp.unavailable': 'Recheck unavailable',
+  'supervisor.followUp.failed': 'Failed',
+  'supervisor.followUp.unknown': 'Delivery unknown',
+  'supervisor.followUp.blocker':
+    'Describe the current blocker and what input you need. Do not make changes.',
+  'supervisor.followUp.delivery':
+    'List what was delivered and what remains against the original goal. Do not make changes.',
+  'supervisor.followUp.warning':
+    'Follow-up uses the original session’s tool permissions and is not read-only.',
+  'supervisor.followUp.suggestion': 'Suggestion: ',
+  'supervisor.followUp.useSuggestion': 'Use suggestion',
+  'supervisor.followUp.instruction': 'Instruction for the sessions above',
+  'supervisor.followUp.cancel': 'Cancel',
+  'supervisor.followUp.confirm': 'Confirm recheck and follow-up',
+  'supervisor.followUp.preview': 'Preview follow-up for selected sessions',
   'sessionsOverview.view.switchLabel': 'Session view',
   'sessionsOverview.subSessions.listLabel':
     'Sub-sessions grouped by workspace and parent',
@@ -241,6 +312,11 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Side panel',
   'sessionsOverview.sidePanelToggleHint':
     'Open clicked sessions in a side panel without leaving the overview',
+  'sessionsOverview.viewMode': 'Session view mode',
+  'sessionsOverview.viewList': 'List',
+  'sessionsOverview.viewCards': 'Monitor cards',
+  'sessionsOverview.viewCardsManagedHint':
+    'Monitor cards show local sessions only and are unavailable in Managed-only view.',
   'sessionsOverview.sidePaneRegion': 'Session side panel',
   'sessionsOverview.sidePaneBack': 'Back to overview',
   'sessionsOverview.sidePaneClose': 'Close side panel',
@@ -370,8 +446,448 @@ export const OVERVIEW_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.mobile.loadedProgress': (v) =>
     `Showing ${v?.['count'] ?? 0} of ${v?.['total'] ?? 0}`,
 };
+export const OVERVIEW_MESSAGES_JA: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_JA,
+  'sessionsOverview.modelColumn': 'モデル',
+  'sessionsOverview.selectGroup': 'グループを選択',
+  'sessionsOverview.model.all': 'すべてのモデル',
+  'sessionsOverview.model.channels': 'すべてのチャンネル',
+  'sessionsOverview.model.refresh': 'モデルを更新',
+  'sessionsOverview.model.loading': 'モデルを読み込み中…',
+  'sessionsOverview.model.switch': 'モデルを切り替え',
+  'sessionsOverview.model.hint':
+    '準備完了のセッションのみ切り替わります。デフォルトモデルは変更されません。プロンプトは送信されません。',
+  'sessionsOverview.model.target': '対象のモデルとチャネル',
+  'sessionsOverview.model.choose': 'ターゲットを選択',
+  'sessionsOverview.model.unknown': '不明',
+  'sessionsOverview.model.apply': '適用',
+  'sessionsOverview.model.retry': '再試行に失敗しました',
+  'sessionsOverview.model.running': '切り替え中…',
+  'sessionsOverview.model.ready': '準備完了',
+  'sessionsOverview.model.busy': 'スキップ: 使用中',
+  'sessionsOverview.model.offline': 'スキップ: オフライン',
+  'sessionsOverview.model.unsupported': 'スキップ: 非対応',
+  'sessionsOverview.model.unavailable': 'スキップ: 利用不可',
+  'sessionsOverview.model.unchanged': '選択済み',
+  'sessionsOverview.model.failed': '失敗',
+  'sessionsOverview.model.pending': '未確認',
+  'sessionsOverview.model.applied': '適用済み',
+  'sessionsOverview.model.changed':
+    'スキップ: セッションが使用中または変更済み',
+  'sessionsOverview.status.error': 'エラー',
+  'sessionsOverview.status.retrying': '再試行中',
+  'sessionsOverview.filter.error': 'エラー',
+  'sessionsOverview.filter.background': 'バックグラウンド',
+  'sessionsOverview.filter.prAttention': 'PR に対応が必要です',
+  'sessionsOverview.filter.prMerged': 'PR マージ済み',
+  'sessionsOverview.filter.waiting': '入力を待機中',
+  'sessionsOverview.view.sessions': 'セッション',
+  'sessionsOverview.view.subSessions': 'サブセッション',
+  'sessionsOverview.view.supervisor': 'AI トリアージ',
+  'supervisor.workspace': '信頼済みワークスペースを選択',
+  'supervisor.unavailable':
+    '利用可能な信頼済みセッションがありません。フィルターを確認するか、更新してください。',
+  'supervisor.model': 'モデルを選択',
+  'supervisor.modelUnavailable':
+    '保存されたモデルは利用できません。再度選択してください。',
+  'supervisor.noModels':
+    '利用可能なモデルがありません。ワークスペースを確認して再試行してください。',
+  'supervisor.loading': '読み込み中…',
+  'supervisor.notice':
+    '24 件ずつのバッチで最大 100 件のセッションを選択します。トリアージでは、識別子、PR シグナル、目標と最後の返信の抜粋 (制限付き) を選択したモデルに送信します。トリアージはツールを使用できません。',
+  'supervisor.coverage':
+    '読み込み済みの結果内の対象セッションのみ（他のページは除外）',
+  'supervisor.recent': '過去 24 時間',
+  'supervisor.idle': 'アイドル',
+  'supervisor.openPr': 'PR を開く',
+  'supervisor.clear': '選択をクリア',
+  'supervisor.progress': '正常に処理されました',
+  'supervisor.cancelled': 'キャンセル済み · 未完了',
+  'supervisor.cancel': 'トリアージをキャンセル',
+  'supervisor.retry': '失敗のみ再試行',
+  'supervisor.incompatible':
+    'ラウンドが一致しません。SDK とデーモンを更新するか、最大 24 件のセッションを選択してください。',
+  'supervisor.run': 'トリアージを実行',
+  'supervisor.failure':
+    'トリアージに失敗しました。モデルとデーモンの対応状況を確認して、再試行してください。',
+  'supervisor.decision': 'あなたの判断が必要',
+  'supervisor.followup': 'フォローアップの提案',
+  'supervisor.waiting': '待機中',
+  'supervisor.running': '実行中',
+  'supervisor.completed': '完了済み',
+  'supervisor.unknown': '不明',
+  'supervisor.excerpted': '抜粋に基づく · 元のセッションを表示',
+  'supervisor.diagnostic.insufficient': '証拠が不十分',
+  'supervisor.diagnostic.uncertain': 'モデル不明',
+  'supervisor.diagnostic.rateLimited':
+    'レート制限中です。後で再試行してください。',
+  'supervisor.diagnostic.timeout': 'リクエストがタイムアウトしました',
+  'supervisor.diagnostic.unavailable': 'サービスを利用できません',
+  'supervisor.diagnostic.invalid': 'モデルの応答が不正です',
+  'supervisor.stale': '古いエビデンス',
+  'supervisor.uncovered': '対象外',
+  'supervisor.identityId': '識別子',
+  'supervisor.followUp.pending': '確認中…',
+  'supervisor.followUp.sent': '送信済み',
+  'supervisor.followUp.stale': '最新ではありません',
+  'supervisor.followUp.busy': 'ビジー',
+  'supervisor.followUp.watched': 'ウォッチ済み',
+  'supervisor.followUp.unavailable': '再チェック不可',
+  'supervisor.followUp.failed': '失敗',
+  'supervisor.followUp.unknown': '配信不明',
+  'supervisor.followUp.blocker':
+    '現在のブロッカーと必要な入力を説明してください。変更は行わないでください。',
+  'supervisor.followUp.delivery':
+    '元の目標に対して、完了した項目と残っている項目を列挙してください。変更は行わないでください。',
+  'supervisor.followUp.warning':
+    'フォローアップは元のセッションのツール権限を使用するため、読み取り専用ではありません。',
+  'supervisor.followUp.suggestion': '提案: ',
+  'supervisor.followUp.useSuggestion': '提案を使用',
+  'supervisor.followUp.instruction': '上記のセッションへの指示',
+  'supervisor.followUp.cancel': 'キャンセル',
+  'supervisor.followUp.confirm': '再チェックとフォローアップの確認',
+  'supervisor.followUp.preview':
+    '選択したセッションのフォローアップをプレビュー',
+  'sessionsOverview.view.switchLabel': 'セッションビュー',
+  'sessionsOverview.subSessions.listLabel':
+    'ワークスペースと親ごとにグループ化したサブセッション',
+  'sessionsOverview.subSessions.parentUnknown': '不明な親セッション',
+  'sessionsOverview.subSessions.parentAmbiguous':
+    '親が複数のワークスペースのセッションに一致します',
+  'sessionsOverview.subSessions.parentMissing':
+    '親セッションが読み込み済みのカタログにありません',
+  'sessionsOverview.subSessions.parentWorkspaceNote': (v) =>
+    `親の場所: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.subSessions.sessionLabel': 'セッション',
+  'sessionsOverview.subSessions.taskLabel': 'タスク',
+  'sessionsOverview.subSessions.unknown': '不明',
+  'sessionsOverview.subSessions.taskUnknownWithReason': (v) =>
+    `不明 (${v?.['details'] ?? ''})`,
+  'sessionsOverview.subSessions.reason.unsupported':
+    'このデーモンでは報告されません',
+  'sessionsOverview.subSessions.reason.loading': 'タスクステータスを要求中',
+  'sessionsOverview.subSessions.reason.budget': 'タスクチェックの予算外',
+  'sessionsOverview.subSessions.reason.unavailable':
+    'タスクの参照は利用できません',
+  'sessionsOverview.subSessions.reason.notRecorded': 'タスク記録なし',
+  'sessionsOverview.subSessions.reason.ambiguousParent':
+    '親ワークスペースが曖昧です',
+  'sessionsOverview.subSessions.reason.contactLost': '通信が途切れました',
+  'sessionsOverview.subSessions.tracking.noProgress': '進捗はまだありません',
+  'sessionsOverview.subSessions.tracking.lostContact':
+    'タスクストリームに再接続中',
+  'sessionsOverview.subSessions.unsupportedNotice':
+    'このデーモンはサブセッションのタスクステータスを報告しません。セッションのアクティビティは表示されますが、タスクの配信状況は不明です。',
+  'sessionsOverview.subSessions.unavailableNotice': (v) =>
+    `タスクの取得に失敗しました: ${v?.['count'] ?? 0} 件の親セッション。これらのタスクの配信状況は不明として表示されます。`,
+  'sessionsOverview.subSessions.budgetNotice': (v) =>
+    `${v?.['count'] ?? 0} 件の親セッションはタスク確認の予算外でした。これらのタスクの配信状況は不明として表示されます。`,
+  'sessionsOverview.subSessions.scanBudgetNotice': (v) =>
+    `${v?.['count'] ?? 0} 件のアクティブな親セッションは、サブセッションのタスクについてスキャンされませんでした。`,
+  'sessionsOverview.subSessions.loading': 'サブセッションを読み込み中…',
+  'sessionsOverview.subSessions.empty':
+    '現在のワークスペーススコープにサブセッションは見つかりません。',
+  'sessionsOverview.subSessions.noMatches':
+    '現在のフィルターに一致するサブセッションはありません。',
+  'sessionsOverview.subSessions.resetFilter': 'フィルターをリセット',
+  'sessionsOverview.subSessions.openInPanel': 'サイドパネルで開く',
+  'sessionsOverview.subSessions.openUnavailable':
+    'このセッションはここから開くことができません。',
+  'sessionsOverview.subSessions.selectRow': (v) => `選択 ${v?.['name'] ?? ''}`,
+  'sessionsOverview.subSessions.selectAll':
+    '表示中のサブセッションをすべて選択',
+  'sessionsOverview.subSessions.selectedCount': (v) =>
+    `${v?.['count'] ?? 0} 選択中`,
+  'sessionsOverview.subSessions.batchBarLabel': 'サブセッションの一括操作',
+  'sessionsOverview.subSessions.followUp': 'フォローアップ',
+  'sessionsOverview.subSessions.followUpCount': (v) =>
+    `フォローアップ (${v?.['count'] ?? 0})`,
+  'sessionsOverview.subSessions.followUpHint':
+    '選択したサブセッションにフォローアップを送信',
+  'sessionsOverview.subSessions.followUpDialogTitle':
+    'フォローアップを送信しますか?',
+  'sessionsOverview.subSessions.followUpDialogDescription': (v) =>
+    `同じメッセージの送信先: ${v?.['count'] ?? 0} 件のサブセッション。各ターゲットはそれぞれ自分のターンを実行し、自分の結果を報告します。`,
+  'sessionsOverview.subSessions.followUpPromptLabel':
+    'フォローアップメッセージ',
+  'sessionsOverview.subSessions.followUpPromptPlaceholder':
+    '追加のメッセージを入力…',
+  'sessionsOverview.subSessions.followUpConfirm': (v) =>
+    `送信 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.subSessions.cancel': 'キャンセル',
+  'sessionsOverview.subSessions.followUpBlockedSelected': (v) =>
+    `${v?.['count'] ?? 0} 件の選択行はフォローアップを送信できないため、スキップされます。`,
+  'sessionsOverview.subSessions.stop': '停止',
+  'sessionsOverview.subSessions.stopCount': (v) =>
+    `停止 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.subSessions.stopHint':
+    '選択したサブセッションの実行中のターンをキャンセル',
+  'sessionsOverview.subSessions.stopDialogTitle':
+    '選択したサブセッションを停止しますか?',
+  'sessionsOverview.subSessions.stopDialogDescription': (v) =>
+    `実行中のターンをキャンセル ${v?.['count'] ?? 0} 件の選択したサブセッション? セッションと履歴は保持されます。`,
+  'sessionsOverview.subSessions.followUpSucceeded': '送信済み',
+  'sessionsOverview.subSessions.stopSucceeded': '停止済み',
+  'sessionsOverview.subSessions.resultFailed': (v) =>
+    `失敗: ${v?.['details'] ?? ''}`,
+  'sessionsOverview.subSessions.batchResultsTitle': '一括処理の結果',
+  'sessionsOverview.subSessions.batchResultsSummary': (v) =>
+    `${v?.['succeeded'] ?? 0} / ${v?.['total'] ?? 0} 成功`,
+  'sessionsOverview.subSessions.batchResultsDismiss': '閉じる',
+  'sessionsOverview.subSessions.blocked.capabilityMissing':
+    'このデーモンはサブセッションでのフォローアップに対応していません。',
+  'sessionsOverview.subSessions.blocked.linkedCapabilityMissing':
+    'この接続では、リンクされたデーモンのフォローアップは利用できません。',
+  'sessionsOverview.subSessions.blocked.noCallerSession':
+    'フォローアップを送信するには、まずセッションを開いてください。',
+  'sessionsOverview.subSessions.blocked.workspaceLocked':
+    'このビューでは、そのワークスペース内のサブセッションにのみフォローアップできます。',
+  'sessionsOverview.subSessions.blocked.selfTarget':
+    '現在のセッションは自分自身をフォローアップできません。',
+  'sessionsOverview.subSessions.blocked.remoteUnavailable':
+    'このリンクされたサブセッションにはフォローアップを送信できません。',
+  'sessionsOverview.subSessions.blocked.sessionUnavailable':
+    'このサブセッションにはフォローアップを送信できません。',
+  'sessionsOverview.subSessions.blocked.stopRemote':
+    'リンクされたデーモンのサブセッションはここから停止できません。',
+  'sessionsOverview.subSessions.blocked.stopUnavailable':
+    'このサブセッションはここから停止できません。',
+  'sessionsOverview.groupByParent': 'サブセッションをグループ化',
+  'sessionsOverview.groupByParentHint':
+    '各ワークスペース内でサブセッションを親セッションの下に折りたたむ',
+  'sessionsOverview.groupByStack': 'スタックでグループ化',
+  'sessionsOverview.groupByStackHint':
+    '各ワークスペース内で、スタックごとのセッションをその最下段のセッションの下に折りたたむ',
+  'sessionsOverview.groupMergedCount': (v) =>
+    `${v?.['merged'] ?? 0}/${v?.['count'] ?? 0} マージ済み`,
+  'sessionsOverview.groupMergeReadyCount': (v) =>
+    `${v?.['count'] ?? 0} 準備完了`,
+  'sessionsOverview.groupBlockedCount': (v) =>
+    `${v?.['count'] ?? 0} ブロック中`,
+  'sessionsOverview.waitingUpstream': 'アップストリーム待機中',
+  'sessionsOverview.downstreamImpactCount': (v) =>
+    `${v?.['count'] ?? 0} ダウンストリーム`,
+  'sessionsOverview.stackOnly': 'スタックのみ',
+  'sessionsOverview.stackOnlyHint': 'スタック内のセッションのみ表示',
+  'sessionsOverview.stackPosition': (v) =>
+    `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sessionsOverview.stackMember': (v) =>
+    `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackCurrent': '現在',
+  'sessionsOverview.expandGroup': (v) =>
+    `サブセッションを展開 ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseGroup': (v) =>
+    `サブセッションを折りたたむ: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.expandStackGroup': (v) =>
+    `スタックされたセッションを展開 ${v?.['name'] ?? ''}`,
+  'sessionsOverview.collapseStackGroup': (v) =>
+    `スタックされたセッションを折りたたむ: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.stackGroupCount': (v) =>
+    `${v?.['count'] ?? 0} スタックされたセッション`,
+  'sessionsOverview.childCount': (v) => `${v?.['count'] ?? 0} サブセッション`,
+  'sessionsOverview.childAttentionCount': (v) => `${v?.['count'] ?? 0} 待機中`,
+  'sessionsOverview.childErrorCount': (v) => `${v?.['count'] ?? 0} エラー`,
+  'sessionsOverview.childRunningCount': (v) => `${v?.['count'] ?? 0} 実行中`,
+  'sessionsOverview.childBackgroundCount': (v) =>
+    `${v?.['count'] ?? 0} バックグラウンド`,
+  'sessionsOverview.childPrAttentionCount': (v) =>
+    `${v?.['count'] ?? 0} PR アラート`,
+  'sessionsOverview.subsessionBadge': 'サブセッション',
+  'sessionsOverview.progress.queued': (v) => `+${v?.['count'] ?? 0} 件待機中`,
+  'sessionsOverview.progress.background': 'バックグラウンド',
+  'sessionsOverview.progress.prConflict': 'PR の競合',
+  'sessionsOverview.progress.prFailingCi': (v) =>
+    Number(v?.['count'] ?? 0) > 1 ? `CI 失敗中 (${v?.['count']})` : 'CI 失敗中',
+  'sessionsOverview.progress.prChangesRequested': '変更要求あり',
+  'sessionsOverview.progress.prUnresolvedThreads': (v) =>
+    `${v?.['count'] ?? 0}未解決`,
+  'sessionsOverview.progress.prBehind': 'ブランチが遅れています',
+  'sessionsOverview.progress.prBlocked': 'マージがブロック中',
+  'sessionsOverview.progress.prReady': 'マージ可能',
+  'sessionsOverview.progress.prPendingCi': 'CI 実行中',
+  'sessionsOverview.progress.prMerged': 'PR マージ済み',
+  'sessionsOverview.stopTurn': 'ターンを停止',
+  'sessionsOverview.stopTurnHint': 'このセッションの実行中のターンをキャンセル',
+  'sessionsOverview.bulkStop': 'ターンを停止',
+  'sessionsOverview.bulkStopCount': (v) => `停止 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.bulkStopHint': (v) =>
+    `実行中のターンをキャンセル ${`${v?.['count'] ?? 0} 選択したセッション`}`,
+  'sessionsOverview.confirmStopTitle': '実行中のターンを停止しますか?',
+  'sessionsOverview.confirmStop': (v) =>
+    `実行中のターンをキャンセル "${v?.['name'] ?? ''}"? セッションとその履歴は保持されます。`,
+  'sessionsOverview.confirmStopBulkTitle': (v) =>
+    `停止: ${`${v?.['count'] ?? 0} アクティブなセッション`}?`,
+  'sessionsOverview.confirmStopBulk': (v) =>
+    `実行中のターンをキャンセル ${`${v?.['count'] ?? 0} 選択したセッション`}? セッションと履歴は保持されます。`,
+  'sessionsOverview.stopFailed': 'ターンを停止できませんでした',
+  'sessionsOverview.stopPartialFailure': (v) =>
+    `停止済み ${v?.['succeeded'] ?? 0} / ${v?.['total'] ?? 0} 件のセッション; ${v?.['failed'] ?? 0} 失敗 (${v?.['details'] ?? ''})`,
+  'sessionsOverview.stopBatchFailed': (v) =>
+    `停止できませんでした ${`${v?.['failed'] ?? 0} セッション`} (${v?.['details'] ?? ''})`,
+  'sessionsOverview.releaseSession': 'セッションを解放',
+  'sessionsOverview.releaseSessionHint':
+    'このアイドル状態のセッションをデーモンのメモリからアンロードし、ACP スロットを解放します（履歴はディスクに残ります）',
+  'sessionsOverview.bulkRelease': 'リリース',
+  'sessionsOverview.bulkReleaseCount': (v) => `解放 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.bulkReleaseHint': (v) =>
+    `アンロード ${`${v?.['count'] ?? 0} アイドル中のライブセッション`} をデーモンのメモリから削除して ACP スロットを解放`,
+  'sessionsOverview.confirmReleaseTitle':
+    'アイドル状態のセッションを解放しますか？',
+  'sessionsOverview.confirmRelease': (v) =>
+    `アンロード "${v?.['name'] ?? ''}" をデーモンのメモリから削除し、その ACP スロットを解放しますか? 保存された履歴はディスクに残り、後で再度開くことができます。`,
+  'sessionsOverview.confirmReleaseBulkTitle': (v) =>
+    `解放 ${`${v?.['count'] ?? 0} アイドルセッション`}?`,
+  'sessionsOverview.confirmReleaseBulk': (v) =>
+    `アンロード ${`${v?.['count'] ?? 0} 選択したアイドルセッション`} をデーモンのメモリから削除し、ACP スロットを解放しますか?保存された履歴はディスク上に残ります。`,
+  'sessionsOverview.releaseFailed': 'セッションを解放できませんでした',
+  'sessionsOverview.releasePartialFailure': (v) =>
+    `解放済み ${v?.['succeeded'] ?? 0} / ${v?.['total'] ?? 0} 件のセッション; ${v?.['failed'] ?? 0} 失敗 (${v?.['details'] ?? ''})`,
+  'sessionsOverview.releaseBatchFailed': (v) =>
+    `解放できませんでした ${`${v?.['failed'] ?? 0} セッション`} (${v?.['details'] ?? ''})`,
+  'sessionsOverview.ambiguousSessionUnavailable':
+    '別のワークスペースに同じ ID のアクティブなセッションがある間は利用できません。',
+  'sessionsOverview.sidePanelToggle': 'サイドパネル',
+  'sessionsOverview.sidePanelToggleHint':
+    '概要画面から移動せず、クリックしたセッションをサイドパネルで開きます',
+  'sessionsOverview.viewMode': 'セッション表示モード',
+  'sessionsOverview.viewList': 'リスト',
+  'sessionsOverview.viewCards': 'モニターカード',
+  'sessionsOverview.viewCardsManagedHint':
+    'モニターカードにはローカルセッションのみが表示され、マネージドのみ表示では利用できません。',
+  'sessionsOverview.sidePaneRegion': 'セッションサイドパネル',
+  'sessionsOverview.sidePaneBack': '概要に戻る',
+  'sessionsOverview.sidePaneClose': 'サイドパネルを閉じる',
+  'sessionsOverview.sidePaneOpenFull': 'フルスクリーンで開く',
+  'sessionsOverview.sidePaneOpenNewTab': '新しいタブで開く',
+  'sessionsOverview.sidePaneMoreActions': 'その他の操作',
+  'sessionsOverview.sidePanePrevious': '前のセッション (Alt+↑)',
+  'sessionsOverview.sidePaneNext': '次のセッション (Alt+↓)',
+  'sessionsOverview.sidePaneResize': 'セッション概要とサイドパネルのサイズ変更',
+  'sessionsOverview.sidePaneError': 'セッションを表示できませんでした',
+  'sessionsOverview.sidePaneArchivedNotice':
+    'このセッションはアーカイブされました。',
+  'sessionsOverview.sidePaneQueueDone': '現在のキューは空です。',
+  'sessionsOverview.staleRetainedNotice':
+    '最後に読み込んだセッションを表示しています。データが古い可能性があります。',
+  'sessionsOverview.fleet.providerFilterLabel':
+    'セッションのソースでフィルター',
+  'sessionsOverview.fleet.provider.all': 'すべて',
+  'sessionsOverview.fleet.provider.local': 'ローカル',
+  'sessionsOverview.fleet.provider.managed': '管理対象',
+  'sessionsOverview.fleet.attentionCountLabel': (v) =>
+    `${v?.['count'] ?? 0} 件が対応必要`,
+  'sessionsOverview.fleet.localSectionTitle': 'ローカルデーモンのセッション',
+  'sessionsOverview.fleet.managedSectionTitle': 'Managed Agent セッション',
+  'sessionsOverview.fleet.providerBadge.local': 'ローカル',
+  'sessionsOverview.fleet.providerBadge.managed': '管理対象',
+  'sessionsOverview.fleet.pendingQueueTitle': (v) =>
+    `マネージドの承認と質問 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.pendingApprovalBadge': '承認が必要です',
+  'sessionsOverview.fleet.pendingQuestionBadge': '質問',
+  'sessionsOverview.fleet.childSessionBadge': 'サブタスク',
+  'sessionsOverview.fleet.respondAction': '返信',
+  'sessionsOverview.fleet.openAction': '開く',
+  'sessionsOverview.fleet.noWorkspace': '管理ワークスペースなし',
+  'sessionsOverview.fleet.worktreeLabel': 'ワークツリー',
+  'sessionsOverview.fleet.worktreeState.preparing': '準備中',
+  'sessionsOverview.fleet.worktreeState.failed': '失敗',
+  'sessionsOverview.fleet.worktreeState.blocked': 'ブロック済み',
+  'sessionsOverview.fleet.worktreeState.removing': '削除中',
+  'sessionsOverview.fleet.worktreeState.removed': '削除済み',
+  'sessionsOverview.fleet.sharedGitBadge': '共有ローカル git (読み取り専用)',
+  'sessionsOverview.fleet.sharedGitDirty': (v) =>
+    `${v?.['count'] ?? 0}未コミット`,
+  'sessionsOverview.fleet.sharedGitAhead': (v) => `+${v?.['count'] ?? 0} 先行`,
+  'sessionsOverview.fleet.sharedGitBehind': (v) => `-${v?.['count'] ?? 0} 遅れ`,
+  'sessionsOverview.fleet.readOnlyPrHint':
+    '共有ローカルブランチから一致した読み取り専用 PR',
+  'sessionsOverview.fleet.tasks.childAgents': (v) =>
+    `${v?.['count'] ?? 0} 子エージェント`,
+  'sessionsOverview.fleet.tasks.backgroundShells': (v) =>
+    `${v?.['count'] ?? 0} バックグラウンドシェル`,
+  'sessionsOverview.fleet.tasks.monitors': (v) =>
+    `${v?.['count'] ?? 0} モニター`,
+  'sessionsOverview.fleet.tasks.workflows': (v) =>
+    `${v?.['count'] ?? 0} ワークフロー`,
+  'sessionsOverview.fleet.tasks.automationRuns': (v) =>
+    `${v?.['count'] ?? 0} 自動化の実行`,
+  'sessionsOverview.fleet.tasks.channelDeliveries': (v) =>
+    `${v?.['count'] ?? 0} チャンネル配信`,
+  'sessionsOverview.fleet.tasks.other': (v) => `${v?.['count'] ?? 0} タスク`,
+  'sessionsOverview.fleet.tasks.failed': (v) => `${v?.['count'] ?? 0} 失敗`,
+  'sessionsOverview.fleet.tasks.expand': (v) =>
+    `タスクを表示 (${v?.['count'] ?? 0})`,
+  'sessionsOverview.fleet.tasks.collapse': 'タスクを非表示',
+  'sessionsOverview.fleet.tasks.stopRequested': '停止中',
+  'sessionsOverview.fleet.tasks.openChild': '子を表示',
+  'sessionsOverview.fleet.tasks.more': (v) =>
+    `+${`${v?.['count'] ?? 0} 件の追加タスク`}`,
+  'sessionsOverview.fleet.tasksUnknown': 'タスクは未確認です',
+  'sessionsOverview.fleet.tasksTruncated': '未読み込みのタスクあり',
+  'sessionsOverview.fleet.enrichmentNotice': (v) =>
+    `${v?.['count'] ?? 0} 管理セッションはタスク確認の予算外だったため、タスクの状態は不明です。`,
+  'sessionsOverview.fleet.activity.runningTool': (v) =>
+    `実行中: ${v?.['name'] ?? ''}`,
+  'sessionsOverview.fleet.loading': 'Managed セッションを読み込み中…',
+  'sessionsOverview.fleet.empty':
+    'アクティブな Managed セッションはありません。',
+  'sessionsOverview.fleet.noMatches':
+    '現在のフィルターに一致する管理セッションはありません。',
+  'sessionsOverview.fleet.loadFailed':
+    'Managed セッションの読み込みに失敗しました',
+  'sessionsOverview.fleet.retry': '再試行',
+  'sessionsOverview.fleet.partialWarning': (v) =>
+    `一部の Managed フリートシグナルを利用できません (${v?.['details'] ?? ''}).`,
+  'sessionsOverview.fleet.partialSignal.workspaces': 'ワークスペース一覧',
+  'sessionsOverview.fleet.partialSignal.worktrees': 'ワークツリーの状態',
+  'sessionsOverview.fleet.partialSignal.actions': '保留中のアクション',
+  'sessionsOverview.fleet.partialSignal.tasks': 'タスクリスト',
+  'sessionsOverview.fleet.partialSignal.activity': 'ツールアクティビティ',
+  'sessionsOverview.fleet.partialSignal.localGit': '共有ローカル git',
+  'sessionsOverview.fleet.truncatedNotice': (v) =>
+    `最初の ${v?.['count'] ?? 0} 件のアクティブなマネージドセッション。`,
+  'sessionsOverview.mobile.filters': 'フィルター',
+  'sessionsOverview.mobile.filtersWithCount': (v) =>
+    `フィルター (${v?.['count'] ?? 0} アクティブ)`,
+  'sessionsOverview.mobile.clearSearch': '検索をクリア',
+  'sessionsOverview.mobile.moreStatuses': 'その他',
+  'sessionsOverview.mobile.resetFilters': 'リセット',
+  'sessionsOverview.mobile.sectionStatus': 'ステータス',
+  'sessionsOverview.mobile.sectionModel': 'モデルとチャンネル',
+  'sessionsOverview.mobile.sectionGrouping': 'グループ化',
+  'sessionsOverview.mobile.groupFlat': 'フラット',
+  'sessionsOverview.mobile.groupParent': '親セッションとサブセッション',
+  'sessionsOverview.mobile.sectionSorting': '並べ替え',
+  'sessionsOverview.mobile.sortPriority': '優先度 (デフォルト)',
+  'sessionsOverview.mobile.sortNewest': '最近更新',
+  'sessionsOverview.mobile.sortOldest': '更新日時が古い順',
+  'sessionsOverview.mobile.showSessions': (v) =>
+    `表示 ${`${v?.['count'] ?? 0} セッション`}`,
+  'sessionsOverview.triage.label': 'セッションのトリアージ',
+  'sessionsOverview.triage.actionable': (v) => `対応可能 ${v?.['count'] ?? 0}`,
+  'sessionsOverview.triage.question': '質問',
+  'sessionsOverview.triage.approval': '承認',
+  'sessionsOverview.triage.error': 'エラー',
+  'sessionsOverview.triage.prAttention': 'PR に対応が必要です',
+  'sessionsOverview.mobile.selectMode': 'セッションを選択',
+  'sessionsOverview.mobile.cancelSelection': '選択をキャンセル',
+  'sessionsOverview.mobile.selectedCount': (v) =>
+    `選択済み ${v?.['count'] ?? 0}`,
+  'sessionsOverview.mobile.selectedHiddenCollapsed': (v) =>
+    `${v?.['count'] ?? 0} 件折りたたみ済み`,
+  'sessionsOverview.mobile.selectAll': 'すべて選択',
+  'sessionsOverview.mobile.clearSelection': '選択をクリア',
+  'sessionsOverview.mobile.moreBatchActions': 'その他の一括操作',
+  'sessionsOverview.mobile.selectionBar': '一括選択',
+  'sessionsOverview.mobile.sectionPageSize': 'ページごと',
+  'sessionsOverview.mobile.loadMore': (v) =>
+    `さらに読み込む (${v?.['count'] ?? 0} 残り)`,
+  'sessionsOverview.mobile.loadedProgress': (v) =>
+    `表示中 ${v?.['count'] ?? 0} / ${v?.['total'] ?? 0}`,
+};
 
 export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_ZH,
   'sessionsOverview.modelColumn': '模型',
   'sessionsOverview.selectGroup': '选择整组',
   'sessionsOverview.model.all': '全部模型',
@@ -406,6 +922,63 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': '待交互',
   'sessionsOverview.view.sessions': '会话',
   'sessionsOverview.view.subSessions': '子会话',
+  'sessionsOverview.view.supervisor': 'AI 分诊',
+  'supervisor.workspace': '选择可信工作区',
+  'supervisor.unavailable': '没有可用的可信会话，请检查筛选条件或刷新。',
+  'supervisor.model': '选择模型',
+  'supervisor.modelUnavailable': '已保存的模型不可用，请重新选择。',
+  'supervisor.noModels': '没有可用模型，请检查工作区后重试。',
+  'supervisor.loading': '加载中…',
+  'supervisor.coverage': '仅限已加载结果中的可选会话（不含未加载分页）',
+  'supervisor.recent': '最近 24 小时',
+  'supervisor.idle': '空闲',
+  'supervisor.openPr': '绑定开放的 PR',
+  'supervisor.clear': '清空选择',
+  'supervisor.progress': '已成功处理',
+  'supervisor.cancelled': '已取消 · 未完成',
+  'supervisor.cancel': '取消分诊',
+  'supervisor.retry': '仅重试失败项',
+  'supervisor.incompatible':
+    '轮次不匹配，请升级 SDK 和 daemon，或选择不超过 24 个会话。',
+  'supervisor.notice':
+    '最多选择 100 个会话，每批最多 24 个。分诊会将标识、PR 状态、目标和末次答复的限长摘录发给所选模型。分诊不能使用工具。',
+  'supervisor.run': '开始分诊',
+  'supervisor.failure': '分诊失败，请检查模型和 daemon 是否支持后重试。',
+  'supervisor.decision': '需你决策',
+  'supervisor.followup': '建议跟进',
+  'supervisor.waiting': '等待中',
+  'supervisor.running': '进行中',
+  'supervisor.completed': '已完成',
+  'supervisor.unknown': '未知',
+  'supervisor.excerpted': '基于摘录 · 查看原会话',
+  'supervisor.diagnostic.insufficient': '证据不足',
+  'supervisor.diagnostic.uncertain': '模型无法确定',
+  'supervisor.diagnostic.rateLimited': '请求受限，请稍后重试',
+  'supervisor.diagnostic.timeout': '请求超时',
+  'supervisor.diagnostic.unavailable': '服务不可用',
+  'supervisor.diagnostic.invalid': '模型回答无效',
+  'supervisor.stale': '证据已过期',
+  'supervisor.uncovered': '未覆盖',
+  'supervisor.identityId': '标识',
+  'supervisor.followUp.pending': '复核中…',
+  'supervisor.followUp.sent': '已发送',
+  'supervisor.followUp.stale': '已过期',
+  'supervisor.followUp.busy': '忙碌中',
+  'supervisor.followUp.watched': '已看守',
+  'supervisor.followUp.unavailable': '无法复核',
+  'supervisor.followUp.failed': '失败',
+  'supervisor.followUp.unknown': '投递结果未知',
+  'supervisor.followUp.blocker':
+    '请说明当前阻碍和需要我补充的信息，不要做任何更改。',
+  'supervisor.followUp.delivery':
+    '请对照原目标列出已交付和未完成的事项，不要做任何更改。',
+  'supervisor.followUp.warning': '跟进使用原会话的工具权限，并非只读。',
+  'supervisor.followUp.suggestion': '建议：',
+  'supervisor.followUp.useSuggestion': '采用建议',
+  'supervisor.followUp.instruction': '发送给以上会话的指令',
+  'supervisor.followUp.cancel': '取消',
+  'supervisor.followUp.confirm': '确认复核并跟进',
+  'supervisor.followUp.preview': '预览勾选会话的跟进指令',
   'sessionsOverview.view.switchLabel': '会话视图',
   'sessionsOverview.subSessions.listLabel': '按工作区和父会话分组的子会话',
   'sessionsOverview.subSessions.parentUnknown': '未知父会话',
@@ -585,6 +1158,11 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右侧打开',
   'sessionsOverview.sidePanelToggleHint':
     '点击会话时在右侧分栏直接打开，不离开总览',
+  'sessionsOverview.viewMode': '视图模式',
+  'sessionsOverview.viewList': '列表',
+  'sessionsOverview.viewCards': '监控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '监控卡片仅显示本地会话，在仅托管视图下不可用。',
   'sessionsOverview.sidePaneRegion': '右侧会话面板',
   'sessionsOverview.sidePaneBack': '返回总览',
   'sessionsOverview.sidePaneClose': '关闭右侧会话',
@@ -709,6 +1287,7 @@ export const OVERVIEW_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_ZH_TW,
   'sessionsOverview.modelColumn': '模型',
   'sessionsOverview.selectGroup': '選取整組',
   'sessionsOverview.model.all': '全部模型',
@@ -743,6 +1322,64 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': '待互動',
   'sessionsOverview.view.sessions': '工作階段',
   'sessionsOverview.view.subSessions': '子工作階段',
+  'sessionsOverview.view.supervisor': 'AI 分診',
+  'supervisor.workspace': '選擇信任的工作區',
+  'supervisor.unavailable':
+    '沒有可用的信任工作階段，請檢查篩選條件或重新整理。',
+  'supervisor.model': '選擇模型',
+  'supervisor.modelUnavailable': '已儲存的模型無法使用，請重新選擇。',
+  'supervisor.noModels': '沒有可用模型，請檢查工作區後重試。',
+  'supervisor.loading': '載入中…',
+  'supervisor.coverage': '僅限已載入結果中的可選工作階段（不含未載入分頁）',
+  'supervisor.recent': '最近 24 小時',
+  'supervisor.idle': '閒置',
+  'supervisor.openPr': '繫結開放的 PR',
+  'supervisor.clear': '清除選取',
+  'supervisor.progress': '已成功處理',
+  'supervisor.cancelled': '已取消 · 未完成',
+  'supervisor.cancel': '取消分診',
+  'supervisor.retry': '僅重試失敗項目',
+  'supervisor.incompatible':
+    '輪次不符，請升級 SDK 和 daemon，或選擇不超過 24 個工作階段。',
+  'supervisor.notice':
+    '最多選擇 100 個工作階段，每批最多 24 個。分診會將識別碼、PR 狀態、目標與最後回覆的限長摘錄傳送給所選模型。分診不能使用工具。',
+  'supervisor.run': '開始分診',
+  'supervisor.failure': '分診失敗，請檢查模型和 daemon 是否支援後重試。',
+  'supervisor.decision': '需要您決策',
+  'supervisor.followup': '建議跟進',
+  'supervisor.waiting': '等待中',
+  'supervisor.running': '進行中',
+  'supervisor.completed': '已完成',
+  'supervisor.unknown': '未知',
+  'supervisor.excerpted': '基於摘錄 · 查看原工作階段',
+  'supervisor.diagnostic.insufficient': '證據不足',
+  'supervisor.diagnostic.uncertain': '模型無法確定',
+  'supervisor.diagnostic.rateLimited': '請求受限，請稍後重試',
+  'supervisor.diagnostic.timeout': '請求逾時',
+  'supervisor.diagnostic.unavailable': '服務無法使用',
+  'supervisor.diagnostic.invalid': '模型回答無效',
+  'supervisor.stale': '證據已過期',
+  'supervisor.uncovered': '未涵蓋',
+  'supervisor.identityId': '識別碼',
+  'supervisor.followUp.pending': '複核中…',
+  'supervisor.followUp.sent': '已傳送',
+  'supervisor.followUp.stale': '已過期',
+  'supervisor.followUp.busy': '忙碌中',
+  'supervisor.followUp.watched': '已看守',
+  'supervisor.followUp.unavailable': '無法複核',
+  'supervisor.followUp.failed': '失敗',
+  'supervisor.followUp.unknown': '投遞結果未知',
+  'supervisor.followUp.blocker':
+    '請說明目前阻礙和需要我補充的資訊，不要做任何變更。',
+  'supervisor.followUp.delivery':
+    '請對照原目標列出已交付和未完成的事項，不要做任何變更。',
+  'supervisor.followUp.warning': '跟進使用原工作階段的工具權限，並非唯讀。',
+  'supervisor.followUp.suggestion': '建議：',
+  'supervisor.followUp.useSuggestion': '採用建議',
+  'supervisor.followUp.instruction': '傳送給以上工作階段的指令',
+  'supervisor.followUp.cancel': '取消',
+  'supervisor.followUp.confirm': '確認複核並跟進',
+  'supervisor.followUp.preview': '預覽勾選工作階段的跟進指令',
   'sessionsOverview.view.switchLabel': '工作階段檢視',
   'sessionsOverview.subSessions.listLabel':
     '依工作區與父工作階段分組的子工作階段',
@@ -927,6 +1564,11 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': '右側開啟',
   'sessionsOverview.sidePanelToggleHint':
     '點擊工作階段時於右側分欄直接開啟，無需離開總覽',
+  'sessionsOverview.viewMode': '檢視模式',
+  'sessionsOverview.viewList': '清單',
+  'sessionsOverview.viewCards': '監控卡片',
+  'sessionsOverview.viewCardsManagedHint':
+    '監控卡片僅顯示本機工作階段，在僅託管檢視下無法使用。',
   'sessionsOverview.sidePaneRegion': '右側工作階段面板',
   'sessionsOverview.sidePaneBack': '返回總覽',
   'sessionsOverview.sidePaneClose': '關閉右側工作階段',
@@ -1051,6 +1693,7 @@ export const OVERVIEW_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_RU,
   'sessionsOverview.modelColumn': 'Модель',
   'sessionsOverview.selectGroup': 'Выбрать группу',
   'sessionsOverview.model.all': 'Все модели',
@@ -1085,6 +1728,69 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': 'Ожидают ввода',
   'sessionsOverview.view.sessions': 'Сеансы',
   'sessionsOverview.view.subSessions': 'Подсессии',
+  'sessionsOverview.view.supervisor': 'ИИ-разбор',
+  'supervisor.workspace': 'Выберите доверенную рабочую область',
+  'supervisor.unavailable':
+    'Нет доступных доверенных сессий. Проверьте фильтры или обновите список.',
+  'supervisor.model': 'Выберите модель',
+  'supervisor.modelUnavailable':
+    'Сохранённая модель недоступна. Выберите другую.',
+  'supervisor.noModels':
+    'Нет доступных моделей. Проверьте рабочую область и повторите попытку.',
+  'supervisor.loading': 'Загрузка…',
+  'supervisor.coverage': 'Доступные сессии только на загруженных страницах',
+  'supervisor.recent': 'За 24 часа',
+  'supervisor.idle': 'Без активности',
+  'supervisor.openPr': 'Открытый PR',
+  'supervisor.clear': 'Снять выбор',
+  'supervisor.progress': 'Обработано успешно',
+  'supervisor.cancelled': 'Отменено · Не завершено',
+  'supervisor.cancel': 'Отменить разбор',
+  'supervisor.retry': 'Повторить только ошибки',
+  'supervisor.incompatible':
+    'Раунд не совпадает. Обновите SDK и демон или выберите до 24 сессий.',
+  'supervisor.notice':
+    'Выберите до 100 сессий, по 24 за раз. Разбор отправит выбранной модели идентификаторы, статусы PR и короткие фрагменты целей и последних ответов. Инструменты недоступны при разборе.',
+  'supervisor.run': 'Начать разбор',
+  'supervisor.failure':
+    'Ошибка разбора. Проверьте поддержку модели и демона и повторите попытку.',
+  'supervisor.decision': 'Нужно ваше решение',
+  'supervisor.followup': 'Рекомендуется продолжить',
+  'supervisor.waiting': 'Ожидание',
+  'supervisor.running': 'В работе',
+  'supervisor.completed': 'Завершено',
+  'supervisor.unknown': 'Неизвестно',
+  'supervisor.excerpted': 'По фрагментам · Открыть исходный сеанс',
+  'supervisor.diagnostic.insufficient': 'Недостаточно данных',
+  'supervisor.diagnostic.uncertain': 'Модель не уверена',
+  'supervisor.diagnostic.rateLimited': 'Лимит запросов. Повторите позже.',
+  'supervisor.diagnostic.timeout': 'Время ожидания истекло',
+  'supervisor.diagnostic.unavailable': 'Сервис недоступен',
+  'supervisor.diagnostic.invalid': 'Некорректный ответ модели',
+  'supervisor.stale': 'Данные устарели',
+  'supervisor.uncovered': 'Без результата',
+  'supervisor.identityId': 'Идентификатор',
+  'supervisor.followUp.pending': 'Проверка…',
+  'supervisor.followUp.sent': 'Отправлено',
+  'supervisor.followUp.stale': 'Устарело',
+  'supervisor.followUp.busy': 'Занято',
+  'supervisor.followUp.watched': 'Уже отслеживается',
+  'supervisor.followUp.unavailable': 'Проверка недоступна',
+  'supervisor.followUp.failed': 'Ошибка',
+  'supervisor.followUp.unknown': 'Результат доставки неизвестен',
+  'supervisor.followUp.blocker':
+    'Опишите текущую проблему и какие данные вам нужны. Не вносите изменений.',
+  'supervisor.followUp.delivery':
+    'Перечислите, что выполнено и что осталось по исходной цели. Не вносите изменений.',
+  'supervisor.followUp.warning':
+    'Продолжение использует разрешения инструментов исходной сессии и не является только чтением.',
+  'supervisor.followUp.suggestion': 'Предложение: ',
+  'supervisor.followUp.useSuggestion': 'Использовать предложение',
+  'supervisor.followUp.instruction': 'Инструкция для сессий выше',
+  'supervisor.followUp.cancel': 'Отмена',
+  'supervisor.followUp.confirm': 'Подтвердить проверку и продолжение',
+  'supervisor.followUp.preview':
+    'Предпросмотр продолжения для выбранных сессий',
   'sessionsOverview.view.switchLabel': 'Режим сеансов',
   'sessionsOverview.subSessions.listLabel':
     'Подсессии по рабочим областям и родительским сеансам',
@@ -1283,6 +1989,11 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'Боковая панель',
   'sessionsOverview.sidePanelToggleHint':
     'Открывать выбранные сессии в боковой панели, не покидая обзор',
+  'sessionsOverview.viewMode': 'Режим отображения сессий',
+  'sessionsOverview.viewList': 'Список',
+  'sessionsOverview.viewCards': 'Карточки монитора',
+  'sessionsOverview.viewCardsManagedHint':
+    'Карточки монитора показывают только локальные сессии и недоступны в режиме только управляемых.',
   'sessionsOverview.sidePaneRegion': 'Боковая панель сессии',
   'sessionsOverview.sidePaneBack': 'Назад к обзору',
   'sessionsOverview.sidePaneClose': 'Закрыть боковую панель',
@@ -1419,6 +2130,7 @@ export const OVERVIEW_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
+  ...OVERVIEW_PR_BATCH_MESSAGES_AR,
   'sessionsOverview.modelColumn': 'النموذج',
   'sessionsOverview.selectGroup': 'تحديد المجموعة',
   'sessionsOverview.model.all': 'كل النماذج',
@@ -1453,6 +2165,66 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.filter.waiting': 'بانتظار الإدخال',
   'sessionsOverview.view.sessions': 'الجلسات',
   'sessionsOverview.view.subSessions': 'الجلسات الفرعية',
+  'sessionsOverview.view.supervisor': 'فرز ذكي',
+  'supervisor.workspace': 'اختر مساحة عمل موثوقة',
+  'supervisor.unavailable':
+    'لا توجد جلسات موثوقة متاحة. تحقق من عوامل التصفية أو حدّث القائمة.',
+  'supervisor.model': 'اختر نموذجًا',
+  'supervisor.modelUnavailable': 'النموذج المحفوظ غير متاح. اختر من جديد.',
+  'supervisor.noModels':
+    'لا توجد نماذج متاحة. تحقق من مساحة العمل وأعد المحاولة.',
+  'supervisor.loading': 'جارٍ التحميل…',
+  'supervisor.coverage': 'الجلسات المتاحة في الصفحات المحمّلة فقط',
+  'supervisor.recent': 'آخر 24 ساعة',
+  'supervisor.idle': 'خاملة',
+  'supervisor.openPr': 'طلب سحب مفتوح',
+  'supervisor.clear': 'مسح التحديد',
+  'supervisor.progress': 'تمت المعالجة بنجاح',
+  'supervisor.cancelled': 'ألغي · غير مكتمل',
+  'supervisor.cancel': 'إلغاء الفرز',
+  'supervisor.retry': 'إعادة محاولة الفاشلة فقط',
+  'supervisor.incompatible':
+    'الجولة غير متطابقة. حدّث SDK والخدمة أو اختر حتى 24 جلسة.',
+  'supervisor.notice':
+    'اختر حتى 100 جلسة، بحد أقصى 24 لكل دفعة. يرسل الفرز المعرّفات وحالات طلبات السحب ومقتطفات قصيرة من الأهداف وآخر الردود إلى النموذج المختار. لا يمكن للفرز استخدام الأدوات.',
+  'supervisor.run': 'بدء الفرز',
+  'supervisor.failure': 'فشل الفرز. تحقق من دعم النموذج والخدمة وأعد المحاولة.',
+  'supervisor.decision': 'تحتاج إلى قرارك',
+  'supervisor.followup': 'متابعة مقترحة',
+  'supervisor.waiting': 'قيد الانتظار',
+  'supervisor.running': 'قيد التنفيذ',
+  'supervisor.completed': 'مكتملة',
+  'supervisor.unknown': 'غير معروفة',
+  'supervisor.excerpted': 'استنادًا إلى مقتطفات · عرض الجلسة الأصلية',
+  'supervisor.diagnostic.insufficient': 'أدلة غير كافية',
+  'supervisor.diagnostic.uncertain': 'النموذج غير متأكد',
+  'supervisor.diagnostic.rateLimited': 'تجاوز حد الطلبات. أعد المحاولة لاحقًا.',
+  'supervisor.diagnostic.timeout': 'انتهت مهلة الطلب',
+  'supervisor.diagnostic.unavailable': 'الخدمة غير متاحة',
+  'supervisor.diagnostic.invalid': 'استجابة النموذج غير صالحة',
+  'supervisor.stale': 'الأدلة قديمة',
+  'supervisor.uncovered': 'غير مشمولة',
+  'supervisor.identityId': 'المعرّف',
+  'supervisor.followUp.pending': 'جارٍ التحقق…',
+  'supervisor.followUp.sent': 'تم الإرسال',
+  'supervisor.followUp.stale': 'منتهي الصلاحية',
+  'supervisor.followUp.busy': 'مشغول',
+  'supervisor.followUp.watched': 'تتم مراقبته بالفعل',
+  'supervisor.followUp.unavailable': 'إعادة التحقق غير متاحة',
+  'supervisor.followUp.failed': 'فشل',
+  'supervisor.followUp.unknown': 'حالة التسليم غير معروفة',
+  'supervisor.followUp.blocker':
+    'صف العائق الحالي وما تحتاجه من معلومات. لا تُجرِ أي تغييرات.',
+  'supervisor.followUp.delivery':
+    'اذكر ما تم تسليمه وما تبقى مقابل الهدف الأصلي. لا تُجرِ أي تغييرات.',
+  'supervisor.followUp.warning':
+    'تستخدم المتابعة أذونات أدوات الجلسة الأصلية وليست للقراءة فقط.',
+  'supervisor.followUp.suggestion': 'اقتراح: ',
+  'supervisor.followUp.useSuggestion': 'استخدام الاقتراح',
+  'supervisor.followUp.instruction': 'التعليمات للجلسات أعلاه',
+  'supervisor.followUp.cancel': 'إلغاء',
+  'supervisor.followUp.confirm': 'تأكيد إعادة التحقق والمتابعة',
+  'supervisor.followUp.preview': 'معاينة المتابعة للجلسات المحددة',
   'sessionsOverview.view.switchLabel': 'عرض الجلسات',
   'sessionsOverview.subSessions.listLabel':
     'الجلسات الفرعية مجمعة حسب مساحة العمل والجلسة الأصلية',
@@ -1667,6 +2439,11 @@ export const OVERVIEW_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.sidePanelToggle': 'لوحة جانبية',
   'sessionsOverview.sidePanelToggleHint':
     'فتح الجلسات المحددة في لوحة جانبية دون مغادرة النظرة العامة',
+  'sessionsOverview.viewMode': 'وضع عرض الجلسات',
+  'sessionsOverview.viewList': 'قائمة',
+  'sessionsOverview.viewCards': 'بطاقات المراقبة',
+  'sessionsOverview.viewCardsManagedHint':
+    'تعرض بطاقات المراقبة الجلسات المحلية فقط وهي غير متاحة في عرض الجلسات المُدارة فقط.',
   'sessionsOverview.sidePaneRegion': 'لوحة الجلسة الجانبية',
   'sessionsOverview.sidePaneBack': 'العودة إلى النظرة العامة',
   'sessionsOverview.sidePaneClose': 'إغلاق اللوحة الجانبية',

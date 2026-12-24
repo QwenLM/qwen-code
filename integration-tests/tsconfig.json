@@ -110,6 +110,7 @@
       "@qwen-code/sdk/daemon/ui/transcript": [
         "../packages/sdk-typescript/src/daemon/ui/transcript.ts"
       ],
+      "@qwen-code/acp-protocol/*": ["../packages/acp-protocol/src/*"],
       "@qwen-code/acp-bridge": ["../packages/acp-bridge/src/index.ts"],
       "@qwen-code/acp-bridge/bridge": ["../packages/acp-bridge/src/bridge.ts"],
       "@qwen-code/acp-bridge/bridgeClient": [
@@ -128,44 +129,44 @@
         "../packages/acp-bridge/src/bridgeTypes.ts"
       ],
       "@qwen-code/acp-bridge/channelControlTimeouts": [
-        "../packages/acp-bridge/src/channel-control-timeouts.ts"
+        "../packages/acp-bridge/src/channel/channel-control-timeouts.ts"
       ],
       "@qwen-code/acp-bridge/processRegistry": [
-        "../packages/acp-bridge/src/process-registry.ts"
+        "../packages/acp-bridge/src/channel/process-registry.ts"
       ],
       "@qwen-code/acp-bridge/childHeapPolicy": [
-        "../packages/acp-bridge/src/child-heap-policy.ts"
+        "../packages/acp-bridge/src/channel/child-heap-policy.ts"
       ],
       "@qwen-code/acp-bridge/daemonEventTypes": [
         "../packages/acp-bridge/src/daemonEventTypes.ts"
       ],
       "@qwen-code/acp-bridge/daemonMemoryBudget": [
-        "../packages/acp-bridge/src/daemon-memory-budget.ts"
+        "../packages/acp-bridge/src/channel/daemon-memory-budget.ts"
       ],
       "@qwen-code/acp-bridge/eventBus": [
         "../packages/acp-bridge/src/eventBus.ts"
       ],
       "@qwen-code/acp-bridge/externalToolGuard": [
-        "../packages/acp-bridge/src/externalToolGuard.ts"
+        "../packages/acp-bridge/src/permission/externalToolGuard.ts"
       ],
       "@qwen-code/acp-bridge/logRedaction": [
-        "../packages/acp-bridge/src/logRedaction.ts"
+        "../packages/acp-bridge/src/utils/logRedaction.ts"
       ],
       "@qwen-code/acp-bridge/mcpTimeouts": [
-        "../packages/acp-bridge/src/mcpTimeouts.ts"
+        "../packages/acp-bridge/src/utils/mcpTimeouts.ts"
       ],
       "@qwen-code/acp-bridge/sessionArtifacts": [
-        "../packages/acp-bridge/src/sessionArtifacts.ts"
+        "../packages/acp-bridge/src/session/sessionArtifacts.ts"
       ],
       "@qwen-code/acp-bridge/spawnChannel": [
-        "../packages/acp-bridge/src/spawnChannel.ts"
+        "../packages/acp-bridge/src/channel/spawnChannel.ts"
       ],
       "@qwen-code/acp-bridge/status": ["../packages/acp-bridge/src/status.ts"],
       "@qwen-code/acp-bridge/transcriptReplay": [
-        "../packages/acp-bridge/src/transcript-replay.ts"
+        "../packages/acp-bridge/src/replay/transcript-replay.ts"
       ],
       "@qwen-code/acp-bridge/workspacePaths": [
-        "../packages/acp-bridge/src/workspacePaths.ts"
+        "../packages/acp-bridge/src/utils/workspacePaths.ts"
       ],
       // qwen-serve-web-shell-live-journal-recovery.test.ts imports Web Shell's
       // daemon bindings; map to source so typecheck does not depend on dist.
