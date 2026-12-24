@@ -91,6 +91,80 @@ const NODE_PTY_PREBUILD_PACKAGE = new Map([
   ['win32-x64', '@lydell/node-pty-win32-x64'],
 ]);
 
+// The offline gate's second half: validate the PTY tarball list before the
+// build stage runs (the cache-dir requirement is checked at the top of the
+// file). Same checks and messages the staging used to run after npm — a
+// sandboxed build must not pay for a build the gate is about to refuse. The
+// missing-pin degrade is left to stageNodePty: without a full pin pair there
+// is nothing to validate a list against.
+if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
+  const gatePrebuild = NODE_PTY_PREBUILD_PACKAGE.get(target);
+  const gateNames = ['@lydell/node-pty', gatePrebuild];
+  const gateSpecs = nodePtyPackageSpecs(gateNames);
+  if (!gateSpecs.missing) {
+    const gateTarballs = (process.env.QWEN_DESKTOP_PTY_TARBALLS ?? '')
+      .split(path.delimiter)
+      .filter(Boolean);
+    if (gateTarballs.length !== gateSpecs.specs.length) {
+      throw new Error(
+        `QWEN_DESKTOP_OFFLINE=1 requires ${gateSpecs.specs.length} PTY tarballs in ` +
+          `QWEN_DESKTOP_PTY_TARBALLS, got ${gateTarballs.length}: ` +
+          `${process.env.QWEN_DESKTOP_PTY_TARBALLS ?? ''}`,
+      );
+    }
+    // Same count, wrong version would still install and only crash later
+    // with a raw ENOENT when the addon scan finds nothing — compare the
+    // tarballs against the flatpak-node-generator dest-filenames the pinned
+    // specs imply (registry tarballs carry no scope in their basename; the
+    // generator encodes it as @scope__name-version.tgz). The list is a set:
+    // its order does not matter. Every entry must be the absolute path of an
+    // existing file, so npm gets operands it cannot mistake for options and
+    // a missing file is named here instead of failing inside npm.
+    const expected = gateSpecs.specs.map((spec) => {
+      const at = spec.lastIndexOf('@');
+      const name = spec.slice(0, at);
+      const version = spec.slice(at + 1);
+      const slash = name.indexOf('/');
+      const base = slash === -1 ? name : name.slice(slash + 1);
+      const scope = slash === -1 ? null : name.slice(0, slash);
+      return scope
+        ? `@${scope.slice(1)}__${base}-${version}.tgz`
+        : `${base}-${version}.tgz`;
+    });
+    const actual = gateTarballs.map((tarball) => path.basename(tarball));
+    const sortedExpected = [...expected].sort();
+    const sortedActual = [...actual].sort();
+    if (
+      sortedActual.length !== sortedExpected.length ||
+      sortedActual.some((name, index) => name !== sortedExpected[index])
+    ) {
+      // Blame the first entry the pins do not name, wherever it sits in the
+      // list: an index-wise comparison would point at a correct entry that
+      // merely has another position.
+      const culprit = actual.findIndex((name) => !expected.includes(name));
+      throw new Error(
+        `QWEN_DESKTOP_PTY_TARBALLS${culprit === -1 ? '' : `[${culprit}]`} ` +
+          `holds ${actual.join(', ') || 'nothing'}, but it expects ` +
+          `${sortedExpected.join(', ')} (in any order).`,
+      );
+    }
+    for (const [i, tarball] of gateTarballs.entries()) {
+      if (!path.isAbsolute(tarball)) {
+        throw new Error(
+          `QWEN_DESKTOP_PTY_TARBALLS[${i}] must be the absolute path of a ` +
+            `staged tarball, got ${tarball}.`,
+        );
+      }
+      if (!fs.existsSync(tarball)) {
+        throw new Error(
+          `QWEN_DESKTOP_PTY_TARBALLS[${i}] points at a missing file: ` +
+            `${tarball}.`,
+        );
+      }
+    }
+  }
+}
+
 // Self-contained target table matching scripts/release-packages.mjs so this
 // script remains runnable when copied into isolated test fixtures.
 const VENDOR_TARGET_SPECS = new Map([
@@ -499,74 +573,18 @@ function stageNodePty(desktopTarget) {
   // manifest points QWEN_DESKTOP_PTY_TARBALLS at the exact versions the
   // lockfile pins) and installed as local files — same flags, no network
   // access. path.delimiter keeps the variable portable across platforms.
+  // The list is validated at the top of the script, before the build stage;
+  // this function only stages what that gate has accepted.
   const offlineTarballs =
     process.env.QWEN_DESKTOP_OFFLINE === '1'
       ? (process.env.QWEN_DESKTOP_PTY_TARBALLS ?? '')
           .split(path.delimiter)
           .filter(Boolean)
       : null;
-  if (offlineTarballs && offlineTarballs.length !== specs.length) {
-    throw new Error(
-      `QWEN_DESKTOP_OFFLINE=1 requires ${specs.length} PTY tarballs in ` +
-        `QWEN_DESKTOP_PTY_TARBALLS, got ${offlineTarballs.length}: ` +
-        `${process.env.QWEN_DESKTOP_PTY_TARBALLS ?? ''}`,
-    );
-  }
-  if (offlineTarballs) {
-    // Same count, wrong version would still install and only crash later
-    // with a raw ENOENT when the addon scan finds nothing — compare the
-    // tarballs against the flatpak-node-generator dest-filenames the pinned
-    // specs imply (registry tarballs carry no scope in their basename; the
-    // generator encodes it as @scope__name-version.tgz). The list is a set:
-    // its order does not matter. Every entry must be the absolute path of an
-    // existing file, so npm gets operands it cannot mistake for options and
-    // a missing file is named here instead of failing inside npm.
-    const expected = specs.map((spec) => {
-      const at = spec.lastIndexOf('@');
-      const name = spec.slice(0, at);
-      const version = spec.slice(at + 1);
-      const slash = name.indexOf('/');
-      const base = slash === -1 ? name : name.slice(slash + 1);
-      const scope = slash === -1 ? null : name.slice(0, slash);
-      return scope
-        ? `@${scope.slice(1)}__${base}-${version}.tgz`
-        : `${base}-${version}.tgz`;
-    });
-    const actual = offlineTarballs.map((tarball) => path.basename(tarball));
-    const sortedExpected = [...expected].sort();
-    const sortedActual = [...actual].sort();
-    if (
-      sortedActual.length !== sortedExpected.length ||
-      sortedActual.some((name, index) => name !== sortedExpected[index])
-    ) {
-      // Blame the first entry the pins do not name, wherever it sits in the
-      // list: an index-wise comparison would point at a correct entry that
-      // merely has another position.
-      const culprit = actual.findIndex((name) => !expected.includes(name));
-      throw new Error(
-        `QWEN_DESKTOP_PTY_TARBALLS${culprit === -1 ? '' : `[${culprit}]`} ` +
-          `holds ${actual.join(', ') || 'nothing'}, but it expects ` +
-          `${sortedExpected.join(', ')} (in any order).`,
-      );
-    }
-    for (const [i, tarball] of offlineTarballs.entries()) {
-      if (!path.isAbsolute(tarball)) {
-        throw new Error(
-          `QWEN_DESKTOP_PTY_TARBALLS[${i}] must be the absolute path of a ` +
-            `staged tarball, got ${tarball}.`,
-        );
-      }
-      if (!fs.existsSync(tarball)) {
-        throw new Error(
-          `QWEN_DESKTOP_PTY_TARBALLS[${i}] points at a missing file: ` +
-            `${tarball}.`,
-        );
-      }
-    }
-  }
   try {
-    // created after the validations above: a bad QWEN_DESKTOP_PTY_TARBALLS
-    // must not leave an empty throwaway directory behind.
+    // created after the offline preconditions at the top of the script: a
+    // bad QWEN_DESKTOP_PTY_TARBALLS must not leave an empty throwaway
+    // directory behind.
     installDir = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-desktop-node-pty-'),
     );

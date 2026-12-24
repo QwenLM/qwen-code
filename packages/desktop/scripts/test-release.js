@@ -2399,11 +2399,15 @@ globalThis.fetch = async (url) => {
   );
   // The offline contract is read-only: list and archive stay exactly as
   // they were.
-  assert.ok(fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')));
   assert.equal(
     fs.readFileSync(path.join(cacheDir, 'SHASUMS256.txt'), 'utf8'),
     checksumListBefore,
-    'an offline cache hit must leave the prepared cache untouched',
+    'an offline cache hit must leave the checksum list untouched',
+  );
+  assert.equal(
+    fs.existsSync(cachedArchivePath),
+    true,
+    'an offline cache hit must leave the cached archive in place',
   );
   // Only what this run appended: the log is append-only, and an earlier arm
   // already wrote a line that would satisfy a whole-log search.
@@ -2436,6 +2440,11 @@ globalThis.fetch = async (url) => {
   assert.match(offlineNoList.stderr, /SHASUMS256\.txt is missing/);
   assert.match(offlineNoList.stderr, /QWEN_DESKTOP_NODE_CACHE_DIR/);
   assert.equal(
+    fs.existsSync(cachedArchivePath),
+    true,
+    'the missing-list arm must leave the cached archive in place',
+  );
+  assert.equal(
     fs.existsSync(fetchLog),
     false,
     'the missing-list arm must not fetch anything',
@@ -2451,6 +2460,20 @@ globalThis.fetch = async (url) => {
   );
   assert.equal(offlineNoArchive.status, 1, offlineNoArchive.stderr);
   assert.match(offlineNoArchive.stderr, /is missing from/);
+  assert.ok(
+    offlineNoArchive.stderr.includes(cacheDir),
+    'the missing-archive error must name the cache directory',
+  );
+  assert.match(
+    offlineNoArchive.stderr,
+    /Populate the cache with a networked run/,
+  );
+  assert.match(offlineNoArchive.stderr, /QWEN_DESKTOP_NODE_CACHE_DIR/);
+  assert.equal(
+    fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')),
+    true,
+    'the missing-archive arm must leave the checksum list in place',
+  );
   assert.equal(
     fs.existsSync(fetchLog),
     false,
@@ -2459,6 +2482,10 @@ globalThis.fetch = async (url) => {
 
   // Corrupt archive: reported as kept, not as missing and not removed — the
   // checksum list may be the faulty side, and offline nothing is replaced.
+  const listBeforeCorrupt = fs.readFileSync(
+    path.join(cacheDir, 'SHASUMS256.txt'),
+    'utf8',
+  );
   fs.writeFileSync(cachedArchivePath, 'corrupt bytes');
   const offlineCorrupt = spawnSync(
     process.execPath,
@@ -2472,6 +2499,16 @@ globalThis.fetch = async (url) => {
   );
   assert.equal(fs.existsSync(cachedArchivePath), true);
   assert.equal(
+    fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')),
+    true,
+    'the corrupt-archive arm must leave the checksum list in place',
+  );
+  assert.equal(
+    fs.readFileSync(path.join(cacheDir, 'SHASUMS256.txt'), 'utf8'),
+    listBeforeCorrupt,
+    'the corrupt-archive arm must leave the checksum list untouched',
+  );
+  assert.equal(
     fs.existsSync(fetchLog),
     false,
     'the corrupt-archive arm must not fetch anything',
@@ -2482,6 +2519,10 @@ globalThis.fetch = async (url) => {
   fs.writeFileSync(
     path.join(cacheDir, 'SHASUMS256.txt'),
     `deadbeef  node-v99.0.0.tar.gz\n`,
+  );
+  const foreignListBefore = fs.readFileSync(
+    path.join(cacheDir, 'SHASUMS256.txt'),
+    'utf8',
   );
   const offlineForeign = spawnSync(
     process.execPath,
@@ -2494,6 +2535,16 @@ globalThis.fetch = async (url) => {
     fs.existsSync(cachedArchivePath),
     true,
     'a foreign checksum list must not delete a good archive',
+  );
+  assert.equal(
+    fs.existsSync(path.join(cacheDir, 'SHASUMS256.txt')),
+    true,
+    'the foreign-list arm must leave its list in place',
+  );
+  assert.equal(
+    fs.readFileSync(path.join(cacheDir, 'SHASUMS256.txt'), 'utf8'),
+    foreignListBefore,
+    'the foreign-list arm must leave its list untouched',
   );
   assert.equal(
     fs.existsSync(fetchLog),
@@ -2641,6 +2692,29 @@ globalThis.fetch = async (url) => {
     tarballOption.stderr,
     /QWEN_DESKTOP_PTY_TARBALLS\[0\] must be the absolute path/,
   );
+  // Duplicate basenames: the multiset comparison refuses them without a
+  // blamable index — both entries are names the pins do expect.
+  const offlineDuplicate = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: [stagedTarballs[0], stagedTarballs[0]].join(
+        path.delimiter,
+      ),
+    },
+  });
+  assert.equal(offlineDuplicate.status, 1, offlineDuplicate.stderr);
+  assert.match(offlineDuplicate.stderr, /QWEN_DESKTOP_PTY_TARBALLS holds/);
+  assert.doesNotMatch(
+    offlineDuplicate.stderr,
+    /QWEN_DESKTOP_PTY_TARBALLS\[\d+\]/,
+  );
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the duplicate arm must not fetch anything',
+  );
+
   assert.equal(
     fs.existsSync(npmLog) ? fs.readFileSync(npmLog, 'utf8') : '',
     npmLogBefore,
