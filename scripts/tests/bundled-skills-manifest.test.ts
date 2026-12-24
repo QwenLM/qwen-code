@@ -39,7 +39,6 @@ import {
   parseBundledSkillsManifest,
 } from '../../packages/core/src/skills/bundled-skills-manifest.js';
 import { SkillManager } from '../../packages/core/src/skills/skill-manager.js';
-import type { SkillConfig } from '../../packages/core/src/skills/types.js';
 import { buildMcpDependencyWarning } from '../../packages/core/src/tools/skill-utils.js';
 import { makeFakeConfig } from '../../packages/core/src/test-utils/config.js';
 
@@ -366,12 +365,10 @@ describe('bundled skills manifest generator parity', () => {
       'mcp-shorthand',
     ]);
 
-    const manager = new SkillManager(
-      makeFakeConfig({
-        disabledSkillLevels: ['project', 'user', 'extension'],
-      }),
-    );
-    const loaded = new Map<string, SkillConfig>();
+    const config = makeFakeConfig({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    const manager = new SkillManager(config);
     for (const entry of validated!.skills) {
       const filePath = path.join(tempRoot, entry.dirName, 'SKILL.md');
       const scanned = manager.parseSkillContent(
@@ -383,7 +380,6 @@ describe('bundled skills manifest generator parity', () => {
         materializeBundledSkillFromManifest(entry, tempRoot),
       );
       expect(fromManifest).toEqual(scanned);
-      loaded.set(entry.name, fromManifest);
     }
     expect(byName.get('mcp-list')?.mcpServers).toEqual([
       'jira',
@@ -400,11 +396,19 @@ describe('bundled skills manifest generator parity', () => {
     expect(byName.get('mcp-malformed')).not.toHaveProperty('mcpServers');
     expect(byName.get('mcp-absent')).not.toHaveProperty('mcpServers');
 
-    // Activation warns about what the skill it loaded declares; that skill
-    // came from the manifest.
-    const config = makeFakeConfig();
+    // The installed runtime discovers bundled skills from the generated
+    // manifest alone. Activation warns about what the discovered skill
+    // declares.
+    (manager as unknown as { bundledSkillsDir: string }).bundledSkillsDir =
+      tempRoot;
+    const discovered = new Map(
+      (await manager.listSkills({ level: 'bundled', force: true })).map(
+        (skill) => [skill.name, skill],
+      ),
+    );
+    expect([...discovered.keys()].sort()).toEqual([...byName.keys()].sort());
     const warningFor = (name: string) =>
-      buildMcpDependencyWarning(config, loaded.get(name)!);
+      buildMcpDependencyWarning(config, discovered.get(name)!);
     expect(warningFor('mcp-list')).toContain(
       'not configured: jira, confluence, cloud.',
     );
