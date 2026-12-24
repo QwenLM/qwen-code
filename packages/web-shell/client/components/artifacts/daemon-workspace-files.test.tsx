@@ -8,6 +8,7 @@ import type { ArtifactWorkspaceTarget } from './artifact-workspace-target';
 import {
   createDaemonFileActions,
   resolveDaemonFileScope,
+  resolveDaemonWorktreePath,
   useDaemonWorkspaceFiles,
   type DaemonFileScope,
 } from './daemon-workspace-files';
@@ -69,6 +70,83 @@ function setup() {
 }
 
 describe('daemon workspace Files', () => {
+  it('keeps legacy daemons readable without edit and derives stable worktree paths', async () => {
+    const legacyCaps: DaemonCapabilities = {
+      v: 1,
+      mode: 'http-bridge',
+      modelServices: [],
+      workspaceCwd: owner.cwd,
+      features: ['workspace_file_read', 'workspace_file_write'],
+    };
+    const legacy = resolveDaemonFileScope(
+      legacyCaps,
+      owner.cwd,
+      'draft',
+      undefined,
+      true,
+    );
+    expect(legacy).toEqual({
+      id: `files:${owner.cwd}`,
+      workspaceCwd: owner.cwd,
+      cwd: owner.cwd,
+      writable: false,
+    });
+    expect(legacy).not.toHaveProperty('query');
+    expect(
+      resolveDaemonFileScope(legacyCaps, owner.cwd, 's', cwd, true),
+    ).toBeNull();
+    expect(
+      resolveDaemonFileScope(legacyCaps, owner.cwd, 's', undefined, false),
+    ).toBeNull();
+
+    expect(
+      resolveDaemonWorktreePath(undefined, {
+        path: cwd,
+        worktreeRemoved: false,
+      }),
+    ).toEqual({ path: cwd, consistent: true, removed: false });
+    expect(resolveDaemonWorktreePath({ path: cwd }, { path: cwd })).toEqual({
+      path: cwd,
+      consistent: true,
+      removed: false,
+    });
+    expect(
+      resolveDaemonWorktreePath({ path: cwd }, { path: '/other' }),
+    ).toEqual({ consistent: false, removed: true });
+    expect(
+      resolveDaemonWorktreePath(undefined, {
+        path: cwd,
+        worktreeRemoved: true,
+      }),
+    ).toEqual({ path: cwd, consistent: true, removed: true });
+
+    const root = createRoot(document.createElement('div'));
+    const legacyTarget = {
+      workspaceCwd: owner.cwd,
+      primary: true,
+      actions: {
+        listDirectory: vi.fn(),
+        readWorkspaceFile: vi.fn(),
+        readFileBytes: vi.fn(),
+        stat: vi.fn(),
+      },
+    } as unknown as ArtifactWorkspaceTarget;
+    let current: ArtifactWorkspaceTarget | undefined;
+    function Probe() {
+      current = useDaemonWorkspaceFiles(legacyTarget, legacy, {
+        workspaceJsonRequest: vi.fn(),
+      } as unknown as DaemonClient);
+      return null;
+    }
+    try {
+      await act(async () => root.render(<Probe />));
+      expect(current).toBe(legacyTarget);
+      expect(current?.edit).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('fails closed for stale, untrusted, ambiguous and legacy worktree owners', () => {
     const resolve = (entry: typeof owner) =>
       resolveDaemonFileScope(

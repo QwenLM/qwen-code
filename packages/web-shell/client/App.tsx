@@ -581,6 +581,7 @@ import {
 import {
   filePreviewId,
   resolveDaemonFileScope,
+  resolveDaemonWorktreePath,
 } from './components/artifacts/daemon-workspace-files';
 import { retireStaleWorkspaceArtifacts } from './components/artifacts/workspace/stale-workspace-artifacts';
 import { statWorkspaceFile } from './utils/workspace-file-guard.js';
@@ -6141,28 +6142,27 @@ export function App({
     sideTaskRestoreAvailable &&
     connection.capabilities?.features.includes('session_archive_idle_guard') ===
       true;
+  const filesWorktree = resolveDaemonWorktreePath(
+    sessionWorktree,
+    currentSessionSummary?.worktree,
+  );
   const fileScope = resolveDaemonFileScope(
     workspace.capabilities,
     panelWorkspaceCwd,
     connection.sessionId,
-    sessionWorktree?.path,
-    workspaceCapabilitiesReady &&
-      daemonAvailable &&
-      workspaceContextActive &&
+    filesWorktree.path,
+    workspaceContextActive &&
       activeWorkspaceCwd === panelWorkspaceCwd &&
       effectiveSessionContext.cwd === panelWorkspaceCwd &&
+      filesWorktree.consistent &&
       (!connection.sessionId
         ? gitModeIntent.mode !== 'worktree' &&
-          !sessionWorktree &&
+          !filesWorktree.path &&
           !currentSessionSummary
         : !pendingSessionContext &&
-          connection.status === 'connected' &&
-          worktreeResolvedSessionId === connection.sessionId &&
           currentSessionSummary?.sessionId === connection.sessionId &&
           currentSessionSummary.workspaceCwd === panelWorkspaceCwd &&
-          !currentSessionSummary.worktree?.worktreeRemoved &&
-          !sessionWorktree?.worktreeRemoved &&
-          currentSessionSummary.worktree?.path === sessionWorktree?.path),
+          !filesWorktree.removed),
   );
   const filesAvailable =
     rightPanelItems.includes('files') && Boolean(fileScope);

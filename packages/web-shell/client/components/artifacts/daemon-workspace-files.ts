@@ -26,22 +26,60 @@ import {
 const MAX_BYTES = 256 * 1024;
 const HASH = /^sha256:[0-9a-f]{64}$/;
 
+export interface DaemonFileScopeValue {
+  id: string;
+  workspaceId?: string;
+  workspaceCwd: string;
+  cwd: string;
+  query?: string;
+  writable: boolean;
+}
+
+export type DaemonFileScope = DaemonFileScopeValue | null;
+
+export function resolveDaemonWorktreePath(
+  sessionWorktree?: { path?: string; worktreeRemoved?: unknown },
+  summaryWorktree?: { path?: string; worktreeRemoved?: unknown },
+): {
+  path?: string;
+  consistent: boolean;
+  removed: boolean;
+} {
+  const sessionPath = sessionWorktree?.path;
+  const summaryPath = summaryWorktree?.path;
+  if (sessionPath && summaryPath && sessionPath !== summaryPath) {
+    return { consistent: false, removed: true };
+  }
+  return {
+    path: sessionPath ?? summaryPath,
+    consistent: true,
+    removed: Boolean(
+      sessionWorktree?.worktreeRemoved || summaryWorktree?.worktreeRemoved,
+    ),
+  };
+}
+
 export function resolveDaemonFileScope(
   capabilities: DaemonCapabilities | undefined,
   workspaceCwd: string | undefined,
   sessionId: string | undefined,
   worktreePath: string | undefined,
   ready: boolean,
-) {
+): DaemonFileScope {
+  if (!ready || !capabilities) return null;
   const owner = resolveArtifactWorkspaceOwner(capabilities, workspaceCwd);
-  if (
-    !ready ||
-    !owner?.id ||
-    !capabilities ||
-    sessionId === 'draft' ||
-    sessionId === ''
-  )
-    return null;
+  if (!owner) return null;
+  if (!owner.id) {
+    if (worktreePath !== undefined || import.meta.env.MODE === 'transcript')
+      return null;
+    return {
+      id: `files:${owner.cwd}`,
+      workspaceCwd: owner.cwd,
+      cwd: owner.cwd,
+      writable: false,
+    };
+  }
+  if (sessionId === 'draft' || sessionId === '') return null;
   const entry = capabilities.workspaces?.find((item) => item.id === owner.id);
   if (!entry || entry.kind === 'live' || import.meta.env.MODE === 'transcript')
     return null;
@@ -81,8 +119,6 @@ export function resolveDaemonFileScope(
     writable: scoped && capabilities.features.includes('workspace_file_write'),
   };
 }
-
-export type DaemonFileScope = ReturnType<typeof resolveDaemonFileScope>;
 
 export function filePreviewId(scopeId: string, path: string) {
   return `files-preview:${JSON.stringify([scopeId, path])}`;
