@@ -321,9 +321,29 @@ for (const expanded of [false, true]) {
       });
       const dialog = page.locator('[data-web-shell-table-paste]');
       await expect(dialog).toBeVisible();
+      await page.evaluate(() => {
+        const calls: string[] = [];
+        const original = document.execCommand.bind(document);
+        document.execCommand = (
+          commandId: string,
+          showUI?: boolean,
+          value?: string,
+        ) => {
+          calls.push(commandId);
+          return original(commandId, showUI, value);
+        };
+        (window as unknown as { __execCommands: string[] }).__execCommands =
+          calls;
+      });
       await dialog.locator('[data-paste-action="text"]').click();
       await expect(dialog).toHaveCount(0);
       await expect(editor).toHaveValue('aName\tQTY\nABC\t123bc');
+      expect(
+        await page.evaluate(
+          () =>
+            (window as unknown as { __execCommands?: string[] }).__execCommands,
+        ),
+      ).toEqual(['selectAll', 'insertText']);
       await page.keyboard.press('ControlOrMeta+z');
       await expect(editor).toHaveValue('abc');
       expect(
