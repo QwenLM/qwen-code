@@ -1311,9 +1311,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     capabilities,
   };
 
-  const attachmentsEnabled =
-    acpCapabilities?.imagePrompt === true ||
+  const textAttachmentsEnabled =
     acpCapabilities?.embeddedContextPrompt === true;
+  const attachmentsEnabled =
+    acpCapabilities?.imagePrompt === true || textAttachmentsEnabled;
 
   const clientMcpOverWsReady =
     activeTransport === 'ws' &&
@@ -1387,7 +1388,12 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
   return (
     <ChatSurface
       controller={controller}
-      composerProps={{ attachmentsEnabled, shellModeEnabled: false }}
+      composerProps={{
+        attachmentsEnabled,
+        textAttachmentsEnabled,
+        onImageIngestionNotice: (_, message) => setFailure(message),
+        shellModeEnabled: false,
+      }}
       composerFooter={composerFooter}
       onComposerSubmit={(text, images, files, commit) => {
         // A history reload can recover a lost reply. Keep the submitted draft from being sent again.
