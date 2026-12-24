@@ -472,6 +472,26 @@ describe('applyProviderInstallPlan', () => {
     },
   );
 
+  it('protects a bare voice selection when a second endpoint adds the same ID', async () => {
+    const adapter = createAdapter(
+      { openai: [firstVoice()] },
+      {
+        voiceModel: 'qwen3-asr-flash',
+      },
+    );
+    const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+    await expect(apply(plan, adapter)).rejects.toMatchObject({
+      step: 'voiceModel',
+    });
+    expect(adapter.setValue).not.toHaveBeenCalled();
+    expect(adapter.persist).not.toHaveBeenCalled();
+    expect(adapter.getModelProviders()).toEqual({ openai: [firstVoice()] });
+    await apply(
+      asrPlan('https://first.example/v1', { purpose: 'voice' }),
+      adapter,
+    );
+  });
+
   it('installs an API-key ASR route alongside the same configured subscription model', async () => {
     const providers: ModelProvidersConfig = {
       [AuthType.QWEN_SUBSCRIPTION]: [

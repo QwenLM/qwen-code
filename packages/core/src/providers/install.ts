@@ -308,6 +308,44 @@ export async function applyProviderInstallPlan(
 
   const previousModelId = settings.getValue('model.name');
   const previousBaseUrl = settings.getValue('model.baseUrl');
+  const applyPatch = (
+    providers: ModelProvidersConfig,
+    patch: ProviderModelProvidersPatch,
+  ) =>
+    applyModelProvidersPatch(
+      providers,
+      preserveSelection
+        ? {
+            ...patch,
+            mergeStrategy: 'replace-owned',
+            ownsModel: (existing) =>
+              (patch.ownsModel?.(existing) ?? false) ||
+              patch.models.some((model) =>
+                isSameModelIdentity(existing, model),
+              ),
+          }
+        : patch,
+      mapping,
+    );
+  // LoadedSettings persists each write. Check a bare voice ID before touching credentials.
+  const voiceModel = settings.getValue('voiceModel');
+  if (voiceModel && serviceOnly.some((model) => model.id === voiceModel)) {
+    const count = (providers: ModelProvidersConfig) =>
+      Object.values(providers)
+        .flat()
+        .filter((model) => model.id === voiceModel).length;
+    const planned = (plan.modelProviders ?? []).reduce(
+      applyPatch,
+      previousRuntimeProviders,
+    );
+    if (count(previousRuntimeProviders) === 1 && count(planned) > 1) {
+      throw new ProviderInstallError(
+        'This install would make the selected voice model ambiguous. Select a specific voice endpoint or clear the voice selection before installing.',
+        'voiceModel',
+        plan.authType,
+      );
+    }
+  }
 
   // Track which step is in flight so a rethrow at the bottom can name it
   // (an EACCES from persist vs a refreshAuth rejection look identical
@@ -362,21 +400,7 @@ export async function applyProviderInstallPlan(
     };
 
     for (const patch of plan.modelProviders ?? []) {
-      updatedModelProviders = applyModelProvidersPatch(
-        updatedModelProviders,
-        preserveSelection
-          ? {
-              ...patch,
-              mergeStrategy: 'replace-owned',
-              ownsModel: (existing) =>
-                (patch.ownsModel?.(existing) ?? false) ||
-                patch.models.some((model) =>
-                  isSameModelIdentity(existing, model),
-                ),
-            }
-          : patch,
-        mapping,
-      );
+      updatedModelProviders = applyPatch(updatedModelProviders, patch);
       settings.setValue(
         `modelProviders.${patch.authType}`,
         updatedModelProviders[patch.authType] ?? [],
