@@ -1981,9 +1981,15 @@ importers:
 
   packages/qwen:
     dependencies:
+      '@agentclientprotocol/sdk':
+        specifier: ^0.22.1
+        version: 0.22.1(zod@4.6.6)
       '@commander-js/extra-typings':
         specifier: ^14.0.0
         version: 14.0.0(commander@14.0.3)
+      '@qwen-code/acp-protocol':
+        specifier: workspace:*
+        version: link:../acp-protocol
       '@qwen-code/cli':
         specifier: workspace:*
         version: link:../harness/cli
