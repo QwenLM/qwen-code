@@ -154,6 +154,13 @@ class ManagedSessionSearchBudgetTest {
         assertThat(baseline.truncated()).isFalse();
         assertThat(hydrationTimeouts).containsExactly(5);
 
+        // A private-registration timeout fails closed: no unfiltered search and an empty page.
+        SessionSearchResult registrationTimedOut = search(
+                failingOn("FROM ma_storage"), fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+        assertThat(registrationTimedOut.hits()).isEmpty();
+        assertThat(registrationTimedOut.truncated()).isTrue();
+
         // A title timeout leaves nothing to return, but the result stays honest.
         SessionSearchResult titleTimedOut = search(
                 failingOn("LOWER(COALESCE(ma_session.title"), fixedClock())

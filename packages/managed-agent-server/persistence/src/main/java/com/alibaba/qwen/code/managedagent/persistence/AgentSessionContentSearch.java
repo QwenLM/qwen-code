@@ -139,18 +139,18 @@ final class AgentSessionContentSearch {
         if (boundWorkspaceId != null) {
             baseArguments.add(boundWorkspaceId);
         }
-        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
-                jdbc, tenantId, actorId, baseArguments, "ma_session.workspace_storage_id",
-                statementTimeoutSeconds(deadlineMillis));
-
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
+        String privateClause;
         List<SessionRecord> titleRows;
         try {
+            privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                    jdbc, tenantId, actorId, baseArguments, "ma_session.workspace_storage_id",
+                    statementTimeoutSeconds(deadlineMillis));
             titleRows = findTitleMatches(
                     query, archiveClause, workspaceClause, privateClause, baseArguments,
                     limit, worktrees, deadlineMillis);
         } catch (QueryTimeoutException timeout) {
-            LOG.debug("Session title search ran out of budget for tenant {}", tenantId, timeout);
+            LOG.debug("Session search ran out of budget for tenant {}", tenantId, timeout);
             return new SessionSearchResult(List.of(), true, Map.of());
         }
         if (titleRows.size() > limit) {
