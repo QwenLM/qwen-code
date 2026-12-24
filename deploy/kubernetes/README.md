@@ -241,11 +241,13 @@ independently via `server.replicas` and `harness.replicas`.
   Sessions over, then exits as soon as that is done. The setting is the longest
   it may take; empty keeps the Harness default of 45 seconds. The chart sets the
   Pod's `terminationGracePeriodSeconds` 15 seconds longer. A model reply still
-  running at the limit is cut off. Another Pod requests it again once the
-  60-second leases lapse, but a Turn in a Session with Hooks or MCP
-  servers stops as `recovery_blocked` and has to be cancelled. Raise the setting
-  if Turns often run longer than 45 seconds. Stopping Pods then keep their
-  memory for longer, and a node drain or an autoscaler may still enforce a
+  running at the limit is cut off, and another Pod requests it again once the
+  60-second leases lapse. The first reply of a Turn is not requested again if
+  the Session has Hooks or MCP servers: with Hooks the Turn stops as
+  `recovery_blocked` and has to be cancelled, and with MCP servers alone it ends
+  with the partial reply and the stop reason `harness_interruption`. Raise the
+  setting if Turns often run longer than 45 seconds. Stopping Pods then keep
+  their memory for longer, and a node drain or an autoscaler may still enforce a
   shorter limit of its own.
 - **Internal CA rotation**: server Pods hot-reload `tls.crt`/`tls.key` in place
   via Spring Boot's SSL bundle file watcher (`reload-on-update=true`). Because
