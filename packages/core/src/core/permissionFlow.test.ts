@@ -559,6 +559,20 @@ describe('isAutoEditApproved', () => {
     expect(approved(ApprovalMode.AUTO_EDIT, 'info')).toBe(true);
   });
 
+  it('should auto-approve only edits when asked to', () => {
+    const editsOnly = (type: string) =>
+      isAutoEditApproved(
+        ApprovalMode.AUTO_EDIT,
+        mockConfirmationDetails(type),
+        true,
+      );
+    expect(['edit', 'info', 'exec'].map(editsOnly)).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
+
   it('should not auto-approve exec-type tools in AUTO_EDIT mode', () => {
     expect(approved(ApprovalMode.AUTO_EDIT, 'exec')).toBe(false);
   });

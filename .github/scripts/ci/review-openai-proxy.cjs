@@ -485,7 +485,44 @@ async function readRequestBody(req, limitBytes) {
 }
 
 let requestSeq = 0;
-const server = http.createServer(async (req, res) => {
+const MAX_HEADERS_TIMEOUT_MS = 300_000;
+const serverOptions = {};
+if (perRequestSeed) {
+  const configuredHeadersTimeout = Number(
+    process.env.OPENAI_PROXY_HEADERS_TIMEOUT_MS || 10_000,
+  );
+  const configuredKeepAliveTimeout = Number(
+    process.env.OPENAI_PROXY_KEEP_ALIVE_TIMEOUT_MS || 5_000,
+  );
+  if (
+    Number.isFinite(configuredHeadersTimeout) &&
+    configuredHeadersTimeout > 0
+  ) {
+    let clampedHeadersTimeout = configuredHeadersTimeout;
+    if (clampedHeadersTimeout > MAX_HEADERS_TIMEOUT_MS) {
+      console.error(
+        `[openai-proxy] clamping OPENAI_PROXY_HEADERS_TIMEOUT_MS=${configuredHeadersTimeout} to ${MAX_HEADERS_TIMEOUT_MS}`,
+      );
+      clampedHeadersTimeout = MAX_HEADERS_TIMEOUT_MS;
+    }
+    serverOptions.headersTimeout = clampedHeadersTimeout;
+    serverOptions.connectionsCheckingInterval = Math.min(
+      30_000,
+      Math.max(100, Math.floor(clampedHeadersTimeout / 2)),
+    );
+  }
+  if (
+    Number.isFinite(configuredKeepAliveTimeout) &&
+    configuredKeepAliveTimeout > 0
+  ) {
+    const headerCap = serverOptions.headersTimeout || 10_000;
+    serverOptions.keepAliveTimeout = Math.min(
+      configuredKeepAliveTimeout,
+      Math.max(1, headerCap - 1),
+    );
+  }
+}
+const server = http.createServer(serverOptions, async (req, res) => {
   const incoming = URL.parse(req.url || '/', 'http://127.0.0.1');
   if (!incoming || incoming.origin !== 'http://127.0.0.1') {
     res.writeHead(400).end();
