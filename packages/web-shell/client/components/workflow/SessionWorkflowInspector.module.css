@@ -21,22 +21,30 @@
   outline-offset: 2px;
 }
 
-/* Override UA `small` / `code` scaling and standalone empty copy */
+/* Override UA `small` / `code` scaling, standalone empty copy, and the 12px
+   leaves that would otherwise be promoted by the base-size containers below */
 .stepId,
 .attentionSelectButton strong,
 .attentionSelectButton small,
 .stagePreview,
-.empty p {
+.empty p,
+.eyebrow,
+.textToggleButton,
+.sectionHeading > div > span {
   font-size: var(
     --web-shell-text-xs,
     calc(12px * var(--web-shell-font-scale, 1))
   );
 }
 
-/* The attention rows are the only text that read at the host's base size
-   before the root declaration landed, so they keep it explicitly. */
+/* These read at the host's base size before the root declaration landed: the
+   attention rows for their text, the containers and range input because their
+   inherited line box sets the layout around them. */
 .attention > button,
-.attentionSelectButton {
+.attentionSelectButton,
+.goalCard,
+.sectionHeading > div,
+.timelineSlider {
   font-size: var(
     --web-shell-text-base,
     calc(14px * var(--web-shell-font-scale, 1))
