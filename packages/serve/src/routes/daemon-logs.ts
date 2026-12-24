@@ -125,7 +125,7 @@ const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const GLUED_AFTER_REDACTED_QUOTE_RE =
-  /(\\?["']\[REDACTED\]\\?["'])((?![A-Za-z_][A-Za-z0-9_.-]*=)[^\s,;}\])]+)/g;
+  /(["']\[REDACTED\]\\*["'])([A-Za-z0-9_]+(?:[._-][A-Za-z0-9_]+)*(?=[\s,;}\])]|$))/g;
 // RFC 4716 SSH2 armor uses four dashes and a space; only private-key armor is
 // secret, so `---- BEGIN SSH2 PUBLIC KEY ----` must stay untouched.
 const PEM_PRIVATE_KEY_BEGIN_RE =
@@ -487,69 +487,68 @@ function isUnescapedQuote(line: string, index: number, quote: string): boolean {
   );
 }
 
-interface UnescapedQuoteIndex {
-  all: number[];
-  double: number[];
-  single: number[];
-}
-
-function collectUnescapedQuotes(line: string): UnescapedQuoteIndex {
-  const index: UnescapedQuoteIndex = { all: [], double: [], single: [] };
+function collectUnescapedQuotes(line: string): number[] {
+  const positions: number[] = [];
   for (let i = 0; i < line.length; i += 1) {
     if (
       (line[i] === '"' || line[i] === "'") &&
       countPrecedingBackslashes(line, i) % 2 === 0
     ) {
-      index.all.push(i);
-      if (line[i] === '"') index.double.push(i);
-      else index.single.push(i);
+      positions.push(i);
     }
   }
-  return index;
+  return positions;
 }
 
-function findQuoteBefore(quotes: number[], position: number): number {
-  let lo = 0;
-  let hi = quotes.length - 1;
-  let result = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (quotes[mid]! < position) {
-      result = quotes[mid]!;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return result;
+interface FieldQuoteSpan {
+  open: number;
+  close: number;
 }
 
-function findQuoteAtOrAfter(quotes: number[], position: number): number {
-  let lo = 0;
-  let hi = quotes.length - 1;
-  let result = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (quotes[mid]! >= position) {
-      result = quotes[mid]!;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  return result;
-}
-
-function findQuotedFieldEnd(
+function collectFieldQuoteSpans(
   line: string,
-  position: number,
-  unescapedQuotes: UnescapedQuoteIndex,
-): number {
-  const open = findQuoteBefore(unescapedQuotes.all, position);
-  if (open < 0 || !isFieldQuoteOpener(line, open)) return -1;
-  const kindQuotes =
-    line[open] === '"' ? unescapedQuotes.double : unescapedQuotes.single;
-  return findQuoteAtOrAfter(kindQuotes, position);
+  unescapedQuotes: number[],
+): FieldQuoteSpan[] {
+  const spans: FieldQuoteSpan[] = [];
+  let open = -1;
+  let kind = '';
+  for (const index of unescapedQuotes) {
+    const ch = line[index]!;
+    const fieldOpener = isFieldQuoteOpener(line, index);
+    if (open >= 0) {
+      if (fieldOpener) {
+        open = index;
+        kind = ch;
+      } else if (ch === kind) {
+        spans.push({ open, close: index });
+        open = -1;
+        kind = '';
+      }
+    } else if (fieldOpener) {
+      open = index;
+      kind = ch;
+    } else if (!(index > 0 && /[A-Za-z0-9]/.test(line[index - 1]!))) {
+      open = index;
+      kind = ch;
+    }
+  }
+  return spans;
+}
+
+function findQuotedFieldEnd(spans: FieldQuoteSpan[], position: number): number {
+  let lo = 0;
+  let hi = spans.length - 1;
+  let candidate: FieldQuoteSpan | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid]!.open < position) {
+      candidate = spans[mid]!;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return candidate && position < candidate.close ? candidate.close : -1;
 }
 
 function firstEscapedTokenAtOrAfter(
@@ -747,7 +746,8 @@ const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
   let cursor = 0;
-  let unescapedQuotes: UnescapedQuoteIndex | null = null;
+  let unescapedQuotes: number[] | null = null;
+  let fieldQuoteSpans: FieldQuoteSpan[] | null = null;
   let escapedTokens: EscapedQuoteToken[] | null = null;
   let hasBackslash: boolean | null = null;
   let hasQuote: boolean | null = null;
@@ -761,10 +761,11 @@ function redactEscapedCookieHeaders(line: string): string {
     if (match.index < cursor) continue;
     const end = match.index + match[0].length;
     hasQuote ??= line.includes('"') || line.includes("'");
-    unescapedQuotes ??= hasQuote
-      ? collectUnescapedQuotes(line)
-      : { all: [], double: [], single: [] };
-    const quotedEnd = findQuotedFieldEnd(line, match.index, unescapedQuotes);
+    unescapedQuotes ??= hasQuote ? collectUnescapedQuotes(line) : [];
+    fieldQuoteSpans ??= hasQuote
+      ? collectFieldQuoteSpans(line, unescapedQuotes)
+      : [];
+    const quotedEnd = findQuotedFieldEnd(fieldQuoteSpans, match.index);
     let headerEnd: number;
     let spacedKey: boolean;
     let hasRawQuote = false;
@@ -787,7 +788,7 @@ function redactEscapedCookieHeaders(line: string): string {
       headerEnd = direct.end;
       spacedKey = direct.spacedKey;
       const rawValue = line.slice(end, headerEnd);
-      hasRawQuote = /["'][^\s,;}\])]/.test(rawValue);
+      hasRawQuote = rawValue.includes('"') || rawValue.includes("'");
     }
     hasBackslash ??= line.includes('\\');
     const shouldRedact =
@@ -920,6 +921,7 @@ function redactAuthorizationQuotedValues(line: string): string {
   // a real header later on the same line is still processed.
   let pendingClose = enclosingPlainQuote(line, prefix.index);
   let pendingCloseEscaped = enclosingEscapedQuote(line, prefix.index);
+  let escapedFieldClosed = false;
   // Output is assembled from chunks: closing an escaped span truncates the
   // chunk array instead of rebuilding the accumulated string, so a line with
   // many escaped credentials stays linear rather than quadratic.
@@ -963,6 +965,11 @@ function redactAuthorizationQuotedValues(line: string): string {
         i = j;
         continue;
       }
+      if (escapedFieldClosed) {
+        chunks.push(syn);
+        i = j;
+        continue;
+      }
       if (
         pendingCloseEscaped !== null &&
         openEscaped === null &&
@@ -971,6 +978,7 @@ function redactAuthorizationQuotedValues(line: string): string {
         pendingCloseEscaped.char === quoteChar
       ) {
         pendingCloseEscaped = null;
+        escapedFieldClosed = true;
         chunks.push(syn);
         i = j;
         const gluedEnd = gluedChunkEnd(line, i);

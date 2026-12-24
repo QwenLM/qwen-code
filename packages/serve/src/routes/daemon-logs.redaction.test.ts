@@ -406,6 +406,86 @@ describe('daemon log redaction escape boundaries', () => {
     expect(escapedWriterAndGluedValues).toContain(
       String.raw`note="Cookie: [REDACTED] it's" status=200`,
     );
+    const verifyRound33Fixtures = redactDaemonLogText(
+      [
+        String.raw`Cookie: ;sid=rawSemiCookieSecret' status=200`,
+        String.raw`Cookie: sid=1; rawNoEqCookieSecret' status=200`,
+        String.raw`Cookie: sid=,rawCommaCookieSecret" status=200`,
+        String.raw`{\"msg\":\"authorization: OAuth jsonEscStatusSecret\",\"status\":200}`,
+        String.raw`{\"msg\":\"authorization: OAuth jsonEscNoteSecret\",\"note\":\"keepMe\"}`,
+        String.raw`error="{\"msg\":\"authorization: OAuth jsonEscWriterSecret\",\"status\":200}" request failed`,
+        String.raw`password="gluePeriodSecret".`,
+        String.raw`authorization: Bearer "glueColonSecret":status=200`,
+        String.raw`password="glueDashSecret"-status=200`,
+        String.raw`authorization="glueUrlSecret"http://example.com status=200`,
+        String.raw`{\"password\":\\\"run3GluedSecret\\\"gluedRun3Tail}`,
+        String.raw`x ' k="1" k="2" !! k="authorization: OAuth m04Secret" !! end status=200`,
+        String.raw`message="authorization: OAuth m09Secret \"inner\"" status=200`,
+        String.raw`note='Cookie: sid=m14Secret'it status=200`,
+        String.raw`note: "Cookie: sid=m01Secret"gluedTail status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'rawSemiCookieSecret',
+      'rawNoEqCookieSecret',
+      'rawCommaCookieSecret',
+      'jsonEscStatusSecret',
+      'jsonEscNoteSecret',
+      'jsonEscWriterSecret',
+      'gluePeriodSecret',
+      'glueColonSecret',
+      'glueDashSecret',
+      'glueUrlSecret',
+      'run3GluedSecret',
+      'gluedRun3Tail',
+      'm04Secret',
+      'm09Secret',
+      'm14Secret',
+      'm01Secret',
+    ]) {
+      expect(verifyRound33Fixtures).not.toContain(secret);
+    }
+    expect(verifyRound33Fixtures).toContain(String.raw`\"status\":200`);
+    expect(verifyRound33Fixtures).toContain(String.raw`\"note\":\"keepMe\"`);
+    expect(verifyRound33Fixtures).toContain('request failed');
+    expect(verifyRound33Fixtures).toContain('password="[REDACTED]".');
+    expect(verifyRound33Fixtures).toContain('Bearer "[REDACTED]":status=200');
+    expect(verifyRound33Fixtures).toContain('password="[REDACTED]"-status=200');
+    expect(verifyRound33Fixtures).toContain(
+      'authorization="[REDACTED]"http://example.com status=200',
+    );
+    expect(verifyRound33Fixtures).not.toContain('!! end status=200');
+    const m10Fixture = redactDaemonLogText(
+      String.raw`message="x \"y\\\"authorization: OAuth m10Secret\" tail status=200"`,
+    );
+    expect(m10Fixture).not.toContain('m10Secret');
+    expect(m10Fixture.endsWith('"')).toBe(true);
+    const m14Fixture = redactDaemonLogText(
+      String.raw`note='Cookie: sid=m14Secret'it status=200`,
+    );
+    expect(m14Fixture).not.toContain('m14Secret');
+    expect(m14Fixture).toContain("'");
+    expect(m14Fixture).toContain('status=200');
+    const m01Fixture = redactDaemonLogText(
+      String.raw`note: "Cookie: sid=m01Secret"gluedTail status=200`,
+    );
+    expect(m01Fixture).not.toContain('m01Secret');
+    expect(m01Fixture).toContain('status=200');
+    const m04Fixture = redactDaemonLogText(
+      String.raw`x ' k="1" k="2" !! k="authorization: OAuth m04Secret" !! end status=200`,
+    );
+    expect(m04Fixture).not.toContain('m04Secret');
+    expect(m04Fixture).not.toContain('end status=200');
+    const m09Fixture = redactDaemonLogText(
+      String.raw`message="authorization: OAuth m09Secret \"inner\"" status=200`,
+    );
+    expect(m09Fixture).not.toContain('m09Secret');
+    expect(m09Fixture).toContain('" status=200');
+    const nestedQuoteSpanFixture = redactDaemonLogText(
+      String.raw`note="outer msg="Cookie: sid=nestedSpanSecret" status=200`,
+    );
+    expect(nestedQuoteSpanFixture).not.toContain('nestedSpanSecret');
+    expect(nestedQuoteSpanFixture).toContain('status=200');
     const diagnosticQuotedFields = redactDaemonLogText(
       [
         'note="mentions authorization: Bearer x" message="benign message" status=200',
