@@ -52,6 +52,7 @@ import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messag
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
+import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 
 type MessageValue =
   | string
@@ -7900,6 +7901,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
+  ...GOAL_STAGES_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
