@@ -2409,7 +2409,8 @@ jobs:
           REVIEW_ENDPOINT_HOST="$(openai_base_host)"
           use_openai_pool='false'
           if [ -n "${REVIEW_OPENAI_POOL_JSON:-}" ] &&
-             [ "$OPENAI_BASE_URL" != "${REVIEW_BASE_URL_CANARY:-}" ]; then
+             { [ "$OPENAI_BASE_URL" != "${REVIEW_BASE_URL_CANARY:-}" ] ||
+               [ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]; }; then
             use_openai_pool='true'
           fi
           if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ] || [ "$use_openai_pool" = 'true' ]; then

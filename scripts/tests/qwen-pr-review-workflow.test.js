@@ -449,6 +449,9 @@ describe('qwen pr review runner routing', () => {
       "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.QWEN_OPENAI_POOL_JSON || '' }}",
     );
     expect(review.run).toContain('UPSTREAM_POOL_FILE="$proxy_pool"');
+    expect(review.run).toContain(
+      '[ "$OPENAI_MODEL" = "${REVIEW_MODEL_DEFAULT:-}" ]',
+    );
     expect(
       parse(readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8')).jobs[
         'pr-lifecycle-review'

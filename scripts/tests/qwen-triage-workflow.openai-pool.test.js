@@ -286,4 +286,83 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('logs secret-free skip reasons for invalid pool entries without leaking URLs or keys', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-skip-log-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      const sentinelKey = 'sk-super-secret-never-log-me';
+      const sentinelUrl = 'not-a-valid-url-secret-host.internal/v1';
+      writeFileSync(
+        join(dir, 'pool.json'),
+        JSON.stringify([
+          {
+            id: 'good-slot-1',
+            baseUrl: 'http://127.0.0.1:9/v1',
+            apiKey: sentinelKey,
+            weight: 10,
+          },
+          {
+            id: 'good-slot-2',
+            baseUrl: 'http://127.0.0.1:10/v1',
+            apiKey: sentinelKey,
+            weight: 10,
+          },
+          {
+            id: 'bad-url-slot',
+            baseUrl: sentinelUrl,
+            apiKey: sentinelKey,
+            weight: 10,
+          },
+          {
+            id: 'no-key-slot',
+            baseUrl: 'https://example.invalid/v1',
+            apiKey: '',
+            weight: 10,
+          },
+          {
+            id: 'zero-weight-slot',
+            baseUrl: 'https://example.invalid/v1',
+            apiKey: sentinelKey,
+            weight: 0,
+          },
+        ]),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  UPSTREAM_POOL_SEED=0 OPENAI_PROXY_INFO_FILE="$1/info" PROXY_TOKEN=t1 \\',
+        '  node "$1/proxy.js" "$1/px.port" 2>"$1/px.err" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
+        'kill $PX 2>/dev/null || true',
+        'wait $PX 2>/dev/null || true',
+      ].join('\n');
+      spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      const errLog = readFileSync(join(dir, 'px.err'), 'utf8');
+      expect(errLog).toContain(
+        'skipping pool entry #3 id=bad-url-slot reason=invalid_baseUrl',
+      );
+      expect(errLog).toContain(
+        'skipping pool entry #4 id=no-key-slot reason=missing_apiKey',
+      );
+      expect(errLog).toContain(
+        'skipping pool entry #5 id=zero-weight-slot reason=non_positive_weight',
+      );
+      expect(errLog).not.toContain(sentinelKey);
+      expect(errLog).not.toContain(sentinelUrl);
+      expect(readFileSync(join(dir, 'info'), 'utf8')).toContain(
+        'pool:good-slot-1(1/2)@127.0.0.1',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
