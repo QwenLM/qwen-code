@@ -134,6 +134,85 @@ describe('useManagedRecovery', () => {
     expect(current.error).toBeUndefined();
   });
 
+  it('keeps the poll interval when only the summary request sequence changes', async () => {
+    summaryRequestSeq = clock.next();
+    await render();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+
+    summary = { ...summary, recovery: { ...blocked } };
+    summaryRequestSeq = clock.next();
+    await render();
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+
+    await tick();
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not surface a late poll failure after a newer verdict is accepted', async () => {
+    summary.recovery = {
+      ...blocked,
+      state: 'operator_required',
+      reasonCode: 'recovery_blocked',
+      actions: { ...blocked.actions, confirmReattach: true },
+    };
+    summaryRequestSeq = clock.next();
+    let rejectPoll!: (error: Error) => void;
+    vi.mocked(provider.recovery!.query).mockReturnValueOnce(
+      new Promise<ManagedSessionRecovery>((_resolve, reject) => {
+        rejectPoll = reject;
+      }),
+    );
+    await render();
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      current.invalidateActions();
+    });
+    summary = {
+      ...summary,
+      recovery: {
+        ...ready,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+        },
+      },
+    };
+    summaryRequestSeq = clock.next();
+    await render();
+    expect(current.value?.state).toBe('ready');
+
+    await act(async () => {
+      rejectPoll(new Error('HTTP 503'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(current.error).toBeUndefined();
+    expect(current.value?.state).toBe('ready');
+    expect(current.value?.actions.confirmReattach).toBeUndefined();
+  });
+
+  it('surfaces a failure from the newest poll after an earlier read succeeded', async () => {
+    await render();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(current.error).toBeUndefined();
+
+    vi.mocked(provider.recovery!.query).mockRejectedValueOnce(
+      new Error('newest poll failed'),
+    );
+    await tick();
+    expect(current.error).toContain('newest poll failed');
+  });
+
   it('does not install stale evidence for a different Turn', async () => {
     vi.mocked(provider.recovery!.query).mockResolvedValue({
       ...blocked,

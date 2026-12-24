@@ -57,6 +57,7 @@ export function useManagedRecovery(
   });
   const summaryRef = useRef(summary);
   summaryRef.current = summary;
+  const hasSummaryRequestSeq = summaryRequestSeq !== undefined;
   const summaryRevisionRef = useRef(0);
   const lastSummaryRef = useRef<ManagedAgentSessionSummary | undefined>(
     summary,
@@ -235,7 +236,7 @@ export function useManagedRecovery(
         return;
       }
       if (
-        summaryRequestSeq === undefined &&
+        !hasSummaryRequestSeq &&
         summaryRevisionRef.current !== startedSummaryRevision
       )
         return;
@@ -261,6 +262,7 @@ export function useManagedRecovery(
     } catch (error) {
       if (
         !abort.signal.aborted &&
+        querySeq > latestAcceptedOrderRef.current &&
         !(
           actionBlockRef.current &&
           querySeq <= actionBlockRef.current.requestSeq
@@ -281,7 +283,7 @@ export function useManagedRecovery(
     clientId,
     sessionId,
     key,
-    summaryRequestSeq,
+    hasSummaryRequestSeq,
   ]);
 
   useEffect(() => {
@@ -336,7 +338,7 @@ export function useManagedRecovery(
     );
     if (abort.signal.aborted || !api) return;
     if (
-      summaryRequestSeq === undefined &&
+      !hasSummaryRequestSeq &&
       summaryRevisionRef.current !== startedSummaryRevision &&
       summaryRef.current !== refreshedSummary
     )
@@ -353,7 +355,7 @@ export function useManagedRecovery(
       if (block && querySeq <= block.requestSeq) return;
       const latestSummary = summaryRef.current;
       if (
-        summaryRequestSeq === undefined &&
+        !hasSummaryRequestSeq &&
         summaryRevisionRef.current !== querySummaryRevision &&
         latestSummary !== refreshedSummary
       )
@@ -397,7 +399,7 @@ export function useManagedRecovery(
     provider,
     clientId,
     sessionId,
-    summaryRequestSeq,
+    hasSummaryRequestSeq,
   ]);
 
   const summaryVerdict = summary?.recovery;
