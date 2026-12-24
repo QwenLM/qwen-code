@@ -870,6 +870,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
     session_transcript_changed: -32022,
     session_writer_unavailable: -32023,
   },
+  hasSessionWriterFence: vi.fn(async () => false),
   SessionWriterUnavailableError: class SessionWriterUnavailableError extends Error {
     readonly rpcCode = -32023;
     readonly errorKind = 'session_writer_unavailable';
@@ -1025,44 +1026,47 @@ type MockPendingToolCall = {
 const { mockHistoryPendingToolCalls } = vi.hoisted(() => ({
   mockHistoryPendingToolCalls: vi.fn((): MockPendingToolCall[] => []),
 }));
-vi.mock('../session/history-replayer.js', () => {
-  const HistoryReplayer = Object.assign(
-    vi.fn().mockImplementation(
-      (context: {
-        cumulativeUsage: {
-          promptTokens: number;
-          cachedTokens: number;
-          candidateTokens: number;
-          apiTimeMs: number;
-        };
-      }) => ({
-        replay: (
-          messages: unknown,
-          gaps: unknown,
-          options: Record<string, unknown>,
-        ) =>
-          Object.keys(options).length === 0
-            ? mockHistoryReplay(context, messages, gaps)
-            : mockHistoryReplay(context, messages, gaps, options),
-        replayPage: (messages: unknown, options: unknown) =>
-          mockHistoryReplayPage(context, messages, options),
-        getPendingToolCalls: () => mockHistoryPendingToolCalls(),
-        getReplayState: () => ({
-          v: 1,
-          pendingToolCalls: mockHistoryPendingToolCalls().map((call) => ({
-            callId: call.callId,
-            toolName: call.toolName,
-            sourceRecordId: call.recordId,
-            ...(call.timestamp ? { sourceTimestamp: call.timestamp } : {}),
-          })),
-          cumulativeUsage: { ...context.cumulativeUsage },
+vi.mock(
+  '@qwen-code/serve/support/acp-integration/session/history-replayer.js',
+  () => {
+    const HistoryReplayer = Object.assign(
+      vi.fn().mockImplementation(
+        (context: {
+          cumulativeUsage: {
+            promptTokens: number;
+            cachedTokens: number;
+            candidateTokens: number;
+            apiTimeMs: number;
+          };
+        }) => ({
+          replay: (
+            messages: unknown,
+            gaps: unknown,
+            options: Record<string, unknown>,
+          ) =>
+            Object.keys(options).length === 0
+              ? mockHistoryReplay(context, messages, gaps)
+              : mockHistoryReplay(context, messages, gaps, options),
+          replayPage: (messages: unknown, options: unknown) =>
+            mockHistoryReplayPage(context, messages, options),
+          getPendingToolCalls: () => mockHistoryPendingToolCalls(),
+          getReplayState: () => ({
+            v: 1,
+            pendingToolCalls: mockHistoryPendingToolCalls().map((call) => ({
+              callId: call.callId,
+              toolName: call.toolName,
+              sourceRecordId: call.recordId,
+              ...(call.timestamp ? { sourceTimestamp: call.timestamp } : {}),
+            })),
+            cumulativeUsage: { ...context.cumulativeUsage },
+          }),
         }),
-      }),
-    ),
-    { v2GoalBootstrap: mockHistoryV2GoalBootstrap },
-  );
-  return { HistoryReplayer };
-});
+      ),
+      { v2GoalBootstrap: mockHistoryV2GoalBootstrap },
+    );
+    return { HistoryReplayer };
+  },
+);
 vi.mock('../session/recovered-goal-update.js', () => ({
   renderPreparedGoalUpdate: mockRenderPreparedGoalUpdate,
 }));
@@ -1137,7 +1141,7 @@ vi.mock(
     logUserFeedback: vi.fn(),
   }),
 );
-vi.mock('../../config/config.js', async () => {
+vi.mock('@qwen-code/serve/support/config/config.js', async () => {
   const { APPROVAL_MODES, ApprovalMode } = await import(
     '@qwen-code/qwen-code-core'
   );

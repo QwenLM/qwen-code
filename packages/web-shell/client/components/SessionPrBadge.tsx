@@ -5,6 +5,7 @@
  */
 
 import {
+  createContext,
   useCallback,
   useContext,
   useEffect,
@@ -95,6 +96,36 @@ interface SessionPrBadgeProps {
    * button trigger rather than an external anchor.
    */
   onActivate?: (triggerEl: HTMLElement) => void;
+  /**
+   * Optional in-app PR decision console opener. Renders a button trigger when
+   * no {@link onActivate} sheet handler is present; returning `false` falls
+   * back to opening the PR on GitHub.
+   */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
+  /**
+   * Workspace owning the session. When supplied inside a
+   * {@link PrConsoleOpenerContext}, plain clicks open the in-app decision
+   * console for that workspace without threading an explicit callback.
+   */
+  workspaceCwd?: string;
+}
+
+export interface PrConsoleOpenRequest {
+  number: number;
+  url: string;
+  workspaceCwd?: string;
+}
+
+export type OpenPrConsoleHandler = (
+  request: PrConsoleOpenRequest,
+) => boolean | void;
+
+export const PrConsoleOpenerContext = createContext<
+  OpenPrConsoleHandler | undefined
+>(undefined);
+
+export function usePrConsoleOpener(): OpenPrConsoleHandler | undefined {
+  return useContext(PrConsoleOpenerContext);
 }
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -447,21 +478,69 @@ export function describePrAttention(
       : t('sidebar.sessionPrUnresolvedThreads', {
           count: attention.unresolvedReviewThreadsCount,
         });
-    ariaLabels.push(threadsLabel);
-    detailLines.push(threadsLabel);
+    const omittedThreadAuthors =
+      attention.unresolvedReviewThreadAuthorsCount -
+      attention.unresolvedReviewThreadAuthors.length;
+    const showPerAuthorThreadCounts =
+      attention.unresolvedReviewThreadAuthors.length > 1 ||
+      omittedThreadAuthors > 0 ||
+      attention.unresolvedReviewThreadsTruncated ||
+      (attention.unresolvedReviewThreadAuthors.length === 1 &&
+        attention.unresolvedReviewThreadAuthors[0]!.count !==
+          attention.unresolvedReviewThreadsCount);
+    const formattedThreadAuthors = attention.unresolvedReviewThreadAuthors
+      .map((entry) =>
+        showPerAuthorThreadCounts
+          ? `@${entry.author} (${entry.count})`
+          : `@${entry.author}`,
+      )
+      .join(', ');
+    const threadAuthorsSummary =
+      formattedThreadAuthors.length > 0
+        ? omittedThreadAuthors > 0
+          ? `${formattedThreadAuthors} (${t('sidebar.sessionPrMore', { count: omittedThreadAuthors })})`
+          : formattedThreadAuthors
+        : '';
+    const threadsLine = threadAuthorsSummary
+      ? `${threadsLabel}: ${threadAuthorsSummary}`
+      : threadsLabel;
+    ariaLabels.push(threadsLine);
+    detailLines.push(threadsLine);
     items.push({
       kind: 'unresolved_threads',
       tone: 'warning',
       label: threadsLabel,
+      ...(threadAuthorsSummary ? { detail: threadAuthorsSummary } : {}),
     });
   }
   if (attention.reviewDecision === 'changes_requested' && reviewLabel) {
-    ariaLabels.push(reviewLabel);
-    detailLines.push(reviewLabel);
+    const changesRequestedTitle =
+      attention.changesRequestedByCount > 1
+        ? t('sidebar.sessionPrChangesRequestedCount', {
+            count: attention.changesRequestedByCount,
+          })
+        : reviewLabel;
+    const omittedRequesters =
+      attention.changesRequestedByCount - attention.changesRequestedBy.length;
+    const formattedRequesters = attention.changesRequestedBy
+      .map((login) => `@${login}`)
+      .join(', ');
+    const requestersSummary =
+      formattedRequesters.length > 0
+        ? omittedRequesters > 0
+          ? `${formattedRequesters} (${t('sidebar.sessionPrMore', { count: omittedRequesters })})`
+          : formattedRequesters
+        : '';
+    const changesRequestedLine = requestersSummary
+      ? `${changesRequestedTitle}: ${requestersSummary}`
+      : changesRequestedTitle;
+    ariaLabels.push(changesRequestedLine);
+    detailLines.push(changesRequestedLine);
     items.push({
       kind: 'changes_requested',
       tone: 'warning',
-      label: reviewLabel,
+      label: changesRequestedTitle,
+      ...(requestersSummary ? { detail: requestersSummary } : {}),
     });
   }
   const verificationItem = buildVerificationDetailItem(attention, t);
@@ -501,7 +580,7 @@ export function describePrAttention(
     const approversSummary =
       formattedApprovers.length > 0
         ? omittedApprovers > 0
-          ? `${formattedApprovers} (${t('sidebar.sessionPrApprovedMore', { count: omittedApprovers })})`
+          ? `${formattedApprovers} (${t('sidebar.sessionPrMore', { count: omittedApprovers })})`
           : formattedApprovers
         : '';
     const approvedLine = approversSummary
@@ -983,8 +1062,21 @@ export function SessionPrBadge({
   compact = false,
   watchIconOnly = false,
   onActivate,
+  onOpenPrConsole,
+  workspaceCwd,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
+  const contextOpenPrConsole = usePrConsoleOpener();
+  const resolvedOpenPrConsole =
+    onOpenPrConsole ??
+    (workspaceCwd && contextOpenPrConsole
+      ? (pr: DaemonSessionPrInfo) =>
+          contextOpenPrConsole({
+            number: pr.number,
+            url: pr.url,
+            workspaceCwd,
+          })
+      : undefined);
   const openExternalLink = useExternalLinkOpener();
   const autofixPr = useAutofixPrOptional();
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
@@ -1092,16 +1184,20 @@ export function SessionPrBadge({
         }}
       >
         <TooltipTrigger asChild>
-          {onActivate ? (
+          {onActivate || resolvedOpenPrConsole ? (
             <button
               type="button"
               className={badgeClassName}
               data-web-shell-pr-badge=""
+              data-web-shell-pr-open-console={
+                resolvedOpenPrConsole ? '' : undefined
+              }
               aria-label={ariaParts.join(' · ')}
               aria-haspopup="dialog"
               {...(tabIndex !== undefined ? { tabIndex } : {})}
               onClick={(event) => {
                 event.stopPropagation();
+                dismissSelf();
                 // A desktop mouse in a narrow drawer still means "open in a new
                 // tab" with a modifier held; the button has no href to honor it.
                 if (
@@ -1113,7 +1209,17 @@ export function SessionPrBadge({
                   openPrInNewTab();
                   return;
                 }
-                onActivate(event.currentTarget);
+                if (onActivate) {
+                  onActivate(event.currentTarget);
+                  return;
+                }
+                event.preventDefault();
+                const handled = resolvedOpenPrConsole?.(primary);
+                if (handled === false) {
+                  openPrInNewTab();
+                  return;
+                }
+                acknowledgePrAttention(sessionId, primary);
               }}
               onAuxClick={(event) => {
                 if (event.button !== 1) return;

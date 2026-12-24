@@ -20,7 +20,7 @@ export async function startGeneratedUiSandbox() {
       resolveDir: fileURLToPath(root),
       contents: `
         import express from ${JSON.stringify(require.resolve('express'))};
-        import { mountMcpAppSandbox } from './packages/cli/src/serve/mcp-app-sandbox.ts';
+        import { mountMcpAppSandbox } from './packages/serve/src/mcp-app-sandbox.ts';
         export { createShowResult } from './integrations/generated-ui/src/contracts.ts';
         export async function startSandbox() {
           const app = express();

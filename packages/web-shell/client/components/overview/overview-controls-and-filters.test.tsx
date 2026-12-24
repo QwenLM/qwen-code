@@ -55,6 +55,7 @@ let workspaceActions: {
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
   bindSessionPr: ReturnType<typeof vi.fn>;
+  unbindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
   restoreWorktreeSession: ReturnType<typeof vi.fn>;
   cancel?: ReturnType<typeof vi.fn>;
@@ -237,6 +238,7 @@ beforeEach(() => {
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
     bindSessionPr: vi.fn(async () => ({ prs: [] })),
+    unbindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',

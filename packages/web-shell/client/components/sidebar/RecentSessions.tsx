@@ -545,6 +545,13 @@ interface RecentSessionsProps {
   newSessionDisabled: boolean;
   renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
+  /** Reports the standalone summaries this list already fetches, so the
+   * sidebar can count them for the Event Inbox badge without a new fetch.
+   * Emits the last-known set on each completed load while `includeStandalone`
+   * is true, and `null` when disabled, reset, or unmounted. */
+  onStandaloneSessionsChange?: (
+    sessions: readonly DaemonSessionSummary[] | null,
+  ) => void;
 }
 
 export function RecentSessions({
@@ -565,6 +572,7 @@ export function RecentSessions({
   refreshPaused = false,
   renderSession,
   onVisibleRowsChange,
+  onStandaloneSessionsChange,
   onNewSession,
   newSessionDisabled,
 }: RecentSessionsProps) {
@@ -592,6 +600,10 @@ export function RecentSessions({
     ((dirtyWorkspaces?: ReadonlySet<string>) => void) | undefined
   >(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
+  // Read through a ref so a changing callback identity never tears down and
+  // restarts the load/poll effect.
+  const onStandaloneSessionsChangeRef = useRef(onStandaloneSessionsChange);
+  onStandaloneSessionsChangeRef.current = onStandaloneSessionsChange;
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
   }
@@ -617,6 +629,7 @@ export function RecentSessions({
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    onStandaloneSessionsChangeRef.current?.(null);
   }, [
     client,
     workspaceKey,
@@ -626,6 +639,13 @@ export function RecentSessions({
     sortBy,
     groupByParent,
   ]);
+
+  useEffect(
+    () => () => {
+      onStandaloneSessionsChangeRef.current?.(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -654,6 +674,12 @@ export function RecentSessions({
     let hasCompletedInitialLoad = false;
     const workspaceEntriesCache = new Map<string, RecentSessionEntry[]>();
     let standaloneEntriesCache: RecentSessionEntry[] = [];
+    // A rejected fetch empties the cache for the list's own error state. That
+    // empty array must never be reported as a real standalone result, and the
+    // invalidity outlives the load: a later targeted reload skips the
+    // standalone fetch, so it would otherwise report the emptied cache and
+    // overwrite the other attention source until the next full poll.
+    let standaloneCacheInvalid = false;
     const cwds: string[] = JSON.parse(workspaceKey);
     const catalogStore = getSessionCatalogStore(client);
     const isLiveStateHealthy = () =>
@@ -842,9 +868,11 @@ export function RecentSessions({
             }
           }
           if (standaloneResult?.status === 'fulfilled') {
+            standaloneCacheInvalid = false;
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneCacheInvalid = true;
             standaloneEntriesCache = [];
           }
         } else {
@@ -873,9 +901,11 @@ export function RecentSessions({
             }
           }
           if (standaloneResult?.status === 'fulfilled') {
+            standaloneCacheInvalid = false;
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
+            standaloneCacheInvalid = true;
             standaloneEntriesCache = [];
           }
         }
@@ -895,6 +925,11 @@ export function RecentSessions({
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);
+        onStandaloneSessionsChangeRef.current?.(
+          includeStandalone && !standaloneCacheInvalid
+            ? standaloneEntriesCache.map((entry) => entry.session)
+            : null,
+        );
       } finally {
         inFlight = undefined;
         lastLoadCompletedAt = Date.now();
@@ -1024,7 +1059,7 @@ export function RecentSessions({
       aria-label={t('sidebar.recentSessions')}
       data-testid="recent-sessions"
     >
-      <div className={styles.projectsHeader}>
+      <div className={styles.projectsHeader} data-has-actions="true">
         <button
           className={styles.projectsHeaderToggle}
           type="button"

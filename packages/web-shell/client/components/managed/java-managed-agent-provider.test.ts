@@ -758,7 +758,10 @@ describe('createJavaManagedAgentProvider', () => {
 
   it('round-trips Auto and Session rules through the existing approval contract', async () => {
     const permissionRules = {
-      allow: ['Read'],
+      allow: Array.from(
+        { length: 35 },
+        (_, i) => `Bash(example-cli read ${i + 1})`,
+      ),
       ask: ['Bash(git push*)'],
       deny: ['Bash(rm *)'],
     };
@@ -2232,7 +2235,11 @@ describe('createJavaManagedAgentProvider', () => {
       expect.objectContaining({
         id: 2,
         type: 'assistant_delta',
-        data: { itemId: 'output-1', text: 'world' },
+        data: {
+          itemId: 'output-1',
+          contentPartId: 'output-part-1',
+          text: 'world',
+        },
         assembledFromItem: true,
       }),
       expect.objectContaining({ id: 4, type: 'completed' }),

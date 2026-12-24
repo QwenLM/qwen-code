@@ -183,14 +183,6 @@ export class RetryStatusNotifier {
     }
   }
 
-  observeStreamEvent(event: { type: string; retryInfo?: RetryInfoLike }): void {
-    if (event.type === 'retry') {
-      this.onRetry(event.retryInfo);
-    } else if (event.type === 'model_fallback' || event.type === 'chunk') {
-      this.clear();
-    }
-  }
-
   onRetry(retryInfo: RetryInfoLike | undefined): void {
     if (!retryInfo) {
       this.clear();

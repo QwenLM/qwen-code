@@ -48,7 +48,7 @@
 ### 3. 双 `GET` 路由弱 ETag / 304
 
 - 基于语义字段（`available`、`reason`、`root`、含 `checkedRecently` 与 `fix.fresh` 的 `watches`、`unreadable`，排除每次递增的 `now`）生成弱 ETag `W/"apw-..."`，命中 `If-None-Match` 返回 `304`。
-- 显式 `304` 短路是有意为之：它在序列化响应体之前返回，条件轮询因此无需对（可能很大的）watches 视图做 `JSON.stringify`；并采用引号感知的 RFC 9110 弱比较，而不依赖 Express 各版本不同的 freshness 内部实现。
+- 显式 `304` 短路是有意为之：它在 Express `res.json` 序列化响应体之前返回，条件轮询因此跳过把（可能很大的）watches 视图序列化为响应体。弱 `ETag` 本身仍会对视图的稳定投影（去掉递增 `now` 后的载荷）做 `JSON.stringify` 以计算哈希——短路省去的是响应体序列化，而非一切字符串化；并采用引号感知的 RFC 9110 弱比较，而不依赖 Express 各版本不同的 freshness 内部实现。
 
 ## 设计决策、约束与风险
 

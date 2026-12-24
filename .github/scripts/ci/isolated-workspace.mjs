@@ -35,6 +35,7 @@ const WEB_SHELL_AUDITED_CONSUMERS = new Set([
 const WEB_TEMPLATES_AUDITED_CONSUMERS = new Set([
   'package.json',
   'packages/cli/package.json',
+  'packages/serve/package.json',
 ]);
 const VALID_CHANGE_STATUSES = new Set([
   'added',

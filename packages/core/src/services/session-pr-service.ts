@@ -52,6 +52,11 @@ export interface SessionPrCommentActivity {
   excerpt?: string;
 }
 
+export interface SessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
 export function isSessionPrVerificationStatus(
   value: unknown,
 ): value is SessionPrVerificationStatus {
@@ -116,10 +121,28 @@ export interface SessionPrActivity {
   reviewDecision?: SessionPrReviewDecision;
   approvedBy?: string[];
   approvedByTotal?: number;
+  /**
+   * Bounded list of distinct active `CHANGES_REQUESTED` reviewer logins
+   * ordered newest request first (at most 5). `[]` means the review query ran
+   * and observed none; `undefined` means unobserved.
+   */
+  changesRequestedBy?: string[];
+  /** Total distinct `CHANGES_REQUESTED` reviewers when exceeding the capped list. */
+  changesRequestedByTotal?: number;
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True when earlier review threads were outside the sampled window, making the count a lower bound. */
   unresolvedReviewThreadsTruncated?: true;
+  /**
+   * Bounded breakdown of unresolved review threads by initiating comment
+   * author (at most 5, ordered by thread count descending then login). Only
+   * present when `unresolvedReviewThreads > 0` and at least one known author
+   * was observed.
+   */
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthor[];
+  /** Total distinct unresolved thread authors when exceeding the capped list. */
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export interface SessionPr {
@@ -138,8 +161,9 @@ export interface SessionPr {
   source?: SessionPrSource;
   /**
    * The job this session does for the PR (role-aware bound delivery).
-   * Assigned by the command-position backfill (`/review`, `/verify-pr`) or
-   * explicitly through the metadata route; absent means untyped.
+   * Assigned by the command-position backfill (`/review`, `/verify-pr`,
+   * `/autofix-pr`) or explicitly through the metadata route; absent means
+   * untyped.
    */
   role?: SessionPrRole;
   /**
@@ -184,9 +208,9 @@ export type SessionPrSource = 'create' | 'worktree' | 'review';
  * The job a bound session does for a PR — the routing axis of the GitHub
  * channel's role-aware bound delivery (one winner per role, fan-out across
  * roles). A closed vocabulary: the command-position backfill assigns
- * `review` / `verify` from `/review` / `/verify-pr`, `fix` is bound
- * explicitly through the session metadata route. Absent means untyped:
- * every binding persisted before roles existed stays valid.
+ * `review` / `verify` / `fix` from `/review` / `/verify-pr` / `/autofix-pr`;
+ * `fix` is also bound explicitly through the session metadata route. Absent
+ * means untyped: every binding persisted before roles existed stays valid.
  */
 export const PR_BINDING_ROLES = ['review', 'verify', 'fix'] as const;
 
@@ -216,6 +240,8 @@ export const SESSION_PR_URL_MAX_LENGTH = 2048;
 export const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH = 512;
 export const SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT = 5;
+export const SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT = 5;
 export const SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH = 100;
 /** Upper bound for a persisted branch ref; git names are far shorter. */
 export const SESSION_PR_REF_NAME_MAX_LENGTH = 255;
@@ -368,6 +394,52 @@ function isValidCommentActivity(
   return isValidSessionPrCommentActivity(value);
 }
 
+export function isValidSessionPrUnresolvedReviewThreadAuthors(
+  value: unknown,
+): value is SessionPrUnresolvedReviewThreadAuthor[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT
+  ) {
+    return false;
+  }
+  return value.every((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      return false;
+    }
+    const item = entry as Record<string, unknown>;
+    return (
+      Object.keys(item).length === 2 &&
+      typeof item['author'] === 'string' &&
+      item['author'].length > 0 &&
+      item['author'].length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+      !hasControlCharacter(item['author']) &&
+      typeof item['count'] === 'number' &&
+      Number.isInteger(item['count']) &&
+      item['count'] > 0 &&
+      item['count'] <= 10_000
+    );
+  });
+}
+
+function isValidReviewerLoginList(
+  value: unknown,
+  limit: number,
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= limit &&
+    value.every(
+      (login) =>
+        typeof login === 'string' &&
+        login.length > 0 &&
+        login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
+        !hasControlCharacter(login),
+    )
+  );
+}
+
 function isValidActivity(value: unknown): value is SessionPrActivity {
   if (value === null || typeof value !== 'object') return false;
   const v = value as Record<string, unknown>;
@@ -395,20 +467,25 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
     (v['approvedBy'] === undefined ||
-      (Array.isArray(v['approvedBy']) &&
-        v['approvedBy'].length <= SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT &&
-        v['approvedBy'].every(
-          (login) =>
-            typeof login === 'string' &&
-            login.length > 0 &&
-            login.length <= SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH &&
-            !hasControlCharacter(login),
-        ))) &&
+      isValidReviewerLoginList(
+        v['approvedBy'],
+        SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+      )) &&
     (v['approvedByTotal'] === undefined ||
       (typeof v['approvedByTotal'] === 'number' &&
         Number.isInteger(v['approvedByTotal']) &&
         v['approvedByTotal'] > 0 &&
         v['approvedByTotal'] <= 10_000)) &&
+    (v['changesRequestedBy'] === undefined ||
+      isValidReviewerLoginList(
+        v['changesRequestedBy'],
+        SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+      )) &&
+    (v['changesRequestedByTotal'] === undefined ||
+      (typeof v['changesRequestedByTotal'] === 'number' &&
+        Number.isInteger(v['changesRequestedByTotal']) &&
+        v['changesRequestedByTotal'] > 0 &&
+        v['changesRequestedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
@@ -449,9 +526,20 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true) &&
+    (v['unresolvedReviewThreadAuthors'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        isValidSessionPrUnresolvedReviewThreadAuthors(
+          v['unresolvedReviewThreadAuthors'],
+        ))) &&
+    (v['unresolvedReviewThreadAuthorsTotal'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        typeof v['unresolvedReviewThreadAuthorsTotal'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreadAuthorsTotal']) &&
+        v['unresolvedReviewThreadAuthorsTotal'] > 0 &&
+        v['unresolvedReviewThreadAuthorsTotal'] <= 10_000))
   );
 }
 
@@ -1034,7 +1122,9 @@ export function sessionPrSourceAuthority(
  * survive an accumulation of reviewed numbers; offered-or-not plays no role,
  * because the strongest bindings are never re-offered by most writers.
  */
-function capSessionPrListByAuthority(list: SessionPr[]): SessionPr[] {
+export function capSessionPrListByAuthority<
+  T extends { source?: SessionPrSource },
+>(list: T[]): T[] {
   const overflow = list.length - SESSION_PR_LIST_LIMIT;
   if (overflow <= 0) return list;
   const evictPositions = new Set(
@@ -1423,9 +1513,12 @@ export function sameSessionPrActivity(
     left.pendingChecksTotal === right.pendingChecksTotal &&
     left.reviewDecision === right.reviewDecision &&
     left.approvedByTotal === right.approvedByTotal &&
+    left.changesRequestedByTotal === right.changesRequestedByTotal &&
     left.unresolvedReviewThreads === right.unresolvedReviewThreads &&
     left.unresolvedReviewThreadsTruncated ===
       right.unresolvedReviewThreadsTruncated &&
+    left.unresolvedReviewThreadAuthorsTotal ===
+      right.unresolvedReviewThreadAuthorsTotal &&
     sameComment &&
     sameSessionPrVerification(left.verification, right.verification) &&
     (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
@@ -1436,9 +1529,24 @@ export function sameSessionPrActivity(
     (left.pendingChecks ?? []).every(
       (name, index) => name === right.pendingChecks?.[index],
     ) &&
+    (left.approvedBy === undefined) === (right.approvedBy === undefined) &&
     (left.approvedBy ?? []).length === (right.approvedBy ?? []).length &&
     (left.approvedBy ?? []).every(
       (login, index) => login === right.approvedBy?.[index],
+    ) &&
+    (left.changesRequestedBy === undefined) ===
+      (right.changesRequestedBy === undefined) &&
+    (left.changesRequestedBy ?? []).length ===
+      (right.changesRequestedBy ?? []).length &&
+    (left.changesRequestedBy ?? []).every(
+      (login, index) => login === right.changesRequestedBy?.[index],
+    ) &&
+    (left.unresolvedReviewThreadAuthors ?? []).length ===
+      (right.unresolvedReviewThreadAuthors ?? []).length &&
+    (left.unresolvedReviewThreadAuthors ?? []).every(
+      (entry, index) =>
+        entry.author === right.unresolvedReviewThreadAuthors?.[index]?.author &&
+        entry.count === right.unresolvedReviewThreadAuthors?.[index]?.count,
     )
   );
 }
@@ -1581,6 +1689,59 @@ export function moveSessionPrSidecar(
       await fs.unlink(sourcePath);
     }),
   );
+}
+
+export interface SessionPrUnbindTarget {
+  number: number;
+  url?: string;
+}
+
+export interface RemoveSessionPrResult {
+  status: 'ok' | 'absent' | 'invalid';
+  prs: SessionPr[];
+  removed: boolean;
+  removedPr?: SessionPr;
+}
+
+/**
+ * Remove a single PR binding from the sidecar inside the same per-path queue
+ * and cross-process file lock used by upserts. Matches by PR number, and also
+ * requires canonical URL equality when `target.url` is provided.
+ *
+ * Removing the final binding writes an explicit `{"prs": []}` tombstone so
+ * downstream PR Watch and channel-routing scans observe the unbind. Absent
+ * and invalid sidecars are left untouched (fail-closed).
+ */
+export function removeSessionPr(
+  filePath: string,
+  target: SessionPrUnbindTarget,
+): Promise<RemoveSessionPrResult> {
+  return enqueuePrMutation(filePath, async () => {
+    const detailed = await readSessionPrsDetailed(filePath);
+    if (detailed.status !== 'ok') {
+      return { status: detailed.status, prs: [], removed: false };
+    }
+    if (
+      !Number.isInteger(target.number) ||
+      target.number <= 0 ||
+      (target.url !== undefined && !isValidSessionPrUrl(target.url))
+    ) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const targetCanonical =
+      target.url !== undefined ? canonicalSessionPrUrl(target.url) : undefined;
+    const matches = (entry: SessionPr): boolean =>
+      entry.number === target.number &&
+      (targetCanonical === undefined ||
+        canonicalSessionPrUrl(entry.url) === targetCanonical);
+    const removedPr = detailed.prs.find(matches);
+    if (!removedPr) {
+      return { status: 'ok', prs: detailed.prs, removed: false };
+    }
+    const next = detailed.prs.filter((entry) => !matches(entry));
+    await writeSessionPrs(filePath, next);
+    return { status: 'ok', prs: next, removed: true, removedPr };
+  });
 }
 
 /**

@@ -219,7 +219,7 @@ class ManagedSchemaTest {
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(6, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -228,23 +228,30 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(6, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_session")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,is_model_config_reasoning FROM ma_session")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertEquals(0, row.getLong(2));
+                assertNull(row.getObject(3));
+                assertFalse(row.getBoolean(4));
             }
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_turn")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort FROM ma_turn")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertNull(row.getObject(2));
+                assertNull(row.getObject(3));
             }
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_id='m'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='high'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_id='m'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_revision=1"));
-            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1");
-            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='high'"));
+            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1,reasoning_effort='high'");
+            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1,reasoning_effort='high'");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='extreme'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='extreme'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_revision=9007199254740992"));
         }
         ManagedSchema.validate(source);
@@ -256,7 +263,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(6, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -272,7 +279,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(6, ManagedSchema.schemaVersion(source));
+        assertEquals(11, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());
@@ -432,14 +439,37 @@ class ManagedSchemaTest {
     }
 
     @Test
+    void keepsSessionIdentityLookupIndexBesideTheOwnerPlacementIndex() throws Exception {
+        DataSource source = initialized();
+        Map<String, Map<Integer, String>> indexes = new HashMap<>();
+        try (var connection = source.getConnection();
+                var rows = connection.getMetaData()
+                        .getIndexInfo(null, null, "ma_session", false, true)) {
+            while (rows.next()) {
+                String column = rows.getString("COLUMN_NAME");
+                if (column != null) {
+                    indexes.computeIfAbsent(rows.getString("INDEX_NAME"), ignored -> new TreeMap<>())
+                            .put(rows.getInt("ORDINAL_POSITION"), column);
+                }
+            }
+        }
+        // Holder placement checks and unambiguous-id counts look a Session up by
+        // session_id alone; the owner index leads with the Harness instance, so
+        // dropping this one silently restores a per-holder range scan.
+        assertEquals(List.of("session_id"),
+                List.copyOf(indexes.get("idx_ma_session_session_id").values()));
+        assertEquals(List.of("harness_instance_id", "harness_owner_boot_id",
+                        "harness_placement_state", "tenant_id", "session_id"),
+                List.copyOf(indexes.get("idx_ma_harness_owner").values()));
+    }
+
+    @Test
     void requiresIndexedPhysicalStorageScopesWithoutRepairingDrift() throws Exception {
         for (String index :
                 Set.of(
                         "idx_ma_runtime_storage_alias_state",
                         "idx_ma_session_storage_scope",
-                        "idx_ma_head_workspace",
-                        "idx_ma_work_evidence",
-                        "idx_ma_storage_owner_binding")) {
+                        "idx_ma_head_workspace")) {
             DataSource source = initialized();
             try (var connection = source.getConnection();
                     var statement = connection.createStatement()) {
