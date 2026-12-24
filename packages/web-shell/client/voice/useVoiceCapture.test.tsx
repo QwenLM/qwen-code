@@ -224,32 +224,36 @@ describe('useVoiceCapture', () => {
     expect(capture?.status).toBe('recording');
   });
 
-  it('resumes a context interrupted while microphone permission is pending', async () => {
-    const getUserMedia = vi.fn(async () => {
-      const context = MockAudioContext.latest!;
-      context.state = 'interrupted';
-      context.resume.mockImplementationOnce(async () => {
-        context.state = 'running';
+  it.each(['interrupted', 'suspended'] as const)(
+    'resumes a context %s while microphone permission is pending',
+    async (state) => {
+      const getUserMedia = vi.fn(async () => {
+        const context = MockAudioContext.latest!;
+        context.state = state;
+        context.onstatechange?.();
+        context.resume.mockImplementationOnce(async () => {
+          context.state = 'running';
+        });
+        return { getTracks: () => [track] };
       });
-      return { getTracks: () => [track] };
-    });
-    Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia },
-      configurable: true,
-    });
-    const result = await renderHookHost();
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { getUserMedia },
+        configurable: true,
+      });
+      const result = await renderHookHost();
 
-    await act(async () => {
-      result.start();
-    });
-    await vi.waitFor(() => expect(MockWebSocket.latest).toBeDefined());
+      await act(async () => {
+        result.start();
+      });
+      await vi.waitFor(() => expect(MockWebSocket.latest).toBeDefined());
 
-    expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
-    await act(async () => {
-      MockWebSocket.latest!.onopen?.();
-    });
-    expect(capture?.status).toBe('recording');
-  });
+      expect(MockAudioContext.latest!.resume).toHaveBeenCalledOnce();
+      await act(async () => {
+        MockWebSocket.latest!.onopen?.();
+      });
+      expect(capture?.status).toBe('recording');
+    },
+  );
 
   it('does not start the socket when the hold ends during post-mic resume', async () => {
     vi.useFakeTimers();
