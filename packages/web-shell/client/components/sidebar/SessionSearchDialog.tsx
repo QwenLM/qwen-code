@@ -208,6 +208,7 @@ export function SessionSearchDialog({
     [],
   );
   const panelRef = useRef<HTMLDivElement>(null);
+  const suppressRestoreFocusRef = useRef(false);
   const id = useId();
   const suppressDaemon = Boolean(managedActive && scope === 'current');
   const includeManaged = scope === 'all' || Boolean(managedActive);
@@ -507,6 +508,9 @@ export function SessionSearchDialog({
         return;
       }
       recordUsage(item.id);
+      if (commandPalette?.onRunCommand) {
+        suppressRestoreFocusRef.current = true;
+      }
       onClose();
       commandPalette?.onRunCommand?.(
         item.command,
@@ -702,6 +706,7 @@ export function SessionSearchDialog({
       }}
       onClose={onClose}
       restoreFocus={restoreFocus}
+      shouldRestoreFocus={() => !suppressRestoreFocusRef.current}
       ariaLabel={unifiedPaletteEnabled ? pt('palette.ariaLabel') : undefined}
       placeholder={
         unifiedPaletteEnabled ? pt('palette.placeholder') : undefined

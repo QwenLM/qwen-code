@@ -4352,10 +4352,8 @@ export function useComposerCore(
           `${annotation.start}:${annotation.end}:${annotation.text}:${annotation.reference.id}`,
       ),
     );
-    const restoredAnnotations = forceSlash
-      ? []
-      : restoredInputAnnotationsRef.current;
-    for (const annotation of restoredAnnotations) {
+    for (const annotation of restoredInputAnnotationsRef.current) {
+      if (forceSlash) break;
       if (
         annotation.start < 0 ||
         annotation.end > promptText.length ||
@@ -6540,7 +6538,7 @@ export function useComposerCore(
           ? `${text}${mobileTextRef.current}`
           : text;
         mobileSelectionRef.current = [text.length, text.length];
-        pendingMobileCaretRef.current = null;
+        pendingMobileCaretRef.current = options?.prepend ? text.length : null;
         setMobileText(nextText);
         closeAtMenu();
         refreshSlashMenuForMobile(nextText, text.length, text.length);
@@ -6773,7 +6771,8 @@ export function useComposerCore(
       }
       const inlineTags = view ? getInlineComposerTags(view) : [];
       if (input?.tagPlacement === 'inline') {
-        submitTextRef.current(view, input.text ?? '', input.tags ?? inlineTags);
+        const text = input.text ?? '';
+        submitTextRef.current(view, text, input.tags ?? inlineTags, input);
         return;
       }
       if (

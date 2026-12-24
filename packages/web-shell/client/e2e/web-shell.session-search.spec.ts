@@ -119,6 +119,38 @@ for (const theme of ['light', 'dark']) {
   });
 }
 
+test('sidebar command palette slash insert focuses the composer after closing', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(
+    page,
+    createWebShellDaemonScenario({
+      sessions: [summary('alpha', 'Authentication architecture')],
+    }),
+    { baseURL },
+  );
+  await page.goto('/?language=en-US', { waitUntil: 'domcontentloaded' });
+  const trigger = page
+    .getByRole('button', { name: 'Search sessions', exact: true })
+    .first();
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  const input = dialog.getByRole('textbox', {
+    name: 'Command palette',
+    exact: true,
+  });
+  await input.fill('/theme');
+  await expect(dialog.getByRole('option').first()).toContainText('/theme');
+  await input.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await expect(editor).toBeFocused();
+  await page.keyboard.type('dark ');
+  await expect(editor).toHaveText('/theme dark');
+  await expect(dialog).toHaveCount(0);
+});
+
 test('workspace-qualified identity and standalone search navigate correctly', async ({
   page,
   baseURL,

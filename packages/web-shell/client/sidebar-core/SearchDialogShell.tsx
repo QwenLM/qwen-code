@@ -28,6 +28,7 @@ export interface SearchDialogShellProps {
   onQueryChange: (value: string) => void;
   onClose: () => void;
   restoreFocus: HTMLElement | null;
+  shouldRestoreFocus?: () => boolean;
   /** Optional custom dialog/input accessible label. */
   ariaLabel?: string;
   /** Optional custom search input placeholder. */
@@ -61,6 +62,7 @@ export function SearchDialogShell({
   onQueryChange,
   onClose,
   restoreFocus,
+  shouldRestoreFocus,
   ariaLabel,
   placeholder,
   loading = false,
@@ -134,7 +136,9 @@ export function SearchDialogShell({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (restoreFocus?.isConnected) restoreFocus.focus();
+          if (restoreFocus?.isConnected && (shouldRestoreFocus?.() ?? true)) {
+            restoreFocus.focus();
+          }
         }}
       >
         <DialogTitle className="sr-only">{resolvedLabel}</DialogTitle>

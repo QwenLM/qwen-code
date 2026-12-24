@@ -204,6 +204,32 @@ it('closes with Escape and restores focus to the search trigger', async () => {
   expect(document.activeElement).toBe(trigger);
 });
 
+it('does not restore the trigger when a palette command takes over focus', async () => {
+  const onRunCommand = vi.fn();
+  await render({
+    commandPalette: {
+      commands: [
+        {
+          name: 'theme',
+          description: 'Switch the theme',
+          argumentHint: 'light|dark',
+        },
+      ],
+      onRunCommand,
+    },
+  });
+  await type('/theme');
+  await key('Enter');
+  expect(onRunCommand).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'theme' }),
+    'insert',
+  );
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(document.activeElement).not.toBe(trigger);
+});
+
 it('carries the markers that keep the mobile drawer from swallowing gestures', async () => {
   await render();
   const panel = portal.querySelector<HTMLElement>('[role="dialog"]')!;

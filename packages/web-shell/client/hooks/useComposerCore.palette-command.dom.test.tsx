@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import {
+  mockComposerPointerDevice,
   mountComposerHarness,
   restoreComposerPointerDevice,
   unmountComposerMount,
@@ -24,21 +25,30 @@ afterEach(() => {
   latest = null;
 });
 
-async function mount(options: { onSubmit?: ReturnType<typeof vi.fn> } = {}) {
+async function mount(
+  options: { onSubmit?: ReturnType<typeof vi.fn>; coarse?: boolean } = {},
+) {
   const onSubmit =
     options.onSubmit ??
     vi.fn((_text, _images, _files, commitAccepted) => {
       commitAccepted?.();
       return true;
     });
-  await mountComposerHarness({
+  if (options.coarse !== undefined) {
+    mockComposerPointerDevice(options.coarse);
+  }
+  const harness = await mountComposerHarness({
     onSubmit,
     shellModeEnabled: true,
     onComposer: (composer) => {
       latest = composer;
     },
   });
-  return { onSubmit, core: () => latest! };
+  return {
+    onSubmit,
+    core: () => latest!,
+    textarea: () => harness.getTextarea(),
+  };
 }
 
 async function ingestDraftFile(core: () => UseComposerCoreReturn) {
@@ -139,5 +149,54 @@ describe('composer palette slash-command entry points', () => {
       });
     });
     expect(core().getText()).toBe('/theme-sync ');
+  });
+
+  it('prepends an insert-mode slash command on touch and keeps the caret after the prefix', async () => {
+    const { core, textarea } = await mount({ coarse: true });
+    act(() => core().setShellMode(true));
+    act(() => core().setText('keep draft'));
+
+    act(() => {
+      core().setText('/theme ', { prepend: true, exitShellMode: true });
+    });
+
+    expect(core().shellMode).toBe(false);
+    expect(core().getText()).toBe('/theme keep draft');
+    expect(textarea().value).toBe('/theme keep draft');
+    expect([textarea().selectionStart, textarea().selectionEnd]).toEqual([
+      7, 7,
+    ]);
+
+    act(() => core().insertText('dark '));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(core().getText()).toBe('/theme dark keep draft');
+  });
+
+  it('honors shell mode and draft preservation for an explicit inline-tag submit', async () => {
+    const { onSubmit, core } = await mount();
+    act(() => core().setShellMode(true));
+    act(() => core().setText('my draft'));
+    await ingestDraftFile(core);
+
+    act(() => {
+      core().submit({
+        text: '/help',
+        tagPlacement: 'inline',
+        tags: [],
+        forceSlash: true,
+        preserveDraft: true,
+      });
+    });
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [text, images, files, , metadata] = onSubmit.mock.calls[0];
+    expect(text).toBe('/help');
+    expect(images).toBeUndefined();
+    expect(files).toBeUndefined();
+    expect(metadata?.shellMode).not.toBe(true);
+    expect(core().getText()).toBe('my draft');
+    expect(core().pastedFiles).toHaveLength(1);
   });
 });
