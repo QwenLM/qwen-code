@@ -37,8 +37,11 @@ function extractInlineProxy(jobName) {
   const match = step.run.match(
     /cat > "\$proxy_script" <<'NODE'\n([\s\S]*?)\n\s*NODE/,
   );
-  expect(match).not.toBeNull();
-  return match[1];
+  if (match) return match[1];
+  expect(step.run).toContain(
+    'git cat-file blob "$BASE_OID:.github/scripts/ci/review-openai-proxy.cjs" > "$proxy_script"',
+  );
+  return readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8');
 }
 
 describe('qwen-triage inline OpenAI proxy request_id logging', () => {

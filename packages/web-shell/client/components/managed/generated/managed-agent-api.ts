@@ -1915,6 +1915,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        post: operations["confirmWebShellExternalSessionReattach"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3561,6 +3578,7 @@ export interface components {
             recheck: boolean;
             cancel: boolean;
             continueInNewSession: boolean;
+            confirmReattach?: boolean;
         };
         /** @description Separate from Session lifecycle and Turn outcome. ready requires affirmative native input settlement and an admissible continuation boundary with no active Java Turn or blocking debt. Actions are authorization-scoped hints, checked again by their mutations. A new-Session action opens an editable text handoff and grants no additional Workspace permission. A cold or unreadable terminal Turn may advertise a proof-checked cleanup recheck while remaining operator_required with nextTurnAllowed=false; only affirmative native evidence after that mutation can establish readiness. */
         SessionRecovery: {
@@ -5359,6 +5377,21 @@ export interface components {
             /** Format: int64 */
             activeSessionWindowMs: number;
             routes: components["schemas"]["ManagedModelRouteHealth"][];
+        };
+        WebShellConfirmExternalReattachRequest: {
+            sessionId: string;
+            idempotencyKey: string;
+            reason?: string;
+            requestId?: string;
+        };
+        ExternalReattachResult: {
+            operationId: string;
+            sessionId: string;
+            workspaceId: string;
+            clearedBindingIds: string[];
+            /** @enum {string} */
+            state: "reattached" | "already_clear";
+            replayed: boolean;
         };
     };
     responses: {
@@ -9159,6 +9192,37 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    confirmWebShellExternalSessionReattach: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellConfirmExternalReattachRequest"];
+            };
+        };
+        responses: {
+            /** @description External binding loss declared or replayed idempotently. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalReattachResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.164.0",
+    "version": "1.165.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -12501,6 +12501,118 @@
           }
         }
       }
+    },
+    "/v1/agents/sessions/{sessionId}/recovery/confirm-reattach": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "confirmExternalSessionReattach",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Owner-confirmed loss declaration for a private external-workspace Session whose remote host restarted or disappeared. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions, records durable loss/stop evidence and a ma_operation audit row, and retires the slot for reattach without replaying unsettled executions.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmExternalReattachRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "External binding loss declared or replayed idempotently.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalReattachResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "confirmWebShellExternalSessionReattach",
+        "x-qwen-implementation-status": "implemented",
+        "description": "WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellConfirmExternalReattachRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "External binding loss declared or replayed idempotently.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalReattachResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -22107,6 +22219,9 @@
           },
           "continueInNewSession": {
             "type": "boolean"
+          },
+          "confirmReattach": {
+            "type": "boolean"
           }
         }
       },
@@ -29924,6 +30039,77 @@
             "items": {
               "$ref": "#/components/schemas/ManagedModelRouteHealth"
             }
+          }
+        }
+      },
+      "ConfirmExternalReattachRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "WebShellConfirmExternalReattachRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "idempotencyKey"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "requestId": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "ExternalReattachResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operationId",
+          "sessionId",
+          "workspaceId",
+          "clearedBindingIds",
+          "state",
+          "replayed"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "clearedBindingIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": ["reattached", "already_clear"]
+          },
+          "replayed": {
+            "type": "boolean"
           }
         }
       }
