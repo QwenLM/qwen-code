@@ -7,10 +7,10 @@
 ## 范围与边界
 
 - **新增模块**：
-  - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposal-scope.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
+  - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposal-rules.ts` + `policy-proposal-scope.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
   - `packages/serve/src/routes/inbox-agent-learning-proposals.ts` + `inbox-agent-learning-proposals.test.ts`
   - `docs/design/inbox-agent-phase2-s10.md` + `docs/design/inbox-agent-phase2-s10.zh-CN.md`
-- **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts` 与 `packages/settings/` 保持零修改。`policy.ts` 仅将零命中匹配改为返回 `mode: 'off'` 且 `allows() === false`；`packages/sdk-typescript/src/daemon/inbox-learning.ts` 仅在采纳请求类型中增加 `expectedReplayId`；`packages/web-shell/client/components/event-inbox/InboxLearningPanel.tsx` 仅重新核验候选回放、在回填或清空后清空缓存，并在新增误判风险时要求二次确认。
+- **不改动模块**：`server.ts`、`daemon-agent.ts`、`case-store.ts` 与 `packages/settings/` 保持零修改。`policy.ts` 仅将零命中匹配改为返回 `mode: 'off'` 且 `allows() === false`；`packages/sdk-typescript/src/daemon/inbox-learning.ts` 仅在采纳请求类型中增加 `expectedReplayId`；`packages/web-shell/client/components/event-inbox/InboxLearningPanel.tsx` 仅在直接采纳时提交卡片当前显示的详细回放标识、重新核验候选回放、在回填、清空或待审编辑确认遇到冲突后清空缓存、在该冲突后保留编辑草稿、仅对 `pending` 提案显示决策按钮，并在新增误判风险时要求二次确认。
 - **SDK 严格对齐**：提案与响应沿用 `learningValidators()` 在 `packages/sdk-typescript/src/daemon/inbox-learning.ts` 中定义的字段与类型约束（`DaemonInboxPolicyProposal`、`DaemonInboxProposalList`、`DaemonInboxMineProposalsResult`、`DaemonInboxProposalDecideResult`、`DaemonInboxProposalRollbackResult`），零多余字段。
 
 ## 私有原子存储与生命周期对账
@@ -29,14 +29,15 @@
 1. **Fail-closed 前置检查**：`learning.enabled === false` 返回 `403`；请求的 `workspaceIds` 中任一工作区不在实时可见集合与 `settings.workspaceIds` 交集内返回 `403`，且不触发存储写入。
 2. **确定性分组**：按工作区分页拉取 S8 可见样本，按 `(workspaceId, eventKind, sorted prSignals, sessionOwnership)`（码元序）分组，组内按 `(recordedAt asc, id asc)` 排序。
 3. **纠正驱动优先**：当同一分组出现 `>= 2` 次 `humanAction` 属于 `{'reject', 'redirect', 'undo'}` 的样本时：
-   - 对组内被 `>= 2` 次纠正命中的每条现有启用策略，单工作区策略按优先级依次尝试 `tighten_policy` 方案：（a）收窄多信号 `prSignals`，（b）在保留其他受支持动作前提下移除被拒动作/剧本，或（c）降级 `mode`（`undo`/`redirect` 将 `automatic -> assist`，`reject` 将 `automatic -> observe`，`assist -> observe`）。每个候选先用 `assertDraftPolicyNoEscalation` 校验；不安全的方案按顺序跳过，全部不安全时生成限定该工作区的 `experience_candidate`。落盘前还会重复执行同一校验。已处于 `observe`/`off` 且无更窄收紧空间、跨多工作区共享策略，或无命中策略的纠正分组则生成限定该工作区的 `experience_candidate` 草案。
+   - 对组内被 `>= 2` 次相关且未消费纠正命中的每条现有启用策略，单工作区策略按优先级依次尝试 `tighten_policy` 方案：（a）收窄多信号 `prSignals`，（b）在保留其他受支持动作前提下移除被拒动作/剧本，或（c）降级 `mode`（`undo`/`redirect` 将 `automatic -> assist`，`reject` 将 `automatic -> observe`，`assist -> observe`）。已被针对该策略的 `accepted` 或 `rolled_back` `tighten_policy`/`update_policy` 提案消费的证据纠正会被忽略，提议动作或剧本不属于当前目标策略的纠正也会被忽略；新的独立纠正仍会参与挖掘。收紧草案会保留目标策略原有的 `allowedActions` 与 `allowedPlaybooks`（包括 `maintain_pr` 等运行时剧本），仅收窄作用域或模式，因此收窄信号不会静默丢失其余能力。每个候选先用 `assertDraftPolicyNoEscalation` 校验；不安全的方案按顺序跳过，全部不安全时生成限定该工作区的 `experience_candidate`。落盘前还会重复执行同一校验。已处于 `observe`/`off` 且无更窄收紧空间、跨多工作区共享策略，或无命中策略的纠正分组则生成限定该工作区的 `experience_candidate` 草案。
    - 同一分组已产出纠正提案时抑制正向策略挖掘。
-4. **正向模式挖掘**：未产出纠正提案的分组统计受支持 `(action, playbook)` 的正向投票（`accept`、`manual_archive`、`defer` 以及 `redirect` 且 `selectedTargetKind === 'new_session'`）。当 `supportCount >= learning.minPatternSupport`、`agreementRate >= learning.minAgreementRate` 且当前无等价启用策略覆盖该模式时：
-   - 仅当存在同工作区、精确匹配 `(eventKind, prSignals)` 的单工作区策略，或 `pr_attention` 下 `mode`/动作/剧本已完全一致仅需扩展 `prSignals`（杜绝跨信号扩权）时产出 `update_policy`；
-   - 否则生成 `create_policy`，其确定性 ID 为 `learned-<sha256-prefix>`。
+4. **正向模式挖掘**：未产出纠正提案的分组统计受支持 `(action, playbook)` 的正向投票（`accept`、`manual_archive`、`defer` 以及 `redirect` 且 `selectedTargetKind === 'new_session'`），且只统计在当前会话设置与 S11 条件下适用于该样本的动作：`dismiss_event` 仅适用于 `turn_completed`/`sub_session_completed`；`archive_session` 仅在 `session.archive === 'on_completion'`、`agent_private` 归属且完成或合并清理时适用；`create_session` 仅适用于满足 `allowCreate`、`useWorktree`、策略与归属规则的可行动 PR 信号；`dispatch_playbook` 仅适用于 `agent_private` 归属的可行动 PR 信号。当 `supportCount >= learning.minPatternSupport`、`agreementRate >= learning.minAgreementRate` 且所有匹配启用策略的实际交集尚未在候选作用域内覆盖所需模式、动作与剧本时：
+   - 仅当存在同工作区、精确匹配 `(eventKind, prSignals)` 的单工作区策略，或 `pr_attention` 下 `mode`/动作/剧本已完全一致仅需扩展 `prSignals`（杜绝跨信号扩权）时，按 ID 顺序尝试对匹配目标产出 `update_policy`；
+   - 否则尝试生成 `create_policy`，其确定性 ID 为 `learned-<sha256-prefix>`；
+   - 若创建/更新候选的提议动作、剧本或模式在全部匹配规划策略的交集下不生效（包括待审/暂缓策略提案以及同一批挖掘中已产出的候选），则跳过该候选；会导致互斥或交集无任何允许动作的分组不会产出规则提案。
 5. **真实 S11 回放**：每条候选提案均真实调用 `replayInboxPolicies` 在冻结工作区样本上评估（零模型调用、零副作用），将完整 `InboxReplayReport` 写入 `replaySummary`。S11 与 SDK 均要求 `modeShiftCounts.toOff` 必填，用非负安全整数统计转为 `off` 的样本数，实测的 `0` 有效。S10 尚无已发布的旧格式：快照缺少该计数时加载失败并返回 `503`，不补零，也不向 SDK 返回无效响应。非法计数和未知字段同样会使快照校验失败。
 6. **可选无工具文案润色**：`polishRationale` 仅接收深拷贝只读入参并只返回文案字符串；输出经控制字符清除、凭据脱敏与 `<= 512` Unicode 码点截断，异常或空串时降级回确定性说明，模型绝无法修改策略结构与权限。
-7. **落盘前复验与去重**：等待可选润色完成后重新校验实时配置、`learning.enabled` 与不扩权不变量，按规范语义指纹与现有 `pending`/`snoozed` 提案去重并累加 `skippedExisting`。
+7. **落盘前复验与去重**：等待可选润色完成后重新校验实时配置、`learning.enabled` 与不扩权不变量，丢弃证据样本 ID 已不存在（例如润色期间被清空）的候选，按工作区、内容与证据与实时经验库条目去重，再按规范语义指纹与现有 `pending`/`snoozed` 提案去重并累加 `skippedExisting`。
 
 ## 硬不扩权不变量
 
@@ -45,15 +46,15 @@
 1. **工作区严格绑定**：`draftPolicy` 必须通过 `inboxAgentSettingsSchema` 策略校验，`draftPolicy.workspaceIds` 严格等于 `[proposal.workspaceId]`，且 `proposal.workspaceId` 同时可见并属于当前全局 `currentSettings.workspaceIds`。
 2. **模式上限约束**：`draftPolicy.mode` 不得高于当前全局 `currentSettings.mode`。逐事件、逐 `pr_attention` 信号核对同工作区已有授权。每个作用域都必须有匹配规则，且所有匹配的启用规则均须允许 `automatic` 及提议的全部动作和剧本，否则 `draftPolicy.mode` 最高为 `'assist'`。限定信号的规则不能授权不限定信号的草案。对 `tighten_policy`，`draftPolicy` 绝不允许提高 `mode` 或扩大 `allowedActions`、`allowedPlaybooks`、`eventKinds` 或 `prSignals`。替换或停用目标策略时，也不得因移除该规则的覆盖范围，而通过与其他已启用策略的交集解锁更高的有效模式、额外的动作或剧本，或解除原先阻止执行的指令冲突；该比较按实际匹配语义覆盖每个目标作用域以及 `pr_attention` 信号的每一种组合。
 3. **零命中语义**：没有任何启用策略匹配时，`matchInboxPolicies` 返回 `mode: 'off'` 且 `allows() === false`，使预览、S11 回放、规划器与提案检查一致，不再回退到 `assist` 或空数组放行动作。
-4. **生产能力集合求交**：`allowedActions` 仅允许 `defer`、`escalate_human`、`dismiss_event`、`archive_session`，以及仅在 `session.allowCreate === true && session.useWorktree === false` 时允许的 `create_session`。`allowedPlaybooks` 取 Settings 的 `INBOX_AGENT_PLAYBOOK_IDS` 与 S11 模拟标识 `diagnose_pr_readonly` 的交集。当前交集为空，拒绝所有 `dispatch_playbook`（包括空剧本列表）；未来只有显式注册并指定该只读剧本时才可提议派发。严禁 `resume_session`、`complete_case` 及全部修改型/未支持剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）。
+4. **生产能力集合求交**：对 `create_policy` 与 `update_policy`，`allowedActions` 仅允许 `defer`、`escalate_human`、`dismiss_event`、`archive_session`（后者仅在 `session.archive === 'on_completion'` 时允许），以及仅在 `session.allowCreate === true && session.useWorktree === false` 时允许的 `create_session`。`allowedPlaybooks` 取 Settings 的 `INBOX_AGENT_PLAYBOOK_IDS` 与 S11 模拟标识 `diagnose_pr_readonly` 的交集。当前交集为空，拒绝所有创建/更新 `dispatch_playbook` 提案（包括空剧本列表）；未来只有显式注册并指定该只读剧本时才可提议派发。对创建/更新严禁 `resume_session`、`complete_case` 及全部修改型/未支持剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）。`tighten_policy` 可保留目标策略原有的 `allowedActions` 与 `allowedPlaybooks`（包括 `maintain_pr` 等运行时剧本），但不得扩张。创建/更新草案还须确保提议的动作、剧本与模式在全部匹配策略的交集下仍然生效且至少保留一个有效动作，否则拒绝。
 
 ## 原子 CAS 采纳与一键回滚
 
 - **`decide(id, { settingsRevision, choice, editedPolicy?, expectedReplayId?, snoozeDays? })`**：
   - 采纳请求必须携带 `expectedReplayId`；`experience_candidate` 采纳会将其与提案已保存的 `replaySummary` 标识核对。
   - 对账后校验提案可见性（缺失或不可见返回 `404`）与 `pending` 状态（已处理、已 `superseded` 或未到期 `snoozed` 返回 `409`）。
-  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。每次策略采纳请求都必须携带 `expectedReplayId`：直接采纳使用提案展示的 `replaySummary` 标识，携带 `editedPolicy` 的采纳使用候选回放报告标识。服务端总会针对当前设置与工作区样本，对实际候选重新执行 S11 回放，并将确定性标识与 `expectedReplayId` 比较；任何不一致都会保持提案 `pending` 并返回 `409`。直接采纳时，待审提案会更新为最新 `replaySummary` 与当前 `settingsRevision`，迫使另一个未刷新的页面先重新读取确认；编辑采纳不会覆盖提案原保存报告。成功采纳后会持久化新计算的报告到 `replaySummary`。Web Shell 在回填或清空后使已缓存回放失效，确认编辑时重新拉取并核对当前候选回放，将其标识作为 `expectedReplayId` 发送，并在出现误判警示时要求再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
-  - 以 `choice: 'accept'` 采纳 `experience_candidate` 时拒绝携带 `editedPolicy`（`400`），校验工作区授权（`403`）与 `settingsRevision`（`409`）后写入 `experienceStore.upsert(...)`，更新为 `status: 'accepted'` 并返回 `{ proposal }`。若提案落盘失败，使用完整 S9 存储时通过 `delete` 尽力移除刚创建的经验。两份文件不共享事务。
+  - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。每次策略采纳请求都必须携带 `expectedReplayId`：直接采纳使用提案展示的 `replaySummary` 标识，携带 `editedPolicy` 的采纳使用候选回放报告标识。服务端总会针对当前设置与工作区样本，对实际候选重新执行 S11 回放，并将确定性标识与 `expectedReplayId` 比较；任何不一致都会保持提案 `pending` 并返回 `409`。直接采纳时，待审提案会更新为最新 `replaySummary` 与当前 `settingsRevision`，迫使另一个未刷新的页面先重新读取确认；编辑采纳不会覆盖提案原保存报告。成功采纳后会持久化新计算的报告到 `replaySummary`。Web Shell 直接采纳时提交卡片当前显示的详细回放标识，在回填、清空或待审编辑确认遇到 `409` 冲突后使已缓存回放失效，冲突后若提案仍待审则保留编辑草稿，确认编辑时重新拉取并核对当前候选回放，将其标识作为 `expectedReplayId` 发送，仅对 `pending` 提案显示决策按钮，并在出现误判警示时要求再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
+  - 以 `choice: 'accept'` 采纳 `experience_candidate` 时拒绝携带 `editedPolicy`（`400`），校验工作区授权（`403`）与 `settingsRevision`（`409`），并对实时经验库条目幂等处理：工作区、内容与证据完全一致时直接将提案标记为 `accepted` 且不写入；内容一致但证据更新时按原 ID 更新该条目；否则通过 `experienceStore.upsert(...)` 新建条目。随后更新为 `status: 'accepted'` 并返回 `{ proposal }`。若提案落盘失败，则恢复被更新条目或通过 `delete` 尽力移除新建经验。两份文件不共享事务。
   - `choice: 'dismiss'` 校验 `settingsRevision`（`409`）并落盘 `status: 'dismissed'`。
   - `choice: 'snooze'` 校验 `settingsRevision`（`409`）与 `snoozeDays`（`1..30`，默认 `7`），落盘 `status: 'snoozed'` 与 `snoozeUntil`。
 - **`rollback(id, { settingsRevision })`**：
@@ -80,4 +81,4 @@
 
 ## 验证
 
-单元测试与 HTTP 路由测试覆盖 `0600`/`O_NOFOLLOW`/硬链接/损坏文件 fail-closed 存储、纠正驱动 `tighten_policy` 与 `experience_candidate` 挖掘、正向 `create_policy`/`update_policy` 阈值与生产能力过滤、真实 S11 `replaySummary` 确定性、润色回调脱敏与隔离、全量不扩权 `403` 不变量、snooze 到期唤醒、作用域变更 `superseded`、工作区撤权可见性隔离、CAS `409` 冲突保态、保留并发修改的一键回滚，以及通过真实 `@qwen-code/sdk/daemon` `DaemonClient` + `createInboxLearningClient` 的端到端响应校验。守护进程挂载与集成验证留待 V2-P2 完成。
+单元测试与 HTTP 路由测试覆盖 `0600`/`O_NOFOLLOW`/硬链接/损坏文件 fail-closed 存储、纠正驱动 `tighten_policy` 与 `experience_candidate` 挖掘、收紧时保留原能力、已消费纠正与动作相关性过滤、正向 `create_policy`/`update_policy` 阈值、适用条件闸门、交集冲突抑制与修复、新增或删除证据后的幂等经验采纳、异步润色后的实时证据复核、真实 S11 `replaySummary` 确定性、润色回调脱敏与隔离、全量不扩权 `403` 不变量、snooze 到期唤醒、作用域变更 `superseded`、工作区撤权可见性隔离、CAS `409` 冲突保态、保留并发修改的一键回滚、直接采纳使用当前显示回放及编辑确认冲突后保留草稿，以及通过真实 `@qwen-code/sdk/daemon` `DaemonClient` + `createInboxLearningClient` 的端到端响应校验。守护进程挂载与集成验证留待 V2-P2 完成。

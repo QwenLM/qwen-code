@@ -7,8 +7,10 @@
 import {
   INBOX_AGENT_MODES,
   INBOX_AGENT_PR_SIGNALS,
+  type InboxAgentAction,
   type InboxAgentEventKind,
   type InboxAgentMode,
+  type InboxAgentPlaybook,
   type InboxAgentPolicy,
   type InboxAgentPrSignal,
   type InboxAgentSettings,
@@ -155,6 +157,86 @@ function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
     }
   }
   return scopes;
+}
+
+export function policyScopeCovers(
+  settings: InboxAgentSettings,
+  workspaceId: string,
+  scope: {
+    eventKind: InboxAgentEventKind;
+    prSignals: readonly InboxAgentPrSignal[];
+  },
+  mode: InboxAgentMode,
+  actions: readonly string[],
+  playbooks: readonly string[],
+): boolean {
+  const access = scopeAccess(settings, settings.policies, workspaceId, {
+    eventKind: scope.eventKind,
+    signals: scope.eventKind === 'pr_attention' ? scope.prSignals : [],
+  });
+  return (
+    !access.conflicted &&
+    access.mode >= modeRank(mode) &&
+    actions.every((action) => access.actions.has(action)) &&
+    playbooks.every((playbook) => access.playbooks.has(playbook))
+  );
+}
+
+export function candidatePolicyActionsAreEffective(
+  kind: 'create_policy' | 'update_policy',
+  settings: InboxAgentSettings,
+  workspaceId: string,
+  candidate: InboxAgentPolicy,
+  targetPolicy?: InboxAgentPolicy,
+  required?: {
+    actions: readonly InboxAgentAction[];
+    playbooks: readonly InboxAgentPlaybook[];
+  },
+): boolean {
+  if (
+    kind === 'update_policy' &&
+    (!targetPolicy ||
+      !settings.policies.some((policy) => policy.id === targetPolicy.id))
+  ) {
+    return false;
+  }
+  const requiredActions =
+    required?.actions ??
+    (kind === 'create_policy' || !targetPolicy
+      ? candidate.allowedActions
+      : candidate.allowedActions.filter(
+          (action) => !targetPolicy.allowedActions.includes(action),
+        ));
+  const requiredPlaybooks =
+    required?.playbooks ??
+    (candidate.allowedActions.includes('dispatch_playbook')
+      ? kind === 'create_policy' || !targetPolicy
+        ? candidate.allowedPlaybooks
+        : candidate.allowedPlaybooks.filter(
+            (playbook) => !targetPolicy.allowedPlaybooks.includes(playbook),
+          )
+      : []);
+  const candidatePolicies =
+    kind === 'create_policy' || !targetPolicy
+      ? [...settings.policies, candidate]
+      : settings.policies.map((policy) =>
+          policy.id === targetPolicy.id ? candidate : policy,
+        );
+  return [...new Set(candidate.eventKinds)].every((eventKind) => {
+    const scope: PolicyScope = {
+      eventKind,
+      signals: eventKind === 'pr_attention' ? (candidate.prSignals ?? []) : [],
+    };
+    const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
+    return (
+      !access.conflicted &&
+      access.mode >= modeRank(candidate.mode) &&
+      requiredActions.every((action) => access.actions.has(action)) &&
+      requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) &&
+      (candidate.allowedActions.length === 0 ||
+        candidate.allowedActions.some((action) => access.actions.has(action)))
+    );
+  });
 }
 
 export function hasEffectiveAccessEscalation(

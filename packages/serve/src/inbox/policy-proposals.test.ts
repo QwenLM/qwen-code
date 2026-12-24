@@ -342,7 +342,7 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
             id: 'p-multi-sig',
             prSignals: ['failingCi', 'conflict'],
             mode: 'assist',
-            allowedActions: ['create_session', 'defer'],
+            allowedActions: ['create_session', 'defer', 'escalate_human'],
           }),
           makePolicy({
             id: 'p-multi-act',

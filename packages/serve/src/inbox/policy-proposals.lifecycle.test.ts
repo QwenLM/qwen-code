@@ -224,6 +224,7 @@ function createHarness(options?: {
   return {
     file,
     state,
+    episodeStore,
     experienceStore,
     settingsService,
     service,
@@ -663,35 +664,37 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       'conflict',
     ]);
   });
-  it('requires re-confirmation when baseline policies change a pending replay', async () => {
-    const p = makePolicy({
-      id: 'p',
-      eventKinds: ['turn_completed'],
-      prSignals: undefined,
-      allowedActions: ['defer'],
+  it('requires re-confirmation when baseline settings change a pending replay', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          allowCreate: true,
+          useWorktree: false,
+          strategy: 'prefer_existing',
+        },
+      }),
     });
-    const q = {
-      ...p,
-      id: 'q',
-      eventKinds: ['turn_completed', 'sub_session_completed'],
-    } as InboxAgentPolicy;
-    const h = harnessWith([p, q]);
-    h.addEpisodes(3, { ...dismissTurn, proposedAction: 'dismiss_event' });
-    h.addEpisodes(
-      1,
-      {
-        ...dismissTurn,
-        proposedAction: 'dismiss_event',
-        humanAction: 'reject',
-      },
-      10_000,
-    );
+    h.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['failingCi'],
+      sessionOwnership: 'none',
+      proposedAction: 'create_session',
+      proposedMode: 'assist',
+    });
     const [proposal] = (await h.service.mine()).created;
-    expect(proposal!.kind).toBe('update_policy');
-    expect(proposal!.replaySummary.falsePositiveCount).toBe(0);
+    expect(proposal!.kind).toBe('create_policy');
+    expect(proposal!.replaySummary.exactActionMatchCount).toBe(3);
     const updated = h.settingsService.update({
       revision: h.state.revision,
-      settings: { ...h.state.settings, policies: [p] },
+      settings: {
+        ...h.state.settings,
+        session: {
+          ...h.state.settings.session,
+          strategy: 'existing_only',
+        },
+      },
     });
     const accept = {
       choice: 'accept' as const,
@@ -699,11 +702,10 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     };
     expectStatus(() => h.service.decide(proposal!.id, accept), 409);
     const refreshed = h.service.get(proposal!.id);
-    expect(refreshed.replaySummary.falsePositiveCount).toBe(1);
     expect(refreshed.status).toBe('pending');
+    expect(refreshed.replaySummary.exactActionMatchCount).toBe(0);
     const accepted = h.service.decide(proposal!.id, accept);
-    expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
-    expect(accepted.proposal.replaySummary.agreementRate).toBe(0.75);
+    expect(accepted.proposal.replaySummary.exactActionMatchCount).toBe(0);
   });
   it('requires re-confirmation when backfilled evidence changes a pending replay', async () => {
     const h = createHarness();
@@ -730,5 +732,228 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       expectedReplayId: h.service.get(proposal!.id).replaySummary.id!,
     });
     expect(accepted.proposal.replaySummary.falsePositiveCount).toBe(1);
+  });
+  it('preserves runtime playbook capabilities when tightening prSignals', async () => {
+    const target = makePolicy({
+      id: 'p-playbook',
+      prSignals: ['failingCi', 'conflict'],
+      allowedActions: ['dispatch_playbook'],
+      allowedPlaybooks: ['maintain_pr'],
+    });
+    const h = harnessWith([target]);
+    h.addEpisodes(2, {
+      ...rejectCi,
+      proposedAction: 'dispatch_playbook',
+      proposedPlaybook: 'maintain_pr',
+      policyIds: ['p-playbook'],
+    });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal.kind).toBe('tighten_policy');
+    expect(proposal.draftPolicy?.prSignals).toEqual(['conflict']);
+    expect(proposal.draftPolicy?.allowedActions).toEqual(['dispatch_playbook']);
+    expect(proposal.draftPolicy?.allowedPlaybooks).toEqual(['maintain_pr']);
+    h.service.decide(proposal.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    expect(h.state.settings.policies[0]?.allowedPlaybooks).toEqual([
+      'maintain_pr',
+    ]);
+  });
+  it('skips positive rules blocked by matching intersections and conflicting groups', async () => {
+    const blocking = makePolicy({
+      id: 'p-block',
+      eventKinds: ['turn_completed', 'sub_session_completed'],
+      prSignals: undefined,
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const blocked = harnessWith([blocking]);
+    blocked.addEpisodes(3, dismissTurn);
+    expect((await blocked.service.mine()).created).toHaveLength(0);
+    const intersecting = harnessWith([
+      makePolicy({
+        id: 'p-dismiss',
+        eventKinds: ['turn_completed'],
+        prSignals: undefined,
+        allowedActions: ['dismiss_event'],
+        allowedPlaybooks: [],
+      }),
+      makePolicy({
+        id: 'q-defer',
+        eventKinds: ['turn_completed'],
+        prSignals: undefined,
+        allowedActions: ['defer'],
+        allowedPlaybooks: [],
+      }),
+    ]);
+    intersecting.addEpisodes(3, { ...dismissTurn, proposedAction: 'defer' });
+    const repaired = (await intersecting.service.mine()).created;
+    expect(repaired).toHaveLength(1);
+    expect(repaired[0]!.kind).toBe('update_policy');
+    expect(repaired[0]!.draftPolicy?.allowedActions).toContain('defer');
+    const split = createHarness();
+    split.addEpisodes(3, { ...dismissTurn, humanAction: 'defer' }, 1_000);
+    split.addEpisodes(
+      3,
+      { ...dismissTurn, sessionOwnership: 'agent_private' },
+      10_000,
+    );
+    const first = await split.service.mine();
+    expect(first.created).toHaveLength(1);
+    expect((await split.service.mine()).created).toHaveLength(0);
+    split.service.decide(first.created[0]!.id, {
+      choice: 'accept',
+      settingsRevision: split.state.revision,
+    });
+    expect(
+      (await split.service.mine()).created.every(
+        (p) => p.kind !== 'create_policy',
+      ),
+    ).toBe(true);
+  });
+  it('does not learn inapplicable archive actions from manual-archive history', async () => {
+    const auto = makePolicy({
+      id: 'p-auto',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      mode: 'automatic',
+      allowedActions: ['dismiss_event'],
+      allowedPlaybooks: [],
+    });
+    const h = harnessWith([auto]);
+    h.addEpisodes(3, { ...dismissTurn, humanAction: 'manual_archive' });
+    expect((await h.service.mine()).created).toHaveLength(0);
+    expect(h.state.settings.policies[0]!.mode).toBe('automatic');
+    const ineligible = createHarness({
+      initialSettings: makeSettings({
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          archive: 'on_completion',
+        },
+        policies: [auto],
+      }),
+    });
+    ineligible.addEpisodes(3, {
+      ...dismissTurn,
+      humanAction: 'manual_archive',
+      sessionOwnership: 'developer',
+    });
+    expect((await ineligible.service.mine()).created).toHaveLength(0);
+    expect(ineligible.state.settings.policies[0]!.mode).toBe('automatic');
+    const eligible = createHarness({
+      initialSettings: makeSettings({
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          archive: 'on_completion',
+        },
+      }),
+    });
+    eligible.addEpisodes(3, {
+      ...dismissTurn,
+      humanAction: 'manual_archive',
+      sessionOwnership: 'agent_private',
+    });
+    const learned = (await eligible.service.mine()).created;
+    expect(learned).toHaveLength(1);
+    expect(learned[0]!.draftPolicy?.allowedActions).toEqual([
+      'archive_session',
+    ]);
+  });
+  it('ignores consumed corrections but keeps new independent corrections', async () => {
+    const p = makePolicy({
+      id: 'p',
+      allowedActions: ['dismiss_event', 'defer'],
+      allowedPlaybooks: [],
+    });
+    const h = harnessWith([p]);
+    h.addEpisodes(2, {
+      ...rejectCi,
+      proposedAction: 'dismiss_event',
+      policyIds: ['p'],
+    });
+    const [tighten] = (await h.service.mine()).created;
+    expect(tighten.kind).toBe('tighten_policy');
+    expect(tighten.draftPolicy?.allowedActions).toEqual(['defer']);
+    h.service.decide(tighten.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    h.addEpisodes(
+      3,
+      {
+        ...dismissTurn,
+        eventKind: 'pr_attention',
+        prSignals: ['failingCi'],
+        proposedAction: 'defer',
+        policyIds: ['p'],
+      },
+      10_000,
+    );
+    expect((await h.service.mine()).created).toHaveLength(0);
+    h.addEpisodes(
+      2,
+      { ...rejectCi, proposedAction: 'defer', policyIds: ['p'] },
+      20_000,
+    );
+    const next = await h.service.mine();
+    expect(next.created).toHaveLength(1);
+    expect(next.created[0]!.kind).toBe('tighten_policy');
+    expect(next.created[0]!.evidenceEpisodeIds).not.toContain(
+      tighten.evidenceEpisodeIds[0],
+    );
+  });
+  it('keeps adopted experience idempotent and reevaluates after new or deleted evidence', async () => {
+    const h = createHarness();
+    h.addEpisodes(2, { ...rejectCi, policyIds: [] });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal.kind).toBe('experience_candidate');
+    h.service.decide(proposal.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    const entries = h.experienceStore.listForWorkspace('ws-a');
+    expect(entries).toHaveLength(1);
+    expect((await h.service.mine()).created).toHaveLength(0);
+    expect((await h.service.mine()).created).toHaveLength(0);
+    h.experienceStore.delete(entries[0]!.id);
+    const regenerated = (await h.service.mine()).created;
+    expect(regenerated).toHaveLength(1);
+    expect(regenerated[0]!.draftExperience?.evidenceEpisodeIds).toEqual(
+      proposal.draftExperience?.evidenceEpisodeIds,
+    );
+    h.service.decide(regenerated[0]!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    h.addEpisodes(1, { ...rejectCi, policyIds: [] }, 10_000);
+    const expanded = (await h.service.mine()).created;
+    expect(expanded).toHaveLength(1);
+    expect(expanded[0]!.draftExperience?.evidenceEpisodeIds).not.toEqual(
+      proposal.draftExperience?.evidenceEpisodeIds,
+    );
+  });
+  it('discards candidates whose evidence disappears during async polishing', async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const polishing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const h = createHarness({
+      polishRationale: async () => {
+        started();
+        await gate;
+        return 'polished';
+      },
+    });
+    h.addEpisodes(2, { ...rejectCi, policyIds: [] });
+    const pending = h.service.mine();
+    await polishing;
+    expect(h.episodeStore.clear('ws-a').deletedCount).toBe(2);
+    release();
+    expect((await pending).created).toHaveLength(0);
   });
 });

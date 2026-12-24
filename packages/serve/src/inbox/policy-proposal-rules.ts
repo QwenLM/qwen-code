@@ -1,0 +1,320 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { isDeepStrictEqual } from 'node:util';
+import {
+  INBOX_AGENT_MODES,
+  INBOX_AGENT_PLAYBOOK_IDS,
+  inboxAgentActionSchema,
+  inboxAgentEventKindSchema,
+  inboxAgentModeSchema,
+  inboxAgentPlaybookSchema,
+  inboxAgentPrSignalSchema,
+  inboxAgentSettingsSchema,
+  type InboxAgentAction,
+  type InboxAgentMode,
+  type InboxAgentPlaybook,
+  type InboxAgentPolicy,
+  type InboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { z } from 'zod';
+import {
+  MAX_EXPERIENCE_EVIDENCE_IDS,
+  MAX_EXPERIENCE_GUIDANCE_BYTES,
+  MAX_EXPERIENCE_TITLE_BYTES,
+  inboxExperienceStatusSchema,
+} from './experience-store.js';
+import {
+  candidatePolicyActionsAreEffective,
+  hasEffectiveAccessEscalation,
+} from './policy-proposal-scope.js';
+import { INBOX_REPLAY_READONLY_PLAYBOOK_ID } from './policy-replay.js';
+export const DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS = 7;
+export const MIN_INBOX_PROPOSAL_SNOOZE_DAYS = 1;
+export const MAX_INBOX_PROPOSAL_SNOOZE_DAYS = 30;
+export const MIN_CORRECTION_SUPPORT = 2;
+export const MAX_PROPOSAL_RATIONALE_CODE_POINTS = 512;
+export const MAX_PROPOSAL_ENTRIES = 2000;
+export const SUPPORTED_PROPOSAL_BASE_ACTIONS: readonly InboxAgentAction[] = [
+  'defer',
+  'escalate_human',
+  'dismiss_event',
+  'archive_session',
+];
+export const SUPPORTED_PROPOSAL_PLAYBOOKS: readonly InboxAgentPlaybook[] =
+  INBOX_AGENT_PLAYBOOK_IDS.filter(
+    (id: string) => id === INBOX_REPLAY_READONLY_PLAYBOOK_ID,
+  );
+const HAS_CC_RE = /\p{Cc}/u;
+const STRIP_CC_RE = /[\p{Cc}\p{Cf}]/gu;
+const WS_RE = /\s+/g;
+const SENSITIVE_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+  /\b(?:sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+];
+export const BASE_ACTIONS = new Set(SUPPORTED_PROPOSAL_BASE_ACTIONS);
+export const ALLOWED_PLAYBOOKS = new Set(SUPPORTED_PROPOSAL_PLAYBOOKS);
+export const opaqueId = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((v) => v === v.trim() && !HAS_CC_RE.test(v));
+export const policyId = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((v) => v.trim().length > 0 && !HAS_CC_RE.test(v));
+const boundedText = (maxBytes: number) =>
+  z
+    .string()
+    .min(1)
+    .refine(
+      (v) =>
+        v === v.trim() &&
+        !HAS_CC_RE.test(v) &&
+        Buffer.byteLength(v, 'utf8') <= maxBytes,
+    );
+export const inboxProposalKindSchema = z.enum([
+  'create_policy',
+  'tighten_policy',
+  'update_policy',
+  'experience_candidate',
+]);
+export type InboxProposalKind = z.infer<typeof inboxProposalKindSchema>;
+export const inboxAgentPolicySchema = z
+  .strictObject({
+    id: policyId,
+    name: policyId,
+    enabled: z.boolean(),
+    workspaceIds: z.array(policyId).min(1),
+    eventKinds: z.array(inboxAgentEventKindSchema).min(1),
+    prSignals: z.array(inboxAgentPrSignalSchema).min(1).optional(),
+    instructions: z.string(),
+    mode: inboxAgentModeSchema,
+    allowedActions: z.array(inboxAgentActionSchema),
+    allowedPlaybooks: z.array(inboxAgentPlaybookSchema),
+  })
+  .refine((p) => !p.prSignals || p.eventKinds.includes('pr_attention'));
+export const inboxExperienceDraftSchema = z
+  .strictObject({
+    workspaceId: opaqueId.optional(),
+    eventKinds: z.array(inboxAgentEventKindSchema).min(1),
+    prSignals: z.array(inboxAgentPrSignalSchema).min(1).optional(),
+    title: boundedText(MAX_EXPERIENCE_TITLE_BYTES),
+    guidance: boundedText(MAX_EXPERIENCE_GUIDANCE_BYTES),
+    evidenceEpisodeIds: z
+      .array(opaqueId)
+      .min(1)
+      .max(MAX_EXPERIENCE_EVIDENCE_IDS)
+      .optional(),
+    status: inboxExperienceStatusSchema.optional(),
+  })
+  .refine((e) => !e.prSignals || e.eventKinds.includes('pr_attention'));
+export type InboxExperienceDraft = z.infer<typeof inboxExperienceDraftSchema>;
+export class InboxProposalError extends Error {
+  constructor(
+    readonly status: 400 | 403 | 404 | 409 | 503,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'InboxProposalError';
+  }
+}
+export function sanitizeProposalText(
+  raw: string | undefined,
+  maxCodePoints = MAX_PROPOSAL_RATIONALE_CODE_POINTS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw.replace(STRIP_CC_RE, ' ').replace(WS_RE, ' ').trim();
+  for (const re of SENSITIVE_PATTERNS) text = text.replace(re, '[REDACTED]');
+  text = text.replace(WS_RE, ' ').trim();
+  const cps = Array.from(text);
+  return cps.length <= maxCodePoints
+    ? text
+    : `${cps.slice(0, Math.max(1, maxCodePoints - 1)).join('')}…`;
+}
+export function truncateUtf8Bytes(raw: string, maxBytes: number): string {
+  const cleaned = sanitizeProposalText(raw, maxBytes);
+  if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) return cleaned;
+  const ellipsisBytes = Buffer.byteLength('…', 'utf8');
+  let out = '';
+  let bytes = 0;
+  for (const ch of cleaned) {
+    const n = Buffer.byteLength(ch, 'utf8');
+    if (bytes + n + ellipsisBytes > maxBytes) break;
+    out += ch;
+    bytes += n;
+  }
+  return `${out.trimEnd()}…`;
+}
+export const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+export const modeRank = (m: InboxAgentMode) => INBOX_AGENT_MODES.indexOf(m);
+export const minMode = (a: InboxAgentMode, b: InboxAgentMode) =>
+  modeRank(a) <= modeRank(b) ? a : b;
+export const round4 = (v: number) => Number(v.toFixed(4));
+export const uniqSorted = <T extends string>(xs: readonly T[]) =>
+  [...new Set(xs)].sort(cmp);
+export const sameSet = (a: readonly string[], b: readonly string[]) =>
+  isDeepStrictEqual(new Set(a), new Set(b));
+export const isSingleWs = (p: InboxAgentPolicy, ws: string) =>
+  sameSet(p.workspaceIds, [ws]);
+export const isActionSupported = (
+  a: InboxAgentAction,
+  s: InboxAgentSettings,
+  playbooks: readonly InboxAgentPlaybook[],
+) =>
+  (BASE_ACTIONS.has(a) &&
+    (a !== 'archive_session' || s.session.archive === 'on_completion')) ||
+  (a === 'dispatch_playbook' &&
+    playbooks.some((pb) => ALLOWED_PLAYBOOKS.has(pb))) ||
+  (a === 'create_session' && s.session.allowCreate && !s.session.useWorktree);
+export function hasAutoGrant(
+  settings: InboxAgentSettings,
+  ws: string,
+  draft: Pick<
+    InboxAgentPolicy,
+    'eventKinds' | 'prSignals' | 'allowedActions' | 'allowedPlaybooks'
+  >,
+): boolean {
+  return draft.eventKinds.every((kind) => {
+    const signals = kind === 'pr_attention' ? draft.prSignals : undefined;
+    const matching = settings.policies.filter(
+      (p) =>
+        p.enabled &&
+        p.workspaceIds.includes(ws) &&
+        p.eventKinds.includes(kind) &&
+        (!signals ||
+          !p.prSignals ||
+          signals.some((s) => p.prSignals?.includes(s))),
+    );
+    // matchInboxPolicies intersects all matching rules; a signal filter cannot grant a wildcard.
+    const covered = signals
+      ? signals.every((s) =>
+          matching.some((p) => !p.prSignals || p.prSignals.includes(s)),
+        )
+      : matching.some((p) => kind !== 'pr_attention' || !p.prSignals);
+    return (
+      covered &&
+      matching.every(
+        (p) =>
+          p.mode === 'automatic' &&
+          draft.allowedActions.every((a) => p.allowedActions.includes(a)) &&
+          draft.allowedPlaybooks.every(
+            (pb) =>
+              p.allowedActions.includes('dispatch_playbook') &&
+              p.allowedPlaybooks.includes(pb),
+          ),
+      )
+    );
+  });
+}
+export interface AssertDraftPolicyNoEscalationInput {
+  kind: Exclude<InboxProposalKind, 'experience_candidate'>;
+  workspaceId: string;
+  draftPolicy: InboxAgentPolicy;
+  currentSettings: InboxAgentSettings;
+  isWorkspaceVisible: (workspaceId: string) => boolean;
+  targetPolicy?: InboxAgentPolicy;
+}
+function deny(cond: boolean, msg: string): void {
+  if (cond) throw new InboxProposalError(403, msg);
+}
+export function assertDraftPolicyNoEscalation(
+  input: AssertDraftPolicyNoEscalationInput,
+): void {
+  const {
+    kind,
+    workspaceId: ws,
+    draftPolicy: d,
+    currentSettings: cur,
+    isWorkspaceVisible,
+    targetPolicy: t,
+  } = input;
+  deny(
+    !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
+    'Workspace not authorized',
+  );
+  deny(
+    !inboxAgentPolicySchema.safeParse(d).success,
+    'Draft policy failed schema validation',
+  );
+  deny(
+    d.workspaceIds.length !== 1 || d.workspaceIds[0] !== ws,
+    'Draft policy workspaceIds must strictly match the proposal workspace',
+  );
+  deny(
+    modeRank(d.mode) > modeRank(cur.mode),
+    'Draft policy mode exceeds global mode',
+  );
+  deny(
+    d.mode === 'automatic' && !hasAutoGrant(cur, ws, d),
+    'Draft policy cannot escalate mode above assist without prior automatic grant',
+  );
+  if (kind !== 'tighten_policy') {
+    for (const a of d.allowedActions) {
+      deny(
+        !isActionSupported(a, cur, d.allowedPlaybooks),
+        `Draft policy action is not permitted: ${a}`,
+      );
+    }
+    for (const pb of d.allowedPlaybooks) {
+      deny(
+        !ALLOWED_PLAYBOOKS.has(pb),
+        `Draft policy playbook is not permitted: ${pb}`,
+      );
+    }
+  }
+  if (kind === 'tighten_policy') {
+    deny(!t, 'Tighten policy proposal requires an existing target policy');
+    deny(
+      modeRank(d.mode) > modeRank(t!.mode),
+      'Tighten policy cannot raise mode',
+    );
+    deny(
+      d.allowedActions.some((a) => !t!.allowedActions.includes(a)),
+      'Tighten policy cannot expand allowedActions',
+    );
+    deny(
+      d.allowedPlaybooks.some((pb) => !t!.allowedPlaybooks.includes(pb)),
+      'Tighten policy cannot expand allowedPlaybooks',
+    );
+    deny(
+      d.eventKinds.some((k) => !t!.eventKinds.includes(k)),
+      'Tighten policy cannot expand eventKinds',
+    );
+    deny(
+      t!.prSignals !== undefined &&
+        (d.prSignals === undefined ||
+          d.prSignals.some((s) => !t!.prSignals!.includes(s))),
+      'Tighten policy cannot widen prSignals',
+    );
+  }
+  if (
+    t &&
+    (kind === 'tighten_policy' || kind === 'update_policy') &&
+    hasEffectiveAccessEscalation(kind, cur, ws, t, d)
+  )
+    throw new InboxProposalError(403, 'Draft policy cannot broaden access');
+  const policies =
+    kind === 'create_policy'
+      ? [...cur.policies, d]
+      : cur.policies.map((p) => (p.id === (t?.id ?? d.id) ? d : p));
+  deny(
+    !inboxAgentSettingsSchema.safeParse({ ...cur, policies }).success,
+    'Draft policy violates Inbox Agent settings constraints',
+  );
+  if (
+    (kind === 'create_policy' || kind === 'update_policy') &&
+    !candidatePolicyActionsAreEffective(kind, cur, ws, d, t)
+  ) {
+    deny(
+      true,
+      'Draft policy actions are not effective under matching policies',
+    );
+  }
+}
