@@ -196,6 +196,10 @@ export interface UsePrDiscussionActionsOptions {
     threadId: string,
     body: string,
   ) => Promise<PrReviewThreadReplyResult>;
+  deliverReplySuccess?: (
+    threadId: string,
+    comment: PrReviewThreadComment,
+  ) => void;
   setReviewThreadResolution?: (
     threadId: string,
     resolved: boolean,
@@ -218,6 +222,7 @@ export function usePrDiscussionActions({
   loadDiscussion,
   loadDecision,
   replyToReviewThread,
+  deliverReplySuccess,
   setReviewThreadResolution,
   toggleReaction,
 }: UsePrDiscussionActionsOptions) {
@@ -226,7 +231,10 @@ export function usePrDiscussionActions({
       if (!replyToReviewThread) return;
       const prKey = activePrKeyRef.current;
       const result = await replyToReviewThread(threadId, body);
-      if (!aliveRef.current || activePrKeyRef.current !== prKey) return;
+      if (!aliveRef.current || activePrKeyRef.current !== prKey) {
+        deliverReplySuccess?.(result.threadId, result.comment);
+        return;
+      }
       const postedAtSeq = ++discussionEventSeqRef.current;
       const ledger = discussionActionLedgerRef.current;
       ledger.threadReplies = [
@@ -251,6 +259,7 @@ export function usePrDiscussionActions({
     [
       activePrKeyRef,
       aliveRef,
+      deliverReplySuccess,
       discussionActionLedgerRef,
       discussionEventSeqRef,
       discussionRef,

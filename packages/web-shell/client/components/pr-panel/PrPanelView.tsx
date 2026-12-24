@@ -89,6 +89,7 @@ import {
   type FilesLoadState,
 } from './PrPanelSections';
 import {
+  applyReviewThreadReplyToDiscussion,
   createEmptyDiscussionActionLedger,
   reconcileDiscussionActions,
   usePrDiscussionActions,
@@ -102,10 +103,11 @@ import type {
   PrDiscussionResponse,
   PrReactionContent,
   PrReactionMutationResult,
+  PrReviewThreadComment,
   PrReviewThreadReplyResult,
   PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
-import type { PrPanelDraftStore } from './pr-panel-drafts';
+import type { PrPanelDraftStore, PrPostedComment } from './pr-panel-drafts';
 import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrPanelView.module.css';
@@ -515,6 +517,7 @@ export function PrPanelView({
   const discussionAbortRef = useRef<AbortController | null>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
+  const discussionInFlightRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
   const discussionEventSeqRef = useRef(0);
   const discussionActionLedgerRef = useRef<PendingDiscussionActionLedger>(
@@ -556,6 +559,16 @@ export function PrPanelView({
   onMetadataLoadedRef.current = onMetadataLoaded;
   const fetchDiscussionRef = useRef(fetchDiscussion);
   fetchDiscussionRef.current = fetchDiscussion;
+
+  const decision = decisionResponse?.decision;
+  const effectivePrUrl = decision?.url || prUrl;
+  const discussionIdentityKey = useMemo(() => {
+    const parsed = parseGitHubPrUrl(effectivePrUrl);
+    const repoKey = parsed
+      ? `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase()
+      : (repo ?? '').toLowerCase();
+    return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
+  }, [effectivePrUrl, prNumber, repo, workspaceCwd]);
 
   const clearPendingViewedMutations = useCallback(() => {
     pendingViewedMutationsRef.current.clear();
@@ -678,6 +691,7 @@ export function PrPanelView({
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
       const startedAtSeq = ++discussionEventSeqRef.current;
+      discussionInFlightRef.current = true;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
       setLoadingOlder(false);
@@ -726,8 +740,11 @@ export function PrPanelView({
         }
         setDiscussionError(extractPrActionErrorMessage(err));
       } finally {
-        if (discussionGenRef.current === gen && aliveRef.current) {
-          setDiscussionLoading(false);
+        if (discussionGenRef.current === gen) {
+          discussionInFlightRef.current = false;
+          if (aliveRef.current) {
+            setDiscussionLoading(false);
+          }
         }
       }
     },
@@ -1183,15 +1200,47 @@ export function PrPanelView({
       });
   }, [discussionSupported, discussion]);
 
+  const deliverCommentSuccess = useCallback(
+    (comment: PrPostedComment) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingCommentSuccesses: [
+          ...(state.pendingCommentSuccesses ?? []),
+          comment,
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverReplySuccess = useCallback(
+    (threadId: string, comment: PrReviewThreadComment) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingReplySuccesses: [
+          ...(state.pendingReplySuccesses ?? []),
+          { threadId, comment },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
+      const prKey = activePrKeyRef.current;
       const result = await createComment(body);
-      if (!aliveRef.current) return;
       const appended: PrDiscussionComment = {
         ...result.comment,
         kind: 'issue_comment',
       };
+      if (!aliveRef.current || activePrKeyRef.current !== prKey) {
+        deliverCommentSuccess(result.comment);
+        return;
+      }
       const postedAtSeq = ++discussionEventSeqRef.current;
       postedCommentsRef.current = [
         ...postedCommentsRef.current.filter(
@@ -1215,7 +1264,7 @@ export function PrPanelView({
         void loadDiscussion(true);
       }
     },
-    [createComment, loadDiscussion],
+    [createComment, deliverCommentSuccess, loadDiscussion],
   );
 
   const {
@@ -1234,9 +1283,93 @@ export function PrPanelView({
     loadDiscussion,
     loadDecision,
     replyToReviewThread,
+    deliverReplySuccess,
     setReviewThreadResolution,
     toggleReaction,
   });
+
+  useEffect(() => {
+    if (!draftStore) return;
+    const applyPendingSuccesses = () => {
+      const state = draftStore.get(discussionIdentityKey);
+      const pendingReplies = state.pendingReplySuccesses ?? [];
+      const pendingComments = state.pendingCommentSuccesses ?? [];
+      if (pendingReplies.length === 0 && pendingComments.length === 0) return;
+      draftStore.update(discussionIdentityKey, (current) => {
+        if (
+          (current.pendingReplySuccesses?.length ?? 0) === 0 &&
+          (current.pendingCommentSuccesses?.length ?? 0) === 0
+        ) {
+          return current;
+        }
+        const next = { ...current };
+        delete next.pendingReplySuccesses;
+        delete next.pendingCommentSuccesses;
+        return next;
+      });
+      for (const entry of pendingReplies) {
+        const postedAtSeq = ++discussionEventSeqRef.current;
+        const ledger = discussionActionLedgerRef.current;
+        ledger.threadReplies = [
+          ...ledger.threadReplies.filter(
+            (e) => e.comment.id !== entry.comment.id,
+          ),
+          { threadId: entry.threadId, comment: entry.comment, postedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReviewThreadReplyToDiscussion(
+            prev,
+            entry.threadId,
+            entry.comment,
+          );
+          discussionRef.current = next;
+          setDiscussion(next);
+        } else if (
+          fetchDiscussionRef.current &&
+          !discussionInFlightRef.current
+        ) {
+          void loadDiscussion(true);
+        }
+      }
+      for (const comment of pendingComments) {
+        const appended: PrDiscussionComment = {
+          ...comment,
+          kind: 'issue_comment',
+        };
+        const postedAtSeq = ++discussionEventSeqRef.current;
+        postedCommentsRef.current = [
+          ...postedCommentsRef.current.filter(
+            (entry) => entry.comment.id !== appended.id,
+          ),
+          { comment: appended, postedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const alreadyPresent = prev.comments.some(
+            (c) => c.id === appended.id,
+          );
+          const next: PrDiscussionData = {
+            ...prev,
+            comments: mergeCommentsById(prev.comments, [appended]),
+            commentsTotalCount:
+              !alreadyPresent && prev.commentsTotalCount !== undefined
+                ? prev.commentsTotalCount + 1
+                : prev.commentsTotalCount,
+          };
+          discussionRef.current = next;
+          setDiscussion(next);
+        } else if (
+          fetchDiscussionRef.current &&
+          !discussionInFlightRef.current
+        ) {
+          void loadDiscussion(true);
+        }
+      }
+    };
+    applyPendingSuccesses();
+    return draftStore.subscribe(discussionIdentityKey, applyPendingSuccesses);
+  }, [discussionIdentityKey, draftStore, loadDiscussion, setDiscussion]);
 
   const handleRefreshAll = useCallback(() => {
     setManualRefreshEpoch((n) => n + 1);
@@ -1277,15 +1410,6 @@ export function PrPanelView({
     setDiffHeadMismatch(true);
   }, []);
 
-  const decision = decisionResponse?.decision;
-  const effectivePrUrl = decision?.url || prUrl;
-  const discussionIdentityKey = useMemo(() => {
-    const parsed = parseGitHubPrUrl(effectivePrUrl);
-    const repoKey = parsed
-      ? `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase()
-      : (repo ?? '').toLowerCase();
-    return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
-  }, [effectivePrUrl, prNumber, repo, workspaceCwd]);
   const safePrUrl = isSafeHttpUrl(effectivePrUrl) ? effectivePrUrl : undefined;
   const effectiveTitle =
     decision?.title || discussion?.title || initialTitle || `#${prNumber}`;

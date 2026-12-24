@@ -247,6 +247,14 @@ async function setupPrPanelScenario(
           replyGates.push(resolve);
         });
       }
+      if (String(payload['body'] ?? '').startsWith('FAIL_REPLY')) {
+        await fulfillJson(
+          route,
+          { error: 'Reply failed through mocked service' },
+          503,
+        );
+        return;
+      }
       await fulfillJson(
         route,
         {
@@ -321,6 +329,14 @@ async function setupPrPanelScenario(
       await new Promise<void>((resolve) => {
         commentGates.push(resolve);
       });
+    }
+    if (String(payload['body'] ?? '').startsWith('FAIL_COMMENT')) {
+      await fulfillJson(
+        route,
+        { error: 'Comment failed through mocked service' },
+        503,
+      );
+      return;
     }
     await fulfillJson(
       route,
@@ -863,6 +879,7 @@ test('keeps pending submission state across layout switches and prevents duplica
   await expect(
     panel.getByTestId('pr-review-thread-reply-form-rt-1'),
   ).toHaveCount(0);
+  await expect(panel).toContainText('pending reply across layout switch');
   await panel.getByTestId('pr-review-thread-reply-open-rt-1').click();
   await expect(
     panel.getByTestId('pr-review-thread-reply-input-rt-1'),
@@ -897,5 +914,57 @@ test('keeps pending submission state across layout switches and prevents duplica
   await expect(
     panel.getByTestId('pr-discussion-composer-submit'),
   ).toBeDisabled();
+  await expect(panel).toContainText('pending comment across layout switch');
   expect(hits.commentsPost).toHaveLength(1);
+
+  // Reply failure: send at 1440, switch to 390, then fail the held POST.
+  const replyInputForFailure = panel.getByTestId(
+    'pr-review-thread-reply-input-rt-1',
+  );
+  await replyInputForFailure.fill('FAIL_REPLY draft kept on failure');
+  await panel.getByTestId('pr-review-thread-reply-submit-rt-1').click();
+  await expect.poll(() => hits.threadRepliesPost.length).toBe(2);
+  await expect(replyInputForFailure).toBeDisabled();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(panel).toBeVisible();
+  const replyInputAfterResize = panel.getByTestId(
+    'pr-review-thread-reply-input-rt-1',
+  );
+  await expect(replyInputAfterResize).toBeDisabled();
+  releaseReply();
+  await expect(
+    panel.getByTestId('pr-review-thread-reply-error-rt-1'),
+  ).toContainText('Reply failed through mocked service');
+  await expect(replyInputAfterResize).toBeEnabled();
+  await expect(replyInputAfterResize).toHaveValue(
+    'FAIL_REPLY draft kept on failure',
+  );
+
+  // Bottom comment failure: send at 390, switch back to 1440, then fail it.
+  const composerForFailure = panel.getByTestId('pr-discussion-composer-input');
+  await composerForFailure.fill('FAIL_COMMENT draft kept on failure');
+  await panel.getByTestId('pr-discussion-composer-submit').click();
+  await expect.poll(() => hits.commentsPost.length).toBe(2);
+  await expect(composerForFailure).toBeDisabled();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(panel).toBeVisible();
+  const composerAfterFailure = panel.getByTestId(
+    'pr-discussion-composer-input',
+  );
+  await expect(composerAfterFailure).toHaveValue(
+    'FAIL_COMMENT draft kept on failure',
+  );
+  await expect(composerAfterFailure).toBeDisabled();
+  releaseComment();
+  await expect(panel.getByTestId('pr-discussion-composer-error')).toContainText(
+    'Comment failed through mocked service',
+  );
+  await expect(composerAfterFailure).toBeEnabled();
+  await expect(composerAfterFailure).toHaveValue(
+    'FAIL_COMMENT draft kept on failure',
+  );
+  expect(hits.threadRepliesPost).toHaveLength(2);
+  expect(hits.commentsPost).toHaveLength(2);
 });

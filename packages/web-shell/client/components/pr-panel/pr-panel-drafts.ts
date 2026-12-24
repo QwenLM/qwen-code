@@ -5,6 +5,20 @@
  */
 
 import { createContext, useContext } from 'react';
+import type { PrReviewThreadComment } from './pr-discussion-types';
+
+export interface PrPostedComment {
+  id: string;
+  author: string;
+  createdAt: string;
+  body: string;
+  url?: string;
+}
+
+export interface PrPanelPendingReplySuccess {
+  threadId: string;
+  comment: PrReviewThreadComment;
+}
 
 export interface PrPanelDraftState {
   commentDraft: string;
@@ -14,6 +28,14 @@ export interface PrPanelDraftState {
   pendingComment?: string;
   /** Submitted reply bodies keyed by thread id while their POSTs are in flight. */
   pendingReplies?: Readonly<Record<string, string>>;
+  /** Validation or network error for the bottom comment composer. */
+  commentError?: string;
+  /** Validation or network errors keyed by review thread id. */
+  replyErrors?: Readonly<Record<string, string>>;
+  /** Completed replies waiting for the currently mounted panel instance. */
+  pendingReplySuccesses?: readonly PrPanelPendingReplySuccess[];
+  /** Completed comments waiting for the currently mounted panel instance. */
+  pendingCommentSuccesses?: readonly PrPostedComment[];
 }
 
 export const EMPTY_PR_PANEL_DRAFT_STATE: PrPanelDraftState = Object.freeze({

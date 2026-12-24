@@ -1146,6 +1146,64 @@ describe('PrDiscussionTimeline S4 inline thread actions & reactions', () => {
         'pr-review-thread-reply-submit-PRRT_1',
       ).disabled,
     ).toBe(false);
+    expect(store.get(draftKey).replyErrors).toEqual({
+      PRRT_1: 'Network timeout',
+    });
+    expect(
+      byTestIdIn(second.container, 'pr-review-thread-reply-error-PRRT_1')
+        .textContent,
+    ).toContain('Network timeout');
+  });
+
+  it('keeps the comment draft and shows its error when a pending comment fails after a remount', async () => {
+    const store = createPrPanelDraftStore();
+    let rejectSubmit!: (err: Error) => void;
+    const onSubmitComment = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSubmit = reject;
+        }),
+    );
+    const draftKey = 'ws-a\u0000github.com/org/repo#46';
+    const props = {
+      discussion: sampleDiscussion(),
+      canComment: true,
+      onSubmitComment,
+      draftKey,
+      draftStore: store,
+    };
+    const first = mountTimeline(props);
+    act(() =>
+      setControlValue(
+        byTestIdIn<HTMLTextAreaElement>(
+          first.container,
+          'pr-discussion-composer-input',
+        ),
+        'comment kept on failure',
+      ),
+    );
+    act(() =>
+      byTestIdIn(first.container, 'pr-discussion-composer-submit').click(),
+    );
+    first.unmount();
+
+    const second = mountTimeline(props);
+    await act(async () => {
+      rejectSubmit(new Error('Comment timeout'));
+      await Promise.resolve();
+    });
+    expect(store.get(draftKey).pendingComment).toBeUndefined();
+    expect(store.get(draftKey).commentDraft).toBe('comment kept on failure');
+    expect(store.get(draftKey).commentError).toBe('Comment timeout');
+    const input = byTestIdIn<HTMLTextAreaElement>(
+      second.container,
+      'pr-discussion-composer-input',
+    );
+    expect(input.value).toBe('comment kept on failure');
+    expect(input.disabled).toBe(false);
+    expect(
+      byTestIdIn(second.container, 'pr-discussion-composer-error').textContent,
+    ).toContain('Comment timeout');
   });
 
   it('isolates drafts by the stable PR identity key', () => {

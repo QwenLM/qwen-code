@@ -35,6 +35,7 @@ import { extractPrActionErrorMessage } from '../sidebar/session-pr-actions';
 import { PrReactionBar } from './PrReactionBar';
 import {
   createPrPanelDraftStore,
+  type PrPanelDraftState,
   type PrPanelDraftStore,
 } from './pr-panel-drafts';
 import type {
@@ -214,8 +215,6 @@ export function PrDiscussionTimeline({
   const [expandedDiffs, setExpandedDiffs] = useState<Set<string>>(
     () => new Set(),
   );
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [replyErrors, setReplyErrors] = useState<Record<string, string>>({});
   const [resolvingThreads, setResolvingThreads] = useState<Set<string>>(
     () => new Set(),
   );
@@ -255,6 +254,8 @@ export function PrDiscussionTimeline({
   );
   const commentDraft = draftState.commentDraft;
   const replyDrafts = draftState.replyDrafts;
+  const commentError = draftState.commentError;
+  const replyErrors = draftState.replyErrors;
   const commentSubmitting = draftState.pendingComment !== undefined;
   const openReplyThreadSet = useMemo(
     () => new Set(draftState.openReplyThreads),
@@ -280,8 +281,6 @@ export function PrDiscussionTimeline({
     setExpandedBodies(new Set());
     setExpandedThreads(new Set());
     setExpandedDiffs(new Set());
-    setSubmitError(null);
-    setReplyErrors({});
     resolvingThreadsRef.current.clear();
     setResolvingThreads(new Set());
     setThreadResolutionErrors({});
@@ -414,32 +413,34 @@ export function PrDiscussionTimeline({
     if (current.pendingComment !== undefined) return;
     const trimmed = current.commentDraft.trim();
     if (!trimmed) return;
-    const gen = prGenRef.current;
-    activeDraftStore.update(activeDraftKey, (state) => ({
-      ...state,
-      pendingComment: trimmed,
-    }));
-    setSubmitError(null);
+    activeDraftStore.update(activeDraftKey, (state) => {
+      const next: PrPanelDraftState = {
+        ...state,
+        pendingComment: trimmed,
+      };
+      delete next.commentError;
+      return next;
+    });
     try {
       await onSubmitComment(trimmed);
       activeDraftStore.update(activeDraftKey, (state) => {
-        const next = { ...state };
+        const next: PrPanelDraftState = { ...state };
         if (state.commentDraft.trim() === trimmed) {
           next.commentDraft = '';
         }
         delete next.pendingComment;
+        delete next.commentError;
         return next;
       });
     } catch (err) {
-      if (aliveRef.current && prGenRef.current === gen) {
-        setSubmitError(
-          extractPrActionErrorMessage(err) ||
-            t('prPanel.discussion.composer.failed'),
-        );
-      }
+      const message =
+        extractPrActionErrorMessage(err) ||
+        t('prPanel.discussion.composer.failed');
       activeDraftStore.update(activeDraftKey, (state) => {
-        if (state.pendingComment === undefined) return state;
-        const next = { ...state };
+        const next: PrPanelDraftState = {
+          ...state,
+          commentError: message,
+        };
         delete next.pendingComment;
         return next;
       });
@@ -464,18 +465,19 @@ export function PrDiscussionTimeline({
       if (current.pendingReplies?.[threadId] !== undefined) return;
       const trimmed = (current.replyDrafts[threadId] ?? '').trim();
       if (!trimmed) return;
-      const gen = prGenRef.current;
-      activeDraftStore.update(activeDraftKey, (state) => ({
-        ...state,
-        pendingReplies: {
-          ...(state.pendingReplies ?? {}),
-          [threadId]: trimmed,
-        },
-      }));
-      setReplyErrors((prev) => {
-        if (!(threadId in prev)) return prev;
-        const next = { ...prev };
-        delete next[threadId];
+      activeDraftStore.update(activeDraftKey, (state) => {
+        const next: PrPanelDraftState = {
+          ...state,
+          pendingReplies: {
+            ...(state.pendingReplies ?? {}),
+            [threadId]: trimmed,
+          },
+        };
+        if (state.replyErrors && threadId in state.replyErrors) {
+          const nextReplyErrors = { ...state.replyErrors };
+          delete nextReplyErrors[threadId];
+          next.replyErrors = nextReplyErrors;
+        }
         return next;
       });
       try {
@@ -490,25 +492,31 @@ export function PrDiscussionTimeline({
           );
           const nextPendingReplies = { ...(state.pendingReplies ?? {}) };
           delete nextPendingReplies[threadId];
-          return {
+          const next: PrPanelDraftState = {
             ...state,
             replyDrafts: nextReplyDrafts,
             openReplyThreads: nextOpenReplyThreads,
             pendingReplies: nextPendingReplies,
           };
+          if (state.replyErrors && threadId in state.replyErrors) {
+            const nextReplyErrors = { ...state.replyErrors };
+            delete nextReplyErrors[threadId];
+            next.replyErrors = nextReplyErrors;
+          }
+          return next;
         });
       } catch (err) {
-        if (aliveRef.current && prGenRef.current === gen) {
-          const message =
-            extractPrActionErrorMessage(err) ||
-            t('prPanel.discussion.thread.replyFailed');
-          setReplyErrors((prev) => ({ ...prev, [threadId]: message }));
-        }
+        const message =
+          extractPrActionErrorMessage(err) ||
+          t('prPanel.discussion.thread.replyFailed');
         activeDraftStore.update(activeDraftKey, (state) => {
-          if (state.pendingReplies?.[threadId] === undefined) return state;
-          const nextPendingReplies = { ...state.pendingReplies };
+          const nextPendingReplies = { ...(state.pendingReplies ?? {}) };
           delete nextPendingReplies[threadId];
-          return { ...state, pendingReplies: nextPendingReplies };
+          return {
+            ...state,
+            pendingReplies: nextPendingReplies,
+            replyErrors: { ...(state.replyErrors ?? {}), [threadId]: message },
+          };
         });
       }
     },
@@ -1287,20 +1295,24 @@ export function PrDiscussionTimeline({
                         value={replyDrafts[thread.id] ?? ''}
                         onChange={(event) => {
                           const value = event.target.value;
-                          activeDraftStore.update(activeDraftKey, (state) => ({
-                            ...state,
-                            replyDrafts: {
-                              ...state.replyDrafts,
-                              [thread.id]: value,
-                            },
-                          }));
-                          if (replyErrors[thread.id]) {
-                            setReplyErrors((prev) => {
-                              const next = { ...prev };
-                              delete next[thread.id];
-                              return next;
-                            });
-                          }
+                          activeDraftStore.update(activeDraftKey, (state) => {
+                            const next: PrPanelDraftState = {
+                              ...state,
+                              replyDrafts: {
+                                ...state.replyDrafts,
+                                [thread.id]: value,
+                              },
+                            };
+                            if (
+                              state.replyErrors &&
+                              thread.id in state.replyErrors
+                            ) {
+                              const nextReplyErrors = { ...state.replyErrors };
+                              delete nextReplyErrors[thread.id];
+                              next.replyErrors = nextReplyErrors;
+                            }
+                            return next;
+                          });
                         }}
                         onKeyDown={(event) => {
                           if (event.nativeEvent.isComposing) return;
@@ -1321,7 +1333,7 @@ export function PrDiscussionTimeline({
                         disabled={isReplySubmitting}
                         data-testid={`pr-review-thread-reply-input-${thread.id}`}
                       />
-                      {replyErrors[thread.id] && (
+                      {replyErrors?.[thread.id] && (
                         <div
                           className={`${styles.statusBanner} ${styles.errorBanner}`}
                           role="alert"
@@ -1420,11 +1432,14 @@ export function PrDiscussionTimeline({
             value={commentDraft}
             onChange={(event) => {
               const value = event.target.value;
-              activeDraftStore.update(activeDraftKey, (state) => ({
-                ...state,
-                commentDraft: value,
-              }));
-              if (submitError) setSubmitError(null);
+              activeDraftStore.update(activeDraftKey, (state) => {
+                const next: PrPanelDraftState = {
+                  ...state,
+                  commentDraft: value,
+                };
+                delete next.commentError;
+                return next;
+              });
             }}
             onKeyDown={handleComposerKeyDown}
             placeholder={t('prPanel.discussion.composer.placeholder')}
@@ -1432,7 +1447,7 @@ export function PrDiscussionTimeline({
             disabled={commentSubmitting}
             data-testid="pr-discussion-composer-input"
           />
-          {submitError && (
+          {commentError && (
             <div
               className={`${styles.statusBanner} ${styles.errorBanner}`}
               role="alert"
@@ -1440,7 +1455,7 @@ export function PrDiscussionTimeline({
             >
               <span className={styles.errorBannerContent}>
                 <AlertCircleIcon size={14} aria-hidden="true" />
-                <span>{submitError}</span>
+                <span>{commentError}</span>
               </span>
             </div>
           )}

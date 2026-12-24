@@ -14,6 +14,7 @@ import { createPrPanelDraftStore } from './pr-panel-drafts';
 import type {
   PrCreateCommentResult,
   PrDiscussionResponse,
+  PrReviewThreadReplyResult,
 } from './pr-discussion-types.js';
 import {
   SAMPLE_HEAD_SHA,
@@ -357,6 +358,256 @@ describe('PrPanelView', () => {
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('');
+  });
+
+  it('keeps drafts isolated between repositories in the same workspace for the same PR number', async () => {
+    const urlA = 'https://github.com/OrgA/RepoA/pull/108';
+    const urlB = 'https://github.com/OrgB/RepoB/pull/108';
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse({}, { url: urlA }))
+      .mockResolvedValueOnce(makeSampleDecisionResponse({}, { url: urlB }))
+      .mockResolvedValueOnce(makeSampleDecisionResponse({}, { url: urlA }));
+    const fetchDiscussion = vi
+      .fn()
+      .mockImplementation(async () => makeSampleDiscussionResponse());
+    const draftStore = createPrPanelDraftStore();
+    const baseProps = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+      draftStore,
+    };
+    mount({ ...baseProps, repo: 'OrgA/RepoA', prUrl: urlA });
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'Repo A draft'));
+    act(() => root.unmount());
+    container.remove();
+
+    mount({ ...baseProps, repo: 'OrgB/RepoB', prUrl: urlB });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
+    act(() => root.unmount());
+    container.remove();
+
+    mount({ ...baseProps, repo: 'OrgA/RepoA', prUrl: urlA });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('Repo A draft');
+  });
+
+  it('delivers a reply result to the remounted panel after a layout switch', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi.fn().mockResolvedValue(
+      makeSampleDiscussionResponse({
+        reviewThreads: [
+          {
+            id: 'rt-1',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
+            path: 'src/a.ts',
+            line: 12,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-1',
+                author: 'reviewer',
+                createdAt: '2026-12-24T00:00:00Z',
+                body: 'Original review comment',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    let resolveReply!: (value: PrReviewThreadReplyResult) => void;
+    const replyToReviewThread = vi.fn(
+      () =>
+        new Promise<PrReviewThreadReplyResult>((resolve) => {
+          resolveReply = resolve;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      replyToReviewThread,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await clickId('pr-review-thread-reply-open-rt-1');
+    const input = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    )!;
+    act(() => setControlValue(input, 'reply across layout'));
+    await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
+    expect(replyToReviewThread).toHaveBeenCalledTimes(1);
+    expect(
+      byId<HTMLTextAreaElement>('pr-review-thread-reply-input-rt-1')?.disabled,
+    ).toBe(true);
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    const inputAfter = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    )!;
+    expect(inputAfter.value).toBe('reply across layout');
+    expect(inputAfter.disabled).toBe(true);
+    await act(async () => {
+      resolveReply({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        threadId: 'rt-1',
+        comment: {
+          id: 'rtc-new',
+          author: 'wenshao',
+          createdAt: '2026-12-24T00:01:00Z',
+          body: 'reply across layout',
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-review-thread-reply-form-rt-1')).toBeNull();
+    expect(container.textContent).toContain('reply across layout');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers a comment result to the remounted panel after a layout switch', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    let resolveComment!: (value: PrCreateCommentResult) => void;
+    const createComment = vi.fn(
+      () =>
+        new Promise<PrCreateCommentResult>((resolve) => {
+          resolveComment = resolve;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    act(() => setControlValue(input, 'comment across layout'));
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+    expect(createComment).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('comment across layout');
+    await act(async () => {
+      resolveComment({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 108,
+        comment: {
+          id: 'IC_CROSS',
+          author: 'wenshao',
+          createdAt: '2026-12-24T00:02:00Z',
+          body: 'comment across layout',
+          url: `${SAMPLE_PR_URL}#issuecomment-999`,
+        },
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('');
+    expect(container.textContent).toContain('comment across layout');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+  });
+
+  it('delivers reply failure feedback to the remounted panel after a layout switch', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi.fn().mockResolvedValue(
+      makeSampleDiscussionResponse({
+        reviewThreads: [
+          {
+            id: 'rt-1',
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: true,
+            viewerCanResolve: true,
+            viewerCanUnresolve: false,
+            path: 'src/a.ts',
+            line: 12,
+            diffSide: 'RIGHT',
+            comments: [
+              {
+                id: 'rtc-1',
+                author: 'reviewer',
+                createdAt: '2026-12-24T00:00:00Z',
+                body: 'Original review comment',
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    let rejectReply!: (err: Error) => void;
+    const replyToReviewThread = vi.fn(
+      () =>
+        new Promise<PrReviewThreadReplyResult>((_resolve, reject) => {
+          rejectReply = reject;
+        }),
+    );
+    const draftStore = createPrPanelDraftStore();
+    const props = {
+      discussionSupported: true,
+      fetchDiscussion,
+      discussionActionsSupported: true,
+      replyToReviewThread,
+      draftStore,
+    };
+    mount(props);
+    await flush();
+    await clickId('pr-review-thread-reply-open-rt-1');
+    const input = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    )!;
+    act(() => setControlValue(input, 'reply kept after failure'));
+    await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
+    act(() => root.unmount());
+    container.remove();
+
+    mount(props);
+    await flush();
+    await act(async () => {
+      rejectReply(new Error('Reply failed after layout switch'));
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-review-thread-reply-error-rt-1')?.textContent).toContain(
+      'Reply failed after layout switch',
+    );
+    const inputAfter = byId<HTMLTextAreaElement>(
+      'pr-review-thread-reply-input-rt-1',
+    );
+    expect(inputAfter?.value).toBe('reply kept after failure');
+    expect(inputAfter?.disabled).toBe(false);
   });
 
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
