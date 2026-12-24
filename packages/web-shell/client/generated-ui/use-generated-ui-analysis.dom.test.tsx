@@ -33,6 +33,7 @@ const encoder = new TextEncoder();
 interface PolicyStreamHandle {
   revoke(): void;
   close(): void;
+  heartbeat(): void;
   signal?: AbortSignal;
 }
 
@@ -80,6 +81,10 @@ function createPolicyStream(
         finish();
       },
       close: finish,
+      heartbeat() {
+        if (closed) return;
+        controller.enqueue(encoder.encode(': keepalive\n\n'));
+      },
     },
   };
 }
@@ -418,6 +423,60 @@ it('fails closed when the policy watch stream closes unexpectedly or rejects aut
     expect(hook.result.current.surface).toBeUndefined();
     expect(hook.result.current.attempt).toBe('revoked');
   });
+});
+
+it.each([
+  [403, 'operator_required', 'revoked'],
+  [403, 'generated_ui_unavailable', 'revoked'],
+  [409, 'workspace_generation_changed', 'revoked'],
+  [403, 'usage_analysis_failed', 'failed'],
+  [409, 'usage_model_unconfigured', 'failed'],
+] as const)('classifies POST %i %s as %s', async (code, bodyCode, expected) => {
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  await act(() =>
+    hook.result.current.run(async () =>
+      Response.json({ code: bodyCode }, { status: code }),
+    ),
+  );
+  expect(hook.result.current.attempt).toBe(expected);
+  expect(hook.result.current.surface).toBeUndefined();
+});
+
+it('fails closed when the policy stream goes idle after ready, but heartbeats reset the idle deadline', async () => {
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  const idles: AbortController[] = [];
+  const original = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    if (ms !== 60_000) return original(ms);
+    const controller = new AbortController();
+    idles.push(controller);
+    return controller.signal;
+  });
+  try {
+    await act(() => hook.result.current.run(success));
+    await waitFor(() => expect(page.streams).toHaveLength(1));
+    await waitFor(() => expect(idles.length).toBeGreaterThanOrEqual(2));
+    expect(hook.result.current.surface?.analysis.status).toBe('ready');
+
+    const beforeHeartbeat = idles.length;
+    act(() => page.streams[0]!.heartbeat());
+    await waitFor(() => expect(idles.length).toBeGreaterThan(beforeHeartbeat));
+    act(() => idles[0]!.abort(new DOMException('timeout', 'TimeoutError')));
+    expect(hook.result.current.surface?.analysis.status).toBe('ready');
+
+    await act(async () => {
+      idles.at(-1)!.abort(new DOMException('timeout', 'TimeoutError'));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(hook.result.current.surface).toBeUndefined();
+      expect(hook.result.current.attempt).toBe('revoked');
+    });
+  } finally {
+    timeout.mockRestore();
+  }
 });
 
 it.each([401, 403, 400, 409])(

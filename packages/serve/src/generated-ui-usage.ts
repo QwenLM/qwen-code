@@ -107,6 +107,7 @@ function toUsageRoute(
   env: Readonly<NodeJS.ProcessEnv>,
   allowFastOnly: boolean,
   authSettings?: AuthSettings,
+  pinnedBaseUrl?: string,
 ): InboxModelRoute | undefined {
   const protocol = PROTOCOL_BY_AUTH_TYPE.get(model.authType);
   const { id, envKey } = model;
@@ -145,8 +146,11 @@ function toUsageRoute(
   });
   const resolvedBaseUrl =
     baseUrl || model.baseUrl || defaultBaseUrlForAuth(model.authType, env);
-  if (!resolvedBaseUrl) return undefined;
-  const url = isAllowedEndpointUrl(resolvedBaseUrl);
+  if (pinnedBaseUrl && resolvedBaseUrl && resolvedBaseUrl !== pinnedBaseUrl)
+    return undefined;
+  const finalBaseUrl = pinnedBaseUrl || resolvedBaseUrl;
+  if (!finalBaseUrl) return undefined;
+  const url = isAllowedEndpointUrl(finalBaseUrl);
   if (!url || !apiKey?.trim()) return undefined;
   return {
     id: `${id}(${model.authType})`,
@@ -168,7 +172,7 @@ function selectConfiguredModel(
   rawSelector: string,
   explicitBaseUrl: string | undefined,
   currentAuth: AuthType | undefined,
-): AvailableModel | undefined {
+): { model: AvailableModel; pinnedBaseUrl: string | undefined } | undefined {
   const trimmed = rawSelector.trim();
   if (!trimmed) return undefined;
   const nul = trimmed.indexOf('\0');
@@ -221,7 +225,9 @@ function selectConfiguredModel(
       : pinDefault
         ? candidates.filter((model) => model.registryBaseUrl === undefined)
         : candidates;
-  return matched.length === 1 ? matched[0] : undefined;
+  return matched.length === 1
+    ? { model: matched[0], pinnedBaseUrl: baseUrl }
+    : undefined;
 }
 
 // The input spans all projects. No project can redirect it to its own endpoint
@@ -264,7 +270,13 @@ export function usageModel(
       currentAuth,
     );
     return chosen
-      ? toUsageRoute(chosen, envView, true, merged.security?.auth)
+      ? toUsageRoute(
+          chosen.model,
+          envView,
+          true,
+          merged.security?.auth,
+          chosen.pinnedBaseUrl,
+        )
       : undefined;
   }
   const { name, baseUrl } = merged.model ?? {};
@@ -276,7 +288,13 @@ export function usageModel(
     currentAuth,
   );
   return chosen
-    ? toUsageRoute(chosen, envView, false, merged.security?.auth)
+    ? toUsageRoute(
+        chosen.model,
+        envView,
+        false,
+        merged.security?.auth,
+        chosen.pinnedBaseUrl,
+      )
     : undefined;
 }
 

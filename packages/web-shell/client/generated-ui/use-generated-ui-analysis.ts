@@ -99,7 +99,11 @@ async function watchPolicy(
     let buffer = '';
     let ready = false;
     while (!signal.aborted) {
-      const readSignal = ready ? signal : openSignal;
+      // The daemon heartbeats every 25s; a silent half-open connection must
+      // fail closed instead of keeping an authorized view until snapshot expiry.
+      const readSignal = ready
+        ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+        : openSignal;
       const { done, value } = await untilAborted(readSignal, reader.read());
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
@@ -149,12 +153,16 @@ async function generate(
     )
       return 'unavailable';
     if (response.status === 401) return 'revoked';
-    if (response.status === 403) {
-      // Model failures can also return 403 without revoking page access.
+    if (response.status === 403 || response.status === 409) {
+      // Model failures can also return 403/409 without revoking page access.
       const body = await untilAborted(requestSignal, response.json()).catch(
         () => undefined,
       );
-      return body?.code === 'generated_ui_unavailable' ? 'revoked' : undefined;
+      return body?.code === 'generated_ui_unavailable' ||
+        body?.code === 'operator_required' ||
+        body?.code === 'workspace_generation_changed'
+        ? 'revoked'
+        : undefined;
     }
     if (!response.ok) return;
     const result: FrameResource['toolResult'] = await untilAborted(

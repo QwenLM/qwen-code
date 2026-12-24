@@ -449,6 +449,36 @@ it('resolves default provider endpoints and default credential variables', async
   await writeFile(
     settings,
     JSON.stringify({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      fastModel: 'openai:gpt-4o\0https://api.openai.com/v1',
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+      OPENAI_BASE_URL: 'https://gateway.example/v1',
+    }),
+  ).toBeUndefined();
+
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      model: { name: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
+    }),
+  );
+  expect(
+    usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'default-openai-key',
+      OPENAI_BASE_URL: 'https://gateway.example/v1',
+    }),
+  ).toBeUndefined();
+
+  await writeFile(
+    settings,
+    JSON.stringify({
       modelProviders: {
         openai: [
           {
