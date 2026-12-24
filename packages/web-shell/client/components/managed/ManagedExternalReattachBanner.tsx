@@ -114,7 +114,7 @@ export function ManagedExternalReattachBanner({
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {
       const trigger = triggerRef.current;
-      if (trigger?.isConnected) {
+      if (trigger?.isConnected && !trigger.disabled) {
         event.preventDefault();
         trigger.focus();
         return;

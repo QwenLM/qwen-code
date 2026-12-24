@@ -43,6 +43,8 @@ function makeRecovery(
 
 interface InvalidatingBannerProps {
   readonly recovery?: ManagedSessionRecovery;
+  readonly interactive?: boolean;
+  readonly runningTurnKey?: string;
   readonly onConfirmReattach?: (
     request: ConfirmExternalReattachRequest,
   ) => Promise<ManagedExternalReattachResult>;
@@ -53,6 +55,8 @@ interface InvalidatingBannerProps {
 
 function InvalidatingBanner({
   recovery,
+  interactive = true,
+  runningTurnKey,
   onConfirmReattach,
   onRefreshRecovery,
   onFocusFallback,
@@ -66,7 +70,8 @@ function InvalidatingBanner({
     <ManagedExternalReattachBanner
       sessionId="sess-1"
       recovery={effective}
-      interactive={true}
+      interactive={interactive}
+      runningTurnKey={runningTurnKey}
       onConfirmReattach={onConfirmReattach}
       onRefreshRecovery={onRefreshRecovery}
       onReattachConfirmed={() => {
@@ -110,6 +115,8 @@ describe('ManagedExternalReattachBanner resilience', () => {
 
   async function renderBanner(props: {
     recovery?: ManagedSessionRecovery;
+    interactive?: boolean;
+    runningTurnKey?: string;
     onConfirmReattach?: (
       request: ConfirmExternalReattachRequest,
     ) => Promise<ManagedExternalReattachResult>;
@@ -126,6 +133,8 @@ describe('ManagedExternalReattachBanner resilience', () => {
           <WebShellPortalRootContext.Provider value={portalContainer}>
             <InvalidatingBanner
               recovery={props.recovery}
+              interactive={props.interactive}
+              runningTurnKey={props.runningTurnKey}
               onConfirmReattach={props.onConfirmReattach}
               onRefreshRecovery={onRefreshRecovery}
               onFocusFallback={props.onFocusFallback}
@@ -226,6 +235,57 @@ describe('ManagedExternalReattachBanner resilience', () => {
     ).toBeNull();
   });
 
+  it('clears a success notice when a running turn starts', async () => {
+    const onConfirmReattach = vi.fn().mockResolvedValue({
+      operationId: 'op-success',
+      sessionId: 'sess-1',
+      workspaceId: 'ws-1',
+      clearedBindingIds: ['b-1'],
+      state: 'reattached',
+      replayed: false,
+    });
+    const onRefreshRecovery = vi.fn(() => new Promise<void>(() => undefined));
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).not.toBeNull();
+
+    await renderBanner({
+      recovery: makeRecovery({
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      runningTurnKey: 't2',
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).toBeNull();
+  });
+
   it('falls back to session focus when the trigger is gone and Escape closes the dialog', async () => {
     const onConfirmReattach = vi.fn();
     const onFocusFallback = vi.fn();
@@ -257,6 +317,53 @@ describe('ManagedExternalReattachBanner resilience', () => {
       '[data-web-shell-external-reattach-dialog]',
     )!;
     expect(dialog).not.toBeNull();
+    await act(async () => {
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(
+      portalContainer.querySelector(
+        '[data-web-shell-external-reattach-dialog]',
+      ),
+    ).toBeNull();
+    await vi.waitFor(() => {
+      expect(onFocusFallback).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('falls back to session focus when the trigger is still mounted but disabled', async () => {
+    const onConfirmReattach = vi.fn();
+    const onFocusFallback = vi.fn();
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onFocusFallback,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await renderBanner({
+      recovery: makeRecovery(),
+      interactive: false,
+      onConfirmReattach,
+      onFocusFallback,
+    });
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-external-reattach-trigger]',
+    )!;
+    expect(trigger.disabled).toBe(true);
+    const dialog = portalContainer.querySelector<HTMLElement>(
+      '[data-web-shell-external-reattach-dialog]',
+    )!;
     await act(async () => {
       dialog.dispatchEvent(
         new KeyboardEvent('keydown', {
