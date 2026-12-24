@@ -44,6 +44,7 @@ import {
   handleAckSessionGoalStage,
   handleGetSessionGoalStages,
 } from './session-goal-stages.js';
+import { handleGetSessionTeam } from './session-team.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -2437,6 +2438,7 @@ export function registerSessionRoutes(
               coordinatorLockHeld,
               resolveConflicts,
               requireIdle,
+              isProtectedLiveSession: deps.isLiveSessionActive,
               assertCanMutate,
             }),
           ),
@@ -6602,6 +6604,11 @@ export function registerSessionRoutes(
       'GET /session/:id/goal-stages',
       handleGetSessionGoalStages,
     ),
+  );
+
+  app.get(
+    '/session/:id/team',
+    withOwnerReadSession('GET /session/:id/team', handleGetSessionTeam),
   );
 
   app.post(
