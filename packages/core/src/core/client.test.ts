@@ -10125,6 +10125,24 @@ Other open files:
       expect(client['pendingMemoryPrefetch']).toBeUndefined();
     });
 
+    it('preserves a stalled-tool stop and cancels the pending prefetch', async () => {
+      const recallAborted = hangRecall();
+      installChat(noHistory());
+      const loop = {
+        type: LlmEventType.LoopDetected,
+        value: { loopType: LoopType.STALLED_TOOL_CALLS },
+      } as const;
+      mockTurnRunFn.mockImplementation(async function* () {
+        yield loop;
+        yield { type: LlmEventType.Content, value: 'unreachable' };
+      });
+      const events = await run([{ text: 'trigger a loop' }], 'stall', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(events.at(-1)).toEqual(loop);
+      expect(recallAborted()).toBe(true);
+    });
+
     it('drops the pending calls when the tool-call cap halts the turn', async () => {
       const recallAborted = hangRecall();
       installChat(noHistory());
@@ -13060,8 +13078,10 @@ Other open files:
           }),
         };
 
+        const onChannelSample = vi.fn();
         await run([{ text: 'acp turn' }], 'session########8', {
           type: SendMessageType.UserQuery,
+          onChannelSample,
           retractToolCallsOnRetry: true,
           stopPolicies: [stopPolicy],
         });
@@ -13069,6 +13089,8 @@ Other open files:
         expect(mockTurnConstructorFn).toHaveBeenCalledTimes(2);
         expect(mockTurnConstructorFn.mock.calls[0]?.[12]).toBe(true);
         expect(mockTurnConstructorFn.mock.calls[1]?.[12]).toBe(true);
+        expect(mockTurnConstructorFn.mock.calls[0]?.[14]).toBe(onChannelSample);
+        expect(mockTurnConstructorFn.mock.calls[1]?.[14]).toBe(onChannelSample);
       });
 
       it('excludes a concurrent side query and its unflagged continuation', async () => {

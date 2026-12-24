@@ -18,11 +18,28 @@ import {
   getSelectedReplyContent,
 } from '../../utils/selectionClipboard';
 
+export interface SelectionCopyValue {
+  text: string;
+  markdown: string;
+}
+
+export interface SelectionCopyContext {
+  range: Range;
+  root: HTMLDivElement | null;
+}
+
 export interface SelectionCopyMenuProps {
   children: ReactNode;
   className: string;
   content: string;
   enabled: boolean;
+  ariaLabel?: string;
+  onContainerElement?: (node: HTMLDivElement | null) => void;
+  renderExtra?: (
+    selection: SelectionCopyValue,
+    dismiss: () => void,
+    context: SelectionCopyContext,
+  ) => ReactNode;
 }
 
 export function SelectionCopyMenu({
@@ -30,9 +47,19 @@ export function SelectionCopyMenu({
   className,
   content,
   enabled,
+  ariaLabel,
+  onContainerElement,
+  renderExtra,
 }: SelectionCopyMenuProps) {
   const { t } = useI18n();
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const setBodyRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      bodyRef.current = node;
+      onContainerElement?.(node);
+    },
+    [onContainerElement],
+  );
   const [selected, setSelected] = useState<{
     text: string;
     markdown: string;
@@ -40,6 +67,8 @@ export function SelectionCopyMenu({
   } | null>(null);
   const anchor = useRef({ getBoundingClientRect: () => new DOMRect() });
   const menuRef = useRef<HTMLDivElement>(null);
+  const interactingWithMenuRef = useRef(false);
+  const dismiss = useCallback(() => setSelected(null), []);
 
   useEffect(() => setSelected(null), [content, enabled]);
   useEffect(() => {
@@ -47,10 +76,25 @@ export function SelectionCopyMenu({
     const body = bodyRef.current!;
     const document = body.ownerDocument;
     const close = () => setSelected(null);
+    const onMenuPointerRelease = () => {
+      interactingWithMenuRef.current = false;
+    };
+    const onScroll = (event: Event) => {
+      const menu = menuRef.current;
+      if (menu && event.target instanceof Node && menu.contains(event.target)) {
+        return;
+      }
+      close();
+    };
     const onSelectionChange = () => {
       const menu = menuRef.current;
       const root = menu?.getRootNode() as Document | ShadowRoot | undefined;
-      if (menu?.contains(root?.activeElement ?? null)) return;
+      if (
+        interactingWithMenuRef.current ||
+        menu?.contains(root?.activeElement ?? null)
+      ) {
+        return;
+      }
       const range = getReplySelectionRange(body);
       if (
         !range ||
@@ -67,12 +111,17 @@ export function SelectionCopyMenu({
     });
     observer.observe(body);
     document.addEventListener('selectionchange', onSelectionChange);
-    document.addEventListener('scroll', close, true);
+    document.addEventListener('scroll', onScroll, true);
+    document.addEventListener('pointerup', onMenuPointerRelease, true);
+    document.addEventListener('pointercancel', onMenuPointerRelease, true);
     document.defaultView?.addEventListener('resize', close);
     return () => {
+      interactingWithMenuRef.current = false;
       observer.disconnect();
       document.removeEventListener('selectionchange', onSelectionChange);
-      document.removeEventListener('scroll', close, true);
+      document.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('pointerup', onMenuPointerRelease, true);
+      document.removeEventListener('pointercancel', onMenuPointerRelease, true);
       document.defaultView?.removeEventListener('resize', close);
     };
   }, [selected]);
@@ -161,7 +210,7 @@ export function SelectionCopyMenu({
   };
 
   return (
-    <div ref={bodyRef} className={className}>
+    <div ref={setBodyRef} className={className}>
       {children}
       <Popover
         open={!!selected}
@@ -175,11 +224,22 @@ export function SelectionCopyMenu({
             ref={menuRef}
             className="w-auto gap-0.5 p-1"
             side="top"
-            aria-label={t('assistant.selectionCopy')}
+            aria-label={ariaLabel ?? t('assistant.selectionCopy')}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
             onPointerDown={(event) => {
-              if (event.pointerType === 'mouse') event.preventDefault();
+              interactingWithMenuRef.current = true;
+              if (
+                event.pointerType === 'mouse' &&
+                !(
+                  event.target instanceof HTMLElement &&
+                  event.target.closest(
+                    'input, textarea, [contenteditable="true"]',
+                  )
+                )
+              ) {
+                event.preventDefault();
+              }
             }}
           >
             <Button
@@ -199,6 +259,11 @@ export function SelectionCopyMenu({
               <FileCodeIcon strokeWidth={1.5} />
               {t('assistant.copyMarkdown')}
             </Button>
+            {renderExtra?.(
+              { text: selected.text, markdown: selected.markdown },
+              dismiss,
+              { range: selected.range, root: bodyRef.current },
+            )}
           </PopoverContent>
         )}
       </Popover>

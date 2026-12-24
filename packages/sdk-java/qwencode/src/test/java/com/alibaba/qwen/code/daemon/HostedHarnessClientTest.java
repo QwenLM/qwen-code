@@ -1279,6 +1279,7 @@ class HostedHarnessClientTest {
                             .build())) {
                 assertEquals(EVENT_EPOCH, stream.getEventEpoch());
                 assertEquals("turn_complete", stream.next().getType());
+                assertEquals(1L, stream.getLastEventId());
                 assertNull(stream.next());
             }
 
@@ -2244,6 +2245,31 @@ class HostedHarnessClientTest {
                             .eventEpoch(EVENT_EPOCH)
                             .build())) {
                 assertThrows(DaemonProtocolException.class, stream::next);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {3, 5})
+    void rejectsBackwardOrRepeatedSseEventIds(long eventId) {
+        createSessionRoute();
+        server.createContext("/session/" + SESSION_ID + "/events",
+                exchange -> sendSse(exchange, terminalEvent(eventId, PROMPT_ID),
+                        EVENT_EPOCH, BOOT_ID));
+
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            try (HarnessEventStream stream = client.streamEvents(
+                    StreamHarnessEvents.builder()
+                            .session(session)
+                            .lastEventId(5)
+                            .eventEpoch(EVENT_EPOCH)
+                            .build())) {
+                DaemonProtocolException failure = assertThrows(
+                        DaemonProtocolException.class, stream::next);
+                assertTrue(failure.getMessage().contains(
+                        "moved backward or repeated"), failure.getMessage());
+                assertEquals(5L, stream.getLastEventId());
             }
         }
     }
@@ -10434,6 +10460,64 @@ class HostedHarnessClientTest {
                     .payloadDigest(SubmitHarnessTurn.computePayloadDigest(List.of(block)))
                     .modelSelection("model-a", 1).build();
             assertThrows(DaemonException.class, () -> client.submitTurn(request));
+        }
+    }
+
+    @Test
+    void reasoningEffortSelectionRequiresCapabilityAndIsPartOfActivePromptIdentity() {
+        server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
+        capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                "\"hostedHarness\":{\"features\":[\"model-selection/1\",\"context-compression/1\",\"reasoning-effort/1\"],"));
+        AtomicReference<String> sentPrompt = new AtomicReference<>();
+        server.createContext("/session/" + SESSION_ID + "/prompt", exchange -> {
+            sentPrompt.set(readBody(exchange));
+            sendSessionJson(exchange, 202, "{\"promptId\":\"" + PROMPT_ID
+                    + "\",\"lastEventId\":0,\"eventEpoch\":\"" + EVENT_EPOCH + "\"}");
+        });
+        AtomicReference<String> sentCompress = new AtomicReference<>();
+        server.createContext("/session/" + SESSION_ID + "/context/compress", exchange -> {
+            sentCompress.set(readBody(exchange));
+            sendSessionJson(exchange, 202, "{\"operationId\":\"op_effort\",\"status\":\"running\"}");
+        });
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        String digest = SubmitHarnessTurn.computePayloadDigest(List.of(block));
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            var first = SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addContent(block)
+                    .payloadDigest(digest).modelSelection("gpt-5.4", 2, "xhigh").build();
+            client.submitTurn(first);
+            assertTrue(sentPrompt.get().contains("\"reasoningEffort\":\"xhigh\""));
+            client.submitTurn(first);
+            assertThrows(DaemonException.class, () -> client.submitTurn(SubmitHarnessTurn.builder()
+                    .session(session).promptId(PROMPT_ID).addContent(block).payloadDigest(digest)
+                    .modelSelection("gpt-5.4", 2, "low").build()));
+            assertThrows(IllegalArgumentException.class,
+                    () -> SubmitHarnessTurn.builder().modelSelection("gpt-5.4", 1, "none"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> SubmitHarnessTurn.builder().modelSelection("gpt-5.4", 1, "HIGH"));
+            assertEquals("running", client.compressContext(session, Map.of(
+                    "operationId", "op_effort", "expectedCompactionRevision", 0,
+                    "modelSelection", Map.of("modelId", "gpt-5.4", "revision", 2, "reasoningEffort", "high")))
+                    .get("status"));
+            assertTrue(sentCompress.get().contains("\"reasoningEffort\":\"high\""));
+        }
+    }
+
+    @Test
+    void refusesReasoningEffortSelectionWhenHarnessDoesNotAdvertiseCapability() {
+        server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
+        capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                "\"hostedHarness\":{\"features\":[\"model-selection/1\",\"context-compression/1\"],"));
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            var turn = SubmitHarnessTurn.builder().session(session).promptId(PROMPT_ID).addContent(block)
+                    .payloadDigest(SubmitHarnessTurn.computePayloadDigest(List.of(block)))
+                    .modelSelection("gpt-5.4", 1, "high").build();
+            assertThrows(DaemonException.class, () -> client.submitTurn(turn));
+            assertThrows(DaemonProtocolException.class, () -> client.compressContext(session, Map.of(
+                    "operationId", "op_effort", "expectedCompactionRevision", 0,
+                    "modelSelection", Map.of("modelId", "gpt-5.4", "revision", 1, "reasoningEffort", "high"))));
         }
     }
 

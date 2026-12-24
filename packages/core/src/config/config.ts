@@ -21,9 +21,10 @@ import {
   subscriptionModelUnavailable,
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
-import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
-import { getToolApprovalMode } from '../core/permissionFlow.js';
-import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
+import {
+  createSessionPermissionManager,
+  getToolApprovalMode,
+} from '../core/permissionFlow.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
   getModelPreferenceKey,
@@ -86,6 +87,8 @@ import type { TeamContext } from '../agents/team/types.js';
 import { BaseLlmClient } from '../core/baseLlmClient.js';
 import { LlmClient } from '../core/client.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+import { registerMcpEventTools } from '../mcp/events/register-event-tools.js';
+import { registerStructuredOutputTool } from '../tools/structured-output-registration.js';
 import type { OutputStyleDefinition } from '../core/output-styles.js';
 import {
   WorkflowModeContext,
@@ -189,6 +192,7 @@ import {
   getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
+  type PermissionRuleSettings,
 } from './approval-mode.js';
 
 // Other modules
@@ -204,9 +208,9 @@ import {
   skillRestrictionNames,
   type SkillLevel,
 } from '../skills/types.js';
-import {
+import type {
   PermissionManager,
-  type ToolRegistrationStatus,
+  ToolRegistrationStatus,
 } from '../permissions/permission-manager.js';
 import {
   type AutoModeDenialState,
@@ -218,11 +222,16 @@ import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
 import { MonitorRegistry } from '../services/monitorRegistry.js';
-import { normalizeImageGenerationBaseUrl } from '../services/image-generation-service.js';
-import { isImageGenerationCapable } from '../models/image-generation-capability.js';
+import { resolveImageGenerationModel } from './resolve-image-generation-model.js';
+import { resolveVideoGenerationModel } from '../models/video-generation-capability.js';
+import { VideoTaskManager } from '../services/video-task-manager.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
-import { WorkflowRunRegistry } from '../agents/workflow-run-registry.js';
+import {
+  isActiveWorkflowStatus,
+  WorkflowRunRegistry,
+} from '../agents/workflow-run-registry.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import { TurnBudget } from '../core/turn-budget.js';
 import {
   isWorkflowSizeGuideline,
@@ -1187,13 +1196,7 @@ export interface ConfigParameters {
    */
   toolSearchThreshold?: number;
   /** Merged permission rules from all sources (settings + CLI args). */
-  permissions?: {
-    allow?: string[];
-    ask?: string[];
-    deny?: string[];
-    /** Settings consumed by the AUTO approval mode classifier. */
-    autoMode?: AutoModeSettings;
-  };
+  permissions?: PermissionRuleSettings;
   /**
    * Optional host policy evaluated with final tool arguments immediately
    * before execution. A configured guard fails closed.
@@ -1201,6 +1204,16 @@ export interface ConfigParameters {
   toolInvocationGuard?: ToolInvocationGuard;
   /** Host policy: register no local tools, because the host supplies them all. */
   localToolsDisabled?: boolean;
+  /**
+   * Host policy: read model streams in batches and join text that is already
+   * decoded; the host shows text in windows.
+   */
+  streamReadBatching?: boolean;
+  /**
+   * Host policy: do not save the history of each finished turn for suggestions,
+   * speculation and memory extraction, because this host runs none of them.
+   */
+  cacheSafeParamsCaptureDisabled?: boolean;
   workflowAncestorTrustProvider?: WorkflowAncestorTrustProvider;
   /** Internal trusted-host integration; never loaded from workspace settings. */
   shellExecutionSandbox?: Readonly<ShellExecutionSandboxPolicy>;
@@ -1346,6 +1359,8 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
+  /** Experimental: enable persistent session-scoped goal stage tracking. */
+  goalStagesEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -1361,6 +1376,7 @@ export interface ConfigParameters {
   sessionWorkflowEnabled?: boolean;
   /** Consent gate for the propose_goal tool; see ProposeGoalTool. */
   modelProposedGoals?: ModelProposedGoalsMode;
+  mcpEvents?: boolean;
   artifactEnabled?: boolean;
   /**
    * False for hosts that expose no `record_artifact` tool and forward no
@@ -1415,6 +1431,7 @@ export interface ConfigParameters {
   omniMemory?: Record<string, unknown>;
   /** Image generation model selected through `/model --image`. */
   imageModel?: string;
+  videoModel?: string;
   /**
    * P5 T7: suppress the one-time `Workflow` tool usage-warning banner.
    * When `true`, the registry-side warning latch is bypassed and the
@@ -2764,6 +2781,8 @@ export class Config {
   private permissionManager: PermissionManager | null = null;
   private readonly toolInvocationGuard: ToolInvocationGuard | undefined;
   private readonly localToolsDisabled: boolean;
+  private readonly streamReadBatching: boolean;
+  private readonly cacheSafeParamsCaptureDisabled: boolean;
   private readonly workflowAncestorTrustProvider:
     | WorkflowAncestorTrustProvider
     | undefined;
@@ -2856,6 +2875,7 @@ export class Config {
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
+  readonly permissionsAllowOnly: readonly string[];
   private readonly permissionsAutoMode: AutoModeSettings;
   private readonly toolDiscoveryCommand: string | undefined;
   private readonly toolCallCommand: string | undefined;
@@ -2883,6 +2903,7 @@ export class Config {
   private readonly cliAllowedMcpServerNames?: string[];
   private excludedMcpServers?: string[];
   private pendingMcpServers?: string[];
+  private readonly mcpServerConfigChangeListeners = new Set<() => void>();
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
@@ -3056,6 +3077,7 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
+  private readonly goalStagesEnabled: boolean = false;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3116,6 +3138,7 @@ export class Config {
   private readonly executionShutdown = new AbortController();
   private executionCleanupPromise?: Promise<void>;
   private readonly modelProposedGoals: ModelProposedGoalsMode;
+  readonly mcpEvents: boolean;
   private asyncUserQuestionHostSupported = false;
   private asyncUserQuestionWaiter?: interaction.Waiter;
   private goalProposalHostSupported = false;
@@ -3235,6 +3258,8 @@ export class Config {
   };
   private latestReasoningSnapshot?: ReasoningSnapshot;
   private imageModel?: string;
+  private videoModel?: string;
+  private videoTaskManager?: VideoTaskManager;
   private visionBridgeTimeoutMs: number | undefined;
   private readonly modelFallbacks: string[];
   private disableAllHooks: boolean;
@@ -3398,9 +3423,13 @@ export class Config {
     this.permissionsAllow = params.permissions?.allow || [];
     this.permissionsAsk = params.permissions?.ask || [];
     this.permissionsDeny = params.permissions?.deny || [];
+    this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
+    this.streamReadBatching = params.streamReadBatching === true;
+    this.cacheSafeParamsCaptureDisabled =
+      params.cacheSafeParamsCaptureDisabled === true;
     this.workflowAncestorTrustProvider = params.workflowAncestorTrustProvider;
     this.toolDiscoveryCommand = params.toolDiscoveryCommand;
     this.toolCallCommand = params.toolCallCommand;
@@ -3566,6 +3595,7 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
+    this.goalStagesEnabled = params.goalStagesEnabled ?? false;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -3598,6 +3628,7 @@ export class Config {
       params.workflowKeywordTriggerEnabled ?? true;
     this.sessionWorkflowEnabled = params.sessionWorkflowEnabled ?? false;
     this.modelProposedGoals = params.modelProposedGoals ?? 'alwaysAsk';
+    this.mcpEvents = params.mcpEvents ?? false;
     this.skipWorkflowUsageWarning = params.skipWorkflowUsageWarning ?? false;
     this.workflowSizeGuideline = isWorkflowSizeGuideline(
       params.workflowSizeGuideline,
@@ -3922,6 +3953,7 @@ export class Config {
     this.visionModel = params.visionModel || undefined;
     this.compactionModel = params.compactionModel || undefined;
     this.imageModel = params.imageModel || undefined;
+    this.videoModel = params.videoModel || undefined;
     // Guard: nothing validates settings.json on the load path, so this is the
     // only real gate. `AbortSignal.timeout()` requires an integer in
     // [0, 2^31-1] — a fractional or out-of-range value (which the number-typed
@@ -4385,7 +4417,7 @@ export class Config {
       this.memoryPressureConfig,
     );
 
-    this.permissionManager = new PermissionManager(this);
+    this.permissionManager = createSessionPermissionManager(this);
     this.permissionManager.initialize();
     if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
       this.permissionManager.stripDangerousRulesForAutoMode();
@@ -5980,7 +6012,6 @@ export class Config {
     if (
       this.initialized &&
       this.toolRegistry &&
-      !this.shellExecutionSandbox &&
       !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
@@ -6028,6 +6059,10 @@ export class Config {
 
   getSessionId(): string {
     return this.sessionId;
+  }
+
+  batchesStreamReads(): boolean {
+    return this.streamReadBatching;
   }
 
   getSessionExecutionEngine(): SessionExecutionEngine | undefined {
@@ -6406,6 +6441,7 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
+    if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
     // sessions resolve their id via `sessionIdContext` so rotating one session
@@ -7453,7 +7489,7 @@ export class Config {
       return;
     }
     if (this.isImageGenerationEnabled()) {
-      await this.registerImageGenerationTool(this.toolRegistry);
+      await this.registerGenerationTool(this.toolRegistry);
       await this.toolRegistry.ensureTool(ToolNames.IMAGE_GEN);
     }
     await this.llmClient.setTools();
@@ -8182,6 +8218,32 @@ export class Config {
       }
       throw error;
     }
+    try {
+      const activeRunIds = new Set<string>([
+        ...this.workflowRunRegistry
+          .list()
+          .filter((entry) => isActiveWorkflowStatus(entry.status))
+          .map((entry) => entry.runId),
+        ...this.workflowRunRegistry.listStartingRunIds(),
+      ]);
+      await migrateSessionWorkflowArtifacts(
+        oldStorage,
+        newStorage,
+        [this.sessionId],
+        {
+          activeRunIds,
+          warn: (message) =>
+            this.debugLogger.warn(
+              `Failed to migrate workflow artifacts during directory relocation: ${message}`,
+            ),
+        },
+      );
+    } catch (error) {
+      this.debugLogger.warn(
+        'Failed to migrate workflow artifacts during directory relocation',
+        error,
+      );
+    }
   }
 
   async relocateWorkingDirectory(
@@ -8416,6 +8478,7 @@ export class Config {
     // What the session confirmed for autofix-pr ends with it: a daemon that
     // loads it again under the same id asks again.
     forgetAutofixPrSession(this.sessionId);
+    this.videoTaskManager?.dispose();
     void this.shutdownExecutionEnvironments().catch(() => undefined);
     this.settingsWatcher?.stopWatching();
     // Only a Config with a Runtime waits for it, so others close their
@@ -8680,6 +8743,8 @@ export class Config {
         ToolNames.EXEC,
         ToolNames.GLOB,
         ToolNames.LS,
+        ToolNames.WEB_FETCH,
+        ToolNames.WEB_SEARCH,
         ToolNames.ASK_USER_QUESTION,
         ToolNames.STRUCTURED_OUTPUT,
       ];
@@ -9293,6 +9358,24 @@ export class Config {
 
   setExcludedMcpServers(excluded: string[]): void {
     this.excludedMcpServers = excluded;
+    this.notifyMcpServerConfigChange();
+  }
+
+  onMcpServerConfigChange(listener: () => void): void {
+    if (this.mcpServerConfigChangeListeners.size === 0) {
+      this.extensionManager.addMutationListener(({ operation, phase }) => {
+        if (operation === 'setMcpServerDisabled' && phase === 'end') {
+          this.notifyMcpServerConfigChange();
+        }
+      });
+    }
+    this.mcpServerConfigChangeListeners.add(listener);
+  }
+
+  private notifyMcpServerConfigChange(): void {
+    for (const listener of this.mcpServerConfigChangeListeners) {
+      listener();
+    }
   }
 
   getMcpToolIdleTimeoutMs(): number {
@@ -9434,6 +9517,7 @@ export class Config {
     if (this.shellExecutionSandbox && Object.keys(servers ?? {}).length)
       throw new Error('Tool execution sandbox does not support MCP servers.');
     this.mcpServers = servers;
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9444,6 +9528,7 @@ export class Config {
    */
   setAllowedMcpServers(allowed: string[] | undefined): void {
     this.allowedMcpServers = allowed;
+    this.notifyMcpServerConfigChange();
   }
 
   getAllowedMcpServers(): string[] | undefined {
@@ -9565,6 +9650,7 @@ export class Config {
   }
 
   private async refreshMcpServers(): Promise<void> {
+    this.notifyMcpServerConfigChange();
     if (
       this.shellExecutionSandbox ||
       this.sessionExecutionEngine === 'managed'
@@ -9665,6 +9751,7 @@ export class Config {
       runtimeConfig,
       options,
     );
+    this.notifyMcpServerConfigChange();
   }
 
   /**
@@ -9691,7 +9778,9 @@ export class Config {
    */
   removeRuntimeMcpServer(name: string): boolean {
     this.firstPartyMcp.delete(name);
-    return this.runtimeMcpServers.delete(name);
+    const removed = this.runtimeMcpServers.delete(name);
+    if (removed) this.notifyMcpServerConfigChange();
+    return removed;
   }
 
   isLspEnabled(): boolean {
@@ -11007,6 +11096,11 @@ export class Config {
     return this.agentTeamEnabled;
   }
 
+  isGoalStagesEnabled(): boolean {
+    if (this.shellExecutionSandbox) return false;
+    return this.goalStagesEnabled;
+  }
+
   isStreamingToolDispatchEnabled(): boolean {
     return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
@@ -11223,64 +11317,7 @@ export class Config {
   resolveImageGenerationModel(
     setting: string | undefined,
   ): ImageGenerationConfig | undefined {
-    const parsedSetting = parseVisionModelSetting(setting);
-    if (!parsedSetting) return undefined;
-
-    let selector;
-    try {
-      selector = resolveModelId(parsedSetting.selector);
-    } catch {
-      return undefined;
-    }
-    if (!selector) return undefined;
-
-    if (
-      selector.authType === AuthType.QWEN_SUBSCRIPTION &&
-      (!parsedSetting.baseUrl ||
-        parsedSetting.baseUrl === QWEN_SUBSCRIPTION_BASE_URL) &&
-      !new QwenSubscriptionSession().isSignedIn()
-    ) {
-      return {
-        model: selector.modelId,
-        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
-        authType: AuthType.QWEN_SUBSCRIPTION,
-      };
-    }
-
-    const routeMatches = this.getAllConfiguredModels().filter(
-      (model) =>
-        isImageGenerationCapable(model) &&
-        !model.fastOnly &&
-        !model.voiceOnly &&
-        model.id === selector.modelId &&
-        (!selector.authType || model.authType === selector.authType) &&
-        (!parsedSetting.baseUrl || model.baseUrl === parsedSetting.baseUrl),
-    );
-    if (routeMatches.length !== 1) return undefined;
-
-    const match = routeMatches[0]!;
-    if (match.authType === AuthType.QWEN_SUBSCRIPTION) {
-      if (!match.subscriptionScenes?.includes('image')) return undefined;
-      return {
-        model: match.id,
-        baseUrl: new URL('/api/v1', QWEN_SUBSCRIPTION_BASE_URL).href,
-        authType: AuthType.QWEN_SUBSCRIPTION,
-      };
-    }
-    const apiKeyEnv = match.envKey?.trim();
-    const configuredBaseUrl = match.registryBaseUrl?.trim();
-    if (!apiKeyEnv || !configuredBaseUrl) return undefined;
-
-    const baseUrl = normalizeImageGenerationBaseUrl(
-      parsedSetting.baseUrl ?? configuredBaseUrl,
-    );
-    if (!baseUrl) return undefined;
-
-    return {
-      model: match.id,
-      baseUrl,
-      apiKeyEnv,
-    };
+    return resolveImageGenerationModel(this, setting);
   }
 
   getImageGenerationConfig(): ImageGenerationConfig | undefined {
@@ -11291,6 +11328,79 @@ export class Config {
   isImageGenerationEnabled(): boolean {
     if (this.shellExecutionSandbox) return false;
     return this.getImageGenerationConfig() !== undefined;
+  }
+
+  getVideoModelSetting(): string | undefined {
+    return this.videoModel;
+  }
+
+  getVideoTaskManager(): VideoTaskManager {
+    return (this.videoTaskManager ??= new VideoTaskManager(this, () => {
+      if (this.videoModel && !this.shutdownRequested)
+        void this.refreshVideoTools().catch((error) =>
+          this.debugLogger.warn('Failed to refresh video tools', error),
+        );
+    }));
+  }
+
+  resolveVideoGenerationModel(setting: string | undefined) {
+    return resolveVideoGenerationModel(
+      this.getModelProvidersConfig(),
+      setting,
+      this.getProviderProtocolConfig(),
+    );
+  }
+
+  canRunVideoTasks(): boolean {
+    return this.canUseLocalArtifacts();
+  }
+
+  canUseLocalArtifacts(): boolean {
+    return (
+      !isDerivedConfig(this) &&
+      !this.bareMode &&
+      !this.safeMode &&
+      !this.shellExecutionSandbox &&
+      !this.provisionalWorkspace &&
+      this.isTrustedFolder() &&
+      this.chatRecordingEnabled &&
+      this.sessionExecutionEngine !== 'managed' &&
+      !this.executionEnvironment &&
+      this.sessionSourceType !== 'agent' &&
+      this.sessionSourceType !== 'agent-host' &&
+      !this.shutdownRequested &&
+      !this.sessionWriterShutdownRequested
+    );
+  }
+
+  getVideoGenerationConfig() {
+    return this.canRunVideoTasks()
+      ? this.resolveVideoGenerationModel(this.videoModel)
+      : undefined;
+  }
+
+  isVideoGenerationEnabled(): boolean {
+    return Boolean(
+      this.videoTaskManager?.hasHost() &&
+        this.videoModel &&
+        this.getVideoGenerationConfig(),
+    );
+  }
+
+  async setVideoModel(model: string | undefined): Promise<void> {
+    this.videoTaskManager?.resumePaused();
+    if (!model && !this.videoModel) return;
+    this.videoModel = model || undefined;
+    await this.refreshVideoTools();
+  }
+
+  private async refreshVideoTools(): Promise<void> {
+    if (!this.initialized || !this.toolRegistry) return;
+    if (this.isVideoGenerationEnabled()) {
+      await this.registerGenerationTool(this.toolRegistry, ToolNames.VIDEO_GEN);
+      await this.toolRegistry.ensureTool(ToolNames.VIDEO_GEN);
+    }
+    await this.llmClient.setTools();
   }
 
   shouldAutoOpenArtifact(): boolean {
@@ -12268,6 +12378,10 @@ export class Config {
   }
   private isAutoMemoryOff(): boolean {
     return !!this.shellExecutionSandbox || this.automaticMemoryPolicy === 'off';
+  }
+
+  isCacheSafeParamsCaptureDisabled(): boolean {
+    return this.cacheSafeParamsCaptureDisabled;
   }
 
   getManagedAutoMemoryEnabled(): boolean {
@@ -13906,44 +14020,29 @@ export class Config {
     return registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR);
   }
 
-  private async registerImageGenerationTool(
+  private async registerGenerationTool(
     registry: ToolRegistry,
+    name:
+      | typeof ToolNames.IMAGE_GEN
+      | typeof ToolNames.VIDEO_GEN = ToolNames.IMAGE_GEN,
   ): Promise<void> {
     if (
-      !this.isImageGenerationEnabled() ||
-      registry.getAllToolNames().includes(ToolNames.IMAGE_GEN)
+      !(name === ToolNames.IMAGE_GEN
+        ? this.isImageGenerationEnabled()
+        : this.isVideoGenerationEnabled()) ||
+      registry.getAllToolNames().includes(name)
     ) {
       return;
     }
-    let status: ToolRegistrationStatus = 'registered';
-    try {
-      // Resolve through the getter, not the `permissionManager` field: on a
-      // Config derived via Object.create (scoped agent shims installed with
-      // deriveConfig), the field resolves through the prototype chain to the
-      // base manager and would silently bypass the scoped override's
-      // registration decisions (#10075).
-      const permissionManager = this.getPermissionManager();
-      status = permissionManager
-        ? await permissionManager.getToolRegistrationStatus(ToolNames.IMAGE_GEN)
-        : 'registered';
-    } catch (error) {
-      this.debugLogger.warn(
-        `Failed to check permissions for tool "${ToolNames.IMAGE_GEN}", skipping registration:`,
-        error,
-      );
-      return;
-    }
-    if (status === 'disabled') return;
-
     const factory: ToolFactory = async () => {
+      if (name === ToolNames.VIDEO_GEN) {
+        const { VideoGenTool } = await import('../tools/video-gen.js');
+        return new VideoGenTool(this);
+      }
       const { ImageGenTool } = await import('../tools/image-gen.js');
       return new ImageGenTool(this);
     };
-    if (status === 'deferred') {
-      registry.registerPermissionDeferredFactory(ToolNames.IMAGE_GEN, factory);
-    } else {
-      registry.registerFactory(ToolNames.IMAGE_GEN, factory);
-    }
+    await this.registerLazyTool(registry, name, factory);
   }
 
   private async syncWebSearchToolRegistration(
@@ -14049,6 +14148,7 @@ export class Config {
       this,
       this.eventEmitter,
       sendSdkMcpMessage,
+      { forSubAgent: options?.forSubAgent },
     );
     if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
@@ -14073,34 +14173,12 @@ export class Config {
       load: () => Promise<new (config: Config) => T>,
     ) => registerLazy(toolName, async () => new (await load())(this));
 
-    // The synthetic structured_output tool is the terminal contract for
-    // --json-schema runs. It must be registered in BOTH the bare-mode
-    // branch and the regular branch — without it the model can't finish
-    // a structured run, so omitting either branch causes
-    // `qwen [--bare] --json-schema X -p "..."` to loop until
-    // maxSessionTurns and exit via the "plain text" failure path. Hoisted
-    // out of the two branches so the dynamic-import factory shape stays
-    // in sync between them.
-    //
-    // Skipped when building a subagent-context registry. `this.jsonSchema`
-    // propagates through Config derivation, but only `runNonInteractive`'s
-    // main and drain loops detect a successful structured_output call as
-    // terminal. A subagent that called the tool would receive the
-    // "Session will end now" llmContent, then keep running because its
-    // own loop has no termination handler — wasted tokens with no
-    // structured payload surfacing on stdout. Strip the registration in
-    // those contexts.
-    const registerStructuredOutputIfRequested = async (): Promise<void> => {
-      if (!this.jsonSchema) return;
-      if (options?.forSubAgent) return;
-      const schema = this.jsonSchema;
-      await registerLazy(ToolNames.STRUCTURED_OUTPUT, async () => {
-        const { SyntheticOutputTool } = await import(
-          '../tools/syntheticOutput.js'
-        );
-        return new SyntheticOutputTool(schema);
-      });
-    };
+    const registerStructuredOutputIfRequested = () =>
+      registerStructuredOutputTool(
+        this.jsonSchema,
+        options?.forSubAgent,
+        registerLazy,
+      );
 
     const registerGoalWorkerTools = async (): Promise<void> => {
       if (options?.forSubAgent) return;
@@ -14135,17 +14213,15 @@ export class Config {
       });
     };
 
-    const registerHostSessionTools = async (): Promise<void> => {
-      if (this.isTodoWriteEnabled()) {
-        await registerLazy(ToolNames.TODO_WRITE, async () => {
-          const { TodoWriteTool } = await import('../tools/todoWrite.js');
-          return new TodoWriteTool(this);
+    // Shared by the ordinary and sandboxed registration paths so the two
+    // cannot drift: web_fetch outside bare mode, web_search through its gate.
+    const registerHostWebTools = async (): Promise<void> => {
+      if (!this.getBareMode()) {
+        await registerLazy(ToolNames.WEB_FETCH, async () => {
+          const { WebFetchTool } = await import('../tools/web-fetch.js');
+          return new WebFetchTool(this);
         });
       }
-      await registerLazy(ToolNames.WEB_FETCH, async () => {
-        const { WebFetchTool } = await import('../tools/web-fetch.js');
-        return new WebFetchTool(this);
-      });
       // WebSearch is opt-out: it registers whenever the gate can resolve a
       // usable backend — either configured explicitly, or derived from the
       // provider the main model runs on. `enabled: false` turns it off without
@@ -14154,6 +14230,17 @@ export class Config {
       // backend fails silently (`gate.silent`), since warning about a feature
       // the user never configured is noise.
       await this.syncWebSearchToolRegistration(registry, options?.forSubAgent);
+    };
+
+    const registerHostSessionTools = async (): Promise<void> => {
+      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
+      if (this.isTodoWriteEnabled()) {
+        await registerLazy(ToolNames.TODO_WRITE, async () => {
+          const { TodoWriteTool } = await import('../tools/todoWrite.js');
+          return new TodoWriteTool(this);
+        });
+      }
+      await registerHostWebTools();
     };
 
     const environment = this.getExecutionEnvironment();
@@ -14228,6 +14315,11 @@ export class Config {
         const { LSTool } = await import('../tools/ls.js');
         return new LSTool(this);
       });
+      // Host-side API tools, shared with the non-sandbox path (bare-guarded
+      // web_fetch + gated web_search). They run in the host process like the
+      // model transport; sandbox.md documents the egress and host-state
+      // implications.
+      await registerHostWebTools();
       await interaction.registerTools(this, registry, registerLazy, options);
       await registerExecIfEnabled();
       await registerStructuredOutputIfRequested();
@@ -14416,7 +14508,8 @@ export class Config {
         return new DisplayImageTool(this);
       });
     }
-    await this.registerImageGenerationTool(registry);
+    await this.registerGenerationTool(registry);
+    await this.registerGenerationTool(registry, ToolNames.VIDEO_GEN);
     if (this.isArtifactEnabled()) {
       await registerLazy(ToolNames.ARTIFACT, async () => {
         const { ArtifactTool } = await import(
@@ -14539,6 +14632,12 @@ export class Config {
           return new RequestShutdownTool(this);
         });
       }
+    }
+
+    if (
+      this.isAgentTeamEnabled() ||
+      (this.isGoalStagesEnabled() && !options?.forSubAgent)
+    ) {
       await registerLazy(ToolNames.TASK_CREATE, async () => {
         const { TaskCreateTool } = await import('../tools/task-create.js');
         return new TaskCreateTool(this);

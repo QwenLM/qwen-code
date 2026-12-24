@@ -18,6 +18,7 @@ import insertIconUrl from '../assets/icons/insert.svg';
 import queueIconUrl from '../assets/icons/queue.svg';
 import sendNowIconUrl from '../assets/icons/send-now.svg';
 import type { getTranslator } from '../i18n';
+import type { PromptLinkSubmissionMeta } from '../hooks/use-prompt-link-attribution';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import type { QueuedShellCommand } from '../hooks/use-queued-shell-commands';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
@@ -131,6 +132,7 @@ function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
 
 export interface QueuedPrompt {
   submittedPrompt?: string;
+  promptLink?: PromptLinkSubmissionMeta;
   id: number;
   sessionId?: string;
   text: string;
@@ -181,6 +183,7 @@ export function QueuedPromptDisplay({
   canMutateMidTurn = false,
   canInsertMidTurn = true,
   canSendMidTurnNow = false,
+  shellCommandEnabled = true,
   onDelete,
   onInsert,
   onSendNow,
@@ -196,6 +199,8 @@ export function QueuedPromptDisplay({
   t: ReturnType<typeof getTranslator>;
   canMutateMidTurn?: boolean;
   canInsertMidTurn?: boolean;
+  /** Whether `!`-prefixed prompts are shell commands on this daemon. */
+  shellCommandEnabled?: boolean;
   /** The daemon can deliver queued mid-turn messages on request. */
   canSendMidTurnNow?: boolean;
   onDelete: (id: number) => void;
@@ -584,10 +589,13 @@ export function QueuedPromptDisplay({
                       type="button"
                       className={styles.queuedPromptAction}
                       onClick={() => onInsert(prompt.id)}
-                      disabled={isBusy || isCommandPrompt(prompt.text)}
+                      disabled={
+                        isBusy ||
+                        isCommandPrompt(prompt.text, shellCommandEnabled)
+                      }
                       aria-label={t('queue.insert')}
                       title={
-                        isCommandPrompt(prompt.text)
+                        isCommandPrompt(prompt.text, shellCommandEnabled)
                           ? t('queue.insertCommandDisabled')
                           : isBusy
                             ? t('queue.submittingDisabled')

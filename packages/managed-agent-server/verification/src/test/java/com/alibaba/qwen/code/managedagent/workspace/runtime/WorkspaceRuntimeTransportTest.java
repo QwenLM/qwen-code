@@ -376,7 +376,7 @@ class WorkspaceRuntimeTransportTest {
         assertThat(events).containsExactly("verify", "claim", "install", "activate", "verify", "assertHeld");
         events.clear();
         fixture.transport().reclaimMount(fixture.lease(), fixture.session()).toCompletableFuture().join();
-        assertThat(events).containsExactly("verify", "claim", "assertHeld");
+        assertThat(events).containsExactly("verify", "claim", "install", "activate", "assertHeld");
         verify(fixture.resolver(), never()).verifyInstallable(any(), any());
     }
 
@@ -460,6 +460,10 @@ class WorkspaceRuntimeTransportTest {
         var lifecycleSession = new RuntimeSession(fixture.session().getHarnessSessionId(),
                 fixture.session().getRuntimeSessionId(), fixture.session().getTurnKind(), scopeWithAuthority);
         when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+        when(fixture.http().installContext(any(), any(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(Map.of()));
+        when(fixture.http().activateWorkspace(any(), any(), any(), org.mockito.ArgumentMatchers.eq(true)))
+                .thenReturn(CompletableFuture.completedFuture(null));
 
         fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
 
@@ -476,6 +480,15 @@ class WorkspaceRuntimeTransportTest {
         verify(fixture.ownership()).claim(any(),
                 org.mockito.ArgumentMatchers.argThat(record -> authority.equals(record.getSession().getScope().getLifecycleAuthority())),
                 same(fixture.runtime()), same(fixture.bindings()));
+        verify(fixture.http(), org.mockito.Mockito.times(2)).activateWorkspace(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(true));
+
+        when(fixture.bindings().findById(any())).thenReturn(fixture.runtime().withDrainRequested(true, Instant.now()));
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(true);
+        fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
+        assertThat(verified.get()).isEqualTo(3);
+        verify(fixture.http(), org.mockito.Mockito.times(2)).activateWorkspace(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(true));
     }
 
     @Test
@@ -820,6 +833,25 @@ class WorkspaceRuntimeTransportTest {
                 .thenReturn(new WorkspaceRuntimeResolver.Resolved(binding, scope));
         return new Fixture(fixture.transport(), fixture.http(), fixture.resolver(), fixture.ownership(),
                 fixture.bindings(), fixture.sessions(), runtime, record, fixture.lease(), session);
+    }
+
+    @Test
+    void scratchLocalSessionForwardsAcknowledgeV2Directly() throws Exception {
+        var fixture = fixture();
+        var scratchScope = new RuntimeScope("tenant", "ws", "1", "/tmp/scratch",
+                "sha256:" + "0".repeat(64), "session");
+        var scratchSession = new RuntimeSession("harness-scratch", "runtime-scratch",
+                "bootstrap", scratchScope);
+        Map<String, Object> reference = Map.of("callId", "scratch-call");
+        when(fixture.http().acknowledgeV2(fixture.lease(), scratchSession, reference))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        fixture.transport().acknowledgeV2(fixture.lease(), scratchSession, reference)
+                .toCompletableFuture().join();
+
+        verify(fixture.http()).acknowledgeV2(fixture.lease(), scratchSession, reference);
+        verify(fixture.resolver(), never()).resolve(any(), any());
+        verifyNoInteractions(fixture.ownership());
     }
 
     private record Fixture(WorkspaceRuntimeTransport transport, HttpRuntimeTransport http, WorkspaceRuntimeResolver resolver,

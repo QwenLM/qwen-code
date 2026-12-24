@@ -99,6 +99,7 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { LlmChat } from '../../core/llm-chat.js';
+import { StalledToolError } from '../../core/stalled-tool-guard.js';
 import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
 import { isFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
 import { assembleSystemPrompt } from '../../core/prompts.js';
@@ -818,7 +819,12 @@ export class AgentCore {
    * (excluding AgentTool to prevent recursion). An explicit empty tools
    * array denies all tools.
    */
-  async prepareTools(): Promise<FunctionDeclaration[]> {
+  prepareTools(): Promise<FunctionDeclaration[]> {
+    // The first tool list is built before the reasoning loop enters this view.
+    return this.withRuntimeView(() => this.prepareToolsForCurrentModel());
+  }
+
+  private async prepareToolsForCurrentModel(): Promise<FunctionDeclaration[]> {
     const toolRegistry = this.runtimeContext.getToolRegistry();
     await toolRegistry.warmAll();
     const toolsList: FunctionDeclaration[] = [];
@@ -1214,6 +1220,7 @@ export class AgentCore {
         break;
       }
 
+      const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
       // Per-round child controller so model-SDK retry layers don't accumulate
       // listeners on the long-lived parent. createChildAbortController handles
       // parent propagation; the try/finally below guarantees reverse-cleanup
@@ -1222,7 +1229,6 @@ export class AgentCore {
       let retryWaitScope: RetryWaitScope | undefined;
 
       try {
-        const promptId = `${this.runtimeContext.getSessionId()}#${this.subagentId}#${this.promptOrdinal++}`;
         turnCounter += 1;
         retryWaitScope = this.createRetryWaitScope(
           turnCounter,
@@ -1500,6 +1506,19 @@ export class AgentCore {
         // rejects with the abort, which is this agent's TIMEOUT, not an error.
         if (retryWaitScope?.timedOut()) {
           terminateMode = AgentTerminateMode.TIMEOUT;
+          break;
+        }
+        // Background turns propagate errors directly instead of yielding events.
+        if (
+          error instanceof StalledToolError &&
+          !roundAbortController.signal.aborted
+        ) {
+          detectedLoopType = LoopType.STALLED_TOOL_CALLS;
+          logLoopDetected(
+            this.runtimeContext,
+            new LoopDetectedEvent(detectedLoopType, promptId),
+          );
+          terminateMode = AgentTerminateMode.LOOP_DETECTED;
           break;
         }
         throw error;

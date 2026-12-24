@@ -4,16 +4,31 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  subscriptionQuotaFromError,
+  type SubscriptionQuotaDisplay,
+} from '../utils/subscription-quota.js';
 import { getTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
-import type { LlmPreparedRequestCallback } from './llm-chat.js';
+import type {
+  LlmPreparedRequestCallback,
+  LlmChatSendOptions,
+} from './llm-chat.js';
 import {
   resolveWorkflowIntent,
   type HumanPromptInput,
   type WorkflowIntentTrigger,
 } from './workflow-intent.js';
-import { isTopLevelSession } from '../agents/runtime/agent-context.js';
-import { logWorkflowKeyword } from '../telemetry/loggers.js';
-import { LoopType, WorkflowKeywordEvent } from '../telemetry/types.js';
+import {
+  isTopLevelSession,
+  runOutsideAgentContext,
+} from '../agents/runtime/agent-context.js';
+import { runOutsideTeammateIdentity } from '../agents/team/identity.js';
+import { logLoopDetected, logWorkflowKeyword } from '../telemetry/loggers.js';
+import {
+  LoopDetectedEvent,
+  LoopType,
+  WorkflowKeywordEvent,
+} from '../telemetry/types.js';
 import {
   captureHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -34,7 +49,7 @@ import {
   hasDeferredToolBridge,
   isDeferredToolBridgeAvailable,
 } from '../tools/tool-search.js';
-import { createUserContent } from './genai-compat.js';
+import { createUserContent, type ProviderCompletion } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
 
@@ -322,6 +337,9 @@ function hostContinuationOptions(
   return {
     ...(options?.toolCallPreparations && { toolCallPreparations: true }),
     ...(options?.retractToolCallsOnRetry && { retractToolCallsOnRetry: true }),
+    ...(options?.onChannelSample && {
+      onChannelSample: options.onChannelSample,
+    }),
     ...(options?.interactionSpan && {
       interactionSpan: options.interactionSpan,
     }),
@@ -563,6 +581,7 @@ export interface SendMessageOptions {
    * `interruption.cause` names a non-error stop with host-specific wording.
    */
   getInterruptedGoalPauseReason?: (interruption?: {
+    subscriptionQuota?: SubscriptionQuotaDisplay;
     failure?: string;
     cause?: 'stop-hook-cap';
   }) => string;
@@ -581,6 +600,7 @@ export interface SendMessageOptions {
    * only thinking and unexecuted tool calls can replay cleanly.
    */
   retractToolCallsOnRetry?: boolean;
+  onChannelSample?: LlmChatSendOptions['onChannelSample'];
   /**
    * Stable model-availability ledger turn key for this send, when it differs
    * from the send's `prompt_id`. A headless runtime Goal run keeps the
@@ -712,6 +732,7 @@ type MainSessionPromptConfig = Pick<
     Pick<
       Config,
       | 'isTrustedFolder'
+      | 'isGoalStagesEnabled'
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
@@ -748,6 +769,9 @@ export function getMainSessionBaseSystemPrompt(
           executionSandboxBackend:
             config.getShellExecutionSandbox?.()?.effectiveBackend,
           executionSandboxNetwork: config.getShellExecutionSandbox?.()?.network,
+          ...(config.isGoalStagesEnabled?.()
+            ? { goalStagesEnabled: true }
+            : {}),
           ...(source && { source }),
         },
       );
@@ -860,6 +884,9 @@ export class LlmClient {
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
   private readonly imageReminder = new ImageGenerationReminder();
+  private readonly videoReminder = new ImageGenerationReminder(
+    ToolNames.VIDEO_GEN,
+  );
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
   private warnedAboutUnreachableEagerTools = false;
@@ -1315,6 +1342,11 @@ export class LlmClient {
     return chat.getHistoryShallow?.(curated) ?? chat.getHistory(curated);
   }
 
+  /** The live history, for synchronous read-only scans; see `LlmChat`. */
+  private peekHistory(): readonly Content[] {
+    return this.getChat().peekHistory?.() ?? this.getHistoryShallow();
+  }
+
   getHistoryForForkWindow(): Content[] {
     return this.getChat().getHistoryForForkWindow();
   }
@@ -1705,6 +1737,16 @@ export class LlmClient {
       return;
     }
 
+    // Derived configs share this client. Even lazy tool constructors must see
+    // the session's model and identity, regardless of who triggered a refresh.
+    return runOutsideAgentContext(() =>
+      runOutsideTeammateIdentity(() =>
+        this.refreshSessionTools(options.skipHistoryReveal),
+      ),
+    );
+  }
+
+  private async refreshSessionTools(skipHistoryReveal = false): Promise<void> {
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
@@ -1713,7 +1755,7 @@ export class LlmClient {
     // already been constructed. Re-scan the live history here so historical
     // MCP calls reveal their newly registered schemas before declarations are
     // refreshed. setTools() is shared by interactive and headless refreshes.
-    if (!codeModeOnly && !options.skipHistoryReveal) {
+    if (!codeModeOnly && !skipHistoryReveal) {
       this.revealDeferredToolsReferencedInHistory(deferredSummary, () =>
         this.getHistoryShallow(),
       );
@@ -1910,6 +1952,7 @@ export class LlmClient {
 
   /** @internal */
   captureCacheSafeParams(): void {
+    if (this.config.isCacheSafeParamsCaptureDisabled?.()) return;
     try {
       const chat = this.getChat();
       const cachedHistory = slimCompactionInput(
@@ -3360,6 +3403,7 @@ export class LlmClient {
       // Compaction retains the session, including any not-yet-announced change.
       if (sessionStartSource !== SessionStartSource.Compact) {
         this.imageReminder.reset(this.config);
+        this.videoReminder.reset(this.config);
       }
       this.startupGitStatus.applyIfSettled(chat);
 
@@ -3596,7 +3640,6 @@ export class LlmClient {
     ) {
       const projectRoot = this.config.getProjectRoot();
       const sessionId = this.config.getSessionId();
-      const history = this.getHistoryShallow();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
 
@@ -3604,7 +3647,7 @@ export class LlmClient {
         const skillReviewResult = mgr.scheduleSkillReview({
           projectRoot,
           sessionId,
-          history,
+          history: this.getHistoryShallow(),
           config: this.config,
           toolCallCount: this.toolCallCount,
           skillsModified: this.skillsModifiedInSession,
@@ -3874,7 +3917,8 @@ export class LlmClient {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
       const owner = this.config.getProjectMemoryOwner?.();
-      const history = this.getHistoryShallow();
+      // Microcompaction replaces the entries it clears and keeps the rest.
+      const history = [...this.peekHistory()];
       const mcResult = microcompactHistory(
         history,
         lastCompletionTimestamp,
@@ -4294,6 +4338,7 @@ export class LlmClient {
       pauseReason?: string,
       failure?: string,
       cause?: 'stop-hook-cap',
+      subscriptionQuota?: SubscriptionQuotaDisplay,
     ) => {
       if (
         goalPermitReleased ||
@@ -4330,6 +4375,7 @@ export class LlmClient {
                 pauseReason ??
                 options?.getInterruptedGoalPauseReason?.({
                   failure,
+                  ...(subscriptionQuota ? { subscriptionQuota } : {}),
                   ...(cause ? { cause } : {}),
                 }) ??
                 (cause === 'stop-hook-cap'
@@ -4361,8 +4407,14 @@ export class LlmClient {
       pauseReason?: string,
       failure?: string,
       cause?: 'stop-hook-cap',
+      subscriptionQuota?: SubscriptionQuotaDisplay,
     ) => {
-      await releaseGoalPermitOnInterruptedExit(pauseReason, failure, cause);
+      await releaseGoalPermitOnInterruptedExit(
+        pauseReason,
+        failure,
+        cause,
+        subscriptionQuota,
+      );
       closeGoalStateEvents();
       return takePendingGoalEvents();
     };
@@ -4774,6 +4826,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -4863,6 +4917,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -5336,6 +5392,7 @@ export class LlmClient {
           debugLogger.warn('drainPendingAddedMcpToolsReminder failed', error);
         }
         this.imageReminder.drain(this.config, this.getChat());
+        this.videoReminder.drain(this.config, this.getChat());
         try {
           await this.drainSkillAndCommandReminders();
         } catch (error) {
@@ -5383,6 +5440,7 @@ export class LlmClient {
         options?.retractToolCallsOnRetry,
         messageType === SendMessageType.Notification ||
           messageType === SendMessageType.Teammate,
+        options?.onChannelSample,
       );
 
       // Assemble the outgoing request. IDE context is merged into the
@@ -5455,7 +5513,7 @@ export class LlmClient {
         // compaction rebuilds the startup context in front of earlier turns.
         // The reminder part carries its date as part metadata, which the next
         // turn reads back.
-        const dateReminder = buildDateReminder(this.getHistoryShallow());
+        const dateReminder = buildDateReminder(this.peekHistory());
         if (dateReminder) systemReminders.push(dateReminder);
 
         // add plan mode system reminder if approval mode is plan
@@ -5922,7 +5980,7 @@ export class LlmClient {
               this.config
                 .getMemoryManager()
                 .reconcileMemoryBodiesPresentInHistory(
-                  collectResidentMemoryBodies(this.getHistoryShallow()),
+                  collectResidentMemoryBodies(this.peekHistory()),
                 );
             }
           }
@@ -5969,7 +6027,23 @@ export class LlmClient {
               capCountedCallIds.add(callId);
             }
           }
-          if (!duplicateCapRequest && this.toolCallCap.check(event)) {
+          if (
+            event.type === LlmEventType.LoopDetected ||
+            (!duplicateCapRequest && this.toolCallCap.check(event))
+          ) {
+            const stop =
+              event.type === LlmEventType.LoopDetected
+                ? (event.value ?? { loopType: LoopType.STALLED_TOOL_CALLS })
+                : {
+                    loopType: LoopType.TURN_TOOL_CALL_CAP,
+                    ...this.toolCallCap.getStop(),
+                  };
+            if (event.type === LlmEventType.LoopDetected) {
+              logLoopDetected(
+                this.config,
+                new LoopDetectedEvent(stop.loopType, prompt_id),
+              );
+            }
             // Drop every tool call collected before the cap so the run halts
             // here. Stream consumers build their own list from the yielded
             // ToolCallRequest events and stop on LoopDetected.
@@ -5982,10 +6056,7 @@ export class LlmClient {
             }
             yield {
               type: LlmEventType.LoopDetected,
-              value: {
-                loopType: LoopType.TURN_TOOL_CALL_CAP,
-                ...this.toolCallCap.getStop(),
-              },
+              value: stop,
             };
             if (arenaAgentClient) {
               await arenaAgentClient.reportError('Loop detected');
@@ -5993,7 +6064,7 @@ export class LlmClient {
             this.lastApiCompletionTimestamp = Date.now();
             endCurrentInteraction('error', 'loop detected', 'loop_detected');
             this.cancelPendingMemoryPrefetch('no_safe_delivery_point');
-            this.fireLoopDetectedStopFailure(LoopType.TURN_TOOL_CALL_CAP);
+            this.fireLoopDetectedStopFailure(stop.loopType);
             settleMemoryDelivery();
             return turn;
           }
@@ -6057,6 +6128,10 @@ export class LlmClient {
               undefined,
               event.type === LlmEventType.Error
                 ? event.value.error?.message
+                : undefined,
+              undefined,
+              event.type === LlmEventType.Error
+                ? event.value.error?.subscriptionQuota
                 : undefined,
             )) {
               yield goalEvent;
@@ -6508,7 +6583,11 @@ export class LlmClient {
         if (queuedGoalTurnKey) {
           goalRuntime.beginTurn(queuedGoalTurnKey);
         }
-        await goalRuntime.finishTurn(goalPermit);
+        if (goalOrigin === 'user') {
+          await goalRuntime.finishTurn(goalPermit, { completedUserTurn: true });
+        } else {
+          await goalRuntime.finishTurn(goalPermit);
+        }
         goalPermitReleased = true;
         for (const goalEvent of takePendingGoalEvents()) {
           yield goalEvent;
@@ -6655,6 +6734,8 @@ export class LlmClient {
       for (const goalEvent of await finalizeInterruptedGoalTurn(
         undefined,
         getErrorMessage(error),
+        undefined,
+        subscriptionQuotaFromError(error),
       )) {
         yield goalEvent;
       }
@@ -6763,7 +6844,9 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
-  ): Promise<GenerateContentResponse> {
+  ): Promise<
+    GenerateContentResponse & { providerCompletion?: ProviderCompletion }
+  > {
     const promptId =
       promptIdOverride ?? promptIdContext.getStore() ?? this.lastPromptId!;
 

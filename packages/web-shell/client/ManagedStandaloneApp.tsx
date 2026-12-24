@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import type {
   ManagedAgentProvider,
   ManagedModelPreset,
@@ -13,6 +19,10 @@ import {
   ManagedGatewayContext,
   ManagedLocalOpsContext,
 } from './components/managed/ManagedStandaloneSidebar';
+import {
+  ImageProxyContext,
+  type ImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { StandaloneContext } from './config/standalone';
 import { FontScaleProvider } from './typography/font-scale-context';
@@ -58,8 +68,15 @@ export function ManagedStandaloneApp({
     [daemonToken],
   );
   const renderLocalOps = useCallback(
-    () => <ManagedLocalOpsCard request={localOpsRequest} />,
+    () => <ManagedLocalOpsCard request={localOpsRequest} standalone />,
     [localOpsRequest],
+  );
+  const gatewayImageProxyConfig = useMemo<ImageProxyConfig>(
+    () => ({
+      baseUrl: window.location.origin,
+      token: daemonToken,
+    }),
+    [daemonToken],
   );
   useEffect(() => {
     const controller = new AbortController();
@@ -182,11 +199,13 @@ export function ManagedStandaloneApp({
             <ManagedLocalOpsContext.Provider
               value={state.localOpsAvailable ? renderLocalOps : undefined}
             >
-              <ManagedGatewaySurface
-                options={state.gatewayOptions}
-                enableDeploymentUpgrade={state.enableDeploymentUpgrade}
-                language={language}
-              />
+              <ImageProxyContext.Provider value={gatewayImageProxyConfig}>
+                <ManagedGatewaySurface
+                  options={state.gatewayOptions}
+                  enableDeploymentUpgrade={state.enableDeploymentUpgrade}
+                  language={language}
+                />
+              </ImageProxyContext.Provider>
             </ManagedLocalOpsContext.Provider>
           </ManagedGatewayContext.Provider>
         </StandaloneContext.Provider>
@@ -209,7 +228,9 @@ export function ManagedStandaloneApp({
               ? 'Подключение…'
               : language === 'ar'
                 ? 'جارٍ الاتصال…'
-                : 'Connecting…'}
+                : language === 'ja'
+                  ? '接続中…'
+                  : 'Connecting…'}
       </div>
     );
   }

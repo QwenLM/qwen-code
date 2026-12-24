@@ -40,6 +40,12 @@ export function extractXmlTagContent(
 
 export type TaskNotificationStatus = 'completed' | 'failed' | 'killed' | 'stopped';
 
+export const BACKGROUND_BASH_DEADLINE_NOTE =
+  'If the work in progress still needs it, start it again with `run_in_background` and a longer `timeout`. If it already had the longest `timeout` allowed, do not restart it. Either way, report that it was stopped.';
+
+export const LOCAL_AGENT_COMPLETION_NOTE =
+  'A task-notification fires each time this agent stops with no live background children of its own. The agent-id identifies this agent across runs. Resuming a completed agent starts a new run with its own task-id.';
+
 export interface TaskNotificationParams {
   taskId: string | number;
   /** Stable SendMessage address across runs of a local agent. */
@@ -49,8 +55,13 @@ export interface TaskNotificationParams {
   status?: TaskNotificationStatus;
   summary: string;
   toolUseId?: string;
+  /** Final buffered Monitor output delivered with its terminal status. */
+  event?: string;
   /** Optional final result snippet for agent-style task notifications. */
   result?: string;
+  note?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
   usage?: {
     totalTokens: number;
     toolUses: number;
@@ -109,9 +120,19 @@ export function buildTaskNotificationXml(
     ? `\n<${TOOL_USE_ID_TAG}>${params.toolUseId}</${TOOL_USE_ID_TAG}>`
     : '';
 
+  const outputFileLine = params.outputPath
+    ? `\n<${OUTPUT_FILE_TAG}>${escapeXml(params.outputPath)}</${OUTPUT_FILE_TAG}>`
+    : '';
+
   const statusLine = params.status
     ? `\n<${STATUS_TAG}>${params.status}</${STATUS_TAG}>`
     : '';
+
+  const eventLine = params.event
+    ? `\n<event>${escapeXml(params.event)}</event>`
+    : '';
+
+  const noteLine = params.note ? `\n<note>${escapeXml(params.note)}</note>` : '';
 
   const resultLine = params.result
     ? `\n<result>${escapeXml(params.result)}</result>`
@@ -121,10 +142,13 @@ export function buildTaskNotificationXml(
     ? `\n<usage><subagent_tokens>${params.usage.totalTokens}</subagent_tokens><tool_uses>${params.usage.toolUses}</tool_uses><duration_ms>${params.usage.durationMs}</duration_ms></usage>`
     : '';
 
+  const worktreeLine = params.worktreePath
+    ? `\n<worktree><worktreePath>${escapeXml(params.worktreePath)}</worktreePath>${params.worktreeBranch ? `<worktreeBranch>${escapeXml(params.worktreeBranch)}</worktreeBranch>` : ''}</worktree>`
+    : '';
+
   return `<${TASK_NOTIFICATION_TAG}>
-<${TASK_ID_TAG}>${escapeXml(String(params.taskId))}</${TASK_ID_TAG}>${agentIdLine}${toolUseIdLine}
-<${OUTPUT_FILE_TAG}>${escapeXml(params.outputPath)}</${OUTPUT_FILE_TAG}>${statusLine}
-<${SUMMARY_TAG}>${escapeXml(params.summary)}</${SUMMARY_TAG}>${resultLine}${usageLine}
+<${TASK_ID_TAG}>${escapeXml(String(params.taskId))}</${TASK_ID_TAG}>${agentIdLine}${toolUseIdLine}${outputFileLine}${statusLine}
+<${SUMMARY_TAG}>${escapeXml(params.summary)}</${SUMMARY_TAG}>${eventLine}${noteLine}${resultLine}${usageLine}${worktreeLine}
 </${TASK_NOTIFICATION_TAG}>`;
 }
 
@@ -147,9 +171,9 @@ export function parseTaskNotificationXml(
   };
 
   const taskId = readTag(TASK_ID_TAG);
-  const outputFile = readTag(OUTPUT_FILE_TAG);
+  const outputFile = readTag(OUTPUT_FILE_TAG) ?? '';
   const summary = readTag(SUMMARY_TAG);
-  if (!taskId || outputFile === undefined || summary === undefined) {
+  if (!taskId || summary === undefined) {
     return null;
   }
 
@@ -199,10 +223,14 @@ export function buildCompletionSummary(
   description: string,
   status: TaskNotificationStatus,
   exitCode?: number,
+  exitNote?: string,
 ): string {
   switch (status) {
-    case 'completed':
-      return `${BACKGROUND_BASH_SUMMARY_PREFIX}"${description}" completed${exitCode !== undefined ? ` (exit code ${exitCode})` : ''}`;
+    case 'completed': {
+      const outcome = exitNote ? `${exitCode}: ${exitNote}` : exitCode;
+      const code = exitCode !== undefined ? ` (exit code ${outcome})` : '';
+      return `${BACKGROUND_BASH_SUMMARY_PREFIX}"${description}" completed${code}`;
+    }
     case 'failed':
       return `${BACKGROUND_BASH_SUMMARY_PREFIX}"${description}" failed${exitCode !== undefined ? ` with exit code ${exitCode}` : ''}`;
     case 'killed':
@@ -217,12 +245,16 @@ export function buildMonitorCompletionSummary(
   description: string,
   status: TaskNotificationStatus,
   exitCode?: number,
+  hasOutput?: boolean,
 ): string {
+  const code = exitCode !== undefined ? ` (exit ${exitCode})` : '';
   switch (status) {
     case 'completed':
-      return `Monitor "${description}" stream ended`;
+      return hasOutput === false
+        ? `Monitor "${description}" ended without producing output${code}`
+        : `Monitor "${description}" stream ended`;
     case 'failed':
-      return `Monitor "${description}" script failed${exitCode !== undefined ? ` (exit ${exitCode})` : ''}`;
+      return `Monitor "${description}" script failed${code}`;
     case 'killed':
     case 'stopped':
       return `Monitor "${description}" stopped`;

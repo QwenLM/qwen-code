@@ -22,10 +22,8 @@ import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  INTERIM_MONITOR_MIN_TURN_INTERVAL_MS,
-  useLlmStream,
-} from './use-llm-stream.js';
+import { INTERIM_MONITOR_MIN_TURN_INTERVAL_MS } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+import { useLlmStream } from './use-llm-stream.js';
 import * as atCommandProcessor from './atCommandProcessor.js';
 import type {
   TrackedToolCall,
@@ -662,9 +660,10 @@ describe('useLlmStream', () => {
       mockMarkToolsAsSubmitted,
       mockSendMessageStream,
       client,
-      // The scheduler's onComplete as captured at the last render; driving
-      // this is what drives the real tool-round boundary submission.
-      getLastOnComplete: () => capturedOnComplete,
+      // Match the scheduler's per-batch callback precedence.
+      getLastOnComplete: () =>
+        (mockScheduleToolCalls.mock
+          .lastCall?.[3] as typeof capturedOnComplete) ?? capturedOnComplete,
       completeToolRound: async (completed: TrackedToolCall[]) => {
         expect(
           capturedOnComplete,
@@ -694,30 +693,29 @@ describe('useLlmStream', () => {
     });
   };
 
-  // Settles the latest tool batch with every call succeeded.
-  const succeedToolBatch = () => {
+  const successfulToolCalls = () => {
     const requests = (mockScheduleToolCalls.mock.calls.at(-1)?.[0] ??
       []) as ToolCallRequestInfo[];
-    return settleToolBatch(
-      requests.map(
-        (request) =>
-          ({
-            request,
-            status: 'success',
-            responseSubmittedToLlm: false,
-            response: {
-              callId: request.callId,
-              responseParts: [{ text: `${request.callId} done` }],
-              resultDisplay: undefined,
-              error: undefined,
-              errorType: undefined,
-            },
-            tool: { displayName: request.name },
-            invocation: { getDescription: () => request.name },
-          }) as unknown as TrackedToolCall,
-      ),
+    return requests.map(
+      (request) =>
+        ({
+          request,
+          status: 'success',
+          responseSubmittedToLlm: false,
+          response: {
+            callId: request.callId,
+            responseParts: [{ text: `${request.callId} done` }],
+            resultDisplay: undefined,
+            error: undefined,
+            errorType: undefined,
+          },
+          tool: { displayName: request.name },
+          invocation: { getDescription: () => request.name },
+        }) as unknown as TrackedToolCall,
     );
   };
+
+  const succeedToolBatch = () => settleToolBatch(successfulToolCalls());
 
   // The client's next model round asks for these calls. It bypasses the
   // sendMessageStream mock, so a test's own rounds keep their order and
@@ -1127,6 +1125,34 @@ describe('useLlmStream', () => {
         goalOrigin: 'user',
       }),
     );
+  });
+
+  it('displays a preempted shell result without starting an ordinary turn', async () => {
+    let waiting: string | undefined = 'bg_paused';
+    const current = {
+      getWaitingShellId: () => waiting,
+      peekNextUserBatchKey: () => undefined,
+    };
+    const { result, mockSendMessageStream } = renderTestHook(
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { current },
+    );
+    const notify =
+      mockBackgroundShellRegistry.setNotificationCallback.mock.calls[0][0];
+    await act(async () => {
+      result.current.preemptGoalTurn('Goal pause');
+      waiting = undefined;
+      notify('job finished', 'paused output', { shellId: 'bg_paused' });
+    });
+    expect(mockAddItem).toHaveBeenCalledWith(
+      { type: 'notification', text: 'job finished' },
+      expect.any(Number),
+    );
+    expect(mockSendMessageStream).not.toHaveBeenCalled();
   });
 
   it('queues background shell terminal notifications for the model loop', async () => {
@@ -3318,7 +3344,7 @@ describe('useLlmStream', () => {
     });
 
     it('still delivers queued teammate messages at Idle when the task ends without another tool round', async () => {
-      const { rerenderWithToolCalls, leaderCallback } =
+      const { rerenderWithToolCalls, leaderCallback, completeToolRound } =
         await renderBusyMultiRoundTask([createExecutingToolCall()]);
 
       act(() => {
@@ -3328,6 +3354,7 @@ describe('useLlmStream', () => {
 
       // The task ends without scheduling another tool round.
       rerenderWithToolCalls([]);
+      await completeToolRound([]);
 
       await waitFor(() => {
         expect(mockSendMessageStream).toHaveBeenCalledWith(
@@ -5346,28 +5373,29 @@ describe('useLlmStream', () => {
     );
   });
 
+  const makeCompletedBatchTool = (callId: string): TrackedCompletedToolCall =>
+    ({
+      request: {
+        callId,
+        name: 'testTool',
+        args: {},
+        isClientInitiated: false,
+        prompt_id: 'prompt-batch-id',
+      },
+      status: 'success',
+      responseSubmittedToLlm: false,
+      response: {
+        callId,
+        responseParts: [{ text: `${callId} response` }],
+        errorType: undefined,
+      },
+      tool: { displayName: 'MockTool' },
+      invocation: {
+        getDescription: () => callId,
+      } as unknown as AnyToolInvocation,
+    }) as unknown as TrackedCompletedToolCall;
+
   it('stamps the committed tool_group with the batch id minted at schedule time (#9420)', async () => {
-    const makeCompletedTool = (callId: string): TrackedCompletedToolCall =>
-      ({
-        request: {
-          callId,
-          name: 'testTool',
-          args: {},
-          isClientInitiated: false,
-          prompt_id: 'prompt-batch-id',
-        },
-        status: 'success',
-        responseSubmittedToLlm: false,
-        response: {
-          callId,
-          responseParts: [{ text: `${callId} response` }],
-          errorType: undefined,
-        },
-        tool: { displayName: 'MockTool' },
-        invocation: {
-          getDescription: () => callId,
-        } as unknown as AnyToolInvocation,
-      }) as unknown as TrackedCompletedToolCall;
     mockUseReactToolScheduler.mockReturnValue([
       [],
       mockScheduleToolCalls,
@@ -5412,7 +5440,7 @@ describe('useLlmStream', () => {
     );
     // A turn asks for the setup tools; settling them sends the round
     // that continues.
-    const setupTools = [makeCompletedTool('setup-tool')];
+    const setupTools = [makeCompletedBatchTool('setup-tool')];
     const { turn: continued } = await startToolTurn(
       result,
       client,
@@ -5439,7 +5467,7 @@ describe('useLlmStream', () => {
     expect(setupBatchId).toEqual(expect.any(String));
 
     mockAddItem.mockClear();
-    await settleToolBatch([makeCompletedTool('next-tool')]);
+    await settleToolBatch([makeCompletedBatchTool('next-tool')]);
     await act(async () => {
       await continued;
     });
@@ -5452,27 +5480,6 @@ describe('useLlmStream', () => {
   });
 
   it('keeps the next batch identity when a provider reuses a callId in the continuation (#9420)', async () => {
-    const makeCompletedTool = (callId: string): TrackedCompletedToolCall =>
-      ({
-        request: {
-          callId,
-          name: 'testTool',
-          args: {},
-          isClientInitiated: false,
-          prompt_id: 'prompt-batch-id',
-        },
-        status: 'success',
-        responseSubmittedToLlm: false,
-        response: {
-          callId,
-          responseParts: [{ text: `${callId} response` }],
-          errorType: undefined,
-        },
-        tool: { displayName: 'MockTool' },
-        invocation: {
-          getDescription: () => callId,
-        } as unknown as AnyToolInvocation,
-      }) as unknown as TrackedCompletedToolCall;
     mockUseReactToolScheduler.mockReturnValue([
       [],
       mockScheduleToolCalls,
@@ -5526,7 +5533,7 @@ describe('useLlmStream', () => {
     continueWithReuse({ step: 1 });
     // A turn asks for the setup tools; settling them sends the round
     // that continues.
-    const setupTools = [makeCompletedTool('setup-tool')];
+    const setupTools = [makeCompletedBatchTool('setup-tool')];
     const { turn: continued } = await startToolTurn(
       result,
       client,
@@ -5540,12 +5547,12 @@ describe('useLlmStream', () => {
     // Batch 2: the continuation reuses 'reused-X' for its own batch, which
     // must get an identity of its own.
     continueWithReuse({ step: 2 });
-    await settleToolBatch([makeCompletedTool('reused-X')]);
+    await settleToolBatch([makeCompletedBatchTool('reused-X')]);
     await waitFor(() => {
       expect(mockScheduleToolCalls).toHaveBeenCalledTimes(3);
     });
 
-    await settleToolBatch([makeCompletedTool('reused-X')]);
+    await settleToolBatch([makeCompletedBatchTool('reused-X')]);
     await act(async () => {
       await continued;
     });
@@ -5572,27 +5579,6 @@ describe('useLlmStream', () => {
   });
 
   it('mints batch ids that cannot collide across mounts (checkpoint restore, #9420)', async () => {
-    const makeCompletedTool = (callId: string): TrackedCompletedToolCall =>
-      ({
-        request: {
-          callId,
-          name: 'testTool',
-          args: {},
-          isClientInitiated: false,
-          prompt_id: 'prompt-batch-id',
-        },
-        status: 'success',
-        responseSubmittedToLlm: false,
-        response: {
-          callId,
-          responseParts: [{ text: `${callId} response` }],
-          errorType: undefined,
-        },
-        tool: { displayName: 'MockTool' },
-        invocation: {
-          getDescription: () => callId,
-        } as unknown as AnyToolInvocation,
-      }) as unknown as TrackedCompletedToolCall;
     mockUseReactToolScheduler.mockReturnValue([
       [],
       mockScheduleToolCalls,
@@ -5645,7 +5631,7 @@ describe('useLlmStream', () => {
       );
       // A turn asks for the setup tool; settling it sends the round that
       // schedules the next tool.
-      const setupTools = [makeCompletedTool(`setup-${callId}`)];
+      const setupTools = [makeCompletedBatchTool(`setup-${callId}`)];
       const { turn: continued } = await startToolTurn(
         result,
         client,
@@ -5657,7 +5643,7 @@ describe('useLlmStream', () => {
         expect(mockScheduleToolCalls).toHaveBeenCalledTimes(scheduleCallsSeen);
       });
       mockAddItem.mockClear();
-      await settleToolBatch([makeCompletedTool(callId)]);
+      await settleToolBatch([makeCompletedBatchTool(callId)]);
       await act(async () => {
         await continued;
       });
@@ -10661,35 +10647,7 @@ describe('useLlmStream', () => {
       })(),
     );
 
-    mockUseReactToolScheduler.mockReturnValue([
-      [],
-      mockScheduleToolCalls,
-      mockMarkToolsAsSubmitted,
-    ]);
-
-    const { result } = renderHook(() =>
-      useLlmStream(
-        client,
-        [],
-        mockAddItem,
-        mockConfig,
-        true,
-        mockLoadedSettings,
-        mockOnDebugMessage,
-        mockHandleSlashCommand,
-        false,
-        () => 'vscode' as EditorType,
-        () => {},
-        () => Promise.resolve(),
-        false,
-        () => {},
-        () => {},
-        () => {},
-        () => {},
-        80,
-        24,
-      ),
-    );
+    const { result } = renderTestHook([], client);
 
     let submitted!: Promise<void>;
     act(() => {
@@ -10717,6 +10675,7 @@ describe('useLlmStream', () => {
       });
       // Ensure we do NOT call back to the API after the initial tool request.
       expect(mockSendMessageStream).toHaveBeenCalledOnce();
+      expect(result.current.streamingState).toBe(StreamingState.Idle);
     });
   });
 
@@ -11019,10 +10978,9 @@ describe('useLlmStream', () => {
     });
 
     await waitFor(() => {
-      expect(result.current.streamingState).toBe(StreamingState.Idle);
+      expect(mockScheduleToolCalls).toHaveBeenCalledTimes(1);
     });
-
-    expect(mockScheduleToolCalls).toHaveBeenCalledTimes(1);
+    expect(result.current.streamingState).toBe(StreamingState.Responding);
     expect(mockScheduleToolCalls.mock.calls[0][0]).toEqual([
       expect.objectContaining({
         callId: 'tool-dup',
@@ -11076,6 +11034,7 @@ describe('useLlmStream', () => {
     await act(async () => {
       await submitted;
     });
+    expect(result.current.streamingState).toBe(StreamingState.Idle);
 
     await waitFor(() => {
       expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
@@ -12517,51 +12476,12 @@ describe('useLlmStream', () => {
   });
 
   it('drops a fast tool result after cancellation even if the stale callback runs later', async () => {
-    const responseParts: Part[] = [
-      {
-        functionResponse: {
-          id: 'call_fast_after_cancel',
-          name: 'read_file',
-          response: { output: 'secret file contents' },
-        },
-      },
-    ];
-    const fastToolAfterCancel = {
-      request: {
-        callId: 'call_fast_after_cancel',
-        name: 'read_file',
-        args: { path: '/tmp/secret.txt' },
-        isClientInitiated: false,
-        prompt_id: 'prompt-fast-after-cancel',
-      },
-      status: 'success',
-      responseSubmittedToLlm: false,
-      response: {
-        callId: 'call_fast_after_cancel',
-        responseParts,
-        resultDisplay: undefined,
-        error: undefined,
-        errorType: undefined,
-      },
-      tool: {
-        name: 'read_file',
-        displayName: 'ReadFile',
-        description: 'Read a file',
-        build: vi.fn(),
-      } as any,
-      invocation: {
-        getDescription: () => 'read /tmp/secret.txt',
-      } as unknown as AnyToolInvocation,
-    } as unknown as TrackedCompletedToolCall;
-
-    const client = new MockedLlmClientClass(mockConfig);
-    let capturedOnComplete:
-      | ((completedTools: TrackedCompletedToolCall[]) => Promise<void>)
-      | null = null;
-    mockUseReactToolScheduler.mockImplementation((onComplete) => {
-      capturedOnComplete = onComplete;
-      return [[], mockScheduleToolCalls, mockMarkToolsAsSubmitted];
-    });
+    const fastToolAfterCancel = lateCompletedTool(
+      'call_fast_after_cancel',
+      'read_file',
+      { path: '/tmp/secret.txt' },
+      'secret file contents',
+    );
 
     let releaseStream!: () => void;
     const holdStream = new Promise<void>((resolve) => {
@@ -12573,30 +12493,7 @@ describe('useLlmStream', () => {
     })();
     mockSendMessageStream.mockReturnValue(heldStream);
 
-    const { result } = renderHook(() =>
-      useLlmStream(
-        client,
-        [],
-        mockAddItem,
-        mockConfig,
-        true,
-        mockLoadedSettings,
-        mockOnDebugMessage,
-        mockHandleSlashCommand,
-        false,
-        () => 'vscode' as EditorType,
-        () => {},
-        () => Promise.resolve(),
-        false,
-        () => {},
-        () => {},
-        () => {},
-        () => {},
-        80,
-        24,
-      ),
-    );
-
+    const { result, getLastOnComplete } = renderTestHook();
     let submitPromise: Promise<unknown> | undefined;
     act(() => {
       submitPromise = result.current.submitQuery('read the file');
@@ -12606,7 +12503,8 @@ describe('useLlmStream', () => {
       await Promise.resolve();
     });
 
-    const staleOnComplete = capturedOnComplete;
+    const staleOnComplete = getLastOnComplete();
+    expect(staleOnComplete).toBeDefined();
     expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -12617,11 +12515,8 @@ describe('useLlmStream', () => {
       await submitPromise;
     });
 
-    const staleCompletedOnComplete = staleOnComplete as
-      | ((completedTools: TrackedCompletedToolCall[]) => Promise<void>)
-      | null;
     await act(async () => {
-      await staleCompletedOnComplete?.([fastToolAfterCancel]);
+      await staleOnComplete!([fastToolAfterCancel]);
     });
 
     expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
@@ -12891,62 +12786,42 @@ describe('useLlmStream', () => {
       } as TrackedCompletedToolCall,
     ];
 
-    let currentToolCalls: TrackedToolCall[] = [];
-    mockUseReactToolScheduler.mockImplementation(() => [
-      currentToolCalls,
-      mockScheduleToolCalls,
-      mockMarkToolsAsSubmitted,
-    ]);
-
     const client = new MockedLlmClientClass(mockConfig);
-    const { result, rerender } = renderHook(() =>
-      useLlmStream(
-        client,
-        [],
-        mockAddItem,
-        mockConfig,
-        true,
-        mockLoadedSettings,
-        mockOnDebugMessage,
-        mockHandleSlashCommand,
-        false,
-        () => 'vscode' as EditorType,
-        () => {},
-        () => Promise.resolve(),
-        false,
-        () => {},
-        () => {},
-        () => {},
-        () => {},
-        80,
-        24,
-      ),
-    );
+    const { result, rerenderWithToolCalls } = renderTestHook([], client);
 
-    // 1. A turn asks for the tool, which is now executing.
+    // 1. The scheduler can still be running PreToolUse with no visible calls.
     const { turn } = await startToolTurn(
       result,
       client,
       initialToolCalls.map(({ request }) => request),
     );
-    currentToolCalls = initialToolCalls;
-    act(() => {
-      rerender();
+    expect(result.current.streamingState).toBe(StreamingState.Responding);
+    const metadata = { onAdmissionFailed: vi.fn() };
+    await act(async () => {
+      await result.current.submitQuery('next', undefined, undefined, metadata);
     });
+    expect(metadata.onAdmissionFailed).toHaveBeenCalledOnce();
+    expect(mockSendMessageStream).not.toHaveBeenCalled();
+
+    rerenderWithToolCalls(initialToolCalls);
     expect(result.current.streamingState).toBe(StreamingState.Responding);
 
     // 2. Update the tool calls to completed state and rerender
-    currentToolCalls = completedToolCalls;
-
-    act(() => {
-      rerender();
-    });
+    rerenderWithToolCalls(completedToolCalls);
 
     // 3. The state should *still* be Responding, not Idle.
     // This is because the completed tool's response has not been submitted yet.
     expect(result.current.streamingState).toBe(StreamingState.Responding);
 
-    // 4. The batch settles.
+    // 4. The scheduler clears its list as the batch settles.
+    const continuation = Promise.withResolvers<void>();
+    mockSendMessageStream.mockReturnValueOnce(
+      (async function* () {
+        await continuation.promise;
+        yield { type: ServerLlmEventType.Content, value: 'done' };
+      })(),
+    );
+    rerenderWithToolCalls([]);
     await settleToolBatch(completedToolCalls);
 
     // 5. Wait for submitQuery to be called
@@ -12962,9 +12837,167 @@ describe('useLlmStream', () => {
     // 6. After submission, the state should remain Responding until the stream completes.
     expect(result.current.streamingState).toBe(StreamingState.Responding);
     await act(async () => {
+      continuation.resolve();
       await turn;
     });
+    expect(result.current.streamingState).toBe(StreamingState.Idle);
   });
+
+  const expectNoPendingToolWork = async (
+    result: { current: ReturnType<typeof useLlmStream> },
+    onCancelSubmit: Mock,
+  ) => {
+    expect(result.current.streamingState).toBe(StreamingState.Idle);
+
+    const pending = Promise.withResolvers<void>();
+    mockSendMessageStream.mockImplementationOnce(async function* () {
+      await pending.promise;
+      yield { type: ServerLlmEventType.UserCancelled };
+    });
+    let next!: Promise<void>;
+    await act(async () => {
+      next = result.current.submitQuery('next');
+    });
+    act(() => {
+      expect(result.current.cancelOngoingRequest()).toBe(true);
+    });
+    pending.resolve();
+    await act(() => next);
+    expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        hasPendingToolWork: false,
+        turnProducedMeaningfulContent: false,
+        lastTurnUserItem: expect.objectContaining({ text: 'next' }),
+      }),
+    );
+  };
+
+  it.each(['empty', 'throws', 'missing owner', 'commit rejects'])(
+    'ignores a finished batch (%s) when cancelling the next prompt',
+    async (outcome) => {
+      const onCancelSubmit = vi.fn();
+      const { result, client } = renderTestHook(
+        [],
+        undefined,
+        undefined,
+        onCancelSubmit,
+      );
+      if (outcome === 'throws') {
+        mockScheduleToolCalls.mockImplementationOnce(() => {
+          throw new Error('Scheduling failed');
+        });
+      }
+      const { turn } = await startToolTurn(result, client, [
+        {
+          callId: 'failed-read',
+          name: 'read_file',
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'failed-turn',
+        },
+      ]);
+      if (outcome === 'empty') await settleToolBatch([]);
+      if (outcome === 'missing owner') {
+        client.getChat.mockImplementationOnce(() => {
+          throw new Error('Chat unavailable');
+        });
+        await succeedToolBatch();
+      }
+      if (outcome === 'commit rejects') {
+        const fail = vi.fn(() => {
+          throw new Error('History unavailable');
+        });
+        client.getHistoryFunctionResponseIds.mockImplementationOnce(fail);
+        await succeedToolBatch();
+        expect(fail).toHaveBeenCalledOnce();
+      }
+      await act(() => turn);
+      await expectNoPendingToolWork(result, onCancelSubmit);
+    },
+  );
+
+  it('ignores a rejected /restore completion when cancelling the next prompt', async () => {
+    const onCancelSubmit = vi.fn();
+    const { result, getLastOnComplete } = renderTestHook(
+      [],
+      undefined,
+      undefined,
+      onCancelSubmit,
+    );
+    mockHandleSlashCommand.mockResolvedValueOnce({
+      type: 'schedule_tool',
+      toolName: 'edit',
+      toolArgs: {},
+      restoreResponseBinding: {},
+    });
+    await act(() => result.current.submitQuery('/restore owned'));
+    const failure = new Error('Failed to finalize restored tool');
+    mockFinalizeToolResponses.mockRejectedValueOnce(failure);
+    await act(async () => {
+      await expect(getLastOnComplete()!(successfulToolCalls())).rejects.toBe(
+        failure,
+      );
+    });
+    await expectNoPendingToolWork(result, onCancelSubmit);
+  });
+
+  it.each([false, true])(
+    'cancels a preparing tool before any row appears (steered: %s)',
+    async (steered) => {
+      const client = new MockedLlmClientClass(mockConfig);
+      const onCancelSubmit = vi.fn();
+      const { result } = renderTestHook([], client, undefined, onCancelSubmit);
+      const request: ToolCallRequestInfo = {
+        callId: 'preparing-read',
+        name: 'read_file',
+        args: { path: '/tmp/read.txt' },
+        isClientInitiated: false,
+        prompt_id: 'preparing-turn',
+      };
+      const { turn } = await startToolTurn(result, client, [request]);
+      const signal = mockScheduleToolCalls.mock.lastCall?.[1] as AbortSignal;
+      expect(result.current.streamingState).toBe(StreamingState.Responding);
+      if (steered) {
+        await act(() =>
+          result.current.submitQuery('continue', SendMessageType.Steer),
+        );
+        expect(mockSendMessageStream.mock.lastCall?.[0]).toBe('continue');
+      }
+      expect(signal.aborted).toBe(false);
+
+      act(() => {
+        expect(result.current.cancelOngoingRequest()).toBe(true);
+      });
+      expect(signal.aborted).toBe(true);
+
+      await settleToolBatch([
+        {
+          request,
+          status: 'cancelled',
+          responseSubmittedToLlm: false,
+          response: {
+            callId: request.callId,
+            responseParts: [{ text: 'cancelled' }],
+            error: undefined,
+            errorType: undefined,
+            resultDisplay: '',
+          },
+        },
+      ]);
+      await act(async () => {
+        await turn;
+      });
+
+      expect(mockSendMessageStream).toHaveBeenCalledTimes(steered ? 1 : 0);
+      expect(result.current.streamingState).toBe(StreamingState.Idle);
+      expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          hasPendingToolWork: true,
+          turnProducedMeaningfulContent: false,
+        }),
+      );
+    },
+  );
 
   describe('Tool-use summary generation', () => {
     const makeCompletedToolCall = (
@@ -15382,10 +15415,10 @@ describe('useLlmStream', () => {
             },
           };
           let snapshot: unknown = { goal: null, activity: 'idle' };
-          const goalListeners = new Set<() => void>();
+          const goalListeners = new Set<(state: unknown) => void>();
           mockConfig.getGoalRuntime = vi.fn(() => ({
             getSnapshot: () => snapshot,
-            subscribe: (listener: () => void) => {
+            subscribe: (listener: (state: unknown) => void) => {
               goalListeners.add(listener);
               return () => goalListeners.delete(listener);
             },
@@ -15394,7 +15427,7 @@ describe('useLlmStream', () => {
           // accepts after the session went idle.
           const broadcast = () =>
             act(() => {
-              for (const listener of goalListeners) listener();
+              for (const listener of goalListeners) listener(snapshot);
             });
           renderTestHook(
             [],
@@ -16580,50 +16613,80 @@ describe('useLlmStream', () => {
       });
     });
 
-    it('should call onCancelSubmit handler when cancelOngoingRequest is called', async () => {
-      const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        // Keep the stream open
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
-
-      const { result } = renderHook(() =>
-        useLlmStream(
-          mockConfig.getLlmClient(),
+    it.each([
+      { cancel: true, withSideTool: false },
+      { cancel: true, withSideTool: true },
+      { cancel: false, withSideTool: true },
+    ])(
+      'releases the foreground turn (cancel: $cancel, pending ?btw tool: $withSideTool)',
+      async ({ cancel, withSideTool }) => {
+        const onCancelSubmit = vi.fn();
+        const { result, client } = renderTestHook(
           [],
-          mockAddItem,
-          mockConfig,
-          true,
-          mockLoadedSettings,
-          mockOnDebugMessage,
-          mockHandleSlashCommand,
-          false,
-          () => 'vscode' as EditorType,
-          () => {},
-          () => Promise.resolve(),
-          false,
-          () => {},
-          () => {},
-          cancelSubmitSpy,
-          () => {},
-          80,
-          24,
-        ),
-      );
+          undefined,
+          undefined,
+          onCancelSubmit,
+        );
+        const main = Promise.withResolvers<void>();
+        mockSendMessageStream.mockReturnValueOnce(
+          (async function* () {
+            await main.promise;
+            if (cancel) yield { type: ServerLlmEventType.UserCancelled };
+            else yield { type: ServerLlmEventType.Finished, value: 'STOP' };
+          })(),
+        );
+        let turn!: Promise<void>;
+        await act(async () => {
+          turn = result.current.submitQuery('Main query');
+        });
 
-      // Start a query
-      await act(async () => {
-        result.current.submitQuery('test query');
-      });
+        let side: Promise<void> | undefined;
+        if (withSideTool) {
+          askForTools(client, [
+            {
+              callId: 'side-read',
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: 'side-turn',
+            },
+          ]);
+          await act(async () => {
+            side = result.current.submitQuery('?btw read a file');
+          });
+          await waitFor(() =>
+            expect(mockScheduleToolCalls).toHaveBeenCalledOnce(),
+          );
+        }
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
-
-      expect(cancelSubmitSpy).toHaveBeenCalled();
-    });
+        if (cancel) {
+          act(() => {
+            expect(result.current.cancelOngoingRequest()).toBe(true);
+          });
+          expect(onCancelSubmit).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ hasPendingToolWork: false }),
+          );
+        }
+        await act(async () => {
+          main.resolve();
+          await turn;
+        });
+        if (!cancel) {
+          expect(result.current.streamingState).toBe(StreamingState.Idle);
+          await act(async () => {
+            await result.current.submitQuery('Next query');
+          });
+          expect(mockSendMessageStream.mock.lastCall?.[0]).toBe('Next query');
+        }
+        if (side) {
+          await succeedToolBatch();
+          await act(async () => {
+            await side;
+          });
+          expect(result.current.streamingState).toBe(StreamingState.Idle);
+        }
+      },
+    );
 
     it("attaches the cancelled turn's user prompt to onCancelSubmit info.lastTurnUserItem for normal UserQuery", async () => {
       // The ownership guard in AppContainer's auto-restore depends on
@@ -16639,30 +16702,14 @@ describe('useLlmStream', () => {
       })();
       mockSendMessageStream.mockReturnValue(mockStream);
 
-      const { result } = renderHook(() =>
-        useLlmStream(
-          mockConfig.getLlmClient(),
-          [],
-          mockAddItem,
-          mockConfig,
-          true,
-          mockLoadedSettings,
-          mockOnDebugMessage,
-          mockHandleSlashCommand,
-          false,
-          () => 'vscode' as EditorType,
-          () => {},
-          () => Promise.resolve(),
-          false,
-          () => {},
-          () => {},
-          cancelSubmitSpy,
-          () => {},
-          80,
-          24,
-          undefined,
-          { logMessage: vi.fn() } as any,
-        ),
+      const { result } = renderTestHook(
+        [],
+        undefined,
+        undefined,
+        cancelSubmitSpy,
+        { logMessage: vi.fn() } as unknown as Parameters<
+          typeof useLlmStream
+        >[20],
       );
 
       await act(async () => {
@@ -17372,70 +17419,61 @@ describe('useLlmStream', () => {
 
   describe('Slash Command Handling', () => {
     it('should schedule a tool call when the command processor returns a schedule_tool action', async () => {
-      const clientToolRequest: SlashCommandProcessorResult = {
+      mockHandleSlashCommand.mockResolvedValue({
         type: 'schedule_tool',
         toolName: 'save_memory',
         toolArgs: { fact: 'test fact' },
-      };
-      mockHandleSlashCommand.mockResolvedValue(clientToolRequest);
-
-      const { result, rerender, client } = renderTestHook();
-
-      await act(async () => {
-        await result.current.submitQuery('/save-test-fact "test fact"');
       });
-
-      await waitFor(() => {
-        expect(mockScheduleToolCalls).toHaveBeenCalledWith(
-          [
-            expect.objectContaining({
-              name: 'save_memory',
-              args: { fact: 'test fact' },
-              isClientInitiated: true,
-              executionOrigin: { kind: 'client' },
-            }),
-          ],
-          expect.any(AbortSignal),
-        );
-        expect(mockSendMessageStream).not.toHaveBeenCalled();
-      });
-
-      const scheduledRequest = mockScheduleToolCalls.mock.calls[0]?.[0]?.[0];
-      const scheduledSignal = mockScheduleToolCalls.mock.calls[0]?.[1] as
-        | AbortSignal
-        | undefined;
-      rerender({
-        client,
-        history: [],
-        addItem: mockAddItem as unknown as UseHistoryManagerReturn['addItem'],
-        config: mockConfig,
-        onDebugMessage: mockOnDebugMessage,
-        handleSlashCommand: mockHandleSlashCommand as unknown as (
-          cmd: PartListUnion,
-        ) => Promise<SlashCommandProcessorResult | false>,
-        shellModeActive: false,
-        loadedSettings: mockLoadedSettings,
-        toolCalls: [
-          {
-            request: scheduledRequest,
-            status: 'executing',
-            responseSubmittedToLlm: false,
-            tool: { displayName: 'Save Memory' },
-            invocation: {
-              getDescription: () => 'Saving memory',
-            } as unknown as AnyToolInvocation,
-          } as TrackedExecutingToolCall,
-        ],
-      });
-      await waitFor(() =>
-        expect(result.current.streamingState).toBe(StreamingState.Responding),
-      );
-
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
-      expect(scheduledSignal?.aborted).toBe(true);
+      const { result, rerenderWithToolCalls } = renderTestHook();
+      await act(() => result.current.submitQuery('/save "test fact"'));
+      expect(mockScheduleToolCalls).toHaveBeenCalledOnce();
+      const [requests, signal] = mockScheduleToolCalls.mock.calls[0];
+      expect(requests).toMatchObject([
+        {
+          name: 'save_memory',
+          args: { fact: 'test fact' },
+          isClientInitiated: true,
+          executionOrigin: { kind: 'client' },
+        },
+      ]);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(mockSendMessageStream).not.toHaveBeenCalled();
+      rerenderWithToolCalls([
+        {
+          request: requests[0],
+          status: 'executing',
+          responseSubmittedToLlm: false,
+          tool: { displayName: 'Save Memory' },
+          invocation: { getDescription: () => 'Saving memory' },
+        } as TrackedExecutingToolCall,
+      ]);
+      expect(result.current.streamingState).toBe(StreamingState.Responding);
+      act(() => result.current.cancelOngoingRequest());
+      expect(signal.aborted).toBe(true);
     });
+
+    it.each([
+      [SendMessageType.UserQuery, false],
+      [SendMessageType.UserQuery, true],
+      [SendMessageType.Cron, false],
+    ] as const)(
+      'holds a client tool from %s until completion (abandoned: %s)',
+      async (type, abandoned) => {
+        mockHandleSlashCommand.mockResolvedValue({
+          type: 'schedule_tool',
+          toolName: 'edit',
+          toolArgs: {},
+        });
+        const { result } = renderTestHook();
+        await act(() => result.current.submitQuery('/restore owned', type));
+        expect(mockScheduleToolCalls).toHaveBeenCalledOnce();
+        expect(result.current.streamingState).toBe(StreamingState.Responding);
+        if (abandoned) await settleToolBatch([]);
+        else await succeedToolBatch();
+        expect(result.current.streamingState).toBe(StreamingState.Idle);
+        expect(mockSendMessageStream).not.toHaveBeenCalled();
+      },
+    );
 
     it.each([false, true])(
       'owns a restored client tool before immediate completion with rewritten arguments=%s',
@@ -17539,6 +17577,7 @@ describe('useLlmStream', () => {
             await completion;
           });
           expect(mockScheduleToolCalls).toHaveBeenCalledOnce();
+          expect(hook.result.current.streamingState).toBe(StreamingState.Idle);
           expect(client.getHistoryShallow()).toHaveLength(2);
           expect(client.getHistoryShallow()[1].parts).toEqual([
             {
@@ -18351,13 +18390,17 @@ describe('useLlmStream', () => {
         expect(capturedRuntimeView).toBeUndefined();
       });
 
-      it('defers a cron notification while a Goal owns queued user messages, then delivers it exactly once', async () => {
+      it('delivers deferred cron work when the Goal completes during a shell wait', async () => {
         let queuedUserMessages = true;
-        let pendingSubmissionCount = 2;
+        Object.assign(mockBackgroundShellRegistry, {
+          get: () => ({ status: 'running' }),
+        });
         const goalQueueRef = {
           current: {
+            getWaitingShellId: () =>
+              queuedUserMessages ? undefined : 'bg_running',
             hasQueuedUserMessages: vi.fn(() => queuedUserMessages),
-            getPendingSubmissionCount: vi.fn(() => pendingSubmissionCount),
+            getPendingSubmissionCount: vi.fn(() => 2),
             claimGoalTurn: vi.fn(() => undefined),
           },
         };
@@ -18365,9 +18408,13 @@ describe('useLlmStream', () => {
           goal: { status: 'active' },
           activity: 'running',
         };
+        let onChange!: (next: typeof snapshot) => void;
         const runtime = {
-          getSnapshot: vi.fn(() => snapshot),
-          subscribe: vi.fn(() => vi.fn()),
+          getSnapshot: () => snapshot,
+          subscribe: (listener: typeof onChange) => {
+            onChange = listener;
+            return vi.fn();
+          },
         } as unknown as ReturnType<Config['getGoalRuntime']>;
         mockConfig.getGoalRuntime = vi.fn(() => runtime);
 
@@ -18388,7 +18435,7 @@ describe('useLlmStream', () => {
           scheduler,
         );
 
-        const { rerender, client } = renderTestHook(
+        renderTestHook(
           [],
           undefined,
           undefined,
@@ -18419,23 +18466,10 @@ describe('useLlmStream', () => {
         // Phase 2: the user messages drain and the Goal completes, so the gate
         // admits the turn. The single queued notification is delivered once.
         queuedUserMessages = false;
-        snapshot = { goal: null, activity: 'idle' };
-        pendingSubmissionCount = 1;
+        snapshot = { goal: { status: 'complete' }, activity: 'idle' };
         mockSendMessageStream.mockClear();
         mockAddItem.mockClear();
-        rerender({
-          client,
-          history: [],
-          addItem: mockAddItem as unknown as UseHistoryManagerReturn['addItem'],
-          config: mockConfig,
-          onDebugMessage: mockOnDebugMessage,
-          handleSlashCommand: mockHandleSlashCommand as unknown as (
-            cmd: PartListUnion,
-          ) => Promise<SlashCommandProcessorResult | false>,
-          shellModeActive: false,
-          loadedSettings: mockLoadedSettings,
-          toolCalls: [],
-        });
+        act(() => onChange(snapshot));
 
         await waitFor(() =>
           expect(mockSendMessageStream).toHaveBeenCalledOnce(),
@@ -18469,6 +18503,7 @@ describe('useLlmStream', () => {
             };
           const goalQueueRef = {
             current: {
+              peekNextUserBatchKey: () => undefined,
               hasQueuedUserMessages: vi.fn(() => queuedUserMessages),
               getPendingSubmissionCount: vi.fn(() => 1),
               claimGoalTurn: vi.fn(() => {
@@ -18503,6 +18538,18 @@ describe('useLlmStream', () => {
           };
         };
 
+        const renderQueuedNotifications = (
+          goalQueueRef: Parameters<typeof useLlmStream>[24],
+        ) =>
+          renderTestHook(
+            [],
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            goalQueueRef,
+          );
+
         const rerenderProps = (client: unknown) => ({
           client,
           history: [],
@@ -18524,16 +18571,36 @@ describe('useLlmStream', () => {
             )
             .map(([item]) => (item as { text: string }).text);
 
+        it('isolates recorded video notifications from each other', async () => {
+          const hosts = await import('./video-task-host.js');
+          const host = vi.spyOn(hosts, 'createCliVideoHost');
+          const delivered = vi.fn();
+          Object.assign(mockConfig, {
+            getVideoTaskManager: () => ({ setHost: vi.fn() }),
+            getChatRecordingService: () => ({
+              recordBackgroundNotificationDelivery: delivered,
+            }),
+          });
+          renderTestHook([]);
+          const show = host.mock.calls[0]![1];
+          act(() => {
+            show('first:completed', 'first video');
+            show('second:completed', 'second video');
+          });
+          await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
+          expect(delivered).toHaveBeenNthCalledWith(1, 'first:completed', true);
+          const first = mockSendMessageStream.mock.calls[0];
+          expect(JSON.stringify(first[0])).toContain('first video');
+          expect(JSON.stringify(first[0])).not.toContain('second video');
+          expect(first).toContainEqual(
+            expect.objectContaining({ userTurn: expect.anything() }),
+          );
+          host.mockRestore();
+        });
+
         it('evicts a queued monitor pulse before any other notification', async () => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockBackgroundShellRegistry.setNotificationCallback,
@@ -18841,14 +18908,7 @@ describe('useLlmStream', () => {
 
         it('keeps a terminal monitor result ahead of an interim pulse', async () => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockMonitorRegistry.setNotificationCallback,
@@ -18932,14 +18992,7 @@ describe('useLlmStream', () => {
           );
           mockHandleSlashCommand.mockResolvedValue({ type: 'handled' });
 
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() => expect(schedulerCallback).not.toBeNull());
           const workflowCallback = mockWorkflowRunRegistry.setCompletionCallback
             .mock.calls[0][0] as (
@@ -19043,14 +19096,7 @@ describe('useLlmStream', () => {
           );
           mockHandleSlashCommand.mockResolvedValue({ type: 'handled' });
 
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() => expect(schedulerCallback).not.toBeNull());
           mockAddItem.mockClear();
 
@@ -19083,16 +19129,20 @@ describe('useLlmStream', () => {
           expect(mockSendMessageStream).not.toHaveBeenCalled();
         });
 
-        it('drops an incoming notification rather than evict a protected one', async () => {
+        it.each(['early', 'late'])('keeps %s shell results', async (when) => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          Object.assign(mockConfig.getGoalRuntime(), {
+            getPendingShellWait: () =>
+              when === 'early' ? 'bg_main' : undefined,
+          });
+          Object.assign(goalQueueRef.current, {
+            getWaitingShellId: () => (when === 'late' ? 'bg_main' : undefined),
+          });
+          Object.assign(mockBackgroundShellRegistry, {
+            get: () => ({ status: 'completed' }),
+          });
+          const { result, rerender, client } =
+            renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockWorkflowRunRegistry.setCompletionCallback,
@@ -19122,12 +19172,18 @@ describe('useLlmStream', () => {
             }
           });
           await act(async () => {
+            shellCallback('awaited', '<awaited />', {
+              shellId: 'bg_main',
+              status: 'completed',
+            });
             shellCallback('shell done', '<shell-late />', {
               shellId: 'bg_late',
               status: 'completed',
             });
           });
 
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          expect(result.current.shouldHoldShellWait('bg_late')).toBe(false);
           release();
           rerender(rerenderProps(client));
           await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
@@ -19135,8 +19191,10 @@ describe('useLlmStream', () => {
           const submitted = JSON.stringify(
             mockSendMessageStream.mock.calls[0][0],
           );
-          // Workflow results are irreplaceable, so the late shell is the one
-          // that gives way.
+          expect(submitted.match(/<awaited \/>/g)).toHaveLength(1);
+          expect(submitted.indexOf('<awaited />')).toBeLessThan(
+            submitted.indexOf('<wf-0 />'),
+          );
           for (let i = 0; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
             expect(submitted).toContain(`<wf-${i} />`);
           }
@@ -26290,7 +26348,7 @@ describe('useLlmStream', () => {
       const client = mockConfig.getLlmClient();
       const { result } = renderTestHook([], client);
 
-      // The turn awaits its batch.
+      // A pending batch is busy. Steer can start an overlapping stream.
       let firstSubmission!: Promise<void>;
       await act(async () => {
         firstSubmission = result.current.submitQuery('Read the file.');
@@ -26298,7 +26356,10 @@ describe('useLlmStream', () => {
       await waitFor(() => expect(completeBatch).toBeDefined());
       let secondSubmission!: Promise<void>;
       await act(async () => {
-        secondSubmission = result.current.submitQuery('Something else.');
+        secondSubmission = result.current.submitQuery(
+          'Something else.',
+          SendMessageType.Steer,
+        );
       });
       await waitFor(() => {
         expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
@@ -26374,12 +26435,15 @@ describe('useLlmStream', () => {
       });
       await waitFor(() => expect(completions).toHaveLength(1));
       await act(async () => {
-        void result.current.submitQuery('Read b.');
+        void result.current.submitQuery('Read b.', SendMessageType.Steer);
       });
       await waitFor(() => expect(completions).toHaveLength(2));
       let thirdSubmission!: Promise<void>;
       await act(async () => {
-        thirdSubmission = result.current.submitQuery('Something else.');
+        thirdSubmission = result.current.submitQuery(
+          'Something else.',
+          SendMessageType.Steer,
+        );
       });
       await waitFor(() => {
         expect(mockSendMessageStream).toHaveBeenCalledTimes(3);
@@ -26461,7 +26525,10 @@ describe('useLlmStream', () => {
       await waitFor(() => expect(completeBatch).toBeDefined());
       let secondSubmission!: Promise<void>;
       await act(async () => {
-        secondSubmission = result.current.submitQuery('Something else.');
+        secondSubmission = result.current.submitQuery(
+          'Something else.',
+          SendMessageType.Steer,
+        );
       });
       await waitFor(() => {
         expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
