@@ -8,6 +8,7 @@ import type { HostedHarnessReleaseReceipt } from '@qwen-code/qwen-code-core/mana
 import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { Application } from 'express';
 import { randomUUID } from 'node:crypto';
+import { runWithConcurrency } from './concurrency.js';
 import type { HostedActionParkRefusal } from './hosted-action-parking.js';
 import { HOSTED_UUID } from './hosted-file-history.js';
 import type { HostedHarnessContract } from './hosted-harness-contract.js';
@@ -63,6 +64,8 @@ export { attributeShellReceipts } from './hosted-harness-session/workspace-resto
 const MAX_TURN_SLOTS = 100;
 // Writers renewed after a boot lease lapse re-acquire within this window.
 const BOOT_LEASE_RENEW_SPREAD_MS = 10_000;
+// Sessions one drain pass hands over at a time.
+const OWNERSHIP_DRAIN_CONCURRENCY = 8;
 
 function isSupersededPlacementStoreError(
   cause: unknown,
@@ -294,8 +297,6 @@ export function registerHostedHarnessSessionRoutes(
   // daemon owns them and stops them at shutdown.
   let ownershipDrainTimer: ReturnType<typeof setInterval> | undefined;
 
-  let ownershipDraining = false;
-
   let ownershipDrainStopped = false;
 
   const mountHandbacks = new Set<() => void>();
@@ -449,11 +450,18 @@ export function registerHostedHarnessSessionRoutes(
 
   function startOwnershipDrain(): void {
     if (ownershipDrainTimer || ownershipDrainStopped) return;
+    const releasing = new Set<string>();
+    // Passes overlap, so an owner that is slow to close delays no Session that
+    // becomes idle after it.
     const pass = async () => {
-      if (ownershipDraining || ownershipDrainStopped) return;
-      ownershipDraining = true;
-      try {
-        for (const [sessionId, session] of sessions) {
+      if (ownershipDrainStopped) return;
+      await runWithConcurrency(
+        [...sessions],
+        OWNERSHIP_DRAIN_CONCURRENCY,
+        async ([sessionId, session]) => {
+          if (releasing.has(sessionId) || sessions.get(sessionId) !== session)
+            return;
+          releasing.add(sessionId);
           try {
             await releaseIdleOwner(
               sessionId,
@@ -462,14 +470,14 @@ export function registerHostedHarnessSessionRoutes(
             );
           } catch {
             // Unknown work or a missing Store keeps this owner attached.
+          } finally {
+            releasing.delete(sessionId);
           }
-        }
-        if (instance?.snapshot().state === 'DRAINED' && ownershipDrainTimer) {
-          clearInterval(ownershipDrainTimer);
-          ownershipDrainTimer = undefined;
-        }
-      } finally {
-        ownershipDraining = false;
+        },
+      );
+      if (instance?.snapshot().state === 'DRAINED' && ownershipDrainTimer) {
+        clearInterval(ownershipDrainTimer);
+        ownershipDrainTimer = undefined;
       }
     };
     ownershipDrainTimer = setInterval(() => {

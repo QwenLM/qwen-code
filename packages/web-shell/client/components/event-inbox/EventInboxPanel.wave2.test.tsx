@@ -20,7 +20,6 @@ import type {
   DaemonClient,
   DaemonInboxCase,
   DaemonInboxCaseDetail,
-  DaemonInboxCasePage,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -705,6 +704,111 @@ describe('EventInboxPanel Wave 2 integration (S7 / S8 / S10)', () => {
       name: 'Inbox briefing',
     });
     expect(briefingRegion.textContent).toContain('1 new decision');
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId('event-inbox-new-decisions-toggle'),
+      ),
+    );
+    sidebar.unmount();
+  });
+
+  it('skips a failed snapshot when seeding the first-visit baseline', async () => {
+    const c1 = makeCase('fv-1', { title: 'First Visit A' });
+    const c2 = makeCase('fv-2', {
+      title: 'First Visit B',
+      updatedAt: 5_000,
+    });
+    mockClient.listInboxCases
+      .mockResolvedValueOnce({ items: [] })
+      .mockRejectedValueOnce(new Error('offline'));
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+
+    let panelView: ReturnType<typeof render> | undefined;
+    await act(async () => {
+      panelView = render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(await screen.findByText("Couldn't load decisions.")).toBeTruthy();
+    const retry = screen.getByTestId('event-inbox-scheduler-retry');
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(
+      await screen.findByRole('button', { name: /First Visit B/ }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Inbox briefing' })).toBeNull();
+    await waitFor(() => {
+      const raw = window.localStorage.getItem(BRIEFING_WATERMARK_STORAGE_KEY);
+      expect(raw).toBeTruthy();
+      expect(JSON.parse(raw!).entries[0].seenCaseKeys).toHaveLength(2);
+    });
+    panelView!.unmount();
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      await screen.findByRole('button', { name: /First Visit A/ }),
+    ).toBeTruthy();
+    await act(async () => {});
+    expect(screen.queryByRole('region', { name: 'Inbox briefing' })).toBeNull();
+    sidebar.unmount();
+  });
+
+  it('restores focus to the briefing toggle when a retained snapshot recovers after Retry', async () => {
+    const c1 = makeCase('ret-1', { title: 'Retained A' });
+    const c2 = makeCase('ret-2', {
+      title: 'Retained B',
+      updatedAt: 5_000,
+    });
+    writeBriefingWatermark('["alpha"]', [], 1_500);
+    mockClient.listInboxCases.mockResolvedValueOnce({ items: [] });
+
+    const sidebar = renderHook(() =>
+      useInboxDecisionSnapshot(
+        mockClient as unknown as DaemonClient,
+        '["alpha"]',
+      ),
+    );
+    await waitFor(() => expect(sidebar.result.current.available).toBe(true));
+
+    mockClient.listInboxCases.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const retry = await screen.findByTestId('event-inbox-scheduler-retry');
+
+    mockClient.listInboxCases.mockResolvedValue({ items: [c1, c2] });
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+    expect(
+      await screen.findByRole('button', { name: /Retained B/ }),
+    ).toBeTruthy();
+    const briefingRegion = await screen.findByRole('region', {
+      name: 'Inbox briefing',
+    });
+    expect(briefingRegion.textContent).toContain('2 new decisions');
     await waitFor(() =>
       expect(document.activeElement).toBe(
         screen.getByTestId('event-inbox-new-decisions-toggle'),

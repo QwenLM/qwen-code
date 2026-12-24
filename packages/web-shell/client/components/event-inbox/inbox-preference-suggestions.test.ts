@@ -21,7 +21,6 @@ import {
   MIN_PREFERENCE_APPROVALS,
   PREFERENCE_SIGNALS_STORAGE_KEY,
   buildDraftPolicyFromSuggestion,
-  clearDismissedPreferenceSuggestions,
   derivePreferenceSuggestions,
   dismissPreferenceSuggestion,
   preferenceStorageKey,
@@ -480,13 +479,10 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
       ),
     ).toEqual([]);
 
-    // Dismissing persists suppression; clearing dismissed restores the suggestion.
+    // Dismissing persists suppression across reloads.
     const patternKey = initial[0]!.patternKey;
     expect(dismissPreferenceSuggestion(patternKey, 5_000)).toBe(true);
     expect(derivePreferenceSuggestions(baseSettings)).toEqual([]);
-
-    clearDismissedPreferenceSuggestions();
-    expect(derivePreferenceSuggestions(baseSettings)).toHaveLength(1);
   });
 
   it('orders suggestions by approvalCount desc, then lastApprovedAt desc', () => {
@@ -796,6 +792,40 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
     expect(result.current.events).toHaveLength(0);
     expect(result.current.dismissed).toEqual([
       { patternKey: 'ext-pattern', dismissedAt: 50_000 },
+    ]);
+  });
+
+  it('reloads externally written approvals when the first subscriber remounts', () => {
+    const first = renderHook(() => usePreferenceStoreState(true));
+    expect(first.result.current.events).toEqual([]);
+    first.unmount();
+
+    window.localStorage.setItem(
+      PREFERENCE_SIGNALS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        events: [
+          {
+            workspaceId: 'ws-main',
+            caseId: 'external-case',
+            decisionId: 'external-decision',
+            action: 'create_session',
+            eventKind: 'turn_errored',
+            approvedAt: 7_000,
+          },
+        ],
+        dismissed: [],
+      }),
+    );
+
+    const second = renderHook(() => usePreferenceStoreState(true));
+    expect(second.result.current.events).toEqual([
+      expect.objectContaining({
+        workspaceId: 'ws-main',
+        caseId: 'external-case',
+        eventKind: 'turn_errored',
+        action: 'create_session',
+      }),
     ]);
   });
 

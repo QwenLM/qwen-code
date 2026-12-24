@@ -79,6 +79,7 @@ class HostedHookMessageDisplayReloadIT {
     private ServletWebServerApplicationContext spring;
     private JdbcTemplate jdbc;
     private Process harness;
+    private Process draining;
 
     @BeforeEach
     void boot() throws Exception {
@@ -206,7 +207,7 @@ class HostedHookMessageDisplayReloadIT {
                 + " workspace_id, actor_id, role) VALUES (?, 'workspace', ?,"
                 + " 'OPERATOR')", tenant,
                 "actor".getBytes(StandardCharsets.UTF_8));
-        startHarness();
+        startHarness("harness-1");
     }
 
     @Test
@@ -236,6 +237,45 @@ class HostedHookMessageDisplayReloadIT {
                 .doesNotContain(SECRET);
         assertThat(modelRequests.getLast().toString()).contains("FG13F_TURN2");
         assertThat(modelFailure.get()).isNull();
+    }
+
+    // Drain: SIGTERM hands an idle Hook Session to the next Harness instead of
+    // holding the process until the 45 s drain limit.
+    @Test
+    @Timeout(300)
+    void sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql()
+            throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "drain");
+        String first = submit(session, "FG13F_TURN1");
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("COMPLETED"));
+        assertThat(events("hook.call")).hasSize(1);
+        assertThat(placement(session)).isEqualTo("ACTIVE");
+
+        draining = harness;
+        startHarness("harness-2");
+        draining.destroy();
+        assertThat(draining.waitFor(20, TimeUnit.SECONDS))
+                .as("the drained Harness exits before its drain limit")
+                .isTrue();
+        assertThat(placement(session)).isEqualTo("RELEASED");
+
+        // For 2 s the exited Harness's last poll can still take the claim,
+        // which then waits out its 30 s reservation.
+        Thread.sleep(3_000);
+        String second = submit(session, "FG13F_TURN2");
+        waitFor(() -> assertThat(turnStatus(session, second))
+                .isEqualTo("COMPLETED"));
+        assertThat(events("hook.call")).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private String placement(String session) {
+        return jdbc.queryForObject("SELECT harness_placement_state FROM"
+                + " ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session);
     }
 
     private String catalogDigest() {
@@ -333,11 +373,11 @@ class HostedHookMessageDisplayReloadIT {
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         assertThat(harness.exitValue()).isEqualTo(137);
-        startHarness();
+        startHarness("harness-1");
         assertThat(harness.pid()).isNotEqualTo(original);
     }
 
-    private void startHarness() throws Exception {
+    private void startHarness(String instance) throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home-" + ++boots));
         Path config = Files.createDirectory(home.resolve(".qwen"));
         String modelUrl = "http://127.0.0.1:"
@@ -373,7 +413,7 @@ class HostedHookMessageDisplayReloadIT {
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
-        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", "harness-1");
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", instance);
         env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH",
                 "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
@@ -441,6 +481,9 @@ class HostedHookMessageDisplayReloadIT {
         }
         if (modelExecutor != null) {
             modelExecutor.close();
+        }
+        if (draining != null) {
+            draining.destroyForcibly();
         }
         if (harness != null) {
             harness.destroyForcibly();

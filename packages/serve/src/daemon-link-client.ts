@@ -110,7 +110,10 @@ function unreachable(link: DaemonLink, error: unknown): DaemonLinkError {
   );
 }
 
-async function readCapped(response: Response, max: number): Promise<string> {
+export async function readCapped(
+  response: Response,
+  max: number,
+): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return '';
   const chunks: Uint8Array[] = [];
@@ -189,6 +192,10 @@ async function post(
     redirect: 'error',
     signal,
   };
+  return fetchDaemonLink(url, init);
+}
+
+export async function fetchDaemonLink(url: URL, init: RequestInit) {
   if (url.protocol !== 'http:' || !isLoopbackBind(url.hostname)) {
     return fetch(url, init);
   }
@@ -220,6 +227,13 @@ async function post(
   });
   const directFetch = undici.fetch as unknown as typeof fetch;
   const directInit = { ...init, dispatcher: loopbackDispatcher };
+  // Node's FormData would otherwise be sent by the separate undici
+  // implementation as the literal text "[object FormData]".
+  if (init.body instanceof FormData) {
+    const form = new undici.FormData();
+    init.body.forEach((value, key) => form.append(key, value));
+    directInit.body = form as unknown as FormData;
+  }
   return directFetch(url, directInit);
 }
 
