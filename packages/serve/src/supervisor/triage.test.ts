@@ -25,6 +25,7 @@ const session: SupervisorSession = {
 };
 const options = {
   trustedWorkspaceId: 'w',
+  available: () => true,
   modelServiceId: 'demo(openai)',
   signal: new AbortController().signal,
   config: {

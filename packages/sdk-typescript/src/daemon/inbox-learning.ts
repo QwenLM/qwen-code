@@ -150,6 +150,7 @@ export type DaemonInboxReplayVerdict =
   | 'unmatched';
 
 export interface DaemonInboxReplayModeShiftCounts {
+  toOff: number;
   toObserve: number;
   toAssist: number;
   toAutomatic: number;
@@ -525,6 +526,7 @@ function createLearningValidators() {
   });
 
   const modeShiftCounts = object({
+    toOff: count,
     toObserve: count,
     toAssist: count,
     toAutomatic: count,

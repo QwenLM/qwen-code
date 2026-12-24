@@ -514,6 +514,46 @@ class SshConnectionManagerTest {
     }
 
     @Test
+    void distinguishesFailuresAfterDispatchFromPreDispatchFailures() {
+        var request = Map.<String, Object>of("protocolVersion", 1, "operation", "probe");
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> input.length == 0 ? success()
+                        : new HostCommandRunner.Result(255, new byte[0]))) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_outcome_unknown", failure.getCode());
+        }
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> {
+                    if (input.length == 0) {
+                        return success();
+                    }
+                    throw new RuntimeBrokerException(503, "ssh_runtime_unavailable", "timeout", true);
+                })) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_outcome_unknown", failure.getCode());
+        }
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> input.length == 0 ? success()
+                        : new HostCommandRunner.Result(0, "not json".getBytes(java.nio.charset.StandardCharsets.UTF_8)))) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_outcome_unknown", failure.getCode());
+        }
+        // Pre-dispatch failures keep their own code: the remote side never saw
+        // the request.
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> {
+                    throw new RuntimeBrokerException(503, "ssh_runtime_unavailable", "control failed", true);
+                })) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, request));
+            assertEquals("ssh_runtime_unavailable", failure.getCode());
+        }
+    }
+
+    @Test
     void resolveEndpointEmitsAdapterBoundarySpanForNewForwardReuseDirectAndConflict() {
         SpanRecorder recorder = new SpanRecorder();
         var forwardedLease = new RuntimeLease("runtime-1", URI.create("http://127.0.0.1:41234"), "token-1", "lease-1", 1);
@@ -655,6 +695,25 @@ class SshConnectionManagerTest {
             assertEquals(3, helpCalls.get());
             assertEquals(2, uploadDispatches.get(),
                     "Rolled-back CLI must be rejected before invoking --workspace-file-upload");
+        }
+    }
+
+    @Test
+    void propagatesWorktreeErrorCodesFromBootstrap() throws Exception {
+        URI endpoint = URI.create("http://127.0.0.1:8080");
+        try (var manager = manager(endpoint, (command, input, timeout) -> {
+            if (input.length == 0) {
+                return success();
+            }
+            return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
+                    "protocolVersion", 1,
+                    "ok", false,
+                    "error", Map.of("code", "worktree_index_flags", "retryable", false))));
+        })) {
+            RuntimeBrokerException error = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("operation", "worktree-cleanup")));
+            assertEquals(409, error.getStatusCode());
+            assertEquals("worktree_index_flags", error.getCode());
         }
     }
 

@@ -9,6 +9,11 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '媒體上傳失敗，未傳送影片生成請求。',
+  'Video submission timed out.': '影片提交逾時。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 回應無效，請檢查基礎 URL 和影片協定。',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '影片服務額度已用完或餘額不足，請檢查剩餘額度和帳單。',
   'Reopen this session to resume tracking.':

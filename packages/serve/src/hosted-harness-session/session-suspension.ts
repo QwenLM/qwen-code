@@ -75,9 +75,7 @@ import {
   wakeDispatchOwnsInput,
 } from './wake-recovery.js';
 
-export const heldResources = (session: HostedSession): number =>
-  Number(Boolean(session.hooks)) +
-  Number(Boolean(session.mcp)) +
+const heldWork = (session: HostedSession): number =>
   Number(Boolean(session.automations?.hasPendingGateReleases)) +
   Number(Boolean(session.shell?.publisher)) +
   Number(Boolean(session.backgroundLane?.publisher)) +
@@ -96,6 +94,21 @@ export const heldResources = (session: HostedSession): number =>
         ).length,
     0,
   );
+
+export const heldResources = (session: HostedSession): number =>
+  Number(Boolean(session.hooks)) +
+  Number(Boolean(session.mcp)) +
+  heldWork(session);
+
+// The owners themselves are closed by a suspension or a drain release; only
+// work whose outcome is still open keeps the Session resident.
+const ownersBusy = (session: HostedSession): boolean =>
+  (session.mcp?.hasPendingOperations() ?? false) ||
+  (session.mcp?.hasUnsettledConfigurations ?? false) ||
+  (session.hooks?.hasPendingOperations ?? false) ||
+  (session.mcp !== undefined &&
+    isHostedWorkspacePublicShellProfile(session.toolProfile) &&
+    session.lifecycleProtocolVersion !== 2);
 
 export type HostedSessionSuspension = ReturnType<
   typeof createHostedSessionSuspension
@@ -172,7 +185,8 @@ export function createHostedSessionSuspension({
         session.hooksBusy ||
         session.mcpRecovering ||
         compressionBusy(session) ||
-        heldResources(session) ||
+        heldWork(session) ||
+        ownersBusy(session) ||
         session.fileHistoryOwed ||
         hasHostedCleanupDebt(session.managed) ||
         session.childConsumption.size ||
@@ -188,8 +202,7 @@ export function createHostedSessionSuspension({
         if (!release.proof) {
           const projected = await session.managed.sink.project();
           const pending = pendingSessionInputs(
-            session.managed.authority.eventsInSequenceRange(
-              1,
+            session.managed.authority.eventOutline(
               session.managed.authority.committedSequence,
             ),
           );
@@ -201,6 +214,9 @@ export function createHostedSessionSuspension({
             )
           )
             throw new Error('An attempted input still requires recovery.');
+          // Closing an owner can commit records, so the writer must still renew.
+          await session.hooks?.close({ terminal: false });
+          await session.mcp?.suspend();
           await session.stores!.quiesceOwnership(session.placement!);
           release.proof = await session.managed.prepareOwnershipRelease();
         }
@@ -463,9 +479,7 @@ export function createHostedSessionSuspension({
     // and the owner close in teardown step 3 refuses while it does. Without
     // these terms every idle period would spend its retries and hand the
     // Session a blocked gate for a known-pending operation.
-    (session.mcp?.hasPendingOperations() ?? false) ||
-    (session.mcp?.hasUnsettledConfigurations ?? false) ||
-    (session.hooks?.hasPendingOperations ?? false) ||
+    ownersBusy(session) ||
     compressionBusy(session) ||
     session.fileHistoryOwed !== undefined ||
     session.childConsumption.size > 0 ||
@@ -499,10 +513,7 @@ export function createHostedSessionSuspension({
               (entry) =>
                 !['settled', 'failed', 'cancelled'].includes(entry.run.state),
             ),
-        ))) ||
-    (session.mcp !== undefined &&
-      isHostedWorkspacePublicShellProfile(session.toolProfile) &&
-      session.lifecycleProtocolVersion !== 2);
+        )));
 
   const releaseSettledMonitorHold = async (
     session: HostedSession,
@@ -614,8 +625,7 @@ export function createHostedSessionSuspension({
           actionPark = current;
         }
         const pending = pendingSessionInputs(
-          session.managed.authority.eventsInSequenceRange(
-            1,
+          session.managed.authority.eventOutline(
             session.managed.authority.committedSequence,
           ),
         );
