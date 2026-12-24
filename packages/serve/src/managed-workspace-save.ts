@@ -37,7 +37,7 @@ async function readOriginal(destination: string, expectedSha256: string) {
     original.size > MAX_SAVE_BYTES ||
     (original.mode & 0o7000n) !== 0n
   )
-    refuse('unsupported_content');
+    refuse('changed');
   const handle = await fs.open(
     destination,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -63,7 +63,7 @@ async function readOriginal(destination: string, expectedSha256: string) {
     )
       refuse('hash_mismatch');
     const content = data.subarray(0, size);
-    if (!isUtf8(content) || content.includes(0)) refuse('unsupported_content');
+    if (!isUtf8(content) || content.includes(0)) refuse('changed');
     if (createHash('sha256').update(content).digest('hex') !== expectedSha256)
       refuse('hash_mismatch');
     return original;
@@ -153,7 +153,7 @@ export async function replaceWorkspaceFile(
     const staging = path.join(base, `.qwen-managed-save-${uploadId}.tmp`);
     const lock = path.join(base, '.qwen-managed-save.lock');
     const before = await fs.lstat(destination, { bigint: true });
-    if (!before.isFile()) refuse('unsupported_content');
+    if (!before.isFile()) refuse('changed');
     if ((await fs.realpath(file)) !== file) refuse('changed');
     await fs.mkdir(staging, { mode: 0o700 });
     owned = staging;
@@ -199,8 +199,10 @@ export async function replaceWorkspaceFile(
     // From rename onward only reconciliation can distinguish a lost reply
     // from a failed write. Cleanup failures must not produce a receipt either.
     if (publishing) throw error;
-    return error instanceof WorkspaceFileError
-      ? error.code
+    if (error instanceof WorkspaceFileError) return error.code;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code && ['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP'].includes(code)
+      ? 'ssh_runtime_file_changed'
       : 'ssh_runtime_file_unavailable';
   } finally {
     try {

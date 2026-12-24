@@ -219,6 +219,31 @@ class WorkspaceFileProcessTest {
         }
     }
 
+    @Test
+    void propagatesTerminalEditorReadCodesAndKeepsOtherReadFailuresUnavailable() throws Exception {
+        Path entry = temp.resolve("read-codes.mjs");
+        Files.writeString(entry, """
+                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFiles:1}}));
+                else {
+                  let input=''; for await (const bytes of process.stdin) input+=bytes;
+                  const path=JSON.parse(input).files.path;
+                  const code=path === 'large' ? 'ssh_runtime_file_too_large'
+                    : path === 'binary' ? 'ssh_runtime_file_unsupported_content'
+                    : 'ssh_runtime_state_unavailable';
+                  console.log(JSON.stringify({protocolVersion:1,ok:false,error:{code,message:'x',retryable:false}}));
+                }
+                """);
+        String node = System.getProperty("node.executable", "node");
+        for (var expected : Map.of("large", "ssh_runtime_file_too_large", "binary", "ssh_runtime_file_unsupported_content", "other", "workspace_file_unavailable").entrySet()) {
+            var request = Map.<String, Object>of("files", Map.of("operation", "read-editor", "path", expected.getKey()));
+            assertThatThrownBy(() -> WorkspaceFileProcess.read(node, entry.toString(), request))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getCode()).isEqualTo(expected.getValue());
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                    });
+        }
+    }
+
     private static String nodePath() {
         var result = HostCommandRunner.run(List.of(System.getProperty("node.executable", "node"),
                 "-p", "process.execPath"), new byte[]{'\n'}, Duration.ofSeconds(5));

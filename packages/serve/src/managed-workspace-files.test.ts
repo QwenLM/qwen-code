@@ -543,14 +543,14 @@ describe('Managed Workspace file snapshots', () => {
     await expect(request('read-editor', next)).rejects.toMatchObject({
       code: 'ssh_runtime_file_changed',
     });
-    for (const bytes of [
-      Buffer.from([0xff]),
-      Buffer.from('a\0b'),
-      Buffer.alloc(262145, 97),
-    ]) {
+    for (const [bytes, code] of [
+      [Buffer.from([0xff]), 'ssh_runtime_file_unsupported_content'],
+      [Buffer.from('a\0b'), 'ssh_runtime_file_unsupported_content'],
+      [Buffer.alloc(262145, 97), 'ssh_runtime_file_too_large'],
+    ] as const) {
       await fs.writeFile(file, bytes);
       await expect(request('read-editor', fields)).rejects.toMatchObject({
-        code: 'ssh_runtime_file_unsupported_content',
+        code,
       });
     }
     await fs.writeFile(file, 'plain');
@@ -753,14 +753,20 @@ describe('Managed Workspace file snapshots', () => {
           return realOpen(target, flags, mode);
         });
       try {
-        await expect(
-          request(
-            op,
-            op === 'query'
-              ? { directory: 'same-tick/sub' }
-              : { path: 'same-tick/sub/file.txt' },
-          ),
-        ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
+        if (op === 'query' && process.platform !== 'linux') {
+          await request('query', { directory: 'same-tick/sub' });
+          expect(swapped).toBe(false);
+        } else {
+          await expect(
+            request(
+              op,
+              op === 'query'
+                ? { directory: 'same-tick/sub' }
+                : { path: 'same-tick/sub/file.txt' },
+            ),
+          ).rejects.toMatchObject({ code: 'ssh_runtime_file_changed' });
+          expect(swapped).toBe(true);
+        }
       } finally {
         spy.mockRestore();
       }

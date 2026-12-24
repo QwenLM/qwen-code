@@ -257,8 +257,8 @@ async function makeHarness(opts?: {
   primaryWriteHold?: { hold: Promise<void>; onWriteStart?: () => void };
   liveConversation?: boolean;
 }) {
-  const scratch = await fsp.mkdtemp(
-    path.join(os.tmpdir(), 'qwen-workspace-qualified-rest-'),
+  const scratch = await fsp.realpath(
+    await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-workspace-qualified-rest-')),
   );
   const primaryCwd = canonicalizeWorkspace(path.join(scratch, 'primary'));
   const secondaryCwd = canonicalizeWorkspace(
@@ -430,8 +430,10 @@ async function makeHarness(opts?: {
 }
 
 async function makeWindowsSelectorHarness() {
-  const scratch = await fsp.mkdtemp(
-    path.join(os.tmpdir(), 'qwen-workspace-qualified-rest-win-'),
+  const scratch = await fsp.realpath(
+    await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-workspace-qualified-rest-win-'),
+    ),
   );
   const primaryCwd = canonicalizeWorkspace(path.join(scratch, 'primary'));
   await fsp.mkdir(primaryCwd, { recursive: true });

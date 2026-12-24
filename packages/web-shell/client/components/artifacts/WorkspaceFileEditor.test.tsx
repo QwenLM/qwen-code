@@ -8,6 +8,7 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { WorkspaceFileEditor } from './WorkspaceFileEditor';
 import {
   WorkspaceFileConflict,
+  WorkspaceFileReadError,
   type WorkspaceFileEdit,
   type WorkspaceFileSnapshot,
 } from './workspace-file-edit';
@@ -313,27 +314,129 @@ describe('WorkspaceFileEditor', () => {
   });
 
   it.each([
-    { name: 'missing text', snapshot: { hash: 'h' } },
-    { name: 'missing hash', snapshot: { text: 'partial' } },
-    { name: 'blank hash', snapshot: { ...original, hash: ' ' } },
-    { name: 'read error', snapshot: { ...original, error: 'short read' } },
-    { name: 'truncated', snapshot: { ...original, truncated: true } },
-    { name: 'incomplete', snapshot: { ...original, complete: false } },
-    { name: 'mixed', snapshot: { ...original, text: 'x\r\ny\nz' } },
-    { name: 'binary', snapshot: { ...original, text: 'a\0b' } },
-    { name: 'invalid UTF-8', snapshot: { ...original, text: '\uD800' } },
+    { name: 'missing text', snapshot: { hash: 'h' }, retry: true },
+    { name: 'missing hash', snapshot: { text: 'partial' }, retry: true },
+    { name: 'blank hash', snapshot: { ...original, hash: ' ' }, retry: true },
+    {
+      name: 'read error',
+      snapshot: { ...original, error: 'short read' },
+      retry: true,
+    },
+    {
+      name: 'truncated',
+      snapshot: { ...original, truncated: true },
+      retry: true,
+    },
+    {
+      name: 'incomplete',
+      snapshot: { ...original, complete: false },
+      retry: true,
+    },
+    {
+      name: 'mixed',
+      snapshot: { ...original, text: 'x\r\ny\nz' },
+      retry: true,
+    },
+    { name: 'binary', snapshot: { ...original, text: 'a\0b' }, retry: false },
+    {
+      name: 'invalid UTF-8',
+      snapshot: { ...original, text: '\uD800' },
+      retry: false,
+    },
     {
       name: 'oversized UTF-8',
       snapshot: { ...original, text: 'é'.repeat(131073) },
+      retry: false,
     },
-  ])('refuses a $name snapshot', async ({ snapshot }) => {
+  ])('refuses a $name snapshot', async ({ snapshot, retry }) => {
     read.mockResolvedValueOnce(snapshot as WorkspaceFileSnapshot);
     await render();
     expect(portal.querySelector('.cm-editor')).toBeNull();
     expect(portal.querySelector('[role="alert"]')).not.toBeNull();
     expect(button('Save').disabled).toBe(true);
+    if (!retry) {
+      expect(
+        [...portal.querySelectorAll('button')].some(
+          (item) => item.textContent === 'Try again',
+        ),
+      ).toBe(false);
+      return;
+    }
     await click('Try again');
     expect(editor().state.doc.toString()).toBe('one');
+  });
+
+  it.each([
+    {
+      kind: 'invalid' as const,
+      message: 'Only valid UTF-8 text files can be edited.',
+    },
+    {
+      kind: 'tooLarge' as const,
+      message: 'The file exceeds the 256 KiB editing limit.',
+    },
+  ])(
+    'shows a terminal $kind read error without offering a retry',
+    async ({ kind, message }) => {
+      read.mockRejectedValueOnce(new WorkspaceFileReadError(kind));
+      await render();
+      expect(portal.querySelector('.cm-editor')).toBeNull();
+      expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+        message,
+      );
+      expect(
+        [...portal.querySelectorAll('button')].some(
+          (item) => item.textContent === 'Try again',
+        ),
+      ).toBe(false);
+      expect(button('Close').disabled).toBe(false);
+    },
+  );
+
+  it('restores an unsaved draft and baseline after a layout unmount under the same binding', async () => {
+    const provider = { ...edit, draftKey: 'editor-layout-draft' };
+    await render(path, provider);
+    expect(read).toHaveBeenCalledTimes(1);
+    change('draft retained across layout');
+    act(() => root.render(null));
+    await render(path, { ...provider });
+    expect(editor().state.doc.toString()).toBe('draft retained across layout');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(button('Save').disabled).toBe(false);
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(
+      path,
+      original,
+      'draft retained across layout',
+    );
+  });
+
+  it('restores a conflict state with its draft and baseline across a layout unmount', async () => {
+    const provider = { ...edit, draftKey: 'editor-layout-conflict' };
+    save.mockRejectedValueOnce(new WorkspaceFileConflict());
+    await render(path, provider);
+    change('conflicting draft');
+    await click('Save');
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'changed elsewhere',
+    );
+    act(() => root.render(null));
+    await render(path, { ...provider });
+    expect(editor().state.doc.toString()).toBe('conflicting draft');
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'changed elsewhere',
+    );
+    expect(button('Save').disabled).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockResolvedValueOnce({
+      text: 'external edit',
+      hash: 'h3',
+      scopeRevision: 'scope-2',
+    });
+    await click('Reload');
+    await confirmation('action');
+    expect(editor().state.doc.toString()).toBe('external edit');
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it('enforces the byte cap after restoring BOM and CRLF and accepts exactly 256 KiB', async () => {

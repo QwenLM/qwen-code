@@ -68,6 +68,14 @@ public final class WorkspaceFileProcess implements LocalWorkspaceFiles {
                 && Boolean.TRUE.equals(envelope.get("ok")) && envelope.get("result") instanceof Map<?, ?> result) {
             return JsonCodec.parseObject(JsonCodec.encode(result), "Workspace file result");
         }
+        if (!upload && Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))
+                && Boolean.FALSE.equals(envelope.get("ok")) && envelope.size() == 3
+                && envelope.get("error") instanceof Map<?, ?> error
+                && error.get("code") instanceof String code
+                && ("ssh_runtime_file_unsupported_content".equals(code)
+                        || "ssh_runtime_file_too_large".equals(code))) {
+            throw new RuntimeBrokerException(409, code, "Workspace file cannot be read.", false);
+        }
         throw upload ? uncertain()
                 : new RuntimeBrokerException(409, "workspace_file_unavailable", "Workspace file cannot be read.", false);
     }

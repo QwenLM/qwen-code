@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceFileConflict } from '../artifacts/workspace-file-edit';
+import { JavaManagedAgentClient } from './java-managed-agent-client';
 import { createManagedWorkspaceFiles } from './managed-workspace-files';
 
 const path = 'src/doc.txt';
@@ -199,19 +200,41 @@ describe('Managed workspace file adapter', () => {
     const { api, actions, edit } = setup();
     await actions.listDirectory('.');
     const big = '文'.repeat(90000);
-    for (const patch of [
-      { scopeRevision: 'foreign' },
-      { path: 'other' },
-      { byteLength: file.byteLength + 1 },
-      { sha256: hash('different') },
-      { text: '\0', byteLength: 1, sha256: hash('\0') },
-      { text: big, byteLength: Buffer.byteLength(big), sha256: hash(big) },
-    ]) {
+    for (const [patch, kind] of [
+      [{ scopeRevision: 'foreign' }, undefined],
+      [{ path: 'other' }, undefined],
+      [{ byteLength: file.byteLength + 1 }, undefined],
+      [{ sha256: hash('different') }, undefined],
+      [{ text: '\0', byteLength: 1, sha256: hash('\0') }, 'invalid'],
+      [
+        { text: big, byteLength: Buffer.byteLength(big), sha256: hash(big) },
+        'tooLarge',
+      ],
+    ] as const) {
       api.read.mockResolvedValueOnce({ ...file, ...patch });
+      const reading = edit.read(path, new AbortController().signal);
+      if (kind) {
+        await expect(reading).rejects.toMatchObject({
+          name: 'WorkspaceFileReadError',
+          kind,
+        });
+      } else {
+        await expect(reading).rejects.toThrow('load failed');
+      }
+    }
+    for (const [code, kind] of [
+      ['ssh_runtime_file_unsupported_content', 'invalid'],
+      ['ssh_runtime_file_too_large', 'tooLarge'],
+    ] as const) {
+      api.read.mockRejectedValueOnce({ status: 409, code });
       await expect(
         edit.read(path, new AbortController().signal),
-      ).rejects.toThrow('load failed');
+      ).rejects.toMatchObject({ name: 'WorkspaceFileReadError', kind });
     }
+    api.read.mockRejectedValueOnce({ status: 503, code: 'busy' });
+    await expect(edit.read(path, new AbortController().signal)).rejects.toThrow(
+      'load failed',
+    );
     await expect(
       edit.save(path, { ...snapshot, scopeRevision: 'other' }, 'new'),
     ).rejects.toThrow('save failed');
@@ -268,6 +291,157 @@ describe('Managed workspace file adapter', () => {
         { clientId: 'client', signal: lifetime.signal },
       ]),
     );
+  });
+
+  it('reconciles a lost first save through the actual HTTP client and a single upload id', async () => {
+    const saves: Array<{ uploadId: string }> = [];
+    const uploadQueries: string[] = [];
+    const response = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+      const pathname = new URL(String(url)).pathname;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (pathname.endsWith('/workspaces/files/query')) return response(page);
+      if (pathname.endsWith('/workspaces/files/save')) {
+        saves.push(body);
+        throw new TypeError('network response lost');
+      }
+      if (pathname.endsWith('/workspaces/files/uploads/query')) {
+        uploadQueries.push(body.uploadId);
+        return response({
+          ...receipt(body.uploadId, 'draft'),
+          state: 'completed',
+        });
+      }
+      throw new Error(pathname);
+    });
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+    const lifetime = new AbortController();
+    const { actions, edit } = createManagedWorkspaceFiles(
+      {
+        query: (request, command) =>
+          client.queryWorkspaceFiles(request, command.signal),
+        read: (request, command) =>
+          client.readWorkspaceFile(request, command.signal),
+        save: (request, command) =>
+          client.saveWorkspaceFile(request, command.signal),
+        queryUpload: (uploadId, command) =>
+          client.queryWorkspaceFileUpload(uploadId, command.signal),
+      },
+      'session',
+      'client',
+      lifetime.signal,
+      vi.fn(),
+      (kind) => `${kind} failed`,
+    );
+    await actions.listDirectory('.');
+    await expect(edit.save(path, snapshot, 'draft')).resolves.toEqual({
+      hash: hash('draft'),
+    });
+    expect(saves).toHaveLength(1);
+    expect(uploadQueries).toEqual([saves[0].uploadId]);
+  });
+
+  it('classifies terminal read-only errors returned through the actual HTTP client', async () => {
+    const response = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    const fetchImpl = vi.fn<typeof fetch>(async (url) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname.endsWith('/workspaces/files/query')) return response(page);
+      if (pathname.endsWith('/workspaces/files/read')) {
+        return response(
+          { error: { code: 'ssh_runtime_file_unsupported_content' } },
+          409,
+        );
+      }
+      throw new Error(pathname);
+    });
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+    const lifetime = new AbortController();
+    const { actions, edit } = createManagedWorkspaceFiles(
+      {
+        query: (request, command) =>
+          client.queryWorkspaceFiles(request, command.signal),
+        read: (request, command) =>
+          client.readWorkspaceFile(request, command.signal),
+        save: (request, command) =>
+          client.saveWorkspaceFile(request, command.signal),
+      },
+      'session',
+      'client',
+      lifetime.signal,
+      vi.fn(),
+      (kind) => `${kind} failed`,
+    );
+    await actions.listDirectory('.');
+    await expect(
+      edit.read(path, new AbortController().signal),
+    ).rejects.toMatchObject({
+      name: 'WorkspaceFileReadError',
+      kind: 'invalid',
+    });
+  });
+
+  it('reconciles a first save whose response was lost without replaying a new upload id', async () => {
+    const { api, actions, edit, lifetime } = setup();
+    await actions.listDirectory('.');
+    api.save.mockRejectedValueOnce(new TypeError('response lost'));
+    api.queryUpload
+      .mockImplementationOnce(async (id) => ({
+        ...receipt(id, 'draft'),
+        state: 'pending',
+      }))
+      .mockImplementationOnce(async (id) => ({
+        ...receipt(id, 'draft'),
+        state: 'completed',
+      }));
+    await expect(edit.save(path, snapshot, 'draft')).rejects.toThrow(
+      'save failed',
+    );
+    await expect(edit.save(path, snapshot, 'draft')).resolves.toEqual({
+      hash: hash('draft'),
+    });
+    expect(api.save).toHaveBeenCalledTimes(1);
+    expect(api.queryUpload.mock.calls).toEqual(
+      Array(2).fill([
+        api.save.mock.calls[0][0].uploadId,
+        { clientId: 'client', signal: lifetime.signal },
+      ]),
+    );
+  });
+
+  it('treats externally changed or removed targets as conflicts on save and receipt query', async () => {
+    const { api, actions, edit } = setup();
+    await actions.listDirectory('.');
+    api.save.mockRejectedValueOnce({
+      status: 409,
+      code: 'ssh_runtime_file_changed',
+    });
+    await expect(edit.save(path, snapshot, 'draft')).rejects.toBeInstanceOf(
+      WorkspaceFileConflict,
+    );
+    api.save.mockRejectedValueOnce(pending);
+    api.queryUpload.mockImplementationOnce(async (id) => ({
+      ...receipt(id, 'draft'),
+      state: 'failed',
+      code: 'ssh_runtime_file_changed',
+    }));
+    await expect(edit.save(path, snapshot, 'draft')).rejects.toBeInstanceOf(
+      WorkspaceFileConflict,
+    );
+    expect(api.save).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a failed or unrelated receipt and never marks a changed draft saved', async () => {

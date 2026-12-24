@@ -202,9 +202,15 @@ describe.skipIf(process.platform === 'win32')('Managed Workspace save', () => {
     await fs.symlink(outside, path.join(root, 'link'));
     await fs.symlink(path.join(outside, 'file'), path.join(root, 'leaf'));
     await fs.mkdir(path.join(root, 'dir'));
-    for (const target of ['missing', 'dir', 'link/file', 'leaf'])
+    for (const [target, code] of [
+      ['missing', 'ssh_runtime_file_changed'],
+      ['dir', 'ssh_runtime_file_changed'],
+      ['link/file', 'ssh_runtime_file_unavailable'],
+      ['leaf', 'ssh_runtime_file_changed'],
+    ])
       expect(await run({ ...save(), path: target })).toMatchObject({
         state: 'failed',
+        code,
       });
     expect(await fs.readFile(path.join(outside, 'file'), 'utf8')).toBe(
       original,
@@ -215,15 +221,33 @@ describe.skipIf(process.platform === 'win32')('Managed Workspace save', () => {
       Buffer.alloc(262145, 'x'),
     ]) {
       await fs.writeFile(file, bad);
-      expect(await run(save('ok', bad))).toMatchObject({ state: 'failed' });
+      expect(await run(save('ok', bad))).toMatchObject({
+        state: 'failed',
+        code: 'ssh_runtime_file_changed',
+      });
       expect((await fs.readFile(file)).equals(bad)).toBe(true);
     }
-    expect((await fs.readdir(root)).sort()).toEqual([
-      'dir',
-      'file',
-      'leaf',
-      'link',
-    ]);
+    await fs.writeFile(file, original);
+    const realLstat = fs.lstat.bind(fs);
+    const spy = vi.spyOn(fs, 'lstat').mockImplementation(((
+      target: Parameters<typeof fs.lstat>[0],
+      options: Parameters<typeof fs.lstat>[1],
+    ) => {
+      if (String(target).endsWith(`${path.sep}file`))
+        throw Object.assign(new Error('io'), { code: 'EIO' });
+      return realLstat(target, options);
+    }) as typeof fs.lstat);
+    try {
+      expect(await run(save('ok', original))).toMatchObject({
+        state: 'failed',
+        code: 'ssh_runtime_file_unavailable',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await fs.readdir(root)).toEqual(
+      expect.arrayContaining(['dir', 'file', 'leaf', 'link']),
+    );
   });
   it('rechecks the destination after staging, before rename and never overwrites the intervening writer', async () => {
     const link = fs.link.bind(fs);

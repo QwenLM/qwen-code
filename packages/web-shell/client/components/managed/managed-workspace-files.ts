@@ -3,13 +3,37 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { composeSignals } from '../../utils/compose-signals';
 import { randomUUID } from '../../utils/random-uuid';
 import {
+  WORKSPACE_FILE_EDIT_MAX_BYTES,
   WorkspaceFileConflict,
+  WorkspaceFileReadError,
   type WorkspaceFileEdit,
 } from '../artifacts/workspace-file-edit';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 
-const MAX_EDIT_BYTES = 256 * 1024;
+const MAX_EDIT_BYTES = WORKSPACE_FILE_EDIT_MAX_BYTES;
 const HASH_MISMATCH = 'ssh_runtime_file_hash_mismatch';
+const CHANGED = 'ssh_runtime_file_changed';
+const SAVE_CONFLICTS = new Set([HASH_MISMATCH, CHANGED]);
+const READ_INVALID = new Set([
+  'ssh_runtime_file_unsupported_content',
+  'workspace_file_unsupported_content',
+]);
+const READ_TOO_LARGE = new Set([
+  'ssh_runtime_file_too_large',
+  'workspace_file_too_large',
+]);
+
+function errorStatus(error: unknown) {
+  if (!error || typeof error !== 'object' || !('status' in error))
+    return undefined;
+  return typeof error.status === 'number' ? error.status : undefined;
+}
+
+function errorCode(error: unknown) {
+  if (!error || typeof error !== 'object' || !('code' in error))
+    return undefined;
+  return typeof error.code === 'string' ? error.code : undefined;
+}
 
 export function createManagedWorkspaceFiles(
   api: NonNullable<ManagedAgentProvider['workspaceFiles']>,
@@ -18,6 +42,7 @@ export function createManagedWorkspaceFiles(
   signal: AbortSignal,
   setEditable: (editable: boolean) => void,
   message: (kind: 'load' | 'save') => string,
+  draftKey = `managed:${sessionId}:${clientId}`,
 ) {
   const options = { clientId, signal };
   let revision: string | undefined;
@@ -132,14 +157,28 @@ export function createManagedWorkspaceFiles(
         file.scopeRevision !== revision ||
         file.path !== path ||
         file.byteLength !== bytes.length ||
-        bytes.length > MAX_EDIT_BYTES ||
-        file.text.includes('\0') ||
         bytesToHex(sha256(bytes)) !== file.sha256
       )
         throw new Error();
+      if (bytes.length > MAX_EDIT_BYTES) {
+        if (useEditor) throw new WorkspaceFileReadError('tooLarge');
+        throw new Error();
+      }
+      if (file.text.includes('\0')) {
+        if (useEditor) throw new WorkspaceFileReadError('invalid');
+        throw new Error();
+      }
       return { text: file.text, hash: file.sha256, scopeRevision: revision };
-    } catch {
+    } catch (error) {
       combined.throwIfAborted();
+      if (error instanceof WorkspaceFileReadError) throw error;
+      if (useEditor) {
+        const code = errorCode(error);
+        if (code && READ_INVALID.has(code))
+          throw new WorkspaceFileReadError('invalid');
+        if (code && READ_TOO_LARGE.has(code))
+          throw new WorkspaceFileReadError('tooLarge');
+      }
       throw new Error(message('load'));
     }
   }
@@ -148,6 +187,7 @@ export function createManagedWorkspaceFiles(
     readSnapshot(path, readSignal, fullRead);
 
   const edit: WorkspaceFileEdit = {
+    draftKey,
     read: (path, readSignal) => readSnapshot(path, readSignal, true),
     async save(path, snapshot, text) {
       signal.throwIfAborted();
@@ -180,20 +220,15 @@ export function createManagedWorkspaceFiles(
           );
         } catch (error) {
           signal.throwIfAborted();
-          if (
-            !error ||
-            typeof error !== 'object' ||
-            !('status' in error) ||
-            !('code' in error)
-          )
-            throw new Error(message('save'));
-          if (error.status === 409 && error.code === HASH_MISMATCH)
+          const status = errorStatus(error);
+          const code = errorCode(error);
+          if (status === 409 && code && SAVE_CONFLICTS.has(code))
             throw new WorkspaceFileConflict();
-          if (error.status !== 503 || error.code !== 'workspace_upload_pending')
+          if (status !== undefined && status < 500)
             throw new Error(message('save'));
-          if (typeof api.queryUpload === 'function') {
-            pending.set(path, { uploadId, expectedHash: snapshot.hash, hash });
-          }
+          if (typeof api.queryUpload !== 'function')
+            throw new Error(message('save'));
+          pending.set(path, { uploadId, expectedHash: snapshot.hash, hash });
         }
       }
       if (!result) {
@@ -203,13 +238,16 @@ export function createManagedWorkspaceFiles(
             status = await api.queryUpload(uploadId, options);
           } catch (error) {
             signal.throwIfAborted();
+            const statusCode = errorStatus(error);
+            const code = errorCode(error);
+            if (statusCode === 409 && code && SAVE_CONFLICTS.has(code)) {
+              pending.delete(path);
+              throw new WorkspaceFileConflict();
+            }
             if (
-              error &&
-              typeof error === 'object' &&
-              'status' in error &&
-              (error.status === 403 ||
-                error.status === 404 ||
-                error.status === 409)
+              statusCode === 403 ||
+              statusCode === 404 ||
+              statusCode === 409
             ) {
               pending.delete(path);
             }
@@ -228,7 +266,11 @@ export function createManagedWorkspaceFiles(
         pending.delete(path);
         if (previous && previous.expectedHash !== snapshot.hash)
           throw new Error(message('save'));
-        if (status.state === 'failed' && status.code === HASH_MISMATCH)
+        if (
+          status.state === 'failed' &&
+          status.code &&
+          SAVE_CONFLICTS.has(status.code)
+        )
           throw new WorkspaceFileConflict();
         if (status.state !== 'completed') throw new Error(message('save'));
         result = status;

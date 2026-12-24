@@ -11,7 +11,13 @@ import {
 import { Text, type EditorState } from '@codemirror/state';
 import { EditorView, keymap, lineNumbers } from '@codemirror/view';
 import { Redo2Icon, Undo2Icon, XIcon } from 'lucide-react';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useI18n } from '../../i18n';
 import {
   AlertDialog,
@@ -27,7 +33,13 @@ import { Button } from '../ui/button';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog';
 import { formatFileName } from './file-name-display';
 import {
+  clearWorkspaceFileDraft,
+  getWorkspaceFileDraft,
+  setWorkspaceFileDraft,
+  WORKSPACE_FILE_EDIT_MAX_BYTES,
+  workspaceFileDraftKey,
   WorkspaceFileConflict,
+  WorkspaceFileReadError,
   type WorkspaceFileEdit,
   type WorkspaceFileSnapshot,
 } from './workspace-file-edit';
@@ -39,9 +51,10 @@ interface WorkspaceFileEditorProps {
   edit: WorkspaceFileEdit;
   onSaved: () => void;
   onClose: () => void;
+  onReadOnly?: (path: string) => void;
 }
 
-const MAX_BYTES = 256 * 1024;
+const MAX_BYTES = WORKSPACE_FILE_EDIT_MAX_BYTES;
 
 function textError(text: string) {
   if (
@@ -77,12 +90,26 @@ function decode(snapshot: WorkspaceFileSnapshot) {
 
 type Baseline = Exclude<ReturnType<typeof decode>, string>;
 type ReadError = Extract<ReturnType<typeof decode>, string>;
+type Phase = 'loading' | 'ready' | 'saving' | 'conflict' | ReadError;
+type TerminalReadError = 'invalid' | 'tooLarge';
+const TERMINAL_READ_ERRORS = new Set<Phase>(['invalid', 'tooLarge']);
+function isTerminalReadError(value: string): value is TerminalReadError {
+  return value === 'invalid' || value === 'tooLarge';
+}
+
+interface CachedWorkspaceDraft {
+  baseline: Baseline;
+  text: string;
+  phase: Exclude<Phase, 'loading' | 'saving'>;
+  saveError: ReturnType<typeof textError> | 'saveFailed' | undefined;
+}
 
 export function WorkspaceFileEditor({
   path,
   edit,
   onSaved,
   onClose,
+  onReadOnly,
 }: WorkspaceFileEditorProps) {
   const { language, t } = useI18n();
   const m = editorMessages[language];
@@ -90,11 +117,11 @@ export function WorkspaceFileEditor({
   const view = useRef<EditorView | null>(null);
   const request = useRef<AbortController | null>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const onReadOnlyRef = useRef(onReadOnly);
+  onReadOnlyRef.current = onReadOnly;
   const [baseline, setBaseline] = useState<Baseline>();
   const [draft, setDraft] = useState<EditorState>();
-  const [phase, setPhase] = useState<
-    'loading' | 'ready' | 'saving' | 'conflict' | ReadError
-  >('loading');
+  const [phase, setPhase] = useState<Phase>('loading');
   const [saveError, setSaveError] = useState<
     ReturnType<typeof textError> | 'saveFailed'
   >();
@@ -104,6 +131,33 @@ export function WorkspaceFileEditor({
   const problem = blocked ? phase : saveError;
   const dirty = !!(baseline && draft && !baseline.doc.eq(draft.doc));
   const protect = dirty || phase === 'saving';
+  const cacheKey = workspaceFileDraftKey(edit, path);
+
+  const makeEditor = useCallback(
+    (parent: HTMLDivElement, doc: Text) =>
+      new EditorView({
+        parent,
+        doc,
+        extensions: [
+          lineNumbers(),
+          history(),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          EditorView.contentAttributes.of({
+            'aria-label': formatFileName(path),
+          }),
+          EditorView.updateListener.of(({ docChanged, state }) => {
+            if (!docChanged) return;
+            setDraft(state);
+            setSaveError(undefined);
+          }),
+        ],
+      }),
+    [path],
+  );
+
+  const markReadOnly = useCallback(() => {
+    onReadOnlyRef.current?.(path);
+  }, [path]);
 
   const read = useCallback(async () => {
     if (!host || request.current) return;
@@ -118,50 +172,65 @@ export function WorkspaceFileEditor({
       const file = decode(snapshot);
       if (typeof file === 'string') {
         setPhase(file);
+        if (isTerminalReadError(file)) markReadOnly();
         return;
       }
-      const editor = new EditorView({
-        parent: host,
-        doc: file.doc,
-        extensions: [
-          lineNumbers(),
-          history(),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
-          EditorView.contentAttributes.of({
-            'aria-label': formatFileName(path),
-          }),
-          EditorView.updateListener.of(({ docChanged, state }) => {
-            if (!docChanged) return;
-            setDraft(state);
-            setSaveError(undefined);
-          }),
-        ],
-      });
+      const editor = makeEditor(host, file.doc);
       view.current?.destroy();
       view.current = editor;
       setDraft(editor.state);
       setBaseline(file);
       setConfirm(undefined);
       setPhase('ready');
-    } catch {
-      if (!controller.signal.aborted) setPhase('readFailed');
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof WorkspaceFileReadError) {
+        setPhase(error.kind);
+        markReadOnly();
+      } else {
+        setPhase('readFailed');
+      }
     } finally {
       if (request.current === controller) request.current = null;
     }
-  }, [edit, host, path]);
+  }, [edit, host, makeEditor, markReadOnly, path]);
 
   useLayoutEffect(() => {
     setBaseline(undefined);
     setDraft(undefined);
     setConfirm(undefined);
-    void read();
+    const cached = host
+      ? getWorkspaceFileDraft<CachedWorkspaceDraft>(cacheKey)
+      : undefined;
+    if (host && cached) {
+      const editor = makeEditor(host, Text.of(cached.text.split('\n')));
+      view.current?.destroy();
+      view.current = editor;
+      setDraft(editor.state);
+      setBaseline(cached.baseline);
+      setSaveError(cached.saveError);
+      setPhase(cached.phase);
+    } else {
+      void read();
+    }
     return () => {
       request.current?.abort();
       request.current = null;
       view.current?.destroy();
       view.current = null;
     };
-  }, [read]);
+  }, [cacheKey, makeEditor, read, host]);
+
+  useEffect(() => {
+    if (!cacheKey || !baseline || !draft) return;
+    setWorkspaceFileDraft(cacheKey, {
+      baseline,
+      text: draft.doc.toString(),
+      phase: phase === 'saving' || phase === 'loading' ? 'ready' : phase,
+      saveError:
+        phase === 'saving' || phase === 'loading' ? undefined : saveError,
+    } satisfies CachedWorkspaceDraft);
+  }, [baseline, cacheKey, draft, phase, saveError]);
 
   useLayoutEffect(() => {
     if (baseline) view.current?.focus();
@@ -227,10 +296,15 @@ export function WorkspaceFileEditor({
     onSaved();
   }
 
+  function finishClose() {
+    clearWorkspaceFileDraft(cacheKey);
+    onClose();
+  }
+
   function close() {
     if (phase === 'saving') return;
     if (dirty) setConfirm('close');
-    else onClose();
+    else finishClose();
   }
 
   const label = formatFileName(path);
@@ -339,7 +413,7 @@ export function WorkspaceFileEditor({
           {problem && (
             <div className={styles.notice} role="alert">
               <span>{m[problem]}</span>
-              {blocked && (
+              {blocked && !TERMINAL_READ_ERRORS.has(phase) && (
                 <Button
                   variant="outline"
                   onClick={() =>
@@ -385,7 +459,7 @@ export function WorkspaceFileEditor({
               disabled={!confirm}
               onClick={() => {
                 if (confirm === 'reload') void read();
-                if (confirm === 'close') onClose();
+                if (confirm === 'close') finishClose();
               }}
             >
               {confirm === 'reload' ? m.reload : m.discard}

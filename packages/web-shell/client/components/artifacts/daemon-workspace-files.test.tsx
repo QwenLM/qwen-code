@@ -14,7 +14,10 @@ import {
   useDaemonWorkspaceFiles,
   type DaemonFileScope,
 } from './daemon-workspace-files';
-import { WorkspaceFileConflict } from './workspace-file-edit';
+import {
+  WorkspaceFileConflict,
+  WorkspaceFileReadError,
+} from './workspace-file-edit';
 
 const owner = {
   cwd: '/second',
@@ -302,12 +305,35 @@ describe('daemon workspace Files', () => {
       { path: 'other' },
       { returnedBytes: 1 },
       { sizeBytes: 3, returnedBytes: 3 },
-      bytes(Buffer.from([0xc0, 0xaf])),
-      bytes(Buffer.from([0])),
-      bytes(Buffer.alloc(262145, 97)),
     ]) {
       request.mockResolvedValueOnce({ ...valid, ...data });
       await expect(edit.read(path, signal)).rejects.toThrow();
+    }
+    for (const [raw, kind] of [
+      [Buffer.from([0xc0, 0xaf]), 'invalid'],
+      [Buffer.from([0]), 'invalid'],
+      [Buffer.alloc(262145, 97), 'tooLarge'],
+      [Buffer.from('ok'), 'tooLarge'],
+    ] as const) {
+      request.mockResolvedValueOnce(
+        kind === 'tooLarge' && raw.length === 2
+          ? { ...bytes(raw), truncated: true }
+          : bytes(raw),
+      );
+      await expect(edit.read(path, signal)).rejects.toMatchObject({
+        name: WorkspaceFileReadError.name,
+        kind,
+      });
+    }
+    for (const [errorKind, kind] of [
+      ['binary_file', 'invalid'],
+      ['file_too_large', 'tooLarge'],
+    ] as const) {
+      request.mockRejectedValueOnce({ status: 422, body: { errorKind } });
+      await expect(edit.read(path, signal)).rejects.toMatchObject({
+        name: WorkspaceFileReadError.name,
+        kind,
+      });
     }
     request.mockClear();
     for (const text of ['\0', '\ud800', '文'.repeat(90000)])

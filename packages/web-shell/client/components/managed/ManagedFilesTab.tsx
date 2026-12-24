@@ -24,10 +24,12 @@ export function ManagedFilesTab({
   api,
   sessionId,
   clientId,
+  draftKey,
 }: {
   api: NonNullable<ManagedAgentProvider['workspaceFiles']>;
   sessionId: string;
   clientId: string;
+  draftKey?: string;
 }) {
   const { t, language } = useI18n();
   const messages = {
@@ -57,10 +59,11 @@ export function ManagedFilesTab({
         controller.signal,
         setEditable,
         (kind) => messagesRef.current[kind],
+        draftKey,
       ),
     );
     return () => controller.abort();
-  }, [api, sessionId, clientId]);
+  }, [api, sessionId, clientId, draftKey]);
   if (
     files?.api !== api ||
     files.sessionId !== sessionId ||
@@ -73,6 +76,7 @@ export function ManagedFilesTab({
         <WorkspaceFileBrowser
           workspaceCwd={t('managed.workspaceLabel')}
           actions={files.actions}
+          {...(draftKey && { draftKey })}
           {...(editable && { edit: files.edit })}
           renderPreview={(path, source, version) => (
             <ManagedFilePreview

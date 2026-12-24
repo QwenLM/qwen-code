@@ -94,6 +94,7 @@ describe('ManagedFilesTab browser contract', () => {
     await list();
     expect(props.actions).toBe(actions);
     expect(props.edit).toEqual({
+      draftKey: 'managed:s:c',
       read: expect.any(Function),
       save: expect.any(Function),
     });

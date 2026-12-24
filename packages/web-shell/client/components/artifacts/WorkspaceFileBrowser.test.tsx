@@ -9,6 +9,7 @@ import {
   WorkspaceFileBrowser,
   type WorkspaceFileBrowserActions,
 } from './WorkspaceFileBrowser';
+import { WorkspaceFileReadError } from './workspace-file-edit';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
   throw new Error('The shared browser must not import the daemon runtime');
@@ -489,4 +490,67 @@ it('keeps the tree mounted across localized display-label changes and clears sta
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   await mount({ workspaceCwd: '工作区', actions, edit });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('hides edit for known oversized files and clears it after a terminal invalid read', async () => {
+  const listDirectory = vi.fn<ListDirectory>(async () => ({
+    entries: [file('big.txt'), file('bin.dat')],
+    truncated: false,
+  }));
+  const stat = vi.fn(async (path: string) => ({
+    kind: 'file' as const,
+    sizeBytes: path === 'big.txt' ? 262145 : 2,
+    modifiedMs: 0,
+  }));
+  const edit = {
+    draftKey: 'browser-readonly-paths',
+    read: vi.fn(async (path: string) => {
+      if (path === 'bin.dat') throw new WorkspaceFileReadError('invalid');
+      return { text: 'ok', hash: 'h1' };
+    }),
+    save: vi.fn(async () => ({ hash: 'h2' })),
+  };
+  await mount({
+    workspaceCwd: '/workspace',
+    actions: { listDirectory, stat },
+    edit,
+  });
+  act(() => tree().getItem('big.txt')!.select());
+  await vi.waitFor(() => expect(button('Edit file')).toBeUndefined());
+  act(() => tree().getItem('bin.dat')!.select());
+  await vi.waitFor(() => expect(button('Edit file')).toBeDefined());
+  await click('Edit file');
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('[role="dialog"] [role="alert"]')?.textContent,
+    ).toContain('Only valid UTF-8 text files can be edited.'),
+  );
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(button('Try again', dialog)).toBeUndefined();
+  await click('Close', dialog);
+  await vi.waitFor(() => expect(button('Edit file')).toBeUndefined());
+});
+
+it('keeps the open editor across a binding-preserving browser remount', async () => {
+  const listDirectory = vi.fn<ListDirectory>(async () => ({
+    entries: [file('notes.txt')],
+    truncated: false,
+  }));
+  const actions = { listDirectory };
+  const read = vi.fn(async () => ({ text: 'hello', hash: 'h1' }));
+  const edit = {
+    draftKey: 'browser-layout-remount',
+    read,
+    save: vi.fn(async () => ({ hash: 'h2' })),
+  };
+  await mount({ workspaceCwd: '/workspace', actions, edit });
+  act(() => tree().getItem('notes.txt')!.select());
+  await click('Edit file');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull(),
+  );
+  expect(read).toHaveBeenCalledTimes(1);
+  await mount({ workspaceCwd: '/workspace-next', actions, edit });
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
 });

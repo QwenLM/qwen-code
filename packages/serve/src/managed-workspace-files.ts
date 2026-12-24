@@ -646,12 +646,10 @@ export async function readWorkspaceFiles(
     }
     try {
       const before = await handle.stat({ bigint: true });
-      if (
-        !before.isFile() ||
-        (!editor && before.size === 0n) ||
-        before.size > BigInt(editor ? MAX_EDIT_BYTES : 24 * 1024)
-      )
+      if (!before.isFile() || (!editor && before.size === 0n))
         refuse('unsupported_content');
+      if (before.size > BigInt(editor ? MAX_EDIT_BYTES : 24 * 1024))
+        refuse(editor ? 'too_large' : 'unsupported_content');
       await verify();
       if ((await fs.realpath(filename)) !== filename) refuse('changed');
       const bytes = Buffer.alloc(Number(before.size) + 1);

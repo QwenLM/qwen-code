@@ -19,11 +19,13 @@ import {
   type ArtifactWorkspaceTarget,
 } from './artifact-workspace-target.js';
 import {
+  WORKSPACE_FILE_EDIT_MAX_BYTES,
   WorkspaceFileConflict,
+  WorkspaceFileReadError,
   type WorkspaceFileEdit,
 } from './workspace-file-edit.js';
 
-const MAX_BYTES = 256 * 1024;
+const MAX_BYTES = WORKSPACE_FILE_EDIT_MAX_BYTES;
 const HASH = /^sha256:[0-9a-f]{64}$/;
 
 export interface DaemonFileScopeValue {
@@ -313,26 +315,37 @@ function decodeSnapshot(path: string, bytes: DaemonWorkspaceFileBytes) {
     bytes.kind !== 'file_bytes' ||
     bytes.path !== path ||
     bytes.offset !== 0 ||
-    bytes.truncated !== false ||
-    bytes.sizeBytes !== bytes.returnedBytes ||
-    bytes.sizeBytes > MAX_BYTES ||
     typeof bytes.hash !== 'string' ||
     !HASH.test(bytes.hash) ||
-    typeof bytes.contentBase64 !== 'string' ||
-    bytes.contentBase64.length > Math.ceil(MAX_BYTES / 3) * 4
+    typeof bytes.contentBase64 !== 'string'
   ) {
     throw new Error('Expected a complete workspace file');
   }
+  if (
+    bytes.truncated !== false ||
+    bytes.sizeBytes > MAX_BYTES ||
+    bytes.contentBase64.length > Math.ceil(MAX_BYTES / 3) * 4
+  ) {
+    throw new WorkspaceFileReadError('tooLarge');
+  }
+  if (bytes.sizeBytes !== bytes.returnedBytes)
+    throw new Error('Expected a complete workspace file');
   const raw = atob(bytes.contentBase64);
-  if (raw.length !== bytes.sizeBytes || raw.includes('\0'))
-    throw new Error('Invalid workspace text');
+  if (raw.length !== bytes.sizeBytes)
+    throw new Error('Expected a complete workspace file');
+  if (raw.includes('\0')) throw new WorkspaceFileReadError('invalid');
   const data = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
   if (`sha256:${bytesToHex(sha256(data))}` !== bytes.hash)
-    throw new Error('Invalid workspace text');
-  const text = new TextDecoder('utf-8', {
-    fatal: true,
-    ignoreBOM: true,
-  }).decode(data);
+    throw new Error('Invalid workspace file digest');
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(data);
+  } catch {
+    throw new WorkspaceFileReadError('invalid');
+  }
   return { text, hash: bytes.hash };
 }
 
@@ -381,13 +394,26 @@ export function createDaemonFileActions(
     readFileBytes: (path, options) => request('file/bytes', path, options),
   };
   const edit: WorkspaceFileEdit = {
+    draftKey: `daemon:${workspaceId}:${query}`,
     async read(path, signal) {
-      const bytes = await request<DaemonWorkspaceFileBytes>(
-        'file/bytes',
-        path,
-        { offset: 0, maxBytes: MAX_BYTES },
-        signal,
-      );
+      let bytes: DaemonWorkspaceFileBytes;
+      try {
+        bytes = await request<DaemonWorkspaceFileBytes>(
+          'file/bytes',
+          path,
+          { offset: 0, maxBytes: MAX_BYTES },
+          signal,
+        );
+      } catch (error) {
+        const errorKind = (
+          error as { body?: { errorKind?: string } } | undefined
+        )?.body?.errorKind;
+        if (errorKind === 'binary_file')
+          throw new WorkspaceFileReadError('invalid');
+        if (errorKind === 'file_too_large')
+          throw new WorkspaceFileReadError('tooLarge');
+        throw error;
+      }
       return decodeSnapshot(path, bytes);
     },
     async save(path, snapshot, text) {

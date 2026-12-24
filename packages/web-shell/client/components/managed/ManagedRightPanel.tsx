@@ -413,6 +413,7 @@ export function ManagedRightPanel({
                   api={files.api}
                   sessionId={panelHost.sessionId}
                   clientId={panelHost.clientId}
+                  draftKey={`${files.key}:${panelHost.clientId}`}
                 />
               ),
             },

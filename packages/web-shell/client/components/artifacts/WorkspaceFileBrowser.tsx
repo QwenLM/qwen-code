@@ -72,7 +72,14 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from '../ui/resizable';
-import type { WorkspaceFileEdit } from './workspace-file-edit';
+import {
+  clearWorkspaceFileBrowserSession,
+  clearWorkspaceFileDraftsForEdit,
+  getWorkspaceFileBrowserSession,
+  setWorkspaceFileBrowserSession,
+  WORKSPACE_FILE_EDIT_MAX_BYTES,
+  type WorkspaceFileEdit,
+} from './workspace-file-edit';
 import styles from './WorkspaceFileBrowser.module.css';
 
 const WorkspaceFileEditor = lazy(async () => ({
@@ -118,6 +125,7 @@ interface WorkspaceFileBrowserProps {
   workspaceCwd: string;
   actions: WorkspaceFileBrowserActions;
   edit?: WorkspaceFileEdit;
+  draftKey?: string;
   maxUploadBytes?: number;
   onOpenPreview?: (path: string) => void;
   onReferenceFile?: (path: string) => void;
@@ -159,6 +167,7 @@ function WorkspaceFileTree({
   workspaceCwd,
   actions,
   edit,
+  draftKey,
   maxUploadBytes = 50 * 1024 * 1024,
   renderPreview,
   onOpenPreview,
@@ -215,12 +224,64 @@ function WorkspaceFileTree({
   const directoryActionRef = useRef<
     ((directory: DirectoryState) => void) | undefined
   >(undefined);
-  const [selectedPath, setSelectedPath] = useState<string>();
-  const [regularFile, setRegularFile] = useState(false);
-  const [editing, setEditing] = useState<string>();
+  const browserSessionKey = draftKey ?? edit?.draftKey;
+  const [initialSession] = useState(() =>
+    getWorkspaceFileBrowserSession(browserSessionKey),
+  );
+  const [selectedPath, setSelectedPath] = useState<string | undefined>(
+    initialSession?.selectedPath,
+  );
+  const [regularFile, setRegularFile] = useState(
+    initialSession?.regularFile ?? false,
+  );
+  const [editing, setEditing] = useState<string | undefined>(
+    initialSession?.editing,
+  );
+  const [readOnlyPaths, setReadOnlyPaths] = useState(
+    () => new Set(initialSession?.readOnlyPaths ?? []),
+  );
+  const [selectedSize, setSelectedSize] = useState<number>();
+  const lastDraftKeyRef = useRef(browserSessionKey);
+  const previousEditRef = useRef(Boolean(edit));
   useEffect(() => {
-    if (!edit) setEditing(undefined);
-  }, [edit]);
+    if (browserSessionKey) lastDraftKeyRef.current = browserSessionKey;
+    if (edit) {
+      previousEditRef.current = true;
+      return;
+    }
+    if (!previousEditRef.current) return;
+    previousEditRef.current = false;
+    const previous = lastDraftKeyRef.current;
+    if (previous) {
+      clearWorkspaceFileDraftsForEdit(previous);
+      clearWorkspaceFileBrowserSession(previous);
+      lastDraftKeyRef.current = undefined;
+    }
+    setEditing(undefined);
+  }, [edit, browserSessionKey, editing]);
+  useEffect(() => {
+    if (!browserSessionKey) return;
+    setWorkspaceFileBrowserSession(browserSessionKey, {
+      selectedPath,
+      regularFile,
+      editing,
+      readOnlyPaths: [...readOnlyPaths],
+    });
+  }, [browserSessionKey, selectedPath, regularFile, editing, readOnlyPaths]);
+  useEffect(() => {
+    setSelectedSize(undefined);
+    if (!selectedPath || !regularFile || !actions.stat) return;
+    let active = true;
+    void actions.stat(selectedPath).then(
+      (info) => {
+        if (active) setSelectedSize(info.sizeBytes);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [actions, selectedPath, regularFile]);
   const [previewRevision, setPreviewRevision] = useState(0);
   const hasPreview = selectedPath !== undefined;
   const [source, setSource] = useState(false);
@@ -1088,6 +1149,14 @@ function WorkspaceFileTree({
             path={editing}
             edit={edit}
             onSaved={() => setPreviewRevision((value) => value + 1)}
+            onReadOnly={(path) =>
+              setReadOnlyPaths((current) => {
+                if (current.has(path)) return current;
+                const next = new Set(current);
+                next.add(path);
+                return next;
+              })
+            }
             onClose={() => setEditing(undefined)}
           />
         </Suspense>
@@ -1100,17 +1169,22 @@ function WorkspaceFileTree({
           {workspaceName}
           {selectedPath && <> / {formatFileName(selectedPath)}</>}
         </span>
-        {edit && regularFile && selectedPath && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t('files.edit')}
-            title={t('files.edit')}
-            onClick={() => setEditing(selectedPath)}
-          >
-            <PencilIcon />
-          </Button>
-        )}
+        {edit &&
+          regularFile &&
+          selectedPath &&
+          !readOnlyPaths.has(selectedPath) &&
+          (selectedSize === undefined ||
+            selectedSize <= WORKSPACE_FILE_EDIT_MAX_BYTES) && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('files.edit')}
+              title={t('files.edit')}
+              onClick={() => setEditing(selectedPath)}
+            >
+              <PencilIcon />
+            </Button>
+          )}
         {canPreview && (
           <Button
             variant="ghost"
