@@ -298,7 +298,9 @@ export class ManagedMcpRuntime {
   private readonly operations = new Map<string, Operation>();
   private readonly gates = new ManagedOperationGrantGate();
   private readonly fileHistorySessions = new Set<string>();
-  private generation = 0;
+  // Seeded from the clock so that a restarted worker never reuses a number that
+  // a saved record still names.
+  private generation = Date.now();
   private closing = false;
   private admissionSealed = false;
   private grantInstalled = false;
