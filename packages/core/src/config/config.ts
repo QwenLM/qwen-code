@@ -33,7 +33,7 @@ import {
 } from '../models/model-preferences.js';
 import {
   captureReasoningSnapshot,
-  validateReasoningCapabilities,
+  validateReasoningRow,
   resolveReasoningForModel,
   type ReasoningSnapshot,
 } from '../core/reasoning-overrides.js';
@@ -227,7 +227,11 @@ import { resolveVideoGenerationModel } from '../models/video-generation-capabili
 import { VideoTaskManager } from '../services/video-task-manager.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
-import { WorkflowRunRegistry } from '../agents/workflow-run-registry.js';
+import {
+  isActiveWorkflowStatus,
+  WorkflowRunRegistry,
+} from '../agents/workflow-run-registry.js';
+import { migrateSessionWorkflowArtifacts } from '../agents/workflow-artifact-migration.js';
 import { TurnBudget } from '../core/turn-budget.js';
 import {
   isWorkflowSizeGuideline,
@@ -5635,9 +5639,12 @@ export class Config {
   }
 
   getReasoningSnapshot(): ReasoningSnapshot {
-    return (this.reasoningSnapshot ??= captureReasoningSnapshot(
+    if (this.reasoningSnapshot) return this.reasoningSnapshot;
+    const { snapshot } = this.captureValidatedReasoning(
       this.getAllConfiguredModels(),
-    ));
+    );
+    this.latestReasoningSnapshot ??= snapshot;
+    return (this.reasoningSnapshot = snapshot);
   }
 
   stageReasoningOverrides(
@@ -5680,19 +5687,40 @@ export class Config {
     return this.captureLatestReasoning(models);
   }
 
+  private captureValidatedReasoning(models: readonly AvailableModel[]) {
+    const previous = this.latestReasoningSnapshot ?? this.reasoningSnapshot;
+    const warnings: string[] = [];
+    const snapshot = captureReasoningSnapshot(models).flatMap((row) => {
+      try {
+        validateReasoningRow(row);
+        return [row];
+      } catch (error) {
+        warnings.push(getErrorMessage(error));
+        // Keep only this route's last valid declaration. Other routes can advance.
+        const prior = previous?.find(
+          (item) =>
+            item.id === row.id &&
+            item.authType === row.authType &&
+            item.registryBaseUrl === row.registryBaseUrl &&
+            item.baseUrl === row.baseUrl,
+        );
+        return prior ? [prior] : [];
+      }
+    });
+    const warning = warnings.length
+      ? `Ignoring invalid capabilities.reasoning. ${warnings.join(' ')}`
+      : undefined;
+    // eslint-disable-next-line no-console -- malformed user settings must be visible without --debug
+    if (warning) console.warn(warning);
+    return { snapshot: Object.freeze(snapshot), warning };
+  }
+
   private captureLatestReasoning(
     models = this.getAllConfiguredModels(),
   ): string | undefined {
     try {
-      const next = captureReasoningSnapshot(models);
-      for (const row of next) {
-        if (row.authType !== AuthType.QWEN_OAUTH || row.reasoning?.profile) {
-          validateReasoningCapabilities(
-            { model: row.id, authType: row.authType, baseUrl: row.baseUrl },
-            row.reasoning,
-          );
-        }
-      }
+      const { snapshot: next, warning } =
+        this.captureValidatedReasoning(models);
       const generation = this.getContentGeneratorConfig();
       if (generation)
         resolveReasoningForModel(
@@ -5705,7 +5733,7 @@ export class Config {
           true,
         );
       this.latestReasoningSnapshot = next;
-      return undefined;
+      return warning;
     } catch (error) {
       const message = `Reasoning settings not applied; keeping the previous configuration. ${getErrorMessage(error)}`;
       // eslint-disable-next-line no-console -- configuration rejection must be visible without debug logging
@@ -5797,6 +5825,11 @@ export class Config {
         modalities: model.modalities,
         contextWindowSize: model.contextWindowSize,
         thinkingStrength: model.thinkingStrength,
+        defaultEffort:
+          model.capabilities?.reasoning &&
+          'defaultEffort' in model.capabilities.reasoning
+            ? model.capabilities.reasoning.defaultEffort
+            : undefined,
       }));
     this.modelsConfig.setSubscriptionModels(models, metadata);
     if (!this.refreshSubscriptionReasoningSnapshot())
@@ -8213,6 +8246,32 @@ export class Config {
         }
       }
       throw error;
+    }
+    try {
+      const activeRunIds = new Set<string>([
+        ...this.workflowRunRegistry
+          .list()
+          .filter((entry) => isActiveWorkflowStatus(entry.status))
+          .map((entry) => entry.runId),
+        ...this.workflowRunRegistry.listStartingRunIds(),
+      ]);
+      await migrateSessionWorkflowArtifacts(
+        oldStorage,
+        newStorage,
+        [this.sessionId],
+        {
+          activeRunIds,
+          warn: (message) =>
+            this.debugLogger.warn(
+              `Failed to migrate workflow artifacts during directory relocation: ${message}`,
+            ),
+        },
+      );
+    } catch (error) {
+      this.debugLogger.warn(
+        'Failed to migrate workflow artifacts during directory relocation',
+        error,
+      );
     }
   }
 

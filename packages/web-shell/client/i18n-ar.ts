@@ -25,6 +25,7 @@ import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_AR } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_AR } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
@@ -51,6 +52,8 @@ import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
+import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
@@ -91,6 +94,7 @@ export const AR: Messages = {
     : BACKGROUND_STATUS_MESSAGES_AR),
   ...ARCHIVED_SESSIONS_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
+  ...CHAT_NOISE_MODE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
@@ -108,6 +112,8 @@ export const AR: Messages = {
   ...WORKTREE_LOCK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
+  ...GOAL_STAGES_MESSAGES_AR,
+  ...TEAM_PANEL_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,

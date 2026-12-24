@@ -627,6 +627,14 @@ export async function readCronTasks(
     throw err;
   }
 
+  return parseCronTasks(raw, filePath);
+}
+
+/** Shared validation for scheduled execution and synchronous archive guards. */
+export function parseCronTasks(
+  raw: string,
+  filePath: string,
+): DurableCronTask[] {
   // A file that exists but doesn't parse is corruption, not an empty
   // schedule: returning [] here would let a reload reconcile every loaded
   // durable job away, and let the next read-modify-write replace the
