@@ -95,6 +95,21 @@ describe('managed gateway spawn options', () => {
     ).toThrow('QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES');
   });
 
+  it('includes the invalid raw value in validation errors', () => {
+    expect(() =>
+      buildManagedLocalWorkerGatewayChildEnv({
+        ...options,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_PROTOCOL_VERSION: '0',
+      }),
+    ).toThrow(/MIN_PROTOCOL_VERSION: "0"/);
+    expect(() =>
+      buildManagedLocalWorkerGatewayChildEnv({
+        ...options,
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_CLIENT_VERSION: 'latest',
+      }),
+    ).toThrow(/MIN_CLIENT_VERSION: "latest"/);
+  });
+
   it.each([
     ['ALLOW_ANONYMOUS_PAIRING', 'maybe'],
     ['MIN_PROTOCOL_VERSION', '0'],

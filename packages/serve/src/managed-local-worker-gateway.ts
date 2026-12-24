@@ -27,6 +27,8 @@ export const DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS = 150;
 export const DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS = 5_000;
 export const MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC_TAIL_CHARS = 4_000;
+// Keep in sync with REPLY_ENVELOPE_OVERHEAD_BYTES (64 KiB) and the ws
+// signed 32-bit maxPayload ceiling in packages/worker-gateway/src/gateway-server.ts.
 const MAX_MANAGED_WORKER_GATEWAY_PAYLOAD_BYTES = 2 ** 31 - 1 - 65_536;
 
 export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
@@ -222,7 +224,7 @@ function optionalPositiveInteger(
     value <= 0 ||
     value > maxValue
   ) {
-    throw new Error(`Invalid positive integer for ${key}.`);
+    throw new Error(`Invalid positive integer for ${key}: "${raw}".`);
   }
   return value;
 }
@@ -933,7 +935,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
       !core ||
       !core.split('.').every((part) => Number.isSafeInteger(Number(part)))
     ) {
-      throw new Error(`Invalid client version for ${keys.minClientVersion}.`);
+      throw new Error(
+        `Invalid client version for ${keys.minClientVersion}: "${minClientVersion}".`,
+      );
     }
   }
 
