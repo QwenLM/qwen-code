@@ -9,71 +9,119 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { scheduledDeliveryId } from '@qwen-code/acp-bridge/status';
-import type { Config } from '@qwen-code/qwen-code-core';
+import type { Config, DurableCronTask } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { CronScheduler } from '@qwen-code/qwen-code-core/services/cronScheduler.js';
-import { updateCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  cronTaskExpiryId,
+  updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { CronDeleteTool } from '@qwen-code/qwen-code-core/tools/cron-delete.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
 
+async function setupDelivery() {
+  const runtime = mkdtempSync(path.join(os.tmpdir(), 'channel-delete-'));
+  const workspace = path.join(runtime, 'workspace');
+  const sessionId = 'session-1';
+  const taskId = 'task-1';
+  const targets = [
+    { channelName: 'dingtalk', type: 'user' as const, id: 'user-1' },
+    { channelName: 'feishu', type: 'chat' as const, id: 'group-1' },
+  ];
+  const store = new ChannelDeliveryAuthorizationStore();
+  store.registerScheduledTask(workspace, {
+    taskId,
+    sessionId,
+    targets,
+    recurring: true,
+  });
+  const deliverChannelMessage = vi.fn();
+  const handler = createBoundChannelDeliveryHandler(
+    workspace,
+    () => ({ deliverChannelMessage }) as never,
+    store,
+    undefined,
+    undefined,
+    runtime,
+  );
+  const send = (firedAt: number, stage: 'interim' | 'final') =>
+    handler({
+      source: 'scheduled',
+      sessionId,
+      taskId,
+      targets,
+      text: 'report',
+      firedAt,
+      stage,
+      deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
+    });
+  const scheduler = new CronScheduler(workspace);
+  onTestFinished(() => {
+    scheduler.destroy();
+    rmSync(runtime, { recursive: true, force: true });
+  });
+  const task: DurableCronTask = {
+    id: taskId,
+    sessionId,
+    cron: '* * * * *',
+    prompt: 'report',
+    recurring: true,
+    createdAt: 1,
+    lastFiredAt: null,
+    deliveries: targets.map((target) => ({ kind: 'channel', target })),
+  };
+  await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
+    updateCronTasks(workspace, () => [task]),
+  );
+  return {
+    task,
+    runtime,
+    workspace,
+    sessionId,
+    taskId,
+    targets,
+    store,
+    send,
+    scheduler,
+    deliverChannelMessage,
+  };
+}
+
+it('delivers each pending report once when the later fire expires the task', async () => {
+  const { task, runtime, workspace, send, deliverChannelMessage } =
+    await setupDelivery();
+  await send(100, 'interim');
+  await send(200, 'interim');
+  await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
+    updateCronTasks(workspace, () => [], {
+      deletionIds: [cronTaskExpiryId(task, 200)!],
+    }),
+  );
+  await expect(send(200, 'final')).resolves.toMatchObject({ status: 'batch' });
+  await expect(send(100, 'final')).resolves.toMatchObject({ status: 'batch' });
+  for (const at of [100, 150, 200]) {
+    await expect(send(at, 'final')).resolves.toMatchObject({
+      code: 'channel_delivery_invalid',
+    });
+  }
+  expect(deliverChannelMessage).toHaveBeenCalledTimes(8);
+});
+
 it.each(['never', 'before interim', 'after interim'])(
   'rejects a pending final after cron_delete (edited to one-shot: %s)',
   async (edit) => {
-    const runtime = mkdtempSync(path.join(os.tmpdir(), 'channel-delete-'));
-    const workspace = path.join(runtime, 'workspace');
-    const sessionId = 'session-1';
-    const taskId = 'task-1';
-    const targets = [
-      { channelName: 'dingtalk', type: 'user' as const, id: 'user-1' },
-      { channelName: 'feishu', type: 'chat' as const, id: 'group-1' },
-    ];
-    const store = new ChannelDeliveryAuthorizationStore();
-    store.registerScheduledTask(workspace, {
-      taskId,
-      sessionId,
-      targets,
-      recurring: true,
-    });
-    const deliverChannelMessage = vi.fn();
-    const handler = createBoundChannelDeliveryHandler(
-      workspace,
-      () => ({ deliverChannelMessage }) as never,
-      store,
-      undefined,
-      undefined,
+    const {
       runtime,
-    );
-    const send = (firedAt: number, stage: 'interim' | 'final') =>
-      handler({
-        source: 'scheduled',
-        sessionId,
-        taskId,
-        targets,
-        text: 'report',
-        firedAt,
-        stage,
-        deliveryId: scheduledDeliveryId(taskId, firedAt, stage),
-      });
-    const scheduler = new CronScheduler(workspace);
-    onTestFinished(() => {
-      scheduler.destroy();
-      rmSync(runtime, { recursive: true, force: true });
-    });
-    await Storage.runWithResolvedRuntimeBaseDir(runtime, () =>
-      updateCronTasks(workspace, () => [
-        {
-          id: taskId,
-          sessionId,
-          cron: '* * * * *',
-          prompt: 'report',
-          recurring: true,
-          createdAt: 1,
-          lastFiredAt: null,
-          deliveries: targets.map((target) => ({ kind: 'channel', target })),
-        },
-      ]),
-    );
+      workspace,
+      sessionId,
+      taskId,
+      targets,
+      store,
+      send,
+      scheduler,
+      deliverChannelMessage,
+    } = await setupDelivery();
     await send(100, 'interim');
     await expect(send(100, 'final')).resolves.toMatchObject({
       status: 'batch',

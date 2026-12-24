@@ -3017,7 +3017,8 @@ describe('CronScheduler', () => {
       const recorded = (sessionId: string, time: number) =>
         cronTasksFile.hasCronTaskOrExpiryFire(tmpDir, sessionId, task.id, time);
       expect(await recorded('session-1', at)).toBe(true);
-      expect(await recorded('session-1', at - 60000)).toBe(false);
+      expect(await recorded('session-1', at - 60000)).toBe(true);
+      expect(await recorded('session-1', at + 60000)).toBe(false);
       expect(await recorded('session-2', at)).toBe(false);
     });
 

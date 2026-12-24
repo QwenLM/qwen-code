@@ -763,14 +763,21 @@ async function acquireUpdateLock(
   }
 }
 
-// The scheduler removes the row before a final fire's background work
-// finishes. Only that fire can use this entry in the bounded deletion log.
+// Natural expiry removes the row while earlier fires may still be running.
+// The daemon separately requires an unused interim for the exact fire.
 export function cronTaskExpiryId(
-  sessionId: string,
-  taskId: string,
-  firedAt: number,
-): string {
-  return JSON.stringify([sessionId, taskId, firedAt]);
+  task: DurableCronTask,
+  expiredAt: number | undefined,
+): string | undefined {
+  if (
+    expiredAt === undefined ||
+    !task.sessionId ||
+    !getCronTaskDeliveries(task).length
+  ) {
+    return undefined;
+  }
+  const key = JSON.stringify([task.sessionId, task.id]);
+  return `${key}:${task.createdAt}:${expiredAt}`;
 }
 
 export async function hasCronTaskOrExpiryFire(
@@ -788,10 +795,17 @@ export async function hasCronTaskOrExpiryFire(
   const state = await readTaskDeletionGenerationsOrUnknown(
     getCronFilePath(projectRoot),
   );
-  return (
-    state?.generations.has(cronTaskExpiryId(sessionId, taskId, firedAt)) ??
-    false
-  );
+  if (!state) return false;
+  const prefix = JSON.stringify([sessionId, taskId]) + ':';
+  for (const key of state.generations.keys()) {
+    if (!key.startsWith(prefix)) continue;
+    const [createdAt, expiredAt] = key
+      .slice(prefix.length)
+      .split(':')
+      .map(Number);
+    if (createdAt <= firedAt && firedAt <= expiredAt) return true;
+  }
+  return false;
 }
 
 export function cronTaskLegacyDeletionId(taskId: string): string {
