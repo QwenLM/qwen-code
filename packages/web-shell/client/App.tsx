@@ -6159,10 +6159,7 @@ export function App({
         ? gitModeIntent.mode !== 'worktree' &&
           !filesWorktree.path &&
           !currentSessionSummary
-        : !pendingSessionContext &&
-          currentSessionSummary?.sessionId === connection.sessionId &&
-          currentSessionSummary.workspaceCwd === panelWorkspaceCwd &&
-          !filesWorktree.removed),
+        : !pendingSessionContext && !filesWorktree.removed),
   );
   const filesAvailable =
     rightPanelItems.includes('files') && Boolean(fileScope);

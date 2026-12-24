@@ -71,7 +71,11 @@ function setup() {
 
 describe('daemon workspace Files', () => {
   it('keeps legacy daemons readable without edit and stabilizes worktree paths', async () => {
-    const legacyCaps = { ...caps, workspaces: undefined } as DaemonCapabilities;
+    const legacyCaps = {
+      ...caps,
+      workspaceCwd: owner.cwd,
+      workspaces: undefined,
+    } as DaemonCapabilities;
     const legacy = resolveDaemonFileScope(
       legacyCaps,
       owner.cwd,

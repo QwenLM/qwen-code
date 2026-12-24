@@ -330,4 +330,39 @@ describe('Managed session Files contribution', () => {
     expect(folder()).toBeNull();
     expect(browser()).toBeNull();
   });
+  it('keeps Files mounted while a revision reload briefly drops the summary', async () => {
+    const provider = makeProvider(session);
+    let advance!: () => void;
+    vi.mocked(provider.subscribeEvents).mockImplementation(async function* (
+      sessionId,
+      { signal },
+    ) {
+      await new Promise<void>((resolve) => {
+        advance = resolve;
+        signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      if (signal?.aborted) return;
+      yield {
+        id: 1,
+        at: 1,
+        type: 'context_changed',
+        sessionId,
+        turnId: 'p1',
+      };
+    });
+    await render(provider, true);
+    await act(async () => folder()!.click());
+    expect(browser()).toBeTruthy();
+    const deferred = Promise.withResolvers<ManagedAgentSessionSummary>();
+    vi.mocked(provider.getSession).mockReturnValueOnce(deferred.promise);
+    await act(async () => advance());
+    expect(browser()).toBeTruthy();
+    await act(async () =>
+      deferred.resolve({
+        ...session,
+        workspace: { ...workspace, contextRevision: 2 },
+      }),
+    );
+    expect(browser()).toBeTruthy();
+  });
 });

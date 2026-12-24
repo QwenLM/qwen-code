@@ -1067,12 +1067,32 @@ function ManagedSessionsContent({
     knownCapabilities.sessionId === sessionId
       ? knownCapabilities.capabilities
       : undefined);
-  const filesSummary =
+  const lastFilesSummaryRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    summary: ManagedAgentSessionSummary;
+  } | null>(null);
+  const filesTerminated =
     sessionEnded ||
     detail.signals?.session?.final ||
-    detail.signals?.session?.authFailure
-      ? undefined
-      : summary;
+    detail.signals?.session?.authFailure;
+  useEffect(() => {
+    if (filesTerminated) {
+      lastFilesSummaryRef.current = null;
+      return;
+    }
+    if (summary && summary.sessionId === sessionId)
+      lastFilesSummaryRef.current = { provider, sessionId, summary };
+  }, [filesTerminated, summary, sessionId, provider]);
+  const knownFiles = lastFilesSummaryRef.current;
+  const filesSummary = filesTerminated
+    ? undefined
+    : (summary ??
+      (knownFiles &&
+      knownFiles.provider === provider &&
+      knownFiles.sessionId === sessionId
+        ? knownFiles.summary
+        : undefined));
   const panelFiles = useMemo(
     () => managedPanelFiles(provider, sessionId, filesSummary),
     [provider, sessionId, filesSummary],
