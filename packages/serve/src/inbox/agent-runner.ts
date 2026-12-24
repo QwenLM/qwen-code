@@ -238,9 +238,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       }
     }
     if (recoveringChanged) {
-      state = { ...state, recovering: [...recovering] };
-      needsFlush = true;
-      save(state);
+      save({ ...state, recovering: [...recovering] });
       needsFlush = false;
     }
     const baseline = [...state.baseline];

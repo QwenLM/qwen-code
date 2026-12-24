@@ -5,8 +5,10 @@
  */
 
 import type { Config } from '../config/config.js';
+import { withBunCertificateAuthorities } from '../utils/certificate-store.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { retryContext } from '../utils/retryContext.js';
+import { isBunRuntime } from '../utils/runtime-info.js';
 import {
   applyDynamicHeaderValues,
   hasDynamicPlaceholder,
@@ -104,8 +106,12 @@ export function buildSessionAwareFetch(
   config: Config,
   customHeaders?: Record<string, string>,
 ): typeof globalThis.fetch {
-  const baseFetch =
-    (runtimeFetch as typeof globalThis.fetch | undefined) ?? globalThis.fetch;
+  const baseFetch: typeof globalThis.fetch =
+    (runtimeFetch as typeof globalThis.fetch | undefined) ??
+    (isBunRuntime()
+      ? (input, init) =>
+          globalThis.fetch(input, withBunCertificateAuthorities(init))
+      : globalThis.fetch);
   const sessionFetch = wrapFetchWithSessionId(baseFetch, config, customHeaders);
   return config.batchesStreamReads?.()
     ? wrapFetchWithReadBatching(sessionFetch)

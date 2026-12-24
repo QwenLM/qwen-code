@@ -6,15 +6,17 @@
 
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import express, { type IRouter, type RequestHandler } from 'express';
-import { inboxAgentSettingsSchema } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import type { IRouter, RequestHandler } from 'express';
+import {
+  inboxAgentSettingsSchema,
+  type InboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
 import { registerInboxAgentPreviewRoutes } from '../routes/inbox-agent-preview.js';
 import { registerInboxAgentSettingsRoutes } from '../routes/inbox-agent-settings.js';
-import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
@@ -31,7 +33,11 @@ import {
   type InboxCase,
   type InboxCaseStore,
 } from './case-store.js';
-import { inboxRoutes, type InboxModelConfig } from './conversation-model.js';
+import {
+  inboxRoutes,
+  type InboxModelConfig,
+  type InboxModelRoute,
+} from './conversation-model.js';
 import type { InboxEvent } from './events.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
@@ -85,24 +91,21 @@ interface DaemonAgentDeps
     | 'connect'
   >;
   adapters?: InboxAgentAdapters;
-}
-
-export function mountDaemonInboxAgent(
-  app: IRouter,
-  lifecycle: Pick<ServeAppLifecycleController, 'whenAdmitted' | 'addAppDrain'>,
-  deps: DaemonAgentDeps,
-): void {
-  const routes = express.Router();
-  app.use(routes);
-  const agent = lifecycle.whenAdmitted().then(
-    () => startDaemonInboxAgent(routes, deps),
-    () => undefined,
-  );
-  lifecycle.addAppDrain(async () => (await agent)?.stop());
+  boot?: {
+    settings: InboxAgentSettings;
+    routes: readonly InboxModelRoute[];
+  };
 }
 
 export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   const { registry, executor, inbox, auditFilePath } = deps;
+  let boot = deps.boot;
+  if (boot) {
+    deps = { ...deps, boot: undefined };
+    queueMicrotask(() => {
+      boot = undefined;
+    });
+  }
   let adapters: InboxAgentAdapters = deps.adapters ?? {};
   const primary = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const gates = {
@@ -128,7 +131,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
           trusted(rt.workspaceId) &&
           registry.getByWorkspaceId(rt.workspaceId) === rt,
       );
-  const models = () => inboxRoutes(deps.config());
+  const models = () => (boot ? [...boot.routes] : inboxRoutes(deps.config()));
   let restrictedRuntime: InboxRestrictedRuntime | undefined;
   const reconcileRestrictedAuthorization = () => {
     const runtime = restrictedRuntime;
@@ -151,7 +154,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         )
         .digest('hex'),
     };
-  });
+  }, boot?.settings);
   let runner: ReturnType<typeof startInboxAgentRunner> | undefined;
   let failure: string | undefined;
   registerInboxAgentSettingsRoutes(app, {
