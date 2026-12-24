@@ -1521,7 +1521,9 @@ export function PrPanelView({
     knownFilesHeadMismatch || headMismatchLatchedRef.current;
 
   const perms = computeActionFlags(
-    decisionError === null ? decision : undefined,
+    decisionError === null && !decisionLoading && !refreshing
+      ? decision
+      : undefined,
     actionsSupported,
     rerunnableFailedRunIds.length,
     effectiveHeadMismatch,

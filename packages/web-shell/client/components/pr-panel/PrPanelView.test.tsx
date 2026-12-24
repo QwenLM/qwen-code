@@ -935,11 +935,24 @@ describe('PrPanelView', () => {
     expect(workspaceJsonRequest).toHaveBeenCalledTimes(2);
     await clickId('pr-panel-decision-retry');
     expect(byId('pr-panel-merge-btn')).not.toBeNull();
-    workspaceJsonRequest.mockRejectedValueOnce({
-      status: 502,
-      body: { error: 'temporary decision failure' },
+    let rejectRefresh!: (error: unknown) => void;
+    workspaceJsonRequest.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectRefresh = reject;
+      }),
+    );
+    await act(async () => byId('pr-panel-refresh')!.click());
+    await flush();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+    expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
+    await act(async () => {
+      rejectRefresh({
+        status: 502,
+        body: { error: 'temporary decision failure' },
+      });
+      await Promise.resolve();
     });
-    await clickId('pr-panel-refresh');
+    await flush();
     expect(byId('pr-panel-labels')).not.toBeNull();
     expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
     expect(byId('pr-panel-merge-btn')).toBeNull();
