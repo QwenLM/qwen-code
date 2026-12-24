@@ -409,10 +409,10 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
         'node "$1/upstream.js" pai-ds 200 "$1/p1.port" "$1/hits.log" & U1=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p0.port" ] && [ -s "$1/p1.port" ] && break; sleep 0.2; done',
         'P0="$(cat "$1/p0.port")"; P1="$(cat "$1/p1.port")"',
-        'printf \'[{"id":"pai-qwen4","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-q","model":"qwen4-35b-a3b","weight":30,"selfHostedOnly":true},{"id":"pai-ds","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-d","model":"deepseek-v4.1-flash-1214","weight":70,"selfHostedOnly":true}]\' "$P0" "$P1" > "$1/pool.json"',
+        'printf \'[{"id":"pai-qwen4","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-q","model":"qwen4-35b-a3b","weight":30,"selfHostedOnly":true},{"id":"pai-ds","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-d","model":"deepseek-v4.1-flash-1214","weight":70,"selfHostedOnly":true},{"id":"bad-model-slot","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k-bad-secret","model":"bad model with spaces","weight":10,"selfHostedOnly":true}]\' "$P0" "$P1" "$P1" > "$1/pool.json"',
         'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=0 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
         '  OPENAI_PROXY_INFO_FILE="$1/info" OPENAI_PROXY_MODEL_FILE="$1/model" \\',
-        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n1 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" & PX=$!',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n1 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" 2>"$1/px.err" & PX=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
         'P="$(cat "$1/px.port")"',
         'MODEL="$(cat "$1/model")"',
@@ -426,6 +426,14 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       }).stdout;
       expect(out).toContain('selected_model=qwen4-35b-a3b');
       expect(out).toContain('resp={"ok":"pai-ds"}');
+      expect(readFileSync(join(dir, 'info'), 'utf8')).toContain(
+        'pool:pai-qwen4(1/2)@127.0.0.1 model=qwen4-35b-a3b',
+      );
+      const errLog = readFileSync(join(dir, 'px.err'), 'utf8');
+      expect(errLog).toContain(
+        'skipping pool entry #3 id=bad-model-slot reason=invalid_model',
+      );
+      expect(errLog).not.toContain('k-bad-secret');
       const hits = readFileSync(join(dir, 'hits.log'), 'utf8')
         .trim()
         .split('\n')
