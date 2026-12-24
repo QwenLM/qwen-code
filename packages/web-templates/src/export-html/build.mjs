@@ -953,17 +953,22 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
 // Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
 // margins.
+// Mid-turn chart collapse exemption (#22330) merged with main 920db07830b6
+// measures 2,184,185 injected JS bytes on Node 24.24.0 (component CSS
+// 2,045,300); main alone measures 2,183,888, so the exemption adds 297. Its
+// fence scanner is guarded out of the transcript entry: the exported document
+// renders with renderMode="document", where charts are disabled and neither
+// collapse nor chat-noise filtering runs, so the scanner could never fire.
 // Reply selection quote chips decode leading quote blocks in the read-only
 // transcript and render compact static chips; interactive composer copy stays
 // transcript-stubbed (empty locale stub) and third-party input bytes are
-// unchanged. Merged main 3beae0864629 measured 2,191,757 injected JS bytes on
-// Node 26.12.1 (component CSS 2,045,774). After merging main 67b135c28da9 and
-// the follow-up review fixes (split-segment locate, full-length suffix scoring,
-// disabled composer restore, managed preview stripping, queued attachment
-// preservation), the merged tree measures 2,193,400 injected JS bytes
-// (component CSS 2,049,255), about +11 KB over the 2,182,267 shared-tree
-// baseline. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_400;
+// unchanged. After merging main 32176baee222 with both the chart collapse
+// exemption and the follow-up review fixes (split-segment locate, full-length
+// suffix scoring, disabled composer restore, managed preview stripping, queued
+// attachment preservation), the merged tree measures 2,193,697 injected JS
+// bytes (component CSS 2,049,255), about +11 KB over the 2,182,267
+// shared-tree baseline. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_697;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
