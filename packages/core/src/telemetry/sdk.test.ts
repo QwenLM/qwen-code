@@ -104,6 +104,7 @@ const baseConfig = () => ({
   getSessionId: () => 'test-session',
   getCliVersion: () => '1.0.0-test',
   getOutboundCorrelationPropagateTraceContext: () => false,
+  getLocalSessionTraceDir: () => undefined,
   isInteractive: () => false,
 });
 
@@ -222,7 +223,7 @@ describe('Telemetry SDK', () => {
   });
 
   /** Stubs mockConfig getters to return the given values. */
-  const stub = (values: Partial<Record<keyof Config, unknown>>) => {
+  const stub = (values: Partial<Record<string, unknown>>) => {
     for (const [getter, value] of Object.entries(values)) {
       vi.spyOn(
         mockConfig as unknown as Record<string, () => unknown>,
@@ -772,6 +773,40 @@ describe('Telemetry SDK', () => {
     }
   });
 
+  it('continues local capture without external warnings, instrumentation, or sampling when no external exporter is configured', async () => {
+    const diagWarnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
+    try {
+      stub({
+        getTelemetryOtlpProtocol: 'grpc',
+        getTelemetryOtlpEndpoint: '',
+        ...TRACES_ONLY,
+        getLocalSessionTraceDir: path.join(
+          os.tmpdir(),
+          'qwen-sdk-local-capture',
+        ),
+      });
+      await initializeTelemetry(mockConfig);
+
+      expect(diagWarnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('Telemetry SDK startup was skipped'),
+      );
+      expect(isTelemetrySdkInitialized()).toBe(true);
+      const options = sdkOptions() as {
+        instrumentations?: unknown[];
+        sampler?: {
+          shouldSample: (...args: unknown[]) => { decision: number };
+        };
+      };
+      expect(options.instrumentations).toEqual([]);
+      expect(
+        options.sampler?.shouldSample({}, 'trace', 'other.span', 0, {}, [])
+          .decision,
+      ).toBe(0);
+    } finally {
+      diagWarnSpy.mockRestore();
+    }
+  });
+
   it('explicitly disables metrics when no HTTP metrics endpoint is configured', async () => {
     viaHttp('', {
       getTelemetryOtlpTracesEndpoint: 'http://traces-host/v1/traces',
@@ -1175,10 +1210,9 @@ describe('Telemetry SDK', () => {
       // prefix `"http"`, which startsWith-matched every outbound request and
       // silently disabled all instrumentation. Now: undefined + diag warning.
       const warnSpy = vi.spyOn(diag, 'warn').mockImplementation(() => {});
-      const ignores = await undiciIgnores(
-        'not-a-valid-url',
-        NO_SIGNAL_ENDPOINTS,
-      );
+      const ignores = await undiciIgnores('not-a-valid-url', {
+        getTelemetryOtlpTracesEndpoint: 'http://traces-host/v1/traces',
+      });
       // No prefix → hook is a no-op, so outbound LLM requests are NOT masked
       // (the old "http" fallback masked everything).
       expect(ignores(...OPENAI)).toBe(false);

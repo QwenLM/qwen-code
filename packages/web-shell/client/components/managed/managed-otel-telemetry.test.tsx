@@ -31,14 +31,14 @@ function modelKeyFor(model: string): string {
 function makeBucket(overrides?: {
   total?: number;
   success?: number;
-  failed?: number;
+  error?: number;
   prompt?: number;
   candidates?: number;
   cached?: number;
 }) {
   const total = overrides?.total ?? 25;
   const success = overrides?.success ?? 24;
-  const failed = overrides?.failed ?? total - success;
+  const error = overrides?.error ?? total - success;
   const prompt = overrides?.prompt ?? 40_000;
   const candidates = overrides?.candidates ?? 5_000;
   const cached = overrides?.cached ?? 20_000;
@@ -46,7 +46,7 @@ function makeBucket(overrides?: {
     requests: {
       total,
       success,
-      failed,
+      error,
       cancelled: 0,
       interrupted: 0,
     },
@@ -75,8 +75,8 @@ function makeBucket(overrides?: {
       totalOutputSpeedTokens: candidates,
       totalOutputSpeedDurationMs: success * 300,
     },
-    failures: {},
-    retries: { backoffCalls: failed, totalDelayMs: failed * 500 },
+    failures: { http: 0, transport: 0, timeout: 0, other: 0 },
+    backoffRetries: error,
   };
 }
 
@@ -88,12 +88,16 @@ function makeStats(
   return {
     schemaVersion: 1,
     sessionId,
+    readRevision: '42',
     availability: 'available',
-    sourceSequence: 42,
-    observedAt: 1_700_000_050_000,
+    coverageReasons: [],
+    sourceSequence: '42',
     promptCount: 2,
     statistics: {
       version: 2,
+      snapshotRevision: 1,
+      observedAt: 1_700_000_050_000,
+      coverage: { gaps: [] },
       totals: bucket,
       sources: {
         main: bucket,
@@ -128,6 +132,7 @@ function makeStats(
         cached: 0,
       }),
       recent: [],
+      modelBreakdownOmitted: false,
       samplesTruncated: true,
     },
     ...overrides,
@@ -254,6 +259,12 @@ describe('managed local OTel per-request telemetry integration', () => {
       'http://127.0.0.1:41999/managed/local/telemetry/sessions/sess-1',
       expect.objectContaining({ method: 'GET' }),
     );
+    const requestInit = fetchMock.mock.calls.at(-1)?.[1] as
+      | { headers?: HeadersInit }
+      | undefined;
+    const headers = new Headers(requestInit?.headers);
+    expect(headers.get('authorization')).toBe('Bearer secret-token');
+    expect(headers.get('accept')).toBe('application/json');
 
     const foreign = await localProvider.diagnostics!.getModelTelemetry!(
       'sess-other',
@@ -262,12 +273,50 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(foreign).toBeUndefined();
   });
 
+  it('rejects malformed nested telemetry shapes without throwing the panel path', async () => {
+    const base = makeTelemetry('sess-1', 1);
+    for (const malformed of [
+      { ...base, attempts: [null] },
+      { ...base, timingSamplesTruncated: 'false' },
+      { ...base, usageHistory: {} },
+      { ...base, usageHistory: { ...base.usageHistory, minutes: {} } },
+      { ...base, usageHistory: { ...base.usageHistory, minutes: [null] } },
+      { ...base, usageHistory: { ...base.usageHistory, turns: {} } },
+      { ...base, usageHistory: { ...base.usageHistory, turns: [null] } },
+      { ...base, timingSamplesByModel: { [MODEL_KEY]: {} } },
+      { ...base, timingSamplesByModel: { [MODEL_KEY]: [null] } },
+      { ...base, failuresByModel: { [MODEL_KEY]: { byKind: {}, recent: {} } } },
+      { ...base, failuresByModel: { [MODEL_KEY]: { byKind: [], recent: [] } } },
+      {
+        ...base,
+        failuresByModel: {
+          [MODEL_KEY]: { byKind: { '429': 1 }, recent: [null] },
+        },
+      },
+    ]) {
+      const provider = createJavaManagedAgentProvider({
+        baseUrl: 'http://127.0.0.1:41999',
+        enableLocalTelemetry: true,
+        fetch: vi.fn(async () => ({
+          ok: true,
+          json: async () => malformed,
+        })) as unknown as typeof fetch,
+      });
+      expect(
+        await provider.diagnostics!.getModelTelemetry!('sess-1', {
+          clientId: 'c1',
+        }),
+      ).toBeUndefined();
+    }
+  });
+
   it('enriches Managed Usage & Time panel snapshot with 200-window timing, failures, and usageHistory for single sessions (including zero-child rollup)', () => {
     const telemetry = makeTelemetry('sess-1', 25);
     const baseStats = makeStats('sess-1', {
       rollup: {
         scope: 'subtree',
         availability: 'available',
+        coverageReasons: [],
         childSessionsIncluded: 0,
         childSessionsOmitted: 0,
         truncated: false,
@@ -305,6 +354,7 @@ describe('managed local OTel per-request telemetry integration', () => {
       rollup: {
         scope: 'subtree',
         availability: 'available',
+        coverageReasons: [],
         childSessionsIncluded: 2,
         childSessionsOmitted: 0,
         truncated: false,
@@ -687,7 +737,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const largeBucket = makeBucket({
       total: 250,
       success: 250,
-      failed: 0,
+      error: 0,
       prompt: 100_000,
       candidates: 20_000,
       cached: 50_000,
@@ -749,7 +799,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     stats.statistics!.totals = makeBucket({
       total: 250,
       success: 250,
-      failed: 0,
+      error: 0,
       prompt: 100_000,
       candidates: 20_000,
       cached: 50_000,
@@ -757,7 +807,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const modelBucket = makeBucket({
       total: 125,
       success: 125,
-      failed: 0,
+      error: 0,
       prompt: 50_000,
       candidates: 10_000,
       cached: 25_000,
@@ -801,7 +851,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     totalsOnlyStats.statistics!.totals = makeBucket({
       total: 250,
       success: 250,
-      failed: 0,
+      error: 0,
       prompt: 100_000,
       candidates: 20_000,
       cached: 50_000,
@@ -835,7 +885,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const bucket = makeBucket({
       total: 25,
       success: 25,
-      failed: 0,
+      error: 0,
       prompt: 40_000,
       candidates: 5_000,
       cached: 20_000,
@@ -963,6 +1013,19 @@ describe('managed local OTel per-request telemetry integration', () => {
       makeTimeline('prompt-1'),
     );
     expect(directMatch.usageHistory?.turns[0]?.tools).toBe(1);
+
+    const zeroToolSpans = mergeManagedTimelineIntoPanelSnapshot(panel, {
+      ...makeTimeline('prompt-1'),
+      spans: [],
+    });
+    expect(zeroToolSpans.usageHistory?.turns[0]?.tools).toBe(0);
+    expect(zeroToolSpans.executionSpansTruncated).toBeUndefined();
+
+    const partialZeroToolSpans = mergeManagedTimelineIntoPanelSnapshot(panel, {
+      ...makeTimeline('prompt-1', { availability: 'partial', truncated: true }),
+      spans: [],
+    });
+    expect(partialZeroToolSpans.usageHistory?.turns[0]?.tools).toBeUndefined();
 
     const publicId = 'turn_public_1';
     const windowMatched = mergeManagedTimelineIntoPanelSnapshot(

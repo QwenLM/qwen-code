@@ -125,7 +125,7 @@ describe('request-telemetry-aggregation', () => {
     const baseMinute = 1_700_000_040_000; // aligned to minute boundary
     const aggregate = aggregatePerRequestTelemetry(
       [
-        // Out-of-order + duplicate executionId to test sort & dedup
+        // Out-of-order attempts to test sorting
         makeRecord({
           executionId: 'exec-retry-ok',
           promptId: 'p-1',
@@ -561,6 +561,65 @@ describe('request-telemetry-aggregation', () => {
     expect(aggregate.usageHistory.minutes[0]).toMatchObject({ requests: 1 });
     expect(aggregate.timingSamplesByModel).toHaveProperty([requestKey]);
     expect(aggregate.failuresByModel).toEqual({});
+  });
+
+  it('deduplicates duplicate executionIds with last-wins before aggregation', () => {
+    const base = 1_700_000_040_000;
+    const aggregate = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          executionId: 'exec-dup',
+          promptId: 'p-dup',
+          startedAt: base,
+          at: base + 100,
+          durationMs: 100,
+        }),
+        makeRecord({
+          executionId: 'exec-dup',
+          promptId: 'p-dup',
+          startedAt: base,
+          at: base + 200,
+          durationMs: 200,
+          outcome: 'error',
+          errorStatusCode: 429,
+          errorType: 'RateLimitError',
+          ttftMs: undefined,
+          generationMs: undefined,
+        }),
+      ],
+      { sessionId: 'sess-dedup' },
+    );
+
+    expect(aggregate.recordCount).toBe(1);
+    expect(aggregate.attempts).toHaveLength(1);
+    expect(aggregate.attempts[0]).toMatchObject({
+      executionId: 'exec-dup',
+      outcome: 'error',
+      errorStatusCode: 429,
+      durationMs: 200,
+    });
+    expect(aggregate.usageHistory.minutes[0]).toMatchObject({
+      requests: 1,
+      errors: 1,
+    });
+    expect(
+      aggregate.failuresByModel[managedModelTelemetryKey('qwen3-coder-plus')]
+        ?.byKind['429'],
+    ).toBe(1);
+    expect(aggregate.timingSamplesByModel).toEqual({});
+  });
+
+  it('propagates reader truncation into timing and usageHistory', () => {
+    const aggregate = aggregatePerRequestTelemetry(
+      [makeRecord({ executionId: 'exec-truncated' })],
+      {
+        sessionId: 'sess-truncated',
+        truncated: true,
+      },
+    );
+    expect(aggregate.truncated).toBe(true);
+    expect(aggregate.timingSamplesTruncated).toBe(true);
+    expect(aggregate.usageHistory.truncated).toBe(true);
   });
 
   it('attributes in-turn auto-compression requests sharing the turn promptId to the turn like UsageHistory', () => {

@@ -87,7 +87,6 @@ function attemptUsageFrame(
     return undefined;
   }
   const cachedReadTokens = nonNegativeSafeInt(attempt.cachedTokens);
-  const reasoningTokens = nonNegativeSafeInt(attempt.thoughtsTokens);
   return {
     v: 1,
     type: 'session_update',
@@ -102,7 +101,6 @@ function attemptUsageFrame(
             ...(inputTokens !== undefined ? { inputTokens } : {}),
             ...(outputTokens !== undefined ? { outputTokens } : {}),
             ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
-            ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
           },
         },
       },

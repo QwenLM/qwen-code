@@ -196,7 +196,7 @@ function mergeUsageHistoryTools(
   executionSpans: readonly SessionUsageExecutionSpan[],
   executionSpansTruncated: boolean,
 ): SessionUsageHistory {
-  if (executionSpansTruncated) {
+  if (executionSpansTruncated || !Array.isArray(usageHistory.turns)) {
     return usageHistory;
   }
   const toolCountByTurnId = new Map<string, number>();

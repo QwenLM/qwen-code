@@ -27,6 +27,7 @@ import {
   stopSubSessionLaunchers,
 } from './runtime-app-shutdown.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
+import { MANAGED_LOCAL_TELEMETRY_DIR_ENV } from './managed-local-telemetry.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
 import * as path from 'node:path';
@@ -772,7 +773,7 @@ export function resolveDaemonLocalSessionTraceDir(
   env: NodeJS.ProcessEnv,
 ): string | undefined {
   return profile === 'hosted-harness'
-    ? env['QWEN_MANAGED_LOCAL_TELEMETRY_DIR']?.trim() || undefined
+    ? env[MANAGED_LOCAL_TELEMETRY_DIR_ENV]?.trim() || undefined
     : undefined;
 }
 

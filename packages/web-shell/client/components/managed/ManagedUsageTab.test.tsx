@@ -33,15 +33,18 @@ function renderTab(
   options?: {
     sessionId?: string;
     getActivityStatistics?: ReturnType<typeof vi.fn>;
+    getModelTelemetry?: ReturnType<typeof vi.fn>;
   },
 ): {
   container: HTMLElement;
   calls: DiagnosticCallOptions[];
   activityCalls: DiagnosticCallOptions[];
+  telemetryCalls: DiagnosticCallOptions[];
 } {
   const sessionId = options?.sessionId ?? 's1';
   const calls: DiagnosticCallOptions[] = [];
   const activityCalls: DiagnosticCallOptions[] = [];
+  const telemetryCalls: DiagnosticCallOptions[] = [];
   const diagnostics = {
     getStatistics: async (id: string, req: DiagnosticCallOptions) => {
       calls.push(req);
@@ -52,6 +55,14 @@ function renderTab(
           getActivityStatistics: (id: string, req: DiagnosticCallOptions) => {
             activityCalls.push(req);
             return options.getActivityStatistics!(id, req);
+          },
+        }
+      : {}),
+    ...(options?.getModelTelemetry
+      ? {
+          getModelTelemetry: (id: string, req: DiagnosticCallOptions) => {
+            telemetryCalls.push(req);
+            return options.getModelTelemetry!(id, req);
           },
         }
       : {}),
@@ -71,7 +82,7 @@ function renderTab(
       </I18nProvider>,
     );
   });
-  return { container, calls, activityCalls };
+  return { container, calls, activityCalls, telemetryCalls };
 }
 
 function measuredActivityStats(
@@ -174,6 +185,67 @@ describe('ManagedUsageTab', () => {
         '[data-testid="token-usage-tool-time-unavailable"]',
       ),
     ).not.toBeNull();
+  });
+
+  it('fetches optional local model telemetry and forwards its usageHistory into the panel snapshot', async () => {
+    const getStatistics = vi.fn().mockResolvedValue(diagnosticStats);
+    const getModelTelemetry = vi.fn().mockResolvedValue({
+      schemaVersion: 1,
+      sessionId: 's1',
+      recordCount: 1,
+      truncated: false,
+      attempts: [],
+      timingSamplesByModel: {},
+      timingSamplesTruncated: false,
+      failuresByModel: {},
+      usageHistory: {
+        truncated: false,
+        minutes: [
+          {
+            startMs: 1_700_000_000_000,
+            requests: 1,
+            errors: 0,
+            durationMs: 100,
+            cacheInput: 0,
+            cached: 0,
+          },
+        ],
+        turns: [
+          {
+            turnId: 'turn-1',
+            startMs: 1_700_000_000_000,
+            requests: 1,
+            errors: 0,
+            slowestMs: 100,
+          },
+        ],
+      },
+    });
+    const { container, telemetryCalls } = renderTab(getStatistics, {
+      getModelTelemetry,
+    });
+    await act(async () => {});
+    expect(telemetryCalls).toEqual([{ clientId: 'client-a' }]);
+    expect(getModelTelemetry).toHaveBeenCalledWith('s1', {
+      clientId: 'client-a',
+    });
+    expect(container.textContent).toContain('Live history');
+  });
+
+  it('degrades to snapshot-only when local model telemetry rejects', async () => {
+    const getStatistics = vi.fn().mockResolvedValue(diagnosticStats);
+    const getModelTelemetry = vi
+      .fn()
+      .mockRejectedValue(new Error('local telemetry unavailable'));
+    const { container, telemetryCalls } = renderTab(getStatistics, {
+      getModelTelemetry,
+    });
+    await act(async () => {});
+    expect(telemetryCalls).toEqual([{ clientId: 'client-a' }]);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="token-usage-hero"]')?.textContent,
+    ).toContain('Total tokens');
   });
 
   it('shows unavailable for a foreign-session envelope', async () => {

@@ -173,4 +173,51 @@ describe('mountManagedLocalTelemetry', () => {
     expect(symRes.status).toBe(200);
     expect(symRes.body.recordCount).toBe(0);
   });
+
+  it('reports truncated telemetry when the session file exceeds the read record cap', async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'qwen-local-tel-cap-'));
+    dirs.push(dataDir);
+    const telemetryDir = resolveManagedLocalTelemetryDir(dataDir);
+    await mkdir(telemetryDir, { recursive: true });
+    const base = 1_700_000_040_000;
+    const lines = Array.from({ length: 1_001 }, (_, i) =>
+      JSON.stringify({
+        v: 1,
+        executionId: `exec-${i}`,
+        sessionId: 'sess-large',
+        source: 'main',
+        model: 'qwen3-coder-plus',
+        startedAt: base + i,
+        at: base + i + 1,
+        durationMs: 1,
+        outcome: 'success',
+        attempt: 1,
+        inputTokens: 100,
+        outputTokens: 10,
+        ttftMs: 1,
+        generationMs: 1,
+      }),
+    );
+    await writeFile(
+      path.join(telemetryDir, 'sess-large.jsonl'),
+      `${lines.join('\n')}\n`,
+    );
+
+    const app = express();
+    mountManagedLocalTelemetry(
+      app,
+      createBaseOptions({
+        dataDirectory: dataDir,
+        localOps: { startedAt: new Date().toISOString() },
+      }),
+    );
+    const res = await request(app).get(
+      '/managed/local/telemetry/sessions/sess-large',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body.recordCount).toBe(1_000);
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.timingSamplesTruncated).toBe(true);
+    expect(res.body.usageHistory.truncated).toBe(true);
+  });
 });

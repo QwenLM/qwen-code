@@ -10,11 +10,12 @@ import {
   createDaemonTelemetryRuntimeConfig,
   resolveDaemonLocalSessionTraceDir,
 } from './run-qwen-serve.js';
+import { MANAGED_LOCAL_TELEMETRY_DIR_ENV } from './managed-local-telemetry.js';
 
 describe('daemon local telemetry trace directory', () => {
   it('uses QWEN_MANAGED_LOCAL_TELEMETRY_DIR only for hosted-harness', () => {
     const env = {
-      QWEN_MANAGED_LOCAL_TELEMETRY_DIR: '  /tmp/qwen-telemetry  ',
+      [MANAGED_LOCAL_TELEMETRY_DIR_ENV]: '  /tmp/qwen-telemetry  ',
     };
     expect(resolveDaemonLocalSessionTraceDir('hosted-harness', env)).toBe(
       '/tmp/qwen-telemetry',
@@ -23,7 +24,7 @@ describe('daemon local telemetry trace directory', () => {
     expect(resolveDaemonLocalSessionTraceDir(undefined, env)).toBeUndefined();
     expect(
       resolveDaemonLocalSessionTraceDir('hosted-harness', {
-        QWEN_MANAGED_LOCAL_TELEMETRY_DIR: '   ',
+        [MANAGED_LOCAL_TELEMETRY_DIR_ENV]: '   ',
       }),
     ).toBeUndefined();
   });

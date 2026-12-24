@@ -481,7 +481,12 @@ describe('local-session-llm-exporter', () => {
       .trim()
       .split('\n')
       .filter(Boolean);
-    expect(lineFileLines.length).toBeLessThanOrEqual(5);
+    expect(lineFileLines).toHaveLength(3);
+    expect(
+      lineFileLines.map(
+        (line) => (JSON.parse(line) as { executionId: string }).executionId,
+      ),
+    ).toEqual(['exec-lines-8', 'exec-lines-9', 'exec-lines-10']);
     await lineProcessor.shutdown();
     await processor.shutdown();
   });

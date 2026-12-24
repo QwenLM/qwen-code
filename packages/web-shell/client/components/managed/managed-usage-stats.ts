@@ -1141,11 +1141,14 @@ export function managedDiagnosticStatsToPanelSnapshot(
     }
   }
 
+  const telemetryUsageHistoryRaw = usableModelTelemetry?.usageHistory;
   const telemetryUsageHistory =
-    usableModelTelemetry &&
-    (usableModelTelemetry.usageHistory.minutes.length > 0 ||
-      usableModelTelemetry.usageHistory.turns.length > 0)
-      ? usableModelTelemetry.usageHistory
+    telemetryUsageHistoryRaw &&
+    Array.isArray(telemetryUsageHistoryRaw.minutes) &&
+    Array.isArray(telemetryUsageHistoryRaw.turns) &&
+    (telemetryUsageHistoryRaw.minutes.length > 0 ||
+      telemetryUsageHistoryRaw.turns.length > 0)
+      ? telemetryUsageHistoryRaw
       : undefined;
 
   const telemetryCoversAllRequests =

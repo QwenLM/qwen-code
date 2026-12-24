@@ -327,11 +327,14 @@ export async function startTelemetrySdk(
           'Per-signal OTLP endpoints are only supported with HTTP protocol. ' +
           'Set otlpProtocol to "http" or provide a base otlpEndpoint for gRPC. ' +
           'Telemetry SDK startup was skipped because no supported gRPC endpoint was configured.';
-        diag.warn(warning);
-        debugLogger.warn(warning);
         if (!localSpanProcessor) {
+          diag.warn(warning);
+          debugLogger.warn(warning);
           return undefined;
         }
+        diag.debug(
+          'External OTLP export is skipped because no supported gRPC endpoint was configured; local session capture continues.',
+        );
       } else {
         // The gRPC chain (@grpc/grpc-js + protobufjs) loads only after the
         // endpoint check above — a misconfigured gRPC setup imports nothing.
@@ -351,6 +354,7 @@ export async function startTelemetrySdk(
     });
   }
   // If no exporter is configured for a signal, it is silently skipped.
+  const hasExternalSpanExporter = Boolean(spanExporter);
 
   // Build OTLP exporter URL prefixes once. Both HttpInstrumentation (which
   // patches Node's built-in `http`/`https` — used by the OTLP HTTP exporter)
@@ -464,7 +468,7 @@ export async function startTelemetrySdk(
   }
   const sampler = localSpanProcessor
     ? new LocalLlmRecordingSampler(
-        externalTelemetryEnabled
+        hasExternalSpanExporter
           ? createEnvConfiguredOtelSampler()
           : new AlwaysOffSampler(),
       )
@@ -491,7 +495,7 @@ export async function startTelemetrySdk(
     // fallback. An explicit empty array keeps metrics disabled when qwen-code
     // has no configured reader, before the start() env scrub can take effect.
     metricReaders: metricReader ? [metricReader] : [],
-    instrumentations: externalTelemetryEnabled
+    instrumentations: hasExternalSpanExporter
       ? [
           new HttpInstrumentation({
             // In-memory pull-mode local dispatch already runs through
@@ -593,7 +597,7 @@ export async function startTelemetrySdk(
   // path. The setter is a no-op-safe seam — until it runs, inbound
   // traceparent extraction yields no parent context, matching the
   // telemetry-off state.
-  if (externalTelemetryEnabled) {
+  if (hasExternalSpanExporter) {
     setDaemonFallbackPropagator(new W3CTraceContextPropagator());
   }
 

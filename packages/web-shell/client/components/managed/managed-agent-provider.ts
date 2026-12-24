@@ -25,6 +25,7 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import { isInternalPromptId as isInternalTelemetryPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -186,16 +187,7 @@ export interface ManagedModelTelemetryAttempt {
   readonly failureReason?: string;
 }
 
-export function isInternalTelemetryPromptId(
-  promptId: string | undefined,
-): boolean {
-  return (
-    promptId === 'prompt_suggestion' ||
-    promptId === 'forked_query' ||
-    promptId === 'speculation' ||
-    promptId?.startsWith('side-query:') === true
-  );
-}
+export { isInternalTelemetryPromptId };
 
 export interface ManagedSessionModelTelemetry {
   readonly schemaVersion: 1;
