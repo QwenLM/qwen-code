@@ -4148,6 +4148,33 @@ describe('ContentGenerationPipeline', () => {
       });
     });
 
+    it.each([
+      [{ enabled: false, summary: 'detailed' }, undefined, undefined],
+      [{ enabled: true }, undefined, 'high'],
+      [{ enabled: false }, 'max', 'max'],
+      [{ effort: 'low' }, 'max', 'max'],
+      [{ effort: 'low', summary: 'detailed' }, undefined, undefined],
+      [{ summary: 'detailed' }, undefined, 'high'],
+      [{ effort: '' }, undefined, 'high'],
+      [{ enabled: false }, 'mandatory', 'high'],
+    ] as const)(
+      'merges nested reasoning %j with %s',
+      async (nested, mode, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const mandatory = mode === 'mandatory';
+        const wire = await executeWithCapability(highMax('enable_thinking'), {
+          thinkingMandatory: mandatory,
+          reasoning: mode === 'max' ? { effort: mode } : undefined,
+          samplingParams: undefined,
+          extra_body: { reasoning: nested },
+        });
+        expectFields(wire, {
+          reasoning: mandatory ? undefined : nested,
+          reasoning_effort: expected,
+        });
+      },
+    );
+
     it('leaves nested reasoning for provider-owned wire paths', async () => {
       // `samplingParams` is the user's own wire shape and ships verbatim (the
       // contract `clampConfiguredReasoningEffort` keeps), so a tier the
