@@ -2333,6 +2333,13 @@ globalThis.fetch = async (url) => {
   // read: the predictable tmp default must not be trusted silently. (The
   // tarball list is valid here so that the run gets as far as the cache.)
   fs.rmSync(fetchLog, { force: true });
+  const npmLogBeforeUnnamed = fs.existsSync(npmLog)
+    ? fs.readFileSync(npmLog, 'utf8')
+    : '';
+  const ptyDirsBeforeUnnamed = fs
+    .readdirSync(os.tmpdir())
+    .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
+    .sort();
   const offlineNoCacheDir = {
     ...offlineBase,
     QWEN_DESKTOP_PTY_TARBALLS: stagedTarballs.join(path.delimiter),
@@ -2346,6 +2353,20 @@ globalThis.fetch = async (url) => {
   assert.match(
     offlineUnnamedCache.stderr,
     /set QWEN_DESKTOP_NODE_CACHE_DIR to a prepared cache instead of falling back/,
+  );
+  // The precondition fires before the PTY packages are installed: nothing
+  // reaches npm and no install directory is created.
+  assert.equal(
+    fs.existsSync(npmLog) ? fs.readFileSync(npmLog, 'utf8') : '',
+    npmLogBeforeUnnamed,
+    'the refused offline run must not install the PTY packages first',
+  );
+  assert.deepEqual(
+    fs
+      .readdirSync(os.tmpdir())
+      .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
+      .sort(),
+    ptyDirsBeforeUnnamed,
   );
 
   // Offline without the tarball list: the actionable count message, not a

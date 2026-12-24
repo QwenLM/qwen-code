@@ -183,6 +183,24 @@ try {
   fs.mkdirSync(libDir, { recursive: true });
   fs.writeFileSync(path.join(packageRoot, '.gitkeep'), '');
   fs.mkdirSync(binDir, { recursive: true });
+  // Offline, the cached checksum list is the only authority left, so the
+  // cache must be named explicitly before anything is staged, let alone a
+  // package installed: the predictable tmp default must not be trusted
+  // silently, and a sandboxed build must not pay for work the gate is about
+  // to refuse.
+  if (
+    process.env.QWEN_DESKTOP_OFFLINE === '1' &&
+    !process.env.QWEN_DESKTOP_NODE_CACHE_DIR
+  ) {
+    throw new Error(
+      'QWEN_DESKTOP_OFFLINE=1 trusts the cache as downloaded, so the cache ' +
+        'must be named explicitly: set QWEN_DESKTOP_NODE_CACHE_DIR to a ' +
+        `prepared cache instead of falling back to ${path.join(
+          os.tmpdir(),
+          'qwen-desktop-node-cache',
+        )}.`,
+    );
+  }
   copyDirectory(distDir, libDir);
   // --skip-build can reuse an npm-prepared dist with all POSIX architectures.
   // Desktop dependency scans must only encounter the selected target's library.
@@ -271,17 +289,6 @@ async function installNodeRuntime(destination, desktopTarget) {
   // list that does not name this archive aborts before the download instead
   // of failing afterwards and deleting the cached archive.
   const offlineMode = process.env.QWEN_DESKTOP_OFFLINE === '1';
-  // Offline, the cached checksum list is the only authority left, so a
-  // predictable shared default such as the tmp directory must not be
-  // trusted silently: whoever can write there could hand in a list and an
-  // archive of their own.
-  if (offlineMode && !process.env.QWEN_DESKTOP_NODE_CACHE_DIR) {
-    throw new Error(
-      'QWEN_DESKTOP_OFFLINE=1 trusts the cache as downloaded, so the cache ' +
-        'must be named explicitly: set QWEN_DESKTOP_NODE_CACHE_DIR to a ' +
-        `prepared cache instead of falling back to ${cacheRoot}.`,
-    );
-  }
   const temporaryRoot = fs.mkdtempSync(
     path.join(os.tmpdir(), 'qwen-desktop-node-'),
   );
