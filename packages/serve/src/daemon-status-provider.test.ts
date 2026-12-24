@@ -98,11 +98,14 @@ describe('ACP CLI entry preflight', () => {
     });
     const stat = vi.spyOn(fs, 'stat').mockRejectedValueOnce(error);
     try {
-      expect(await checkEntry(import.meta.filename)).toMatchObject({
+      const entry = await checkEntry(import.meta.filename);
+      expect(entry).toMatchObject({
         status: 'error',
         errorKind: 'missing_file',
         error: error.message,
+        detail: { path: import.meta.filename, source: 'QWEN_CLI_ENTRY' },
       });
+      expect(entry).not.toHaveProperty('hint');
     } finally {
       stat.mockRestore();
     }
