@@ -4105,6 +4105,7 @@ function ManagedSessionsContent({
                       interactive={interactive}
                       onConfirmReattach={confirmExternalReattach}
                       onRefreshRecovery={recovery.refresh}
+                      onReattachConfirmed={recovery.invalidateActions}
                       onFocusFallback={focusAfterExternalReattach}
                       className={`${shellStyles.footer} pb-2 max-sm:pb-0 [@media(max-height:520px)]:pb-0`}
                     />

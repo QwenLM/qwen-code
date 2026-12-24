@@ -21,6 +21,7 @@ export interface ManagedExternalReattachBannerProps {
     request: ConfirmExternalReattachRequest,
   ) => Promise<ManagedExternalReattachResult>;
   readonly onRefreshRecovery: () => Promise<void>;
+  readonly onReattachConfirmed?: () => void;
   readonly onFocusFallback?: () => void;
   readonly className?: string;
 }
@@ -36,6 +37,7 @@ export function ManagedExternalReattachBanner({
   interactive,
   onConfirmReattach,
   onRefreshRecovery,
+  onReattachConfirmed,
   onFocusFallback,
   className,
 }: ManagedExternalReattachBannerProps) {
@@ -43,9 +45,6 @@ export function ManagedExternalReattachBanner({
   const [dialogSessionId, setDialogSessionId] = useState<string | undefined>();
   const [successNotice, setSuccessNotice] = useState<
     SuccessNoticeState | undefined
-  >();
-  const [confirmedRecovery, setConfirmedRecovery] = useState<
-    { sessionId: string; recovery?: ManagedSessionRecovery } | undefined
   >();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const successCloseRef = useRef<HTMLButtonElement>(null);
@@ -60,14 +59,9 @@ export function ManagedExternalReattachBanner({
   }, [sessionId]);
 
   const dialogOpen = Boolean(sessionId && dialogSessionId === sessionId);
-  const actionSuppressed =
-    confirmedRecovery !== undefined &&
-    confirmedRecovery.sessionId === sessionId &&
-    confirmedRecovery.recovery === recovery;
   const canConfirmReattach = Boolean(
     sessionId &&
       onConfirmReattach &&
-      !actionSuppressed &&
       recovery?.actions?.confirmReattach === true,
   );
   useEffect(() => {
@@ -91,10 +85,10 @@ export function ManagedExternalReattachBanner({
     (result: ManagedExternalReattachResult) => {
       setDialogSessionId(undefined);
       setSuccessNotice({ sessionId: result.sessionId, state: result.state });
-      setConfirmedRecovery({ sessionId: result.sessionId, recovery });
+      onReattachConfirmed?.();
       void onRefreshRecovery();
     },
-    [onRefreshRecovery, recovery],
+    [onReattachConfirmed, onRefreshRecovery],
   );
 
   const handleConflictRefresh = useCallback(() => {

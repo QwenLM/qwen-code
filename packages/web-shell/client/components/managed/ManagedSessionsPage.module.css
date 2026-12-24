@@ -271,3 +271,24 @@
     min-height: 40px;
   }
 }
+
+@media (max-width: 640px), (max-height: 520px) {
+  :global([data-web-shell-external-reattach-success][data-slot='alert']) {
+    padding-block: 0.25rem;
+    padding-inline-end: 2rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  :global([data-web-shell-external-reattach-success])
+    :global([data-slot='alert-description']) {
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  :global([data-web-shell-external-reattach-success])
+    :global([data-slot='alert-action']) {
+    top: 0.25rem;
+    inset-inline-end: 0.25rem;
+  }
+}

@@ -8,6 +8,11 @@ import type {
 const RECOVERY_POLL_MS = 5_000;
 const RECOVERY_POLL_MAX_MS = 30_000;
 
+interface ActionAvailabilityBlock {
+  readonly summaryRevision: number;
+  readonly querySeq: number;
+}
+
 export function useManagedRecovery(
   provider: ManagedAgentProvider,
   clientId: string,
@@ -23,6 +28,10 @@ export function useManagedRecovery(
     error?: string;
   }>({ key });
   const [pending, setPending] = useState(false);
+  const [actionBlock, setActionBlock] = useState<
+    ActionAvailabilityBlock | undefined
+  >();
+  const actionBlockRef = useRef<ActionAvailabilityBlock | undefined>(undefined);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const refreshRef = useRef(refreshSummary);
   refreshRef.current = refreshSummary;
@@ -36,11 +45,35 @@ export function useManagedRecovery(
   });
   const summaryRef = useRef(summary);
   summaryRef.current = summary;
+  const summaryRevisionRef = useRef(0);
+  const lastSummaryRef = useRef<ManagedAgentSessionSummary | undefined>(
+    summary,
+  );
+  if (lastSummaryRef.current !== summary) {
+    lastSummaryRef.current = summary;
+    summaryRevisionRef.current += 1;
+  }
+  const querySeqRef = useRef(0);
+  const recoveryRevisionRef = useRef(0);
   // A held verdict keeps the gate of the read that produced it. Before any
   // read is trusted there is no held gate, so the summary's own gate applies.
   const trustedCanSendDefault = summary?.capabilities.canSend;
   const value = snapshot.key === key ? snapshot.value : undefined;
   currentValue.current = value;
+
+  const clearActionBlock = useCallback(() => {
+    if (!actionBlockRef.current) return;
+    actionBlockRef.current = undefined;
+    setActionBlock(undefined);
+  }, []);
+  const invalidateActions = useCallback(() => {
+    const block: ActionAvailabilityBlock = {
+      summaryRevision: summaryRevisionRef.current,
+      querySeq: querySeqRef.current,
+    };
+    actionBlockRef.current = block;
+    setActionBlock(block);
+  }, []);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -48,6 +81,8 @@ export function useManagedRecovery(
     stableReads.current = 0;
     suppressed.current = { count: 0 };
     trustedCanSend.current = undefined;
+    actionBlockRef.current = undefined;
+    setActionBlock(undefined);
     setPending(false);
     setSnapshot({ key });
     return () => abort.abort();
@@ -135,6 +170,12 @@ export function useManagedRecovery(
       value.reasonCode !== 'session_not_active');
   useEffect(() => {
     if (!summary) return;
+    if (
+      actionBlockRef.current &&
+      summaryRevisionRef.current > actionBlockRef.current.summaryRevision
+    ) {
+      clearActionBlock();
+    }
     const decision = accept(summary.recovery);
     if (decision.held) {
       setPending(true);
@@ -144,12 +185,15 @@ export function useManagedRecovery(
     setPending(false);
     trustedCanSend.current = summary.capabilities.canSend;
     publish(decision.value);
-  }, [accept, publish, publishHeld, summary]);
+  }, [accept, clearActionBlock, publish, publishHeld, summary]);
 
   const read = useCallback(async () => {
     const api = provider.recovery;
     const abort = lifetime.current;
     if (!api || !sessionId || !abort || abort.signal.aborted) return;
+    const querySeq = ++querySeqRef.current;
+    const startedSummaryRevision = summaryRevisionRef.current;
+    const startedRecoveryRevision = recoveryRevisionRef.current;
     try {
       const next = await api.query(sessionId, {
         clientId,
@@ -160,27 +204,47 @@ export function useManagedRecovery(
         await refreshRef.current();
         return;
       }
+      if (summaryRevisionRef.current !== startedSummaryRevision) return;
+      if (recoveryRevisionRef.current !== startedRecoveryRevision) return;
+      const block = actionBlockRef.current;
+      if (block && querySeq <= block.querySeq) return;
       const decision = accept(next);
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
+        recoveryRevisionRef.current += 1;
+        if (block) clearActionBlock();
         return;
       }
       setPending(false);
       const previous = publish(next);
+      recoveryRevisionRef.current += 1;
+      if (block) clearActionBlock();
       if (
         previous?.state !== next.state ||
         previous?.nextTurnAllowed !== next.nextTurnAllowed
       )
         await refreshRef.current();
     } catch (error) {
-      if (!abort.signal.aborted)
+      if (
+        !abort.signal.aborted &&
+        !(actionBlockRef.current && querySeq <= actionBlockRef.current.querySeq)
+      )
         setSnapshot((current) => ({
           ...(current.key === key ? current : { key }),
           error: String(error),
         }));
     }
-  }, [accept, publish, publishHeld, provider, clientId, sessionId, key]);
+  }, [
+    accept,
+    clearActionBlock,
+    publish,
+    publishHeld,
+    provider,
+    clientId,
+    sessionId,
+    key,
+  ]);
 
   useEffect(() => {
     if (!interactive || !provider.recovery || !pollRecovery) return;
@@ -228,17 +292,35 @@ export function useManagedRecovery(
     const abort = lifetime.current;
     if (!sessionId || !abort || abort.signal.aborted) return;
     const startingTurnId = summaryRef.current?.activeTurnId;
+    const startedSummaryRevision = summaryRevisionRef.current;
     const refreshedSummary = await Promise.resolve(refreshRef.current()).catch(
       () => undefined,
     );
     if (abort.signal.aborted || !api) return;
+    if (
+      summaryRevisionRef.current !== startedSummaryRevision &&
+      summaryRef.current !== refreshedSummary
+    )
+      return;
+    const querySeq = ++querySeqRef.current;
+    const querySummaryRevision = summaryRevisionRef.current;
+    const queryRecoveryRevision = recoveryRevisionRef.current;
     try {
       const next = await api.query(sessionId, {
         clientId,
         signal: abort.signal,
       });
       if (abort.signal.aborted) return;
-      const latestTurnId = summaryRef.current?.activeTurnId;
+      const block = actionBlockRef.current;
+      if (block && querySeq <= block.querySeq) return;
+      const latestSummary = summaryRef.current;
+      if (
+        summaryRevisionRef.current !== querySummaryRevision &&
+        latestSummary !== refreshedSummary
+      )
+        return;
+      if (recoveryRevisionRef.current !== queryRecoveryRevision) return;
+      const latestTurnId = latestSummary?.activeTurnId;
       const expectedTurnId =
         latestTurnId !== startingTurnId
           ? latestTurnId
@@ -250,10 +332,14 @@ export function useManagedRecovery(
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
+        recoveryRevisionRef.current += 1;
+        if (block) clearActionBlock();
         return;
       }
       setPending(false);
       publish(next);
+      recoveryRevisionRef.current += 1;
+      if (block) clearActionBlock();
       if (
         refreshedSummary &&
         (refreshedSummary.recovery?.state !== next.state ||
@@ -264,7 +350,15 @@ export function useManagedRecovery(
     } catch {
       // Preserve any freshly loaded summary verdict when the follow-up query fails.
     }
-  }, [accept, publish, publishHeld, provider, clientId, sessionId]);
+  }, [
+    accept,
+    clearActionBlock,
+    publish,
+    publishHeld,
+    provider,
+    clientId,
+    sessionId,
+  ]);
 
   const summaryVerdict = summary?.recovery;
   const valueDiffersFromSummary =
@@ -273,8 +367,15 @@ export function useManagedRecovery(
       value.state !== summaryVerdict.state ||
       value.reasonCode !== summaryVerdict.reasonCode ||
       value.turnId !== summaryVerdict.turnId);
+  const displayedValue =
+    value && actionBlock
+      ? {
+          ...value,
+          actions: { ...value.actions, confirmReattach: false },
+        }
+      : value;
   return {
-    value,
+    value: displayedValue,
     // While the hook holds a verdict the raw summary disagrees with, the send
     // gate must follow the verdict and the authorization from the read that
     // produced it, not a canSend recomputed from the distrusted miss.
@@ -284,5 +385,6 @@ export function useManagedRecovery(
         : undefined,
     error: snapshot.key === key ? snapshot.error : undefined,
     refresh,
+    invalidateActions,
   };
 }

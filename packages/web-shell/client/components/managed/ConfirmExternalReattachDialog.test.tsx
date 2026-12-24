@@ -478,6 +478,20 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
         '[data-web-shell-external-reattach-dialog]',
       ),
     ).toBeNull();
+    await renderBanner({
+      recovery: makeRecovery({
+        state: 'ready',
+        reasonCode: 'ready',
+        nextTurnAllowed: true,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+    });
     expect(
       host.querySelector('[data-web-shell-external-reattach-success]')
         ?.textContent,

@@ -74,16 +74,15 @@ async function installRecovery(
   }
   if (options.reattach) {
     summary.activeTurn!.status = 'completed';
-    summary.capabilities.canSend = true;
     summary.recovery = {
-      state: 'operator_required',
-      reasonCode: 'recovery_blocked',
+      state: 'ready',
+      reasonCode: 'ready',
       turnId: 't2',
-      nextTurnAllowed: false,
+      nextTurnAllowed: true,
       actions: {
         recheck: false,
         cancel: false,
-        continueInNewSession: true,
+        continueInNewSession: false,
         confirmReattach: true,
       },
     };
@@ -197,6 +196,32 @@ async function installRecovery(
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
     if (path.endsWith('/session-recovery/query'))
       return route.fulfill({ json: summary.recovery });
+    if (path.endsWith('/session-recovery/confirm-reattach')) {
+      writes.push({ path, body });
+      summary.recovery = {
+        state: 'ready',
+        reasonCode: 'ready',
+        turnId: 't2',
+        nextTurnAllowed: true,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+          confirmReattach: false,
+        },
+      };
+      return route.fulfill({
+        status: 200,
+        json: {
+          operationId: 'reattach-op',
+          sessionId: 'source',
+          workspaceId: 'ws-a',
+          clearedBindingIds: ['binding-1'],
+          state: 'reattached',
+          replayed: false,
+        },
+      });
+    }
     if (path.endsWith('/turns/cancel')) {
       writes.push({ path, body });
       summary.activeTurn!.status = 'cancelling';
@@ -312,6 +337,45 @@ test('reattach banner keeps the composer send button reachable on short viewport
   await expect(submit).toBeInViewport({ ratio: 1 });
   await submit.click({ trial: true });
   expect(scenario.errors).toEqual([]);
+});
+
+test.describe('reattach on a short touch viewport', () => {
+  test.use({
+    viewport: { width: 568, height: 320 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the touch textarea send button reachable after confirmation success @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, { reattach: true });
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await expect(textarea).toBeVisible();
+    await textarea.fill('Message after confirmed recovery');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+    expect(
+      scenario.writes.some((write) =>
+        write.path.endsWith('/session-recovery/confirm-reattach'),
+      ),
+    ).toBe(true);
+    expect(scenario.errors).toEqual([]);
+  });
 });
 
 test('refresh tracks the original cancel operation until cancellation is confirmed @smoke', async ({

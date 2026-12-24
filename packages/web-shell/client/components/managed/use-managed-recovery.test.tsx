@@ -414,4 +414,153 @@ describe('useManagedRecovery', () => {
 
     expect(current.value).toBeUndefined();
   });
+
+  it('discards a same-turn refresh query after the summary withdraws confirmReattach', async () => {
+    const readyWithReattach: ManagedSessionRecovery = {
+      ...ready,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: true,
+      },
+    };
+    summary.recovery = readyWithReattach;
+    summary.capabilities = { canSend: true, canCancel: false };
+    let resolveQuery!: (value: ManagedSessionRecovery) => void;
+    vi.mocked(provider.recovery!.query).mockReturnValue(
+      new Promise<ManagedSessionRecovery>((resolve) => {
+        resolveQuery = resolve;
+      }),
+    );
+    const t1Summary = summary;
+    refresh.mockResolvedValueOnce(t1Summary);
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+
+    let pendingRefresh!: Promise<void>;
+    await act(async () => {
+      pendingRefresh = current.refresh();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    summary = {
+      ...summary,
+      recovery: {
+        ...readyWithReattach,
+        actions: { ...readyWithReattach.actions, confirmReattach: false },
+      },
+    };
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(false);
+
+    await act(async () => {
+      resolveQuery(readyWithReattach);
+      await pendingRefresh;
+    });
+    expect(current.value?.actions.confirmReattach).toBe(false);
+  });
+
+  it('ignores an older refresh result after a newer recovery result was published', async () => {
+    const readyWithReattach: ManagedSessionRecovery = {
+      ...ready,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: true,
+      },
+    };
+    summary.recovery = ready;
+    summary.capabilities = { canSend: true, canCancel: false };
+    let resolveFirst!: (value: ManagedSessionRecovery) => void;
+    let resolveSecond!: (value: ManagedSessionRecovery) => void;
+    vi.mocked(provider.recovery!.query)
+      .mockReturnValueOnce(
+        new Promise<ManagedSessionRecovery>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<ManagedSessionRecovery>((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+    await render();
+
+    let first!: Promise<void>;
+    let second!: Promise<void>;
+    await act(async () => {
+      first = current.refresh();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      second = current.refresh();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSecond({
+        ...ready,
+        actions: { ...ready.actions, confirmReattach: false },
+      });
+      await second;
+    });
+    expect(current.value?.actions.confirmReattach).toBe(false);
+
+    await act(async () => {
+      resolveFirst(readyWithReattach);
+      await first;
+    });
+    expect(current.value?.actions.confirmReattach).toBe(false);
+  });
+
+  it('keeps confirmation invalidated after success until a newer read offers it', async () => {
+    const readyWithReattach: ManagedSessionRecovery = {
+      ...ready,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: true,
+      },
+    };
+    summary.recovery = readyWithReattach;
+    summary.capabilities = { canSend: true, canCancel: false };
+    await render();
+
+    summary = {
+      ...summary,
+      recovery: {
+        ...readyWithReattach,
+        actions: { ...readyWithReattach.actions },
+      },
+    };
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+
+    await act(async () => {
+      current.invalidateActions();
+    });
+    expect(current.value?.actions.confirmReattach).toBe(false);
+
+    vi.mocked(provider.recovery!.query).mockRejectedValue(new Error('503'));
+    await act(async () => {
+      await current.refresh();
+    });
+    expect(current.value?.actions.confirmReattach).toBe(false);
+
+    summary = {
+      ...summary,
+      recovery: {
+        ...readyWithReattach,
+        actions: { ...readyWithReattach.actions, confirmReattach: true },
+      },
+    };
+    await render();
+    expect(current.value?.actions.confirmReattach).toBe(true);
+  });
 });

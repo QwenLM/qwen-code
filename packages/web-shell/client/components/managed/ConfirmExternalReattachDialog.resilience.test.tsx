@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -32,6 +32,50 @@ function makeRecovery(
   };
 }
 
+interface InvalidatingBannerProps {
+  readonly recovery?: ManagedSessionRecovery;
+  readonly onConfirmReattach?: (
+    request: ConfirmExternalReattachRequest,
+  ) => Promise<ManagedExternalReattachResult>;
+  readonly onRefreshRecovery: () => Promise<void>;
+  readonly onFocusFallback?: () => void;
+  readonly onReattachConfirmed?: () => void;
+}
+
+function InvalidatingBanner({
+  recovery,
+  onConfirmReattach,
+  onRefreshRecovery,
+  onFocusFallback,
+  onReattachConfirmed,
+}: InvalidatingBannerProps) {
+  const [effective, setEffective] = useState(recovery);
+  useEffect(() => {
+    setEffective(recovery);
+  }, [recovery]);
+  return (
+    <ManagedExternalReattachBanner
+      sessionId="sess-1"
+      recovery={effective}
+      interactive={true}
+      onConfirmReattach={onConfirmReattach}
+      onRefreshRecovery={onRefreshRecovery}
+      onReattachConfirmed={() => {
+        setEffective((current) =>
+          current
+            ? {
+                ...current,
+                actions: { ...current.actions, confirmReattach: false },
+              }
+            : current,
+        );
+        onReattachConfirmed?.();
+      }}
+      onFocusFallback={onFocusFallback}
+    />
+  );
+}
+
 describe('ManagedExternalReattachBanner resilience', () => {
   let host: HTMLDivElement;
   let portalContainer: HTMLDivElement;
@@ -62,6 +106,7 @@ describe('ManagedExternalReattachBanner resilience', () => {
     ) => Promise<ManagedExternalReattachResult>;
     onRefreshRecovery?: () => Promise<void>;
     onFocusFallback?: () => void;
+    onReattachConfirmed?: () => void;
   }) {
     const onRefreshRecovery =
       props.onRefreshRecovery ??
@@ -70,13 +115,12 @@ describe('ManagedExternalReattachBanner resilience', () => {
       root.render(
         <I18nProvider language="en">
           <WebShellPortalRootContext.Provider value={portalContainer}>
-            <ManagedExternalReattachBanner
-              sessionId="sess-1"
+            <InvalidatingBanner
               recovery={props.recovery}
-              interactive={true}
               onConfirmReattach={props.onConfirmReattach}
               onRefreshRecovery={onRefreshRecovery}
               onFocusFallback={props.onFocusFallback}
+              onReattachConfirmed={props.onReattachConfirmed}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
@@ -95,11 +139,13 @@ describe('ManagedExternalReattachBanner resilience', () => {
       replayed: false,
     });
     const onRefreshRecovery = vi.fn(() => new Promise<void>(() => undefined));
+    const onReattachConfirmed = vi.fn();
     const staleRecovery = makeRecovery();
     await renderBanner({
       recovery: staleRecovery,
       onConfirmReattach,
       onRefreshRecovery,
+      onReattachConfirmed,
     });
 
     await act(async () => {
@@ -117,6 +163,7 @@ describe('ManagedExternalReattachBanner resilience', () => {
         .click();
     });
 
+    expect(onReattachConfirmed).toHaveBeenCalledTimes(1);
     expect(
       host.querySelector('[data-web-shell-external-reattach-success]'),
     ).not.toBeNull();
