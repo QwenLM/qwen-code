@@ -1516,15 +1516,41 @@ function extractCallbackHeaderParams(line: string): string[] | null {
   return null;
 }
 
+function isInsideAssertionCall(prefix: string): boolean {
+  let parenDepth = 0;
+  for (let i = prefix.length - 1; i >= 0; i--) {
+    const ch = prefix[i];
+    if (ch === ')') {
+      parenDepth++;
+    } else if (ch === '(') {
+      if (parenDepth > 0) {
+        parenDepth--;
+      } else if (
+        /\b(?:expect|assert)(?:\.[A-Za-z_$][\w$]*)*\s*$/.test(
+          prefix.slice(0, i),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function hasNamedContextSkipAccess(
   names: Iterable<string>,
   line: string,
 ): boolean {
   for (const name of names) {
     const re = new RegExp(
-      `(?:^|[;{}]|=>)\\s*(?:(?:return|await)\\s+)?${escapeRegExp(name)}\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
+      `(?<![\\w$.])(${escapeRegExp(name)})\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
+      'g',
     );
-    if (re.test(line)) return true;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(line))) {
+      if (!isInsideAssertionCall(line.slice(0, m.index))) return true;
+      re.lastIndex = m.index + 1;
+    }
   }
   return false;
 }
@@ -1624,12 +1650,12 @@ function extractOpenFunctionVar(line: string): string | null {
     );
   if (decl) return decl[1]!;
   const fnExpr =
-    /(?:^|[;{}])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*(?:async\s+)?function\b[^{}]*\{\s*$/.exec(
+    /(?:^|[;{}]|\bexport\s+(?:default\s+)?)\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*(?:async\s+)?function\b[^{}]*\{\s*$/.exec(
       line,
     );
   if (fnExpr) return fnExpr[1]!;
   const arrow =
-    /(?:^|[;{}])\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*(?:async\s+)?(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?=>\s*\{\s*$/.exec(
+    /(?:^|[;{}]|\bexport\s+(?:default\s+)?)\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?\s*=\s*(?:async\s+)?(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=;{}]*)?=>\s*\{\s*$/.exec(
       line,
     );
   return arrow?.[1] ?? null;
@@ -1730,7 +1756,7 @@ function findOptionObjectOpen(
     };
   }
   const arrowParen =
-    /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\(\s*\{/.exec(
+    /^\s*(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\(\s*\{/.exec(
       line,
     );
   if (arrowParen) {
@@ -2243,12 +2269,51 @@ function clearCastAliasState(state: CastAliasState): void {
   state.scopeDepth = 0;
 }
 
+function applySingleLineParameterShadows(
+  state: CastAliasState,
+  sanitized: string,
+): Array<{ name: string; depth: number }> {
+  if (/\{\s*$/.test(sanitized.trimEnd())) return [];
+  const saved: Array<{ name: string; depth: number }> = [];
+  for (const name of extractFunctionParameterNames(sanitized)) {
+    if (!state.taintedVars.has(name)) continue;
+    saved.push({ name, depth: state.taintDepths.get(name) ?? 0 });
+    removeTaintedVar(state, name);
+  }
+  return saved;
+}
+
+function restoreSingleLineParameterShadows(
+  state: CastAliasState,
+  saved: Array<{ name: string; depth: number }>,
+): void {
+  for (const { name, depth } of saved) {
+    if (!state.taintedVars.has(name)) {
+      state.taintedVars.add(name);
+      state.taintDepths.set(name, depth);
+    }
+  }
+}
+
 function trackCastAlias(
   state: CastAliasState,
   sanitized: string,
   isAdded: boolean,
 ): boolean {
   clearTaintedCastTargets(state, sanitized);
+  const shadows = applySingleLineParameterShadows(state, sanitized);
+  try {
+    return trackCastAliasAfterClear(state, sanitized, isAdded);
+  } finally {
+    restoreSingleLineParameterShadows(state, shadows);
+  }
+}
+
+function trackCastAliasAfterClear(
+  state: CastAliasState,
+  sanitized: string,
+  isAdded: boolean,
+): boolean {
   if (state.active) {
     if (
       /(?:^|[;{}])\s*(?:const|let|var|function|class|import|export)\b/.test(
@@ -2380,6 +2445,15 @@ interface TestCallOptionTracker {
   isEachDataTable: boolean;
   optionText: string;
   optionAddedByChar: boolean[];
+}
+
+function hasOpenTestCallArgumentPhase(stack: TestCallOptionTracker[]): boolean {
+  return stack.some(
+    (frame) =>
+      !frame.isEachDataTable &&
+      frame.parenDepth === 1 &&
+      frame.braceDepth === 0,
+  );
 }
 
 /**
@@ -2738,10 +2812,10 @@ function detectJsTestSkipsInSource(
           });
         }
       } else {
-        const param =
-          /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*,?\s*(?::[^,]*)?$/.exec(
-            sanitized,
-          );
+        const paramLine = sanitized.trim().replace(/,$/, '').trimEnd();
+        const param = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)(?:\s*[:=]|$)/.exec(
+          paramLine,
+        );
         if (param?.[1]) pendingCallbackParamNames.push(param[1]);
         if (sanitized.includes(';')) {
           pendingCallbackParamList = false;
@@ -2811,7 +2885,11 @@ function detectJsTestSkipsInSource(
     if (isAdded && lineHasTruthyOptionProperty(sanitized)) {
       if (activeOptionFrame?.owner) {
         pendingOptionVars.add(activeOptionFrame.owner);
-      } else if (!pendingParenObject && isBareOptionPropertyLine(sanitized)) {
+      } else if (
+        !pendingParenObject &&
+        jsBraceDepth === 0 &&
+        isBareOptionPropertyLine(sanitized)
+      ) {
         bareOptionPropertyHit = true;
       }
     }
@@ -2836,7 +2914,7 @@ function detectJsTestSkipsInSource(
     const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
     if (
       pendingOptionVars.size > 0 &&
-      (jsCallState.callStack.length > 0 ||
+      (hasOpenTestCallArgumentPhase(jsCallState.callStack) ||
         /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
           sanitized,
         ))
@@ -2965,6 +3043,13 @@ function detectJsTestSkipsInSource(
     pendingOpenAssignVar = extractOpenAssignmentVar(sanitized);
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
+    }
+    if (
+      pendingCallbackCall &&
+      !pendingCallbackParamList &&
+      jsCallState.callStack.length === 0
+    ) {
+      pendingCallbackCall = false;
     }
     if (isAdded) {
       const destructuringParam =
@@ -3265,10 +3350,10 @@ export function detectAddedTestSkips(
             });
           }
         } else {
-          const param =
-            /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*,?\s*(?::[^,]*)?$/.exec(
-              sanitized,
-            );
+          const paramLine = sanitized.trim().replace(/,$/, '').trimEnd();
+          const param = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)(?:\s*[:=]|$)/.exec(
+            paramLine,
+          );
           if (param?.[1]) pendingCallbackParamNames.push(param[1]);
           if (sanitized.includes(';')) {
             pendingCallbackParamList = false;
@@ -3338,7 +3423,11 @@ export function detectAddedTestSkips(
       if (isAdded && lineHasTruthyOptionProperty(sanitized)) {
         if (activeOptionFrame?.owner) {
           pendingOptionVars.add(activeOptionFrame.owner);
-        } else if (!pendingParenObject && isBareOptionPropertyLine(sanitized)) {
+        } else if (
+          !pendingParenObject &&
+          jsBraceDepth === 0 &&
+          isBareOptionPropertyLine(sanitized)
+        ) {
           bareOptionPropertyHit = true;
         }
       }
@@ -3362,7 +3451,7 @@ export function detectAddedTestSkips(
       const shorthandExprLine = isAdded && shorthandAnalysis.immediate;
       if (
         pendingOptionVars.size > 0 &&
-        (jsCallState.callStack.length > 0 ||
+        (hasOpenTestCallArgumentPhase(jsCallState.callStack) ||
           /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.test(
             sanitized,
           ))
@@ -3491,6 +3580,13 @@ export function detectAddedTestSkips(
       pendingOpenAssignVar = extractOpenAssignmentVar(sanitized);
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
+      }
+      if (
+        pendingCallbackCall &&
+        !pendingCallbackParamList &&
+        jsCallState.callStack.length === 0
+      ) {
+        pendingCallbackCall = false;
       }
     }
     if (isAdded) {
