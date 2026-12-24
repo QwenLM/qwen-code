@@ -264,7 +264,11 @@ export interface SettingsFile {
 }
 
 const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
-const REMOVED_EXPERIMENTAL_SETTINGS = ['unifiedAgentLoop', 'eventBusAgentLoop'];
+const REMOVED_EXPERIMENTAL_SETTINGS = {
+  unifiedAgentLoop: 'the agent loop can no longer be switched',
+  eventBusAgentLoop: 'the agent loop can no longer be switched',
+  todoStopGuard: 'the Todo Stop Guard no longer exists',
+};
 
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
@@ -318,10 +322,10 @@ function getSettingsFileKeyWarnings(
   }
 
   const experimental = settings['experimental'];
-  for (const key of REMOVED_EXPERIMENTAL_SETTINGS) {
+  for (const [key, reason] of Object.entries(REMOVED_EXPERIMENTAL_SETTINGS)) {
     if (isPlainObject(experimental) && experimental[key] !== undefined) {
       warnings.push(
-        `Warning: Setting 'experimental.${key}' was removed (the agent loop can no longer be switched) and will be ignored in ${settingsFilePath}.`,
+        `Warning: Setting 'experimental.${key}' was removed (${reason}) and will be ignored in ${settingsFilePath}.`,
       );
     }
   }
