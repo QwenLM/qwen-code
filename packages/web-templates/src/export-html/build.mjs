@@ -953,11 +953,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
 // Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
 // margins.
-// After merging main 6e275ac00803, the shared transcript dictionary (team,
-// inbox, and recovery copy merged since 11eadfbdee22) measures 2,183,888
-// injected JS bytes on CI Node 22.23.2 (2,183,993 locally on Node 26.12.1).
+// Mid-turn chart collapse exemption (#22330) merged with main 920db07830b6
+// measures 2,184,185 injected JS bytes on Node 24.24.0 (component CSS
+// 2,045,300); main alone measures 2,183,888, so the exemption adds 297. Its
+// fence scanner is guarded out of the transcript entry: the exported document
+// renders with renderMode="document", where charts are disabled and neither
+// collapse nor chat-noise filtering runs, so the scanner could never fire.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_183_888;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_185;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
