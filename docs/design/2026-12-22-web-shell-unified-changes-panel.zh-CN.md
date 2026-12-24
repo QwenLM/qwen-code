@@ -128,9 +128,10 @@ Web Shell 会话右侧面板在 `+` 菜单和空态卡片中并排暴露了两�
     时合并，切换会话后会重新请求；临时失败保留重试状态，历史返回后展开保存的
     文件。仅启用 `changeOverview` 的宿主不依赖 Turn 恢复成功即可打开 Git 视图。
   - 旧版未写 `initialScope` 的 `review` 页签在准备阶段保留“未指定”信息，由去重
-    确定默认范围且不覆盖已保存的显式范围：带轮次标识的旧 `review` 即使不在活动
-    页签也默认 `Turn`；活动 `change_overview` 合并后在历史加载完成时仍保持
-    `Uncommitted`（恢复出的 `Turn` 仍可手动切换）。
+    确定默认范围且不覆盖已保存的显式范围：带轮次标识的旧 `review`（含保留各自
+    ID 的嵌套 `review:<session>:<turn>` 页签）即使不在活动页签也默认 `Turn`；
+    活动 `change_overview` 合并后在历史加载完成时仍保持 `Uncommitted`（恢复出的
+    `Turn` 仍可手动切换）。
 - 在新建会话空白页（尚无 `sessionId`）打开统一 `review` 页签后，首条消息创建
   会话时，reconciliation effect 自动把 `sourceSessionId` 写入该页签，使其无需
   重开即可加载 worktree 与绑定 PR 范围。

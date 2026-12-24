@@ -160,7 +160,8 @@ Fallback and chrome rules:
     `Uncommitted` without depending on Turn restoration.
   - A legacy `review` tab without `initialScope` keeps that unspecified state
     through preparation; deduplication resolves the default without overriding
-    saved explicit scopes. A legacy tab with turn identity defaults to `Turn`
+    saved explicit scopes. A legacy tab with turn identity — including nested
+    `review:<session>:<turn>` tabs that keep their own IDs — defaults to `Turn`
     even when another tab is active, while active `change_overview` stays on
     `Uncommitted` even after Turn history finishes loading (the recovered Turn
     remains manually selectable).

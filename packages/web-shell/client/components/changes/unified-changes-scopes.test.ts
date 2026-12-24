@@ -333,6 +333,33 @@ describe('persisted Changes tab migration and deduplication', () => {
     }
   });
 
+  it('defaults a legacy nested review tab to Turn without merging its ID', () => {
+    const nestedReview = {
+      id: 'review:side:turn-1',
+      kind: 'review',
+      sourceTurnId: 'turn-1',
+      sourceToolCallIds: ['tc-nested'],
+      selectedPath: 'src/app.ts',
+    };
+    const explicitNested = {
+      id: 'review:side:turn-2',
+      kind: 'review',
+      sourceTurnId: 'turn-2',
+      initialScope: 'uncommitted',
+    };
+    const result = dedupeRestoredChangesTabs(
+      [nestedReview, explicitNested],
+      'review:side:turn-1',
+    );
+    expect(result.activeTabId).toBe('review:side:turn-1');
+    expect(result.tabs).toHaveLength(2);
+    expect(result.tabs[0]).toEqual({
+      ...nestedReview,
+      initialScope: 'turn',
+    });
+    expect(result.tabs[1]).toEqual(explicitNested);
+  });
+
   it('preserves legacy unspecified scope and selectedPath while loading history', () => {
     const prepared = prepareRestoredReviewTab({
       tab: {

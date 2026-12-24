@@ -399,7 +399,14 @@ export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
 
   for (const tab of tabs) {
     if (tab.id !== 'review') {
-      result.push(tab);
+      const hasTurn = Boolean(
+        tab.sourceTurnId || tab.sourceToolCallIds?.length,
+      );
+      result.push(
+        tab.kind === 'review' && hasTurn && !tab.initialScope
+          ? { ...tab, initialScope: 'turn' }
+          : tab,
+      );
       continue;
     }
     if (reviewIndex === -1) {
