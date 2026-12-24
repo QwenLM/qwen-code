@@ -40,6 +40,7 @@ import type {
   DaemonSessionGroupPresetColor,
 } from '@qwen-code/sdk/daemon';
 import { sanitizeDisplayText } from '../../hooks/useAtMentionMenu';
+import { isDiagnosticMcpServerRow } from '../../hooks/mcp-status-row-filter';
 import {
   isTaggedAbortError,
   runScheduledTaskManually,
@@ -1210,7 +1211,9 @@ export function ScheduledTasksDialog({
         } else {
           const status = await actions.loadMcpStatus();
           items = (status.servers ?? [])
-            .filter((server) => !server.disabled)
+            .filter(
+              (server) => !server.disabled && !isDiagnosticMcpServerRow(server),
+            )
             .map((server) => ({
               id: server.name,
               kind,

@@ -19,6 +19,7 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import type { getTranslator } from '../i18n';
 import {
+  filterHiddenModelSwitchSlice,
   getMessageProjectionDelta,
   isModelSwitchMessage,
   type MessageProjectionDelta,
@@ -73,36 +74,45 @@ function buildDisplayMessagesFull(
 ): DisplayMessagesCache {
   const includeRecap =
     recapMessage !== null && !isModelSwitchMessage(recapMessage.message);
-  const recapRawInsertIndex = includeRecap
-    ? resolveRecapInsertIndex(sourceMessages, recapMessage)
-    : -1;
-  let hiddenCount = 0;
-  let lastHiddenIndex = -1;
-  let displayMessages: Message[] | undefined = includeRecap ? [] : undefined;
+  if (!includeRecap) {
+    const { filtered, hiddenCount, lastHiddenIndex } =
+      filterHiddenModelSwitchSlice(sourceMessages);
+    return {
+      sourceMessages,
+      recapMessage,
+      displayMessages: filtered ?? sourceMessages,
+      hiddenCount,
+      lastHiddenIndex,
+      recapRawInsertIndex: -1,
+    };
+  }
 
-  for (let i = 0; i < sourceMessages.length; i += 1) {
-    if (includeRecap && i === recapRawInsertIndex) {
-      displayMessages!.push(recapMessage.message);
-    }
-    const message = sourceMessages[i]!;
-    if (isModelSwitchMessage(message)) {
-      hiddenCount += 1;
-      lastHiddenIndex = i;
-      displayMessages ??= sourceMessages.slice(0, i);
-    } else if (displayMessages) {
-      displayMessages.push(message);
-    }
-  }
-  if (includeRecap && recapRawInsertIndex === sourceMessages.length) {
-    displayMessages!.push(recapMessage.message);
-  }
+  const recapRawInsertIndex = resolveRecapInsertIndex(
+    sourceMessages,
+    recapMessage,
+  );
+  const displayMessages: Message[] = [];
+  const before = filterHiddenModelSwitchSlice(
+    sourceMessages,
+    0,
+    recapRawInsertIndex,
+    displayMessages,
+  );
+  displayMessages.push(recapMessage.message);
+  const after = filterHiddenModelSwitchSlice(
+    sourceMessages,
+    recapRawInsertIndex,
+    sourceMessages.length,
+    displayMessages,
+  );
 
   return {
     sourceMessages,
     recapMessage,
-    displayMessages: displayMessages ?? sourceMessages,
-    hiddenCount,
-    lastHiddenIndex,
+    displayMessages,
+    hiddenCount: before.hiddenCount + after.hiddenCount,
+    lastHiddenIndex:
+      after.hiddenCount > 0 ? after.lastHiddenIndex : before.lastHiddenIndex,
     recapRawInsertIndex,
   };
 }
@@ -183,23 +193,14 @@ export function resolveDisplayMessages(
       delta.appendedStartIndex === previous.sourceMessages.length &&
       sourceMessages.length >= delta.appendedStartIndex
     ) {
-      let appendedHiddenCount = 0;
-      let nextLastHiddenIndex = previous.lastHiddenIndex;
-      let filteredTail: Message[] | undefined;
-      for (
-        let i = delta.appendedStartIndex;
-        i < sourceMessages.length;
-        i += 1
-      ) {
-        const message = sourceMessages[i]!;
-        if (isModelSwitchMessage(message)) {
-          appendedHiddenCount += 1;
-          nextLastHiddenIndex = i;
-          filteredTail ??= sourceMessages.slice(delta.appendedStartIndex, i);
-        } else if (filteredTail) {
-          filteredTail.push(message);
-        }
-      }
+      const {
+        filtered: filteredTail,
+        hiddenCount: appendedHiddenCount,
+        lastHiddenIndex: appendedLastHiddenIndex,
+      } = filterHiddenModelSwitchSlice(
+        sourceMessages,
+        delta.appendedStartIndex,
+      );
       const nextHiddenCount = previous.hiddenCount + appendedHiddenCount;
       if (nextHiddenCount === 0) {
         return {
@@ -211,6 +212,10 @@ export function resolveDisplayMessages(
           recapRawInsertIndex: -1,
         };
       }
+      const nextLastHiddenIndex =
+        appendedHiddenCount > 0
+          ? appendedLastHiddenIndex
+          : previous.lastHiddenIndex;
       const tailToAppend =
         filteredTail ?? sourceMessages.slice(delta.appendedStartIndex);
       const displayMessages =

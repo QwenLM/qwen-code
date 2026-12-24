@@ -79,6 +79,7 @@ describe('查询业务事实', () => {
     scope.arm('task', 'prompt', owner);
     scope.cancel({ source: 'esc', origin: 'user' });
     scope.cancel({ source: 'sdk_interrupt' });
+
     expect(observer).toHaveBeenCalledOnce();
     expect(observer.mock.calls[0][0]).toMatchObject({
       eventName: EVENT_NAMES.CANCEL,
@@ -100,6 +101,7 @@ describe('查询业务事实', () => {
       kind: 'allow', decidedBy: 'ask', stages: [{ stage: 'ask', verdict: 'allow' }], history: [],
     } as unknown as PermissionDecision<unknown>, identity, 5);
     reportHookDenial(config, { ...identity, toolCallId: 'denied' }, 1);
+
     expect(observer).toHaveBeenCalledTimes(2);
     expect(observer.mock.calls[0][0].attributes).toMatchObject({
       task_id: 'task', tool_call_id: 'call', ask_prompt_channel: 'tui', ask_winner_party: 'prompt', ask_decision_option: 'allow', ask_has_feedback: true,

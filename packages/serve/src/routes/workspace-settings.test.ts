@@ -1040,7 +1040,33 @@ describe('POST /workspace/settings', () => {
     },
   );
 
-  it('serves general.outputLanguage read-only for host display', async () => {
+  it('accepts a workspace output language and rejects multiline instructions', async () => {
+    const { app, persistSetting, setUserLanguage } = makeApp();
+    const write = (value: string) =>
+      request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'general.outputLanguage',
+        value,
+      });
+    expect((await write('French\nextra')).status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect((await write('zh')).status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      expect.any(String),
+      SettingScope.Workspace,
+      'general.outputLanguage',
+      'Chinese',
+    );
+    expect(setUserLanguage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: 'workspace',
+        syncOutputLanguage: true,
+        outputOnly: true,
+      }),
+    );
+  });
+
+  it('keeps user output language writes on the language command', async () => {
     const { app, persistSetting } = makeApp({
       userSettings: { general: { outputLanguage: '中文' } },
     });
@@ -1064,8 +1090,7 @@ describe('POST /workspace/settings', () => {
       ),
     ).not.toContain('zh');
 
-    // Persisting this key alone would leave output-language.md and running
-    // sessions stale, so the language command stays the only write path.
+    // The generic route only manages the project rule.
     const write = await request(app).post('/workspace/settings').send({
       scope: 'user',
       key: 'general.outputLanguage',

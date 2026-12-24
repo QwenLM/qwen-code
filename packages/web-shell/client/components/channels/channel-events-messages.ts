@@ -67,6 +67,8 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
       `budget ${v?.remaining ?? 0} remaining, reserve ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `Open ${v?.target ?? ''} on GitHub`,
     'channelEvents.openSession': 'Open session',
+    'channelEvents.copySenderId': 'Copy sender ID',
+    'channelEvents.senderIdCopied': 'Sender ID copied',
   };
 export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
   {
@@ -119,6 +121,8 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
       `予算 ${v?.remaining ?? 0} 残り、予備 ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `開く ${v?.target ?? ''} 件 (GitHub)`,
     'channelEvents.openSession': 'セッションを開く',
+    'channelEvents.copySenderId': '送信者 ID をコピー',
+    'channelEvents.senderIdCopied': '送信者 ID をコピーしました',
   };
 
 export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
@@ -167,6 +171,8 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
       `预算剩余 ${v?.remaining ?? 0}，预留 ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `在 GitHub 上打开 ${v?.target ?? ''}`,
     'channelEvents.openSession': '打开会话',
+    'channelEvents.copySenderId': '复制发信人 ID',
+    'channelEvents.senderIdCopied': '已复制发信人 ID',
   };
 
 export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
@@ -221,4 +227,6 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
       `бюджет: осталось ${v?.remaining ?? 0}, резерв ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `Открыть ${v?.target ?? ''} на GitHub`,
     'channelEvents.openSession': 'Открыть сессию',
+    'channelEvents.copySenderId': 'Скопировать ID отправителя',
+    'channelEvents.senderIdCopied': 'ID отправителя скопирован',
   };

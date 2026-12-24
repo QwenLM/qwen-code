@@ -18,6 +18,7 @@ import {
   extractRuleFrontmatterMetadata,
   getUserModelDecisionRuleEntries,
   getEnvironmentModelDecisionRuleEntries,
+  getProjectRuleBaseDirectory,
   renderModelDecisionRuleEntries,
 } from './memoryDiscovery.js';
 import {
@@ -46,7 +47,7 @@ vi.mock('../utils/paths.js', async (importOriginal) => {
   return {
     ...actual,
     normalizePath: (p: string) => {
-      const resolved = pathModule.resolve(p);
+      const resolved = pathModule.resolve(p).replaceAll('\\', '/');
       return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     },
     homedir: vi.fn(),
@@ -127,6 +128,34 @@ describe('rule frontmatter metadata', () => {
     expect(
       extractFrontmatterGlobs('---\npaths: docs/**\n---\nBody\n'),
     ).toEqual(['docs']);
+  });
+
+  it.each([
+    [
+      'uses globs as a fallback for an explicit glob trigger',
+      'trigger: glob\nglobs:\n  - src/**/*.ts',
+      { trigger: 'glob', globs: ['src/**/*.ts'] },
+    ],
+    [
+      'prefers glob when the trigger is explicit',
+      'trigger: glob\nglob: src/**/*.ts\nglobs: test/**/*.ts',
+      { trigger: 'glob', globs: ['src/**/*.ts'] },
+    ],
+    [
+      'falls back to globs when glob has no usable pattern',
+      'trigger: glob\nglob: "**"\nglobs: src/**/*.ts',
+      { trigger: 'glob', globs: ['src/**/*.ts'] },
+    ],
+  ])('%s', (_name, frontmatter, expected) => {
+    expect(
+      extractRuleFrontmatterMetadata(`---\n${frontmatter}\n---\nBody`),
+    ).toEqual(expected);
+  });
+
+  it.each(['glob', 'globs'])('keeps the default trigger with only %s', (field) => {
+    expect(
+      extractRuleFrontmatterMetadata(`---\n${field}: src/**/*.ts\n---\nBody`),
+    ).toEqual({ trigger: 'always_on' });
   });
 });
 
@@ -404,13 +433,23 @@ describe('memoryDiscovery', () => {
         path.join(srcDir, DEFAULT_CONTEXT_FILENAME),
         'Src content',
       );
+      const repoRule = await createTestFile(
+        path.join(repoDir, CONFIG_DIR, 'rules', 'testing.md'),
+        'Worktree root rule',
+      );
+      const srcRule = await createTestFile(
+        path.join(srcDir, CONFIG_DIR, 'rules', 'testing.md'),
+        'Nested directory rule',
+      );
 
       // Trust srcDir. Should traverse up to repoDir (git root via .git file).
       const result = await getEnvironmentMemoryPaths([srcDir]);
 
-      expect(result.project).toHaveLength(2);
+      expect(result.project).toHaveLength(3);
       expect(result.project).toContain(repoFile);
       expect(result.project).toContain(srcFile);
+      expect(result.project).toContain(repoRule);
+      expect(result.project).not.toContain(srcRule);
     });
 
     it('should keep multiple memory files from the same directory adjacent and in order', async () => {
@@ -441,14 +480,18 @@ describe('memoryDiscovery', () => {
       expect(result.project[1]).toBe(secondaryFile);
     });
 
-    it('should load unconditional project rules from config rules directories', async () => {
+    it('should load unconditional project rules only from the project root', async () => {
       const repoDir = await createEmptyDir(path.join(testRootDir, 'rules_repo'));
       await createEmptyDir(path.join(repoDir, '.git'));
-      const srcDir = await createEmptyDir(path.join(repoDir, 'src'));
+      const srcDir = await createEmptyDir(path.join(repoDir, 'src', 'api'));
 
       const repoFile = await createTestFile(
         path.join(repoDir, DEFAULT_CONTEXT_FILENAME),
         'Repo content',
+      );
+      const srcFile = await createTestFile(
+        path.join(srcDir, DEFAULT_CONTEXT_FILENAME),
+        'API content',
       );
       const ruleFile = await createTestFile(
         path.join(repoDir, CONFIG_DIR, 'rules', 'testing.md'),
@@ -463,13 +506,19 @@ describe('memoryDiscovery', () => {
         path.join(repoDir, CONFIG_DIR, 'rules', 'nested', 'legacy.mdc'),
         '---\nalwaysApply: true\n---\nLegacy rule content',
       );
+      const srcRule = await createTestFile(
+        path.join(srcDir, CONFIG_DIR, 'rules', 'api.md'),
+        'API rule content',
+      );
 
       const result = await getEnvironmentMemoryPaths([srcDir]);
 
       expect(result.project).toContain(repoFile);
+      expect(result.project).toContain(srcFile);
       expect(result.project).toContain(ruleFile);
       expect(result.project).toContain(nestedRuleFile);
       expect(result.project).toContain(nestedMdcRule);
+      expect(result.project).not.toContain(srcRule);
       expect(result.local).toHaveLength(0);
     });
 
@@ -527,7 +576,7 @@ describe('memoryDiscovery', () => {
       expect(result.project).not.toContain(alwaysApplyFalseRule);
     });
 
-    it('should expose model-decision project rules via an index only', async () => {
+    it('should index model-decision rules only from the project root', async () => {
       const repoDir = await createEmptyDir(
         path.join(testRootDir, 'model_decision_rules_repo'),
       );
@@ -535,7 +584,7 @@ describe('memoryDiscovery', () => {
       const srcDir = await createEmptyDir(path.join(repoDir, 'src'));
 
       const modelDecisionRule = await createTestFile(
-        path.join(repoDir, CONFIG_DIR, 'rules', 'review.md'),
+        path.join(repoDir, CONFIG_DIR, 'rules', 'review', 'typescript.md'),
         [
           '---',
           'trigger: model_decision',
@@ -545,17 +594,51 @@ describe('memoryDiscovery', () => {
           'Check exported types.',
         ].join('\n'),
       );
+      const srcRule = await createTestFile(
+        path.join(srcDir, CONFIG_DIR, 'rules', 'review.md'),
+        '---\ntrigger: model_decision\ndescription: Use for src changes\n---\nBody',
+      );
 
       const loaded = await getEnvironmentMemoryPaths([srcDir]);
       const entries = await getEnvironmentModelDecisionRuleEntries([srcDir]);
 
       expect(loaded.project).not.toContain(modelDecisionRule);
+      expect(loaded.project).not.toContain(srcRule);
       expect(entries).toEqual([
         {
           filePath: modelDecisionRule,
           description: 'Use when reviewing TypeScript changes',
         },
       ]);
+    });
+  });
+
+  describe('getProjectRuleBaseDirectory', () => {
+    it('uses the owning Rules directory as the base for organized project rules', () => {
+      const repoDir = path.join(testRootDir, 'repo');
+      const rulePath = path.join(
+        repoDir,
+        CONFIG_DIR,
+        'rules',
+        'review',
+        CONFIG_DIR,
+        'rules',
+        'security.mdc',
+      );
+
+      expect(getProjectRuleBaseDirectory(rulePath)).toBe(normalizePath(repoDir));
+    });
+
+    it('excludes user Rules and paths outside a Rules directory', () => {
+      const userRule = path.join(homedir, CONFIG_DIR, 'rules', 'user.md');
+      const projectMemory = path.join(
+        testRootDir,
+        'repo',
+        DEFAULT_CONTEXT_FILENAME,
+      );
+
+      expect(getProjectRuleBaseDirectory(userRule)).toBeUndefined();
+      expect(getProjectRuleBaseDirectory(projectMemory)).toBeUndefined();
     });
   });
 
@@ -610,9 +693,12 @@ describe('memoryDiscovery', () => {
       expect(paths).not.toContain(otherRule);
     });
 
-    it.each(['md', 'mdc'])(
+    it.each([
+      ['md', 'glob:\n  - subdir/**/*.ts'],
+      ['mdc', 'globs: *.ts'],
+    ])(
       'should load a matching desktop glob user-scope rule on demand (.%s)',
-      async (extension) => {
+      async (extension, patternField) => {
         const rootDir = await createEmptyDir(
           path.join(testRootDir, 'jit_desktop_user_root'),
         );
@@ -625,8 +711,7 @@ describe('memoryDiscovery', () => {
           [
             '---',
             'trigger: glob',
-            'glob:',
-            '  - subdir/**/*.ts',
+            patternField,
             '---',
             '# Desktop glob rule',
           ].join('\n'),
@@ -906,23 +991,23 @@ describe('memoryDiscovery', () => {
       expect(result.files.find((f) => f.path === nonMatchingRule)).toBeUndefined();
     });
 
-    it('should load desktop glob project rules when glob frontmatter matches accessed file', async () => {
+    it('should match root desktop glob rules without loading Rules owned by nested directories', async () => {
       const rootDir = await createEmptyDir(
         path.join(testRootDir, 'jit_desktop_project_rules'),
       );
       await createEmptyDir(path.join(rootDir, '.git'));
-      const srcDir = await createEmptyDir(path.join(rootDir, 'src'));
+      const srcDir = await createEmptyDir(path.join(rootDir, 'src', 'api'));
       const targetFile = await createTestFile(
         path.join(srcDir, 'app.ts'),
         'const app = true;',
       );
 
       const matchingRule = await createTestFile(
-        path.join(rootDir, CONFIG_DIR, 'rules', 'typescript.md'),
+        path.join(rootDir, CONFIG_DIR, 'rules', 'language', 'typescript.md'),
         [
           '---',
           'trigger: glob',
-          'glob: src/**/*.ts',
+          'glob: src/api/**/*.ts',
           '---',
           'TypeScript desktop glob rule',
         ].join('\n'),
@@ -937,16 +1022,31 @@ describe('memoryDiscovery', () => {
           'Model decision rule',
         ].join('\n'),
       );
+      const srcMemory = await createTestFile(
+        path.join(srcDir, DEFAULT_CONTEXT_FILENAME),
+        'Nested directory instructions',
+      );
+      const nestedAlwaysOnRule = await createTestFile(
+        path.join(srcDir, CONFIG_DIR, 'rules', 'always.md'),
+        'Nested always-on rule',
+      );
+      const nestedGlobRule = await createTestFile(
+        path.join(rootDir, 'src', CONFIG_DIR, 'rules', 'api.md'),
+        '---\ntrigger: glob\nglob: api/**/*.ts\n---\nNested matching rule',
+      );
 
       const result = await loadJitSubdirectoryMemory(
         targetFile,
-        [rootDir],
+        [srcDir],
         new Set(),
       );
 
       const paths = result.files.map((f) => f.path);
       expect(paths).toContain(matchingRule);
+      expect(paths).toContain(srcMemory);
       expect(paths).not.toContain(modelDecisionRule);
+      expect(paths).not.toContain(nestedAlwaysOnRule);
+      expect(paths).not.toContain(nestedGlobRule);
     });
 
     it('should fall back to trusted root as ceiling when no git root exists', async () => {
