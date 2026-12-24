@@ -57,6 +57,10 @@ export type JavaAgentSession = Omit<
 };
 
 export type JavaAgentWorkspace = Schemas['WebShellWorkspace'];
+export type ManagedModelHealthQueryRequest =
+  Schemas['WebShellModelHealthQueryRequest'];
+export type ManagedModelHealthSnapshotResponse =
+  Schemas['ManagedModelHealthSnapshot'];
 
 export type JavaAgentWorkspacePage = Schemas['WebShellWorkspacePage'];
 
@@ -157,6 +161,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<JavaAgentSessionPage> {
     return this.post('/sessions/query', request, signal);
+  }
+
+  searchSessions(
+    request: Schemas['WebShellSessionSearchRequest'],
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellSessionSearchResponse']> {
+    return this.post('/sessions/search', request, signal);
   }
 
   getSession(sessionId: string, signal?: AbortSignal) {
@@ -603,6 +614,17 @@ export class JavaManagedAgentClient {
     );
   }
 
+  listDiagnosticTurnTimings(
+    request: Schemas['WebShellTurnTimingsQueryRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['ManagedDiagnosticTurnTimingsPage']>(
+      '/session-turn-timings/query',
+      request,
+      signal,
+    );
+  }
+
   getComponentTimings(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['WebShellSessionComponentTimings']>(
       '/session-component-timings/query',
@@ -780,6 +802,21 @@ export class JavaManagedAgentClient {
     return this.post<ManagedExtensionInspection>(
       '/workspace-extensions/inspection/query',
       { workspaceId, pin },
+      signal,
+    );
+  }
+
+  queryModelHealth(
+    request?: ManagedModelHealthQueryRequest,
+    signal?: AbortSignal,
+  ): Promise<ManagedModelHealthSnapshotResponse> {
+    const body =
+      request?.workspaceId !== undefined
+        ? { workspaceId: request.workspaceId }
+        : {};
+    return this.post<ManagedModelHealthSnapshotResponse>(
+      '/model-health/query',
+      body,
       signal,
     );
   }

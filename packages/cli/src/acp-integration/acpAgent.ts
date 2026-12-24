@@ -54,6 +54,7 @@ import {
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
   getScopedEnvContents,
+  hasSessionWriterFence,
   QwenOAuth2Event,
   qwenOAuth2Events,
   resolveBaseUrl,
@@ -360,10 +361,15 @@ import {
   hashProjectHooks,
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
+import { assembleMcpServers } from '../config/mcpServers.js';
 import {
-  assembleMcpServers,
-  getDisplayMcpServerConfig,
-} from '../config/mcpServers.js';
+  aggregatePoolRowStatus,
+  classifyMcpServerOrigin,
+  projectDisplayServerConfig,
+  projectPoolOnlyMcpServers,
+  resolveMcpTransportState,
+  type PoolSnapshotByNameRow,
+} from './mcp-status-projection.js';
 import { applyHooksReload, recomputeMcpGating } from '../config/hot-reload.js';
 import {
   applyHooksReloadToConfigs,
@@ -396,6 +402,7 @@ import {
   isSameConversationPath,
   isSameDirectoryIdentity,
 } from '../utils/conversation-directory-identity.js';
+import { OverlayDirectoryPin } from '@qwen-code/serve/support/utils/overlay-directory-pin.js';
 import type { ApprovalModeValue } from './session/types.js';
 import { z } from 'zod';
 import type { CliArgs } from '../config/config.js';
@@ -424,12 +431,15 @@ import {
   refreshWorkspaceRuntimeContext,
 } from './workspace-runtime-change.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
+import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
+import * as toolCeiling from './session/tool-ceiling.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
 import {
   copyModelPreferences,
   getModelPreferenceKey,
 } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { modelChannelKeyForCatalogModel } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
@@ -490,6 +500,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
 } from '../utils/acpModelUtils.js';
@@ -629,6 +640,7 @@ import {
   DAEMON_USER_PROMPT_META_KEY,
   DAEMON_PROMPT_SOURCE_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
+  DESKTOP_PROJECT_CAPABILITY,
   DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
@@ -649,7 +661,6 @@ import {
   SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND,
   SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   isValidTrustedModelPrompt,
   type ClientMcpOverWsRuntimeConfig,
   type BridgeConversationDirectoryExpectation,
@@ -2018,7 +2029,11 @@ function resolveExistingProviderApiKey(
   // so a reconnect reads the key of the conversation model being connected and
   // only falls back to service entries when no conversation model matched.
   const conversation = matched.filter(
-    (model) => !model.imageOnly && !model.voiceOnly && !model.realtimeOnly,
+    (model) =>
+      !model.videoOnly &&
+      !model.imageOnly &&
+      !model.voiceOnly &&
+      !model.realtimeOnly,
   );
   if (
     !conversation.length &&
@@ -5737,9 +5752,8 @@ class QwenAgent implements Agent {
         .then(() => connection.closed)
         .then(onClosed, onClosed);
     }
-    // Pool kill switch via env var so operators can A/B compare or
-    // roll back without rebuilding. `run-qwen-serve.ts` sets this when
-    // `--no-mcp-pool` is passed at daemon startup.
+    // Pool kill switch via `QWEN_SERVE_NO_MCP_POOL=1` so operators can A/B
+    // compare or roll back without rebuilding.
     if (
       process.env['QWEN_SERVE_NO_MCP_POOL'] === '1' ||
       config.getShellExecutionSandbox?.()
@@ -7834,6 +7848,13 @@ class QwenAgent implements Agent {
   }
 
   async prompt(params: PromptRequest): Promise<PromptResponse> {
+    return this.runPrompt(params);
+  }
+
+  private async runPrompt(
+    params: PromptRequest,
+    restricted?: toolCeiling.RestrictedTurnCapture,
+  ): Promise<PromptResponse> {
     if (this.workspaceChangeInFlight > 0) {
       throw new RequestError(
         -32000,
@@ -7846,6 +7867,7 @@ class QwenAgent implements Agent {
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
+    toolCeiling.validateToolCeiling(params);
     const sanitizedParams = { ...params, sessionId };
     const meta =
       params._meta && typeof params._meta === 'object'
@@ -8021,6 +8043,16 @@ class QwenAgent implements Agent {
     }
     calls.add(call);
     try {
+      if (restricted) {
+        return await session.prompt(
+          sanitizedParams,
+          undefined,
+          call.controller.signal,
+          undefined,
+          undefined,
+          restricted,
+        );
+      }
       const execute = () =>
         session.prompt(
           sanitizedParams,
@@ -8615,21 +8647,15 @@ class QwenAgent implements Agent {
       // Captured once outside the per-server loop. Absent when the
       // pool is disabled. Session snapshots intentionally omit these
       // workspace aggregates so another session cannot affect the result.
-      let poolByName: Record<
-        string,
-        {
-          entryCount: number;
-          entrySummary: ReadonlyArray<{
-            entryIndex: number;
-            refs: number;
-            status: MCPServerStatus;
-          }>;
-        }
-      > = {};
+      let poolByName: Record<string, PoolSnapshotByNameRow> = {};
+      let poolLiveClientTotal: number | undefined;
       if (scope === 'workspace') {
         try {
           const snap = this.mcpPool?.getSnapshot();
-          if (snap) poolByName = snap.byName;
+          if (snap) {
+            poolByName = snap.byName;
+            poolLiveClientTotal = snap.total;
+          }
         } catch (err) {
           // Pool snapshot failures must not crash the wider status —
           // surface to stderr so silent regressions are visible without
@@ -8664,6 +8690,19 @@ class QwenAgent implements Agent {
           if (manager) {
             const accounting = manager.getMcpClientAccounting();
             clientCount = accounting.total;
+            if (scope === 'workspace' && poolLiveClientTotal !== undefined) {
+              // Count live pooled connections from the shared pool snapshot
+              // (one entry shared by many sessions counts once) plus any
+              // direct, non-pooled clients this manager holds.
+              const directManager = manager as {
+                getMcpDirectClientCount?: () => number;
+              };
+              const directCount =
+                typeof directManager.getMcpDirectClientCount === 'function'
+                  ? directManager.getMcpDirectClientCount()
+                  : accounting.total;
+              clientCount = poolLiveClientTotal + directCount;
+            }
             clientBudget = manager.getMcpClientBudget();
             budgetMode = manager.getMcpBudgetMode();
             refusedSet = new Set(accounting.refusedServerNames);
@@ -8680,210 +8719,182 @@ class QwenAgent implements Agent {
 
       const sharedTokenStorage =
         scope === 'workspace' ? new MCPOAuthTokenStorage() : undefined;
+      const manager = config.getToolRegistry()?.getMcpClientManager() as
+        | {
+            getServerTransportState?: (
+              name: string,
+            ) => 'live' | 'standby' | undefined;
+          }
+        | undefined;
+
+      const configuredServers = await Promise.all(
+        Object.entries(servers).map(async ([name, server]) => {
+          const disabled = config.isMcpServerDisabled(name);
+          let hasOAuthTokens: boolean | undefined;
+          if (sharedTokenStorage) {
+            hasOAuthTokens = false;
+            try {
+              const credentials = await sharedTokenStorage.getCredentials(name);
+              hasOAuthTokens = credentials !== null;
+            } catch {
+              // Match CLI: token lookup errors should not break /mcp status.
+            }
+          }
+          const poolRow = poolByName[name];
+          const rawStatus = poolRow
+            ? aggregatePoolRowStatus(poolRow)
+            : this.getMcpServerStatus(config, name);
+          const transportState = resolveMcpTransportState({
+            rawStatus,
+            poolRow,
+            manager,
+            serverName: name,
+          });
+          const requiresAuth =
+            scope === 'workspace' &&
+            rawStatus !== MCPServerStatus.CONNECTED &&
+            (mcpServerRequiresOAuth.get(name) === true ||
+              (server.oauth?.enabled === true && !hasOAuthTokens));
+          const refusedByBudget = refusedSet.has(name);
+          // Config-disable takes precedence over budget-refusal.
+          const effectivelyRefused = refusedByBudget && !disabled;
+          const out: ServeWorkspaceMcpServerStatus = {
+            kind: 'mcp_server',
+            // Refused-by-budget shadows the raw status: the rawStatus
+            // is `DISCONNECTED` (we never tried to connect), but the
+            // operator-facing severity is `error` with an explanatory
+            // errorKind rather than the generic disconnected `error`.
+            status: effectivelyRefused
+              ? 'error'
+              : this.mcpCellStatus(rawStatus, disabled),
+            name,
+            mcpStatus: this.mcpStatus(rawStatus),
+            ...(transportState !== undefined ? { transportState } : {}),
+            transport: this.mcpTransport(server),
+            disabled,
+            ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
+            ...(requiresAuth ? { requiresAuth: true } : {}),
+          };
+          if (isGatedMcpScope(server.scope)) {
+            const approvalState = approvals.getState(
+              scope === 'session'
+                ? sessionWorkspaceRoot(config)
+                : config.getWorkingDir(),
+              name,
+              server,
+            );
+            if (approvalState !== 'approved') {
+              out.approvalState = approvalState;
+              if (!disabled) {
+                out.status = 'warning';
+                out.mcpStatus = 'disconnected';
+                delete out.transportState;
+              }
+            }
+          }
+          if (scope === 'workspace') {
+            if (this.pendingMcpAuthentications.has(name)) {
+              out.authenticationState = 'pending';
+            } else {
+              const authentication = this.mcpAuthenticationResults.get(name);
+              if (authentication) {
+                out.authenticationState = authentication.state;
+                if (authentication.error) {
+                  out.authenticationError = authentication.error;
+                }
+              }
+            }
+          }
+          if (effectivelyRefused) {
+            out.errorKind = 'budget_exhausted';
+            out.disabledReason = 'budget';
+            out.hint =
+              'Raise --mcp-client-budget or remove servers from mcpServers config.';
+          } else if (disabled) {
+            out.disabledReason = 'config';
+          }
+          const description =
+            server && typeof server === 'object'
+              ? (server as { description?: unknown }).description
+              : undefined;
+          const extensionName =
+            server && typeof server === 'object'
+              ? (server as { extensionName?: unknown }).extensionName
+              : undefined;
+          if (typeof description === 'string') {
+            out.description = description;
+          }
+          if (typeof extensionName === 'string') {
+            out.extensionName = extensionName;
+          }
+          const transient =
+            config.getTopTierMcpServers?.()?.[name] !== undefined ||
+            config.getRuntimeMcpServers?.()[name] !== undefined;
+          const origin = classifyMcpServerOrigin({
+            name,
+            server,
+            extensionName: out.extensionName,
+            isBundled: config.isBundledGeneratedUiServer?.(name) === true,
+            isTransient: transient,
+            userServers,
+            systemDefaultServers,
+          });
+          out.configOrigin = origin.configOrigin;
+          if (origin.source !== undefined) {
+            out.source = origin.source;
+          }
+          out.removable = origin.removable;
+          const serverConfig = projectDisplayServerConfig(config, name, server);
+          if (serverConfig) {
+            out.config = serverConfig;
+          }
+          // Pool entries enrichment.
+          if (poolRow) {
+            out.entryCount = poolRow.entryCount;
+            out.entrySummary = poolRow.entrySummary.map((e) => ({
+              entryIndex: e.entryIndex,
+              refs: e.refs,
+              status: this.mcpStatus(e.status),
+            }));
+          }
+          // Resource / prompt counts ride the base status so the /mcp
+          // dialog can render "Resources: N" / "Prompts: N" and gate the
+          // resource-browser affordance without a separate round-trip.
+          // Disabled servers are not discovered, so leave their counts
+          // absent — mirrors the TUI ServerDetailStep gating.
+          if (!disabled) {
+            out.resourceCount = this.resolveServerMcpResources(
+              config,
+              name,
+              scope === 'workspace',
+            ).length;
+            out.promptCount = this.resolveServerMcpPrompts(
+              config,
+              name,
+              scope === 'workspace',
+            ).length;
+          }
+          return out;
+        }),
+      );
+      const poolOnlyServers =
+        scope === 'workspace'
+          ? projectPoolOnlyMcpServers({
+              configuredNames: new Set(Object.keys(servers)),
+              poolByName,
+              isDisabled: (name) => config.isMcpServerDisabled(name),
+              cellStatusOf: (rawStatus, disabled) =>
+                this.mcpCellStatus(rawStatus, disabled),
+              mapStatus: (rawStatus) => this.mcpStatus(rawStatus),
+            })
+          : [];
 
       return {
         v: STATUS_SCHEMA_VERSION,
         workspaceCwd,
         initialized: true,
         discoveryState: this.discoveryState(config),
-        servers: await Promise.all(
-          Object.entries(servers).map(async ([name, server]) => {
-            const disabled = config.isMcpServerDisabled(name);
-            let hasOAuthTokens: boolean | undefined;
-            if (sharedTokenStorage) {
-              hasOAuthTokens = false;
-              try {
-                const credentials =
-                  await sharedTokenStorage.getCredentials(name);
-                hasOAuthTokens = credentials !== null;
-              } catch {
-                // Match CLI: token lookup errors should not break /mcp status.
-              }
-            }
-            const poolRow = poolByName[name];
-            const rawStatus = poolRow
-              ? poolRow.entrySummary.some(
-                  (entry) => entry.status === MCPServerStatus.CONNECTED,
-                )
-                ? MCPServerStatus.CONNECTED
-                : poolRow.entrySummary.some(
-                      (entry) => entry.status === MCPServerStatus.CONNECTING,
-                    )
-                  ? MCPServerStatus.CONNECTING
-                  : MCPServerStatus.DISCONNECTED
-              : this.getMcpServerStatus(config, name);
-            const requiresAuth =
-              scope === 'workspace' &&
-              rawStatus !== MCPServerStatus.CONNECTED &&
-              (mcpServerRequiresOAuth.get(name) === true ||
-                (server.oauth?.enabled === true && !hasOAuthTokens));
-            const refusedByBudget = refusedSet.has(name);
-            // Config-disable takes precedence over budget-refusal.
-            const effectivelyRefused = refusedByBudget && !disabled;
-            const out: ServeWorkspaceMcpServerStatus = {
-              kind: 'mcp_server',
-              // Refused-by-budget shadows the raw status: the rawStatus
-              // is `DISCONNECTED` (we never tried to connect), but the
-              // operator-facing severity is `error` with an explanatory
-              // errorKind rather than the generic disconnected `error`.
-              status: effectivelyRefused
-                ? 'error'
-                : this.mcpCellStatus(rawStatus, disabled),
-              name,
-              mcpStatus: this.mcpStatus(rawStatus),
-              transport: this.mcpTransport(server),
-              disabled,
-              ...(hasOAuthTokens !== undefined ? { hasOAuthTokens } : {}),
-              ...(requiresAuth ? { requiresAuth: true } : {}),
-            };
-            if (isGatedMcpScope(server.scope)) {
-              const approvalState = approvals.getState(
-                scope === 'session'
-                  ? sessionWorkspaceRoot(config)
-                  : config.getWorkingDir(),
-                name,
-                server,
-              );
-              if (approvalState !== 'approved') {
-                out.approvalState = approvalState;
-                if (!disabled) {
-                  out.status = 'warning';
-                  out.mcpStatus = 'disconnected';
-                }
-              }
-            }
-            if (scope === 'workspace') {
-              if (this.pendingMcpAuthentications.has(name)) {
-                out.authenticationState = 'pending';
-              } else {
-                const authentication = this.mcpAuthenticationResults.get(name);
-                if (authentication) {
-                  out.authenticationState = authentication.state;
-                  if (authentication.error) {
-                    out.authenticationError = authentication.error;
-                  }
-                }
-              }
-            }
-            if (effectivelyRefused) {
-              out.errorKind = 'budget_exhausted';
-              out.disabledReason = 'budget';
-              out.hint =
-                'Raise --mcp-client-budget or remove servers from mcpServers config.';
-            } else if (disabled) {
-              out.disabledReason = 'config';
-            }
-            const description =
-              server && typeof server === 'object'
-                ? (server as { description?: unknown }).description
-                : undefined;
-            const extensionName =
-              server && typeof server === 'object'
-                ? (server as { extensionName?: unknown }).extensionName
-                : undefined;
-            if (typeof description === 'string') {
-              out.description = description;
-            }
-            if (typeof extensionName === 'string') {
-              out.extensionName = extensionName;
-            }
-            const transient =
-              config.getTopTierMcpServers?.()?.[name] !== undefined ||
-              config.getRuntimeMcpServers?.()[name] !== undefined;
-            const configOrigin: NonNullable<
-              ServeWorkspaceMcpServerStatus['configOrigin']
-            > = out.extensionName
-              ? 'extension'
-              : transient
-                ? 'runtime'
-                : server.scope === 'workspace'
-                  ? 'workspace_settings'
-                  : server.scope === 'project'
-                    ? 'project_mcp_json'
-                    : server.scope === 'system'
-                      ? 'system_settings'
-                      : userServers[name] !== undefined
-                        ? 'user_settings'
-                        : systemDefaultServers[name] !== undefined
-                          ? 'system_settings'
-                          : 'user_settings';
-            out.configOrigin = configOrigin;
-            out.source = out.extensionName
-              ? 'extension'
-              : configOrigin === 'workspace_settings'
-                ? 'project'
-                : 'user';
-            out.removable =
-              configOrigin === 'user_settings' ||
-              configOrigin === 'workspace_settings';
-            if (server && typeof server === 'object') {
-              const candidate = getDisplayMcpServerConfig(
-                config,
-                name,
-                server,
-              ) as {
-                command?: unknown;
-                args?: unknown;
-                httpUrl?: unknown;
-                url?: unknown;
-                cwd?: unknown;
-              };
-              const serverConfig: NonNullable<
-                ServeWorkspaceMcpServerStatus['config']
-              > = {};
-              if (typeof candidate.command === 'string') {
-                serverConfig.command = candidate.command;
-              }
-              if (Array.isArray(candidate.args)) {
-                const args = candidate.args.filter(
-                  (arg): arg is string => typeof arg === 'string',
-                );
-                if (args.length > 0) {
-                  serverConfig.args = args;
-                }
-              }
-              if (typeof candidate.httpUrl === 'string') {
-                serverConfig.httpUrl = candidate.httpUrl;
-              }
-              if (typeof candidate.url === 'string') {
-                serverConfig.url = candidate.url;
-              }
-              if (typeof candidate.cwd === 'string') {
-                serverConfig.cwd = candidate.cwd;
-              }
-              if (Object.keys(serverConfig).length > 0) {
-                out.config = serverConfig;
-              }
-            }
-            // Pool entries enrichment.
-            if (poolRow) {
-              out.entryCount = poolRow.entryCount;
-              out.entrySummary = poolRow.entrySummary.map((e) => ({
-                entryIndex: e.entryIndex,
-                refs: e.refs,
-                status: this.mcpStatus(e.status),
-              }));
-            }
-            // Resource / prompt counts ride the base status so the /mcp
-            // dialog can render "Resources: N" / "Prompts: N" and gate the
-            // resource-browser affordance without a separate round-trip.
-            // Disabled servers are not discovered, so leave their counts
-            // absent — mirrors the TUI ServerDetailStep gating.
-            if (!disabled) {
-              out.resourceCount = this.resolveServerMcpResources(
-                config,
-                name,
-                scope === 'workspace',
-              ).length;
-              out.promptCount = this.resolveServerMcpPrompts(
-                config,
-                name,
-                scope === 'workspace',
-              ).length;
-            }
-            return out;
-          }),
-        ),
+        servers: [...configuredServers, ...poolOnlyServers],
         ...(clientCount !== undefined ? { clientCount } : {}),
         ...(clientBudget !== undefined ? { clientBudget } : {}),
         ...(budgetMode !== undefined ? { budgetMode } : {}),
@@ -9550,6 +9561,8 @@ class QwenAgent implements Agent {
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
+          purpose: getModelConfigurationPurpose(model),
+          channelKey: catalogChannelKey(config, model),
           modelId,
           baseModelId: parseAcpBaseModelId(effectiveModelId),
           name: model.label,
@@ -10671,7 +10684,6 @@ class QwenAgent implements Agent {
     return (
       method === PROMPT_CANCEL_METHOD ||
       method === MID_TURN_SEND_NOW_METHOD ||
-      method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD ||
       method === SKIP_RETRY_DELAY_EXT_METHOD ||
       method.startsWith('qwen/control/session/') ||
       method.startsWith('qwen/status/session/') ||
@@ -10821,6 +10833,15 @@ class QwenAgent implements Agent {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     switch (method) {
+      case 'qwen/control/session/restrictedTurn':
+        return toolCeiling.runRestrictedTurn(
+          params,
+          this.isTrustedManagedParent() ? sessionConfig : undefined,
+          (id) =>
+            !this.activePromptCalls.has(id) &&
+            this.sessions.get(id)?.isIdle() === true,
+          (request, capture) => this.runPrompt(request, capture),
+        );
       case TURN_SKILL_LEASE_METHOD: {
         const key = params['key'];
         if (
@@ -10996,32 +11017,6 @@ class QwenAgent implements Agent {
         }
         this.sessions.get(sessionId)?.sendMidTurnInputNow();
         return {};
-      }
-      case TODO_STOP_GUARD_QUEUE_RELEASE_METHOD: {
-        const sessionId = params['sessionId'];
-        const promptId = params['promptId'];
-        if (typeof sessionId !== 'string' || sessionId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        if (typeof promptId !== 'string' || promptId.length === 0) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing promptId',
-          );
-        }
-        const session = this.sessions.get(sessionId);
-        if (!session) {
-          throw RequestError.invalidParams(
-            undefined,
-            `Session not found for id: ${sessionId}`,
-          );
-        }
-        return {
-          released: session.releaseTodoStopGuardQueuedPromptWait(promptId),
-        };
       }
       case 'qwen/providers/list': {
         return {
@@ -14031,7 +14026,6 @@ class QwenAgent implements Agent {
             validateTrust();
           }
 
-          session.hardSuspendTodoStopGuard();
           await waitForSessionDrain(
             session.waitForActiveTurnsToSettle(),
             SESSION_DRAIN_TIMEOUT_MS,
@@ -14061,13 +14055,40 @@ class QwenAgent implements Agent {
             await assertManagedConversationDirectoryIdentity(
               conversationDirectoryExpectation,
             );
-            session.installPendingManagedConversationBinding(
-              conversationDirectoryExpectation,
-              () =>
-                assertManagedConversationDirectoryIdentity(
-                  conversationDirectoryExpectation,
-                ),
-            );
+            const { root, child } = conversationDirectoryExpectation;
+            const [rootPin, childPin] = await Promise.all([
+              OverlayDirectoryPin.capture(root.canonicalPath, root),
+              OverlayDirectoryPin.capture(child.canonicalPath, child),
+            ]);
+            const disposePins = () => {
+              rootPin?.close();
+              childPin?.close();
+            };
+            try {
+              session.installPendingManagedConversationBinding(
+                conversationDirectoryExpectation,
+                async (released) => {
+                  if (!released) {
+                    return assertManagedConversationDirectoryIdentity(
+                      conversationDirectoryExpectation,
+                    );
+                  }
+                  const [rootInode, childInode] = await Promise.all([
+                    rootPin?.changedInode(),
+                    childPin?.changedInode(),
+                  ]);
+                  await assertManagedConversationDirectoryIdentity({
+                    ...conversationDirectoryExpectation,
+                    root: rootInode ? { ...root, inode: rootInode } : root,
+                    child: childInode ? { ...child, inode: childInode } : child,
+                  });
+                },
+                disposePins,
+              );
+            } catch (error) {
+              disposePins();
+              throw error;
+            }
           }
           if (relocation.memoryRefreshError) {
             warnings.push(
@@ -14211,12 +14232,7 @@ class QwenAgent implements Agent {
           throw err;
         }
         const current = config.getApprovalMode();
-        if (current === 'plan') {
-          if (previous !== 'plan') {
-            session.clearActiveTodoPlanRevision();
-          }
-          session.clearTodoStopGuardTrust();
-        } else if (previous === 'plan') {
+        if ((current === 'plan') !== (previous === 'plan')) {
           session.clearActiveTodoPlanRevision();
         }
         return {
@@ -14347,27 +14363,12 @@ class QwenAgent implements Agent {
                 err,
               );
             }
-            const writtenPath =
-              session.getConfig().getOutputLanguageFilePath() ??
-              getOutputLanguageFilePath();
             const allSessions = [...this.sessions.values()];
             const results = await Promise.allSettled(
               allSessions.map(async (s) => {
                 const cfg = s.getConfig();
-                let sessionPath: string | undefined;
-                try {
-                  sessionPath = cfg.getOutputLanguageFilePath();
-                  if (sessionPath && sessionPath !== writtenPath) {
-                    updateOutputLanguageFile(settingValue, sessionPath);
-                  }
-                  if (!sessionPath) {
-                    writeOutputLanguageAndRegisterPath(settingValue, cfg);
-                  }
-                } catch (err) {
-                  debugLogger.warn(
-                    `Failed to write output-language.md for session ${s.getId()} (path=${sessionPath ?? 'global-default'}):`,
-                    err,
-                  );
+                if (!cfg.getOutputLanguageFilePath()) {
+                  cfg.setOutputLanguageFilePath(getOutputLanguageFilePath());
                 }
                 await cfg.refreshHierarchicalMemory();
                 await cfg.getLlmClient()?.refreshSystemInstruction();
@@ -14413,8 +14414,10 @@ class QwenAgent implements Agent {
           );
         }
 
+        const outputOnly =
+          params['scope'] === 'workspace' && params['outputOnly'] === true;
         try {
-          await setLanguageAsync(language);
+          if (!outputOnly) await setLanguageAsync(language);
         } catch (err) {
           debugLogger.warn('setLanguageAsync failed:', err);
           throw new RequestError(
@@ -14441,6 +14444,18 @@ class QwenAgent implements Agent {
           const results = await Promise.allSettled(
             allSessions.map(async (s) => {
               const cfg = s.getConfig();
+              if (outputOnly) {
+                if (cfg.getBareMode() || cfg.isSafeMode()) return;
+                const projectFile = path.join(
+                  cfg.storage.getQwenDir(),
+                  'output-language.md',
+                );
+                cfg.setOutputLanguageFilePath(
+                  (await fs.stat(projectFile).catch(() => undefined))?.isFile()
+                    ? projectFile
+                    : getOutputLanguageFilePath(),
+                );
+              }
               await cfg.refreshHierarchicalMemory();
               await cfg.getLlmClient()?.refreshSystemInstruction();
             }),
@@ -14952,6 +14967,27 @@ class QwenAgent implements Agent {
             throw new Error(`Unhandled task kind: ${exhaustive}`);
           }
         }
+      }
+      case SERVE_CONTROL_EXT_METHODS.retryVideoDownload: {
+        const { sessionId, taskId } = params;
+        const validId = (id: unknown): id is string =>
+          typeof id === 'string' && id.length > 0;
+        if (!validId(sessionId) || !validId(taskId)) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Expected sessionId and taskId',
+          );
+        }
+        const config = this.sessionOrThrow(sessionId).getConfig();
+        if (!config.isTrustedFolder()) return { retried: false };
+        const manager = config.getVideoTaskManager();
+        if (
+          !manager
+            .list()
+            .some((task) => task.taskId === taskId && task.canRetry)
+        )
+          return { retried: false };
+        return { retried: await manager.retryDownload(taskId) };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction: {
         const sessionId = params['sessionId'];
@@ -16721,7 +16757,11 @@ class QwenAgent implements Agent {
             );
             config.setBaseUrlOverrideLayers?.(reloadedLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
+            config.setFastModel?.(merged.fastModel);
+            config.setCompactionModel?.(merged.compactionModel);
+            config.setVisionModel?.(merged.visionModel);
             await config.setImageModel(merged.imageModel);
+            await config.setVideoModel?.(merged.videoModel);
             configsRefreshed += 1;
           } catch {
             configsFailed += 1;
@@ -16948,11 +16988,15 @@ class QwenAgent implements Agent {
 
             try {
               await config.setImageModel(newMerged.imageModel);
+              await config.setVideoModel?.(newMerged.videoModel);
             } catch (err) {
               debugLogger.warn(
-                `reload: setImageModel failed for session ${id}: ${err}`,
+                `reload: generation model selection failed for session ${id}: ${err}`,
               );
             }
+            config.setFastModel?.(newMerged.fastModel);
+            config.setCompactionModel?.(newMerged.compactionModel);
+            config.setVisionModel?.(newMerged.visionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -17031,10 +17075,10 @@ class QwenAgent implements Agent {
               if (reloadedSessionMode !== previousMode) {
                 try {
                   config.setApprovalMode(reloadedSessionMode);
-                  if (reloadedSessionMode === 'plan') {
-                    session.clearActiveTodoPlanRevision();
-                    session.clearTodoStopGuardTrust();
-                  } else if (previousMode === 'plan') {
+                  if (
+                    reloadedSessionMode === 'plan' ||
+                    previousMode === 'plan'
+                  ) {
                     session.clearActiveTodoPlanRevision();
                   }
                   this.sessionApprovalModeConverged.set(
@@ -17776,7 +17820,19 @@ class QwenAgent implements Agent {
       ),
       experimental: {
         ...settings.merged.experimental,
-        sessionWriterLease: this.sessionWriterLeaseEnabledAtStartup,
+        // Older default recorders could leave a sealed deletion lease. Restore
+        // under the normal certified writer before loading a writable projection.
+        sessionWriterLease:
+          this.sessionWriterLeaseEnabledAtStartup ||
+          (resume === true &&
+            sessionId !== undefined &&
+            chatRecording !== false &&
+            !agentHostReadOnly &&
+            this.isTrustedManagedParent() &&
+            (await hasSessionWriterFence(
+              Storage.getRuntimeBaseDir(),
+              sessionId,
+            ))),
         ...(sessionSource?.sourceType === 'channel' || agentHostReadOnly
           ? { cron: false }
           : {}),
@@ -18381,13 +18437,14 @@ class QwenAgent implements Agent {
     if (generation && modelReasoning && !modelReasoning.toggleOnly) {
       clearReasoningRequestOverrides(generation, config);
     }
+    const resolved = generation
+      ? resolveReasoningForModel(config, generation)
+      : undefined;
     if (
       selection === REASONING_EFFORT_NONE ||
       (generation &&
-        getDeepSeekReasoningState(
-          generation,
-          resolveReasoningForModel(config, generation),
-        ))
+        (resolved?.profile === 'deepseek-anthropic' ||
+          getDeepSeekReasoningState(generation, resolved)))
     ) {
       applyReasoningSelection(config, selection);
     }
@@ -19001,6 +19058,18 @@ class QwenAgent implements Agent {
       // the session is published: the permission check is async, and the tool
       // must be declared before the first prompt can be served.
       await registerCreateSubSessionTool(config);
+      if (
+        this.isTrustedManagedParent() &&
+        this.clientCapabilities?._meta?.[DESKTOP_PROJECT_CAPABILITY] === true &&
+        this.hostExecutionEngine !== 'managed' &&
+        config.getSessionExecutionEngine?.() !== 'managed' &&
+        !config.getShellExecutionSandbox?.() &&
+        !['agent-host', 'channel'].includes(
+          config.getSessionSourceType?.() ?? '',
+        )
+      ) {
+        await registerDesktopProjectTool(config);
+      }
       options.signal?.throwIfAborted();
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
@@ -19032,7 +19101,11 @@ class QwenAgent implements Agent {
           settings.merged.providerProtocol ?? {},
         );
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
+        config.setFastModel?.(settings.merged.fastModel);
+        config.setCompactionModel?.(settings.merged.compactionModel);
+        config.setVisionModel?.(settings.merged.visionModel);
         await config.setImageModel(settings.merged.imageModel);
+        await config.setVideoModel?.(settings.merged.videoModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(
             this.config.getTargetDir(),
@@ -19168,7 +19241,9 @@ class QwenAgent implements Agent {
       if (agentSessionTitle) {
         const recording = config.getChatRecordingService();
         if (recording && !recording.getCurrentCustomTitle()) {
-          await recording.recordCustomTitle(agentSessionTitle, 'auto');
+          await recording.recordCustomTitle(agentSessionTitle, 'auto', {
+            explicitRename: false,
+          });
         }
       }
 
@@ -19259,6 +19334,7 @@ class QwenAgent implements Agent {
       name: model.label,
       description: model.description ?? null,
       _meta: {
+        channelKey: catalogChannelKey(config, model),
         contextLimit:
           model.contextWindowSize ??
           tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
@@ -19342,6 +19418,7 @@ class QwenAgent implements Agent {
         value: modelId,
         name: model.label,
         description: model.description ?? '',
+        _meta: { channelKey: catalogChannelKey(config, model) },
       }),
     );
 
@@ -19602,6 +19679,16 @@ class QwenAgent implements Agent {
         ),
     );
   }
+}
+
+function catalogChannelKey(
+  config: Config,
+  model: ReturnType<Config['getAllConfiguredModels']>[number],
+) {
+  return modelChannelKeyForCatalogModel(
+    model,
+    model.isRuntimeModel ? config.getActiveRuntimeModelSnapshot?.() : undefined,
+  );
 }
 
 function diffSettingsKeys(

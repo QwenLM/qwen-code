@@ -29,6 +29,8 @@ const CONTENT_CASES: Array<[string, Record<string, unknown>]> = [
   ['commandsPath', { commandsPath: '/plugins/test-plugin/commands' }],
   ['agentsPath', { agentsPath: '/plugins/test-plugin/agents' }],
   ['skillsPath', { skillsPath: '/plugins/test-plugin/skills' }],
+  ['rulesPath', { rulesPath: '/plugins/test-plugin/rules' }],
+  ['rulesPaths', { rulesPaths: ['/plugins/test-plugin/custom-rule.md'] }],
   [
     'outputStylesPath',
     { outputStylesPath: '/plugins/test-plugin/output-styles' },

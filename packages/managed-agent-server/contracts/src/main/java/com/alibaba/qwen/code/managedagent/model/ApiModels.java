@@ -231,8 +231,34 @@ public final class ApiModels {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record SessionRecoveryActions(boolean recheck, boolean cancel,
-            boolean continueInNewSession) {
+            boolean continueInNewSession, Boolean confirmReattach) {
+        public SessionRecoveryActions(boolean recheck, boolean cancel,
+                boolean continueInNewSession) {
+            this(recheck, cancel, continueInNewSession, null);
+        }
+    }
+
+    public record ConfirmExternalReattachRequest(
+            @Size(max = 256) String reason) {
+    }
+
+    public record WebShellConfirmExternalReattachRequest(
+            @NotBlank @Size(max = 64) String sessionId,
+            @NotBlank @Size(max = 128) String idempotencyKey,
+            @Size(max = 256) String reason,
+            @Size(max = 128) String requestId) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record ExternalReattachResult(
+            String operationId,
+            String sessionId,
+            String workspaceId,
+            List<String> clearedBindingIds,
+            String state,
+            boolean replayed) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -338,6 +364,22 @@ public final class ApiModels {
         }
     }
 
+    public record WebShellSessionSearchRequest(String query, String archiveState,
+            String workspaceId, Boolean unassignedOnly, Integer limit) {
+    }
+
+    public record WebShellSessionSearchMatch(String field, String snippet,
+            Integer matchStart, Integer matchEnd, String role) {
+    }
+
+    public record WebShellSessionSearchHit(WebShellSession session,
+            WebShellSessionSearchMatch match) {
+    }
+
+    public record WebShellSessionSearchResponse(List<WebShellSessionSearchHit> data,
+            boolean truncated) {
+    }
+
     public record WebShellSessionRequest(@NotBlank String sessionId) {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
@@ -426,13 +468,21 @@ public final class ApiModels {
             @Size(max = 256) List<@NotNull Map<String, Object>> skills,
             @Size(max = 32) List<@NotNull @Valid Pin> extensionPins, JsonNode worktree, JsonNode modelConfig,
             @Size(min = 1, max = 128) String memoryStoreId,
-            @Size(max = 128) String toolProfile) {
+            @Size(max = 128) String toolProfile,
+            String reasoningEffort) {
+        public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
+                List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
+                Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
+                JsonNode worktree, JsonNode modelConfig, String memoryStoreId, String toolProfile) {
+            this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, memoryStoreId, toolProfile, null);
+        }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
                 Boolean planMode, String modelId, List<Map<String, Object>> skills, List<Pin> extensionPins,
                 JsonNode worktree, JsonNode modelConfig) {
             this(requestId, idempotencyKey, agentId, title, input, metadata, workspace, approvalMode,
-                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null);
+                    planMode, modelId, skills, extensionPins, worktree, modelConfig, null, null, null);
         }
         public WebShellCreateRequest(String requestId, String idempotencyKey, String agentId, String title,
                 List<InputBlock> input, Map<String, Object> metadata, JsonNode workspace, String approvalMode,
@@ -458,7 +508,13 @@ public final class ApiModels {
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
             boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
-            boolean modelSelectionSupported) {
+            boolean modelSelectionSupported, boolean reasoningEffortSupported) {
+        public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
+                boolean planModeSupported, boolean inputAttachments, boolean skillsSupported,
+                boolean modelSelectionSupported) {
+            this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported,
+                    modelSelectionSupported, false);
+        }
         public WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
                 boolean planModeSupported, boolean inputAttachments, boolean skillsSupported) {
             this(approvalMode, availableApprovalModes, planModeSupported, inputAttachments, skillsSupported, false);
@@ -507,21 +563,44 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellModelOption(String modelId, String label) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WebShellModelOption(String modelId, String label,
+            List<String> reasoningEfforts) {
+        public WebShellModelOption(String modelId, String label) {
+            this(modelId, label, null);
+        }
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record WebShellModelSelection(String modelId, long revision) {}
+    public record WebShellModelSelection(String modelId, long revision,
+            String reasoningEffort) {
+        public WebShellModelSelection(String modelId, long revision) {
+            this(modelId, revision, null);
+        }
+    }
 
     public record WebShellSessionModelsRequest(@NotBlank @Size(max = 128) String sessionId) {}
 
     public record WebShellSessionModels(List<WebShellModelOption> models,
-            WebShellModelSelection modelSelection, boolean supported) {}
+            WebShellModelSelection modelSelection, boolean supported,
+            boolean reasoningEffortSupported) {
+        public WebShellSessionModels(List<WebShellModelOption> models,
+                WebShellModelSelection modelSelection, boolean supported) {
+            this(models, modelSelection, supported, false);
+        }
+    }
 
     public record WebShellChangeModelRequest(@Size(max = 128) String requestId,
             @NotBlank @Size(max = 128) String sessionId,
             @NotBlank @Size(max = 128) String idempotencyKey,
             @NotBlank @Size(max = 128) String modelId,
-            @NotNull @Min(0) @Max(9_007_199_254_740_991L) Long expectedRevision) {}
+            @NotNull @Min(0) @Max(9_007_199_254_740_991L) Long expectedRevision,
+            String reasoningEffort) {
+        public WebShellChangeModelRequest(String requestId, String sessionId,
+                String idempotencyKey, String modelId, Long expectedRevision) {
+            this(requestId, sessionId, idempotencyKey, modelId, expectedRevision, null);
+        }
+    }
 
     public record WebShellModelChangeResult(String sessionId,
             WebShellModelSelection modelSelection, boolean replayed) {}
@@ -1079,6 +1158,17 @@ public final class ApiModels {
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException(
                     "Unknown diagnostic statistics request field: " + name);
+        }
+    }
+
+    public record WebShellTurnTimingsQueryRequest(@NotBlank String sessionId,
+            @Size(max = 100) List<@NotBlank @Size(max = 128) String> turnIds,
+            @Size(max = 1024) String cursor,
+            @Min(1) @Max(100) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown turn timings request field: " + name);
         }
     }
 

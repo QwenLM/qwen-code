@@ -9,6 +9,103 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '媒體上傳失敗，未傳送影片生成請求。',
+  'Video submission timed out.': '影片提交逾時。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 回應無效，請檢查基礎 URL 和影片協定。',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '影片服務額度已用完或餘額不足，請檢查剩餘額度和帳單。',
+  'Reopen this session to resume tracking.':
+    '請重新開啟此工作階段以繼續追蹤任務。',
+  'Reopen this session to resume downloading.':
+    '請重新開啟此工作階段以繼續下載。',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '影片狀態回應無效。請檢查基底網址和影片協定，再重新開啟此工作階段以繼續。',
+  'Video task {{taskId}} completed.': '影片任務 {{taskId}} 已完成。',
+  'Video task {{taskId}} partially completed.':
+    '影片任務 {{taskId}} 已部分完成。',
+  'Video task {{taskId}} failed.': '影片任務 {{taskId}} 失敗。',
+  'Browse files with /artifacts.': '使用 /artifacts 查看檔案。',
+  'Video file': '影片檔案',
+  'Last frame': '尾幀',
+  'No failed video download to retry.': '沒有可重試的失敗影片下載任務。',
+  'Video download retry started.': '已開始重新下載影片。',
+  'Could not retry the video download.': '無法重新下載影片。',
+  'No background tasks.': '目前沒有背景任務。',
+  'Background tasks ({{count}} total)': '背景任務（共 {{count}} 個）',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    '提示：在空白輸入框按 ↓ 選取底部的背景任務，再按 Enter 查看詳細資料和即時進度。',
+  videos: '影片',
+  'text to video': '文字生成影片',
+  'frames to video': '首尾幀生成影片',
+  'reference to video': '參考生成影片',
+  'video editing': '影片編輯',
+  'video extension': '影片延伸',
+  submitting: '正在提交',
+  submission_unknown: '提交結果未知',
+  queued: '排隊中',
+  running: '執行中',
+  downloading: '下載中',
+  download_failed: '下載失敗',
+  publishing: '正在發佈',
+  partial: '部分完成',
+  completed: '已完成',
+  failed: '失敗',
+  unavailable: '無法使用',
+  paused: '已暫停',
+  pending: '等待中',
+  saved: '已儲存',
+  registered: '已登錄',
+  '1 task done': '1 個任務已完成',
+  '{{count}} tasks done': '{{count}} 個任務已完成',
+  'Video generation failed or was canceled.': '影片生成失敗或已取消。',
+  'Remote video task is no longer available.': '遠端影片任務已無法使用。',
+  'Video saved. Last frame unavailable.': '影片已儲存，尾幀無法使用。',
+  'Last frame saved. Video unavailable.': '尾幀已儲存，影片無法使用。',
+  'Some generated files could not be downloaded.': '部分生成的檔案下載失敗。',
+  'Video task tracking paused. Reopen this session to retry.':
+    '影片任務追蹤已暫停，請重新開啟此工作階段以重試。',
+  'Restore the original video route and credentials to resume.':
+    '請還原原本的影片服務設定和憑證以繼續。',
+  'Restore video service authorization to resume.':
+    '請恢復影片服務授權以繼續。',
+  'Status temporarily unavailable. Retrying.': '暫時無法取得狀態，正在重試。',
+  'File saved. Reopen this session to retry artifact registration.':
+    '檔案已儲存，請重新開啟此工作階段以重新登錄產物。',
+  'Saved output is missing or has changed.': '已儲存的檔案遺失或已變更。',
+  'File saved. Retrying artifact registration.':
+    '檔案已儲存，正在重新登錄產物。',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '提交結果未知，未收到服務商的任務 ID。背景追蹤未啟動，請先向服務商確認，避免重複提交。',
+  Usage: '用量',
+  Account: '帳號',
+  'Subscription plan': '訂閱方案',
+  'Remaining credits': '剩餘額度',
+  'Credits exhausted': '額度已用完',
+  'Estimated weekly reset': '預計每週重設時間',
+  'Weekly reset': '每週重設時間',
+  Artifacts: '產物',
+  'Browse files produced across workspace sessions':
+    '瀏覽目前工作區各會話生成的檔案',
+  'Current session': '目前會話',
+  'Previous sessions': '歷史會話',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 選擇 · Enter 開啟 · 空白鍵 預覽 · Esc 關閉',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 選擇 · Enter 開啟 · Esc 返回',
+  'Esc Back': 'Esc 返回',
+  'Loading artifacts…': '正在載入產物…',
+  'No matching artifacts': '找不到相符的產物',
+  'No artifacts in this workspace': '目前工作區尚無產物',
+  'Some sessions could not be read.': '無法讀取部分會話。',
+  'Artifacts are unavailable in this workspace.': '目前工作區無法使用產物庫。',
+  'File changed or unavailable. Check the original path and file type.':
+    '檔案已變更或無法使用，請檢查原始路徑和檔案類型。',
+  'Opening files requires a local desktop.': '需要本機圖形桌面才能開啟檔案。',
+  'Could not open this file. Check the path and default application.':
+    '無法開啟檔案，請檢查路徑與預設應用程式。',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    '無法預覽 PNG。按 Esc 返回，再按 Enter 在本機開啟。',
   user: '使用者',
   assistant: '助手',
   thinking: '思考',
@@ -296,6 +393,9 @@ export default {
   'toolDisplayName.ExitWorktree': '退出 Worktree',
   'toolDisplayName.Workflow': '工作流程',
   'toolDisplayName.ReadMcpResource': '讀取 MCP 資源',
+  'toolDisplayName.McpEvents': '查看 MCP 事件',
+  'toolDisplayName.SubscribeMcpEvent': '訂閱 MCP 事件',
+  'toolDisplayName.VideoGen': '影片生成',
   'toolDisplayName.ImageGen': '圖像生成',
   'toolDisplayName.DownsampleImage': '降採樣圖像',
   'toolDisplayName.DownscaleVideo': '降採樣影片',
@@ -484,6 +584,8 @@ export default {
     '無法回退到已被壓縮的輪次，請嘗試更近一些的輪次。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     '無法將對話回退到該輪次：它已無法與模型歷史對應（例如經過重試）。請嘗試更近一些的輪次。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '無法安全還原 {{files}}。檔案已變更或歷史記錄不完整。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     '該輪次無法還原檔案（沒有擷取到檔案變更，或該輪次屬於本次會話之前）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1536,8 +1638,8 @@ export default {
     '切換此會話的模型（--fast 可設置建議模型，--voice 可設置語音轉寫模型，[model-id] 可立即切換）',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--compaction 聊天壓縮模型，--image 圖像生成模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    '切換此會話的模型（--fast 建議模型，--voice 語音轉寫模型，--vision 視覺橋接模型，--compaction 聊天壓縮模型，--image 圖像生成模型，--video 影片生成模型，--project 持久化到專案設定，--global 持久化到使用者設定，[model-id] 立即切換，或用 [model-id] [prompt] 在另一個模型上執行一次性提示；內聯提示按原文發送，不展開 @file）',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "此模式不支援內聯一次性覆寫——請先執行 '/model {{model}}'，再發送你的提示。",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1559,6 +1661,13 @@ export default {
     '將模型選擇持久化到使用者設定（全域）',
   'Select Fast Model': '選擇快速模型',
   'Select Vision Model': '選擇視覺模型',
+  'Video API': '影片 API',
+  'Video Model': '影片生成模型',
+  'Select Video Model': '選擇影片生成模型',
+  'Selected video model is unavailable.': '所選影片生成模型無法使用。',
+  'Set the model used to generate videos': '設定用於生成影片的模型',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    '請先在 modelProviders 中設定 videoOnly、videoProtocol、HTTPS baseUrl 和 envKey，再使用 /model --video 選擇唯一的影片模型。',
   'Select Image Model': '選擇圖像模型',
   'Select Compaction Model': '選擇壓縮模型',
   'Select Voice Model': '選擇語音模型',
@@ -2253,8 +2362,9 @@ export default {
   '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n':
     '(使用 ↑ ↓ 箭頭導航，Enter 選擇，Ctrl+C 退出)\n',
   'Switch to plan mode or exit plan mode': '切換到計劃模式或退出計劃模式',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    '設定具備推理能力的模型思考的強度（{{tiers}}）；依各供應商進行映射與鉗制。',
+  'Set the reasoning effort for the current model.': '設定目前模型的思考強度。',
+  'The current model does not expose reasoning effort tiers.':
+    '目前的模型不支援選擇思考強度。',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     '選擇用於塑造回答表達方式的輸出風格（{{styles}}，或自訂風格名稱）。',
   'It is saved but does not apply while this workspace is untrusted.':

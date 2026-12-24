@@ -11,11 +11,18 @@ import { pathToFileURL } from 'node:url';
 import {
   getWebPreviewSnapshotId,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY,
 } from '../../services/session-artifact-persistence.js';
 import type { ToolArtifact } from '../tools.js';
 import { MAX_ARTIFACT_BYTES } from './html.js';
 
 const SNAPSHOT_REFERENCES_METADATA_KEY = 'qwen.snapshot.references';
+
+export interface ArtifactSnapshotSourceLink {
+  workspacePath: string;
+  sha256?: string;
+}
 
 export async function saveArtifactSnapshot(
   html: string,
@@ -23,6 +30,7 @@ export async function saveArtifactSnapshot(
   publishedUrl: string,
   sessionId: string,
   runtimeBaseDir: string,
+  sourceLink?: ArtifactSnapshotSourceLink,
 ): Promise<ToolArtifact> {
   const id = randomUUID();
   const root = path.join(runtimeBaseDir, 'artifacts', 'snapshots');
@@ -70,6 +78,15 @@ export async function saveArtifactSnapshot(
       [PUBLISHED_CONTENT_SHA256_METADATA_KEY]: createHash('sha256')
         .update(html)
         .digest('hex'),
+      ...(sourceLink?.workspacePath
+        ? {
+            [PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY]:
+              sourceLink.workspacePath,
+            ...(sourceLink.sha256
+              ? { [PUBLISHED_SOURCE_SHA256_METADATA_KEY]: sourceLink.sha256 }
+              : {}),
+          }
+        : {}),
     },
   };
 }

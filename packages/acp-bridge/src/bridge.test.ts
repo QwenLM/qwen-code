@@ -47,19 +47,19 @@ import {
   WorkspaceMismatchError,
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
-import { SessionRetirementLedger } from './session-retirement.js';
+import { SessionRetirementLedger } from './session/session-retirement.js';
 import {
   DAEMON_OWNED_STANDALONE_CREATION_KEY,
   SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
   SESSION_SOURCE_META_KEY,
-} from './session-source.js';
+} from './session/session-source.js';
 import {
   classifyTurnErrorKind,
   extractErrorMessage,
   extractErrorCode,
 } from './bridge.js';
-import { NdJsonQueueLimitError } from './ndJsonStream.js';
+import { NdJsonQueueLimitError } from './channel/ndJsonStream.js';
 import { BridgeClient } from './bridgeClient.js';
 import {
   BridgeChannelClosedError,
@@ -71,23 +71,23 @@ import {
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
-} from './externalToolGuard.js';
-import type { ChannelFactory } from './channel.js';
+} from './permission/externalToolGuard.js';
+import type { ChannelFactory } from './channel/channel.js';
 import type {
   BridgeOptions,
   BridgeFreshSessionAdmissionContext,
   BridgeRuntimeEpochSource,
   BridgeTelemetry,
 } from './bridgeOptions.js';
-import { createInMemoryChannel } from './inMemoryChannel.js';
-import { createTranscriptHookLifecycleUpdate } from './transcript-replay.js';
+import { createInMemoryChannel } from './channel/inMemoryChannel.js';
+import { createTranscriptHookLifecycleUpdate } from './replay/transcript-replay.js';
 import {
   EventBus,
   DEFAULT_RING_MAX_BYTES,
   MAX_RING_MAX_BYTES,
   type BridgeEvent,
 } from './eventBus.js';
-import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -131,8 +131,8 @@ import {
   CHANNEL_LIVENESS_INTERVAL_MS,
   CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
   CHANNEL_LIVENESS_TIMEOUT_CODE,
-} from './channel-liveness.js';
-import { sampleChannelProcess } from './channel-process-sample.js';
+} from './channel/channel-liveness.js';
+import { sampleChannelProcess } from './channel/channel-process-sample.js';
 import {
   ApprovalMode,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -170,14 +170,14 @@ import {
 import {
   SessionArtifactAuthorizationError,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
-import { MultiClientPermissionMediator } from './permissionMediator.js';
+} from './session/sessionArtifacts.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
+import { MultiClientPermissionMediator } from './permission/permissionMediator.js';
 
 // The wiring tests below control the process snapshot deterministically;
 // every other test in this file runs channels without a pid, where the real
 // sampler returns undefined anyway.
-vi.mock('./channel-process-sample.js', () => ({
+vi.mock('./channel/channel-process-sample.js', () => ({
   sampleChannelProcess: vi.fn(() => undefined),
 }));
 
@@ -1024,7 +1024,9 @@ describe('createAcpSessionBridge', () => {
       ).toEqual({
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
+        'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
+        'qwen.videoArtifacts': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
 
@@ -1516,6 +1518,43 @@ describe('createAcpSessionBridge', () => {
       );
       // Partially applying it would have cleared the hold.
       expect(bridge.activeWork).toBe(true);
+
+      await bridge.shutdown();
+    });
+
+    it('emits the detach reason when a detached session closes unheld', async () => {
+      // The automatic paths pass no `closeOpts`, so
+      // `reason: opts.closeReason` inside `closeIfChildUnheld` is the only
+      // source of the emitted reason there. Observe it through the lifecycle
+      // hook: subscribing to the session would pin it as a watched Session and
+      // skip the close-on-last-detach path entirely.
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: activeWorkCloseImpl,
+      });
+      const removed: Array<{ sessionId: string; reason: string }> = [];
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        sessionReapIntervalMs: 0,
+        sessionLifecycle: (event) => {
+          if (event.type === 'removed')
+            removed.push({ sessionId: event.sessionId, reason: event.reason });
+        },
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      await sendActiveWorkSnapshot(handle, 1, [
+        { sessionId: session.sessionId, holds: [] },
+      ]);
+      await bridge.detachClient(session.sessionId, session.clientId);
+      await vi.waitFor(() =>
+        expect(
+          removed.find((entry) => entry.sessionId === session.sessionId),
+        ).toBeDefined(),
+      );
+      expect(
+        removed.find((entry) => entry.sessionId === session.sessionId)?.reason,
+      ).toBe('last_client_detached');
 
       await bridge.shutdown();
     });
@@ -3167,6 +3206,17 @@ describe('createAcpSessionBridge', () => {
         },
       });
 
+      const output = {
+        language: 'zh',
+        syncOutputLanguage: true,
+        scope: 'workspace',
+        outputOnly: true,
+      } as const;
+      await bridge.setUserLanguage(output);
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.userLanguage,
+        params: output,
+      });
       await bridge.shutdown();
     });
   });
@@ -30631,6 +30681,9 @@ describe('createAcpSessionBridge', () => {
         displayName: 'Fix login button on mobile',
         titleSource: 'auto',
       });
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'Fix login button on mobile',
+      );
       abort.abort();
       await bridge.shutdown();
     });
@@ -32245,13 +32298,69 @@ describe('createAcpSessionBridge', () => {
       await new Promise((r) => setImmediate(r));
 
       await bridge.closeSession(session.sessionId);
+      // The count verifies removal from the session map. The drain and
+      // `session_closed` assertion verify the separate event-bus teardown.
+      expect(bridge.sessionCount).toBe(0);
       await drain;
 
-      expect(bridge.sessionCount).toBe(0);
       const closedEvent = events.find((e) => e.type === 'session_closed');
       expect(closedEvent).toBeDefined();
       expect((closedEvent?.data as { reason: string }).reason).toBe(
         'client_close',
+      );
+
+      await bridge.shutdown();
+    });
+
+    it('closes the session when a conditional close finds no active work', async () => {
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: activeWorkCloseImpl,
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const events: BridgeEvent[] = [];
+      const abort = new AbortController();
+      const collecting = (async () => {
+        for await (const ev of bridge.subscribeEvents(session.sessionId, {
+          signal: abort.signal,
+        }))
+          events.push(ev);
+      })();
+      await new Promise((r) => setImmediate(r));
+
+      await bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+        reason: 'scheduled_task_deleted',
+      });
+      // A granted close must publish `session_closed` on the bus. Waiting for
+      // that event is what makes a bus left open observable; the
+      // `sessionCount` assertion below cannot stand in for it, because the
+      // teardown deletes from `byId` before it closes the bus.
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.type === 'session_closed')).toBe(true),
+      );
+      abort.abort();
+      await collecting;
+
+      expect(bridge.sessionCount).toBe(0);
+      expect(
+        handle.agent.extMethodCalls.filter(
+          (call) =>
+            call.method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+            call.params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+        ),
+      ).toHaveLength(1);
+      // Pins the wire-level reason on the explicit path. This case cannot
+      // witness the `reason: opts.closeReason` hand-off in
+      // `closeIfChildUnheld`: the spread of `closeOpts` already carries the
+      // same literal, so dropping the hand-off leaves this green. The
+      // automatic paths (no `closeOpts`) are where it is the only source.
+      const closedEvent = events.find((e) => e.type === 'session_closed');
+      expect(closedEvent).toBeDefined();
+      expect((closedEvent?.data as { reason: string }).reason).toBe(
+        'scheduled_task_deleted',
       );
 
       await bridge.shutdown();
@@ -32343,10 +32452,7 @@ describe('createAcpSessionBridge', () => {
       const handle = makeChannel({
         initializeImpl: () => activeWorkInitializeResponse(),
         loadSessionImpl: () => lateRestore.promise,
-        extMethodImpl: (method) =>
-          method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
+        extMethodImpl: activeWorkCloseImpl,
       });
       const bridge = makeBridge({
         sessionScope: 'thread',
@@ -32399,10 +32505,7 @@ describe('createAcpSessionBridge', () => {
     it('atomically refuses a required-idle close until active work settles', async () => {
       const handle = makeChannel({
         initializeImpl: () => activeWorkInitializeResponse(),
-        extMethodImpl: async (method) =>
-          method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
+        extMethodImpl: activeWorkCloseImpl,
       });
       const bridge = makeBridge({ channelFactory: async () => handle.channel });
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
@@ -33164,7 +33267,10 @@ describe('createAcpSessionBridge', () => {
 
         expect(
           bridge.initializeSessionTitle?.(sessionId, 'First prompt'),
-        ).toEqual({ displayName: undefined });
+        ).toEqual({ displayName: 'First prompt' });
+        expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+          'First prompt',
+        );
         await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
         expect(titleUpdates[0]).toEqual({
           sessionId,
@@ -37234,7 +37340,14 @@ describe('preheat', () => {
             workspaceCwd: WS_A,
             initialized: true,
             discoveryState: 'completed',
-            servers: [{ name: 'aone', mcpStatus: 'connected' }],
+            servers: [
+              { name: 'aone', mcpStatus: 'connected' },
+              {
+                name: 'generated-ui',
+                mcpStatus: 'connected',
+                configOrigin: 'bundled',
+              },
+            ],
           };
         }
         if (
@@ -37274,6 +37387,11 @@ describe('preheat', () => {
           }),
         ]),
       );
+      expect(
+        firstHandle.agent.extMethodCalls.filter(
+          (call) => call.params['serverName'] === 'generated-ui',
+        ),
+      ).toEqual([]);
 
       await vi.advanceTimersByTimeAsync(50);
       await expect(status).resolves.toMatchObject({

@@ -2,9 +2,8 @@
 import { readFileSync } from 'node:fs';
 
 // Paths that can affect either Playwright suite inside `web_shell_e2e_smoke`:
-// - `packages/web-shell/**` + its workspace dependencies, `packages/serve/`,
-//   and `cli/src/serve/` (imported by `client/e2e/utils/generatedUiSandbox.ts`
-//   and daemon contracts)
+// - `packages/web-shell/**` + its workspace dependencies and `packages/serve/`
+//   (imported by `client/e2e/utils/generatedUiSandbox.ts` and daemon contracts)
 // - `integration-tests/chat-transcript-document.test.ts` + its export/template
 //   dependencies (`packages/web-templates/`, `packages/cli/src/ui/utils/export/`)
 // - Root workspace/dependency/tsconfig and workflow/classifier files.
@@ -12,10 +11,10 @@ const WEB_SHELL_SMOKE_PREFIXES = [
   'packages/web-shell/',
   'packages/web-templates/',
   'packages/acp-bridge/',
+  'packages/acp-protocol/',
   'packages/sdk-typescript/',
   'packages/channels/',
   'packages/serve/',
-  'packages/cli/src/serve/',
   'packages/cli/src/ui/utils/export/',
   'integration-tests/fixtures/chat-transcript-contract/',
   'integration-tests/fixtures/mock-acp-child/',

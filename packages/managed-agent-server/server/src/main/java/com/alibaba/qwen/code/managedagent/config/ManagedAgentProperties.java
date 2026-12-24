@@ -92,6 +92,7 @@ public class ManagedAgentProperties
     private final EventTransport eventTransport = new EventTransport();
     private final Schema schema = new Schema();
     private final Telemetry telemetry = new Telemetry();
+    private final Diagnostics diagnostics = new Diagnostics();
     private boolean enabled;
     private final ActionParking actionParking = new ActionParking();
     private String agentRevision = "1";
@@ -116,6 +117,14 @@ public class ManagedAgentProperties
     // Null on a plain `new`; the sweep then falls back to magnitude bands.
     @Getter(AccessLevel.NONE)
     private Environment environment;
+
+    @Getter
+    @Setter
+    public static class Diagnostics
+            implements ManagedAgentSettings.Diagnostics {
+        private boolean exposeTraceId = true;
+        private boolean phaseTimingsPersistenceEnabled = true;
+    }
 
     @Getter
     @Setter
@@ -180,6 +189,11 @@ public class ManagedAgentProperties
                     .ModelOption {
         private String modelId;
         private String label;
+        private List<String> reasoningEfforts = List.of();
+
+        public void setReasoningEfforts(List<String> reasoningEfforts) {
+            this.reasoningEfforts = reasoningEfforts == null ? List.of() : List.copyOf(reasoningEfforts);
+        }
     }
 
     public void setServiceUser(String serviceUser) {
@@ -610,14 +624,14 @@ public class ManagedAgentProperties
 
     /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
-        if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
+        if (!runtimeBroker.isExternalWorkspaceEnabled()
                 || !harness.isWorkspaceFilesEnabled() || !harness.isEnabled()
-                || !sessionStore.isEnabled() || !runtimeBroker.isEnabled()) {
+                || !sessionStore.isEnabled()) {
             return false;
         }
         try {
             new RuntimeProviderRegistry()
-                    .require(runtimeBroker.getProvisioner())
+                    .require(RuntimeProviderKinds.EXTERNAL_WORKSPACE)
                     .validateProfile(this);
             return harness.getApprovalMode() != null
                     && Set.of("yolo", "default", "auto-edit").contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
@@ -1119,8 +1133,6 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readGrantRecheckInterval = Duration.ofSeconds(5);
         @DurationUnit(ChronoUnit.MILLIS)
-        private Duration batchInterval = Duration.ofMillis(75);
-        @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
         /**
          * How long the background materializer waits before folding continuing
@@ -1167,6 +1179,9 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
+        private boolean externalWorkspaceCompanionEnabled;
+        private boolean externalWebTerminal;
+        private boolean externalOwnerRecoveryEnabled;
         private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
