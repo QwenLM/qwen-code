@@ -23,6 +23,10 @@ import {
   createWorkspacePrFileDiffCache,
   registerWorkspaceGitHubPrFileDiffRoutes,
 } from './workspace-github-pr-file-diff.js';
+import {
+  createPrNodeIdCache,
+  registerWorkspaceGitHubPrViewedRoutes,
+} from './workspace-github-pr-viewed.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
@@ -50,16 +54,28 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     prWatchUiDirOptions?: PrWatchUiDirOptions;
   },
 ): void {
+  const prNodeIdCache = createPrNodeIdCache();
   const fileDiffCache = createWorkspacePrFileDiffCache();
-  const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(
-    app,
-    {
+  const { invalidatePrsCache, invalidatePrFiles } =
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
       ...deps,
+      onViewedFilesResolved: (entry) => {
+        prNodeIdCache.set(
+          entry.rootKey,
+          entry.envFingerprint,
+          entry.repo,
+          entry.prNumber,
+          {
+            url: entry.url,
+            host: entry.host,
+            prNodeId: entry.prNodeId,
+          },
+        );
+      },
       onInvalidatePrsCache: (cwd, prNumber) => {
         fileDiffCache.invalidate(cwd, prNumber);
       },
-    },
-  );
+    });
   const decisionCache = createWorkspacePrDecisionCache();
   const discussionCache = createWorkspacePrDiscussionCache();
   const reportCache = new Map<
@@ -224,6 +240,10 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     decisionCache.invalidate(workspaceCwd, prNumber);
     invalidateReportCache(workspaceCwd, prNumber);
     invalidatePrsCache(workspaceCwd, prNumber);
+    prNodeIdCache.invalidateRoot(
+      findGitRoot(workspaceCwd) ?? workspaceCwd,
+      prNumber,
+    );
   };
 
   registerWorkspaceGitHubPrDiscussionRoutes(app, {
@@ -245,5 +265,15 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
     onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrViewedRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    prNodeIdCache,
+    onPrViewedMutated: (workspaceCwd, prNumber) => {
+      invalidatePrFiles(workspaceCwd, prNumber);
+    },
   });
 }

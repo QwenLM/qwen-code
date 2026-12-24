@@ -31,6 +31,11 @@ import {
   type ManagedContextBoot,
   type ManagedContextReady,
 } from './managed-context-envelope.js';
+import {
+  executeSshWorktreeOperation,
+  isSshWorktreeOperation,
+  SshWorktreeError,
+} from './managed/ssh-worktree.js';
 
 const MARKER = '.qwen-managed-storage.json';
 const MAX_BYTES = 64 * 1024;
@@ -928,8 +933,6 @@ export async function executeSshBootstrap(
       if (identity && !uploading) await verifySshStorage(identity, marker);
       const expected = identity ?? object(request['localRootIdentity']);
       try {
-        if (request['sessionFileScope'] !== undefined && identity)
-          refuse('Session file scopes require local storage.');
         const sessionScope = sessionWorkspaceFileScope(
           request['sessionFileScope'],
           request['cwdRelative'],
@@ -995,6 +998,33 @@ export async function executeSshBootstrap(
     await writeSshPrivateJson(path.join(identity.root, MARKER), marker);
     await verifySshStorage(identity, marker);
     return { identity, marker };
+  }
+  if (isSshWorktreeOperation(operation)) {
+    const root = absolute(request['root']);
+    const roots = request['allowedRoots'];
+    if (
+      !Array.isArray(roots) ||
+      roots.length === 0 ||
+      !roots.some((candidate) => within(absolute(candidate), root))
+    )
+      refuse('Directory is outside the configured roots.');
+    if (within(root, stateDirectory) || within(stateDirectory, root))
+      refuse('Runtime state and Workspace roots must not overlap.');
+    const identity = identityDocument(request['identity']);
+    const marker = markerDocument(request['marker'], identity);
+    if (identity.root !== root) refuse('Storage root conflicts.');
+    await verifySshStorage(identity, marker);
+    let result: Record<string, unknown>;
+    try {
+      result = await executeSshWorktreeOperation(operation, root, request);
+    } catch (error) {
+      if (error instanceof SshWorktreeError) {
+        throw new SshBootstrapError(error.code, error.message, error.retryable);
+      }
+      throw error;
+    }
+    await verifySshStorage(identity, marker);
+    return { ...result, qwenVersion: await getServeHost().getVersion() };
   }
   await privateDirectory(stateDirectory);
   if (operation === 'ensure') return ensure(request, nodeId, stateDirectory);

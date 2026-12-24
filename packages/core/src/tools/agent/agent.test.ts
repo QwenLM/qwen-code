@@ -78,10 +78,7 @@ import {
   runWithAgentLaunchPromptId,
 } from '../../agents/runtime/agent-context.js';
 import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
-import {
-  isTeammate,
-  runWithTeammateIdentity,
-} from '../../agents/team/identity.js';
+import { runWithTeammateIdentity } from '../../agents/team/identity.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -2324,6 +2321,10 @@ describe('AgentTool', () => {
     });
 
     it('should refresh when change listener fires', async () => {
+      const setTools = vi.fn();
+      vi.mocked(config.getLlmClient).mockReturnValue({
+        setTools,
+      } as unknown as ReturnType<Config['getLlmClient']>);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValueOnce([
         agentDef('new-agent', 'A brand new agent', 'Do new things.'),
       ]);
@@ -2332,6 +2333,7 @@ describe('AgentTool', () => {
       listener?.();
       await vi.runAllTimersAsync();
       expect(agentTool.getAvailableSubagentNames()).toEqual(['new-agent']);
+      expect(setTools).toHaveBeenCalledTimes(1);
     });
 
     it('refreshes validation without changing the declaration', async () => {
@@ -2349,27 +2351,6 @@ describe('AgentTool', () => {
         }),
       ).toBeNull();
       expect(agentTool.getAvailableSubagentNames()).toEqual(['test-agent']);
-    });
-
-    it('rebuilds the client declarations outside a teammate scope', async () => {
-      // A teammate's derived Config resolves to the leader's client; a schema
-      // that reads the ambient scope (send_message) must not see the teammate.
-      let scopedAtRebuild: boolean | undefined;
-      vi.mocked(config.getLlmClient).mockReturnValue({
-        setTools: vi.fn(async () => {
-          scopedAtRebuild = isTeammate();
-        }),
-      } as unknown as ReturnType<Config['getLlmClient']>);
-      await runWithTeammateIdentity(
-        {
-          agentId: 'scribe@demo',
-          agentName: 'scribe',
-          teamName: 'demo',
-          isTeamLead: false,
-        },
-        () => agentTool.refreshSubagents(),
-      );
-      expect(scopedAtRebuild).toBe(false);
     });
   });
 

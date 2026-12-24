@@ -151,6 +151,7 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
     const renderTree = () => (
       <DaemonWorkspaceProvider
         baseUrl="http://host.example"
+        clientType="vscode"
         sessionAdapter={buildAdapter()}
       >
         <DaemonSessionProvider
@@ -170,6 +171,9 @@ describe('WebShellSessionAdapter provider lifecycle', () => {
     await act(async () => root!.render(renderTree()));
     await act(async () => new Promise((r) => setTimeout(r, 20)));
     expect(createClient).toHaveBeenCalledTimes(1);
+    expect(createClient.mock.calls[0]?.[0]).toMatchObject({
+      clientType: 'vscode',
+    });
     expect(load).toHaveBeenCalledTimes(1);
 
     await act(async () => root!.render(renderTree()));

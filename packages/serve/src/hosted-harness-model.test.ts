@@ -1617,6 +1617,7 @@ describe('Hosted Harness model boundary', () => {
     });
     expect(args?.[9]?.lspDisabled).toBe(true);
     expect(args?.[9]?.localToolsDisabled).toBe(true);
+    expect(args?.[9]?.streamReadBatching).toBe(true);
     expect(args?.[9]?.cacheSafeParamsCaptureDisabled).toBe(true);
   });
 

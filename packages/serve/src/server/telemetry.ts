@@ -369,6 +369,12 @@ export const legacySessionTelemetryRoutes = [
   },
   {
     method: 'POST',
+    path: '/session/:id/tasks/:taskId/retry-download',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/tasks/:taskId/retry-download',
+  },
+  {
+    method: 'POST',
     path: '/session/:id/tasks/:taskId/workflow-action',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/tasks/:taskId/workflow-action',
@@ -390,6 +396,24 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/goal',
     attribution: 'handler_resolved',
     route: 'GET /session/:id/goal',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/goal-stages',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/goal-stages',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/team',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/team',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/goal-stages/ack',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/goal-stages/ack',
   },
   {
     method: 'POST',

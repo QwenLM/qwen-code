@@ -367,11 +367,13 @@ export function buildSessionTasksStatus(
     )
     .sort((a, b) => a.createdAt - b.createdAt);
 
+  const videoTasks = config.getVideoTaskManager?.().list();
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
+    ...(videoTasks?.length ? { videoTasks } : {}),
     scheduledTasks,
   };
 }

@@ -127,6 +127,7 @@ import {
 import {
   findHostedCommittedModelOutput,
   findHostedModelRequest,
+  findHostedUnstartedPrompt,
   type HostedModelRequest,
 } from '../hosted-model-recovery.js';
 import { HostedMonitorSession } from '../hosted-monitor-session.js';
@@ -3104,7 +3105,9 @@ export function registerHostedSessionOpenRoutes({
           await stopPublicChildSource(session, unsettled);
         else await session.childAgents?.stopCancelledSources();
       }
-      let resume: { promptId: string; text: string; parts: Part[] } | undefined;
+      let resume:
+        | { promptId: string; text: string; parts?: Part[] }
+        | undefined;
       let resumeModel: HostedModelRequest | undefined;
       let committedModelOutput: { promptId: string } | undefined;
       if (
@@ -3127,6 +3130,9 @@ export function registerHostedSessionOpenRoutes({
               'Original model Prompt is missing.',
             );
           resume = { promptId: unsettled, text, parts: [] };
+        } else if (!committedModelOutput && driveRecovery) {
+          const text = await findHostedUnstartedPrompt(managed, unsettled);
+          if (text !== undefined) resume = { promptId: unsettled, text };
         }
       }
       // The extensions arm reuses extensionsCommandStepTakeover (computed with
@@ -3664,8 +3670,8 @@ export function registerHostedSessionOpenRoutes({
       // load carries a lifecycle authority, so a bare attach leaves it
       // undefined and this restore runs even for a Session that later settles
       // as v2 (R28-1). A load cannot know which protocol will close it, so the
-      // protection lives at the release instead — both drains skip a
-      // config-scoped owner unless the close is terminal (R13-1/R14-1).
+      // protection lives at release. A v1 detach can drain a restored Hook
+      // owner only with its current mount claim. Terminal close can release it.
       if (
         !create &&
         brokerOptions &&
