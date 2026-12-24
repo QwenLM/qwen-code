@@ -255,13 +255,12 @@ conformance.daemonToChildRequest(
   async ({ daemon }) => {
     const { sessionClose } = SERVE_CONTROL_EXT_METHODS;
     const sessionId = await daemon.newSession();
-    await expect(daemon.request(sessionClose, {})).rejects.toMatchObject({
-      code: -32602,
-    });
-
     expect(
       await daemon.request(sessionClose, { sessionId, drainTimeoutMs: 5000 }),
     ).toEqual({ sessionId, closed: true });
+    await expect(daemon.request(sessionClose, {})).rejects.toMatchObject({
+      code: -32602,
+    });
   },
 );
 

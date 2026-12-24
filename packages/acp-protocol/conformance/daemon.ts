@@ -67,11 +67,12 @@ interface Received {
 
 export type Daemon = Awaited<ReturnType<typeof startDaemon>>;
 
-/** Starts the child as the daemon does and completes the handshake. */
+/** Starts the child as the daemon does. The caller owns it during the handshake. */
 export async function startDaemon(
   child: ChildUnderTest,
   sandbox: Sandbox,
   modelBaseUrl: string,
+  signal: AbortSignal,
 ) {
   const { command, args, env } = await child.launch({
     home: sandbox.home,
@@ -86,6 +87,7 @@ export async function startDaemon(
       QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
     },
   });
+  signal.throwIfAborted();
   const ownGroup = process.platform !== 'win32';
   const childProcess = spawn(command, args, {
     cwd: sandbox.project,
@@ -119,8 +121,8 @@ export async function startDaemon(
   let received: Received[] = [];
   let updates: SessionNotification[] = [];
   let answers = new Map(DEFAULT_ANSWERS);
-  /** Private requests the child answered with -32601 during this case. */
-  const notImplemented = new Set<string>();
+  /** Maps each method-not-found error to the request that produced it. */
+  const notImplemented = new Map<unknown, MethodName>();
 
   const connection = new ClientSideConnection(
     () => ({
@@ -177,16 +179,11 @@ export async function startDaemon(
       }
     };
 
-  const handshake = await settled(
-    connection.initialize(initializeRequest as InitializeRequest),
-  ).catch(async (error: unknown) => {
-    await stop();
-    throw error;
-  });
-
   return {
     /** The child's answer to the handshake. */
-    handshake,
+    handshake: settled(
+      connection.initialize(initializeRequest as InitializeRequest),
+    ),
     notImplemented,
     stop,
 
@@ -247,7 +244,7 @@ export async function startDaemon(
         return await settled(connection.extMethod(method, params));
       } catch (error) {
         if ((error as { code?: unknown }).code === -32601) {
-          notImplemented.add(method);
+          notImplemented.set(error, method);
         }
         throw error;
       }

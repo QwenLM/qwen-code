@@ -40,7 +40,7 @@ const ACCEPTED: Record<OptionalCapability, unknown> = {
 conformance.scenario(
   'answers the handshake',
   async ({ daemon, child: { unsupported } }) => {
-    const { protocolVersion, _meta } = daemon.handshake;
+    const { protocolVersion, _meta } = await daemon.handshake;
     expect(protocolVersion).toBe(initializeRequest.protocolVersion);
     // The daemon refuses a child without the guard.
     expect(_meta?.[EXTERNAL_TOOL_GUARD_READY_META_KEY]).toBe('required-v1');
@@ -99,18 +99,25 @@ conformance.daemonToChildRequest(
   async ({ daemon, model }) => {
     const { sessionClose } = SERVE_CONTROL_EXT_METHODS;
     const sessionId = await daemon.newSession();
-    await expect(daemon.request(sessionClose, {})).rejects.toMatchObject({
-      code: -32602,
-    });
+    const otherSessionId = await daemon.newSession();
 
     expect(
       await daemon.request(sessionClose, { sessionId, drainTimeoutMs: 5000 }),
     ).toEqual({ sessionId, closed: true });
+    await expect(daemon.request(sessionClose, {})).rejects.toMatchObject({
+      code: -32602,
+    });
 
     const marker = model.script(reply('PONG'));
     await expect(
       daemon.prompt(sessionId, `PING ${marker}`),
     ).rejects.toBeDefined();
     expect(model.requests(marker)).toEqual([]);
+
+    const next = model.script(reply('PONG'));
+    expect(await daemon.prompt(otherSessionId, `PING ${next}`)).toMatchObject({
+      stopReason: 'end_turn',
+    });
+    expect(daemon.answerText(otherSessionId)).toBe('PONG');
   },
 );

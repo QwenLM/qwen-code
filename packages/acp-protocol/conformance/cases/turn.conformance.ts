@@ -22,24 +22,41 @@ conformance.childToDaemonRequest(
     await writeFile(file, 'a note\n');
     const marker = model.script(act('readFile', { path: file }), reply('done'));
     const queued = `Also say hello ${randomUUID()}`;
-    daemon.answer(MID_TURN_QUEUE_DRAIN_METHOD, () => ({
-      messages: [queued],
-      items: [
-        {
-          messageId: randomUUID(),
-          displayText: queued,
-          content: [{ type: 'text', text: queued }],
-        },
-      ],
-    }));
     const sessionId = await daemon.newSession();
     const promptId = randomUUID();
+    let pending = true;
+    daemon.answer(MID_TURN_QUEUE_DRAIN_METHOD, (request) => {
+      const requestedPromptId = request['promptId'];
+      if (
+        request['sessionId'] !== sessionId ||
+        (requestedPromptId !== undefined && requestedPromptId !== promptId)
+      ) {
+        return { messages: [], items: [] };
+      }
+      if (request['waitForUserInput'] === true) {
+        return { available: pending && requestedPromptId === promptId };
+      }
+      if (!pending) return { messages: [], items: [] };
+      pending = false;
+      return {
+        messages: [queued],
+        items: [
+          {
+            messageId: randomUUID(),
+            displayText: queued,
+            content: [{ type: 'text', text: queued }],
+          },
+        ],
+      };
+    });
 
     await daemon.prompt(sessionId, `Read the note ${marker}`, promptId);
 
     const params = await daemon.nextRequest(
       MID_TURN_QUEUE_DRAIN_METHOD,
-      (request) => request['sessionId'] === sessionId,
+      (request) =>
+        request['sessionId'] === sessionId &&
+        request['waitForUserInput'] !== true,
     );
     // The bridge answers a drain for any other prompt with an empty queue.
     expect([promptId, undefined]).toContain(params['promptId']);

@@ -38,6 +38,7 @@ type Case = (context: CaseContext) => Promise<void>;
 class NoToolError extends Error {}
 
 const child = await loadChild();
+const startup = new AbortController();
 let sandbox: Sandbox | undefined;
 let model: FakeModel | undefined;
 let daemon: Daemon | undefined;
@@ -45,10 +46,12 @@ let daemon: Daemon | undefined;
 beforeAll(async () => {
   sandbox = await createSandbox();
   model = await startFakeModel();
-  daemon = await startDaemon(child, sandbox, model.baseUrl);
+  daemon = await startDaemon(child, sandbox, model.baseUrl, startup.signal);
+  await daemon.handshake;
 });
 beforeEach(() => daemon?.reset());
 afterAll(async () => {
+  startup.abort();
   await daemon?.stop();
   await model?.close();
   await sandbox?.cleanup();
@@ -111,12 +114,12 @@ export const conformance = {
     it(`scenario: ${name}`, () => run(body));
   },
 
-  /** A request the daemon sends. */
+  /** A request the daemon sends. Send valid params before checking invalid ones. */
   daemonToChildRequest(method: MethodName, body: Case): void {
     define(
       `daemon -> child request ${method}`,
       child.unsupported.daemonToChildRequests?.[method],
-      () => daemon!.notImplemented.has(method),
+      (failure) => daemon!.notImplemented.get(failure) === method,
       body,
     );
   },
