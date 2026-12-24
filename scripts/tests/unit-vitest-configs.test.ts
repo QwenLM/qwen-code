@@ -14,6 +14,7 @@ import externalContextConfig from '../../integrations/external-context/vitest.co
 import externalContextMem0Config from '../../integrations/external-context-mem0/vitest.config.js';
 import generatedUiConfig from '../../integrations/generated-ui/vitest.config.js';
 import acpBridgeConfig from '../../packages/acp-bridge/vitest.config.js';
+import acpProtocolConfig from '../../packages/acp-protocol/vitest.config.js';
 import audioCaptureConfig from '../../packages/audio-capture/vitest.config.js';
 import browserUseConfig from '../../packages/browser-use/vitest.config.js';
 import aoneConfig from '../../packages/channels/aone/vitest.config.js';
@@ -110,6 +111,7 @@ const configs: Record<string, ExemptionConfig> = {
   'integrations/external-context-mem0': externalContextMem0Config,
   'integrations/generated-ui': generatedUiConfig,
   'packages/acp-bridge': acpBridgeConfig,
+  'packages/acp-protocol': acpProtocolConfig,
   'packages/audio-capture': audioCaptureConfig,
   'packages/browser-use': browserUseConfig,
   'packages/channels/aone': aoneConfig,
@@ -311,6 +313,8 @@ const configModules: Record<
     import('../../integrations/generated-ui/vitest.config.js'),
   'packages/acp-bridge': () =>
     import('../../packages/acp-bridge/vitest.config.js'),
+  'packages/acp-protocol': () =>
+    import('../../packages/acp-protocol/vitest.config.js'),
   'packages/audio-capture': () =>
     import('../../packages/audio-capture/vitest.config.js'),
   'packages/browser-use': () =>
@@ -424,6 +428,7 @@ describe('shared-pool test timeout', () => {
     'integrations/test-failure-explorer',
     'integrations/generated-ui',
     'packages/acp-bridge',
+    'packages/acp-protocol',
     'packages/audio-capture',
     'packages/browser-use',
     'packages/channels/aone',

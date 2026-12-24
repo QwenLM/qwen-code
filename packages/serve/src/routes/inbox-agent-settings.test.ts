@@ -19,7 +19,7 @@ import { registerInboxAgentSettingsRoutes } from './inbox-agent-settings.js';
 const url = '/daemon/inbox/agent/settings';
 const enabled = {
   ...defaults,
-  mode: 'assist',
+  mode: 'assist' as const,
   modelServiceId: 'm',
   executionModelServiceId: 'x',
   workspaceIds: ['a'],
@@ -68,6 +68,19 @@ function fixture(remote = false) {
         .expect('Cache-Control', 'no-store'),
   };
 }
+
+it('serves a boot snapshot synchronously and reloads settings afterwards', async () => {
+  fs.writeFileSync(file, JSON.stringify({ serve: { inboxAgent: enabled } }), {
+    mode: 0o600,
+  });
+  const service = createInboxAgentSettingsService(
+    () => ({ workspaceIds: ['a'], modelServiceIds: ['m', 'x'] }),
+    { ...enabled, instructions: 'boot' },
+  );
+  expect(service.current().settings.instructions).toBe('boot');
+  await Promise.resolve();
+  expect(service.current().settings.instructions).toBe('$HOME');
+});
 
 it.each(['get', 'patch'] as const)(
   'gates %s before storage access',

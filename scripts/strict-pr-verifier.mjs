@@ -67,6 +67,7 @@ const MOVED_AUTOFIX_RE =
 
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
+  'packages/acp-protocol',
   'packages/settings',
   'packages/sdk-protocol',
   'packages/core',
@@ -297,7 +298,7 @@ export function classifyChangedFiles(checkout, changedFiles) {
       (relPath.startsWith('packages/serve/src/') &&
         !relPath.startsWith('packages/serve/src/support/')) ||
       relPath.startsWith('packages/serve/src/support/serve/stat-cache-utils') ||
-      relPath === 'packages/cli/src/commands/serve.ts'
+      relPath === 'packages/serve/src/support/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }

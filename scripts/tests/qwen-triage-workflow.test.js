@@ -333,6 +333,8 @@ function runProxyWatchdogTest(proxy) {
     );
     const driver = [
       'set -u',
+      // Egress proxy env makes the shared proxy exit before its port file.
+      'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
       'node "$1/stream.js" "$1/stream.port" 20 200 & STREAM=$!',
       'node "$1/stall.js" "$1/stall.port" & STALL=$!',
       'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/stream.port" ] && [ -s "$1/stall.port" ] && break; sleep 0.3; done',
@@ -4668,7 +4670,8 @@ describe('qwen-triage verify hardening', () => {
   it('binds the model proxy to an ephemeral port and authenticates it', () => {
     const runStep = step('Run verification agent');
     expect(runStep).not.toContain('proxy_port=8787');
-    expect(runStep).toContain("server.listen(0, '127.0.0.1'");
+    expect(runStep).toContain('OPENAI_PROXY_PORT=0');
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     expect(runStep).toContain('QWEN_PROXY_NONCE');
     expect(runStep).toContain('!= "$proxy_nonce"');
     expect(runStep).toContain('kill -0 "$OPENAI_PROXY_PID"');
@@ -6858,9 +6861,10 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(runStep).toContain('"HOME=$AGENT_HOME"');
     // The proxy must require this run's bearer, not just a fixed dummy key.
     expect(runStep).toContain('"OPENAI_API_KEY=$PROXY_TOKEN"');
-    expect(runStep).toContain(
-      'req.headers.authorization !== `Bearer ${token}`',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    expect(
+      readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8'),
+    ).toContain('!bearerMatches(req.headers.authorization)');
   });
 
   // Cleanups must not glob below a PR-writable path: .qwen/tmp can be a
@@ -9143,7 +9147,7 @@ describe('qwen-triage verify hardening round 2', () => {
     );
 
     const serveCommand = readFileSync(
-      'packages/cli/src/commands/serve.ts',
+      'packages/serve/src/support/commands/serve.ts',
       'utf8',
     );
     for (const flag of [
@@ -15002,7 +15006,11 @@ describe('qwen-triage verify maintainer-review round', () => {
   // real proxy and issue real requests.
   it('rejects unauthenticated calls to the model proxy', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    const proxy = runStep.match(/<<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const proxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     expect(proxy).toBeTruthy();
 
     const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-'));
@@ -15034,6 +15042,8 @@ describe('qwen-triage verify maintainer-review round', () => {
       );
       const driver = [
         'set -u',
+        // Egress proxy env makes the shared proxy exit before its port file.
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
         'node "$1/upstream.js" "$1/up.port" & UP=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/up.port" ] && break; sleep 0.3; done',
         'UPPORT="$(cat "$1/up.port")"',
@@ -15088,7 +15098,11 @@ describe('qwen-triage verify maintainer-review round', () => {
   // response, so the client sat on a silent socket.
   it('treats the verify proxy watchdog as idle and ends a stalled response', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    const proxy = runStep.match(/<<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const proxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     expect(proxy).toBeTruthy();
     const out = runProxyWatchdogTest(proxy);
     // 20 chunks at 200 ms span 4 s, longer than the 1.5 s idle window, yet
@@ -15256,16 +15270,18 @@ describe('qwen-triage verify maintainer-review round', () => {
   it('does not forward upstream error text to the agent', () => {
     // Both lanes share the proxy design and must both keep upstream
     // topology out of the agent's error text.
-    for (const [jobName, stepName] of [
-      ['verify', 'Run verification agent'],
-      ['tmux-testing', 'Run tmux real-user testing'],
-    ]) {
-      const runStep = stepIn(jobName, stepName);
-      expect(runStep).toContain(
-        "res.end('proxy error: upstream request failed",
-      );
-      expect(runStep).not.toContain('proxy error: ${error instanceof Error');
-    }
+    const verifyStep = stepIn('verify', 'Run verification agent');
+    expect(verifyStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const sharedProxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    expect(sharedProxy).toContain('if (!res.headersSent) res.writeHead(502);');
+    expect(sharedProxy).not.toContain('proxy error: ${error instanceof Error');
+
+    const tmuxStep = stepIn('tmux-testing', 'Run tmux real-user testing');
+    expect(tmuxStep).toContain("res.end('proxy error: upstream request failed");
+    expect(tmuxStep).not.toContain('proxy error: ${error instanceof Error');
   });
 });
 

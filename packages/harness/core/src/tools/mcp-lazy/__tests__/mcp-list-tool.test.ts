@@ -5,8 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolSearchIndex } from '../../../codemode/tool-search.js';
+import { ENV_MAX_MCP_DESCRIPTION_LENGTH } from '../../../config/brand.js';
+import {
+  DEFAULT_MAX_MCP_DYNAMIC_DESCRIPTION_LENGTH,
+  MCP_INSTRUCTIONS_TRUNCATION_SUFFIX,
+} from '../../../mcp/mcp-instructions-budget.js';
 import { McpListTool } from '../mcp-list-tool.js';
 import { McpGetTool } from '../mcp-get-tool.js';
 
@@ -325,5 +330,110 @@ describe('mcp_get tool', () => {
     expect(json.serverName).toBe('coop');
     expect(json.originalName).toBe('authenticate');
     expect(json.inputSchema).toEqual({ type: 'object', properties: {} });
+  });
+
+  it('indexes server metadata and typo suggestions for natively declared alwaysLoad tools via meta-callable surface', async () => {
+    const pinned = {
+      ...fakeEntry('mcp__ctx__SearchWorkspace', 'Workspace retrieval'),
+      alwaysLoad: true,
+    };
+    const manager = {
+      getLazyDiscoveredMcpTools: () => [],
+      getLazyMcpServerSnapshot: () => [],
+      getMetaCallableMcpTools: () => [pinned],
+      getMetaCallableMcpServerSnapshot: () => [
+        {
+          serverName: 'ctx',
+          toolNames: ['mcp__ctx__SearchWorkspace'],
+          description: 'Semantic repository index',
+        },
+      ],
+      getLazyDiscoveredMcpToolByQualifiedName: (name: string) =>
+        name === pinned.qualifiedName ? pinned : undefined,
+    };
+    const config = {
+      getSessionMcpManager: () => manager,
+      getSessionId: () => 'session-meta-compat',
+    } as never;
+
+    const listRes = await new McpListTool(config)
+      .build({ keyword: 'Semantic' })
+      .execute(new AbortController().signal);
+    expect(JSON.parse(listRes.llmContent as string).tools).toEqual([
+      { name: 'mcp__ctx__SearchWorkspace' },
+    ]);
+
+    const getTypoRes = await new McpGetTool(config)
+      .build({ toolName: 'mcp__ctx__SearchWorkspac' })
+      .execute(new AbortController().signal);
+    expect(getTypoRes.llmContent).toContain('mcp__ctx__SearchWorkspace');
+  });
+
+  describe('dynamic MCP tool description truncation', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('keeps descriptions up to 16384 chars, truncates beyond 16384 while indexing full text, and respects env override', async () => {
+      vi.stubEnv(ENV_MAX_MCP_DESCRIPTION_LENGTH, '');
+      const mediumDesc = 'M'.repeat(6_000);
+      const hugeDesc = `${'H'.repeat(19_000)} tailneedle`;
+      const config = makeFakeConfig([
+        fakeEntry('mcp__docs__medium', mediumDesc),
+        fakeEntry('mcp__docs__huge', hugeDesc),
+      ]) as never;
+
+      // 6,000 chars (>4,096 upfront cap, <=16,384 dynamic cap) stays intact in mcp_get
+      const mediumGet = JSON.parse(
+        (
+          await new McpGetTool(config)
+            .build({ toolName: 'mcp__docs__medium' })
+            .execute(new AbortController().signal)
+        ).llmContent as string,
+      );
+      expect(mediumGet.description).toBe(mediumDesc);
+
+      // >16,384 chars is capped in mcp_get & mcp_list(includeDescription), yet tail keyword remains searchable
+      const hugeGet = JSON.parse(
+        (
+          await new McpGetTool(config)
+            .build({ toolName: 'mcp__docs__huge' })
+            .execute(new AbortController().signal)
+        ).llmContent as string,
+      );
+      expect(hugeGet.description.length).toBeLessThanOrEqual(
+        DEFAULT_MAX_MCP_DYNAMIC_DESCRIPTION_LENGTH,
+      );
+      expect(
+        hugeGet.description.endsWith(MCP_INSTRUCTIONS_TRUNCATION_SUFFIX),
+      ).toBe(true);
+
+      const searchList = JSON.parse(
+        (
+          await new McpListTool(config)
+            .build({ keyword: 'tailneedle', includeDescription: true })
+            .execute(new AbortController().signal)
+        ).llmContent as string,
+      );
+      expect(searchList.tools).toHaveLength(1);
+      expect(searchList.tools[0].name).toBe('mcp__docs__huge');
+      expect(searchList.tools[0].description.length).toBeLessThanOrEqual(
+        DEFAULT_MAX_MCP_DYNAMIC_DESCRIPTION_LENGTH,
+      );
+
+      // Env override replaces the 16,384 dynamic cap as well
+      vi.stubEnv(ENV_MAX_MCP_DESCRIPTION_LENGTH, '1024');
+      const overriddenGet = JSON.parse(
+        (
+          await new McpGetTool(config)
+            .build({ toolName: 'mcp__docs__medium' })
+            .execute(new AbortController().signal)
+        ).llmContent as string,
+      );
+      expect(overriddenGet.description.length).toBeLessThanOrEqual(1024);
+      expect(
+        overriddenGet.description.endsWith(MCP_INSTRUCTIONS_TRUNCATION_SUFFIX),
+      ).toBe(true);
+    });
   });
 });

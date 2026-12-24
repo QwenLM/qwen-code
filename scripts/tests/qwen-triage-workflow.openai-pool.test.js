@@ -1,0 +1,440 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { stepIn } from './verify-publish-harness.js';
+
+describe('qwen-triage verify multi-upstream OpenAI pool', () => {
+  it('routes verify proxy through multi-upstream pool and fails over on 429 across distinct base paths', () => {
+    const runStep = stepIn('verify', 'Run verification agent');
+    expect(runStep).toContain('UPSTREAM_POOL_FILE="$pool_file"');
+    expect(runStep).toContain('UPSTREAM_POOL_OFFSET="half"');
+    expect(runStep).toContain('OPENAI_PROXY_CHAT_ONLY=1');
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-pool-test-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(
+        join(dir, 'upstreams.js'),
+        [
+          "const http = require('node:http');",
+          "const fs = require('node:fs');",
+          'const mode = process.argv[2];',
+          'const portFile = process.argv[3];',
+          'const logFile = process.argv[4];',
+          'const s = http.createServer((req, res) => {',
+          '  let b = "";',
+          '  req.on("data", (c) => (b += c));',
+          '  req.on("end", () => {',
+          '    fs.appendFileSync(logFile, JSON.stringify({ mode, url: req.url, auth: req.headers.authorization, b }) + "\\n");',
+          '    if (mode === "throttled") { res.writeHead(429); res.end("rate limit"); return; }',
+          '    res.writeHead(200, { "content-type": "application/json" });',
+          '    res.end(JSON.stringify({ ok: mode }));',
+          '  });',
+          '});',
+          's.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(s.address().port)));',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        // Egress proxy env makes the shared proxy exit before its port file;
+        // the workflow clears these same variables before starting it.
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'node "$1/upstreams.js" healthy "$1/p0.port" "$1/hits.log" & U0=$!',
+        'node "$1/upstreams.js" throttled "$1/p1.port" "$1/hits.log" & U1=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p0.port" ] && [ -s "$1/p1.port" ] && break; sleep 0.2; done',
+        'P0="$(cat "$1/p0.port")"; P1="$(cat "$1/p1.port")"',
+        'printf \'[{"id":"pai-1","baseUrl":"http://127.0.0.1:%s/api/predict/pai_ai_gw/v1","apiKey":"k-pai","weight":50,"selfHostedOnly":true},{"id":"bl-1","baseUrl":"http://127.0.0.1:%s/compatible-mode/v1","apiKey":"k-bl","weight":50,"selfHostedOnly":true}]\' "$P0" "$P1" > "$1/pool.json"',
+        'REVIEW_OPENAI_BASE_URL="http://127.0.0.1:$P1/compatible-mode/v1" REVIEW_OPENAI_API_KEY=fallback \\',
+        '  UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=100 UPSTREAM_POOL_OFFSET=half \\',
+        '  UPSTREAM_POOL_RUNNER_ENV=self-hosted OPENAI_PROXY_INFO_FILE="$1/info" \\',
+        '  OPENAI_PROXY_CHAT_ONLY=1 QWEN_PROXY_NONCE=n1 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
+        'P="$(cat "$1/px.port")"',
+        'echo "info=$(cat "$1/info")"',
+        'echo "resp1=$(curl -sS -X POST -H "authorization: Bearer t1" -H "content-type: application/json" -d \'{"turn":1}\' "http://127.0.0.1:$P/compatible-mode/v1/chat/completions")"',
+        'echo "resp2=$(curl -sS -X POST -H "authorization: Bearer t1" -H "content-type: application/json" -d \'{"turn":2}\' "http://127.0.0.1:$P/compatible-mode/v1/chat/completions")"',
+        'kill $U0 $U1 $PX 2>/dev/null',
+      ].join('\n');
+      const out = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 60000,
+      }).stdout;
+      expect(out).toContain('info=pool:bl-1(2/2)@127.0.0.1');
+      expect(out).toContain('resp1={"ok":"healthy"}');
+      expect(out).toContain('resp2={"ok":"healthy"}');
+      const hits = readFileSync(join(dir, 'hits.log'), 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      expect(hits).toEqual([
+        {
+          mode: 'throttled',
+          url: '/compatible-mode/v1/chat/completions',
+          auth: 'Bearer k-bl',
+          b: '{"turn":1}',
+        },
+        {
+          mode: 'healthy',
+          url: '/api/predict/pai_ai_gw/v1/chat/completions',
+          auth: 'Bearer k-pai',
+          b: '{"turn":1}',
+        },
+        {
+          mode: 'healthy',
+          url: '/api/predict/pai_ai_gw/v1/chat/completions',
+          auth: 'Bearer k-pai',
+          b: '{"turn":2}',
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('pins review-openai-proxy.cjs from github.workflow_sha before PR build scripts run, even on stacked or stale merge-ref bases', () => {
+    const workflow = parse(
+      readFileSync('.github/workflows/qwen-triage.yml', 'utf8'),
+    );
+    const verifySteps = workflow.jobs.verify.steps;
+    const checkoutIdx = verifySteps.findIndex(
+      (s) => s.name === 'Checkout PR merge ref',
+    );
+    const pinInputsIdx = verifySteps.findIndex(
+      (s) => s.name === 'Pin agent inputs from base',
+    );
+    const pinProxyIdx = verifySteps.findIndex(
+      (s) => s.name === 'Pin workflow model proxy',
+    );
+    const buildIdx = verifySteps.findIndex(
+      (s) => s.name === 'Install and build PR app',
+    );
+    expect(checkoutIdx).toBeGreaterThan(-1);
+    expect(pinInputsIdx).toBeGreaterThan(checkoutIdx);
+    expect(pinProxyIdx).toBeGreaterThan(pinInputsIdx);
+    expect(buildIdx).toBeGreaterThan(pinProxyIdx);
+
+    const pinProxyStep = verifySteps[pinProxyIdx];
+    expect(pinProxyStep.env).toEqual({
+      WORKFLOW_SHA: '${{ github.workflow_sha }}',
+    });
+    expect(pinProxyStep.run).toContain(
+      "pin_dir='/usr/local/share/qwen-verify'",
+    );
+    const runVerifyStep = stepIn('verify', 'Run verification agent');
+    expect(runVerifyStep).not.toContain('VERIFY_PINNED_PROXY_PATH');
+    expect(runVerifyStep).not.toContain('PROXY_PIN_PATH');
+    expect(runVerifyStep).toContain(
+      "pinned_dir='/usr/local/share/qwen-verify'",
+    );
+    expect(runVerifyStep).toContain('[ ! -O "$pinned_proxy" ]');
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-pin-workflow-proxy-'));
+    const sh = (cmd, cwd) => {
+      const res = spawnSync('bash', ['-euo', 'pipefail', '-c', cmd], {
+        cwd,
+        encoding: 'utf8',
+      });
+      expect(res.status, `${cmd}\n${res.stderr}`).toBe(0);
+      return res.stdout.trim();
+    };
+    try {
+      const originDir = join(dir, 'origin.git');
+      const seedDir = join(dir, 'seed');
+      const workDir = join(dir, 'workspace');
+      mkdirSync(originDir, { recursive: true });
+      mkdirSync(seedDir, { recursive: true });
+      mkdirSync(workDir, { recursive: true });
+
+      sh('git init -q --bare .', originDir);
+      // Enable direct SHA fetches (`uploadpack.allowReachableSHA1InWant`) like GitHub.
+      sh('git config uploadpack.allowReachableSHA1InWant true', originDir);
+
+      // Simulate stacked base branch (older commit before pool/nonce proxy) + PR head + merge ref,
+      // while main (`workflowSha`) on origin has advanced with the current proxy script.
+      sh(
+        [
+          'git init -q .',
+          'git config user.email t@t && git config user.name t',
+          'mkdir -p .github/scripts/ci',
+          "printf '%s\\n' '// legacy proxy without nonce' > .github/scripts/ci/review-openai-proxy.cjs",
+          'git add -A && git commit -qm "stacked-base"',
+          'git branch -M stacked-base',
+          `git remote add origin "${originDir}"`,
+          'git push -q origin stacked-base',
+          'git checkout -q -b pr-head',
+          "printf '%s\\n' '// tampered PR proxy' > .github/scripts/ci/review-openai-proxy.cjs",
+          'git commit -qam "pr-head"',
+          'git checkout -q stacked-base',
+          'git merge -q --no-ff pr-head -m "merge-ref"',
+          'git update-ref refs/pull/21984/merge HEAD',
+          'git push -q origin refs/pull/21984/merge:refs/pull/21984/merge',
+          'git checkout -q -b main stacked-base',
+          "printf '%s\\n' '// trusted workflow_sha proxy with nonce+pool' > .github/scripts/ci/review-openai-proxy.cjs",
+          'git commit -qam "main-workflow-head"',
+          'git push -q origin main',
+        ].join(' && '),
+        seedDir,
+      );
+      const workflowSha = sh('git rev-parse main', seedDir);
+
+      // Shallow depth-2 checkout of refs/pull/21984/merge: workflowSha is NOT in local .git yet.
+      sh(
+        [
+          'git init -q .',
+          `git remote add origin "${originDir}"`,
+          'git fetch -q --depth=2 origin refs/pull/21984/merge',
+          'git checkout -q FETCH_HEAD',
+        ].join(' && '),
+        workDir,
+      );
+      const hasBefore = spawnSync(
+        'git',
+        ['cat-file', '-e', `${workflowSha}^{commit}`],
+        { cwd: workDir },
+      );
+      expect(hasBefore.status).not.toBe(0);
+
+      const binDir = join(dir, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      // Stock macOS lacks GNU `timeout`, while the scripts Vitest suite runs on
+      // both Linux and macOS CI lanes. Provide a pass-through shim when absent.
+      writeFileSync(
+        join(binDir, 'timeout'),
+        [
+          '#!/usr/bin/env bash',
+          'while [ $# -gt 0 ]; do',
+          '  case "$1" in',
+          '    -k) shift 2 ;;',
+          '    -*) shift ;;',
+          '    [0-9]*) shift; break ;;',
+          '    *) break ;;',
+          '  esac',
+          'done',
+          'exec "$@"',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const pinDir = join(dir, 'pinned-root-dir');
+      const pinPath = join(pinDir, 'review-openai-proxy.cjs');
+      const runPin = (envOverrides, targetDir = pinDir) =>
+        spawnSync(
+          'bash',
+          [
+            '-c',
+            pinProxyStep.run.replace(
+              "pin_dir='/usr/local/share/qwen-verify'",
+              `pin_dir=${JSON.stringify(targetDir)}`,
+            ),
+          ],
+          {
+            cwd: workDir,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${process.env.PATH}:${binDir}`,
+              WORKFLOW_SHA: workflowSha,
+              ...envOverrides,
+            },
+          },
+        );
+
+      // Valid workflowSha: fetches from origin and pins exact workflow_sha blob with 0700/0600 perms.
+      const ok = runPin({});
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(readFileSync(pinPath, 'utf8').trim()).toBe(
+        '// trusted workflow_sha proxy with nonce+pool',
+      );
+      if (process.platform !== 'win32') {
+        expect(statSync(pinDir).mode & 0o777).toBe(0o700);
+        expect(statSync(pinPath).mode & 0o077).toBe(0);
+      }
+
+      // Invalid SHA fails closed.
+      const badSha = runPin({ WORKFLOW_SHA: 'not-a-sha' });
+      expect(badSha.status).not.toBe(0);
+
+      // Symlinked pin directory fails closed.
+      const targetDir = join(dir, 'symlink-target');
+      const symDir = join(dir, 'sym-pin-dir');
+      mkdirSync(targetDir, { recursive: true });
+      symlinkSync(targetDir, symDir);
+      const badDir = runPin({}, symDir);
+      expect(badDir.status).not.toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs secret-free skip reasons for invalid pool entries without leaking URLs or keys', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-skip-log-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      const sentinelKey = 'sk-super-secret-never-log-me';
+      const sentinelUrl = 'not-a-valid-url-secret-host.internal/v1';
+      writeFileSync(
+        join(dir, 'pool.json'),
+        JSON.stringify([
+          {
+            id: 'good-slot-1',
+            baseUrl: 'http://127.0.0.1:9/v1',
+            apiKey: sentinelKey,
+            weight: 10,
+          },
+          {
+            id: 'good-slot-2',
+            baseUrl: 'http://127.0.0.1:10/v1',
+            apiKey: sentinelKey,
+            weight: 10,
+          },
+          {
+            id: 'bad-url-slot',
+            baseUrl: sentinelUrl,
+            apiKey: sentinelKey,
+            weight: 10,
+          },
+          {
+            id: 'no-key-slot',
+            baseUrl: 'https://example.invalid/v1',
+            apiKey: '',
+            weight: 10,
+          },
+          {
+            id: 'zero-weight-slot',
+            baseUrl: 'https://example.invalid/v1',
+            apiKey: sentinelKey,
+            weight: 0,
+          },
+        ]),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  UPSTREAM_POOL_SEED=0 OPENAI_PROXY_INFO_FILE="$1/info" PROXY_TOKEN=t1 \\',
+        '  node "$1/proxy.js" "$1/px.port" 2>"$1/px.err" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
+        'kill $PX 2>/dev/null || true',
+        'wait $PX 2>/dev/null || true',
+      ].join('\n');
+      spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      const errLog = readFileSync(join(dir, 'px.err'), 'utf8');
+      expect(errLog).toContain(
+        'skipping pool entry #3 id=bad-url-slot reason=invalid_baseUrl',
+      );
+      expect(errLog).toContain(
+        'skipping pool entry #4 id=no-key-slot reason=missing_apiKey',
+      );
+      expect(errLog).toContain(
+        'skipping pool entry #5 id=zero-weight-slot reason=non_positive_weight',
+      );
+      expect(errLog).not.toContain(sentinelKey);
+      expect(errLog).not.toContain(sentinelUrl);
+      expect(readFileSync(join(dir, 'info'), 'utf8')).toContain(
+        'pool:good-slot-1(1/2)@127.0.0.1',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('probes only one earliest-thaw slot per retry when all upstreams are cooling', () => {
+    const proxyCode = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-cooling-probe-'));
+    try {
+      writeFileSync(join(dir, 'proxy.js'), proxyCode);
+      writeFileSync(
+        join(dir, 'upstream.js'),
+        [
+          "const http = require('node:http');",
+          "const fs = require('node:fs');",
+          'const id = process.argv[2];',
+          'const portFile = process.argv[3];',
+          'const logFile = process.argv[4];',
+          'const okOnHit = Number(process.argv[5] || 0);',
+          'let hits = 0;',
+          'const s = http.createServer((req, res) => {',
+          '  req.resume();',
+          '  req.on("end", () => {',
+          '    hits++;',
+          '    fs.appendFileSync(logFile, id + "\\n");',
+          '    if (okOnHit > 0 && hits >= okOnHit) { res.writeHead(200); res.end("ok"); return; }',
+          '    res.writeHead(429); res.end("rate limit");',
+          '  });',
+          '});',
+          's.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(s.address().port)));',
+        ].join('\n'),
+      );
+      const driver = [
+        'set -u',
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
+        'node "$1/upstream.js" s1 "$1/p1.port" "$1/hits.log" 0 & U1=$!',
+        'node "$1/upstream.js" s2 "$1/p2.port" "$1/hits.log" 2 & U2=$!',
+        'node "$1/upstream.js" s3 "$1/p3.port" "$1/hits.log" 0 & U3=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/p1.port" ] && [ -s "$1/p2.port" ] && [ -s "$1/p3.port" ] && break; sleep 0.2; done',
+        'P1="$(cat "$1/p1.port")"; P2="$(cat "$1/p2.port")"; P3="$(cat "$1/p3.port")"',
+        'printf \'[{"id":"s1","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k1","weight":10},{"id":"s2","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k2","weight":10},{"id":"s3","baseUrl":"http://127.0.0.1:%s/v1","apiKey":"k3","weight":10}]\' "$P1" "$P2" "$P3" > "$1/pool.json"',
+        'UPSTREAM_POOL_FILE="$1/pool.json" UPSTREAM_POOL_SEED=0 UPSTREAM_POOL_RUNNER_ENV=self-hosted \\',
+        '  OPENAI_PROXY_COOLDOWN_MS=60000 PROXY_TOKEN=t1 node "$1/proxy.js" "$1/px.port" & PX=$!',
+        'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/px.port" ] && break; sleep 0.2; done',
+        'P="$(cat "$1/px.port")"',
+        // Turn 1: all 3 ready -> fails over s1 -> s2 -> s3 (3 hits, all enter cooldown).
+        'echo "c1=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        // Turn 2: all 3 cooling -> probes only s1 (1 hit, not 3), rotates s1 cooldown to back.
+        'sleep 0.05',
+        'echo "c2=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        // Turn 3: all 3 cooling -> probes only s2 (1 hit), s2 recovers with 200 and clears cooldown.
+        'sleep 0.05',
+        'echo "c3=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        // Turn 4: s2 is now ready and sticky -> stays on s2.
+        'echo "c4=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "authorization: Bearer t1" -d "{}" "http://127.0.0.1:$P/chat/completions")"',
+        'kill $U1 $U2 $U3 $PX 2>/dev/null || true',
+      ].join('\n');
+      const out = spawnSync('bash', ['-c', driver, '_', dir], {
+        encoding: 'utf8',
+        timeout: 30000,
+      }).stdout;
+      expect(out).toContain('c1=429');
+      expect(out).toContain('c2=429');
+      expect(out).toContain('c3=200');
+      expect(out).toContain('c4=200');
+      const hits = readFileSync(join(dir, 'hits.log'), 'utf8')
+        .trim()
+        .split('\n');
+      expect(hits).toEqual(['s1', 's2', 's3', 's1', 's2', 's2']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

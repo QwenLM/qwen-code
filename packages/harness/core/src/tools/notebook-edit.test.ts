@@ -112,6 +112,25 @@ describe('NotebookEditTool', () => {
     expect(notebook.cells.map((cell) => cell.id)).toEqual(['second']);
   });
 
+  it.each([undefined, 'replace'] as const)(
+    'rejects a nonexistent end cell with edit_mode=%s without appending',
+    async (edit_mode) => {
+      const original = fs.readFileSync(notebookPath, 'utf8');
+      const result = await tool
+        .build({
+          notebook_path: notebookPath,
+          cell_id: 'cell-2',
+          edit_mode,
+          new_source: 'replacement',
+        })
+        .execute(new AbortController().signal);
+
+      expect(result.error).toBeDefined();
+      expect(result.llmContent).toContain('Cell with index 2 does not exist');
+      expect(fs.readFileSync(notebookPath, 'utf8')).toBe(original);
+    },
+  );
+
   it.each(['utf8', 'utf16le'] as const)(
     'parses and preserves a %s notebook BOM across edits',
     async (encoding) => {
@@ -145,17 +164,20 @@ describe('NotebookEditTool', () => {
     Buffer.from('"},"nbformat":4,"nbformat_minor":5}'),
   ]);
 
-  it('refuses a non-UTF-8 notebook during parameter validation', () => {
+  it('refuses a non-UTF-8 notebook during execution', async () => {
     fs.writeFileSync(notebookPath, legacyNotebook);
+    seedFileStateCache(notebookPath, legacyNotebook.toString('utf8'));
 
-    expect(() =>
-      tool.build({
-        notebook_path: notebookPath,
-        cell_type: 'code',
-        edit_mode: 'insert',
-        new_source: 'x',
-      } as NotebookEditToolParams),
-    ).toThrow(/is not valid UTF-8.*so nothing was written/);
+    const invocation = tool.build({
+      notebook_path: notebookPath,
+      cell_type: 'code',
+      edit_mode: 'insert',
+      new_source: 'x',
+    } as NotebookEditToolParams);
+    const result = await invocation.execute(new AbortController().signal);
+
+    expect(result.error?.type).toBe(ToolErrorType.FILE_NOT_TEXT);
+    expect(result.llmContent).toMatch(/is not valid UTF-8.*so nothing was written/);
     expect(fs.readFileSync(notebookPath)).toEqual(legacyNotebook);
   });
 

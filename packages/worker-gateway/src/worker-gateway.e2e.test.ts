@@ -535,8 +535,18 @@ describe('Worker Gateway E2E', () => {
     );
     expect(badEpochProxy.status).toBe(403);
 
-    // 6. Close WSS -> observe returns UNKNOWN (no storage), proxy returns 503 when offline
+    // 6. Close WSS -> wait for gateway to observe OFFLINE -> observe returns UNKNOWN (no storage), proxy returns 503 when offline
     await worker.close();
+    const offlineDeadline = Date.now() + 2_000;
+    while (
+      Date.now() < offlineDeadline &&
+      gateway.store.findNodeById('tenant-1', nodeId)?.onlineState !== 'OFFLINE'
+    ) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(gateway.store.findNodeById('tenant-1', nodeId)?.onlineState).toBe(
+      'OFFLINE',
+    );
     const offlineObserve = await postJson(
       `${gateway.providerUrl}/observe`,
       { protocolVersion: 1, handle: 'java-handle-1' },
