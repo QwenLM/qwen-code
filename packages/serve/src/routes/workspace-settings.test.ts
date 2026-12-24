@@ -2024,9 +2024,11 @@ describe('web-shell settings alias drift', () => {
     const { app } = makeApp();
     const res = await request(app).get('/workspace/settings');
     expect(res.status).toBe(200);
-    const servedKeys = (res.body.settings as Array<{ key: string }>).map(
-      (setting) => setting.key,
-    );
+    const servedKeys = [
+      ...res.body.settings,
+      ...res.body.dictationSettings,
+    ].map((setting: { key: string }) => setting.key);
+    expect(new Set(servedKeys).size).toBe(servedKeys.length);
 
     // The panel drops HIDDEN/LIVE keys before rendering; parse both sets from
     // the formatting module so a change on either side is caught here.
