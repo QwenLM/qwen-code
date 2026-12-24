@@ -690,6 +690,7 @@ import {
   writeModelSettingForTarget,
   type SecondarySettingsSnapshot,
 } from './settings/model-setting-target';
+import { withDictationSettings } from './settings/dictation-settings';
 import { useVoiceModelPicker } from './settings/use-voice-model-picker';
 import { WorkspaceDirectoriesSection } from './components/workspaces/WorkspaceDirectoriesSection';
 import { CodexDiagnostics } from './components/messages/CodexDiagnostics';
@@ -28229,10 +28230,31 @@ export function App({
           refreshOptions?: { includeWorkspaceScope?: boolean },
         ) => (
           <SettingsMessage
-            settingsState={withPolicyPreviewRefresh(
-              panelSettingsState,
-              sessionActions,
-              refreshOptions,
+            settingsState={withDictationSettings(
+              withPolicyPreviewRefresh(
+                panelSettingsState,
+                sessionActions,
+                refreshOptions,
+              ),
+              {
+                client: workspace.client,
+                enabled:
+                  projectFeaturesAvailable &&
+                  mainView === 'chat' &&
+                  workspaceContextActive,
+                settingsWorkspaceCwd,
+                secondarySettingsWorkspaceCwd,
+                mainVoiceTarget,
+                qualifiedWorkspaceSettings,
+                capabilities: workspace.capabilities,
+                ordinaryWorkspaces,
+                hasWorkspaceCatalog: Boolean(
+                  workspace.capabilities?.workspaces ||
+                    lockedWorkspaceCapability,
+                ),
+                bumpVoiceRevision,
+                unavailable: t('session.workspaceActionUnavailable'),
+              },
             )}
             presentation={settingsPresentation}
             embedded
