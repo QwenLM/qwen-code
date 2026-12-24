@@ -1778,8 +1778,8 @@ describe('Hosted real-process gates', () => {
   // 295.6s on one macOS host), bringing it to 11760s.
   // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
   // one macOS host), bringing it to 11820s. HostedExternalWorkerRestartIT
-  // provisionally reserves 120s for its two cases, bringing it to 11940s until
-  // CI measures it. The largest ceiling (900s) plus that healthy sum still fits
+  // reserves 120s for its three cases, bringing it to 11940s: CI measured 40s
+  // for two, and the third took ~60s on one macOS host. The largest ceiling (900s) plus that healthy sum still fits
   // the fork. A larger ceiling lets failsafe kill the fork mid-run, and the
   // classes left unrun never report, failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
