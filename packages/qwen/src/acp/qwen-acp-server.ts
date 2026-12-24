@@ -14,6 +14,7 @@ import {
   type NewSessionResponse,
 } from '@agentclientprotocol/sdk';
 import {
+  CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
@@ -22,7 +23,6 @@ import { getSessionTranscriptPath } from '@qwen-code/core';
 import {
   CHANNEL_LIVENESS_META_KEY,
   CHANNEL_LIVENESS_VERSION,
-  MODE_UPDATE_NOTIFICATION,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
   REQUESTED_SESSION_ID_META_KEY,
   TOOL_GUARD_READY_META_KEY,
@@ -170,7 +170,7 @@ export class QwenAcpServer extends AcpServer {
     if (this.reportedModes.get(config) === key) return;
     this.reportedModes.set(config, key);
     void this.connection
-      .extNotification(MODE_UPDATE_NOTIFICATION, {
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId,
         currentModeId: mode,
