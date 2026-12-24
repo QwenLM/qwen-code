@@ -277,6 +277,9 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.SessionRecoveryActions.class, List.of("SessionRecoveryActions")),
                     entry(ApiModels.RecoveryRecheckRequest.class, List.of("RecoveryRecheckRequest")),
                     entry(ApiModels.WebShellRecoveryRecheckRequest.class, List.of("WebShellRecoveryRecheckRequest")),
+                    entry(ApiModels.ConfirmExternalReattachRequest.class, List.of("ConfirmExternalReattachRequest")),
+                    entry(ApiModels.WebShellConfirmExternalReattachRequest.class, List.of("WebShellConfirmExternalReattachRequest")),
+                    entry(ApiModels.ExternalReattachResult.class, List.of("ExternalReattachResult")),
                     entry(PublicCommandOperation.class,
                             List.of("PublicCommandOperation")),
                     entry(ApiModels.PublicSessionCloseProof.class,
@@ -1008,6 +1011,9 @@ class ManagedAgentApiContractTest {
                  "input":[{"type":"input_text","text":"hello"}]}
                 """)).get("id").asText();
         legacyState(tenant, sessionId);
+        exchange(drift, "retryInitialWorkspaceRuntime", 409,
+                post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
+                null);
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1019,6 +1025,14 @@ class ManagedAgentApiContractTest {
         exchange(drift, "recheckWebShellSessionRecovery", 409,
                 post(WEB_SHELL + "/session-recovery/recheck").header(TENANT, tenant),
                 "{\"sessionId\":\"" + sessionId + "\",\"turnId\":\"turn_stale\"}");
+        exchange(drift, "confirmExternalSessionReattach", 409,
+                post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TENANT, tenant).header("Idempotency-Key", "contract-confirm-reattach-1"),
+                "{\"reason\":\"contract probe\"}");
+        exchange(drift, "confirmWebShellExternalSessionReattach", 409,
+                post(WEB_SHELL + "/session-recovery/confirm-reattach").header(TENANT, tenant),
+                "{\"sessionId\":\"" + sessionId
+                        + "\",\"idempotencyKey\":\"contract-ws-confirm-reattach-1\",\"reason\":\"contract probe\"}");
         JsonNode createdDeliverable = objectMapper.readTree(exchange(drift, "createDeliverable", 200,
                 post("/v1/agents/sessions/{id}/deliverables", sessionId).header(TENANT, tenant),
                 "{\"title\":\"Contract Deliverable\",\"storage\":\"external_url\","
@@ -1815,6 +1829,16 @@ class ManagedAgentApiContractTest {
                         .principal(actor).param("limit", "1"), null);
         exchange(drift, "getWorkspace", 200,
                 get("/v1/agents/workspaces/ws-default")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 1, instructions_source = 'IMPORTED',"
+                        + " instructions_text = '--- Context from: QWEN.md ---\nroot\n--- End of Context from: QWEN.md ---',"
+                        + " instructions_files = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?",
+                "{\"revision\":1,\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
+                        + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
+                workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceInstructions", 200,
+                get("/v1/agents/workspaces/ws-a/instructions")
                         .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "getWorkspaceInstructions", 200,
                 get("/v1/agents/workspaces/ws-default/instructions")

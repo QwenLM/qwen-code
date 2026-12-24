@@ -137,14 +137,11 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_transcript_compact: LEGACY_ONLY(
     'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
-  turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
-    'Checks the captured native skill files before prompt enqueue',
+  turn_extension_lease_only: NO_MANAGED_EQUIVALENT(
+    'Reserves a local extension generation with live Skill discovery.',
   ),
   turn_extension_store_lease: NO_MANAGED_EQUIVALENT(
     'A local Serve child holds an installed extension generation through its turn.',
-  ),
-  turn_skill_file_snapshot: NO_MANAGED_EQUIVALENT(
-    'optional snapshot support is restricted to trusted local daemon sessions',
   ),
   session_turn_status: NO_MANAGED_EQUIVALENT(
     'Managed reads Turns by list and get, not a status route',
@@ -332,6 +329,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_DELETE',
   },
+  session_delete_include_children: NO_MANAGED_EQUIVALENT(
+    'Managed lifecycle deletion coordinates hosted child runs automatically rather than via a client includeChildren switch',
+  ),
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
   ),
@@ -481,6 +481,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_file_diff: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR file diff route',
+  ),
+  workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR viewed-files sync route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -634,6 +637,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed Workspace stop route',
   ),
   workspace_local_open: LEGACY_ONLY('a daemon-host open; Managed has none'),
+  workspace_local_file_open: LEGACY_ONLY(
+    'a daemon-host open; Managed has none',
+  ),
   workspace_local_terminal: LEGACY_ONLY(
     'a daemon-host terminal; Managed has none',
   ),
@@ -676,7 +682,13 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_bundle_export_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
+  workspace_session_bundle_export_files_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
   workspace_session_import_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
+  workspace_session_import_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
   workspace_archived_session_export: {
@@ -932,8 +944,10 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_ACTIVITY_STATS',
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
+  'SESSION_RECOVERY_CONFIRM_REATTACH',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
+  'SESSION_RUNTIME_RETRY',
   'SESSION_TURN_TIMELINE',
   'SESSION_TURN_TIMINGS',
   'SESSION_WORKTREE',

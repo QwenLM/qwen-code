@@ -46,6 +46,7 @@ import {
   DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
   DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY,
   SESSION_SOURCE_META_KEY,
+  SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
 } from '@qwen-code/acp-bridge';
 import { DAEMON_OWNED_STANDALONE_CREATION_KEY } from '@qwen-code/acp-bridge/sessionSource';
 import {
@@ -257,6 +258,58 @@ describe('QwenAgent loadSession / resumeSession', () => {
           expect(innerConfig.switchModel).not.toHaveBeenCalled();
         }
         expect(setValue).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
+  it.each(['trusted', 'untrusted', 'enforced'])(
+    'handles subscription startup metadata for a %s session',
+    async (mode) => {
+      bindRestoreMocks({ sessionExists: false });
+      vi.mocked(loadSettings).mockReturnValue({
+        ...makeRestoreSettings(),
+        isTrusted: true,
+        merged: {
+          mcpServers: {},
+          security: {
+            auth: {
+              enforcedType:
+                mode === 'enforced' ? AuthType.USE_OPENAI : undefined,
+            },
+          },
+        },
+      } as LoadedSettings);
+      const { agent, agentPromise } = await spawnAgent(
+        mode === 'untrusted' ? undefined : 'parent',
+      );
+      try {
+        const request = agent.newSession({
+          cwd: '/tmp',
+          mcpServers: [],
+          _meta: {
+            [SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY]: 'qwen3.8-max',
+          },
+        });
+        if (mode === 'enforced') {
+          await expect(request).rejects.toThrow(
+            'Authentication is restricted by policy',
+          );
+          expect(loadCliConfig).not.toHaveBeenCalled();
+          return;
+        }
+        await request;
+        const argv = vi.mocked(loadCliConfig).mock.calls.at(-1)![1];
+        if (mode === 'trusted') {
+          expect(argv).toMatchObject({
+            authType: AuthType.QWEN_SUBSCRIPTION,
+            model: 'qwen3.8-max',
+          });
+        } else {
+          expect(argv.model).not.toBe('qwen3.8-max');
+        }
       } finally {
         mockConnectionState.resolve();
         await agentPromise;

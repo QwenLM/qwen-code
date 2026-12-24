@@ -78,10 +78,10 @@ interface CreateServeFeaturesDeps {
   workspaceRuntimeAvailable: () => boolean;
   workspaceRuntimeStopAvailable?: () => boolean;
   localPathOpenAvailable?: boolean;
+  localFileOpenAvailable?: boolean;
   localTerminalOpenAvailable?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   isPrimaryWorkspaceTrusted?: () => boolean;
-  turnSkillFileSnapshotAvailable?: () => boolean;
   turnExtensionStoreLeaseAvailable?: () => boolean;
   sessionRetireIfIdleAvailable?: () => boolean;
   executionSandboxEnabled?: boolean;
@@ -132,6 +132,7 @@ export function createServeFeatures(
     workspaceRuntimeAvailable,
     workspaceRuntimeStopAvailable,
     localPathOpenAvailable,
+    localFileOpenAvailable,
     localTerminalOpenAvailable,
     workspaceTrustHotReloadAvailable,
   } = deps;
@@ -165,7 +166,6 @@ export function createServeFeatures(
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
-        turnSkillFileSnapshotAvailable: deps.turnSkillFileSnapshotAvailable?.(),
         turnExtensionStoreLeaseAvailable:
           deps.turnExtensionStoreLeaseAvailable?.(),
         mcpPoolActive: opts.mcpPoolActive !== false,
@@ -207,6 +207,7 @@ export function createServeFeatures(
         workspaceRuntimeStopAvailable:
           workspaceRuntimeStopAvailable?.() === true,
         localPathOpenAvailable,
+        localFileOpenAvailable,
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,

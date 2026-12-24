@@ -47,6 +47,10 @@ export interface AgentLoopContext {
   /** Subagent type label used by tool gate telemetry. */
   readonly agentType?: string;
 
+  /** Unqualified skill that launched this fork, used to avoid recursive suggestions. */
+  readonly spawnedBySkill?: string;
+  readonly activeSkill?: string;
+
   /** UI observer for terminal tool calls; invoked by the owning executor. */
   readonly onCompletedToolCall?: (
     call: import('../tool-executor/types.js').CompletedToolCall,

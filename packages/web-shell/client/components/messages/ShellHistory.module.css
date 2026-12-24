@@ -1,4 +1,4 @@
-div:has(> .compact) {
+.compactContainer {
   display: grid;
   grid-template-columns: minmax(0, max-content) max-content;
   align-items: center;

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /** H4d-b: the message relay's ledger and the journal reads behind the
  * child relay's completion rule, over H2 in MySQL mode. */
@@ -392,6 +393,33 @@ class SessionMessageRelayStoreTest {
                 30_000, 40_000)).isNull();
         assertThat(store.find(TENANT, sender, "msg_race").claimedBy())
                 .isEqualTo("owner-a");
+    }
+
+    // Both ends of an edge name one tree at any depth, so the relay works
+    // them in one task.
+    @Test
+    void namesTheRootOfEachSendersTree() {
+        String root = UUID.randomUUID().toString();
+        String parent = UUID.randomUUID().toString();
+        String child = UUID.randomUUID().toString();
+        session(root, "ACTIVE");
+        session(parent, "ACTIVE");
+        session(child, "ACTIVE");
+        jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                + " parent_child_run_id = 'run-1', child_depth = 1 WHERE session_id = ?", root, root, parent);
+        jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                + " parent_child_run_id = 'run-2', child_depth = 2 WHERE session_id = ?", parent, root, child);
+        message(root, "msg_root", "planned", outbound("to_child", "run-1"));
+        message(parent, "msg_parent", "planned", outbound("to_child", "run-2"));
+        command(child, "cmd_child", "planned", outbound("to_parent", "run-2"));
+        // An open ledger row past its handover comes from the other query.
+        message(child, "msg_open", "accepted", outbound("to_parent", "run-2"));
+        store.claim(TENANT, child, "msg_open", "owner-a", 30_000, 1_000);
+        assertThat(store.findPendingMessages("owner-a", 1_000)).filteredOn(
+                        entry -> List.of(root, parent, child).contains(entry.senderSessionId()))
+                .extracting(PendingMessage::messageId, PendingMessage::rootSessionId)
+                .containsExactlyInAnyOrder(tuple("msg_root", root), tuple("msg_parent", root),
+                        tuple("cmd_child", root), tuple("msg_open", root));
     }
 
     @Test
