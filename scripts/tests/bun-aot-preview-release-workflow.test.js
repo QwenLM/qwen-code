@@ -111,6 +111,9 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     const pkgStep = steps.find(
       (step) => step.name === 'Package macOS arm64 AOT preview',
     );
+    const dryRunSignStep = steps.find(
+      (step) => step.name === 'Sign macOS arm64 AOT preview (ad-hoc dry run)',
+    );
     const signStep = steps.find(
       (step) => step.name === 'Sign and notarize macOS arm64 AOT preview',
     );
@@ -118,6 +121,7 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
       (step) => step.name === 'Qualify signed macOS arm64 AOT preview',
     );
     expect(pkgStep).toBeDefined();
+    expect(dryRunSignStep).toBeDefined();
     expect(signStep).toBeDefined();
     expect(qualifyStep).toBeDefined();
 
@@ -127,11 +131,19 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
       'scripts/create-standalone-package.js --runtime bun --bun-aot --target darwin-arm64',
     );
 
+    expect(dryRunSignStep.if).toBe('inputs.dry_run != false');
+    expect(dryRunSignStep.run).toContain(
+      '.github/scripts/sign-bun-aot-macos.sh',
+    );
+    expect(dryRunSignStep.run).toContain(expectedArchive);
+    expect(dryRunSignStep.run).toContain('--mode adhoc');
+    expect(dryRunSignStep.env).toBeUndefined();
+    expect(JSON.stringify(dryRunSignStep)).not.toContain('secrets.');
+
+    expect(signStep.if).toBe('inputs.dry_run == false');
     expect(signStep.run).toContain('.github/scripts/sign-bun-aot-macos.sh');
     expect(signStep.run).toContain(expectedArchive);
-    expect(signStep.env.SIGN_MODE).toBe(
-      "${{ inputs.dry_run == false && 'release' || 'adhoc' }}",
-    );
+    expect(signStep.run).toContain('--mode release');
     for (const secret of [
       'MAC_CSC_LINK',
       'MAC_CSC_KEY_PASSWORD',
