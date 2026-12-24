@@ -18,7 +18,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { CronScheduler } from '@qwen-code/qwen-code-core/services/cronScheduler.js';
 import type { LoadedSettings } from '../../config/settings.js';
-import type { HistoryItem } from '../types.js';
+import { StreamingState, type HistoryItem } from '../types.js';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import { useLlmStream } from './use-llm-stream.js';
 
@@ -272,6 +272,7 @@ describe('useLlmStream queued cron cancellation', () => {
 
     return {
       rerender: () => hook.rerender({ ...props, history: [] }),
+      streamingState: () => hook.result.current.streamingState,
     };
   }
 
@@ -343,8 +344,23 @@ describe('useLlmStream queued cron cancellation', () => {
   });
 
   it('drops only the cancelled recurring job while delivering one-shot and expired final fires with identical prompts', async () => {
+    // Each turn stays open until the hook has committed it. The zero-latency
+    // stream from beforeEach can finish inside the very commit that started the
+    // turn, so the hook never sees a transition to re-arm its drain from and
+    // the next queued prompt waits forever. A real stream stays in flight.
+    let finishTurn: (() => void) | undefined;
+    mockSendMessageStream.mockImplementation(async function* () {
+      await new Promise<void>((resolve) => {
+        finishTurn = resolve;
+      });
+      yield {
+        type: ServerLlmEventType.Finished,
+        value: { reason: FinishReason.STOP, usageMetadata: undefined },
+      };
+    });
+
     const { goalQueueRef, release } = createBlockedDrain();
-    const { rerender } = renderStream(goalQueueRef);
+    const { rerender, streamingState } = renderStream(goalQueueRef);
     await waitFor(() => expect(scheduler.running).toBe(true));
 
     const sharedPrompt = 'IDENTICAL_CRON_PROMPT_21825';
@@ -369,7 +385,28 @@ describe('useLlmStream queued cron cancellation', () => {
     release();
     rerender();
 
-    await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalledTimes(2));
+    // Run the queue dry, one turn at a time, so a prompt that should have
+    // been dropped starts a turn of its own and shows up in the counts below.
+    for (;;) {
+      const started = await waitFor(
+        () => {
+          expect(finishTurn).toBeDefined();
+          expect(streamingState()).toBe(StreamingState.Responding);
+        },
+        { timeout: 1000 },
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (!started) break;
+      await act(async () => {
+        const finish = finishTurn;
+        finishTurn = undefined;
+        finish?.();
+      });
+    }
+
+    expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
     const cronCalls = mockSendMessageStream.mock.calls.filter(
       (call) =>
         (call[3] as { type?: SendMessageType } | undefined)?.type ===
