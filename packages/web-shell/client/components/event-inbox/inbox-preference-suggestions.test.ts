@@ -24,6 +24,7 @@ import {
   clearDismissedPreferenceSuggestions,
   derivePreferenceSuggestions,
   dismissPreferenceSuggestion,
+  preferenceStorageKey,
   recordPreferenceApproval,
   resolveApprovalEventKind,
   usePreferenceStoreState,
@@ -533,12 +534,12 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
   it('builds safe assist/disabled draft policies with unique IDs and schema-compliant fields', () => {
     const prSuggestion: InboxPreferenceSuggestion = {
       patternKey:
-        '["ws-main","pr_attention","failingCi","dispatch_playbook","diagnose_pr_readonly"]',
+        '["ws-main","pr_attention","failingCi","dispatch_playbook","investigate_pr_ci"]',
       workspaceId: 'ws-main',
       eventKind: 'pr_attention',
       prSignal: 'failingCi',
       action: 'dispatch_playbook',
-      playbookId: 'diagnose_pr_readonly',
+      playbookId: 'investigate_pr_ci',
       approvalCount: 3,
       lastApprovedAt: 3_000,
     };
@@ -546,7 +547,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
     const first = buildDraftPolicyFromSuggestion(prSuggestion, []);
     expect(first).toEqual({
       id: first.id,
-      name: 'Assist: pr_attention (failingCi) -> diagnose_pr_readonly',
+      name: 'Assist: pr_attention (failingCi) -> investigate_pr_ci',
       enabled: false,
       workspaceIds: ['ws-main'],
       eventKinds: ['pr_attention'],
@@ -554,7 +555,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
       instructions: '',
       mode: 'assist',
       allowedActions: ['dispatch_playbook'],
-      allowedPlaybooks: ['diagnose_pr_readonly'],
+      allowedPlaybooks: ['investigate_pr_ci'],
     });
     expect(first.id.trim().length).toBeGreaterThan(0);
 
@@ -839,5 +840,91 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         Object.defineProperty(window, 'localStorage', originalDescriptor);
       }
     }
+  });
+
+  it('isolates approvals and dismissals per daemon origin for the same workspace id', () => {
+    const originA = 'https://daemon-a.example';
+    const originB = 'https://daemon-b.example';
+    const settings = makeSettings({ workspaceIds: ['alpha'] });
+    for (const [origin, prefix] of [
+      [originA, 'a'],
+      [originB, 'b'],
+    ] as const) {
+      for (let i = 0; i < 3; i += 1) {
+        expect(
+          recordPreferenceApproval(
+            {
+              workspaceId: 'alpha',
+              caseId: `${prefix}-${i}`,
+              decisionId: `dec-${prefix}-${i}`,
+              action: 'create_session',
+              eventKind: 'turn_errored',
+              approvedAt: 1_000 + i,
+            },
+            origin,
+          ),
+        ).toBe(true);
+      }
+    }
+    expect(
+      window.localStorage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY),
+    ).toBeNull();
+    expect(preferenceStorageKey(originA)).not.toBe(
+      preferenceStorageKey(originB),
+    );
+    const aSuggestions = derivePreferenceSuggestions(
+      settings,
+      undefined,
+      originA,
+    );
+    const bSuggestions = derivePreferenceSuggestions(
+      settings,
+      undefined,
+      originB,
+    );
+    expect(aSuggestions).toHaveLength(1);
+    expect(bSuggestions).toHaveLength(1);
+
+    expect(
+      dismissPreferenceSuggestion(aSuggestions[0]!.patternKey, 5_000, originA),
+    ).toBe(true);
+    expect(derivePreferenceSuggestions(settings, undefined, originA)).toEqual(
+      [],
+    );
+    expect(
+      derivePreferenceSuggestions(settings, undefined, originB),
+    ).toHaveLength(1);
+
+    expect(
+      dismissPreferenceSuggestion(bSuggestions[0]!.patternKey, 6_000, originB),
+    ).toBe(true);
+    expect(derivePreferenceSuggestions(settings, undefined, originB)).toEqual(
+      [],
+    );
+  });
+
+  it('isolates hook store subscriptions per daemon origin', () => {
+    const originA = 'https://hook-a.example';
+    const originB = 'https://hook-b.example';
+    const first = renderHook(() => usePreferenceStoreState(true, originA));
+    const second = renderHook(() => usePreferenceStoreState(true, originB));
+    act(() => {
+      recordPreferenceApproval(
+        {
+          workspaceId: 'alpha',
+          caseId: 'hook-a',
+          decisionId: 'dec-a',
+          action: 'create_session',
+          eventKind: 'turn_errored',
+          approvedAt: 1_000,
+        },
+        originA,
+      );
+    });
+    expect(first.result.current.events).toHaveLength(1);
+    expect(second.result.current.events).toEqual([]);
+    expect(
+      window.localStorage.getItem(preferenceStorageKey(originB)),
+    ).toBeNull();
   });
 });

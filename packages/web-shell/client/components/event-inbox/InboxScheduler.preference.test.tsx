@@ -15,6 +15,7 @@ import type {
   DaemonInboxEvent,
 } from '@qwen-code/sdk/daemon';
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -23,12 +24,17 @@ import {
 } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DaemonTargetProvider,
+  useDaemonTarget,
+} from '../../config/daemon-target';
 import { I18nProvider } from '../../i18n';
 import { InboxScheduler } from './InboxScheduler';
 import {
   PREFERENCE_SIGNALS_STORAGE_KEY,
   buildDraftPolicyFromSuggestion,
   derivePreferenceSuggestions,
+  preferenceStorageKey,
   recordPreferenceApproval,
 } from './inbox-preference-suggestions';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
@@ -191,6 +197,7 @@ function renderScheduler({
     available: true,
     cases,
     refresh: vi.fn(),
+    revalidate: vi.fn(),
   };
   render(
     <I18nProvider language="en">
@@ -530,6 +537,7 @@ describe('InboxScheduler preference suggestions', () => {
         available: true,
         cases: [],
         refresh: vi.fn(),
+        revalidate: vi.fn(),
       };
       return (
         <>
@@ -731,5 +739,141 @@ describe('InboxScheduler preference suggestions', () => {
     expect((screen.getByLabelText('Policy ID') as HTMLInputElement).value).toBe(
       'pref-alpha-turn-errored-create-session',
     );
+  });
+
+  it('isolates approvals and dismissals between hosts sharing the same workspace id', async () => {
+    const originalHref = window.location.href;
+    window.history.replaceState(
+      null,
+      '',
+      '/?daemon=https%3A%2F%2Fa.example&fanout=https%3A%2F%2Fb.example',
+    );
+    const originA = 'https://a.example';
+    const originB = 'https://b.example';
+    const clientA = makeClient();
+    clientA.requestRest.mockResolvedValue(
+      inboxSnapshotResponse([
+        {
+          id: 'ev-1',
+          version: 'v1',
+          kind: 'turn_errored',
+          workspaceId: 'alpha',
+        },
+      ]),
+    );
+    const clientB = makeClient();
+    const onOpen = vi.fn();
+    const onEvents = vi.fn();
+    function Harness() {
+      const { activeOrigin, focusHost } = useDaemonTarget();
+      const client = activeOrigin === originA ? clientA : clientB;
+      return (
+        <>
+          <button type="button" onClick={() => focusHost({ origin: originA })}>
+            Focus A
+          </button>
+          <button type="button" onClick={() => focusHost({ origin: originB })}>
+            Focus B
+          </button>
+          <I18nProvider language="en">
+            <InboxScheduler
+              key={activeOrigin}
+              client={client as unknown as DaemonClient}
+              open
+              onOpen={onOpen}
+              onEvents={onEvents}
+              start="decisions"
+              decisions={{
+                available: true,
+                cases: [makeCase()],
+                refresh: vi.fn(),
+                revalidate: vi.fn(),
+              }}
+            />
+          </I18nProvider>
+        </>
+      );
+    }
+    try {
+      render(
+        <DaemonTargetProvider>
+          <Harness />
+        </DaemonTargetProvider>,
+      );
+      await approveCase(clientA);
+      await waitFor(() => {
+        const raw = window.localStorage.getItem(preferenceStorageKey(originA));
+        expect(raw).not.toBeNull();
+        const parsed = JSON.parse(raw!) as { events: unknown[] };
+        expect(parsed.events).toHaveLength(1);
+      });
+      expect(
+        window.localStorage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY),
+      ).toBeNull();
+
+      act(() => {
+        for (let i = 1; i < 3; i += 1) {
+          recordPreferenceApproval(
+            {
+              workspaceId: 'alpha',
+              caseId: `seed-a-${i}`,
+              decisionId: `dec-seed-a-${i}`,
+              action: 'create_session',
+              eventKind: 'turn_errored',
+              approvedAt: 2_000 + i,
+            },
+            originA,
+          );
+        }
+      });
+      const barA = await screen.findByTestId('inbox-preference-suggestion-bar');
+      expect(barA.textContent).toContain('Approved 3×');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Focus B' }));
+      await waitFor(() =>
+        expect(clientB.getInboxAgentSettings).toHaveBeenCalled(),
+      );
+      expect(
+        screen.queryByTestId('inbox-preference-suggestion-bar'),
+      ).toBeNull();
+      expect(
+        window.localStorage.getItem(preferenceStorageKey(originB)),
+      ).toBeNull();
+
+      act(() => {
+        for (let i = 0; i < 3; i += 1) {
+          recordPreferenceApproval(
+            {
+              workspaceId: 'alpha',
+              caseId: `seed-b-${i}`,
+              decisionId: `dec-seed-b-${i}`,
+              action: 'create_session',
+              eventKind: 'turn_errored',
+              approvedAt: 3_000 + i,
+            },
+            originB,
+          );
+        }
+      });
+      const barB = await screen.findByTestId('inbox-preference-suggestion-bar');
+      expect(barB.textContent).toContain('Approved 3×');
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId('inbox-preference-suggestion-bar'),
+        ).toBeNull(),
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Focus A' }));
+      const restoredBarA = await screen.findByTestId(
+        'inbox-preference-suggestion-bar',
+      );
+      expect(restoredBarA.textContent).toContain('Approved 3×');
+      const rawB = window.localStorage.getItem(preferenceStorageKey(originB));
+      const parsedB = JSON.parse(rawB!) as { dismissed: unknown[] };
+      expect(parsedB.dismissed.length).toBeGreaterThan(0);
+    } finally {
+      window.history.replaceState(null, '', originalHref);
+    }
   });
 });
