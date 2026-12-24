@@ -15,6 +15,10 @@ import {
   execTrackedGhSubprocess,
   terminateAndReapActiveGhSubprocesses,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
+  formatExecveProcessStartedAt,
+} from './daemon-identity.js';
 import { normalizeServeFastPathArgv } from './support/utils/serve-fast-path-argv.js';
 
 function formatCloseError(error: unknown): string {
@@ -133,6 +137,13 @@ export function createDaemonUpdateRestarter(options: {
   externalToolGuardToken?: string;
   managedRuntimeBrokerUrl?: string;
   managedRuntimeBrokerToken?: string;
+  managedLocalDbPassword?: string;
+  /**
+   * Original OS process start timestamp to preserve across `execve()` so
+   * `daemon stop` / `daemon restart` continue to verify process identity even
+   * after the launcher has been running for more than 10 minutes.
+   */
+  processStartedAt?: string;
   getPort: () => number;
   close: () => Promise<void>;
 }): ((launcher: string) => Promise<void>) | undefined {
@@ -176,15 +187,32 @@ export function createDaemonUpdateRestarter(options: {
     env['QWEN_MANAGED_RUNTIME_BROKER_TOKEN'] =
       options.managedRuntimeBrokerToken;
   }
+  if (options.managedLocalDbPassword !== undefined) {
+    env['QWEN_MANAGED_LOCAL_DB_PASSWORD'] = options.managedLocalDbPassword;
+    delete env['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE'];
+  }
+  delete env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV];
+  if (options.processStartedAt !== undefined) {
+    env[DAEMON_UPDATE_PROCESS_STARTED_AT_ENV] = formatExecveProcessStartedAt(
+      process.pid,
+      options.processStartedAt,
+    );
+  }
   const args: string[] = [];
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     const name = arg.split('=', 1)[0];
-    if (name === '--port' || name === '--token') {
+    if (
+      name === '--port' ||
+      name === '--token' ||
+      name === '--managed-db-password'
+    ) {
       if (!arg.includes('=')) index++;
       continue;
     }
-    if (/^--(?:no-)?open(?:-with-auth)?(?:=|$)/.test(arg)) {
+    if (
+      /^--(?:no-)?(?:open(?:-with-auth)?|reset-local-storage)(?:=|$)/.test(arg)
+    ) {
       if (
         !arg.includes('=') &&
         /^(?:true|false)$/.test(argv[index + 1] ?? '')
