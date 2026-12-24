@@ -9,22 +9,30 @@ import { handleSessionApprovalMode } from './session-approval-mode.js';
 
 const ID = '11111111-1111-4111-8111-11111111111a';
 
-function setup(options: { trusted?: boolean; mode?: string } = {}) {
+function setup(options: { mode?: string; planEnabled?: boolean } = {}) {
+  let mode = options.mode ?? 'default';
   let plan = false;
+  const setPermissionMode = vi.fn((next: string) => {
+    mode = next;
+  });
   const host = {
     isLive: (id: string) => id === ID,
     config: () => ({
-      getPermissionMode: () => (options.mode ?? 'default') as 'default',
+      getPermissionMode: () => mode as 'default',
       isPlanMode: () => plan,
-      isTrustedFolder: () => options.trusted ?? true,
+      isPlanEnabled: () => options.planEnabled ?? true,
+      setPermissionMode,
     }),
-    setPermissionMode: vi.fn(async () => {}),
-    enterPlanMode: vi.fn(async () => {
-      plan = true;
+    // Like the kernel, `dontAsk` blocks plan.
+    setPlanMode: vi.fn(async (_id: string, active: boolean) => {
+      if (active && mode === 'dontAsk') throw new Error('plan is blocked');
+      plan = active;
     }),
   };
   return {
     host,
+    setPermissionMode,
+    state: () => ({ mode, plan }),
     set: (params: Record<string, unknown>) =>
       handleSessionApprovalMode({ sessionId: ID, ...params }, host),
   };
@@ -35,37 +43,68 @@ describe('session approval mode', () => {
     ['default', 'default'],
     ['auto-edit', 'acceptEdits'],
     ['auto', 'auto'],
-    ['yolo', 'bypassPermissions'],
-  ])('passes %s to the kernel as %s', async (mode, wire) => {
-    const { host, set } = setup();
-    await set({ mode, sessionId: ID.toUpperCase() });
-    expect(host.setPermissionMode).toHaveBeenCalledWith(ID, wire, false);
-    expect(host.enterPlanMode).not.toHaveBeenCalled();
+    ['yolo', 'yolo'],
+  ])('sets %s as the kernel mode %s', async (mode, kernel) => {
+    const { set, state } = setup();
+    expect(await set({ mode, sessionId: ID.toUpperCase() })).toEqual({
+      previous: 'default',
+      current: mode,
+    });
+    expect(state()).toEqual({ mode: kernel, plan: false });
   });
 
-  it('enters plan before it raises the execution mode', async () => {
-    const { host, set } = setup();
-    host.setPermissionMode.mockRejectedValue(new Error('yolo is disabled'));
+  it('enters plan with an execution mode and leaves it again', async () => {
+    const { set } = setup();
+    expect(await set({ mode: 'yolo', planMode: true })).toEqual({
+      previous: 'default',
+      current: 'plan',
+      planExecutionMode: 'yolo',
+    });
+    expect(await set({ mode: 'auto-edit' })).toEqual({
+      previous: 'plan',
+      current: 'auto-edit',
+    });
+  });
+
+  it('changes nothing when the kernel refuses the execution mode', async () => {
+    const { set, state, setPermissionMode } = setup();
+    setPermissionMode.mockImplementation(() => {
+      throw new Error('yolo is disabled');
+    });
     await expect(set({ mode: 'yolo', planMode: true })).rejects.toMatchObject({
       code: -32602,
       message: expect.stringContaining('yolo is disabled'),
     });
-    expect(host.enterPlanMode).toHaveBeenCalledOnce();
+    expect(state()).toEqual({ mode: 'default', plan: false });
   });
 
-  it('names the trust gate for the daemon', async () => {
-    const { host, set } = setup({ trusted: false });
-    host.setPermissionMode.mockRejectedValue(new Error('untrusted folder'));
-    await expect(set({ mode: 'yolo' })).rejects.toMatchObject({
-      code: -32003,
-      data: { errorKind: 'trust_gate' },
+  it('changes nothing when plan is disabled', async () => {
+    const { set, state } = setup({ planEnabled: false });
+    await expect(set({ mode: 'yolo', planMode: true })).rejects.toMatchObject({
+      code: -32602,
+    });
+    expect(state()).toEqual({ mode: 'default', plan: false });
+  });
+
+  it('leaves dontAsk, which blocks plan, before it enters plan', async () => {
+    const { set } = setup({ mode: 'dontAsk' });
+    expect(await set({ mode: 'default', planMode: true })).toEqual({
+      previous: 'default',
+      current: 'plan',
+      planExecutionMode: 'default',
     });
   });
 
-  it('reports a mode the daemon has no name for as default', async () => {
-    const { set } = setup({ mode: 'dontAsk' });
-    expect(await set({ mode: 'default' })).toMatchObject({
-      previous: 'default',
+  it('names the trust gate only when trust is the reason', async () => {
+    const { set, setPermissionMode } = setup();
+    setPermissionMode.mockImplementation(() => {
+      throw new Error(
+        'Cannot enable privileged permission modes in an untrusted folder.',
+      );
+    });
+    await expect(set({ mode: 'yolo' })).rejects.toMatchObject({
+      code: -32003,
+      data: { errorKind: 'trust_gate' },
     });
   });
 
@@ -77,11 +116,11 @@ describe('session approval mode', () => {
     [{ mode: 'plan', planMode: true }],
     [{ sessionId: '22222222-2222-4222-8222-222222222222' }],
   ])('rejects %j without changing anything', async (params) => {
-    const { host, set } = setup();
+    const { host, set, setPermissionMode } = setup();
     await expect(set({ mode: 'default', ...params })).rejects.toMatchObject({
       code: -32602,
     });
-    expect(host.setPermissionMode).not.toHaveBeenCalled();
-    expect(host.enterPlanMode).not.toHaveBeenCalled();
+    expect(setPermissionMode).not.toHaveBeenCalled();
+    expect(host.setPlanMode).not.toHaveBeenCalled();
   });
 });

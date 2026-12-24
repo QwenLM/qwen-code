@@ -8,26 +8,23 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/core';
 import { normalizeSessionId } from '../session-id.js';
 
-// The daemon's name for each kernel permission mode, and the name the kernel's
-// thread API takes. `plan` is missing: the kernel keeps it as a separate state.
+// The daemon's name for each kernel permission mode. `plan` is missing: the
+// kernel keeps it as a separate state.
 const MODES = [
-  { name: 'default', kernel: 'default', wire: 'default' },
-  { name: 'auto-edit', kernel: 'acceptEdits', wire: 'acceptEdits' },
-  { name: 'auto', kernel: 'auto', wire: 'auto' },
-  { name: 'yolo', kernel: 'yolo', wire: 'bypassPermissions' },
+  { name: 'default', kernel: 'default' },
+  { name: 'auto-edit', kernel: 'acceptEdits' },
+  { name: 'auto', kernel: 'auto' },
+  { name: 'yolo', kernel: 'yolo' },
 ] as const;
+
+type ModeConfig = Pick<Config, 'getPermissionMode' | 'isPlanMode'>;
 
 export interface SessionApprovalModeHost {
   isLive(sessionId: string): boolean;
   config(
     sessionId: string,
-  ): Pick<Config, 'getPermissionMode' | 'isPlanMode' | 'isTrustedFolder'>;
-  setPermissionMode(
-    sessionId: string,
-    mode: string,
-    preservePlanMode: boolean,
-  ): Promise<void>;
-  enterPlanMode(sessionId: string): Promise<unknown>;
+  ): ModeConfig & Pick<Config, 'isPlanEnabled' | 'setPermissionMode'>;
+  setPlanMode(sessionId: string, active: boolean): Promise<unknown>;
 }
 
 export async function handleSessionApprovalMode(
@@ -62,43 +59,50 @@ export async function handleSessionApprovalMode(
 
   const config = host.config(sessionId);
   const plan = !requested || planMode === true;
-  const previous = currentMode(config);
+  const previous = describeApprovalMode(config).mode;
+  if (plan && !config.isPlanEnabled()) {
+    throw RequestError.invalidParams(undefined, 'Plan mode is disabled.');
+  }
   try {
-    // Plan first: if the second step fails, the session is left in the more
-    // restrictive state.
-    if (plan) await host.enterPlanMode(sessionId);
+    // The permission mode goes first: the kernel may refuse it, and a refused
+    // request must change nothing. With plan enabled, only `dontAsk` can still
+    // block plan, and no requested mode is `dontAsk`. Nothing is awaited in
+    // between, so no tool call sees the new mode without plan.
     if (requested) {
-      await host.setPermissionMode(sessionId, requested.wire, plan);
+      config.setPermissionMode(requested.kernel, { trigger: 'remote' });
     }
+    if (plan !== config.isPlanMode()) await host.setPlanMode(sessionId, plan);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (
-      requested &&
-      requested.name !== 'default' &&
-      !config.isTrustedFolder()
-    ) {
-      // The daemon rebuilds its typed trust error from this kind.
+    // The kernel refuses for several reasons under one error class. The daemon
+    // rebuilds its typed trust error from this kind.
+    if (message.includes('untrusted folder')) {
       throw new RequestError(-32003, message, { errorKind: 'trust_gate' });
     }
     throw RequestError.invalidParams(undefined, message);
   }
 
-  const current = currentMode(config);
+  const current = describeApprovalMode(config);
   return {
     previous,
-    current,
-    ...(current === 'plan' ? { planExecutionMode: executionMode(config) } : {}),
+    current: current.mode,
+    ...(current.planExecutionMode
+      ? { planExecutionMode: current.planExecutionMode }
+      : {}),
   };
 }
 
-function currentMode(
-  config: Pick<Config, 'getPermissionMode' | 'isPlanMode'>,
-): string {
-  return config.isPlanMode() ? 'plan' : executionMode(config);
-}
-
-function executionMode(config: Pick<Config, 'getPermissionMode'>): string {
-  const mode = config.getPermissionMode();
-  // The daemon has no name for `dontAsk`, which only a direct client can set.
-  return MODES.find(({ kernel }) => kernel === mode)?.name ?? 'default';
+/** The session's mode in the daemon's terms. */
+export function describeApprovalMode(config: ModeConfig): {
+  mode: string;
+  planExecutionMode?: string;
+} {
+  const kernelMode = config.getPermissionMode();
+  // The daemon has no name for `dontAsk`, which only settings or a direct
+  // client can select.
+  const mode =
+    MODES.find(({ kernel }) => kernel === kernelMode)?.name ?? 'default';
+  return config.isPlanMode()
+    ? { mode: 'plan', planExecutionMode: mode }
+    : { mode };
 }

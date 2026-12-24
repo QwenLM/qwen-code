@@ -63,9 +63,10 @@ daemon 可以预热一个子进程，让它通过私有的 standby 握手等待�
 
 Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/session/approval_mode` 应用它。子进程不认识这个方法时，整个请求都会失败，所以新 CLI 实现了它。
 
-- 模式名双向转换：`auto-edit` 对应内核的 `acceptEdits`，`yolo` 在内核的线程接口里是 `bypassPermissions`。`default` 和 `auto` 相同。
+- 模式名双向转换：`auto-edit` 对应内核的 `acceptEdits`；`default`、`auto` 和 `yolo` 相同。
 - `plan` 在内核里不是权限模式，而是单独的状态。响应里模式报告为 `plan`，权限模式放在 `planExecutionMode`。
-- 先进入 plan，再切换权限模式，中途失败时会话停在更严格的状态。
+- 被拒绝的请求不改变任何状态。先检查 plan 是否启用，再设置内核可能拒绝的权限模式，最后在同一个 tick 里进入或离开 plan。这个顺序也让以 `dont_ask`（会阻止 plan）启动的会话能切换到 `default` 加 plan。
+- 会话自己改变模式时（例如用户批准计划后离开 plan），子进程会发送 `qwen/notify/session/mode-update`。没有它，agent 已经在改文件时 Web Shell 仍会显示 plan。只有 daemon 启动的子进程才会发送。
 - 因目录不受信任而被拒绝的模式返回 `-32003`，带 `errorKind: 'trust_gate'`，与 0.x 一致。其他拒绝返回 `-32602` 和内核给出的消息。
 
 ### 未捕获的错误
@@ -88,6 +89,7 @@ Web Shell 新建会话时总会带上审批模式，daemon 通过 `qwen/control/
 - 不设 `QWEN_CLI_ENTRY`，两条启动路径都能打开 Web Shell，并完成带审批模式的建会话、回答提示和关闭会话。
 - `qwen daemon` 能启动、列出、查看日志和停止服务。
 - 四个选项和 `--channel` 会被点名拒绝，状态码非 0。
+- 会话内离开 plan 会通知到 daemon。
 - 切换审批模式会生效：`default` 在执行 shell 命令前询问，`yolo` 不询问。
 - 设置里的渠道会给出提示，其余功能正常。
 - `qwen -p` 和 `qwen --acp` 除 worker 角色表和命令名之外不加载 daemon 代码。

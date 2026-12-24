@@ -63,9 +63,10 @@ The daemon can keep a pre-warmed child waiting on a private standby handshake. T
 
 Web Shell sends an approval mode with every new session, and the daemon applies it through `qwen/control/session/approval_mode`. A child that does not know the method fails the whole request, so the new CLI implements it.
 
-- The names are translated both ways: `auto-edit` is the kernel's `acceptEdits`, and `yolo` is `bypassPermissions` in its thread API. `default` and `auto` are the same.
+- The names are translated both ways: `auto-edit` is the kernel's `acceptEdits`; `default`, `auto` and `yolo` are the same.
 - `plan` is not a permission mode in the kernel but a separate state. The response reports `plan` as the mode and the permission mode as `planExecutionMode`.
-- Plan is entered before the permission mode is changed, so a failure in between leaves the session in the more restrictive state.
+- A refused request changes nothing. Whether plan is enabled is checked first, then the permission mode is set, which the kernel may refuse, and plan is entered or left last, in the same tick. This order also lets a session that starts in `dont_ask`, which blocks plan, move to `default` with plan.
+- When the session changes its mode by itself, for example by leaving plan once the user approves it, the child sends `qwen/notify/session/mode-update`. Without it Web Shell would keep showing plan while the agent already edits files. Only a child the daemon started sends it.
 - A mode refused because the folder is not trusted answers `-32003` with `errorKind: 'trust_gate'`, as in 0.x. Any other refusal answers `-32602` with the kernel's message.
 
 ### Uncaught errors
@@ -88,6 +89,7 @@ Acceptance:
 - Without `QWEN_CLI_ENTRY`, Web Shell opens, and a session is created with an approval mode, answers a prompt and closes, on both startup paths.
 - `qwen daemon` starts, lists, logs and stops the server.
 - The four options and `--channel` are refused by name with a non-zero status.
+- Leaving plan inside a session reaches the daemon.
 - A switched approval mode takes effect: `default` asks before a shell command and `yolo` does not.
 - Channels in settings are reported and everything else works.
 - `qwen -p` and `qwen --acp` load no daemon code beyond the worker role table and the command names.

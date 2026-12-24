@@ -31,6 +31,7 @@ const ID = '11111111-1111-4111-8111-111111111111';
 const CAPABILITY = 'e2e-capability';
 const CLOSE = 'qwen/control/session/close';
 const APPROVAL_MODE = 'qwen/control/session/approval_mode';
+const MODE_UPDATE = 'qwen/notify/session/mode-update';
 const PREPARE = 'qwen/control/external_tool_guard/prepare';
 const GUARD_READY = 'qwen-code/external-tool-guard-ready';
 
@@ -44,6 +45,8 @@ interface Options {
   daemonGuard?: GuardReply;
   settings?: Record<string, unknown>;
   args?: string[];
+  /** The option to pick for each permission request; none cancels it. */
+  permission?: string;
 }
 
 async function startAcp(options: Options = {}) {
@@ -82,10 +85,20 @@ async function startAcp(options: Options = {}) {
 
   const updates: SessionNotification[] = [];
   const guardCalls: Array<Record<string, unknown>> = [];
+  const notifications: Array<{
+    method: string;
+    params: Record<string, unknown>;
+  }> = [];
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
-      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      requestPermission: async () => ({
+        outcome: options.permission
+          ? { outcome: 'selected', optionId: options.permission }
+          : { outcome: 'cancelled' },
+      }),
+      extNotification: async (method, params) =>
+        void notifications.push({ method, params }),
       extMethod: async (method, params) => {
         expect(method).toBe(PREPARE);
         guardCalls.push(params);
@@ -127,6 +140,7 @@ async function startAcp(options: Options = {}) {
     prompt,
     answer,
     guardCalls,
+    notifications,
     sandbox,
     model: fake,
   };
@@ -211,6 +225,68 @@ describe('qwen --acp started by the daemon', () => {
     await expect(set({ mode: 'acceptEdits' })).rejects.toMatchObject({
       code: -32602,
     });
+  });
+
+  it('tells the daemon when an approved plan ends plan mode', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      permission: 'yolo',
+      model: [toolCall('ExitPlanMode', { plan: '1. Do it' }), reply('done')],
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    await acp.connection.extMethod(APPROVAL_MODE, {
+      sessionId: ID,
+      mode: 'plan',
+    });
+    await acp.prompt(ID, 'go');
+    const modes = acp.notifications
+      .filter(({ method }) => method === MODE_UPDATE)
+      .map(({ params }) => params);
+    expect(modes[0]).toEqual({
+      v: 1,
+      sessionId: ID,
+      currentModeId: 'plan',
+      planExecutionMode: 'default',
+    });
+    expect(modes.at(-1)).toEqual({
+      v: 1,
+      sessionId: ID,
+      currentModeId: 'yolo',
+    });
+  });
+
+  it('refuses a disabled mode without entering plan', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      settings: { security: { disableYoloMode: true } },
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    const set = (params: Record<string, unknown>) =>
+      acp.connection.extMethod(APPROVAL_MODE, { sessionId: ID, ...params });
+    await expect(set({ mode: 'yolo', planMode: true })).rejects.toMatchObject({
+      code: -32602,
+    });
+    expect(await set({ mode: 'default' })).toMatchObject({
+      previous: 'default',
+    });
+  });
+
+  it('plans with a session that starts in dont_ask', async () => {
+    const acp = await startAcp({
+      daemonGuard: allow,
+      settings: { general: { defaultPermissionMode: 'dont_ask' } },
+    });
+    await acp.initialize(daemonMeta);
+    await acp.newSession(ID);
+    expect(
+      await acp.connection.extMethod(APPROVAL_MODE, {
+        sessionId: ID,
+        mode: 'default',
+        planMode: true,
+      }),
+    ).toMatchObject({ current: 'plan', planExecutionMode: 'default' });
   });
 
   it('rejects an invalid session id', async () => {
@@ -369,6 +445,8 @@ describe('qwen --acp started by an editor', () => {
     await acp.prompt(sessionId, 'PING');
     expect(acp.answer()).toContain('PONG');
     expect(acp.guardCalls).toEqual([]);
+    await acp.connection.setSessionMode({ sessionId, modeId: 'yolo' });
+    expect(acp.notifications).toEqual([]);
     await acp.connection.closeSession({ sessionId });
   });
 });

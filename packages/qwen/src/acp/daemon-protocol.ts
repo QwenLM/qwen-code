@@ -13,6 +13,7 @@ export const CHANNEL_LIVENESS_META_KEY = 'qwen.daemon.channelLiveness';
 export const CHANNEL_LIVENESS_VERSION = 1;
 export const TOOL_GUARD_READY_META_KEY = 'qwen-code/external-tool-guard-ready';
 export const TOOL_GUARD_REQUIRED_VALUE = 'required-v1';
+export const MODE_UPDATE_NOTIFICATION = 'qwen/notify/session/mode-update';
 
 export const PRIVATE_PARENT_CAPABILITY_ENV = 'QWEN_CODE_PRIVATE_ACP_CAPABILITY';
 export const TOOL_GUARD_ENV = 'QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD';
