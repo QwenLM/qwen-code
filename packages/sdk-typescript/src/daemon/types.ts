@@ -278,6 +278,8 @@ export interface DaemonSessionGoalStagesResponse {
   stages: DaemonSessionGoalStage[];
 }
 
+export type * from './session-team-types.js';
+
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
 }
