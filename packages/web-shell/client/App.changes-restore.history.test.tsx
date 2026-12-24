@@ -527,4 +527,65 @@ describe('App unified Changes history restore', () => {
       expect(saved?.selectedPath).toBe('src/app.ts');
     });
   });
+
+  it('defaults a legacy nested review tab to Turn after history loads', async () => {
+    setupWorkspaceGitDiff();
+    mockWorkspace.client.getSessionTranscriptPage.mockResolvedValue(
+      transcriptPage('side', {
+        toolCallId: 'write-nested',
+        path: 'src/nested.ts',
+        content: 'export const nested = true;\n',
+      }),
+    );
+    testState.messages = writeFileTurnMessages(
+      'write-new',
+      'src/edited.ts',
+      'export const edited = true;\n',
+    );
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'review:side:old-turn',
+          tabs: [
+            {
+              id: 'review:side:old-turn',
+              kind: 'review',
+              title: 'Changes',
+              sourceSessionId: 'side',
+              sourceTurnId: 'old-turn',
+              sourceToolCallIds: ['write-nested'],
+              selectedPath: 'src/nested.ts',
+              workspaceCwd: '/tmp/project',
+              workspaceId: 'primary',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { container } = renderApp({
+      rightPanel: { items: ['review', 'changeOverview'] },
+    });
+
+    await vi.waitFor(async () => {
+      await flush();
+      const selectedTexts = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[role="tab"][aria-selected="true"]',
+        ),
+      ).map((tab) => tab.textContent ?? '');
+      expect(selectedTexts.some((text) => text.includes('Turn'))).toBe(true);
+      expect(container.textContent).toContain('src/nested.ts');
+      const expanded = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+      ).find(
+        (button) =>
+          button.getAttribute('aria-expanded') === 'true' &&
+          button.getAttribute('aria-label')?.endsWith('src/nested.ts'),
+      );
+      expect(expanded).toBeDefined();
+    });
+  });
 });
