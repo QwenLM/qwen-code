@@ -571,6 +571,8 @@ interface RecentSessionsProps {
   ) => void;
   /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
   foldWorking?: boolean;
+  /** Suspend folding while bulk selection is active so every row is selectable. */
+  selectionMode?: boolean;
   isCurrentSession?: (
     session: DaemonSessionSummary,
     workspaceCwd?: string,
@@ -607,6 +609,7 @@ export function RecentSessions({
   onNewSession,
   newSessionDisabled,
   foldWorking = false,
+  selectionMode = false,
   isCurrentSession,
   isSessionUnread,
   isEditingSession,
@@ -1134,7 +1137,7 @@ export function RecentSessions({
         ? row.entry.session
         : { ...row.entry.session, workspaceCwd: row.entry.workspaceCwd },
     {
-      enabled: foldWorking,
+      enabled: foldWorking && !selectionMode,
       getScope: (row) => row.entry.workspaceCwd,
       getExtraFamilyMembers: (row) =>
         familyChildrenByKey.get(

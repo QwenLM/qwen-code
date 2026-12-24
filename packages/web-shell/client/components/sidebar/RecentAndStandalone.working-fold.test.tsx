@@ -371,4 +371,80 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
     ).toEqual(['st-root']);
     expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
   });
+
+  it('suspends the Working fold in RecentSessions while bulk selection mode is active', async () => {
+    writeWorkspaceExpanded('recent-sessions', true);
+    const sessions: DaemonSessionSummary[] = [
+      makeSession('idle-1', {
+        updatedAt: '2026-12-22T06:00:00.000Z',
+      }),
+      makeSession('work-1', {
+        hasActivePrompt: true,
+        updatedAt: '2026-12-22T05:00:00.000Z',
+      }),
+      makeSession('work-2', {
+        hasRunningBackgroundTasks: true,
+        updatedAt: '2026-12-22T04:00:00.000Z',
+      }),
+    ];
+    const client = {
+      listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
+      listStandaloneSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+    } as unknown as DaemonClient;
+    const workspaces: DaemonWorkspaceCapability[] = [
+      { id: 'ws-1', cwd: '/repo/demo', trusted: true, primary: true },
+    ];
+
+    const renderRecent = (selectionMode: boolean) =>
+      act(async () => {
+        root.render(
+          <I18nProvider locale="en">
+            <RecentSessions
+              client={client}
+              workspaces={workspaces}
+              includeStandalone={false}
+              sourceMetadataEnabled={false}
+              organizationEnabled={false}
+              refreshKey={0}
+              onNewSession={vi.fn()}
+              newSessionDisabled={false}
+              foldWorking
+              selectionMode={selectionMode}
+              renderSession={(entry) => (
+                <div
+                  key={entry.session.sessionId}
+                  data-testid="recent-row"
+                  data-session-id={entry.session.sessionId}
+                >
+                  {entry.session.displayName}
+                </div>
+              )}
+            />
+          </I18nProvider>,
+        );
+      });
+    const visibleIds = () =>
+      Array.from(container.querySelectorAll('[data-testid="recent-row"]'))
+        .map((node) => node.getAttribute('data-session-id'))
+        .sort();
+
+    await renderRecent(false);
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-web-shell-working-fold]'),
+    ).not.toBeNull();
+    expect(visibleIds()).toEqual(['idle-1']);
+
+    await renderRecent(true);
+    await flushSidebar();
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+    expect(visibleIds()).toEqual(['idle-1', 'work-1', 'work-2']);
+
+    await renderRecent(false);
+    await flushSidebar();
+    expect(
+      container.querySelector('[data-web-shell-working-fold]'),
+    ).not.toBeNull();
+    expect(visibleIds()).toEqual(['idle-1']);
+  });
 });

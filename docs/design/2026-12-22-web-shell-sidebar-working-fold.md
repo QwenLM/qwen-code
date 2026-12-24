@@ -57,13 +57,13 @@ Auto-retrying prompts (`hasActivePrompt === true` with `retryStatus` and no erro
 
 When `foldWorking` is enabled:
 
-| Surface                                     | Scope ID for fold persistence       | Notes                                                                                                                                                                                  |
-| ------------------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Primary workspace (`WebShellSidebar`)       | `ws:${primaryWorkspaceExpansionId}` | Applies to flat list, color/named/scheduled groups, and channel groups. Disabled while `selectionMode` is active so bulk selection sees every session.                                 |
-| Secondary workspaces (`WorkspaceSection`)   | `ws:${storageId}`                   | Applies to trusted workspaces when not in bulk selection mode (`!readOnly && !selectionToggle`). Rendered in `WorkspaceGroup`'s neutral `footer` slot after `Show more` / `Load more`. |
-| Recent sessions (`RecentSessions`)          | `recent`                            | Partitions renderable entries (pinned/filtered-out entries already excluded); syncs visible row keys when expanded.                                                                    |
-| Standalone sessions (`StandaloneRecents`)   | `standalone`                        | Active standalone list only (`archiveState === 'active'`); archived view is unaffected.                                                                                                |
-| Activity Date view (`ActivityDateSessions`) | `activity-date`                     | Partitions entries once before date bucketing so a single **Working** fold appears at the bottom instead of duplicating per date bucket.                                               |
+| Surface                                     | Scope ID for fold persistence       | Notes                                                                                                                                                                                          |
+| ------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primary workspace (`WebShellSidebar`)       | `ws:${primaryWorkspaceExpansionId}` | Applies to flat list, color/named/scheduled groups, and channel groups. Disabled while `selectionMode` is active so bulk selection sees every session.                                         |
+| Secondary workspaces (`WorkspaceSection`)   | `ws:${storageId}`                   | Applies to trusted workspaces when not in bulk selection mode (`!readOnly && !selectionToggle`). Rendered in `WorkspaceGroup`'s neutral `footer` slot after `Show more` / `Load more`.         |
+| Recent sessions (`RecentSessions`)          | `recent`                            | Partitions renderable entries (pinned/filtered-out entries already excluded); syncs visible row keys when expanded. Suspended while `selectionMode` is active so selectable rows stay visible. |
+| Standalone sessions (`StandaloneRecents`)   | `standalone`                        | Active standalone list only (`archiveState === 'active'`); archived view is unaffected.                                                                                                        |
+| Activity Date view (`ActivityDateSessions`) | `activity-date`                     | Partitions entries once before date bucketing so a single **Working** fold appears at the bottom instead of duplicating per date bucket.                                                       |
 
 Additional invariants:
 

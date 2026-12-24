@@ -61,7 +61,7 @@
 | ---------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 主工作区（`WebShellSidebar`）            | `ws:${primaryWorkspaceExpansionId}` | 覆盖平铺列表、颜色/命名/定时任务分组、Channel 分组。进入批量选择模式（`selectionMode`）时自动暂停折叠，保证全选与多选可见性一致。                          |
 | 次工作区（`WorkspaceSection`）           | `ws:${storageId}`                   | 仅对已信任工作区且非批量选择模式生效（`!readOnly && !selectionToggle`）。通过 `WorkspaceGroup` 的中立 `footer` 插槽渲染在 `Show more` / `Load more` 之后。 |
-| 近期会话（`RecentSessions`）             | `recent`                            | 对可渲染条目（已过滤掉置顶与跳过项）分区；展开时同步可见行 key。                                                                                           |
+| 近期会话（`RecentSessions`）             | `recent`                            | 对可渲染条目（已过滤掉置顶与跳过项）分区；展开时同步可见行 key；`selectionMode` 激活时暂停折叠，保证可选中行全部可见。                                     |
 | 无工作区会话（`StandaloneRecents`）      | `standalone`                        | 仅作用于活跃列表（`archiveState === 'active'`），不影响已归档列表。                                                                                        |
 | 按活动日期分组（`ActivityDateSessions`） | `activity-date`                     | 在日期分桶前统一抽离 Working，在底部仅渲染一个聚合 Working 折叠区，避免 4 个日期组重复出现 4 个折叠头。                                                    |
 
