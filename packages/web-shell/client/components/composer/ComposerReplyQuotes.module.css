@@ -17,7 +17,10 @@
   border: 1px solid var(--chat-editor-border, rgba(128, 128, 128, 0.25));
   background: var(--muted, rgba(128, 128, 128, 0.1));
   color: var(--chat-editor-text-primary, inherit);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1;
 }
 
