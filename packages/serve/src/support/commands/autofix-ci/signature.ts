@@ -1530,9 +1530,12 @@ function hasUnclosedParen(line: string): boolean {
 }
 
 function findFirstCallbackIndex(line: string): number {
+  const call =
+    /\b(?:test|it|describe)\b[\w$]*(?:\.[A-Za-z_$][\w$]*)*\s*\(/.exec(line);
+  const start = call ? call.index : 0;
   let parenDepth = 0;
   let braceDepth = 0;
-  for (let i = 0; i < line.length; i++) {
+  for (let i = start; i < line.length; i++) {
     const ch = line[i];
     if (ch === '(') parenDepth++;
     else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
@@ -1563,6 +1566,9 @@ function lineMentionsIdentifierBefore(
   return false;
 }
 
+const ASSERTION_CALL_OPEN_RE =
+  /(?:^|[^\w$.])(?:expect|assert)(?:\.[A-Za-z_$][\w$]*)*\s*$/;
+
 function updateAssertionCallState(
   depth: number,
   direct: boolean,
@@ -1573,10 +1579,7 @@ function updateAssertionCallState(
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
     if (nextDepth === 0) {
-      if (
-        ch === '(' &&
-        /\b(?:expect|assert)(?:\.[A-Za-z_$][\w$]*)*\s*$/.test(line.slice(0, i))
-      ) {
+      if (ch === '(' && ASSERTION_CALL_OPEN_RE.test(line.slice(0, i))) {
         nextDepth = 1;
         nextDirect = true;
       }
@@ -1607,11 +1610,7 @@ function isInsideAssertionCall(prefix: string): boolean {
     } else if (ch === '(') {
       if (parenDepth > 0) {
         parenDepth--;
-      } else if (
-        /\b(?:expect|assert)(?:\.[A-Za-z_$][\w$]*)*\s*$/.test(
-          prefix.slice(0, i),
-        )
-      ) {
+      } else if (ASSERTION_CALL_OPEN_RE.test(prefix.slice(0, i))) {
         return true;
       }
     }
@@ -1623,6 +1622,7 @@ function hasNamedContextSkipAccess(
   names: Iterable<string>,
   line: string,
   insideAssertion = false,
+  assertionDepth = 0,
 ): boolean {
   for (const name of names) {
     const re = new RegExp(
@@ -1632,12 +1632,14 @@ function hasNamedContextSkipAccess(
     let m: RegExpExecArray | null;
     while ((m = re.exec(line))) {
       const prefix = line.slice(0, m.index);
-      const crossedBoundary =
-        prefix.includes('{') ||
-        prefix.includes('=>') ||
-        /\bfunction\b/.test(prefix);
+      const carriedAssertion = insideAssertion
+        ? updateAssertionCallState(Math.max(1, assertionDepth), true, prefix)
+        : null;
       const directAssertion =
-        isInsideAssertionCall(prefix) || (insideAssertion && !crossedBoundary);
+        isInsideAssertionCall(prefix) ||
+        (carriedAssertion !== null &&
+          carriedAssertion.depth > 0 &&
+          carriedAssertion.direct);
       if (!directAssertion) return true;
       re.lastIndex = m.index + 1;
     }
@@ -1673,6 +1675,7 @@ function hasScopedNamedContextSkipAccess(
   lineShadows: string[],
   line: string,
   insideAssertion = false,
+  assertionDepth = 0,
 ): boolean {
   const visible = getVisibleCallbackContextNames(
     scopes,
@@ -1681,7 +1684,7 @@ function hasScopedNamedContextSkipAccess(
   );
   return (
     visible.size > 0 &&
-    hasNamedContextSkipAccess(visible, line, insideAssertion)
+    hasNamedContextSkipAccess(visible, line, insideAssertion, assertionDepth)
   );
 }
 
@@ -1768,22 +1771,101 @@ function extractOpenFunctionVar(line: string): string | null {
   return arrow?.[1] ?? null;
 }
 
-function extractParameterNamesFromList(list: string): string[] {
-  const names: string[] = [];
-  const segments: string[] = [];
+function findMatchingDelimiter(
+  text: string,
+  openIndex: number,
+  open: string,
+  close: string,
+): number {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i++) {
+    if (text[i] === open) depth++;
+    else if (text[i] === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function splitTopLevelCommas(list: string): string[] {
+  const parts: string[] = [];
   let depth = 0;
   let start = 0;
   for (let i = 0; i < list.length; i++) {
     const ch = list[i];
     if (ch === '(' || ch === '[' || ch === '{' || ch === '<') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') depth--;
-    else if (ch === ',' && depth === 0) {
-      segments.push(list.slice(start, i));
+    else if (ch === ')' || ch === ']' || ch === '}' || ch === '>') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      parts.push(list.slice(start, i));
       start = i + 1;
     }
   }
-  segments.push(list.slice(start));
-  for (const segment of segments) {
+  parts.push(list.slice(start));
+  return parts;
+}
+
+function collectDestructureNames(pattern: string, names: string[]): void {
+  const trimmed = pattern.trim().replace(/^\.\.\./, '');
+  if (!trimmed) return;
+  const open = trimmed[0];
+  if (open !== '{' && open !== '[') {
+    const simple = /^([A-Za-z_$][\w$]*)/.exec(trimmed);
+    if (simple?.[1]) names.push(simple[1]);
+    return;
+  }
+  const close = open === '{' ? '}' : ']';
+  const end = findMatchingDelimiter(trimmed, 0, open, close);
+  const inner = end >= 0 ? trimmed.slice(1, end) : trimmed.slice(1);
+  for (const part of splitTopLevelCommas(inner)) {
+    const item = part.trim();
+    if (!item) continue;
+    if (open === '[') {
+      collectDestructureNames(item, names);
+      continue;
+    }
+    if (item.startsWith('...')) {
+      const rest = /^\.\.\.\s*([A-Za-z_$][\w$]*)/.exec(item);
+      if (rest?.[1]) names.push(rest[1]);
+      continue;
+    }
+    if (item.startsWith('[')) {
+      const keyEnd = findMatchingDelimiter(item, 0, '[', ']');
+      if (keyEnd >= 0) {
+        const after = item.slice(keyEnd + 1).trim();
+        if (after.startsWith(':')) {
+          collectDestructureNames(after.slice(1), names);
+        }
+      }
+      continue;
+    }
+    let depth = 0;
+    let colon = -1;
+    let equals = -1;
+    for (let i = 0; i < item.length; i++) {
+      const ch = item[i];
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') {
+        depth = Math.max(0, depth - 1);
+      } else if (depth === 0) {
+        if (ch === ':' && colon < 0) colon = i;
+        else if (ch === '=' && equals < 0) equals = i;
+        if (colon >= 0 && equals >= 0) break;
+      }
+    }
+    if (colon >= 0 && (equals < 0 || colon < equals)) {
+      collectDestructureNames(item.slice(colon + 1), names);
+      continue;
+    }
+    const simple = /^([A-Za-z_$][\w$]*)/.exec(item);
+    if (simple?.[1]) names.push(simple[1]);
+  }
+}
+
+function extractParameterNamesFromList(list: string): string[] {
+  const names: string[] = [];
+  for (const segment of splitTopLevelCommas(list)) {
     const trimmed = segment.trim();
     const simple = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(trimmed);
     if (simple?.[1]) {
@@ -1791,11 +1873,7 @@ function extractParameterNamesFromList(list: string): string[] {
       continue;
     }
     if (/^[{[]/.test(trimmed)) {
-      const destructure =
-        /(?:^|[{:,[])\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*(?=[,}\]=])/g;
-      for (const m of trimmed.matchAll(destructure)) {
-        if (m[1]) names.push(m[1]);
-      }
+      collectDestructureNames(trimmed, names);
     }
   }
   return names;
@@ -2612,7 +2690,7 @@ function maskShadowingSingleLineFunctionSpans(
     }
   }
   const arrowRe =
-    /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>\s*(?:\{[^{}]*\}|[^;,\n)]*)/g;
+    /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>\s*(?:\{[^{}]*\}|(?:\((?:[^()]|\([^()]*\))*\)|[^;,\n()])*)/g;
   for (const m of line.matchAll(arrowRe)) {
     const params =
       m[1] !== undefined ? extractParameterNamesFromList(m[1]) : [m[2]!];
@@ -3407,6 +3485,7 @@ function detectJsTestSkipsInSource(
           lineCallbackShadows,
           sanitized,
           insideMultilineAssertion,
+          assertionCallDepth,
         ))
     ) {
       hits.add('js_ts_test_skip');
@@ -4091,6 +4170,7 @@ export function detectAddedTestSkips(
             lineCallbackShadows,
             sanitized,
             insideMultilineAssertion,
+            assertionCallDepth,
           ))
       ) {
         hits.add('js_ts_test_skip');
