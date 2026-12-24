@@ -6,6 +6,7 @@
 
 import {
   useCallback,
+  useRef,
   useState,
   type Dispatch,
   type RefObject,
@@ -60,14 +61,8 @@ export interface UseOverviewSessionMoveOptions {
 
 export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
   const {
-    sessionMoveEnabled,
-    features,
-    registeredWorkspaces,
-    lockedWorkspaceCwd,
     primaryCwd,
     batchBusy,
-    sessionByIdentity,
-    cardHasLiveWork,
     isCurrentCard,
     moveSession,
     refreshWorkspace,
@@ -84,48 +79,45 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
   );
   const [moveSubmitting, setMoveSubmitting] = useState(false);
   const [moveError, setMoveError] = useState<string | undefined>();
+  const latestRef = useRef(options);
+  latestRef.current = options;
+  const moveStateRef = useRef({ moveSubmitting, batchBusy: options.batchBusy });
+  moveStateRef.current = { moveSubmitting, batchBusy: options.batchBusy };
 
-  const isMoveCardRunning = useCallback(
-    (card: SessionCard) =>
-      cardHasLiveWork(card) ||
-      (card.status !== 'idle' && card.status !== 'error'),
-    [cardHasLiveWork],
-  );
+  const isMoveCardRunning = useCallback((card: SessionCard) => {
+    const latest = latestRef.current;
+    return (
+      latest.cardHasLiveWork(card) ||
+      (card.status !== 'idle' && card.status !== 'error')
+    );
+  }, []);
 
-  const toMovableSession = useCallback(
-    (card: SessionCard) => {
-      const session = sessionByIdentity.get(getSessionIdentity(card));
-      return {
-        sessionId: card.sessionId,
-        workspaceCwd: card.workspaceCwd || primaryCwd,
-        isArchived: session?.isArchived,
-        worktree: session?.worktree ?? card.worktree,
-        sourceType:
-          session?.sourceType ??
-          (openSessionContext(card) ? 'standalone' : undefined),
-      };
-    },
-    [primaryCwd, sessionByIdentity],
-  );
+  const toMovableSession = useCallback((card: SessionCard) => {
+    const latest = latestRef.current;
+    const session = latest.sessionByIdentity.get(getSessionIdentity(card));
+    return {
+      sessionId: card.sessionId,
+      workspaceCwd: card.workspaceCwd || latest.primaryCwd,
+      isArchived: session?.isArchived,
+      worktree: session?.worktree ?? card.worktree,
+      sourceType:
+        session?.sourceType ??
+        (openSessionContext(card) ? 'standalone' : undefined),
+    };
+  }, []);
 
   const getMoveTargetsForCard = useCallback(
     (card: SessionCard) => {
-      if (!sessionMoveEnabled || lockedWorkspaceCwd) return [];
+      const latest = latestRef.current;
+      if (!latest.sessionMoveEnabled || latest.lockedWorkspaceCwd) return [];
       return getMoveTargetsForSession(toMovableSession(card), {
-        features,
-        workspaces: registeredWorkspaces,
-        lockedWorkspaceCwd,
-        fallbackWorkspaceCwd: primaryCwd,
+        features: latest.features,
+        workspaces: latest.registeredWorkspaces,
+        lockedWorkspaceCwd: latest.lockedWorkspaceCwd,
+        fallbackWorkspaceCwd: latest.primaryCwd,
       });
     },
-    [
-      features,
-      lockedWorkspaceCwd,
-      primaryCwd,
-      registeredWorkspaces,
-      sessionMoveEnabled,
-      toMovableSession,
-    ],
+    [toMovableSession],
   );
 
   const canMoveCard = useCallback(
@@ -135,12 +127,13 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
 
   const requestMoveCards = useCallback(
     (cardsToMove: SessionCard[]) => {
+      const latest = latestRef.current;
       if (
-        moveSubmitting ||
-        batchBusy ||
-        !sessionMoveEnabled ||
-        !moveSession ||
-        lockedWorkspaceCwd
+        moveStateRef.current.moveSubmitting ||
+        latest.batchBusy ||
+        !latest.sessionMoveEnabled ||
+        !latest.moveSession ||
+        latest.lockedWorkspaceCwd
       ) {
         return;
       }
@@ -149,10 +142,10 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
       );
       if (eligible.length === 0) return;
       const bulkTargets = getBulkMoveTargets(eligible.map(toMovableSession), {
-        features,
-        workspaces: registeredWorkspaces,
-        lockedWorkspaceCwd,
-        fallbackWorkspaceCwd: primaryCwd,
+        features: latest.features,
+        workspaces: latest.registeredWorkspaces,
+        lockedWorkspaceCwd: latest.lockedWorkspaceCwd,
+        fallbackWorkspaceCwd: latest.primaryCwd,
       });
       if (bulkTargets.targets.length === 0) return;
       setMoveError(undefined);
@@ -162,19 +155,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         targets: bulkTargets.targets,
       });
     },
-    [
-      batchBusy,
-      canMoveCard,
-      features,
-      isMoveCardRunning,
-      lockedWorkspaceCwd,
-      moveSession,
-      moveSubmitting,
-      primaryCwd,
-      registeredWorkspaces,
-      sessionMoveEnabled,
-      toMovableSession,
-    ],
+    [canMoveCard, isMoveCardRunning, toMovableSession],
   );
 
   const submitMove = useCallback(
