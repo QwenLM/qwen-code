@@ -9,6 +9,7 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
+import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
@@ -52,8 +53,6 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
   SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
 ]);
-
-const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
 
 /**
  * Whether a workspace command actually contacts sibling shards. Callers that
