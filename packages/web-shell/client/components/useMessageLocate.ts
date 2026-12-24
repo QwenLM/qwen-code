@@ -29,6 +29,13 @@ interface MountedLocateTarget extends LocateFlashTarget {
   userScrollGeneration: number;
 }
 
+interface PendingFlashRequest {
+  target: LocateFlashTarget;
+  rowKey: string;
+  generation: number;
+  userGeneration: number;
+}
+
 interface MessageLocateOptions {
   containerRef: RefObject<HTMLDivElement | null>;
   frozenViewportRef: RefObject<boolean>;
@@ -64,6 +71,7 @@ export function useMessageLocate({
   const revealedSearchTarget = useRef<MountedLocateTarget | null>(null);
   const clearSearchHighlight = useRef<(() => void) | undefined>(undefined);
   const pendingFlashFrame = useRef<number | null>(null);
+  const pendingFlashRequest = useRef<PendingFlashRequest | null>(null);
 
   const cancelPendingFlashFrame = useCallback(() => {
     if (pendingFlashFrame.current !== null) {
@@ -72,15 +80,44 @@ export function useMessageLocate({
     }
   }, []);
 
+  const schedulePendingFlash = useCallback(
+    (request: PendingFlashRequest) => {
+      pendingFlashRequest.current = request;
+      pendingFlashFrame.current = requestAnimationFrame(() => {
+        pendingFlashFrame.current = null;
+        pendingFlashRequest.current = null;
+        if (scrollGeneration.current === request.generation) {
+          setFlashTarget({
+            ...request.target,
+            rowKey: request.rowKey,
+            scrollGeneration: request.generation,
+            userScrollGeneration: request.userGeneration,
+          });
+        }
+      });
+    },
+    [scrollGeneration],
+  );
+
   const clearFlash = useCallback(() => {
     cancelPendingFlashFrame();
+    pendingFlashRequest.current = null;
     clearSearchHighlight.current?.();
     clearSearchHighlight.current = undefined;
     searchScrollAnchor.current = undefined;
     setFlashTarget(null);
   }, [cancelPendingFlashFrame]);
 
-  useEffect(() => () => cancelPendingFlashFrame(), [cancelPendingFlashFrame]);
+  // A child layout effect can schedule a flash right before StrictMode replays
+  // passive effects (setup → cleanup → setup); resume the pending frame after
+  // the replay while still cancelling it on real unmount.
+  useEffect(() => {
+    const pending = pendingFlashRequest.current;
+    if (pending && pendingFlashFrame.current === null) {
+      schedulePendingFlash(pending);
+    }
+    return () => cancelPendingFlashFrame();
+  }, [cancelPendingFlashFrame, schedulePendingFlash]);
 
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
     item,
@@ -201,19 +238,14 @@ export function useMessageLocate({
     ) => {
       cancelPendingFlashFrame();
       setFlashTarget(null);
-      pendingFlashFrame.current = requestAnimationFrame(() => {
-        pendingFlashFrame.current = null;
-        if (scrollGeneration.current === generation) {
-          setFlashTarget({
-            ...target,
-            rowKey,
-            scrollGeneration: generation,
-            userScrollGeneration: userGeneration,
-          });
-        }
+      schedulePendingFlash({
+        target,
+        rowKey,
+        generation,
+        userGeneration,
       });
     },
-    [cancelPendingFlashFrame, scrollGeneration],
+    [cancelPendingFlashFrame, schedulePendingFlash],
   );
 
   return { flashTarget, flashMessage, clearFlash };

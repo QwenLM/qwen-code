@@ -956,10 +956,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Reply selection quote chips decode leading quote blocks in the read-only
 // transcript and render compact static chips; interactive composer copy stays
 // transcript-stubbed (empty locale stub) and third-party input bytes are
-// unchanged. Merged with main ae4a8480aea7 measures 2,189,993 injected JS
-// bytes on Node 26.12.1 (component CSS 2,041,392), about +7.7 KB over the
+// unchanged. Merged with main 7dffecc66a97 measures 2,191,171 injected JS
+// bytes on Node 26.12.1 (component CSS 2,043,056), about +8 KB over the
 // 2,182,267 shared-tree baseline. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_993;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_191_171;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, useRef } from 'react';
+import { act, StrictMode, useLayoutEffect, useRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
@@ -58,14 +58,39 @@ describe('useMessageLocate', () => {
     const frozenViewportRef = { current: false };
     let api!: ReturnType<typeof useMessageLocate>;
 
+    function FlashOnMount({
+      flash,
+    }: {
+      flash: ReturnType<typeof useMessageLocate>['flashMessage'];
+    }) {
+      useLayoutEffect(() => {
+        flash(
+          {
+            messageId: 'a1',
+            searchMatch: {
+              snippet: 'Second copy of retry backoff with jitter.',
+              matchStart: 'Second copy of '.length,
+              matchEnd: 'Second copy of retry backoff'.length,
+            },
+          },
+          'row-a1',
+          1,
+          0,
+        );
+      }, [flash]);
+      return null;
+    }
+
     function Harness({
       showRow,
       rowEpoch,
       virtualItems,
+      flashOnMount = false,
     }: {
       showRow: boolean;
       rowEpoch: number;
       virtualItems: VirtualItem[];
+      flashOnMount?: boolean;
     }) {
       const containerRef = useRef<HTMLDivElement | null>(null);
       api = useMessageLocate({
@@ -78,16 +103,19 @@ describe('useMessageLocate', () => {
         virtualizer,
       });
       return (
-        <div ref={containerRef} data-testid="scroll-container">
-          {showRow && (
-            <div key={rowEpoch} data-message-row-key="row-a1">
-              <div data-markdown-source="assistant">
-                <p>First copy of retry backoff.</p>
-                <p>Second copy of retry backoff with jitter.</p>
+        <>
+          {flashOnMount && <FlashOnMount flash={api.flashMessage} />}
+          <div ref={containerRef} data-testid="scroll-container">
+            {showRow && (
+              <div key={rowEpoch} data-message-row-key="row-a1">
+                <div data-markdown-source="assistant">
+                  <p>First copy of retry backoff.</p>
+                  <p>Second copy of retry backoff with jitter.</p>
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        </>
       );
     }
 
@@ -95,15 +123,19 @@ describe('useMessageLocate', () => {
       showRow: boolean;
       rowEpoch?: number;
       virtualItems?: VirtualItem[];
+      strict?: boolean;
+      flashOnMount?: boolean;
     }) => {
       act(() => {
-        root.render(
+        const tree = (
           <Harness
             showRow={opts.showRow}
             rowEpoch={opts.rowEpoch ?? 1}
             virtualItems={opts.virtualItems ?? []}
-          />,
+            flashOnMount={opts.flashOnMount}
+          />
         );
+        root.render(opts.strict ? <StrictMode>{tree}</StrictMode> : tree);
       });
     };
 
@@ -247,6 +279,26 @@ describe('useMessageLocate', () => {
     });
     expect(harness.getApi().flashTarget).toBeNull();
     expect(highlightsRegistry.size).toBe(0);
+  });
+
+  it('keeps a flash scheduled by a child layout effect during StrictMode effect replay', () => {
+    const harness = mountHarness();
+    harness.render({
+      showRow: true,
+      strict: true,
+      flashOnMount: true,
+      virtualItems: [
+        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
+      ],
+    });
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(harness.getApi().flashTarget?.messageId).toBe('a1');
+    expect(highlightsRegistry.get('qwen-conversation-search')?.size).toBe(1);
   });
 
   it('degrades gracefully without throwing when the quoted text is no longer in the message', () => {
