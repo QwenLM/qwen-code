@@ -38,7 +38,7 @@ export async function loadSessionPluginRuntime(
     skipAdditionalPlugins,
   });
   applyPluginConfigsToPlugins(
-    initial.plugins,
+    [...initial.plugins, ...(initial.additionalMcpPlugins ?? [])],
     (initialSettings as { pluginConfigs?: PluginConfigsRoot }).pluginConfigs,
     manager.getMcpConfigStringFields(),
   );
@@ -57,7 +57,7 @@ export async function loadSessionPluginRuntime(
         collectPluginDirFailure: true,
       });
       applyPluginConfigsToPlugins(
-        result.plugins,
+        [...result.plugins, ...(result.additionalMcpPlugins ?? [])],
         pluginConfigs,
         manager.getMcpConfigStringFields(),
       );

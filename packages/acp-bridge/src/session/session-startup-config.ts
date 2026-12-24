@@ -16,6 +16,20 @@ import {
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 export { extractAutomaticMemoryMeta, stripInternalAutomaticMemoryMeta };
 import type { AcpSessionBridge } from '../bridgeTypes.js';
+import {
+  META_KEYS,
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+
+export {
+  PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
+  REASONING_SELECTION_PERSISTED_KEY_META_KEY,
+  REASONING_SELECTION_PERSISTED_META_KEY,
+  REASONING_SELECTION_PERSISTED_SCOPE_META_KEY,
+};
 
 export interface SessionStartupConfig {
   modelServiceId: string;
@@ -136,15 +150,6 @@ function rejectInvalidSelection(error: unknown, sessionId: string): never {
   throw error;
 }
 
-export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
-  'qwenCode/persistModelReasoningPreference';
-export const REASONING_SELECTION_PERSISTED_META_KEY =
-  'qwenCode/reasoningSelectionPersisted';
-export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
-  'qwenCode/reasoningSelectionPersistedScope';
-export const REASONING_SELECTION_PERSISTED_KEY_META_KEY =
-  'qwenCode/reasoningSelectionPersistedKey';
-
 export type ReasoningSelectionPersistedKey =
   | 'model.preferences'
   | 'model.reasoningEffort';
@@ -225,7 +230,7 @@ export async function applySessionStartupConfig(
         : 'model.preferences';
     options.onReasoningPersisted?.(scope, settingsKey);
   }
-  const meta = reasoning?._meta?.['qwenCode/reasoning'];
+  const meta = reasoning?._meta?.[META_KEYS.reasoning];
   const toggleOnly =
     meta !== null &&
     typeof meta === 'object' &&

@@ -248,6 +248,7 @@ import {
   isFlushedToolCallPark,
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
+  isRetryableUpstreamModelOutputError,
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
@@ -655,13 +656,14 @@ export interface LlmPreparedRequest {
   promptTokensForClamp: number;
   allowPersistentRetry?: boolean;
 }
-export type LlmPreparedRequestCallback = ((
+/**
+ * `prepared` borrows the live conversation. Read or serialize it before the
+ * callback settles; do not mutate or retain it.
+ */
+export type LlmPreparedRequestCallback = (
   prepared: LlmPreparedRequest,
   captureUnsupported?: boolean,
-) => Promise<void>) & {
-  /** Over-budget requests are borrowed views and must not be retained. */
-  maxSnapshotBytes?: number;
-};
+) => Promise<void>;
 
 export class LlmRequestPreparationError extends Error {
   constructor(cause: unknown) {
@@ -2880,6 +2882,16 @@ export class LlmChat {
 
   /** Reads the active (or last-requested) route's prompt count without mutating chat or telemetry state. */
   peekLastPromptTokenCount(useLastRoute = false): number {
+    return this.peekRouteTokenCounts(useLastRoute)?.promptTokenCount ?? 0;
+  }
+
+  // 后台估算下一次请求时不能切换计数所属的路由，否则会覆盖本轮临时模型的用量和全局遥测。
+  peekNextPromptTokenCount(): number {
+    const counts = this.peekRouteTokenCounts(false);
+    return counts ? counts.promptTokenCount + counts.outputTokenCount : 0;
+  }
+
+  private peekRouteTokenCounts(useLastRoute: boolean) {
     if (
       (this.lastPromptTokenCount === 0 &&
         this.tokenCountsByRouteKey.size === 0) ||
@@ -2887,13 +2899,18 @@ export class LlmChat {
         Boolean(this.config.getAutoMemoryContext?.()),
       )
     ) {
-      return 0;
+      return undefined;
     }
-    if (useLastRoute) return this.lastPromptTokenCount;
-    const routeKey = this.currentRouteKey();
-    return routeKey === this.tokenCountsRouteKey
-      ? this.lastPromptTokenCount
-      : (this.tokenCountsByRouteKey.get(routeKey)?.promptTokenCount ?? 0);
+    if (!useLastRoute) {
+      const routeKey = this.currentRouteKey();
+      if (routeKey !== this.tokenCountsRouteKey) {
+        return this.tokenCountsByRouteKey.get(routeKey);
+      }
+    }
+    return {
+      promptTokenCount: this.lastPromptTokenCount,
+      outputTokenCount: this.lastOutputTokenCount,
+    };
   }
 
   /** Previous model-response tokens used by the next prompt estimate. */
@@ -3914,7 +3931,9 @@ export class LlmChat {
                 )
               : [];
           return estimatePromptTokens(
-            this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true),
+            this.lastPromptTokenCount > 0
+              ? []
+              : extractCuratedHistory(this.curatedBaseHistory()),
             withReplNotice(
               [visiblePendingContent],
               compressionInfo?.compressionStatus ===
@@ -5139,7 +5158,9 @@ export class LlmChat {
             // verdict it had before this branch existed.
             const isContinuableStreamCut =
               isRetryableStreamTransportError(classification) ||
-              (isRetryableStatuslessUpstreamError(classification) &&
+              ((isRetryableStatuslessUpstreamError(classification) ||
+                (streamEstablished &&
+                  isRetryableUpstreamModelOutputError(classification))) &&
                 !contextOverflow.isExceeded &&
                 !requestPayloadOverflow.isTooLarge &&
                 !repetitiveToolCalls.isRepetitiveToolCalls);
@@ -6641,13 +6662,8 @@ export class LlmChat {
           promptTokensForClamp,
           allowPersistentRetry: overrides?.allowPersistentRetry ?? !overrides,
         };
-        const overBudget =
-          onPreparedRequest.maxSnapshotBytes !== undefined &&
-          (onPreparedRequest.maxSnapshotBytes <= 0 ||
-            Buffer.byteLength(JSON.stringify(prepared)) >
-              onPreparedRequest.maxSnapshotBytes);
         await onPreparedRequest(
-          overBudget ? prepared : structuredClone(prepared),
+          prepared,
           !!stalledError ||
             continuationInFlight ||
             transportContinuationPrefix !== undefined ||
@@ -6967,6 +6983,15 @@ export class LlmChat {
    */
   peekLastHistoryEntry(): Content | undefined {
     return this.history.at(-1);
+  }
+
+  /**
+   * Returns the raw history itself for read-only scans on hot per-send paths.
+   * Callers must finish with it synchronously: they must not mutate it, or
+   * keep it across an await.
+   */
+  peekHistory(): readonly Content[] {
+    return this.history;
   }
 
   /**

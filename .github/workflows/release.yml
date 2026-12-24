@@ -75,6 +75,7 @@ jobs:
       managed_runtime_reuse_version: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_version }}'
       managed_runtime_reuse_sha256: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_sha256 }}'
       managed_runtime_reuse_size: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_size }}'
+      managed_runtime_reuse_input_key: '${{ steps.managed_runtime_reuse.outputs.managed_runtime_reuse_input_key }}'
 
     steps:
       - &restore_release_workspace
@@ -340,6 +341,8 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
+    outputs:
+      build_artifact_sha256: '${{ steps.pack_build.outputs.build_artifact_sha256 }}'
 
     steps:
       - *restore_release_workspace
@@ -372,13 +375,17 @@ jobs:
       - *checkout_release_workflow_scripts
 
       - name: 'Pack Build Outputs'
+        id: 'pack_build'
+        env:
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh pack-build'
 
       - name: 'Upload Build Outputs'
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'release-quality-build'
-          path: '${{ runner.temp }}/release-build.tgz'
+          path: '${{ runner.temp }}/release-build.tar.xz'
+          compression-level: 0
           retention-days: 3
           if-no-files-found: 'error'
           overwrite: true
@@ -398,6 +405,7 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
+      actions: 'read'
 
     steps:
       - *restore_release_workspace
@@ -407,8 +415,25 @@ jobs:
       - *release_disk_floor_gate
       - *install_release_dependencies
 
+      - &restore_release_build_cache
+        name: 'Restore Build Outputs Cache (self-hosted)'
+        id: 'release_build_cache'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        env:
+          BUILD_ARTIFACT_SHA256: '${{ needs.quality_build.outputs.build_artifact_sha256 }}'
+          GH_TOKEN: '${{ github.token }}'
+          GITHUB_REPOSITORY: '${{ github.repository }}'
+          GITHUB_RUN_ID: '${{ github.run_id }}'
+        run: |-
+          if [ -f .github/scripts/release-build-cache.sh ]; then
+            bash .github/scripts/release-build-cache.sh restore \
+              "${RUNNER_TEMP}/release-quality-build/release-build.tar.xz" \
+              "${BUILD_ARTIFACT_SHA256}" || true
+          fi
+
       - &download_release_build
         name: 'Download Build Outputs'
+        if: "${{ steps.release_build_cache.outputs.cache_hit != 'true' }}"
         uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
         with:
           name: 'release-quality-build'
@@ -416,7 +441,16 @@ jobs:
 
       - &unpack_release_build
         name: 'Unpack Build Outputs'
-        run: 'tar -xzf "${RUNNER_TEMP}/release-quality-build/release-build.tgz"'
+        env:
+          BUILD_ARTIFACT_SHA256: '${{ needs.quality_build.outputs.build_artifact_sha256 }}'
+          BUILD_CACHE_HIT: '${{ steps.release_build_cache.outputs.cache_hit }}'
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
+        run: |-
+          archive="${RUNNER_TEMP}/release-quality-build/release-build.tar.xz"
+          if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ] && [ "${BUILD_CACHE_HIT}" != 'true' ] && [ -f .github/scripts/release-build-cache.sh ]; then
+            bash .github/scripts/release-build-cache.sh seed "${archive}" "${BUILD_ARTIFACT_SHA256}" || true
+          fi
+          tar -xJf "${archive}"
 
       - name: 'Typecheck Project'
         run: 'npm run typecheck'
@@ -455,6 +489,7 @@ jobs:
             shard: ''
     permissions:
       contents: 'read'
+      actions: 'read'
 
     steps:
       - *restore_release_workspace
@@ -463,6 +498,7 @@ jobs:
       - *setup_release_node_self_hosted
       - *release_disk_floor_gate
       - *install_release_dependencies
+      - *restore_release_build_cache
       - *download_release_build
       - *unpack_release_build
       - *reset_release_workflow_scripts
@@ -493,6 +529,7 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
+      actions: 'read'
 
     steps:
       - *restore_release_workspace
@@ -501,6 +538,7 @@ jobs:
       - *setup_release_node_self_hosted
       - *release_disk_floor_gate
       - *install_release_dependencies
+      - *restore_release_build_cache
       - *download_release_build
       - *unpack_release_build
 
@@ -580,6 +618,7 @@ jobs:
           - 'interactive'
     permissions:
       contents: 'read'
+      actions: 'read'
     env: &release_test_env
       OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
       OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
@@ -592,6 +631,7 @@ jobs:
       - *setup_release_node_self_hosted
       - *release_disk_floor_gate
       - *install_release_dependencies
+      - *restore_release_build_cache
       - *download_release_build
       - *unpack_release_build
 
@@ -626,6 +666,7 @@ jobs:
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
       contents: 'read'
+      actions: 'read'
     env: *release_test_env
 
     steps:
@@ -644,6 +685,7 @@ jobs:
       - *setup_release_node_self_hosted
       - *release_disk_floor_gate
       - *install_release_dependencies
+      - *restore_release_build_cache
       - *download_release_build
       - *unpack_release_build
 
@@ -810,7 +852,8 @@ jobs:
             needs.build_managed_runtime.result == 'skipped' &&
             needs.prepare.outputs.managed_runtime_reuse_version != '' &&
             needs.prepare.outputs.managed_runtime_reuse_sha256 != '' &&
-            needs.prepare.outputs.managed_runtime_reuse_size != ''
+            needs.prepare.outputs.managed_runtime_reuse_size != '' &&
+            needs.prepare.outputs.managed_runtime_reuse_input_key != ''
           )
         ) &&
         (
@@ -1090,7 +1133,8 @@ jobs:
         if: |-
           ${{ needs.prepare.outputs.is_dry_run == 'false' }}
         env:
-          GITHUB_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT required: github.token hits fail-closed 403s on POST /releases (#18496, #22263); drafts do not emit release: published.
+          GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_BRANCH: "${{ format('release/{0}', needs.prepare.outputs.release_tag) }}"
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
@@ -1100,7 +1144,9 @@ jobs:
           IS_PREVIEW: '${{ needs.prepare.outputs.is_preview }}'
           HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
-          MANAGED_RUNTIME_INPUT_KEY: '${{ needs.build_managed_runtime.outputs.input_key }}'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          MANAGED_RUNTIME_INPUT_KEY: "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}"
+          MANAGED_RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh stage-github-release-draft'
 
       - name: 'Publish npm packages'
@@ -1131,8 +1177,9 @@ jobs:
           DRAFT_MANIFEST_SHA256: '${{ steps.stage_github_release_draft.outputs.draft_manifest_sha256 }}'
           HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
-          MANAGED_RUNTIME_INPUT_KEY: '${{ needs.build_managed_runtime.outputs.input_key }}'
-          MANAGED_RUNTIME_SHA256: '${{ needs.build_managed_runtime.outputs.asset_sha256 }}'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
+          MANAGED_RUNTIME_INPUT_KEY: "${{ needs.prepare.outputs.managed_runtime_reuse_input_key != '' && needs.prepare.outputs.managed_runtime_reuse_input_key || needs.build_managed_runtime.outputs.input_key }}"
+          MANAGED_RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh create-github-release'
 
       - name: 'Verify Managed runtime public download channels'
@@ -1147,7 +1194,7 @@ jobs:
           REUSE_RUNTIME_SHA256: '${{ needs.prepare.outputs.managed_runtime_reuse_sha256 }}'
           REUSE_RUNTIME_SIZE: '${{ needs.prepare.outputs.managed_runtime_reuse_size }}'
           VERIFY_OSS_CHANNEL: "${{ github.repository == 'QwenLM/qwen-code' }}"
-          STREAM_JAR: 'false'
+          STREAM_JAR: 'true'
         run: '.release-workflow/.github/scripts/run-release-step.sh verify-managed-runtime-channels'
 
       - name: 'Trigger ECS runner qwen update'

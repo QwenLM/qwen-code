@@ -310,6 +310,8 @@ describe('mockDaemon route scoping and reinstall cleanup', () => {
   const daemonPaths = [
     '/health',
     '/daemon/status',
+    '/daemon/inbox/agent/status',
+    '/daemon/inbox/agent/cases',
     '/capabilities',
     '/workspace-order',
     '/brand',

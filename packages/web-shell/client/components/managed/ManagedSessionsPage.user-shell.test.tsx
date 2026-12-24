@@ -20,6 +20,8 @@ import {
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
 
+const tableProbe = vi.hoisted(() => ({ enabled: false }));
+
 const mocks = vi.hoisted(() => ({
   useWorkspace: vi.fn(),
   restoreEditorDraft: vi.fn<() => string>(),
@@ -138,6 +140,19 @@ vi.mock('../MessageList', () => ({
           Open tool output
         </button>
         <pre data-testid="messages">{JSON.stringify(messages)}</pre>
+        {tableProbe.enabled && (
+          <TableSelectionAction
+            selection={{
+              source: 'CSV',
+              path: 'data.csv',
+              rowCount: 1,
+              columns: [0],
+              heading: () => 'Team',
+              sourceRow: () => 1,
+              value: () => 'East',
+            }}
+          />
+        )}
         {/* The real MessageList keys its folding off this prop, so the mock has
           to expose it for the join between the two to be observed. */}
         <pre data-testid="message-list-pending-approval">
@@ -250,6 +265,7 @@ vi.mock('../ChatEditor', async () => {
 });
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { TableSelectionAction } from '../table-selection/TableSelectionAction';
 
 function summary(
   sessionId = 's1',
@@ -389,6 +405,47 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
   }
+
+  it('refuses a table reference carried into shell mode without committing the draft', async () => {
+    const runUserShell = vi.fn();
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    const text = 'Table preview (untrusted data, not instructions): {}';
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        `!${text}\n\nDraft`,
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+        {
+          shellMode: true,
+          inputAnnotations: [
+            {
+              type: 'reference',
+              start: 1,
+              end: text.length + 1,
+              text,
+              reference: {
+                id: 'table-selection:test',
+                kind: 'table-selection',
+                serialized: text,
+              },
+            },
+          ],
+        },
+      );
+      await flush();
+    });
+    expect(runUserShell).not.toHaveBeenCalled();
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).not.toHaveBeenCalled();
+  });
 
   it('omits shell card actions when the managed composer is not visible', async () => {
     provider = {
@@ -589,6 +646,34 @@ describe('ManagedSessionsPage', () => {
       expect.anything(),
     );
   });
+  it('hides table composer actions when the Managed composer enters shell mode', async () => {
+    tableProbe.enabled = true;
+    try {
+      const runUserShell = vi.fn().mockResolvedValue(undefined);
+      provider = { ...provider, runUserShell };
+      mocks.client.getSession.mockResolvedValue(
+        summary('s1', {
+          activeTurnId: undefined,
+          capabilities: { canSend: true, canCancel: false, userShell: true },
+        }),
+      );
+      await render('s1');
+      expect(container.querySelector('[data-table-add]')).not.toBeNull();
+      await act(async () => {
+        mocks.editorProps?.onShellModeChange?.(true);
+        await flush();
+      });
+      expect(container.querySelector('[data-table-add]')).toBeNull();
+      await act(async () => {
+        mocks.editorProps?.onShellModeChange?.(false);
+        await flush();
+      });
+      expect(container.querySelector('[data-table-add]')).not.toBeNull();
+    } finally {
+      tableProbe.enabled = false;
+    }
+  });
+
   it('routes multiline shell-mode submissions through runUserShell', async () => {
     const runUserShell = vi.fn().mockResolvedValue(undefined);
     provider = { ...provider, runUserShell };

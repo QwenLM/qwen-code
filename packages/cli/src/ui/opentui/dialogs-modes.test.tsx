@@ -1676,6 +1676,28 @@ describe('OpenTuiEffortDialog', () => {
     return { setValue, setReasoningEffort, notify };
   }
 
+  it('ignores Enter and lets Escape close an empty effort list', () => {
+    const setValue = vi.fn();
+    const onClose = vi.fn();
+    const config = {
+      getModel: () => 'qwen3.6-plus',
+      getAuthType: () => 'openai',
+    } as unknown as Config;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={{ setValue } as unknown as LoadedSettings}
+        onClose={onClose}
+        notify={vi.fn()}
+      />,
+    );
+    press('return');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    press('escape');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('lists only the tiers the resolved model exposes, with ink labels', () => {
     renderEffortDialog(undefined);
 
@@ -1816,12 +1838,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
   });
 
   it('re-clamps the window when the region shrinks under the highlight', () => {
-    // Walking the highlight to the last painted row at region 25, then
-    // shrinking the region to 19, left the window at [0,3) while the
-    // highlight sat on row eight — invisible, yet Enter still committed it.
-    // The window re-follows the highlight, the way useDialogSelect's
-    // scroll-follow effect does.
+    // After shrinking the region, the window must follow the highlight just
+    // as useDialogSelect does. Enter on Preferred Editor opens its subdialog.
     const items = buildSettingsListItems();
+    const editorIndex = items.findIndex(
+      (item) => item.key === 'general.preferredEditor',
+    );
+    expect(editorIndex).toBeGreaterThanOrEqual(3);
     const settings = {
       isTrusted: true,
       merged: {},
@@ -1836,8 +1859,8 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={25}
       />,
     );
-    for (let i = 0; i < 7; i++) press('down');
-    const highlighted = items[7]!;
+    for (let i = 0; i < editorIndex; i++) press('down');
+    const highlighted = items[editorIndex]!;
     expect(screen.getByText(highlighted.label)).not.toBeNull();
 
     rerender(

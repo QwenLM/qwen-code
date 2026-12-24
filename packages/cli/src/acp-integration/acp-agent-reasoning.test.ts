@@ -471,6 +471,80 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     },
   );
 
+  it('projects DeepSeek-V4 controls and restores persisted max effort on third-party Anthropic proxies', async () => {
+    const idealab = 'https://idealab.alibaba-inc.com/api/anthropic';
+    const setupProxy = async (
+      sessionId: string,
+      reasoningEffort: 'max' | 'xhigh',
+      reasoning: ContentGeneratorConfig['reasoning'],
+      clearOnAuth: boolean,
+    ) => {
+      const innerConfig = await setupSessionMocks(sessionId);
+      const generation: ContentGeneratorConfig = {
+        model: 'DeepSeek/deepseek-v4.1-flash',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: idealab,
+        reasoning,
+      };
+      vi.mocked(loadSettings).mockReturnValue(
+        makeSessionSettings({ model: { reasoningEffort } }),
+      );
+      innerConfig.getModel = vi.fn(() => generation.model);
+      innerConfig.getAuthType = vi.fn(() => AuthType.USE_ANTHROPIC);
+      innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+      innerConfig.getReasoningEffort = vi.fn(() =>
+        generation.reasoning ? generation.reasoning.effort : undefined,
+      );
+      innerConfig.refreshAuth = vi.fn(async () => {
+        if (clearOnAuth) generation.reasoning = undefined;
+      });
+      return { generation, ...(await bootAcpAgent()) };
+    };
+
+    const maxRun = await setupProxy('ds-proxy-max', 'max', undefined, true);
+    try {
+      const session = (await maxRun.agent.newSession({
+        cwd: '/tmp',
+        mcpServers: [],
+      })) as SetSessionConfigOptionResponse;
+      expect(maxRun.generation.reasoning).toEqual({ effort: 'max' });
+      expect(
+        session.configOptions.find((entry) => entry.id === 'reasoning_effort'),
+      ).toMatchObject({
+        currentValue: 'max',
+        options: ['none', 'low', 'high', 'max'].map((value) => ({ value })),
+      });
+      await expect(
+        maxRun.agent.setSessionConfigOption({
+          sessionId: 'ds-proxy-max',
+          configId: 'reasoning_effort',
+          value: 'xhigh',
+        }),
+      ).rejects.toThrow();
+    } finally {
+      mockConnectionState.resolve();
+      await maxRun.agentPromise;
+    }
+
+    const xh = await setupProxy(
+      'ds-proxy-xhigh',
+      'xhigh',
+      { effort: 'xhigh' },
+      false,
+    );
+    try {
+      const s = (await xh.agent.newSession({
+        cwd: '/tmp',
+        mcpServers: [],
+      })) as SetSessionConfigOptionResponse;
+      const opt = s.configOptions.find((e) => e.id === 'reasoning_effort');
+      expect(opt?.currentValue).toBe('high');
+    } finally {
+      mockConnectionState.resolve();
+      await xh.agentPromise;
+    }
+  });
+
   it.each([
     ['https://api.deepseek.com/v1', ['low', 'high', 'max'], false],
     ['https://api.deepseek.com/v1', ['low', 'high', 'max'], true],
@@ -780,6 +854,74 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agentPromise;
     }
   });
+
+  it.each([{ enabled: false }, { effort: 'low' }])(
+    'rejects conflicts and only persists an applicable tier over %j',
+    async (reasoning) => {
+      const sessionId = 'generic-static-reasoning';
+      const innerConfig = await setupSessionMocks(sessionId);
+      const generation = {
+        model: 'qwen3-27b',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://proxy.example/v1',
+        extra_body: { reasoning },
+      };
+      const original = structuredClone(generation);
+      Object.assign(innerConfig, {
+        getModel: () => generation.model,
+        getContentGeneratorConfig: () => generation,
+        getResolvedModelConfig: () => ({
+          generationConfig: {},
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              disableField: 'enable_thinking',
+              efforts: ['low', 'high'],
+              defaultEffort: 'high',
+            },
+          },
+        }),
+      });
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const persist = (value: string) =>
+          agent.setSessionConfigOption({
+            sessionId,
+            configId: 'reasoning_effort',
+            value,
+            _meta: { 'qwenCode/persistReasoningSelection': true },
+          });
+        await expect(persist('high')).rejects.toThrow(
+          'Remove the reasoning override',
+        );
+        expect(generation).toEqual(original);
+        expect(
+          lastSessionMock?.persistReasoningSelection,
+        ).not.toHaveBeenCalled();
+        if ('effort' in reasoning) {
+          await persist('low');
+          expect(
+            lastSessionMock?.persistReasoningSelection,
+          ).toHaveBeenCalledWith('low');
+          expect(generation.extra_body).toEqual(original.extra_body);
+        } else {
+          await expect(persist('default')).rejects.toThrow(
+            'Unknown reasoning effort',
+          );
+          expect(
+            lastSessionMock?.persistReasoningSelection,
+          ).not.toHaveBeenCalled();
+          expect(
+            lastSessionMock?.setSessionReasoningSelection,
+          ).not.toHaveBeenCalled();
+        }
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('makes qwen3.8-max effort mutable over a static request override', async () => {
     const sessionId = 'qwen38-static-reasoning-override';

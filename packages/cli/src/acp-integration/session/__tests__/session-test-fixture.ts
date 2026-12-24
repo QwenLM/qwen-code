@@ -60,8 +60,6 @@ const agentTelemetry = vi.hoisted(() => ({
     writeToSpan: ReturnType<typeof vi.fn>;
   }>,
 }));
-const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
 // Records every LoopTickResolver construction's deps so a test can assert what
 // Session computed (e.g. the home confinement root) without a private-field peek.
 const loopTickResolverDepsSpy = vi.hoisted(() => vi.fn());
@@ -907,7 +905,6 @@ export {
   deleteWorkflowSnapshotSpy,
   listWorkflowSnapshotsSpy,
   agentTelemetry,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   loopTickResolverDepsSpy,
   structuredErrorCauses,
   runAcpToolBatchSpy,
@@ -1049,6 +1046,7 @@ export function setupSessionTests() {
       ),
       getGenerationConfig: vi.fn(),
       getLastPromptTokenCount: vi.fn(),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       getLastRequestMaxOutputTokens: vi.fn(),
       getUserContentPushCount: vi.fn(),
       maybeIncludeSchemaDepthContext: vi.fn(),
@@ -1374,6 +1372,7 @@ export function setupSessionTests() {
       setImageModel: vi.fn(),
       setFastModel: vi.fn(),
       setCompactionModel: vi.fn(),
+      setVisionModel: vi.fn(),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getStopHookBlockingCap: vi.fn().mockReturnValue(8),
@@ -1481,13 +1480,9 @@ export function setupSessionTests() {
       unstable_createElicitation: vi.fn().mockResolvedValue({
         action: 'decline',
       }),
-      extMethod: vi
-        .fn()
-        .mockImplementation(async (method: string) =>
-          method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD
-            ? { claimed: true, hasQueuedPrompt: false }
-            : { messages: [], hasQueuedPrompt: false },
-        ),
+      extMethod: vi.fn().mockImplementation(async () => ({
+        messages: [],
+      })),
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;
 

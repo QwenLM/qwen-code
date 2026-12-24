@@ -20,6 +20,7 @@ export interface ResilienceFlowControls {
   bodyIdleTimeoutMs?: number;
   firstPayloadTimeoutMs?: number;
   resetTimeoutOnStreamActivity?: boolean;
+  enterIdleOnStreamActivity?: boolean;
   bodyReplayable?: boolean;
 }
 
@@ -38,7 +39,10 @@ const DEFAULT_SSE_PRESET: ResilienceFlowControls = {
   idempotent: false,
   maxAttempts: 1,
   connectTimeoutMs: 3_000,
-  firstPayloadTimeoutMs: 60_000,
+  firstPayloadTimeoutMs: 120_000,
+  responseHeadersTimeoutMs: 120_000,
+  bodyIdleTimeoutMs: 300_000,
+  resetTimeoutOnStreamActivity: true,
 };
 
 // 幂等读（GET/HEAD/OPTIONS/TRACE）：可安全重发，预算按读请求收紧。
@@ -102,7 +106,9 @@ export class ResilienceValve extends BaseValve {
       resetTimeoutOnStreamActivity:
         request.resetTimeoutOnStreamActivity ??
         streamTimeouts.resetTimeoutOnStreamActivity ??
+        preset.resetTimeoutOnStreamActivity ??
         false,
+      enterIdleOnStreamActivity: request.enterIdleOnStreamActivity ?? false,
       bodyReplayable: deriveBodyReplayable(request.method, request.body),
     };
     if (preset.responseHeadersTimeoutMs !== undefined) {
@@ -168,6 +174,8 @@ export class ResilienceValve extends BaseValve {
     }
     request.resetTimeoutOnStreamActivity =
       settled.resetTimeoutOnStreamActivity ?? false;
+    request.enterIdleOnStreamActivity =
+      settled.enterIdleOnStreamActivity ?? false;
     request.bodyReplayable = bodyReplayable;
   }
 
@@ -183,5 +191,7 @@ export class ResilienceValve extends BaseValve {
     response.bodyIdleTimeoutMs = settled.bodyIdleTimeoutMs;
     response.resetTimeoutOnStreamActivity =
       settled.resetTimeoutOnStreamActivity ?? false;
+    response.enterIdleOnStreamActivity =
+      settled.enterIdleOnStreamActivity ?? false;
   }
 }
