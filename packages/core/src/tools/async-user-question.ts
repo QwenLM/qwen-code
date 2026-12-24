@@ -42,7 +42,12 @@ class UserInputInvocation<
     signal.throwIfAborted();
     const waiter = this.config.getAsyncUserQuestionWaiter();
     if (!waiter) {
-      const message = 'Asynchronous questions are unavailable in this turn.';
+      // Models also call the wait tool to wait for background work, and retry
+      // it when the error does not say how to do that.
+      const message =
+        'questions' in this.params
+          ? 'Asynchronous questions are unavailable in this turn.'
+          : 'No reply can arrive in this turn, so there is nothing to wait for. Do not call this tool again. To wait for background work, end your turn; its notification starts a new one.';
       return {
         llmContent: message,
         returnDisplay: message,
