@@ -245,6 +245,19 @@ describe('legacy NDJSON cancellation', () => {
     }
   });
 
+  it('propagates upstream failure and releases the input lock', async () => {
+    const stream = fixture();
+    const reader = stream.readable.getReader();
+    const failure = new Error('upstream failed');
+    try {
+      stream.controller.error(failure);
+      await expect(reader.read()).rejects.toBe(failure);
+      expect(stream.input.locked).toBe(false);
+    } finally {
+      reader.releaseLock();
+    }
+  });
+
   it('preserves normal messages and clean EOF', async () => {
     const stream = fixture();
     stream.controller.enqueue(encoder.encode(JSON.stringify(message) + '\n'));

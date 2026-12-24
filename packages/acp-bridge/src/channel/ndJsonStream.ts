@@ -258,9 +258,9 @@ function createLegacyReadable(
             () => canceled,
           );
         }
+        if (!canceled) controller.close();
       } finally {
         reader.releaseLock();
-        if (!canceled) controller.close();
       }
     },
     // Defensive parity with bounded cancellation; current in-tree callers do
