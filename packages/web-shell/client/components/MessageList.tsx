@@ -97,7 +97,10 @@ import {
   type ReplyQuote,
 } from '../utils/reply-quote';
 import { useReplyQuoteMessageListBridge } from './reply-quote-bridge';
-import { findStandaloneMessageIndexByRecords } from './message-locate-records';
+import {
+  displayMessageItemMatchesLocateTarget,
+  findRecordMessageIndex,
+} from './message-locate-records';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
@@ -2847,7 +2850,7 @@ export function findDisplayItemIndex(
     }
   }
   if (records?.length) {
-    const standaloneIndex = findStandaloneMessageIndexByRecords(items, records);
+    const standaloneIndex = findRecordMessageIndex(items, records, messageId);
     if (standaloneIndex >= 0) return standaloneIndex;
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -2893,11 +2896,7 @@ export function displayItemMatchesLocateTarget(
         recordsMatch(item.message.sourceRecordIds)
       );
     }
-    return (
-      (item.message.id === target.messageId &&
-        recordsMatch(item.message.sourceRecordIds)) ||
-      recordsHit(item.message.sourceRecordIds)
-    );
+    return displayMessageItemMatchesLocateTarget(item.message, target);
   }
   if (item.type === 'parallel_agents') {
     if (callId) {

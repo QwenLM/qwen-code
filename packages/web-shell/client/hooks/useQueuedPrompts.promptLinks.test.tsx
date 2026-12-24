@@ -119,6 +119,7 @@ function createHarness() {
     getText: vi.fn(() => ''),
     setText: vi.fn(),
     addReplyQuote: vi.fn(),
+    restoreReplyQuotes: vi.fn(),
     getReplyQuotes: vi.fn(() => []),
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
@@ -420,7 +421,8 @@ describe('useQueuedPrompts prompt-link attribution', () => {
         for (let i = 0; i < 4; i += 1) await Promise.resolve();
       });
       expect(harness.editor.setText).toHaveBeenCalledWith('Follow up queued');
-      expect(harness.editor.addReplyQuote).toHaveBeenCalledWith(quote);
+      expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
+      expect(harness.editor.addReplyQuote).not.toHaveBeenCalled();
     } finally {
       await harness.dispose();
     }
@@ -463,6 +465,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       expect(harness.result().queuedPrompts).toHaveLength(1);
       expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.addReplyQuote).not.toHaveBeenCalled();
+      expect(harness.editor.restoreReplyQuotes).not.toHaveBeenCalled();
       expect(harness.reportError).toHaveBeenCalledWith(
         expect.any(Error),
         expect.stringContaining('Up to 10'),
@@ -475,7 +478,9 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       });
       expect(harness.result().queuedPrompts).toHaveLength(0);
       expect(harness.editor.setText).toHaveBeenCalledWith('Queued follow up');
-      expect(harness.editor.addReplyQuote).toHaveBeenCalledWith(newQuote);
+      expect(harness.editor.restoreReplyQuotes).toHaveBeenCalledWith([
+        newQuote,
+      ]);
     } finally {
       await harness.dispose();
     }

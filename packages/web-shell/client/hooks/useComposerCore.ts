@@ -866,6 +866,7 @@ export interface EditorHandle extends WebShellComposerApi {
     inputAnnotations: readonly DaemonInputAnnotation[],
   ): void;
   addReplyQuote?(quote: ReplyQuote): void;
+  restoreReplyQuotes?(quotes: readonly ReplyQuote[]): void;
   getReplyQuotes?(): readonly ReplyQuote[];
 }
 
@@ -7457,6 +7458,7 @@ export function useComposerCore(
       saveCurrentDraftToHistory,
       addTags,
       addReplyQuote: quoteState.addReplyQuote,
+      restoreReplyQuotes: quoteState.restoreReplyQuotes,
       getReplyQuotes: quoteState.getReplyQuotes,
       removeTag: removeTopTag,
       insertText,
@@ -7484,6 +7486,7 @@ export function useComposerCore(
     hasInput,
     insertText,
     quoteState.addReplyQuote,
+    quoteState.restoreReplyQuotes,
     quoteState.getReplyQuotes,
     removeTopTag,
     restoreImages,

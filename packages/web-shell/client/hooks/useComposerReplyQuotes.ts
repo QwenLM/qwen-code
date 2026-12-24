@@ -240,6 +240,7 @@ export function useComposerReplyQuotes({
   const restoreReplyQuotes = useCallback(
     (quotes: readonly ReplyQuote[]) => {
       if (quotes.length === 0) return;
+      if (shellModeRef.current) setShellMode(false);
       setReplyQuotes((current) => {
         const next = [...current];
         for (const quote of quotes) {
@@ -251,7 +252,7 @@ export function useComposerReplyQuotes({
         return next;
       });
     },
-    [setReplyQuotes],
+    [setReplyQuotes, setShellMode, shellModeRef],
   );
 
   const restoredPromptQuoteOffsetRef = useRef(0);
@@ -368,6 +369,7 @@ export function useComposerReplyQuotes({
       replyQuotesRef,
       replaceReplyQuotes,
       addReplyQuote,
+      restoreReplyQuotes,
       removeReplyQuote,
       clearReplyQuotes,
       switchReplyQuotes,
@@ -389,6 +391,7 @@ export function useComposerReplyQuotes({
       removeReplyQuote,
       replaceReplyQuotes,
       replyQuotes,
+      restoreReplyQuotes,
       switchReplyQuotes,
     ],
   );

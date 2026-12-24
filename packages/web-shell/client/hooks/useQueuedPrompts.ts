@@ -47,13 +47,15 @@ import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import {
-  canAdoptReplyQuotes,
-  formatReplyQuoteBodyAsBlockquote,
-  isSameReplyQuote,
   MAX_REPLY_QUOTES_PER_MESSAGE,
   parseReplyQuotesFromMessage,
   type ReplyQuote,
 } from '../utils/reply-quote';
+import {
+  applyRestoredPromptQuotes,
+  canAdoptQueuedPromptQuotes,
+  planQueuedPromptQuoteRestore,
+} from './queued-prompt-quote-restore';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {
@@ -1777,16 +1779,20 @@ export function useQueuedPrompts({
   const canRestorePromptQuotes = useCallback(
     (prompts: readonly QueuedPrompt[]): boolean => {
       const editor = editorRef.current;
-      if (!editor?.getReplyQuotes) return true;
-      return canAdoptReplyQuotes(
-        editor.getReplyQuotes(),
-        prompts.flatMap(
-          (prompt) => parseReplyQuotesFromMessage(prompt.text).quotes,
-        ),
+      return (
+        !editor?.getReplyQuotes ||
+        canAdoptQueuedPromptQuotes(editor.getReplyQuotes(), prompts)
       );
     },
     [editorRef],
   );
+
+  const reportQuoteLimit = useCallback(() => {
+    const message = t('replyQuote.limitReached', {
+      max: MAX_REPLY_QUOTES_PER_MESSAGE,
+    });
+    reportError(new Error(message), message);
+  }, [reportError, t]);
 
   const restoreQueuedPromptsToEditor = useCallback(
     (
@@ -1828,40 +1834,12 @@ export function useQueuedPrompts({
               bodyStartOffset: 0,
             };
       });
-      const existingQuotes = editor.getReplyQuotes?.();
-      const claimedQuotes = existingQuotes ? [...existingQuotes] : undefined;
-      const planned = prepared.map((entry) => {
-        if (!claimedQuotes || entry.quotes.length === 0) {
-          return { ...entry, acceptedQuotes: entry.quotes, overflowPrefix: '' };
-        }
-        const acceptedQuotes: ReplyQuote[] = [];
-        const overflowQuotes: ReplyQuote[] = [];
-        for (const quote of entry.quotes) {
-          if (
-            claimedQuotes.some((existing) => isSameReplyQuote(existing, quote))
-          ) {
-            continue;
-          }
-          if (claimedQuotes.length >= MAX_REPLY_QUOTES_PER_MESSAGE) {
-            overflowQuotes.push(quote);
-            continue;
-          }
-          claimedQuotes.push(quote);
-          acceptedQuotes.push(quote);
-        }
-        return {
-          ...entry,
-          acceptedQuotes,
-          overflowPrefix:
-            overflowQuotes.length > 0
-              ? `${overflowQuotes
-                  .map((quote) => formatReplyQuoteBodyAsBlockquote(quote.text))
-                  .join('\n\n')}\n\n`
-              : '',
-        };
-      });
+      const planned = planQueuedPromptQuoteRestore(
+        prepared,
+        editor.getReplyQuotes?.(),
+      );
       const restoredText = planned
-        .map((entry) => `${entry.overflowPrefix}${entry.text}`)
+        .map((entry) => entry.restoredText)
         .filter(Boolean)
         .join('\n');
       const linkPrompt = [...restorable]
@@ -1880,9 +1858,7 @@ export function useQueuedPrompts({
           textWasRestored = true;
         }
       }
-      for (const { acceptedQuotes } of planned) {
-        for (const quote of acceptedQuotes) editor.addReplyQuote?.(quote);
-      }
+      applyRestoredPromptQuotes(editor, planned);
       const attachmentEntries = planned.filter(
         ({ prompt, text, quotes }) =>
           !prompt.text || textWasRestored || (quotes.length > 0 && !text),
@@ -4633,10 +4609,7 @@ export function useQueuedPrompts({
       }
       if (target.isEditing || target.isRemoving || target.isInserting) return;
       if (!canRestorePromptQuotes([target])) {
-        const message = t('replyQuote.limitReached', {
-          max: MAX_REPLY_QUOTES_PER_MESSAGE,
-        });
-        reportError(new Error(message), message);
+        reportQuoteLimit();
         return;
       }
       if (target.midTurnState) {
@@ -4669,7 +4642,7 @@ export function useQueuedPrompts({
       popQueuedPromptForEdit,
       removeMidTurnPromptForAction,
       removeServerPromptForAction,
-      reportError,
+      reportQuoteLimit,
       restoreQueuedPromptsToEditor,
       t,
     ],
@@ -4697,10 +4670,7 @@ export function useQueuedPrompts({
       return true;
     }
     if (!canRestorePromptQuotes([target])) {
-      const message = t('replyQuote.limitReached', {
-        max: MAX_REPLY_QUOTES_PER_MESSAGE,
-      });
-      reportError(new Error(message), message);
+      reportQuoteLimit();
       return true;
     }
     if (!target.serverPromptId) {
@@ -4730,6 +4700,7 @@ export function useQueuedPrompts({
     editQueuedPrompt,
     removeServerPromptForAction,
     reportError,
+    reportQuoteLimit,
     restoreQueuedPromptsToEditor,
     t,
   ]);

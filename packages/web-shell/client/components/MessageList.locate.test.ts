@@ -35,6 +35,18 @@ function makeAgentToolGroup(
   };
 }
 
+function makeAssistantMessage(
+  id: string,
+  records: string[],
+): Extract<Message, { role: 'assistant' }> {
+  return {
+    id,
+    role: 'assistant',
+    sourceRecordIds: records,
+    content: `answer ${id}`,
+  };
+}
+
 describe('findDisplayItemIndex occurrence identity', () => {
   it('reaches a split sibling segment instead of segment zero', () => {
     const segment0: Message = {
@@ -142,22 +154,12 @@ describe('findDisplayItemIndex exact identity outranks records', () => {
 });
 
 describe('findDisplayItemIndex persisted-record ownership', () => {
-  const assistant = (
-    id: string,
-    records: string[],
-  ): Extract<Message, { role: 'assistant' }> => ({
-    id,
-    role: 'assistant',
-    sourceRecordIds: records,
-    content: `answer ${id}`,
-  });
-
   it('finds an assistant row by record after history pagination rewrites its id', () => {
     const items: DisplayItem[] = [
       {
         type: 'message',
         key: 'msg-a1',
-        message: assistant('history-page-1:a1', ['rec-a1']),
+        message: makeAssistantMessage('history-page-1:a1', ['rec-a1']),
       },
     ];
     expect(findDisplayItemIndex(items, 'a1', undefined, ['rec-a1'])).toBe(0);
@@ -174,12 +176,12 @@ describe('findDisplayItemIndex persisted-record ownership', () => {
       {
         type: 'message',
         key: 'msg-new',
-        message: assistant('a1', ['rec-new']),
+        message: makeAssistantMessage('a1', ['rec-new']),
       },
       {
         type: 'message',
         key: 'msg-old',
-        message: assistant('history-page-2:a1', ['rec-old']),
+        message: makeAssistantMessage('history-page-2:a1', ['rec-old']),
       },
     ];
     expect(findDisplayItemIndex(items, 'a1', undefined, ['rec-old'])).toBe(1);
@@ -195,6 +197,47 @@ describe('findDisplayItemIndex persisted-record ownership', () => {
         records: ['rec-old'],
       }),
     ).toBe(true);
+  });
+});
+
+describe('split assistant segments sharing one persisted record', () => {
+  const splitItems = (prefix: string): DisplayItem[] => [
+    {
+      type: 'message',
+      key: 'msg-before',
+      message: makeAssistantMessage(`${prefix}block-t-0`, ['rec-split']),
+    },
+    {
+      type: 'message',
+      key: 'msg-middle',
+      message: makeAssistantMessage(`${prefix}block-t-1`, ['rec-split']),
+    },
+    {
+      type: 'message',
+      key: 'msg-after',
+      message: makeAssistantMessage(`${prefix}block-t-2`, ['rec-split']),
+    },
+  ];
+
+  it('resolves the matching segment after history pagination rewrites display ids', () => {
+    const items = splitItems('history-page-1:');
+    expect(
+      findDisplayItemIndex(items, 'block-t-2', undefined, ['rec-split']),
+    ).toBe(2);
+    const target = { messageId: 'block-t-2', records: ['rec-split'] };
+    expect(displayItemMatchesLocateTarget(items[0]!, target)).toBe(false);
+    expect(displayItemMatchesLocateTarget(items[1]!, target)).toBe(false);
+    expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
+  });
+
+  it('flashes only the target segment when display ids stay unchanged', () => {
+    const items = splitItems('');
+    expect(
+      findDisplayItemIndex(items, 'block-t-2', undefined, ['rec-split']),
+    ).toBe(2);
+    const target = { messageId: 'block-t-2', records: ['rec-split'] };
+    expect(displayItemMatchesLocateTarget(items[0]!, target)).toBe(false);
+    expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
   });
 });
 

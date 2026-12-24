@@ -36,6 +36,7 @@ function findBestScoredIndex(
   needle: string,
   prefix: string,
   suffix: string,
+  suffixStartFor?: (offset: number) => number,
 ): number {
   let start = -1;
   let bestScore = -1;
@@ -47,9 +48,12 @@ function findBestScoredIndex(
     )
       left++;
     let right = 0;
+    const suffixStart = suffixStartFor
+      ? suffixStartFor(offset)
+      : offset + needle.length;
     while (
       right < suffix.length &&
-      suffix[right] === haystack[offset + needle.length + right]
+      suffix[right] === haystack[suffixStart + right]
     )
       right++;
     if (left + right > bestScore) {
@@ -66,41 +70,48 @@ function buildCollapsedWhitespaceView(raw: string): {
   text: string;
   origStarts: number[];
   origEnds: number[];
+  rawToCollapsed: number[];
 } {
   let text = '';
   const origStarts: number[] = [];
   const origEnds: number[] = [];
+  const rawToCollapsed: number[] = new Array(raw.length + 1);
   for (let i = 0; i < raw.length; ) {
+    const start = i;
+    const collapsedIndex = text.length;
     if (/\s/.test(raw[i]!)) {
-      const start = i;
       while (i < raw.length && /\s/.test(raw[i]!)) i++;
       text += ' ';
-      origStarts.push(start);
-      origEnds.push(i);
     } else {
       text += raw[i]!;
-      origStarts.push(i);
-      origEnds.push(i + 1);
       i++;
     }
+    for (let j = start; j < i; j++) rawToCollapsed[j] = collapsedIndex;
+    origStarts.push(start);
+    origEnds.push(i);
   }
-  return { text, origStarts, origEnds };
+  rawToCollapsed[raw.length] = text.length;
+  return { text, origStarts, origEnds, rawToCollapsed };
 }
 
 function buildCompactTextView(raw: string): {
   text: string;
   origIndices: number[];
+  rawToCompact: number[];
 } {
   let text = '';
   const origIndices: number[] = [];
+  const rawToCompact: number[] = new Array(raw.length + 1);
   for (let i = 0; i < raw.length; i++) {
+    rawToCompact[i] = text.length;
     const ch = raw[i]!;
     if (!/\s/.test(ch)) {
       text += ch;
       origIndices.push(i);
     }
   }
-  return { text, origIndices };
+  rawToCompact[raw.length] = text.length;
+  return { text, origIndices, rawToCompact };
 }
 
 function buildRangeFromOffsets(
@@ -127,19 +138,29 @@ export function findConversationSearchRange(
   if (!match) return undefined;
   const doc = root.ownerDocument;
   const { nodes, text } = collectVisibleTextNodes(root);
+  const fullSpanLength =
+    matchLength !== undefined && matchLength > match.length
+      ? matchLength
+      : undefined;
   const resolveEnd = (rawStart: number, fallbackEnd: number) =>
     Math.min(
       text.length,
-      matchLength !== undefined && matchLength > match.length
-        ? rawStart + matchLength
-        : fallbackEnd,
+      fullSpanLength !== undefined ? rawStart + fullSpanLength : fallbackEnd,
     );
 
   const prefix = snippet.slice(0, matchStart).replace(/^…/, '');
   const suffix = snippet.slice(matchEnd).replace(/…$/, '');
 
   // Markdown can render another copy of the phrase from a different spelling.
-  const exactStart = findBestScoredIndex(text, match, prefix, suffix);
+  const exactStart = findBestScoredIndex(
+    text,
+    match,
+    prefix,
+    suffix,
+    fullSpanLength
+      ? (offset) => Math.min(text.length, offset + fullSpanLength)
+      : undefined,
+  );
   if (exactStart >= 0) {
     return buildRangeFromOffsets(
       doc,
@@ -160,6 +181,15 @@ export function findConversationSearchRange(
       collapsedMatch,
       collapsedPrefix,
       collapsedSuffix,
+      fullSpanLength
+        ? (offset) => {
+            const rawEnd = Math.min(
+              text.length,
+              collapsed.origStarts[offset]! + fullSpanLength,
+            );
+            return collapsed.rawToCollapsed[rawEnd] ?? collapsed.text.length;
+          }
+        : undefined,
     );
     if (hit >= 0) {
       const origStart = collapsed.origStarts[hit]!;
@@ -184,6 +214,15 @@ export function findConversationSearchRange(
       compactMatch,
       compactPrefix,
       compactSuffix,
+      fullSpanLength
+        ? (offset) => {
+            const rawEnd = Math.min(
+              text.length,
+              compact.origIndices[offset]! + fullSpanLength,
+            );
+            return compact.rawToCompact[rawEnd] ?? compact.text.length;
+          }
+        : undefined,
     );
     if (hit >= 0) {
       const origStart = compact.origIndices[hit]!;

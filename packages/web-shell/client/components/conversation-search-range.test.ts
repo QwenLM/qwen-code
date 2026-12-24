@@ -153,3 +153,52 @@ it('extends a truncated rich-text hint to the full rendered selection length', (
   const range = findConversationSearchRange(root, match);
   expect(range?.toString()).toBe(rendered);
 });
+
+it('scores the full selection suffix to distinguish duplicate long rich selections', () => {
+  const root = document.createElement('div');
+  const rendered = Array.from(
+    { length: 40 },
+    (_, index) => `segment${index}`,
+  ).join(' ');
+  root.innerHTML = `<p>Lead <strong>${rendered}</strong> first version.</p><p>Lead <strong>${rendered}</strong> second version.</p>`;
+  const quote = createReplyQuote({
+    messageId: 'assistant-second',
+    text: `**${rendered}**`,
+    matchText: rendered,
+    prefix: 'Lead ',
+    suffix: ' second version.',
+  })!;
+  const range = findConversationSearchRange(
+    root,
+    buildReplyQuoteSearchMatch(quote)!,
+  );
+  expect(range?.toString()).toBe(rendered);
+  expect(range?.startContainer.parentElement).toBe(
+    root.children[1]!.querySelector('strong'),
+  );
+});
+
+it('keeps suffix scoring aligned across collapsed whitespace for long selections', () => {
+  const root = document.createElement('div');
+  const rendered = Array.from(
+    { length: 40 },
+    (_, index) => `segment${index}`,
+  ).join(' ');
+  const multiline = rendered.replace(' ', '\n');
+  root.innerHTML = `<p>Lead <strong>${multiline}</strong> first version.</p><p>Lead <strong>${multiline}</strong> second version.</p>`;
+  const quote = createReplyQuote({
+    messageId: 'assistant-multiline-second',
+    text: `**${rendered}**`,
+    matchText: rendered,
+    prefix: 'Lead ',
+    suffix: ' second version.',
+  })!;
+  const range = findConversationSearchRange(
+    root,
+    buildReplyQuoteSearchMatch(quote)!,
+  );
+  expect(range?.toString()).toBe(multiline);
+  expect(range?.startContainer.parentElement).toBe(
+    root.children[1]!.querySelector('strong'),
+  );
+});

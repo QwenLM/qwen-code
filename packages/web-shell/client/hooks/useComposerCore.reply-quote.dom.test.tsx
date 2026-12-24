@@ -76,6 +76,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     options: {
       sessionId?: string;
       touch?: boolean;
+      disabled?: boolean;
       onSubmit?: ReturnType<typeof vi.fn>;
       onNotice?: ReturnType<typeof vi.fn>;
     } = {},
@@ -90,6 +91,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         sessionId,
         commands: [],
         onSubmit,
+        disabled: options.disabled,
         onImageIngestionNotice: onNotice,
       });
       return options.touch ? (
@@ -169,6 +171,23 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       submittedText.indexOf('Check @src/foo.ts'),
     );
     expect(h.getLatest().replyQuotes).toEqual([]);
+  });
+
+  it('restores queued quotes while disabled but still blocks manual quote addition', () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-disabled',
+      text: 'Restored while disabled',
+    })!;
+    const h = mountCore({ touch: true, disabled: true });
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+    });
+    expect(h.getLatest().replyQuotes).toEqual([]);
+
+    act(() => {
+      h.getLatest().handle.restoreReplyQuotes?.([quote]);
+    });
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
   });
 
   it('enforces the default MAX_QUOTED_PROMPT_LENGTH cap when quotes are attached', () => {
