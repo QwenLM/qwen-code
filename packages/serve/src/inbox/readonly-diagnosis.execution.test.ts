@@ -699,6 +699,35 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.calls).toHaveLength(1);
   });
 
+  it('labels diagnosis scope from dispatch evidence when acceptance signals change', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    expect(await ctx.runCreate(ac.signal)).toBeTruthy();
+    await ctx.runStep(ac.signal, () =>
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    ctx.setChecks('passed', true);
+    await ctx.execution.reconcile(ctx.initial.id);
+    expect(ctx.store.journal(ctx.initial.id).diagnosedScope).toEqual([
+      'failingCi',
+    ]);
+    expect(ctx.store.get(ctx.initial.id).case.summary).toContain(
+      'src/calc.ts divides by zero',
+    );
+
+    ctx.transitionEvent('pr_attention', 'v2-ci', 'PR #42 needs attention');
+    const recalled = ctx.store.get(ctx.initial.id).case;
+    expect(recalled.summary).toContain('src/calc.ts divides by zero');
+    expect(recalled.summary).toContain('scope: failingCi');
+    expect(recalled.summary).not.toContain('changesRequested');
+    expect(ctx.makeStore().journal(ctx.initial.id).diagnosedScope).toEqual([
+      'failingCi',
+    ]);
+  });
+
   it('transitions to completed when PR coincidentally passes after read-only diagnosis', async () => {
     const ctx = await setupExecution();
     const ac = new AbortController();

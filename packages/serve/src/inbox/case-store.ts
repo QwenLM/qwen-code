@@ -595,8 +595,24 @@ export function createInboxCaseStore(deps: Dependencies) {
         diagnosedScope,
       });
     },
-    analyze(caseId: string, expected: number) {
-      return save(edit(caseId, expected, ['pending']), 'analyzing', 'analysis');
+    analyze(caseId: string, expected: number, observedHead?: string) {
+      const row = edit(caseId, expected, ['pending']);
+      const superseded =
+        !!row.diagnosedHead &&
+        !!observedHead &&
+        row.diagnosedHead !== observedHead;
+      if (superseded) {
+        delete row.diagnosedHead;
+        delete row.diagnosedSummary;
+        delete row.diagnosedScope;
+        row.case.summary = row.eventSummary ?? row.case.title;
+        row.review = false;
+      }
+      return save(
+        row,
+        'analyzing',
+        superseded ? 'diagnosis_superseded' : 'analysis',
+      );
     },
     propose(
       caseId: string,
@@ -886,7 +902,6 @@ export function createInboxCaseStore(deps: Dependencies) {
       expected: number,
       head: string,
       summary: string,
-      scope?: readonly string[],
     ) {
       const row = edit(caseId, expected, ['verifying']);
       check(
@@ -908,7 +923,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       row.diagnosedSummary = clean;
       row.diagnosedScope = [
         ...new Set(
-          (scope ?? row.evidence?.signals ?? []).filter(
+          (row.evidence?.signals ?? []).filter(
             (signal): signal is string =>
               typeof signal === 'string' &&
               signal.length > 0 &&
@@ -925,16 +940,6 @@ export function createInboxCaseStore(deps: Dependencies) {
         'readonly_diagnosis_ready',
         latest.decisionId,
       );
-    },
-    clearStaleDiagnosis(caseId: string, expected: number, head: string) {
-      const row = edit(caseId, expected, ['analyzing']);
-      if (!row.diagnosedHead || row.diagnosedHead === head) return undefined;
-      delete row.diagnosedHead;
-      delete row.diagnosedSummary;
-      delete row.diagnosedScope;
-      row.case.summary = row.eventSummary ?? row.case.title;
-      row.review = false;
-      return save(row, 'analyzing', 'diagnosis_superseded');
     },
     finish(
       caseId: string,
