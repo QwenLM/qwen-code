@@ -7,17 +7,22 @@
 import { createHash } from 'node:crypto';
 import type { Content, Part } from '@google/genai';
 import { CompressionStatus } from '../../core/compression-status.js';
-import type {
-  ChatCompressionRecordPayload,
-  ChatRecord,
-  CustomTitleRecordPayload,
-  TurnResultRecordPayload,
+import {
+  isTurnResultRecordPayload,
+  normalizeTurnResultError,
+  TURN_RESULT_IDENTIFIER_MAX_CHARS,
+  type ChatCompressionRecordPayload,
+  type ChatRecord,
+  type CustomTitleRecordPayload,
+  type TurnResultErrorPayload,
+  type TurnResultRecordPayload,
 } from '../../services/chatRecordingService.js';
 import {
   projectUserTranscriptForDisplay,
   stripGeneratedAttachmentTokens,
 } from '../../utils/transcript-records.js';
 import { validateManagedReaderFacingRecord } from '../managed-session-records.js';
+import type { DanglingToolCall } from './managed-session-jsonl-import-index.js';
 
 export const MAX_IMPORTED_MESSAGE_BYTES = 2 * 1024 * 1024;
 export const MAX_HOT_TOOL_RESULT_BYTES = 4 * 1024 * 1024;
@@ -29,8 +34,6 @@ export const MAX_IMPORTED_TITLE_BYTES = 4 * 1024;
 export const MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE = 64;
 export const MAX_ATTACHMENT_MIME_TYPE_BYTES = 128;
 export const MAX_TOOL_IDENTIFIER_BYTES = 256;
-export const MAX_HOT_OPEN_TOOL_CALLS_PER_TURN = 1024;
-export const MAX_HOT_OPEN_TOOL_CALLS_BYTES = 1 * 1024 * 1024;
 export const DEFAULT_MAX_TURN_DISPLAY_BYTES = 8 * 1024 * 1024;
 
 const MAX_SHELL_PATH_BYTES = 8 * 1024;
@@ -118,6 +121,10 @@ export function estimateRecordPublicExtraBytes(
 
 const DISPLAY_TRUNCATION_SUFFIX =
   '\n[truncated on import; original message exceeded 2 MiB display limit]';
+const TURN_INPUT_TRUNCATION_SUFFIX =
+  '\n[truncated on import; exceeded 64 KiB turn input limit]';
+const TURN_DISPLAY_TRUNCATION_SUFFIX =
+  '\n[truncated on import; exceeded turn display limit]';
 const HOT_TOOL_TRUNCATION_SUFFIX =
   '\n[truncated on import; full output in public transcript]';
 const DANGLING_TOOL_CALL_ERROR =
@@ -194,11 +201,6 @@ export interface PublicTurnProjectionResult {
   readonly truncatedDisplayItems: number;
   readonly closedDanglingToolCalls: number;
   readonly turnDisplayTruncated: boolean;
-}
-
-export interface DanglingToolCall {
-  readonly id: string;
-  readonly name: string;
 }
 
 export const CARRIED_IMPORT_SYSTEM_SUBTYPES: ReadonlySet<string> = new Set([
@@ -491,6 +493,7 @@ function truncateStringForJsonShare(
 function boundMessageParts(
   parts: readonly ImportedPublicPart[],
   maxBytes = MAX_IMPORTED_MESSAGE_BYTES,
+  suffix = DISPLAY_TRUNCATION_SUFFIX,
 ): {
   readonly parts: readonly ImportedPublicPart[];
   readonly truncated: boolean;
@@ -517,11 +520,7 @@ function boundMessageParts(
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!;
     const share = Math.floor(remaining / (parts.length - i));
-    const fitted = truncateStringForJsonShare(
-      part.text,
-      share,
-      DISPLAY_TRUNCATION_SUFFIX,
-    );
+    const fitted = truncateStringForJsonShare(part.text, share, suffix);
     if (fitted.truncated) truncated = true;
     bounded.push(fitted.truncated ? { ...part, text: fitted.text } : part);
     remaining = Math.max(
@@ -614,7 +613,7 @@ function buildBoundedTurnInput(
     const bounded = truncateStringForJsonShare(
       text,
       Math.max(0, MAX_TURN_INPUT_JSON_BYTES - overhead),
-      DISPLAY_TRUNCATION_SUFFIX,
+      TURN_INPUT_TRUNCATION_SUFFIX,
     );
     const block = { type: 'text', text: bounded.text };
     blocks.push(block);
@@ -794,13 +793,18 @@ export class PublicTurnProjector {
           this.maxTurnDisplayBytes - this.projectedBytes - attributesBytes,
         ),
       );
-      const bounded = boundMessageParts(rawParts, perMessageLimit);
+      const boundedByTurnBudget =
+        perMessageLimit < MAX_IMPORTED_MESSAGE_BYTES - attributesBytes;
+      const bounded = boundMessageParts(
+        rawParts,
+        perMessageLimit,
+        boundedByTurnBudget
+          ? TURN_DISPLAY_TRUNCATION_SUFFIX
+          : DISPLAY_TRUNCATION_SUFFIX,
+      );
       if (bounded.truncated || omittedAttachmentCount > 0) {
         this.truncatedDisplayItems += 1;
-        if (
-          bounded.truncated &&
-          perMessageLimit < MAX_IMPORTED_MESSAGE_BYTES - attributesBytes
-        ) {
+        if (bounded.truncated && boundedByTurnBudget) {
           this.turnDisplayTruncated = true;
         }
       }
@@ -898,10 +902,17 @@ export class PublicTurnProjector {
             this.maxTurnDisplayBytes - this.projectedBytes,
           );
           const budget = Math.min(MAX_IMPORTED_MESSAGE_BYTES, remaining);
-          const bounded = boundMessageParts(rawParts, budget);
+          const boundedByTurnBudget = budget < MAX_IMPORTED_MESSAGE_BYTES;
+          const bounded = boundMessageParts(
+            rawParts,
+            budget,
+            boundedByTurnBudget
+              ? TURN_DISPLAY_TRUNCATION_SUFFIX
+              : DISPLAY_TRUNCATION_SUFFIX,
+          );
           if (bounded.truncated) {
             this.truncatedDisplayItems += 1;
-            if (budget < MAX_IMPORTED_MESSAGE_BYTES) {
+            if (boundedByTurnBudget) {
               this.turnDisplayTruncated = true;
             }
           }
@@ -1097,7 +1108,7 @@ export class PublicTurnProjector {
             const fitted = truncateStringForJsonShare(
               bounded,
               remainingBudget - 2,
-              DISPLAY_TRUNCATION_SUFFIX,
+              TURN_DISPLAY_TRUNCATION_SUFFIX,
             );
             const fittedBytes = Buffer.byteLength(
               JSON.stringify(fitted.text),
@@ -1209,7 +1220,7 @@ export class PublicTurnProjector {
 function stripOversizedToolResultForHotJournal(
   record: ChatRecord,
   maxBytes: number,
-): ChatRecord {
+): ChatRecord | undefined {
   if (
     maxBytes >= Number.MAX_SAFE_INTEGER ||
     Buffer.byteLength(JSON.stringify(record), 'utf8') <= maxBytes
@@ -1229,11 +1240,39 @@ function stripOversizedToolResultForHotJournal(
   if (Buffer.byteLength(JSON.stringify(withoutDisplay), 'utf8') <= maxBytes) {
     return withoutDisplay;
   }
-  // Step 2: strip binary inline media and truncate functionResponse fields
+  // Step 2: drop toolCallResult metadata (e.g. responseParts) and arbitrary
+  // non-envelope fields while keeping the clean Managed ChatRecord envelope.
+  const cleanEnvelope: ChatRecord = {
+    uuid: record.uuid,
+    parentUuid: record.parentUuid,
+    sessionId: record.sessionId,
+    timestamp: record.timestamp,
+    type: record.type,
+    cwd: record.cwd,
+    version: record.version,
+    ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
+    ...(record.daemonPromptId !== undefined
+      ? { daemonPromptId: record.daemonPromptId }
+      : {}),
+    ...(record.message
+      ? {
+          message: {
+            role: record.message.role ?? 'user',
+            ...(Array.isArray(record.message.parts)
+              ? { parts: record.message.parts }
+              : {}),
+          },
+        }
+      : {}),
+  };
+  if (Buffer.byteLength(JSON.stringify(cleanEnvelope), 'utf8') <= maxBytes) {
+    return cleanEnvelope;
+  }
+  // Step 3: strip binary inline media and truncate functionResponse fields
   // with an explicit JSON-byte guarantee against escaping expansion or multi-key responses.
-  const parts = withoutDisplay.message?.parts;
+  const parts = cleanEnvelope.message?.parts;
   if (!Array.isArray(parts) || parts.length === 0) {
-    return withoutDisplay;
+    return undefined;
   }
   const buildSlimParts = (budgetPerPart: number): Part[] =>
     parts.map((rawPart) => {
@@ -1300,9 +1339,9 @@ function stripOversizedToolResultForHotJournal(
   );
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const candidate: ChatRecord = {
-      ...withoutDisplay,
+      ...cleanEnvelope,
       message: {
-        ...(withoutDisplay.message ?? { role: 'user' }),
+        ...(cleanEnvelope.message ?? { role: 'user' }),
         parts: buildSlimParts(perPartBudget),
       },
     };
@@ -1313,7 +1352,9 @@ function stripOversizedToolResultForHotJournal(
     if (perPartBudget < 64) break;
   }
 
-  // Last-resort minimal functionResponse shell if response had hundreds of keys.
+  // Step 4: minimal functionResponse shell preserving intact id/name; pack
+  // only the parts that strictly fit within `maxBytes` (any omitted responses
+  // leave their calls in HotOpenToolCallTracker to be closed at turn end).
   const minimalParts: Part[] = parts.map((rawPart) => {
     if (!isPlainObject(rawPart)) return rawPart;
     const part = rawPart as Record<string, unknown>;
@@ -1329,11 +1370,43 @@ function stripOversizedToolResultForHotJournal(
     }
     return { text: HOT_TOOL_TRUNCATION_SUFFIX.trim() } as Part;
   });
-  return {
-    ...withoutDisplay,
+  const minimalCandidate: ChatRecord = {
+    ...cleanEnvelope,
     message: {
-      ...(withoutDisplay.message ?? { role: 'user' }),
+      ...(cleanEnvelope.message ?? { role: 'user' }),
       parts: minimalParts,
+    },
+  };
+  if (Buffer.byteLength(JSON.stringify(minimalCandidate), 'utf8') <= maxBytes) {
+    return minimalCandidate;
+  }
+  const emptyBase: ChatRecord = {
+    ...cleanEnvelope,
+    message: {
+      ...(cleanEnvelope.message ?? { role: 'user' }),
+      parts: [],
+    },
+  };
+  let usedBytes = Buffer.byteLength(JSON.stringify(emptyBase), 'utf8');
+  const fittedParts: Part[] = [];
+  for (const part of minimalParts) {
+    const partBytes =
+      (fittedParts.length > 0 ? 1 : 0) +
+      Buffer.byteLength(JSON.stringify(part), 'utf8');
+    if (usedBytes + partBytes > maxBytes) {
+      continue;
+    }
+    fittedParts.push(part);
+    usedBytes += partBytes;
+  }
+  if (fittedParts.length === 0) {
+    return undefined;
+  }
+  return {
+    ...cleanEnvelope,
+    message: {
+      ...(cleanEnvelope.message ?? { role: 'user' }),
+      parts: fittedParts,
     },
   };
 }
@@ -1347,7 +1420,7 @@ export function normalizeHotMessageRecord(input: {
   readonly version: string;
   readonly fallbackTimestampMs: number;
   readonly maxHotToolResultBytes: number;
-}): ChatRecord {
+}): ChatRecord | undefined {
   const {
     record,
     targetSessionId,
@@ -1390,6 +1463,9 @@ export function normalizeHotMessageRecord(input: {
     base.type === 'tool_result'
       ? stripOversizedToolResultForHotJournal(base, maxHotToolResultBytes)
       : base;
+  if (!bounded) {
+    return undefined;
+  }
   return ensureValidManagedRecord(
     bounded,
     targetSessionId,
@@ -1600,27 +1676,96 @@ export function buildNormalizedTurnResultRecord(input: {
   const sourcePayload = isPlainObject(sourceRecord?.systemPayload)
     ? (sourceRecord.systemPayload as Partial<TurnResultRecordPayload>)
     : undefined;
-  const payload: TurnResultRecordPayload = {
+  const rawStopReason =
+    typeof sourcePayload?.stopReason === 'string' &&
+    sourcePayload.stopReason.length > 0
+      ? sourcePayload.stopReason
+      : undefined;
+  const stopReason =
+    rawStopReason !== undefined
+      ? rawStopReason.length > TURN_RESULT_IDENTIFIER_MAX_CHARS
+        ? detachString(rawStopReason.slice(0, TURN_RESULT_IDENTIFIER_MAX_CHARS))
+        : rawStopReason
+      : undefined;
+  const cancelledAt =
+    typeof sourcePayload?.cancelledAt === 'number' &&
+    Number.isFinite(sourcePayload.cancelledAt)
+      ? sourcePayload.cancelledAt
+      : undefined;
+  const cancelReason =
+    state === 'cancelled' &&
+    sourcePayload?.cancelReason === 'user' &&
+    cancelledAt !== undefined
+      ? ('user' as const)
+      : undefined;
+  let normalizedError: TurnResultErrorPayload | undefined;
+  if (state === 'error') {
+    const rawSourceError: unknown = sourcePayload
+      ? (sourcePayload as Record<string, unknown>)['error']
+      : undefined;
+    const sourceErr = isPlainObject(rawSourceError)
+      ? rawSourceError
+      : undefined;
+    const errInput =
+      sourceErr &&
+      typeof sourceErr['message'] === 'string' &&
+      sourceErr['message'].length > 0
+        ? sourceErr
+        : typeof rawSourceError === 'string' && rawSourceError.length > 0
+          ? rawSourceError
+          : sourceErr
+            ? { ...sourceErr, message: 'Imported turn failed.' }
+            : 'Imported turn failed.';
+    const rawNormalized = normalizeTurnResultError(errInput);
+    normalizedError = {
+      message: rawNormalized.messageTruncated
+        ? detachString(rawNormalized.message)
+        : rawNormalized.message,
+      ...(rawNormalized.messageTruncated ||
+      sourceErr?.['messageTruncated'] === true
+        ? { messageTruncated: true }
+        : {}),
+      ...(rawNormalized.code !== undefined
+        ? {
+            code: rawNormalized.codeTruncated
+              ? detachString(rawNormalized.code)
+              : rawNormalized.code,
+          }
+        : {}),
+      ...(rawNormalized.codeTruncated || sourceErr?.['codeTruncated'] === true
+        ? { codeTruncated: true }
+        : {}),
+    };
+  }
+  const candidatePayload: TurnResultRecordPayload = {
     promptId,
     state,
-    ...(typeof sourcePayload?.stopReason === 'string'
-      ? { stopReason: sourcePayload.stopReason }
-      : {}),
+    ...(stopReason !== undefined ? { stopReason } : {}),
+    ...(normalizedError !== undefined ? { error: normalizedError } : {}),
     ...(typeof sourcePayload?.startedAt === 'number' &&
     Number.isFinite(sourcePayload.startedAt)
       ? { startedAt: sourcePayload.startedAt }
       : {}),
-    ...(typeof sourcePayload?.cancelledAt === 'number' &&
-    Number.isFinite(sourcePayload.cancelledAt)
-      ? { cancelledAt: sourcePayload.cancelledAt }
-      : {}),
-    ...(sourcePayload?.cancelReason === 'user' ? { cancelReason: 'user' } : {}),
+    ...(cancelledAt !== undefined ? { cancelledAt } : {}),
+    ...(cancelReason !== undefined ? { cancelReason } : {}),
     endedAt:
       typeof sourcePayload?.endedAt === 'number' &&
       Number.isFinite(sourcePayload.endedAt)
         ? sourcePayload.endedAt
         : ts.ms,
   };
+  const payload: TurnResultRecordPayload = isTurnResultRecordPayload(
+    candidatePayload,
+  )
+    ? candidatePayload
+    : {
+        promptId,
+        state,
+        ...(state === 'error'
+          ? { error: { message: 'Imported turn failed.' } }
+          : {}),
+        endedAt: ts.ms,
+      };
   const record: ChatRecord = {
     uuid: sourceRecord?.uuid ?? `imp_result_${turnId}`,
     parentUuid,
@@ -1688,259 +1833,6 @@ export function buildNormalizedCustomTitleRecord(input: {
     version,
     ts.iso,
   );
-}
-
-interface TrackedOpenCall {
-  readonly id: string;
-  readonly name: string;
-  readonly bytes: number;
-}
-
-/**
- * Bounded per-turn tracker and filter for `functionCall` / `functionResponse`
- * pairing on the hot journal path. Answered calls release their slots/bytes
- * immediately; past the cap, overflow `functionCall` parts (and any matching
- * responses for untracked calls once overflow occurs) are omitted from the hot
- * journal so settled model history preserves strict call/response pairing
- * while keeping per-turn heap strictly bounded.
- */
-export class HotOpenToolCallTracker {
-  private readonly open = new Map<string, TrackedOpenCall>();
-  private retainedBytes = 0;
-  private overflowCount = 0;
-
-  constructor(
-    private readonly maxCalls = MAX_HOT_OPEN_TOOL_CALLS_PER_TURN,
-    private readonly maxBytes = MAX_HOT_OPEN_TOOL_CALLS_BYTES,
-  ) {}
-
-  get size(): number {
-    return this.open.size;
-  }
-
-  get overflowCalls(): number {
-    return this.overflowCount;
-  }
-
-  trackAndFilter(record: ChatRecord): ChatRecord | undefined {
-    const parts = record.message?.parts;
-    if (!Array.isArray(parts) || parts.length === 0) {
-      return record;
-    }
-    if (record.type === 'assistant') {
-      const keptParts: Part[] = [];
-      let dropped = false;
-      for (const part of parts) {
-        if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
-          keptParts.push(part);
-          continue;
-        }
-        const call = part['functionCall'];
-        const id = typeof call['id'] === 'string' ? call['id'] : '';
-        const name = typeof call['name'] === 'string' ? call['name'] : '';
-        if (id.length === 0 || name.length === 0) {
-          keptParts.push(part);
-          continue;
-        }
-        const existing = this.open.get(id);
-        const callBytes =
-          128 + Buffer.byteLength(id, 'utf8') + Buffer.byteLength(name, 'utf8');
-        if (existing) {
-          const delta = callBytes - existing.bytes;
-          if (this.retainedBytes + delta <= this.maxBytes) {
-            this.open.set(id, { id, name, bytes: callBytes });
-            this.retainedBytes += delta;
-            keptParts.push(part);
-          } else {
-            // Retain the already-admitted smaller call entry so it still closes
-            // cleanly, and omit the oversized duplicate call part.
-            this.overflowCount += 1;
-            dropped = true;
-          }
-          continue;
-        }
-        if (
-          this.open.size >= this.maxCalls ||
-          this.retainedBytes + callBytes > this.maxBytes
-        ) {
-          this.overflowCount += 1;
-          dropped = true;
-          continue;
-        }
-        this.open.set(id, { id, name, bytes: callBytes });
-        this.retainedBytes += callBytes;
-        keptParts.push(part);
-      }
-      if (!dropped) return record;
-      if (keptParts.length === 0) return undefined;
-      return {
-        ...record,
-        message: { ...record.message!, parts: keptParts },
-      };
-    }
-
-    if (record.type === 'tool_result') {
-      const keptParts: Part[] = [];
-      let droppedResponse = false;
-      let keptResponseCount = 0;
-      for (const part of parts) {
-        if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
-          keptParts.push(part);
-          continue;
-        }
-        const id =
-          typeof part['functionResponse']['id'] === 'string'
-            ? part['functionResponse']['id']
-            : '';
-        if (id.length === 0) {
-          keptParts.push(part);
-          keptResponseCount += 1;
-          continue;
-        }
-        const existing = this.open.get(id);
-        if (existing) {
-          this.open.delete(id);
-          this.retainedBytes -= existing.bytes;
-          keptParts.push(part);
-          keptResponseCount += 1;
-        } else if (this.overflowCount > 0) {
-          droppedResponse = true;
-        } else {
-          keptParts.push(part);
-          keptResponseCount += 1;
-        }
-      }
-      if (!droppedResponse) return record;
-      if (keptResponseCount === 0) return undefined;
-      let nextToolCallResult = record.toolCallResult;
-      if (nextToolCallResult) {
-        const metaCallId = nextToolCallResult.callId;
-        const metaKept = keptParts.some(
-          (p) =>
-            isPlainObject(p) &&
-            isPlainObject(p['functionResponse']) &&
-            p['functionResponse']['id'] === metaCallId,
-        );
-        if (!metaKept) {
-          nextToolCallResult = undefined;
-        }
-      }
-      const { toolCallResult: _ignored, ...rest } = record;
-      return {
-        ...rest,
-        ...(nextToolCallResult ? { toolCallResult: nextToolCallResult } : {}),
-        message: { ...record.message!, parts: keptParts },
-      };
-    }
-
-    return record;
-  }
-
-  values(): DanglingToolCall[] {
-    const out: DanglingToolCall[] = [];
-    for (const entry of this.open.values()) {
-      out.push({ id: entry.id, name: entry.name });
-    }
-    return out;
-  }
-
-  reset(): void {
-    this.open.clear();
-    this.retainedBytes = 0;
-    this.overflowCount = 0;
-  }
-}
-
-export function mergeClosedDanglingToolCalls(input: {
-  readonly publicDanglingByTurn: ReadonlyMap<number, number>;
-  readonly hotDanglingByTurn: ReadonlyMap<number, number>;
-  readonly firstStreamedPublicTurn: number;
-  readonly priorClosedDanglingToolCalls?: number;
-  readonly priorClosedDanglingByTurn?: Readonly<Record<number, number>>;
-  readonly hasPriorCounts: boolean;
-}): { readonly count: number; readonly ambiguousScalarOverlap: boolean } {
-  const {
-    publicDanglingByTurn,
-    hotDanglingByTurn,
-    firstStreamedPublicTurn,
-    priorClosedDanglingToolCalls,
-    priorClosedDanglingByTurn,
-    hasPriorCounts,
-  } = input;
-  if (!hasPriorCounts) {
-    const allTurnKeys = new Set<number>([
-      ...publicDanglingByTurn.keys(),
-      ...hotDanglingByTurn.keys(),
-    ]);
-    let total = 0;
-    for (const turnIdx of allTurnKeys) {
-      total += Math.max(
-        publicDanglingByTurn.get(turnIdx) ?? 0,
-        hotDanglingByTurn.get(turnIdx) ?? 0,
-      );
-    }
-    return { count: total, ambiguousScalarOverlap: false };
-  }
-
-  let total = 0;
-  const rerunTurnKeys = new Set<number>();
-  for (const turnIdx of publicDanglingByTurn.keys()) {
-    if (turnIdx >= firstStreamedPublicTurn) rerunTurnKeys.add(turnIdx);
-  }
-  for (const turnIdx of hotDanglingByTurn.keys()) {
-    if (turnIdx >= firstStreamedPublicTurn) rerunTurnKeys.add(turnIdx);
-  }
-  for (const turnIdx of rerunTurnKeys) {
-    total += Math.max(
-      publicDanglingByTurn.get(turnIdx) ?? 0,
-      hotDanglingByTurn.get(turnIdx) ?? 0,
-    );
-  }
-
-  if (priorClosedDanglingByTurn) {
-    const priorKeys = new Set<number>();
-    for (const key of Object.keys(priorClosedDanglingByTurn)) {
-      const turnIdx = Number(key);
-      if (
-        Number.isInteger(turnIdx) &&
-        turnIdx >= 0 &&
-        turnIdx < firstStreamedPublicTurn
-      ) {
-        priorKeys.add(turnIdx);
-      }
-    }
-    for (const turnIdx of hotDanglingByTurn.keys()) {
-      if (turnIdx < firstStreamedPublicTurn) priorKeys.add(turnIdx);
-    }
-    for (const turnIdx of priorKeys) {
-      const rawVal = priorClosedDanglingByTurn[turnIdx];
-      const priorVal =
-        typeof rawVal === 'number' && Number.isFinite(rawVal)
-          ? Math.max(0, rawVal)
-          : 0;
-      total += Math.max(priorVal, hotDanglingByTurn.get(turnIdx) ?? 0);
-    }
-    return { count: total, ambiguousScalarOverlap: false };
-  }
-
-  let hotPriorDangling = 0;
-  for (const [turnIdx, count] of hotDanglingByTurn.entries()) {
-    if (turnIdx < firstStreamedPublicTurn) {
-      hotPriorDangling += count;
-    }
-  }
-  const priorScalar =
-    typeof priorClosedDanglingToolCalls === 'number' &&
-    Number.isFinite(priorClosedDanglingToolCalls)
-      ? Math.max(0, priorClosedDanglingToolCalls)
-      : 0;
-  if (priorScalar > 0 && hotPriorDangling > 0) {
-    return { count: 0, ambiguousScalarOverlap: true };
-  }
-  return {
-    count: total + priorScalar + hotPriorDangling,
-    ambiguousScalarOverlap: false,
-  };
 }
 
 function ensureValidManagedRecord(

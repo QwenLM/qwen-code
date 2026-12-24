@@ -8,7 +8,21 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { Part } from '@google/genai';
+import type { ChatRecord } from '../../services/chatRecordingService.js';
 import type { TranscriptRecordType } from '../../utils/transcript-records.js';
+
+export const MAX_HOT_OPEN_TOOL_CALLS_PER_TURN = 1024;
+export const MAX_HOT_OPEN_TOOL_CALLS_BYTES = 1 * 1024 * 1024;
+
+export interface DanglingToolCall {
+  readonly id: string;
+  readonly name: string;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export const PASS1_RECORD_STRIDE = 32;
 const PASS1_SPILL_BUFFER_RECORDS = 2048;
@@ -166,6 +180,7 @@ export class UuidIndexTable {
   }
 
   lookupFirstIdxByKey(k0: number, k1: number, k2: number, k3: number): number {
+    if (this.buckets.length === 0) return -1;
     const mask = this.buckets.length - 1;
     let slot = this.initialSlot(k0, k1, k2, k3, mask);
     while (true) {
@@ -193,7 +208,9 @@ export class UuidIndexTable {
     const k1 = this.scratch[1]!;
     const k2 = this.scratch[2]!;
     const k3 = this.scratch[3]!;
-    if ((this.count + 1) * 10 >= this.buckets.length * 6) {
+    if (this.buckets.length === 0) {
+      this.buckets = new Int32Array(2048).fill(-1);
+    } else if ((this.count + 1) * 10 >= this.buckets.length * 6) {
       this.rehash(this.buckets.length * 2);
     }
     const mask = this.buckets.length - 1;
@@ -846,4 +863,258 @@ export function collectSubTurnWindow(
     scanOffset = 0;
   }
   return windowEntries;
+}
+
+export function mergeClosedDanglingToolCalls(input: {
+  readonly publicDanglingByTurn: ReadonlyMap<number, number>;
+  readonly hotDanglingByTurn: ReadonlyMap<number, number>;
+  readonly firstStreamedPublicTurn: number;
+  readonly priorClosedDanglingToolCalls?: number;
+  readonly priorClosedDanglingByTurn?: Readonly<Record<number, number>>;
+  readonly hasPriorCounts: boolean;
+}): { readonly count: number; readonly ambiguousScalarOverlap: boolean } {
+  const {
+    publicDanglingByTurn,
+    hotDanglingByTurn,
+    firstStreamedPublicTurn,
+    priorClosedDanglingToolCalls,
+    priorClosedDanglingByTurn,
+    hasPriorCounts,
+  } = input;
+  if (!hasPriorCounts) {
+    const allTurnKeys = new Set<number>([
+      ...publicDanglingByTurn.keys(),
+      ...hotDanglingByTurn.keys(),
+    ]);
+    let total = 0;
+    for (const turnIdx of allTurnKeys) {
+      total += Math.max(
+        publicDanglingByTurn.get(turnIdx) ?? 0,
+        hotDanglingByTurn.get(turnIdx) ?? 0,
+      );
+    }
+    return { count: total, ambiguousScalarOverlap: false };
+  }
+
+  let total = 0;
+  const rerunTurnKeys = new Set<number>();
+  for (const turnIdx of publicDanglingByTurn.keys()) {
+    if (turnIdx >= firstStreamedPublicTurn) rerunTurnKeys.add(turnIdx);
+  }
+  for (const turnIdx of hotDanglingByTurn.keys()) {
+    if (turnIdx >= firstStreamedPublicTurn) rerunTurnKeys.add(turnIdx);
+  }
+  for (const turnIdx of rerunTurnKeys) {
+    total += Math.max(
+      publicDanglingByTurn.get(turnIdx) ?? 0,
+      hotDanglingByTurn.get(turnIdx) ?? 0,
+    );
+  }
+
+  if (priorClosedDanglingByTurn) {
+    const priorKeys = new Set<number>();
+    for (const key of Object.keys(priorClosedDanglingByTurn)) {
+      const turnIdx = Number(key);
+      if (
+        Number.isInteger(turnIdx) &&
+        turnIdx >= 0 &&
+        turnIdx < firstStreamedPublicTurn
+      ) {
+        priorKeys.add(turnIdx);
+      }
+    }
+    for (const turnIdx of hotDanglingByTurn.keys()) {
+      if (turnIdx < firstStreamedPublicTurn) priorKeys.add(turnIdx);
+    }
+    for (const turnIdx of priorKeys) {
+      const rawVal = priorClosedDanglingByTurn[turnIdx];
+      const priorVal =
+        typeof rawVal === 'number' && Number.isFinite(rawVal)
+          ? Math.max(0, rawVal)
+          : 0;
+      total += Math.max(priorVal, hotDanglingByTurn.get(turnIdx) ?? 0);
+    }
+    return { count: total, ambiguousScalarOverlap: false };
+  }
+
+  let hotPriorDangling = 0;
+  for (const [turnIdx, count] of hotDanglingByTurn.entries()) {
+    if (turnIdx < firstStreamedPublicTurn) {
+      hotPriorDangling += count;
+    }
+  }
+  const priorScalar =
+    typeof priorClosedDanglingToolCalls === 'number' &&
+    Number.isFinite(priorClosedDanglingToolCalls)
+      ? Math.max(0, priorClosedDanglingToolCalls)
+      : 0;
+  if (priorScalar > 0 && hotPriorDangling > 0) {
+    return { count: 0, ambiguousScalarOverlap: true };
+  }
+  return {
+    count: total + priorScalar + hotPriorDangling,
+    ambiguousScalarOverlap: false,
+  };
+}
+
+interface TrackedOpenCall {
+  readonly id: string;
+  readonly name: string;
+  readonly bytes: number;
+}
+
+/**
+ * Bounded per-turn tracker and filter for `functionCall` / `functionResponse`
+ * pairing on the hot journal path. Answered calls release their slots/bytes
+ * immediately; past the cap, overflow `functionCall` parts (and any matching
+ * responses for untracked calls once overflow occurs) are omitted from the hot
+ * journal so settled model history preserves strict call/response pairing
+ * while keeping per-turn heap strictly bounded.
+ */
+export class HotOpenToolCallTracker {
+  private readonly open = new Map<string, TrackedOpenCall>();
+  private retainedBytes = 0;
+  private overflowCount = 0;
+
+  constructor(
+    private readonly maxCalls = MAX_HOT_OPEN_TOOL_CALLS_PER_TURN,
+    private readonly maxBytes = MAX_HOT_OPEN_TOOL_CALLS_BYTES,
+  ) {}
+
+  get size(): number {
+    return this.open.size;
+  }
+
+  get overflowCalls(): number {
+    return this.overflowCount;
+  }
+
+  trackAndFilter(record: ChatRecord): ChatRecord | undefined {
+    const parts = record.message?.parts;
+    if (!Array.isArray(parts) || parts.length === 0) {
+      return record;
+    }
+    if (record.type === 'assistant') {
+      const keptParts: Part[] = [];
+      let dropped = false;
+      for (const part of parts) {
+        if (!isPlainObject(part) || !isPlainObject(part['functionCall'])) {
+          keptParts.push(part);
+          continue;
+        }
+        const call = part['functionCall'];
+        const id = typeof call['id'] === 'string' ? call['id'] : '';
+        const rawName = typeof call['name'] === 'string' ? call['name'] : '';
+        if (id.length === 0) {
+          keptParts.push(part);
+          continue;
+        }
+        const name = rawName.length > 0 ? rawName : 'unknown_tool';
+        const existing = this.open.get(id);
+        const callBytes =
+          128 + Buffer.byteLength(id, 'utf8') + Buffer.byteLength(name, 'utf8');
+        if (existing) {
+          const delta = callBytes - existing.bytes;
+          if (this.retainedBytes + delta <= this.maxBytes) {
+            this.open.set(id, { id, name, bytes: callBytes });
+            this.retainedBytes += delta;
+            keptParts.push(part);
+          } else {
+            // Retain the already-admitted smaller call entry so it still closes
+            // cleanly, and omit the oversized duplicate call part.
+            this.overflowCount += 1;
+            dropped = true;
+          }
+          continue;
+        }
+        if (
+          this.open.size >= this.maxCalls ||
+          this.retainedBytes + callBytes > this.maxBytes
+        ) {
+          this.overflowCount += 1;
+          dropped = true;
+          continue;
+        }
+        this.open.set(id, { id, name, bytes: callBytes });
+        this.retainedBytes += callBytes;
+        keptParts.push(part);
+      }
+      if (!dropped) return record;
+      if (keptParts.length === 0) return undefined;
+      return {
+        ...record,
+        message: { ...record.message!, parts: keptParts },
+      };
+    }
+
+    if (record.type === 'tool_result') {
+      const keptParts: Part[] = [];
+      let droppedResponse = false;
+      let keptResponseCount = 0;
+      for (const part of parts) {
+        if (!isPlainObject(part) || !isPlainObject(part['functionResponse'])) {
+          keptParts.push(part);
+          continue;
+        }
+        const id =
+          typeof part['functionResponse']['id'] === 'string'
+            ? part['functionResponse']['id']
+            : '';
+        if (id.length === 0) {
+          keptParts.push(part);
+          keptResponseCount += 1;
+          continue;
+        }
+        const existing = this.open.get(id);
+        if (existing) {
+          this.open.delete(id);
+          this.retainedBytes -= existing.bytes;
+          keptParts.push(part);
+          keptResponseCount += 1;
+        } else if (this.overflowCount > 0) {
+          droppedResponse = true;
+        } else {
+          keptParts.push(part);
+          keptResponseCount += 1;
+        }
+      }
+      if (!droppedResponse) return record;
+      if (keptResponseCount === 0) return undefined;
+      let nextToolCallResult = record.toolCallResult;
+      if (nextToolCallResult) {
+        const metaCallId = nextToolCallResult.callId;
+        const metaKept = keptParts.some(
+          (p) =>
+            isPlainObject(p) &&
+            isPlainObject(p['functionResponse']) &&
+            p['functionResponse']['id'] === metaCallId,
+        );
+        if (!metaKept) {
+          nextToolCallResult = undefined;
+        }
+      }
+      const { toolCallResult: _ignored, ...rest } = record;
+      return {
+        ...rest,
+        ...(nextToolCallResult ? { toolCallResult: nextToolCallResult } : {}),
+        message: { ...record.message!, parts: keptParts },
+      };
+    }
+
+    return record;
+  }
+
+  values(): DanglingToolCall[] {
+    const out: DanglingToolCall[] = [];
+    for (const entry of this.open.values()) {
+      out.push({ id: entry.id, name: entry.name });
+    }
+    return out;
+  }
+
+  reset(): void {
+    this.open.clear();
+    this.retainedBytes = 0;
+    this.overflowCount = 0;
+  }
 }

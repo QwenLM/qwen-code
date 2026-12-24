@@ -19,6 +19,8 @@ import {
   ActiveEntryStore,
   collectSubTurnWindow,
   CompactTurnTable,
+  HotOpenToolCallTracker,
+  mergeClosedDanglingToolCalls,
   packRecordMeta,
   PARENT_MISSING,
   PARENT_ROOT,
@@ -44,11 +46,9 @@ import {
   deterministicPromptId,
   deterministicTurnId,
   estimateRecordPublicExtraBytes,
-  HotOpenToolCallTracker,
   MAX_HOT_TOOL_RESULT_BYTES,
   MAX_IMPORTED_TITLE_BYTES,
   MAX_TURN_INPUT_JSON_BYTES,
-  mergeClosedDanglingToolCalls,
   normalizeHotMessageRecord,
   normalizeSourceCompactionRecord,
   normalizeTimestamp,
@@ -60,13 +60,15 @@ import {
 } from './managed-session-jsonl-import-projection.js';
 
 export {
+  MAX_HOT_OPEN_TOOL_CALLS_BYTES,
+  MAX_HOT_OPEN_TOOL_CALLS_PER_TURN,
+} from './managed-session-jsonl-import-index.js';
+export {
   boundPreview,
   DEFAULT_MAX_TURN_DISPLAY_BYTES,
   deterministicPromptId,
   deterministicTurnId,
   MAX_ATTACHMENT_MIME_TYPE_BYTES,
-  MAX_HOT_OPEN_TOOL_CALLS_BYTES,
-  MAX_HOT_OPEN_TOOL_CALLS_PER_TURN,
   MAX_HOT_TOOL_RESULT_BYTES,
   MAX_IMPORTED_ATTACHMENTS_PER_MESSAGE,
   MAX_IMPORTED_MESSAGE_BYTES,
@@ -591,7 +593,12 @@ export async function planManagedSessionJsonlImport(
           totalRecordCount - 1,
           { restoreToolResultDisplay: false },
         );
-        if (!validated.record) {
+        if (
+          !validated.record ||
+          validated.diagnostics.some(
+            (d) => d.code === 'malformed_part' && d.affectsCompleteness,
+          )
+        ) {
           skippedMalformedLines += 1;
           continue;
         }
@@ -1575,14 +1582,17 @@ export async function planManagedSessionJsonlImport(
                   version,
                   fallbackTimestampMs: lastTsMs,
                   maxHotToolResultBytes:
+                    options.maxHotToolResultBytes !== undefined ||
                     hotBoundaryKind === 'bounded_tail_window'
                       ? maxHotToolResultBytes
                       : Number.MAX_SAFE_INTEGER,
                 });
-                const filtered = openCalls.trackAndFilter(normalized);
-                if (filtered) {
-                  const item = emit(filtered);
-                  if (item) yield item;
+                if (normalized) {
+                  const filtered = openCalls.trackAndFilter(normalized);
+                  if (filtered) {
+                    const item = emit(filtered);
+                    if (item) yield item;
+                  }
                 }
               }
               curEntryOffset += 1;
@@ -1915,8 +1925,15 @@ async function loadActiveEntries(
       const key = `${offset}:${length}`;
       const raw = parsedLines.get(key)?.[fragIdx];
       if (raw === undefined) continue;
-      const { record } = validateTranscriptRecord(raw);
-      if (record) validatedFragments.push(record);
+      const { record, diagnostics } = validateTranscriptRecord(raw);
+      if (
+        record &&
+        !diagnostics.some(
+          (d) => d.code === 'malformed_part' && d.affectsCompleteness,
+        )
+      ) {
+        validatedFragments.push(record);
+      }
     }
     if (validatedFragments.length === 0) continue;
     const aggregated =

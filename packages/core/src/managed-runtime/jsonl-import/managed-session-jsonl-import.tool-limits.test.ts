@@ -551,6 +551,32 @@ describe('managed-session-jsonl-import tool & resume bounds', () => {
       await dupPlan.close();
     }
 
+    // 4b. Empty-name valid-id call still stays paired even after a turn overflow.
+    const emptyNamePlan = await planManagedSessionJsonlImport(
+      createBufferJsonlSource(
+        toJsonl([
+          userRec('u-en', null, 'Empty name'),
+          callRec('a-en-1', 'u-en', 'valid-1', ''),
+          callRec(
+            'a-en-2',
+            'a-en-1',
+            'huge-en',
+            'H'.repeat(MAX_HOT_OPEN_TOOL_CALLS_BYTES),
+          ),
+          respRec('tr-en-1', 'a-en-2', 'valid-1', '', 'ok'),
+        ]),
+      ),
+      { targetSessionId: TARGET_SESSION_ID, cwd: '/w' },
+    );
+    try {
+      const hot = await collectHotRecords(emptyNamePlan);
+      const { callIds, responseIds } = collectHotCallAndResponseIds(hot);
+      expect([...callIds]).toEqual(['valid-1']);
+      expect(responseIds).toEqual(callIds);
+    } finally {
+      await emptyNamePlan.close();
+    }
+
     // 5. Control: > MAX_HOT_OPEN_TOOL_CALLS_PER_TURN sequential answered calls never overflow.
     const answered: Array<Record<string, unknown>> = [
       userRec('u-ans', null, 'Many answered'),
@@ -916,6 +942,11 @@ describe('managed-session-jsonl-import tool & resume bounds', () => {
     }
     expect(mismatches).toBe(0);
     expect(performance.now() - startMs).toBeLessThan(250);
+    // clear() must leave lookup/upsert safe to reuse without spinning.
+    table.clear();
+    expect(table.lookupFirstIdx(uuids[0]!)).toBe(-1);
+    table.upsert(uuids[0]!, 42);
+    expect(table.lookupFirstIdx(uuids[0]!)).toBe(42);
     table.clear();
   });
 });
