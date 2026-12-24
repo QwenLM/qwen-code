@@ -1087,6 +1087,7 @@ export interface DaemonWorkspaceActions
     workspaceSelector: string,
     update: DaemonWorkspaceUpdate,
   ): Promise<DaemonWorkspaceCapability>;
+  testCodexConnection?(workspaceId: string): Promise<unknown>;
   listWorkspaceDirectories(
     workspaceSelector: string,
   ): Promise<DaemonWorkspaceDirectories>;

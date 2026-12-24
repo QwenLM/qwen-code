@@ -7,14 +7,16 @@
 import { describe, expect, it, vi, onTestFinished } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
-import { preview } from 'vite';
+import { createServer, preview } from 'vite';
 import type { ConfigEnv, ProxyOptions, UserConfig } from 'vite';
 import viteConfig, {
   BRAND_ROUTE_PROXY,
+  DAEMON_INBOX_ROUTE_PROXY,
   createDevelopmentMiddleware,
   daemonProxyFailure,
   MANAGED_AGENT_JAVA_ROUTE_PROXY,
@@ -297,6 +299,67 @@ describe('Web Shell daemon API proxy coverage', () => {
     expect(
       options.bypass?.(request, {} as unknown as ServerResponse, options),
     ).toBeUndefined();
+  });
+
+  it('proxies GET /daemon/inbox to daemon JSON in development', async () => {
+    const config = loadConfig();
+    const rule = config.server?.proxy?.[DAEMON_INBOX_ROUTE_PROXY];
+    expect(rule).not.toBeTypeOf('string');
+    expect(rule).toBeDefined();
+    const request = {
+      method: 'GET',
+      url: '/daemon/inbox',
+      headers: { accept: '*/*' },
+    } as unknown as IncomingMessage;
+    const options = rule as ProxyOptions;
+    expect(
+      options.bypass?.(request, {} as unknown as ServerResponse, options),
+    ).toBeUndefined();
+
+    const upstream = createHttpServer((req, res) => {
+      if (req.url === '/daemon/inbox') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ events: [{ id: 'ev-1' }] }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('not found');
+    });
+    await new Promise<void>((resolve) =>
+      upstream.listen(0, '127.0.0.1', resolve),
+    );
+    onTestFinished(
+      () => new Promise<void>((resolve) => upstream.close(() => resolve())),
+    );
+    const upstreamPort = (upstream.address() as { port: number }).port;
+    const root = await mkdtemp(join(tmpdir(), 'web-shell-inbox-proxy-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await writeFile(
+      join(root, 'index.html'),
+      '<!doctype html><title>SPA</title>',
+    );
+    const server = await createServer({
+      configFile: false,
+      root,
+      logLevel: 'silent',
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        proxy: {
+          [DAEMON_INBOX_ROUTE_PROXY]: {
+            ...options,
+            target: `http://127.0.0.1:${upstreamPort}`,
+          },
+        },
+      },
+    });
+    await server.listen();
+    onTestFinished(() => server.close());
+    const baseUrl = server.resolvedUrls!.local[0]!;
+    const response = await fetch(`${baseUrl}daemon/inbox`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(await response.json()).toEqual({ events: [{ id: 'ev-1' }] });
   });
 });
 
