@@ -100,7 +100,7 @@ export async function startDaemon(
     .setEncoding('utf8')
     .on('data', (text: string) => (stderr = (stderr + text).slice(-4000)));
   childProcess.stdin.on('error', () => {});
-  const exited = new Promise<void>((resolve) => {
+  const closed = new Promise<void>((resolve) => {
     childProcess.once('close', () => resolve());
     childProcess.once('error', (error) => {
       stderr += String(error);
@@ -115,7 +115,7 @@ export async function startDaemon(
     } catch {
       // Already gone.
     }
-    await exited;
+    await closed;
   };
 
   let received: Received[] = [];
@@ -165,7 +165,12 @@ export async function startDaemon(
       const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
       const deadline = Date.now() + waitMs;
       for (;;) {
-        if (connection.signal.aborted) {
+        // A descendant can keep the ACP pipes open after the child exits.
+        if (
+          connection.signal.aborted ||
+          childProcess.exitCode !== null ||
+          childProcess.signalCode !== null
+        ) {
           throw childExited(connection.signal.reason);
         }
         const index = received.findIndex(
