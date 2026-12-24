@@ -80,9 +80,36 @@ export function safePrLink(
       ...(commentsCurrent
         ? {
             commentsObservedAt: activity.commentsObservedAt,
+            ...(activity.latestComment !== undefined
+              ? { latestComment: activity.latestComment }
+              : {}),
             unresolvedReviewThreads: activity.unresolvedReviewThreads ?? 0,
             unresolvedReviewThreadsTruncated:
               activity.unresolvedReviewThreadsTruncated === true,
+            ...(activity.unresolvedReviewThreadAuthors !== undefined
+              ? {
+                  unresolvedReviewThreadAuthors:
+                    activity.unresolvedReviewThreadAuthors,
+                }
+              : {}),
+            ...(activity.unresolvedReviewThreadAuthorsTotal !== undefined
+              ? {
+                  unresolvedReviewThreadAuthorsTotal:
+                    activity.unresolvedReviewThreadAuthorsTotal,
+                }
+              : {}),
+            ...(activity.approvedBy !== undefined
+              ? { approvedBy: activity.approvedBy }
+              : {}),
+            ...(activity.approvedByTotal !== undefined
+              ? { approvedByTotal: activity.approvedByTotal }
+              : {}),
+            ...(activity.changesRequestedBy !== undefined
+              ? { changesRequestedBy: activity.changesRequestedBy }
+              : {}),
+            ...(activity.changesRequestedByTotal !== undefined
+              ? { changesRequestedByTotal: activity.changesRequestedByTotal }
+              : {}),
           }
         : {}),
     },
