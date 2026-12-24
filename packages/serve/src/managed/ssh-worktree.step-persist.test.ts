@@ -983,6 +983,145 @@ describe.skipIf(process.platform === 'win32')(
           reason: 'unbound-lease',
         });
         expect(await fs.readFile(leaseFile, 'utf8')).toBe(lease2);
+        await fs.writeFile(recordFile, recordText);
+        const activeOtherGeneration = await stopProof(baseRequest, plan, step);
+        expect(activeOtherGeneration).toMatchObject({
+          stopped: false,
+          reason: 'unbound-lease',
+        });
+        expect(await fs.readFile(recordFile, 'utf8')).toBe(recordText);
+        expect(await fs.readFile(leaseFile, 'utf8')).toBe(lease2);
+        await fs.unlink(leaseFile);
+        const released = await stopProof(baseRequest, plan, step);
+        expect(released).toMatchObject({
+          stopped: true,
+          reason: 'process-gone',
+        });
+        await expectAbsent(leaseFile);
+      },
+    );
+    it.each(['stop-proof', 'next-claim'] as const)(
+      'recovers a completed step from a stale spawning lease via %s while protecting mismatched leases',
+      async (mode) => {
+        const worktreeId = `wt_stale_${mode === 'stop-proof' ? 'proof' : 'claim'}`;
+        const { base, rootsDir, baseRequest, plan, entry } =
+          await createStepRepo(`qwen-ssh-stale-${mode}-`, worktreeId);
+        const containerDir = path.join(rootsDir, '.qwen-managed-worktrees');
+        const prepStep = {
+          operationId: worktreeId,
+          generation: 1,
+          execution: 'exec-prep',
+        };
+        const prepared = await executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step: prepStep,
+        });
+        const cleanStep = {
+          operationId: worktreeId,
+          generation: 2,
+          execution: 'exec-clean-1',
+        };
+        const recordFile = stepRecordPath(containerDir, worktreeId, cleanStep);
+        const leaseFile = stepLeasePath(containerDir, worktreeId);
+        const preload = path.join(base, 'lease-eperm.mjs');
+        await fs.writeFile(
+          preload,
+          `import { createRequire, syncBuiltinESMExports } from 'node:module';\nconst req = createRequire(import.meta.url);\nconst fs = req('node:fs'); const fsp = req('node:fs/promises');\nconst origRename = fs.renameSync; const origUnlink = fsp.unlink; let poisoned = false;\nfs.renameSync = function(src, dst) {\n  if (String(dst) === ${JSON.stringify(leaseFile)}) {\n    const content = fs.readFileSync(src, 'utf8');\n    if (poisoned || content.includes('"gitState":"running"')) { poisoned = true; throw Object.assign(new Error('injected EPERM'), { code: 'EPERM' }); }\n  }\n  return origRename.call(fs, src, dst);\n};\nfsp.unlink = async function(file, ...args) {\n  if (poisoned && String(file) === ${JSON.stringify(leaseFile)}) throw Object.assign(new Error('injected EPERM'), { code: 'EPERM' });\n  return origUnlink.call(fsp, file, ...args);\n};\nsyncBuiltinESMExports();\n`,
+        );
+        const failed = await runBootstrapChild(
+          entry,
+          {
+            ...baseRequest,
+            operation: 'worktree-cleanup',
+            plan,
+            step: cleanStep,
+            savedIdentity: prepared,
+          },
+          {},
+          pathToFileURL(preload).href,
+        );
+        const envelope = parseBootstrapEnvelope(failed.stdout);
+        expect(envelope['ok']).toBe(false);
+        expect((envelope['error'] as Record<string, unknown>)['code']).toBe(
+          'ssh_runtime_state_unavailable',
+        );
+        const completedRecord = await readJson(recordFile);
+        expect(completedRecord).toMatchObject({
+          state: 'completed',
+          gitState: 'exited',
+          gitPgid: null,
+        });
+        const staleLeaseText = await fs.readFile(leaseFile, 'utf8');
+        expect(JSON.parse(staleLeaseText)).toMatchObject({
+          state: 'active',
+          worktreeId,
+          operationId: worktreeId,
+          generation: 2,
+          execution: cleanStep.execution,
+          gitState: 'spawning',
+        });
+        const cleanNext = {
+          operationId: worktreeId,
+          generation: 3,
+          execution: 'exec-clean-2',
+        };
+        if (mode === 'stop-proof') {
+          const proof = await stopProof(baseRequest, plan, cleanStep);
+          expect(proof).toMatchObject({ stopped: true, reason: 'completed' });
+          await expectAbsent(leaseFile);
+          const cleaned = await executeSshBootstrap({
+            ...baseRequest,
+            operation: 'worktree-cleanup',
+            plan,
+            step: cleanNext,
+            savedIdentity: prepared,
+          });
+          expect(cleaned['removed']).toBe(true);
+        } else {
+          const cleaned = await executeSshBootstrap({
+            ...baseRequest,
+            operation: 'worktree-cleanup',
+            plan,
+            step: cleanNext,
+            savedIdentity: prepared,
+          });
+          expect(cleaned['removed']).toBe(true);
+          await expectAbsent(leaseFile);
+          const proof = await stopProof(baseRequest, plan, cleanStep);
+          expect(proof).toMatchObject({ stopped: true, reason: 'completed' });
+        }
+        const mismatched = JSON.stringify({
+          ...JSON.parse(staleLeaseText),
+          pid: 11111111,
+        });
+        await fs.writeFile(leaseFile, mismatched);
+        const blockedProof = await stopProof(baseRequest, plan, cleanStep);
+        expect(blockedProof).toMatchObject({
+          stopped: false,
+          reason: 'git-pid-unrecorded',
+        });
+        expect(await fs.readFile(leaseFile, 'utf8')).toBe(mismatched);
+        let entered = false;
+        await expect(
+          withWorktreeStepLease(
+            containerDir,
+            worktreeId,
+            {
+              operationId: worktreeId,
+              generation: 4,
+              execution: 'exec-clean-3',
+            },
+            (code, message) => Object.assign(new Error(message), { code }),
+            async () => {
+              entered = true;
+              return 'unexpected';
+            },
+          ),
+        ).rejects.toMatchObject({ code: 'worktree_git_busy' });
+        expect(entered).toBe(false);
+        expect(await fs.readFile(leaseFile, 'utf8')).toBe(mismatched);
       },
     );
   },

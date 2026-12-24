@@ -750,6 +750,54 @@ async function checkStepLiveness(
   return { alive: false, reason: 'process-gone', record: latest };
 }
 
+type LeaseRecordProof = 'stopped' | 'not-stopped' | 'unreadable';
+
+function sameLeaseIdentity(record: StepRecord, lease: StepRecord): boolean {
+  return (
+    record.worktreeId === lease.worktreeId &&
+    record.operationId === lease.operationId &&
+    record.generation === lease.generation &&
+    record.execution === lease.execution &&
+    record.pid === lease.pid &&
+    record.bootId === lease.bootId &&
+    record.processStart === lease.processStart
+  );
+}
+
+async function leaseStoppedByStepRecord(
+  containerDir: string,
+  worktreeId: string,
+  lease: StepRecord,
+): Promise<LeaseRecordProof> {
+  if (
+    lease.worktreeId !== worktreeId ||
+    lease.generation === null ||
+    !Number.isSafeInteger(lease.generation) ||
+    lease.generation <= 0 ||
+    typeof lease.execution !== 'string' ||
+    lease.execution.length === 0 ||
+    lease.execution.length > 128
+  ) {
+    return 'not-stopped';
+  }
+  const step: WorktreeStep =
+    lease.operationId !== null
+      ? {
+          operationId: lease.operationId,
+          generation: lease.generation,
+          execution: lease.execution,
+        }
+      : { generation: lease.generation, execution: lease.execution };
+  const recordFile = stepRecordPath(containerDir, worktreeId, step);
+  const read = await readStepRecordIfPresent(recordFile);
+  if (read.present && read.record === null) return 'unreadable';
+  if (read.record === null || !sameLeaseIdentity(read.record, lease)) {
+    return 'not-stopped';
+  }
+  const liveness = await checkStepLiveness(recordFile, read.record);
+  return liveness.alive ? 'not-stopped' : 'stopped';
+}
+
 function matchesStep(
   record: StepRecord,
   worktreeId: string,
@@ -1115,14 +1163,32 @@ export async function withWorktreeStepLease<T>(
                 'Another worktree operation holds an unreadable lease.',
               );
             }
-            const liveness = await checkStepLiveness(leaseFile, existing);
-            if (liveness.alive) {
+            const recordProof = await leaseStoppedByStepRecord(
+              containerDir,
+              worktreeId,
+              existing,
+            );
+            if (recordProof === 'unreadable') {
               throw makeError(
                 'worktree_git_busy',
-                'Another worktree operation is still running.',
+                'Another worktree operation holds an unreadable lease.',
               );
             }
-            await removeIfPresent(leaseFile);
+            if (recordProof !== 'stopped') {
+              const liveness = await checkStepLiveness(leaseFile, existing);
+              if (liveness.alive) {
+                throw makeError(
+                  'worktree_git_busy',
+                  'Another worktree operation is still running.',
+                );
+              }
+            }
+            if (!(await removeIfPresentStrict(leaseFile))) {
+              throw makeError(
+                'worktree_git_busy',
+                'Another worktree operation holds a lease that could not be removed.',
+              );
+            }
           }
         }
       });
@@ -1253,6 +1319,19 @@ export async function evaluateWorktreeStopProof(options: {
       if (!matchesStep(active, worktreeId, step)) {
         return buildProof(false, 'unbound-lease', active);
       }
+      const recordProof = await leaseStoppedByStepRecord(
+        containerDir,
+        worktreeId,
+        active,
+      );
+      if (recordProof === 'unreadable') {
+        return buildProof(false, 'unreadable-lease', null);
+      }
+      if (recordProof === 'stopped') {
+        return (await removeIfPresentStrict(leaseFile))
+          ? null
+          : buildProof(false, 'unreadable-lease', null);
+      }
       const activeLiveness = await checkStepLiveness(leaseFile, active);
       if (activeLiveness.alive) {
         return buildProof(false, activeLiveness.reason, activeLiveness.record);
@@ -1304,7 +1383,10 @@ export async function evaluateWorktreeStopProof(options: {
   if (liveness.alive) {
     return buildProof(false, liveness.reason, liveness.record);
   }
-  if (liveness.record.state === 'fenced') {
+  if (
+    liveness.record.state === 'fenced' ||
+    liveness.record.state === 'completed'
+  ) {
     const leaseOutcome = await checkActiveLeaseFile();
     if (leaseOutcome !== null) {
       return leaseOutcome;
@@ -1320,15 +1402,27 @@ export async function evaluateWorktreeStopProof(options: {
           if (lease.present && lease.record === null) {
             return buildProof(false, 'unreadable-lease', null);
           }
-          // Remove the matching lease while the record still holds the
-          // evidence that proves the step stopped. A failed removal must not
-          // clear that evidence, or retries can no longer resolve the lease.
-          if (
-            lease.record !== null &&
-            matchesStep(lease.record, worktreeId, step) &&
-            !(await removeIfPresentStrict(leaseFile))
-          ) {
-            return buildProof(false, 'unreadable-lease', null);
+          if (lease.record !== null) {
+            if (!matchesStep(lease.record, worktreeId, step)) {
+              return buildProof(false, 'unbound-lease', lease.record);
+            }
+            const recordProof = await leaseStoppedByStepRecord(
+              containerDir,
+              worktreeId,
+              lease.record,
+            );
+            if (recordProof === 'unreadable') {
+              return buildProof(false, 'unreadable-lease', null);
+            }
+            if (recordProof !== 'stopped') {
+              return buildProof(false, 'unbound-lease', lease.record);
+            }
+            // Remove the matching lease while the record still holds the
+            // evidence that proves the step stopped. A failed removal must not
+            // clear that evidence, or retries can no longer resolve the lease.
+            if (!(await removeIfPresentStrict(leaseFile))) {
+              return buildProof(false, 'unreadable-lease', null);
+            }
           }
           const settled: StepRecord = {
             ...liveness.record,
