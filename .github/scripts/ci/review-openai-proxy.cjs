@@ -136,22 +136,49 @@ function loadUpstreams() {
   if (poolFile) {
     try {
       const parsed = JSON.parse(fs.readFileSync(poolFile, 'utf8'));
-      if (Array.isArray(parsed)) {
+      if (!Array.isArray(parsed)) {
+        console.error(
+          '[openai-proxy] ignoring UPSTREAM_POOL_FILE (expected JSON array)',
+        );
+      } else {
         for (let i = 0; i < parsed.length; i++) {
           const entry = parsed[i];
-          if (!entry || typeof entry !== 'object') continue;
+          if (!entry || typeof entry !== 'object') {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} reason=invalid_entry`,
+            );
+            continue;
+          }
+          const id = sanitizeSlotId(entry.id, `slot-${i + 1}`);
           if (entry.selfHostedOnly === true && runnerEnv !== 'self-hosted') {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=self_hosted_only`,
+            );
             continue;
           }
           const rawUrl =
             typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
           const rawKey =
             typeof entry.apiKey === 'string' ? entry.apiKey.trim() : '';
-          if (!rawUrl || !rawKey) continue;
+          if (!rawUrl || !rawKey) {
+            const reason =
+              !rawUrl && !rawKey
+                ? 'missing_baseUrl_and_apiKey'
+                : !rawUrl
+                  ? 'missing_baseUrl'
+                  : 'missing_apiKey';
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=${reason}`,
+            );
+            continue;
+          }
           let parsedUrl;
           try {
             parsedUrl = new URL(rawUrl);
           } catch {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=invalid_baseUrl`,
+            );
             continue;
           }
           if (
@@ -159,9 +186,11 @@ function loadUpstreams() {
               parsedUrl.protocol !== 'https:') ||
             !parsedUrl.host
           ) {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=invalid_baseUrl_protocol`,
+            );
             continue;
           }
-          const id = sanitizeSlotId(entry.id, `slot-${i + 1}`);
           let weight =
             typeof entry.weight === 'number' &&
             Number.isFinite(entry.weight) &&
@@ -173,7 +202,12 @@ function loadUpstreams() {
           } else if (i < overrides.positional.length) {
             weight = overrides.positional[i];
           }
-          if (weight <= 0) continue;
+          if (weight <= 0) {
+            console.error(
+              `[openai-proxy] skipping pool entry #${i + 1} id=${id} reason=non_positive_weight`,
+            );
+            continue;
+          }
           upstreams.push({
             id,
             origin: parsedUrl.origin,
