@@ -9,6 +9,8 @@ import { useCallback, useMemo, useState } from 'react';
 import { PenLineIcon } from 'lucide-react';
 import type { UseComposerCoreReturn } from '../../hooks/useComposerCore';
 import type { useComposerVoiceBridge } from './ComposerVoiceControls';
+import { isCommandPrefix } from './shell-mode-input';
+import { formatVoiceTranscript } from './voice-transcript-text';
 import styles from '../../App.module.css';
 
 export interface CollapsedVoiceControlsState {
@@ -48,10 +50,9 @@ export function useCollapsedDictation(
       !core.hasInput() &&
       !core.submitBlocked &&
       !core.submitPreparing &&
-      !/^\s*[!/]/.test(text);
+      !isCommandPrefix(text);
     // Never replace a hidden selection or focus the touch keyboard.
-    const separator = draft && !/\s$/.test(draft) ? ' ' : '';
-    core.setText(`${draft}${separator}${text} `);
+    core.setText(`${draft}${formatVoiceTranscript(draft, text)}`);
     if (submit) core.submit();
     else collapsed?.onTranscriptInserted?.();
   }

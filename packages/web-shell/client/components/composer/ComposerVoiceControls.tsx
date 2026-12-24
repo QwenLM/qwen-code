@@ -22,6 +22,8 @@ import type {
 } from '../../voice/voice-workspace-target';
 import type { CollapsedComposerVoiceBridge } from './CollapsedComposerBar';
 import type { ComposerIntegrations } from './composer-integrations';
+import { isCommandPrefix } from './shell-mode-input';
+import { formatVoiceTranscript } from './voice-transcript-text';
 
 export interface UseComposerVoiceBridgeOptions {
   VoiceButtonComponent: ComposerIntegrations['VoiceButton'];
@@ -91,8 +93,7 @@ export function useComposerVoiceBridge({
   const insertVoiceText = useCallback(
     (text: string, focus = true) => {
       const existing = getComposerText();
-      const sep = existing && !/\s$/.test(existing) ? ' ' : '';
-      insertComposerText(`${sep}${text} `);
+      insertComposerText(formatVoiceTranscript(existing, text));
       if (focus) focusComposer();
     },
     [getComposerText, insertComposerText, focusComposer],
@@ -134,6 +135,8 @@ export function useComposerVoiceBridge({
   prepareVoiceSubmitRef.current = async () => {
     const startSessionId = sessionIdRef.current;
     const startWorkspaceCwd = atWorkspaceCwdRef.current;
+    const wasCollapsed = Boolean(voicePortalContainerRef.current);
+    const startDraft = getComposerText();
     const text = await voiceButtonRef.current?.flush();
     if (
       sessionIdRef.current !== startSessionId ||
@@ -142,7 +145,15 @@ export function useComposerVoiceBridge({
       return;
     }
     const trimmed = text?.trim();
-    if (trimmed) insertVoiceText(trimmed, !voicePortalContainerRef.current);
+    if (!trimmed) return;
+    if (
+      wasCollapsed &&
+      (getComposerText() !== startDraft || isCommandPrefix(trimmed))
+    ) {
+      insertVoiceTextRef.current(trimmed, { focus: false });
+      throw new Error('Dictation transcript requires review before sending.');
+    }
+    insertVoiceText(trimmed, !voicePortalContainerRef.current);
   };
 
   useLayoutEffect(() => {

@@ -25,6 +25,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { Button } from '../components/ui/button';
+import { isCommandPrefix } from '../components/composer/shell-mode-input';
 import { useVoiceCapture } from './useVoiceCapture';
 import { formatVoiceError } from './voice-error';
 import {
@@ -716,7 +717,7 @@ export const VoiceButton = forwardRef<VoiceButtonHandle, VoiceButtonProps>(
       isCollapsed && !isActive && !isError && pendingTranscript !== null;
     const showInterim =
       !showReviewCard && ((isRecording && interimText) || isError || isNotice);
-    const commandPreview = /^\s*[!/]/.test(pendingTranscript ?? interimText);
+    const commandPreview = isCommandPrefix(pendingTranscript ?? interimText);
     const showCollapsedSend =
       isCollapsed &&
       isRecording &&

@@ -55,11 +55,13 @@ async function openSession(page: Page, baseURL: string | undefined) {
     }
   });
   await page.route('**/session/*/shell', (route) => route.abort());
-  let interim = false;
+  let interimText: string | null = null;
   let finish: ((text: string) => void) | undefined;
   await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
     ws.send(JSON.stringify({ type: 'ready' }));
-    if (interim) ws.send(JSON.stringify({ type: 'interim', text: '请评估' }));
+    if (interimText) {
+      ws.send(JSON.stringify({ type: 'interim', text: interimText }));
+    }
     ws.onMessage((message) => {
       if (typeof message !== 'string' || JSON.parse(message).type !== 'stop')
         return;
@@ -78,8 +80,8 @@ async function openSession(page: Page, baseURL: string | undefined) {
   await expect(editor).toBeVisible();
   const voice = (action: string) =>
     page.locator(`[data-web-shell-collapsed-voice-${action}]`);
-  const start = async (streaming: boolean) => {
-    interim = streaming;
+  const start = async (streaming: boolean, text = '请评估') => {
+    interimText = streaming ? text : null;
     finish = undefined;
     if (await editor.isVisible()) {
       await editor.blur();
@@ -87,7 +89,7 @@ async function openSession(page: Page, baseURL: string | undefined) {
     }
     await voice('trigger').tap();
     await expect(voice('pill')).toBeVisible();
-    if (streaming) await expect(voice('interim')).toHaveText('请评估');
+    if (streaming) await expect(voice('interim')).toHaveText(text);
   };
   const finalize = async (text = spoken) => {
     await expect.poll(() => Boolean(finish)).toBe(true);
@@ -390,4 +392,54 @@ test('an empty ordinary draft can discard then send a batch transcript in place 
     await expect(editor).toHaveValue('');
   }
   await expectSent(spoken);
+});
+
+test('a command prefix in the final transcript requires review after direct Send @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { start, voice, finalize, expectEditing } = await openSession(
+    page,
+    baseURL,
+  );
+  await start(true);
+  await voice('send').tap();
+  await finalize('!pwd');
+  await expectEditing('!pwd');
+});
+
+test('a leading-whitespace command final requires review after direct Send @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { start, voice, finalize, expectEditing } = await openSession(
+    page,
+    baseURL,
+  );
+  await start(true);
+  await voice('send').tap();
+  await finalize(' !pwd');
+  await expectEditing('!pwd');
+});
+
+test('a hidden draft arriving during direct Send is retained for review @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { start, voice, finalize, changeDraft, expectEditing } =
+    await openSession(page, baseURL);
+  await start(true);
+  await voice('send').tap();
+  await changeDraft();
+  await finalize();
+  await expectEditing(combined);
+});
+
+test('a command preview hides direct Send during recording @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  const { start, voice } = await openSession(page, baseURL);
+  await start(true, '!pwd');
+  await expect(voice('send')).toHaveCount(0);
 });
