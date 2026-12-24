@@ -99,7 +99,7 @@
 
 ## 约束与风险
 
-- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `a397e88fccf0` 与主分支 merge base `9db55233479d` 均返回 exit `0`。
+- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `e6f91fa43286` 与主分支 merge base `9db55233479d` 均返回 exit `0`。
 - **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
 - **工作区检出要求**：只读诊断要求工作区实际 `git rev-parse HEAD` 在派发时与落盘前均等于 PR head；不匹配或无法读取时以 `workspace_head_mismatch` / `workspace_head_unavailable` 挂起为 `awaiting_user`，且不写入去重标记。
 - **已核实失败终态与未知在途轮次**：仅持久化 `terminal=error|cancelled` 记录会记为 `dispatch_failed` 并释放工作区任务名额；`in_flight`/缺失回执轮次保持 `receipt_unknown`，在人工处理前继续占位。
