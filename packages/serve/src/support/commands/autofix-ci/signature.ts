@@ -1516,10 +1516,79 @@ function extractCallbackHeaderParams(line: string): string[] | null {
   return null;
 }
 
+function isLikelyTestContextParamName(name: string): boolean {
+  return /(?:ctx|context)/i.test(name) || /^(?:t|tc)$/i.test(name);
+}
+
+function hasUnclosedParen(line: string): boolean {
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+  }
+  return depth > 0;
+}
+
+function findFirstCallbackIndex(line: string): number {
+  let parenDepth = 0;
+  let braceDepth = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '{') braceDepth++;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (
+      (ch === '>' && line[i - 1] === '=') ||
+      /\bfunction\b/.test(line.slice(i, i + 8))
+    ) {
+      if (parenDepth <= 1 && braceDepth === 0) return i;
+      if (ch === 'f') i += 7;
+    }
+  }
+  return -1;
+}
+
+function lineMentionsIdentifierBefore(
+  line: string,
+  name: string,
+  cutoff: number,
+): boolean {
+  const re = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line))) {
+    if (cutoff < 0 || m.index < cutoff) return true;
+    return false;
+  }
+  return false;
+}
+
+function updateAssertionCallDepth(depth: number, line: string): number {
+  let nextDepth = depth;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (nextDepth === 0) {
+      if (
+        ch === '(' &&
+        /\b(?:expect|assert)(?:\.[A-Za-z_$][\w$]*)*\s*$/.test(line.slice(0, i))
+      ) {
+        nextDepth = 1;
+      }
+    } else if (ch === '(') {
+      nextDepth++;
+    } else if (ch === ')') {
+      nextDepth--;
+    }
+  }
+  return nextDepth;
+}
+
 function isInsideAssertionCall(prefix: string): boolean {
   let parenDepth = 0;
   for (let i = prefix.length - 1; i >= 0; i--) {
     const ch = prefix[i];
+    if (ch === '{' && parenDepth === 0) return false;
+    if (ch === '>' && prefix[i - 1] === '=' && parenDepth === 0) return false;
     if (ch === ')') {
       parenDepth++;
     } else if (ch === '(') {
@@ -1540,7 +1609,9 @@ function isInsideAssertionCall(prefix: string): boolean {
 function hasNamedContextSkipAccess(
   names: Iterable<string>,
   line: string,
+  insideAssertion = false,
 ): boolean {
+  if (insideAssertion) return false;
   for (const name of names) {
     const re = new RegExp(
       `(?<![\\w$.])(${escapeRegExp(name)})\\s*(?:(?:\\?\\.|\\.)\\s*(?:skip|todo|skipIf|runIf)\\b|(?:\\?\\.)?\\s*\\[\\s*['"\`](?:skip|todo|skipIf|runIf)['"\`]\\s*\\])(?:\\s*\\?\\.\\s*)?\\s*(?:\\(|\`|<|\\.\\s*(?:each|for)\\b)`,
@@ -1560,6 +1631,7 @@ function hasScopedNamedContextSkipAccess(
   lineNames: string[],
   lineShadows: string[],
   line: string,
+  insideAssertion = false,
 ): boolean {
   const hidden = new Set<string>(lineShadows);
   const visible = new Set<string>();
@@ -1575,7 +1647,10 @@ function hasScopedNamedContextSkipAccess(
   for (const name of lineNames) {
     if (!hidden.has(name)) visible.add(name);
   }
-  return visible.size > 0 && hasNamedContextSkipAccess(visible, line);
+  return (
+    visible.size > 0 &&
+    hasNamedContextSkipAccess(visible, line, insideAssertion)
+  );
 }
 
 const JS_SKIP_SHORTHAND_MEMBER_RE =
@@ -1677,8 +1752,19 @@ function extractParameterNamesFromList(list: string): string[] {
   }
   segments.push(list.slice(start));
   for (const segment of segments) {
-    const m = /^\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(segment);
-    if (m?.[1]) names.push(m[1]);
+    const trimmed = segment.trim();
+    const simple = /^(?:\.\.\.)?([A-Za-z_$][\w$]*)/.exec(trimmed);
+    if (simple?.[1]) {
+      names.push(simple[1]);
+      continue;
+    }
+    if (/^[{[]/.test(trimmed)) {
+      const destructure =
+        /(?:^|[{:,[])\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)\s*(?=[,}\]=])/g;
+      for (const m of trimmed.matchAll(destructure)) {
+        if (m[1]) names.push(m[1]);
+      }
+    }
   }
   return names;
 }
@@ -2269,30 +2355,36 @@ function clearCastAliasState(state: CastAliasState): void {
   state.scopeDepth = 0;
 }
 
-function applySingleLineParameterShadows(
-  state: CastAliasState,
-  sanitized: string,
-): Array<{ name: string; depth: number }> {
-  if (/\{\s*$/.test(sanitized.trimEnd())) return [];
-  const saved: Array<{ name: string; depth: number }> = [];
-  for (const name of extractFunctionParameterNames(sanitized)) {
-    if (!state.taintedVars.has(name)) continue;
-    saved.push({ name, depth: state.taintDepths.get(name) ?? 0 });
-    removeTaintedVar(state, name);
-  }
-  return saved;
-}
-
-function restoreSingleLineParameterShadows(
-  state: CastAliasState,
-  saved: Array<{ name: string; depth: number }>,
-): void {
-  for (const { name, depth } of saved) {
-    if (!state.taintedVars.has(name)) {
-      state.taintedVars.add(name);
-      state.taintDepths.set(name, depth);
+function maskShadowingSingleLineFunctionSpans(
+  line: string,
+  taintedVars: Set<string>,
+): string {
+  if (taintedVars.size === 0) return line;
+  const spans: Array<{ start: number; end: number }> = [];
+  const hasTaintedParam = (params: string[]) =>
+    params.some((name) => taintedVars.has(name));
+  const functionRe =
+    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)[^{;]*\{[^{}]*\}/g;
+  for (const m of line.matchAll(functionRe)) {
+    if (hasTaintedParam(extractParameterNamesFromList(m[1] ?? ''))) {
+      spans.push({ start: m.index, end: m.index + m[0].length });
     }
   }
+  const arrowRe =
+    /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>\s*(?:\{[^{}]*\}|[^;,\n)]*)/g;
+  for (const m of line.matchAll(arrowRe)) {
+    const params =
+      m[1] !== undefined ? extractParameterNamesFromList(m[1]) : [m[2]!];
+    if (hasTaintedParam(params)) {
+      spans.push({ start: m.index, end: m.index + m[0].length });
+    }
+  }
+  if (spans.length === 0) return line;
+  let out = line;
+  for (const { start, end } of spans.sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, start) + ' '.repeat(end - start) + out.slice(end);
+  }
+  return out;
 }
 
 function trackCastAlias(
@@ -2301,12 +2393,7 @@ function trackCastAlias(
   isAdded: boolean,
 ): boolean {
   clearTaintedCastTargets(state, sanitized);
-  const shadows = applySingleLineParameterShadows(state, sanitized);
-  try {
-    return trackCastAliasAfterClear(state, sanitized, isAdded);
-  } finally {
-    restoreSingleLineParameterShadows(state, shadows);
-  }
+  return trackCastAliasAfterClear(state, sanitized, isAdded);
 }
 
 function trackCastAliasAfterClear(
@@ -2346,7 +2433,15 @@ function trackCastAliasAfterClear(
     }
     return false;
   }
-  if (isAdded && hasTaintedCastSkipAccess(state, sanitized)) return true;
+  if (
+    isAdded &&
+    hasTaintedCastSkipAccess(
+      state,
+      maskShadowingSingleLineFunctionSpans(sanitized, state.taintedVars),
+    )
+  ) {
+    return true;
+  }
   if (CAST_ALIAS_ACCESS_RE.test(sanitized)) return false;
   if (CAST_ALIAS_START_RE.test(sanitized)) {
     const eqIndex = sanitized.indexOf('=');
@@ -2443,17 +2538,13 @@ interface TestCallOptionTracker {
   atArgStart: boolean;
   inOptionsObject: boolean;
   isEachDataTable: boolean;
+  seenCallback: boolean;
   optionText: string;
   optionAddedByChar: boolean[];
 }
 
 function hasOpenTestCallArgumentPhase(stack: TestCallOptionTracker[]): boolean {
-  return stack.some(
-    (frame) =>
-      !frame.isEachDataTable &&
-      frame.parenDepth === 1 &&
-      frame.braceDepth === 0,
-  );
+  return stack.some((frame) => !frame.isEachDataTable && !frame.seenCallback);
 }
 
 /**
@@ -2482,6 +2573,7 @@ function scanJsTestCallsOnLine(
       atArgStart: true,
       inOptionsObject: false,
       isEachDataTable,
+      seenCallback: false,
       optionText: '',
       optionAddedByChar: [],
     });
@@ -2558,6 +2650,14 @@ function scanJsTestCallsOnLine(
       i++;
       continue;
     }
+    if (
+      ch === '>' &&
+      sanitized[i - 1] === '=' &&
+      top.parenDepth === 1 &&
+      top.braceDepth === 0
+    ) {
+      top.seenCallback = true;
+    }
     if (top.parenDepth === 1 && top.braceDepth === 0) {
       if (ch === ',') {
         top.atArgStart = true;
@@ -2567,6 +2667,7 @@ function scanJsTestCallsOnLine(
       if (ch === '{') {
         top.braceDepth = 1;
         top.inOptionsObject = top.atArgStart;
+        if (!top.atArgStart) top.seenCallback = true;
         top.atArgStart = false;
         top.optionText = '';
         top.optionAddedByChar.length = 0;
@@ -2702,6 +2803,7 @@ function detectJsTestSkipsInSource(
   let pendingCallbackCall = false;
   let pendingCallbackParamList = false;
   let pendingCallbackParamNames: string[] = [];
+  let assertionCallDepth = 0;
   const lines = source.split('\n');
   for (
     let idx = 0;
@@ -2797,15 +2899,19 @@ function detectJsTestSkipsInSource(
     let lineCallbackShadows: string[] = [];
     let finishedCallbackHeader = false;
     const lineHasTestOrHookCall = TEST_OR_HOOK_CALL_RE.test(sanitized);
+    const lineOpensUnclosedParen = hasUnclosedParen(sanitized);
+    const insideMultilineAssertion = assertionCallDepth > 0;
     if (lineHasTestOrHookCall) pendingCallbackCall = true;
     if (pendingCallbackParamList) {
       if (/^\s*\)\s*(?::[^=;{}]*)?=>/.test(sanitized)) {
-        lineCallbackNames = pendingCallbackParamNames;
+        lineCallbackNames = pendingCallbackParamNames.filter(
+          isLikelyTestContextParamName,
+        );
         pendingCallbackParamList = false;
         pendingCallbackParamNames = [];
         pendingCallbackCall = false;
         finishedCallbackHeader = true;
-        if (/\{\s*$/.test(sanitized)) {
+        if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
           callbackContextScopes.push({
             names: lineCallbackNames,
             depth: jsBraceDepth,
@@ -2830,12 +2936,12 @@ function detectJsTestSkipsInSource(
       } else {
         const header = extractCallbackHeaderParams(sanitized);
         if (header !== null) {
-          lineCallbackNames = header;
+          lineCallbackNames = header.filter(isLikelyTestContextParamName);
           pendingCallbackCall = false;
           finishedCallbackHeader = true;
-          if (/\{\s*$/.test(sanitized)) {
+          if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
             callbackContextScopes.push({
-              names: header,
+              names: lineCallbackNames,
               depth: jsBraceDepth,
             });
           }
@@ -2863,7 +2969,18 @@ function detectJsTestSkipsInSource(
       }
     }
     let bareOptionPropertyHit = false;
-    const optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
+    let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
+    if (
+      !optionOpen &&
+      /^\s*\{/.test(sanitized) &&
+      pendingOpenAssignVar &&
+      !pendingParenObject
+    ) {
+      optionOpen = {
+        owner: pendingOpenAssignVar,
+        braceIndex: sanitized.indexOf('{'),
+      };
+    }
     if (optionOpen) {
       const unclosed = isObjectUnclosedFrom(sanitized, optionOpen.braceIndex);
       const tail = sanitized.slice(optionOpen.braceIndex + 1);
@@ -2919,12 +3036,9 @@ function detectJsTestSkipsInSource(
           sanitized,
         ))
     ) {
+      const callbackStart = findFirstCallbackIndex(sanitized);
       for (const name of pendingOptionVars) {
-        if (
-          new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(
-            sanitized,
-          )
-        ) {
+        if (lineMentionsIdentifierBefore(sanitized, name, callbackStart)) {
           hits.add('js_ts_test_skip');
           break;
         }
@@ -2952,6 +3066,7 @@ function detectJsTestSkipsInSource(
           lineCallbackNames,
           lineCallbackShadows,
           sanitized,
+          insideMultilineAssertion,
         ))
     ) {
       hits.add('js_ts_test_skip');
@@ -3044,10 +3159,15 @@ function detectJsTestSkipsInSource(
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
+    assertionCallDepth = updateAssertionCallDepth(
+      assertionCallDepth,
+      sanitized,
+    );
     if (
       pendingCallbackCall &&
       !pendingCallbackParamList &&
-      jsCallState.callStack.length === 0
+      jsCallState.callStack.length === 0 &&
+      !lineOpensUnclosedParen
     ) {
       pendingCallbackCall = false;
     }
@@ -3144,6 +3264,7 @@ export function detectAddedTestSkips(
   let pendingCallbackCall = false;
   let pendingCallbackParamList = false;
   let pendingCallbackParamNames: string[] = [];
+  let assertionCallDepth = 0;
   const resetLineState = () => {
     jsCallState.callStack.length = 0;
     jsCallState.awaitingEachCall = false;
@@ -3165,6 +3286,7 @@ export function detectAddedTestSkips(
     pendingCallbackCall = false;
     pendingCallbackParamList = false;
     pendingCallbackParamNames = [];
+    assertionCallDepth = 0;
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
     pendingOptionVars.clear();
@@ -3335,15 +3457,19 @@ export function detectAddedTestSkips(
       let lineCallbackShadows: string[] = [];
       let finishedCallbackHeader = false;
       const lineHasTestOrHookCall = TEST_OR_HOOK_CALL_RE.test(sanitized);
+      const lineOpensUnclosedParen = hasUnclosedParen(sanitized);
+      const insideMultilineAssertion = assertionCallDepth > 0;
       if (lineHasTestOrHookCall) pendingCallbackCall = true;
       if (pendingCallbackParamList) {
         if (/^\s*\)\s*(?::[^=;{}]*)?=>/.test(sanitized)) {
-          lineCallbackNames = pendingCallbackParamNames;
+          lineCallbackNames = pendingCallbackParamNames.filter(
+            isLikelyTestContextParamName,
+          );
           pendingCallbackParamList = false;
           pendingCallbackParamNames = [];
           pendingCallbackCall = false;
           finishedCallbackHeader = true;
-          if (/\{\s*$/.test(sanitized)) {
+          if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
             callbackContextScopes.push({
               names: lineCallbackNames,
               depth: jsBraceDepth,
@@ -3368,12 +3494,12 @@ export function detectAddedTestSkips(
         } else {
           const header = extractCallbackHeaderParams(sanitized);
           if (header !== null) {
-            lineCallbackNames = header;
+            lineCallbackNames = header.filter(isLikelyTestContextParamName);
             pendingCallbackCall = false;
             finishedCallbackHeader = true;
-            if (/\{\s*$/.test(sanitized)) {
+            if (/\{\s*$/.test(sanitized) && lineCallbackNames.length > 0) {
               callbackContextScopes.push({
-                names: header,
+                names: lineCallbackNames,
                 depth: jsBraceDepth,
               });
             }
@@ -3401,7 +3527,18 @@ export function detectAddedTestSkips(
         }
       }
       let bareOptionPropertyHit = false;
-      const optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
+      let optionOpen = findOptionObjectOpen(sanitized, currentFunctionVar);
+      if (
+        !optionOpen &&
+        /^\s*\{/.test(sanitized) &&
+        pendingOpenAssignVar &&
+        !pendingParenObject
+      ) {
+        optionOpen = {
+          owner: pendingOpenAssignVar,
+          braceIndex: sanitized.indexOf('{'),
+        };
+      }
       if (optionOpen) {
         const unclosed = isObjectUnclosedFrom(sanitized, optionOpen.braceIndex);
         const tail = sanitized.slice(optionOpen.braceIndex + 1);
@@ -3456,12 +3593,9 @@ export function detectAddedTestSkips(
             sanitized,
           ))
       ) {
+        const callbackStart = findFirstCallbackIndex(sanitized);
         for (const name of pendingOptionVars) {
-          if (
-            new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(
-              sanitized,
-            )
-          ) {
+          if (lineMentionsIdentifierBefore(sanitized, name, callbackStart)) {
             hits.add('js_ts_test_skip');
             break;
           }
@@ -3489,6 +3623,7 @@ export function detectAddedTestSkips(
             lineCallbackNames,
             lineCallbackShadows,
             sanitized,
+            insideMultilineAssertion,
           ))
       ) {
         hits.add('js_ts_test_skip');
@@ -3581,10 +3716,15 @@ export function detectAddedTestSkips(
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
+      assertionCallDepth = updateAssertionCallDepth(
+        assertionCallDepth,
+        sanitized,
+      );
       if (
         pendingCallbackCall &&
         !pendingCallbackParamList &&
-        jsCallState.callStack.length === 0
+        jsCallState.callStack.length === 0 &&
+        !lineOpensUnclosedParen
       ) {
         pendingCallbackCall = false;
       }
