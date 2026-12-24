@@ -1016,9 +1016,44 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
       'analyze only',
       () => {},
     );
-    expect(f.turns.completedTurn(f.workspaceId, turnKey)?.turnId).toBe(
-      row.turnId,
+    expect(f.turns.completedTurn(f.workspaceId, turnKey)).toMatchObject({
+      turnId: row.turnId,
+      ceiling: 'deny-all-tools',
+    });
+
+    const roTurnKey = randomUUID();
+    const roRow = await f.runtime.runReadOnlyTurn(
+      {
+        workspaceId: f.workspaceId,
+        sessionId: op.sessionId,
+        key: roTurnKey,
+        caseId: op.caseId,
+        decisionId: op.decisionId,
+        action: 'dispatch_playbook',
+      },
+      'inspect workspace read-only',
+      () => {},
     );
+    expect(f.turns.completedTurn(f.workspaceId, roTurnKey)).toMatchObject({
+      turnId: roRow.turnId,
+      ceiling: 'read-only-workspace',
+    });
+
+    await expect(
+      f.runtime.runToolFreeTurn(
+        {
+          workspaceId: f.workspaceId,
+          sessionId: op.sessionId,
+          key: randomUUID(),
+          caseId: op.caseId,
+          decisionId: op.decisionId,
+          action: 'dispatch_playbook',
+          ceiling: 'read-only-workspace',
+        } as never,
+        'smuggle',
+        () => {},
+      ),
+    ).rejects.toThrow();
     await f.runtime.closeAll();
   });
 });
