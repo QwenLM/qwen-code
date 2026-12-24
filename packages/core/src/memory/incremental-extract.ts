@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Content } from '@google/genai';
@@ -13,6 +13,7 @@ import { executeToolCall } from '../core/nonInteractiveToolExecutor.js';
 import { createApprovalModeOverride } from '../tools/agent/agent.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { runSideQuery } from '../utils/sideQuery.js';
+import { getExtractTimeoutMs } from './extract-cadence.js';
 import { extractionStatements } from './extraction-statements.js';
 import type { AutoMemoryExtractionExecutionResult } from './extractionAgentPlanner.js';
 import { createMemoryScopedAgentConfig } from './memory-scoped-agent-config.js';
@@ -233,9 +234,25 @@ function render(change: Omit<Change, 'scope' | 'target' | 'evidence'>): string {
   ].join('\n');
 }
 
+// 文件名不能证明文件仍由增量提取器独占。只允许整篇替换与扫描时原文完全一致的单条记忆。
+function editBaseline(doc: ScannedAutoMemoryDocument): string | undefined {
+  if (
+    !/^auto-[a-f0-9-]{36}\.md$/.test(doc.filename) ||
+    doc.body.length > MAX_FACT_LENGTH
+  )
+    return undefined;
+  const original = render({ ...doc, name: doc.title, fact: doc.body });
+  return createHash('sha256').update(original).digest('hex') === doc.sourceHash
+    ? original
+    : undefined;
+}
+
 function planChanges(
   changes: Change[],
-  candidates: ScannedAutoMemoryDocument[],
+  candidates: Array<{
+    doc: ScannedAutoMemoryDocument;
+    before: string | undefined;
+  }>,
   docs: ScannedAutoMemoryDocument[],
   projectRoot: string,
   owner?: ProjectMemoryOwner,
@@ -245,7 +262,8 @@ function planChanges(
   return changes.flatMap((change) => {
     const { scope, type, target } = change;
     const fact = change.fact.trim();
-    const previous = target === 0 ? undefined : candidates[target - 1];
+    const candidate = target === 0 ? undefined : candidates[target - 1];
+    const previous = candidate?.doc;
     if (
       (type === 'user' && scope !== 'user') ||
       (type === 'project' && scope !== 'project') ||
@@ -283,10 +301,9 @@ function planChanges(
       path.join(root, type, 'auto-' + randomUUID() + '.md');
     if (path.dirname(file) !== path.join(root, type))
       throw new Error('Invalid memory target.');
-    const before =
-      previous &&
-      render({ ...previous, name: previous.title, fact: previous.body });
-    return [{ file, content, before, previous, type, scope }];
+    return [
+      { file, content, before: candidate?.before, previous, type, scope },
+    ];
   });
 }
 
@@ -316,10 +333,10 @@ export async function extractIncrementally(
     )
   )
     return undefined;
-  const timeout = AbortSignal.timeout(
-    (config.getMemoryAgentTimeoutMinutes() ?? 2) * 60_000,
-  );
-  const abortSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const timeout = getExtractTimeoutMs(config.getMemoryAgentTimeoutMinutes());
+  const signals = signal ? [signal] : [];
+  if (timeout !== undefined) signals.push(AbortSignal.timeout(timeout));
+  const abortSignal = AbortSignal.any(signals);
   const assertCurrent = () => {
     abortSignal.throwIfAborted();
     if (
@@ -336,16 +353,32 @@ export async function extractIncrementally(
     scanAutoMemoryTopicDocuments(projectRoot, owner),
     scanUserAutoMemoryTopicDocuments().catch(() => undefined),
   ]);
+  assertCurrent();
   if (!user) return undefined;
   const docs = [...project, ...user];
-  const candidates = selectRelevantAutoMemoryDocuments(query, docs, 8);
-  const existing = candidates.map(({ scope, type, title, body }, i) => ({
-    id: i + 1,
-    scope,
-    type,
-    title,
-    body: body.slice(0, MAX_FACT_LENGTH),
-  }));
+  const candidates = selectRelevantAutoMemoryDocuments(query, docs, 8).map(
+    (doc) => ({
+      doc,
+      before: editBaseline(doc),
+    }),
+  );
+  // 用户明确纠正旧规则且候选全都需要保留原格式时，直接交给原提取器，省去一次模型往返。
+  if (
+    statements.length === 1 &&
+    /^(?:correction\b|更正|纠正)/iu.test(query) &&
+    candidates.length > 0 &&
+    candidates.every(({ before }) => before === undefined)
+  )
+    return undefined;
+  const existing = candidates.map(
+    ({ doc: { scope, type, title, body } }, i) => ({
+      id: i + 1,
+      scope,
+      type,
+      title,
+      body: body.slice(0, MAX_FACT_LENGTH),
+    }),
+  );
   const propose = async (requote: boolean) => {
     assertCurrent();
     const response = await runSideQuery<{ changes: Change[] }>(config, {
@@ -379,7 +412,7 @@ export async function extractIncrementally(
       ({ target }) =>
         target &&
         candidates[target - 1] &&
-        !/^auto-[a-f0-9-]{36}\.md$/.test(candidates[target - 1].filename),
+        candidates[target - 1].before === undefined,
     )
   )
     return undefined;

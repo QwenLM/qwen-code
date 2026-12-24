@@ -7,6 +7,7 @@
 import type { Content } from '@google/genai';
 import { stripSystemReminderBlocks } from '../core/environmentContext.js';
 import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
+import { isUserPromptSubmitContextPartText } from '../hooks/user-prompt-submit-context.js';
 import {
   isAutoMemoryRecallPart,
   withoutAutoMemorySnapshots,
@@ -22,6 +23,7 @@ export function extractionStatements(history: Content[]): string[] {
         part.thought ||
         !part.text ||
         isAutoMemoryRecallPart(part) ||
+        isUserPromptSubmitContextPartText(part.text) ||
         isAsyncHookContextPartText(part.text)
       )
         return [];

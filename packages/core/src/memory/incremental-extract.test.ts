@@ -6,6 +6,7 @@
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import { createUserPromptSubmitContextPart } from '../hooks/user-prompt-submit-context.js';
 import { extractionStatements } from './extraction-statements.js';
 import { extractIncrementally } from './incremental-extract.js';
 import { getAutoMemoryRoot, getUserAutoMemoryRoot } from './paths.js';
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   predict: vi.fn(),
   run: vi.fn(),
   permission: vi.fn(),
+  user: vi.fn(),
   load: vi.fn(),
   reread: vi.fn(),
   cleanup: vi.fn(),
@@ -38,13 +40,14 @@ vi.mock('./structured-scan.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./structured-scan.js')>()),
   rereadAutoMemoryDocument: mocks.reread,
   scanAutoMemoryTopicDocuments: mocks.load,
-  scanUserAutoMemoryTopicDocuments: async () => [],
+  scanUserAutoMemoryTopicDocuments: mocks.user,
 }));
 
 describe('incremental memory extraction', () => {
   const root = process.cwd();
   const config = {
     getSessionId: () => 'session',
+    getProjectMemoryOwner: () => undefined,
     getProjectRoot: () => root,
     getManagedAutoMemoryEnabled: () => true,
     getMemoryAgentTimeoutMinutes: () => 1,
@@ -74,6 +77,7 @@ describe('incremental memory extraction', () => {
     );
   beforeEach(() => {
     vi.resetAllMocks();
+    mocks.user.mockResolvedValue([]);
     mocks.load.mockResolvedValue([]);
     mocks.reread.mockImplementation(async (doc) => doc);
     mocks.permission.mockResolvedValue('allow');
@@ -81,6 +85,7 @@ describe('incremental memory extraction', () => {
     mocks.run.mockResolvedValue({ executionStatus: 'success' });
   });
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -144,7 +149,10 @@ describe('incremental memory extraction', () => {
         relativePath: 'project/release.md',
       },
     ]);
-    await ask();
+    expect(await ask()).toMatchObject({
+      touchedTopics: [],
+      extractorEngaged: true,
+    });
     expect(mocks.run).not.toHaveBeenCalled();
   });
 
@@ -174,6 +182,60 @@ describe('incremental memory extraction', () => {
     });
     expect(mocks.predict).toHaveBeenCalledTimes(2);
     expect(mocks.cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['project', 'user'] as const)(
+    'delegates before writing any changes when a %s topic has manual edits',
+    async (scope) => {
+      const original = { ...change, scope, type: scope };
+      mocks.predict.mockResolvedValueOnce({ changes: [original] });
+      await ask();
+      const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+      const edited =
+        scope === 'project'
+          ? content + '\nKeep my notes here.\n'
+          : content.replace('name:', 'custom: preserved\nname:');
+      const doc = parseAutoMemoryTopicDocument(
+        file,
+        edited,
+        1,
+        path.basename(file),
+        scope,
+      );
+      (scope === 'user' ? mocks.user : mocks.load).mockResolvedValue([doc]);
+      mocks.run.mockClear();
+      const fact = 'For every release use the green checklist.';
+      const other = {
+        ...change,
+        fact: 'Always log results.',
+        evidence: 'Always',
+      };
+      mocks.predict.mockResolvedValue({
+        changes: [other, { ...original, fact, target: 1 }],
+      });
+      expect(await ask(other.fact + ' ' + fact)).toBeUndefined();
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it('delegates a grounded edit to a handwritten topic without replacing it', async () => {
+    await ask();
+    const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+    const manual = path.join(path.dirname(file), 'handwritten.md');
+    mocks.load.mockResolvedValue([
+      parseAutoMemoryTopicDocument(manual, content),
+    ]);
+    mocks.run.mockClear();
+    mocks.predict.mockClear();
+    const fact = 'For every release use the green checklist.';
+    mocks.predict.mockResolvedValue({
+      changes: [{ ...change, fact, target: 1 }],
+    });
+    expect(await ask(fact)).toBeUndefined();
+    expect(mocks.predict).toHaveBeenCalledTimes(1);
+    expect(await ask('Correction: ' + fact)).toBeUndefined();
+    expect(mocks.predict).toHaveBeenCalledTimes(1);
+    expect(mocks.run).not.toHaveBeenCalled();
   });
 
   it('does not replace a document edited while the model was deciding', async () => {
@@ -447,6 +509,71 @@ describe('incremental memory extraction', () => {
       expect(mocks.run).not.toHaveBeenCalled();
     },
   );
+
+  it('ignores injected context even when it quotes the proposed fact', async () => {
+    const injected = createUserPromptSubmitContextPart(change.fact);
+    expect(
+      extractionStatements([
+        { role: 'user', parts: [injected, { text: 'Build it.' }] },
+      ]),
+    ).toEqual(['Build it.']);
+    await ask(injected.text);
+    expect(mocks.predict).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it('delegates oversized inputs and failed user scans before asking the model', async () => {
+    expect(await ask('x'.repeat(16_001))).toBeUndefined();
+    mocks.user.mockRejectedValueOnce(new Error('unavailable'));
+    expect(await ask()).toBeUndefined();
+    expect(mocks.predict).not.toHaveBeenCalled();
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
+
+  it.each(['session', 'root', 'owner', 'disabled'])(
+    'stops before writing when %s changes during the query',
+    async (reason) => {
+      vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
+      mocks.predict.mockImplementationOnce(async () => {
+        if (reason === 'session')
+          vi.spyOn(config, 'getSessionId').mockReturnValue('new');
+        if (reason === 'root')
+          vi.spyOn(config, 'getProjectRoot').mockReturnValue(
+            path.join(root, 'other'),
+          );
+        if (reason === 'owner')
+          vi.spyOn(config, 'getProjectMemoryOwner').mockReturnValue({
+            cwd: root,
+            memoryBaseDir: path.join(root, 'other'),
+          });
+        if (reason === 'disabled')
+          vi.spyOn(config, 'getManagedAutoMemoryEnabled').mockReturnValue(
+            false,
+          );
+        return { changes: [change] };
+      });
+      await expect(ask()).rejects.toThrow('Memory extraction session changed.');
+      expect(mocks.run).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows an unlimited query to span an event-loop turn but still honors caller cancellation', async () => {
+    vi.spyOn(config, 'getMemoryAgentTimeoutMinutes').mockReturnValue(0);
+    mocks.predict.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { changes: [] };
+    });
+    expect(await ask()).toMatchObject({ extractorEngaged: true });
+    const controller = new AbortController();
+    mocks.predict.mockImplementationOnce(async () => {
+      controller.abort(new Error('caller cancelled'));
+      return { changes: [change] };
+    });
+    await expect(ask(undefined, controller.signal)).rejects.toThrow(
+      'caller cancelled',
+    );
+    expect(mocks.run).not.toHaveBeenCalled();
+  });
 
   it('honors cancellation before any write', async () => {
     const controller = new AbortController();

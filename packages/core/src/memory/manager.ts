@@ -78,6 +78,7 @@ import {
 import {
   EXTRACT_CADENCE_MAX_PENDING_ENTRIES,
   EXTRACT_TAIL_ENTRIES,
+  getExtractTimeoutMs,
   getExtractNoopSkipTurns,
 } from './extract-cadence.js';
 import {
@@ -1290,11 +1291,7 @@ export class MemoryManager {
       } as never;
     }
 
-    if (prior?.timer) {
-      clearTimeout(prior.timer);
-      delete prior.timer;
-    }
-
+    // 后续提取可能失败或被内存压力跳过，只有覆盖或丢弃快照时才能撤销原定的补提取。
     if (!options.bypassCadence && this.shouldSkipForCadence(params)) {
       const record = makeTaskRecord(
         'extract',
@@ -1345,7 +1342,7 @@ export class MemoryManager {
       cadenceNow?.pending !== undefined &&
       params.history.length < cadenceNow.pending.history.length
     ) {
-      delete cadenceNow.pending;
+      this.invalidatePendingExtract(params.sessionId);
     }
 
     if (
@@ -1508,8 +1505,9 @@ export class MemoryManager {
         delete current.timer;
         void this.flushPendingExtract(
           sessionId,
-          (current.pending.config?.getMemoryAgentTimeoutMinutes?.() ?? 2) *
-            60_000,
+          getExtractTimeoutMs(
+            current.pending.config?.getMemoryAgentTimeoutMinutes?.(),
+          ),
         );
       }, 30_000);
       timer.unref();
@@ -1554,7 +1552,7 @@ export class MemoryManager {
         runSeq > this.seqOfExtractParams(covered.pending) &&
         (result.cursor.processedOffset ?? 0) >= covered.pending.history.length
       ) {
-        delete covered.pending;
+        this.invalidatePendingExtract(params.sessionId);
       }
     }
     if (startEpoch !== this.cadenceDiscardEpoch) return;
@@ -1661,7 +1659,7 @@ export class MemoryManager {
    */
   async flushPendingExtract(
     sessionId: string,
-    timeoutMs: number,
+    timeoutMs: number | undefined,
   ): Promise<boolean> {
     const pending = this.extractCadence.get(sessionId)?.pending;
     if (!pending) return true;
@@ -1670,7 +1668,8 @@ export class MemoryManager {
     // answer describes turns this caller did not ask about.
     let entry = this.extractFlushRuns.get(sessionId);
     if (!entry || entry.pending !== pending) {
-      const deadline = Date.now() + timeoutMs;
+      const deadline =
+        timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
       const run = this.runPendingExtractFlush(sessionId, pending, deadline);
       entry = { pending, run };
       this.extractFlushRuns.set(sessionId, entry);
@@ -1681,6 +1680,7 @@ export class MemoryManager {
         }
       });
     }
+    if (timeoutMs === undefined) return entry.run;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -1753,19 +1753,20 @@ export class MemoryManager {
   private async runPendingExtractFlush(
     sessionId: string,
     pending: ScheduleExtractParams,
-    deadline: number,
+    deadline: number | undefined,
   ): Promise<boolean> {
     // The deadline cancels the run, not only the wait: a budget that expires
     // mid-fork aborts the extraction instead of letting it run against a
     // Config the close path has since torn down. Abandoned outcomes resolve
     // false below and leave the entry pending for a later boundary.
     const controller = new AbortController();
-    const killer = setTimeout(
-      () => {
-        controller.abort();
-      },
-      Math.max(0, deadline - Date.now()),
-    );
+    const killer =
+      deadline === undefined
+        ? undefined
+        : setTimeout(
+            () => controller.abort(),
+            Math.max(0, deadline - Date.now()),
+          );
     try {
       // This session's own in-flight or trailing extraction may hold the
       // slot, and so can a run recorded for a session this Config has since
@@ -1816,7 +1817,7 @@ export class MemoryManager {
       // its boundary must not fork an extraction the close path has already
       // torn the Config down under. Leave the snapshot pending so a later
       // boundary can retry the turns.
-      if (Date.now() >= deadline) {
+      if (deadline !== undefined && Date.now() >= deadline) {
         // The loss is real at a close, where no later boundary comes: say so
         // rather than returning false silently.
         const owedTurns = pending.skippedHistory?.length ?? 0;

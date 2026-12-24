@@ -142,6 +142,41 @@ describe('auto-memory extraction', () => {
     expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
   });
 
+  it('passes the uncovered parked prefix exactly once and leaves an aborted batch retryable', async () => {
+    const controller = new AbortController();
+    const prefix = { role: 'user', parts: [{ text: 'Earlier rule' }] };
+    const overlap = { role: 'user', parts: [{ text: 'Overlapping rule' }] };
+    const next = { role: 'user', parts: [{ text: 'Next rule' }] };
+    const params = {
+      projectRoot,
+      sessionId: 'session-1',
+      config: mockConfig,
+      history: [overlap, next],
+      skippedHistory: [prefix, overlap],
+    };
+    const execute = vi.mocked(extractIncrementally);
+    const empty = {
+      touchedTopics: [],
+      touchedProjectScope: false,
+      touchedUserScope: false,
+      hasToolActivity: false,
+      extractorEngaged: true,
+    };
+    execute.mockImplementationOnce(async () => {
+      controller.abort(new Error('cancelled'));
+      return empty;
+    });
+    await expect(
+      runAutoMemoryExtract({ ...params, abortSignal: controller.signal }),
+    ).rejects.toThrow('cancelled');
+    expect(execute.mock.lastCall?.[3]).toEqual([prefix, overlap, next]);
+    execute.mockResolvedValueOnce(empty);
+    expect((await runAutoMemoryExtract(params)).cursor.processedOffset).toBe(2);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.lastCall?.[3]).toEqual([prefix, overlap, next]);
+    expect(runAutoMemoryExtractionByAgent).not.toHaveBeenCalled();
+  });
+
   it('updates cursor and avoids duplicate writes for repeated extraction', async () => {
     vi.mocked(runAutoMemoryExtractionByAgent).mockResolvedValue({
       touchedTopics: [],
