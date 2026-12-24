@@ -104,12 +104,9 @@ function selection(
   return options;
 }
 
-async function receipt(ctx: PortableContext, record: ImportRecord) {
+function receipt(record: ImportRecord) {
   const { status, sessionId, operationId, workspaceId, artifacts, error } =
     record.state;
-  // A later confirmation must describe the current destination, even after restart.
-  if (status === 'succeeded') await verifyImport(ctx, record);
-  ctx.assertCurrent();
   return {
     protocolVersion: 1,
     ...record.transfer,
@@ -171,7 +168,22 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
         409,
       );
     };
-    return { ctx, assertGranted, directory };
+    const sendReceipt = async (record: ImportRecord) => {
+      const send = () => {
+        ctx.assertCurrent();
+        assertGranted();
+        res.json(receipt(record));
+      };
+      const { status, sessionId } = record.state;
+      if (status !== 'succeeded') return send();
+      check(sessionId);
+      // Keep the session active while checking the files and sending confirmation.
+      await deps.archiveCoordinator.runSharedMany([sessionId], async () => {
+        await verifyImport(ctx, record);
+        send();
+      });
+    };
+    return { ctx, assertGranted, directory, sendReceipt };
   };
 
   app.get(
@@ -243,7 +255,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
     base + '/:workspace',
     auth,
     portableRoute(async (req, res) => {
-      const { ctx, assertGranted, directory } = context(
+      const { ctx, assertGranted, directory, sendReceipt } = context(
         res,
         req.params['workspace']!,
       );
@@ -275,9 +287,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
               includeArtifacts: options.includeArtifacts,
             },
           });
-          const result = await receipt(ctx, record);
-          assertGranted();
-          res.json(result);
+          await sendReceipt(record);
         });
       });
     }),
@@ -287,7 +297,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
     base + '/:workspace/:operationId',
     auth,
     portableRoute(async (req, res) => {
-      const { ctx, assertGranted, directory } = context(
+      const { ctx, directory, sendReceipt } = context(
         res,
         req.params['workspace']!,
       );
@@ -304,9 +314,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
           'Unknown transfer.',
           404,
         );
-        const result = await receipt(ctx, record);
-        assertGranted();
-        res.json(result);
+        await sendReceipt(record);
       });
     }),
   );

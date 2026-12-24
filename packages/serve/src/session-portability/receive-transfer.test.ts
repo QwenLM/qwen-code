@@ -32,6 +32,7 @@ import {
   createDaemonLinkGrantAuthenticator,
   revokeDaemonLinkGrant,
 } from '../daemon-link-grants.js';
+import { archiveDaemonSessions } from '../server/session-archive.js';
 import { createWorkspaceGenerationGuard } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { exportHistory, sha } from './bundle.js';
@@ -87,9 +88,13 @@ async function setup(mode: 'history' | 'files' | 'missing' = 'history') {
       authenticator: createDaemonLinkGrantAuthenticator(() => grants),
     });
     registerPortableSessionRoutes(app, deps, (_req, _res, next) => next());
-    return { app, admission: deps.requestedSessionIdAdmission };
+    return {
+      app,
+      admission: deps.requestedSessionIdAdmission,
+      coordinator: deps.archiveCoordinator,
+    };
   };
-  const { app, admission } = start();
+  const { app, admission, coordinator } = start();
   const list = await request(app)
     .get(base)
     .set('Authorization', auth)
@@ -170,6 +175,7 @@ async function setup(mode: 'history' | 'files' | 'missing' = 'history') {
     grants,
     receipt,
     admission,
+    coordinator,
     check,
     send,
     status,
@@ -214,6 +220,40 @@ describe('session transfer receiver', () => {
       'target_changed',
     );
   });
+
+  it.each(['GET', 'POST'])(
+    'blocks archiving while %s confirms restored files',
+    async (method) => {
+      const { target, service, coordinator, send, status } =
+        await setup('files');
+      await send().expect(200);
+      const archive = () =>
+        archiveDaemonSessions({
+          sessionIds: [sessionId],
+          service,
+          bridge: target.bridge,
+          coordinator,
+        });
+      const factory = target.routeFileSystemFactory;
+      const files = factory.forRequest({ route: 'test' });
+      const resolve = files.resolve.bind(files);
+      let during: Awaited<ReturnType<typeof archive>> | undefined;
+      vi.spyOn(files, 'resolve').mockImplementationOnce(async (...args) => {
+        during = await archive();
+        return resolve(...args);
+      });
+      vi.spyOn(factory, 'forRequest').mockReturnValue(files);
+
+      const confirm = method === 'GET' ? status() : send();
+      expect((await confirm.expect(200)).body.status).toBe('succeeded');
+      expect(during).toMatchObject({
+        archived: [],
+        errors: [{ sessionId, error: { lockKind: 'shared' } }],
+      });
+      expect((await archive()).archived).toEqual([sessionId]);
+      expect((await status().expect(409)).body.code).toBe('target_changed');
+    },
+  );
 
   it('rejects a replacement directory between preflight and the first upload', async () => {
     const { target, check, send, service } = await setup();
