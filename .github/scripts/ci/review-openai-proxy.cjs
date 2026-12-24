@@ -278,18 +278,21 @@ function loadUpstreams() {
   return upstreams;
 }
 
-const upstreams = loadUpstreams();
-if (!token || upstreams.length === 0) {
+const allUpstreams = loadUpstreams();
+if (!token || allUpstreams.length === 0) {
   console.error(
     'review-openai-proxy: PROXY_TOKEN and an upstream key are required',
   );
   process.exit(1);
 }
-let stickyIndex = pickInitialStickyIndex(
-  upstreams,
+const initialPoolIndex = pickInitialStickyIndex(
+  allUpstreams,
   process.env.UPSTREAM_POOL_SEED,
   process.env.UPSTREAM_POOL_OFFSET,
 );
+const initialSlot = allUpstreams[initialPoolIndex];
+const upstreams = allUpstreams.filter((u) => u.model === initialSlot.model);
+let stickyIndex = upstreams.indexOf(initialSlot);
 const tokenBuf = Buffer.from(String(token));
 const defaultTimeoutMs = process.argv[2] ? 120_000 : 600_000;
 const timeoutMs = Number(
@@ -571,7 +574,7 @@ const server = http.createServer(async (req, res) => {
         slot.cooldownUntil = 0;
       }
 
-      const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
+      const upstreamTag = allUpstreams.length > 1 ? ` upstream=${slot.id}` : '';
       const modelTag = slot.model ? ` model=${slot.model}` : '';
       console.error(
         `[openai-proxy] req=${reqSeq} status=${upstream.status} request_id=${requestId || '-'}${upstreamTag}${modelTag}`,
@@ -637,7 +640,7 @@ const server = http.createServer(async (req, res) => {
           continue;
         }
       }
-      const upstreamTag = upstreams.length > 1 ? ` upstream=${slot.id}` : '';
+      const upstreamTag = allUpstreams.length > 1 ? ` upstream=${slot.id}` : '';
       console.error(
         `[openai-proxy] req=${reqSeq} status=502 error=${controller.signal.aborted ? 'aborted' : 'upstream_failed'}${upstreamTag}`,
       );
@@ -658,8 +661,8 @@ server.listen(listenPort, bindHost, () => {
   if (infoFile) {
     const modelSuffix = primary.model ? ` model=${primary.model}` : '';
     const summary =
-      upstreams.length > 1
-        ? `pool:${primary.id}(${stickyIndex + 1}/${upstreams.length})@${primary.hostname}${modelSuffix}`
+      allUpstreams.length > 1
+        ? `pool:${primary.id}(${initialPoolIndex + 1}/${allUpstreams.length})@${primary.hostname}${modelSuffix}`
         : `${primary.hostname}${modelSuffix}`;
     fs.writeFileSync(infoFile, summary, { mode: 0o600 });
   }
