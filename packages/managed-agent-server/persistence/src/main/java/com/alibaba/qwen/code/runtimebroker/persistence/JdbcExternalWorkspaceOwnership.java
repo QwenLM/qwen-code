@@ -656,7 +656,7 @@ public final class JdbcExternalWorkspaceOwnership {
                 .anyMatch(kind -> Set.of("EXTERNAL", "EPHEMERAL").contains(kind));
     }
 
-    public static Set<String> externalStorageIds(JdbcTemplate jdbc,
+    public static Set<String> unsupportedFileStorageIds(JdbcTemplate jdbc,
             String tenantId, Collection<String> storageIds) {
         Set<String> distinct = storageIds.stream().filter(Objects::nonNull)
                 .collect(Collectors.toSet());
@@ -670,7 +670,7 @@ public final class JdbcExternalWorkspaceOwnership {
         arguments.addAll(distinct);
         return Set.copyOf(jdbc.queryForList(
                 "SELECT storage_id FROM ma_storage WHERE tenant_id = ?"
-                        + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
+                        + " AND storage_kind NOT IN ('LOCAL', 'SSH_LOCAL')"
                         + " AND storage_id IN (" + placeholders + ")",
                 String.class, arguments.toArray()));
     }

@@ -1962,7 +1962,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
                 .map(SessionRecord::sessionId).toList();
         Set<String> lifecycleOwners = store.findApprovalOwners(tenantId, actorId, boundIds);
-        Set<String> externalStorages = workspaces.externalStorageIds(tenantId,
+        Set<String> unsupportedStorages = workspaces.unsupportedFileStorageIds(tenantId,
                 sessions.stream().map(SessionRecord::workspace)
                         .filter(Objects::nonNull)
                         .map(ContextBinding::getStorageId)
@@ -2085,7 +2085,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         childLineages.containsKey(session.sessionId()),
                         externalPackageAdmissions.contains(session.sessionId()),
                         planModeSupported.contains(session.sessionId()),
-                        externalPackageAllowed, externalStorages))
+                        externalPackageAllowed, unsupportedStorages))
                 .toList();
     }
 
@@ -2116,7 +2116,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree,
             boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
             boolean planModeSupported, Map<ContextBinding, Boolean> externalPackageAllowed,
-            Set<String> externalStorages) {
+            Set<String> unsupportedStorages) {
         boolean visible = session.deletedAt() == null;
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
@@ -2175,7 +2175,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 latestTurn == null ? null : webShellTurn(latestTurn),
                 webShellEnvironment(environmentEvent),
                 session.lastSequence(),
-                webShellWorkspace(session, worktree, externalStorages),
+                webShellWorkspace(session, worktree, unsupportedStorages),
                 // Every Session serves its task list and detail; the tasks come from the
                 // Stage H records its Session store holds (H0c). The
                 // tombstone gate matches publicSession: every route these
@@ -2270,14 +2270,14 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
-            Set<String> externalStorages) {
+            Set<String> unsupportedStorages) {
         return session.workspace() == null ? null
                 : new WebShellWorkspace(session.workspace().getWorkspaceId(),
                         session.workspace().getCwdRelative(),
                         session.workspace().getContextRevision(),
                         workspaceState(worktree),
                         !WorkspaceToolProfiles.isExternal(session.toolProfile())
-                                && !externalStorages.contains(session.workspace().getStorageId()));
+                                && !unsupportedStorages.contains(session.workspace().getStorageId()));
     }
 
     private static PublicWorkspace publicWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

@@ -78,7 +78,7 @@ describe('Managed session Files contribution', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
-    localStorage.clear();
+    window.localStorage?.clear();
     vi.unstubAllGlobals();
   });
   async function render(

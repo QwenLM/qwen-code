@@ -55,8 +55,8 @@ public interface ManagedWorkspaceRegistry {
 
     public boolean externalFilesAllowed(ContextBinding binding);
 
-    /** Storage ids among the given ones backed by EXTERNAL or EPHEMERAL storage. */
-    default Set<String> externalStorageIds(String tenantId,
+    /** Storage ids among the given ones not backed by LOCAL or SSH_LOCAL storage. */
+    default Set<String> unsupportedFileStorageIds(String tenantId,
             Collection<String> storageIds) {
         return Set.of();
     }

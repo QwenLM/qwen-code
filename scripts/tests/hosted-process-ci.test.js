@@ -1787,8 +1787,9 @@ describe('Hosted real-process gates', () => {
   // never report, failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  // HostedWorkspaceFileEditingIT adds 60 s (its 90 s method ceiling plus
-  // process/context cleanup), bringing the healthy sum to 12017s.
+  // HostedWorkspaceFileEditingIT adds a 60 s budget (measured well under its
+  // 90 s per-method ceiling; the fork contingency covers the remainder),
+  // bringing the healthy sum to 12017s.
   const hostedForkHealthySeconds = 12017;
   const hostedForkSeconds = () =>
     Number(

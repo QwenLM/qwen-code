@@ -131,9 +131,9 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     @Override
-    public Set<String> externalStorageIds(String tenantId,
+    public Set<String> unsupportedFileStorageIds(String tenantId,
             Collection<String> storageIds) {
-        return JdbcExternalWorkspaceOwnership.externalStorageIds(jdbc,
+        return JdbcExternalWorkspaceOwnership.unsupportedFileStorageIds(jdbc,
                 tenantId, storageIds);
     }
 
