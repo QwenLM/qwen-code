@@ -1764,6 +1764,10 @@ export class BackgroundAgentResumeService {
       ...latest,
       isBackgrounded: true,
       status: 'paused',
+      // A completed agent starts a new instruction. Let register() take
+      // the caller's chain, keeping the old one only for interrupted work.
+      todoWorkChainId:
+        latest.status === 'completed' ? undefined : latest.todoWorkChainId,
       abortController: new AbortController(),
       endTime: undefined,
       result: undefined,
