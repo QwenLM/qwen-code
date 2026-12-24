@@ -1259,7 +1259,8 @@ export function usePrSuggestions(
     } else {
       const attempt = pendingDispatchAttemptsRef.current + 1;
       if (attempt > MAX_PENDING_DISPATCH_RETRIES) {
-        if (pendingDispatchRef.current === pending) clearPendingDispatch();
+        pendingDispatchAttemptsRef.current = 0;
+        pendingAttemptedVersionRef.current = -1;
         return;
       }
       pendingDispatchAttemptsRef.current = attempt;

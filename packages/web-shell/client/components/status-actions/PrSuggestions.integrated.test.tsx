@@ -766,6 +766,108 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     }
   });
 
+  it('parks a queued repair when the composer stays guarded past the retry budget and delivers it on the next observation', async () => {
+    try {
+      let guarded = true;
+      let resolveCompact!: () => void;
+      const compactSession = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveCompact = resolve;
+          }),
+      );
+      const submit = vi.fn((_prompt: string, commit?: () => void) => {
+        if (guarded) return false;
+        commit?.();
+        return true;
+      });
+      const buildOptions = (): PrSuggestionOptions => ({
+        watch: null,
+        fill: vi.fn(() => true),
+        submit,
+        clear: vi.fn(),
+        sessionTarget: {
+          sessionId: 'sess-conflict-int',
+          workspaceCwd: '/repo/qwen-code',
+        },
+        conflictPreflight: {
+          status: 'conflicting',
+          headSha: '91c4e2b156ed',
+          behindCount: 1,
+          conflictedFiles: ['a.ts'],
+          totalConflictedFiles: 1,
+          truncated: false,
+        },
+        precompress: {
+          sessionId: 'sess-conflict-int',
+          workspaceCwd: '/repo/qwen-code',
+          tokenCount: 329_118,
+          contextWindow: 400_000,
+          cooldownStore: new Map(),
+          compactSession,
+        },
+      });
+      const { rerender } = render(
+        <Harness
+          session={makeConflictSession()}
+          language="en"
+          options={buildOptions()}
+        />,
+      );
+      const detailButton = Array.from(
+        screen.getByTestId('details').querySelectorAll('button'),
+      ).find((btn) =>
+        btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+      );
+      expect(detailButton).toBeTruthy();
+      fireEvent.click(detailButton!);
+      await waitFor(() => {
+        expect(compactSession).toHaveBeenCalledTimes(1);
+      });
+      vi.useFakeTimers();
+
+      await act(async () => {
+        resolveCompact();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(submit).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(submit).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(submit).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(submit).toHaveBeenCalledTimes(4);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(submit).toHaveBeenCalledTimes(4);
+
+      guarded = false;
+      rerender(
+        <Harness
+          session={makeConflictSession()}
+          language="en"
+          options={buildOptions()}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(submit).toHaveBeenCalledTimes(5);
+      expect(screen.getByText('Resolving…')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('aborts in-flight pre-compression and clears the busy state when precompress disappears', async () => {
     let compactSignal: AbortSignal | undefined;
     const compactSession = vi.fn((ctx: { signal: AbortSignal }) => {
