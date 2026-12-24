@@ -202,6 +202,11 @@ describe('daemon-managed worker-gateway wiring', () => {
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
         {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: process.execPath,
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES: '-1',
+        },
+        {
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
             '/definitely/missing/worker-gateway-cli.js',
         },
