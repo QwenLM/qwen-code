@@ -3047,6 +3047,7 @@ export function createServeApp(
   installHostedHarnessContractMiddleware(app, hostedHarness);
   installServeExecutionSandboxMiddleware(app, deps.executionSandbox);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
+  let stopHostedSessionImport: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   let drainHostedHarness: (() => Promise<void>) | undefined;
   if (hostedHarness) {
@@ -3064,6 +3065,7 @@ export function createServeApp(
       deps.mountHostedHarnessSubsystem,
     );
     stopHostedPackagePreparation = mounted.stopHostedPackagePreparation;
+    stopHostedSessionImport = mounted.stopHostedSessionImport;
     stopHostedWorkPoll = mounted.stopHostedWorkPoll;
     drainHostedHarness = mounted.drainHostedHarness;
   }
@@ -5373,6 +5375,8 @@ export function createServeApp(
   } else {
     if (stopHostedPackagePreparation)
       serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
+    if (stopHostedSessionImport)
+      serveAppLifecycle.addAppDrain(stopHostedSessionImport);
     if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   }
   serveAppLifecycle.addAppDrain(async () => {
