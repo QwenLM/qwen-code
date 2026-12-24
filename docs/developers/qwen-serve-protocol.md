@@ -2817,11 +2817,12 @@ interface DaemonPreflightCell extends DaemonStatusCell {
 
 `errorKind` semantics:
 
-- `missing_binary` — Node version below required, missing `QWEN_CLI_ENTRY`,
-  ripgrep / git / npm not on PATH (warnings rather than errors for the
-  optional binaries).
-- `missing_file` — `boundWorkspace` does not exist or is not a directory;
-  skill parse error pointing at a missing or unreadable file.
+- `missing_binary` — Node version below required, a missing or non-file CLI
+  entry, or ripgrep / git / npm not on PATH (warnings for optional binaries).
+- `missing_file` — missing or invalid workspace directory, a missing or
+  unreadable skill file, or permission denied (`EACCES` or `EPERM`) while
+  inspecting the CLI entry. Other unclassified CLI entry inspection errors
+  retain the filesystem message and omit `errorKind` and the installation hint.
 - `parse_error` — `SKILL.md` parse failure, malformed config JSON.
 - `auth_env_error` — `validateAuthMethod` returned a non-null failure
   string, or a `ModelConfigError` subclass propagated from provider
