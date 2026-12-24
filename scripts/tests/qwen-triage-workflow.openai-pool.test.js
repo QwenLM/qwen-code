@@ -135,10 +135,19 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
     expect(buildIdx).toBeGreaterThan(pinProxyIdx);
 
     const pinProxyStep = verifySteps[pinProxyIdx];
-    expect(pinProxyStep.env?.WORKFLOW_SHA).toBe('${{ github.workflow_sha }}');
-    expect(pinProxyStep.env?.PROXY_PIN_PATH).toBe(
-      '/usr/local/share/qwen-verify/review-openai-proxy.cjs',
+    expect(pinProxyStep.env).toEqual({
+      WORKFLOW_SHA: '${{ github.workflow_sha }}',
+    });
+    expect(pinProxyStep.run).toContain(
+      "pin_dir='/usr/local/share/qwen-verify'",
     );
+    const runVerifyStep = stepIn('verify', 'Run verification agent');
+    expect(runVerifyStep).not.toContain('VERIFY_PINNED_PROXY_PATH');
+    expect(runVerifyStep).not.toContain('PROXY_PIN_PATH');
+    expect(runVerifyStep).toContain(
+      "pinned_dir='/usr/local/share/qwen-verify'",
+    );
+    expect(runVerifyStep).toContain('[ ! -O "$pinned_proxy" ]');
 
     const dir = mkdtempSync(join(tmpdir(), 'verify-pin-workflow-proxy-'));
     const sh = (cmd, cwd) => {
@@ -229,18 +238,27 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
 
       const pinDir = join(dir, 'pinned-root-dir');
       const pinPath = join(pinDir, 'review-openai-proxy.cjs');
-      const runPin = (envOverrides) =>
-        spawnSync('bash', ['-c', pinProxyStep.run], {
-          cwd: workDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            PATH: `${process.env.PATH}:${binDir}`,
-            WORKFLOW_SHA: workflowSha,
-            PROXY_PIN_PATH: pinPath,
-            ...envOverrides,
+      const runPin = (envOverrides, targetDir = pinDir) =>
+        spawnSync(
+          'bash',
+          [
+            '-c',
+            pinProxyStep.run.replace(
+              "pin_dir='/usr/local/share/qwen-verify'",
+              `pin_dir=${JSON.stringify(targetDir)}`,
+            ),
+          ],
+          {
+            cwd: workDir,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${process.env.PATH}:${binDir}`,
+              WORKFLOW_SHA: workflowSha,
+              ...envOverrides,
+            },
           },
-        });
+        );
 
       // Valid workflowSha: fetches from origin and pins exact workflow_sha blob with 0700/0600 perms.
       const ok = runPin({});
@@ -262,9 +280,7 @@ describe('qwen-triage verify multi-upstream OpenAI pool', () => {
       const symDir = join(dir, 'sym-pin-dir');
       mkdirSync(targetDir, { recursive: true });
       symlinkSync(targetDir, symDir);
-      const badDir = runPin({
-        PROXY_PIN_PATH: join(symDir, 'review-openai-proxy.cjs'),
-      });
+      const badDir = runPin({}, symDir);
       expect(badDir.status).not.toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -4056,7 +4056,6 @@ jobs:
         if: "steps.pr.outputs.decision == 'run'"
         env:
           WORKFLOW_SHA: '${{ github.workflow_sha }}'
-          PROXY_PIN_PATH: '/usr/local/share/qwen-verify/review-openai-proxy.cjs'
         run: |-
           set -euo pipefail
           if ! [[ "${WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -4077,17 +4076,22 @@ jobs:
               exit 1
             fi
           fi
-          pin_dir="$(dirname -- "$PROXY_PIN_PATH")"
+          pin_dir='/usr/local/share/qwen-verify'
+          pin_path="${pin_dir}/review-openai-proxy.cjs"
           if [ -L "$pin_dir" ]; then
             echo "::error::Refusing symlinked model proxy pin directory: ${pin_dir}"
             exit 1
           fi
           mkdir -p -- "$pin_dir"
           chmod 700 "$pin_dir"
-          rm -f -- "$PROXY_PIN_PATH"
-          (umask 077 && git cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" > "$PROXY_PIN_PATH")
-          if [ -L "$PROXY_PIN_PATH" ] || [ ! -s "$PROXY_PIN_PATH" ]; then
-            echo "::error::Pinned model proxy at ${PROXY_PIN_PATH} is missing or empty."
+          if [ ! -d "$pin_dir" ] || [ ! -O "$pin_dir" ]; then
+            echo "::error::Model proxy pin directory is not owned by current user: ${pin_dir}"
+            exit 1
+          fi
+          rm -f -- "$pin_path"
+          (umask 077 && git cat-file blob "${WORKFLOW_SHA}:.github/scripts/ci/review-openai-proxy.cjs" > "$pin_path")
+          if [ -L "$pin_path" ] || [ ! -f "$pin_path" ] || [ ! -O "$pin_path" ] || [ ! -s "$pin_path" ]; then
+            echo "::error::Pinned model proxy at ${pin_path} failed ownership or integrity check."
             exit 1
           fi
           echo "model proxy pinned from workflow commit ${WORKFLOW_SHA:0:8}"
@@ -5646,7 +5650,7 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_dir proxy_script proxy_nonce port_file key_file pool_file info_file pinned_proxy
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file key_file pool_file info_file pinned_dir pinned_proxy
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
@@ -5682,12 +5686,14 @@ jobs:
             export PROXY_TOKEN
             rm -f "$port_file" "$info_file"
             # Copy the shared proxy pinned from `github.workflow_sha` into the
-            # root-only container directory before PR lifecycle scripts ran
-            # (never from the PR-writable working tree or a stale/stacked
-            # merge-ref `$BASE_OID`).
-            pinned_proxy="${VERIFY_PINNED_PROXY_PATH:-/usr/local/share/qwen-verify/review-openai-proxy.cjs}"
-            if [ -L "$pinned_proxy" ] || [ ! -s "$pinned_proxy" ]; then
-              echo "::error::Pinned workflow model proxy missing at ${pinned_proxy}"
+            # fixed root-only container directory before PR lifecycle scripts
+            # ran (never env-overridable, never from the PR-writable working
+            # tree or a stale/stacked merge-ref `$BASE_OID`).
+            pinned_dir='/usr/local/share/qwen-verify'
+            pinned_proxy="${pinned_dir}/review-openai-proxy.cjs"
+            if [ -L "$pinned_dir" ] || [ ! -d "$pinned_dir" ] || [ ! -O "$pinned_dir" ] ||
+               [ -L "$pinned_proxy" ] || [ ! -f "$pinned_proxy" ] || [ ! -O "$pinned_proxy" ] || [ ! -s "$pinned_proxy" ]; then
+              echo "::error::Pinned workflow model proxy missing or untrusted at ${pinned_proxy}"
               exit 1
             fi
             cp -- "$pinned_proxy" "$proxy_script"
