@@ -266,6 +266,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/compress-cancel.test.ts',
       './cli/headless-managed-memory-write.test.ts',
       './cli/headless-unattended-write.test.ts',
+      './cli/headless-subagents-and-skills.test.ts',
       './cli/agent-loop-parity.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',

@@ -102,4 +102,41 @@ describe('SessionWorkflowCockpit', () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it('only opts into the Goal Stages canvas when goalStagesMode is set', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (goalStagesMode?: boolean) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionWorkflowCockpit
+              sessionId="session-12345678"
+              connected
+              todos={todos}
+              tools={[]}
+              tasks={[]}
+              selectedTodoId="research"
+              onSelectedTodoIdChange={() => undefined}
+              onBackToChat={() => undefined}
+              onOpenSubagent={() => undefined}
+              {...(goalStagesMode === undefined ? {} : { goalStagesMode })}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    render();
+    expect(
+      container.querySelector('main')?.hasAttribute('data-goal-stages'),
+    ).toBe(false);
+    render(true);
+    expect(
+      container.querySelector('main')?.getAttribute('data-goal-stages'),
+    ).toBe('true');
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });

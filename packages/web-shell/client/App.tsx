@@ -25324,7 +25324,7 @@ export function App({
     const onGlobalShortcut = (e: KeyboardEvent) => {
       if (interactionBlocked || isWebTerminalTarget(e)) return;
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-        if (e.key === 'l') {
+        if (e.key === 'l' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleClearScreen();
           return;
@@ -30596,7 +30596,10 @@ export function App({
                     onSelectedTodoIdChange={setSelectedWorkflowTodoId}
                     onBackToChat={closeCockpit}
                     onOpenSubagent={openSubagentPanel}
-                    showStepDetails={!artifactPanelOpen}
+                    goalStagesMode={goalStagesState.usingGoalStages}
+                    showStepDetails={
+                      goalStagesState.usingGoalStages && !artifactPanelOpen
+                    }
                     {...(sessionDisplayName
                       ? { sessionName: sessionDisplayName }
                       : {})}
