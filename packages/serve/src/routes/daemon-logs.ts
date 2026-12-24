@@ -487,17 +487,25 @@ function isUnescapedQuote(line: string, index: number, quote: string): boolean {
   );
 }
 
-function collectUnescapedQuotes(line: string): number[] {
-  const positions: number[] = [];
+interface UnescapedQuoteIndex {
+  all: number[];
+  double: number[];
+  single: number[];
+}
+
+function collectUnescapedQuotes(line: string): UnescapedQuoteIndex {
+  const index: UnescapedQuoteIndex = { all: [], double: [], single: [] };
   for (let i = 0; i < line.length; i += 1) {
     if (
       (line[i] === '"' || line[i] === "'") &&
       countPrecedingBackslashes(line, i) % 2 === 0
     ) {
-      positions.push(i);
+      index.all.push(i);
+      if (line[i] === '"') index.double.push(i);
+      else index.single.push(i);
     }
   }
-  return positions;
+  return index;
 }
 
 function findQuoteBefore(quotes: number[], position: number): number {
@@ -516,38 +524,32 @@ function findQuoteBefore(quotes: number[], position: number): number {
   return result;
 }
 
-function findQuoteAtOrAfter(
-  line: string,
-  quotes: number[],
-  position: number,
-  kind: string,
-): number {
+function findQuoteAtOrAfter(quotes: number[], position: number): number {
   let lo = 0;
   let hi = quotes.length - 1;
-  let start = quotes.length;
+  let result = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (quotes[mid]! >= position) {
-      start = mid;
+      result = quotes[mid]!;
       hi = mid - 1;
     } else {
       lo = mid + 1;
     }
   }
-  for (let i = start; i < quotes.length; i += 1) {
-    if (line[quotes[i]!] === kind) return quotes[i]!;
-  }
-  return -1;
+  return result;
 }
 
 function findQuotedFieldEnd(
   line: string,
   position: number,
-  unescapedQuotes: number[],
+  unescapedQuotes: UnescapedQuoteIndex,
 ): number {
-  const open = findQuoteBefore(unescapedQuotes, position);
+  const open = findQuoteBefore(unescapedQuotes.all, position);
   if (open < 0 || !isFieldQuoteOpener(line, open)) return -1;
-  return findQuoteAtOrAfter(line, unescapedQuotes, position, line[open]!);
+  const kindQuotes =
+    line[open] === '"' ? unescapedQuotes.double : unescapedQuotes.single;
+  return findQuoteAtOrAfter(kindQuotes, position);
 }
 
 function firstEscapedTokenAtOrAfter(
@@ -745,7 +747,7 @@ const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
   let cursor = 0;
-  let unescapedQuotes: number[] | null = null;
+  let unescapedQuotes: UnescapedQuoteIndex | null = null;
   let escapedTokens: EscapedQuoteToken[] | null = null;
   let hasBackslash: boolean | null = null;
   let hasQuote: boolean | null = null;
@@ -759,7 +761,9 @@ function redactEscapedCookieHeaders(line: string): string {
     if (match.index < cursor) continue;
     const end = match.index + match[0].length;
     hasQuote ??= line.includes('"') || line.includes("'");
-    unescapedQuotes ??= hasQuote ? collectUnescapedQuotes(line) : [];
+    unescapedQuotes ??= hasQuote
+      ? collectUnescapedQuotes(line)
+      : { all: [], double: [], single: [] };
     const quotedEnd = findQuotedFieldEnd(line, match.index, unescapedQuotes);
     let headerEnd: number;
     let spacedKey: boolean;

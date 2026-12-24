@@ -564,6 +564,15 @@ describe('daemon log redaction escape boundaries', () => {
     const unsafeTailOut = redactDaemonLogText(repeatedProseOpenerUnsafeTail);
     expect(performance.now() - unsafeTailPerfStart).toBeLessThan(500);
     expect(unsafeTailOut).not.toContain('unsafeTailQuadraticSecret');
+    const cookieOppositeQuoteRun =
+      'msg="' +
+      'Cookie: a=1 status=200 '.repeat(6000) +
+      "'".repeat(60000) +
+      ' status=200';
+    const cookieOppositePerfStart = performance.now();
+    const cookieOppositeOut = redactDaemonLogText(cookieOppositeQuoteRun);
+    expect(performance.now() - cookieOppositePerfStart).toBeLessThan(500);
+    expect(cookieOppositeOut).toContain('status=200');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );
