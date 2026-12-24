@@ -1480,7 +1480,6 @@ export function setupSessionTests() {
       }),
       extMethod: vi.fn().mockImplementation(async () => ({
         messages: [],
-        hasQueuedPrompt: false,
       })),
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;

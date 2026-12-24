@@ -46,6 +46,7 @@ import {
   resolveCliGenerationConfig,
 } from './support/utils/modelConfigUtils.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 type Snapshot = ReturnType<typeof readSettingsSnapshot>;
 export type SessionModelPolicyKey =
@@ -476,7 +477,7 @@ function capabilitiesForAvailableModel(
         ? [choice.value]
         : choice.options.map((nested) => nested.value),
     );
-    const meta = reasoningOption._meta?.['qwenCode/reasoning'];
+    const meta = reasoningOption._meta?.[META_KEYS.reasoning];
     const reasoningMeta =
       meta !== null && typeof meta === 'object'
         ? (meta as {
