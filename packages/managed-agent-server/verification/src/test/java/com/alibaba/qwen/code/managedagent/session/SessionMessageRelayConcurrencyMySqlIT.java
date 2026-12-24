@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionMessageRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 
@@ -32,7 +34,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * Two instances work one ledger, each on its own pool, under real InnoDB:
- * every command still runs once, and one sender's commands stay in order.
+ * every command still runs once, however long it takes, and one sender's
+ * commands stay in order.
  */
 class SessionMessageRelayConcurrencyMySqlIT {
     private static final String TENANT = "tenant-relay-pool";
@@ -41,6 +44,9 @@ class SessionMessageRelayConcurrencyMySqlIT {
 
     private final Map<String, List<String>> executed = new ConcurrentHashMap<>();
     private final List<ThreadPoolExecutor> pools = new ArrayList<>();
+    private final List<SessionMessageRelay> relays = new ArrayList<>();
+    /** Keeps every running command inside its step until released. */
+    private volatile CountDownLatch hold = new CountDownLatch(0);
     private IsolatedManagedSchemaMySqlTestDatabase database;
     private JdbcTemplate jdbc;
 
@@ -61,6 +67,7 @@ class SessionMessageRelayConcurrencyMySqlIT {
 
     @AfterEach
     void cleanUp() {
+        relays.forEach(SessionMessageRelay::stopRenewals);
         pools.forEach(ThreadPoolExecutor::shutdownNow);
         if (database != null) {
             database.close();
@@ -70,9 +77,36 @@ class SessionMessageRelayConcurrencyMySqlIT {
     @Test
     @Timeout(120)
     void twoInstancesRunEveryCommandOnceAndInOrder() {
-        List<SessionMessageRelay> relays = List.of(relay(), relay());
+        finish(relay(), relay());
+    }
+
+    @Test
+    @Timeout(120)
+    void anotherInstanceDoesNotRepeatAStepLongerThanItsClaim() {
+        SessionMessageRelay first = relay();
+        SessionMessageRelay second = relay();
+        hold = new CountDownLatch(1);
+        try {
+            first.scan();
+            await().until(() -> executed.size() == 4);
+            // Nearly lapsed: only a renewal by the running steps moves it on.
+            jdbc.update("UPDATE ma_delivery SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + 1000");
+            await().until(() -> jdbc.queryForObject("SELECT COUNT(*) FROM ma_delivery WHERE claim_until > "
+                    + ManagedSchemaTime.SQL_NOW + " + 20000", Integer.class) == 4);
+            second.scan();
+            await().until(() -> executed.size() == TREES);
+        } finally {
+            hold.countDown();
+        }
+        finish(first, second);
+    }
+
+    /** Scans on both instances until every command is done, then checks each ran once and in order. */
+    private void finish(SessionMessageRelay... relays) {
         await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofMillis(20)).until(() -> {
-            relays.forEach(SessionMessageRelay::scan);
+            for (SessionMessageRelay relay : relays) {
+                relay.scan();
+            }
             // A command held behind an older one waits five seconds: age it.
             jdbc.update("UPDATE ma_delivery SET available_at = 0 WHERE transport_state = 'relaying'");
             return jdbc.queryForObject("SELECT COUNT(*) FROM ma_delivery WHERE transport_state = 'done'",
@@ -93,6 +127,7 @@ class SessionMessageRelayConcurrencyMySqlIT {
             if ("execute".equals(operation.get("kind"))) {
                 executed.computeIfAbsent((String) operation.get("senderSessionId"),
                         sender -> new CopyOnWriteArrayList<>()).add((String) operation.get("commandId"));
+                hold.await();
                 // Long enough for both instances to scan again meanwhile.
                 Thread.sleep(100);
                 return Map.of("reply", Map.of("status", "answered"));
@@ -104,8 +139,11 @@ class SessionMessageRelayConcurrencyMySqlIT {
                     call.getArgument(1), operation.get("commandId"));
             return Map.of();
         });
-        return new SessionMessageRelay(new JdbcSessionMessageRelayStore(jdbc), new JdbcChildResultRelayStore(jdbc),
-                harness, new ObjectMapper(), pool, System::currentTimeMillis);
+        var relay = new SessionMessageRelay(new JdbcSessionMessageRelayStore(jdbc),
+                new JdbcChildResultRelayStore(jdbc), harness, new ObjectMapper(), pool,
+                System::currentTimeMillis, 100);
+        relays.add(relay);
+        return relay;
     }
 
     private void session(String session, String parent) {

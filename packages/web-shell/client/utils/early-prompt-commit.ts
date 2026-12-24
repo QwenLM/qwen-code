@@ -46,6 +46,7 @@ export function createEarlyPromptCommit(params: {
   getCurrentSessionId: () => string | undefined;
   getCurrentSourceVersion: () => number;
   getAllocatedSessionId: () => string | undefined;
+  onRestored?: () => void;
 }): EarlyPromptCommit {
   const trimmed = params.text.trimStart();
   const committed =
@@ -84,6 +85,7 @@ export function createEarlyPromptCommit(params: {
     if (params.images?.length) editor.restoreImages?.(params.images);
     if (params.files?.length) editor.restoreFiles?.(params.files);
     if (annotations?.length) editor.restoreInputAnnotations?.(annotations);
+    params.onRestored?.();
   };
   return {
     committed,

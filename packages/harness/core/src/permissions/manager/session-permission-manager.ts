@@ -27,7 +27,10 @@ import {
   type ToolCheckContext,
   type ToolCheckResult,
 } from './decision/index.js';
-import type { ConfigSnapshot } from './decision/config-snapshot.js';
+import {
+  captureDirectoryTargets,
+  type ConfigSnapshot,
+} from './decision/config-snapshot.js';
 import type { ToolPermissionChecker } from './decision/types/tool-check.js';
 import type {
   HostToolChecker,
@@ -90,6 +93,7 @@ export class SessionPermissionManager {
   private permissionMode: PermissionMode;
   private rules: PermissionRules;
   private additionalDirectories: string[];
+  private directoryTargets: ConfigSnapshot['directoryTargets'];
   private readonly toolNameAliases: Record<string, string>;
   private toolCheckVersion = 0;
   private askHandler: AskHandler<ToolPermissionReason> | undefined;
@@ -134,6 +138,10 @@ export class SessionPermissionManager {
     this.permissionMode = options.initialMode;
     this.rules = options.rules;
     this.additionalDirectories = [...options.directories.additional];
+    this.directoryTargets = captureDirectoryTargets(
+      options.getWorkingDir(),
+      this.additionalDirectories,
+    );
     this.toolNameAliases = { ...(options.toolNameAliases ?? {}) };
     if (options.askHandler) {
       const handler = options.askHandler;
@@ -296,10 +304,11 @@ export class SessionPermissionManager {
     const manager = this.sessionMcpManager;
     const create = this.options.createMcpToolChecker;
     if (!manager || !create) return;
+    const tools =
+      manager.getDirectPermissionMcpTools?.() ??
+      manager.getInjectedMcpTools().tools;
     const wanted = new Map(
-      manager
-        .getInjectedMcpTools()
-        .tools.map((entry) => [entry.qualifiedName, entry]),
+      tools.map((entry) => [entry.qualifiedName, entry]),
     );
     let changed = false;
     for (const name of [...this.mcpToolCheckers.keys()]) {
@@ -328,6 +337,11 @@ export class SessionPermissionManager {
   setAdditionalDirectories(dirs: string[]): void {
     if (dirs === this.additionalDirectories) return;
     this.additionalDirectories = dirs;
+    this.directoryTargets = captureDirectoryTargets(
+      this.options.getWorkingDir(),
+      dirs,
+      this.directoryTargets,
+    );
     this.notifyChecks();
   }
 
@@ -463,11 +477,18 @@ export class SessionPermissionManager {
   }
 
   private getSnapshot(): ConfigSnapshot {
+    const cwd = this.options.getWorkingDir();
+    this.directoryTargets = captureDirectoryTargets(
+      cwd,
+      this.additionalDirectories,
+      this.directoryTargets,
+    );
     return {
       permissionMode: this.permissionMode,
       rules: this.rules,
-      cwd: this.options.getWorkingDir(),
+      cwd,
       additionalDirectories: this.additionalDirectories,
+      directoryTargets: this.directoryTargets,
       toolCheckVersion: this.toolCheckVersion,
     };
   }
