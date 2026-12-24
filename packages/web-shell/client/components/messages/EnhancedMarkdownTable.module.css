@@ -1181,19 +1181,22 @@ tr:hover .frozenCell.selectedCell {
 
   @container table-toolbar (max-width: 500px) {
     /* A focused field must survive the collapse: hiding it would drop focus to
-       <body>. `:has()` is inside the Web Shell browser floor (see App.module.css). */
-    .tableSearch:not(.tableSearchExpanded):not(
-        :has(.tableSearchField:focus-within)
-      )
-      .tableSearchToggle {
+       <body>. Use positive-override cascade rather than `:not(:has(...))` to
+       avoid Blink negated-:has() ancestor invalidation across the tree. */
+    .tableSearch:not(.tableSearchExpanded) .tableSearchToggle {
       display: inline-flex;
     }
 
-    .tableSearch:not(.tableSearchExpanded):not(
-        :has(.tableSearchField:focus-within)
-      )
-      .tableSearchField {
+    .tableSearch:not(.tableSearchExpanded) .tableSearchField {
       display: none;
+    }
+
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchToggle {
+      display: none;
+    }
+
+    .tableSearch:has(.tableSearchField:focus-within) .tableSearchField {
+      display: inline-flex;
     }
 
     .tableSearchExpanded .tableSearchField,

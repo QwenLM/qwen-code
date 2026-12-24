@@ -1707,6 +1707,64 @@ describe('createPromptLedgerSink', () => {
     ]);
   });
 
+  it('appends side entries without exposing them as prompt ledger records', async () => {
+    const fixture = makeFixture();
+    const sink = createPromptLedgerSink(
+      fixture.workspaceDir,
+      fixture.runtimeBaseDir,
+    );
+    sink.appendSync(fixture.sessionId, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    });
+    sink.appendEntrySync?.(fixture.sessionId, {
+      v: 1,
+      kind: 'awaiting_user_input',
+      promptId: 'p1',
+      pending: true,
+      at: 2,
+    });
+    sink.appendEntrySync?.(fixture.sessionId, {
+      v: 1,
+      kind: 'auto_continue_attempt',
+      promptId: 'p1',
+      cause: 'in_flight',
+      attempt: 1,
+      at: 3,
+    });
+    sink.appendEntrySync?.(fixture.sessionId, {
+      v: 1,
+      kind: 'recovery_dismissed',
+      at: 4,
+    });
+    expect(await readPromptLedgerRecordsAsync(fixture.ledgerPath)).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
+    ]);
+    expect(
+      await promptLedger.readPromptLedgerEntriesAsync(fixture.ledgerPath),
+    ).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
+      {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: 'p1',
+        pending: true,
+        at: 2,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: 1,
+        at: 3,
+      },
+      { v: 1, kind: 'recovery_dismissed', at: 4 },
+    ]);
+  });
+
   it('reads the transcript tail uuid through the same path layout', () => {
     const fixture = makeFixture();
     const sink = createPromptLedgerSink(

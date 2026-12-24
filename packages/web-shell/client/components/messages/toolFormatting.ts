@@ -78,6 +78,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   record_source: 'RecordSource',
   report_findings: 'ReportFindings',
   web_search: 'WebSearch',
+  video_gen: 'VideoGen',
   image_gen: 'ImageGen',
   omni_downsample_image: 'DownsampleImage',
   omni_downscale_video: 'DownscaleVideo',

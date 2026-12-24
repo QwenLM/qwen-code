@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **Status**: accepted in #15343. The headless (PR 1, #15369), ACP (PR 2, #15509–#16190), Ink TUI (PR 3, #16206–#16704) and OpenTUI (PR 4, #16743–#16820) migrations are merged; each surface's default flip follows the ladder in [Migration](#migration), and headless is the first. PR 5 (AgentCore) is in progress: 5a (#16880), 5b (#17035) and 5c (#17059) are merged. The remaining steps are tracked in #17045; the work it leaves out is carried by its follow-up #17284. PR 6a (speculation's model round, #17029) is merged, and PR 6b recorded speculation's decision to keep its own tool step (#17324), and speculation's model round runs on the shared loop (PR 6c), as does the Hosted Harness's, and both have removed their current rounds. Headless, AgentCore, the Ink TUI, OpenTUI and ACP have removed their current loops (step 5). Block K then removed what the kernel replaced: the shared loop's procedural path, the `experimental.unifiedAgentLoop` and `experimental.eventBusAgentLoop` settings with their environment variables, and the loop-path markers. Headless, ACP, both TUIs and AgentCore now run only on the event-bus kernel; speculation and the Hosted Harness send their model round through the shared loop.
+- **Status**: accepted in #15343. The headless (PR 1, #15369), ACP (PR 2, #15509–#16190), Ink TUI (PR 3, #16206–#16704) and OpenTUI (PR 4, #16743–#16820) migrations are merged; each surface's default flip follows the ladder in [Migration](#migration), and headless is the first. PR 5 (AgentCore) is in progress: 5a (#16880), 5b (#17035) and 5c (#17059) are merged. The remaining steps are tracked in #17045; the work it leaves out is carried by its follow-up #17284. PR 6a (speculation's model round, #17029) is merged, and PR 6b recorded speculation's decision to keep its own tool step (#17324), and speculation's model round runs on the shared loop (PR 6c), as does the Hosted Harness's, and both have removed their current rounds. Headless, AgentCore, the Ink TUI, OpenTUI and ACP have removed their current loops (step 5). Block K then removed what the kernel replaced: the shared loop's procedural path, the `experimental.unifiedAgentLoop` and `experimental.eventBusAgentLoop` settings with their environment variables, and the loop-path markers. Headless, ACP, both TUIs and AgentCore now run only on the event-bus kernel; speculation and the Hosted Harness send their model round through the shared loop. The Todo Stop Guard, which this document describes as ACP's stop policy, was removed afterwards: ACP still passes one policy, but it never continues the turn; it reports the response's usage and lets a prompt keep the input it took.
 - **Date**: 2026-10-23, against upstream `779a4d5d0d`.
 - **Related**:
   - tracking issue #15327, #17045 for the remaining steps, the rollout and the capability ledger, and its follow-up #17284 for the work it leaves out;
@@ -200,7 +200,7 @@ So the client's chain takes ordered surface stop policies (`SendMessageOptions.s
 - a policy returns the request to continue with, and the chain sends it as it sends a Stop-hook continuation (`Hook`, under the turn's prompt id, with its own tool budget), or returns nothing and the next policy is asked;
 - when the Stop hook's blocking cap ends the turn, the policies are told (`onStopHookCap`) and not asked.
 
-ACP passes one policy, the Todo Stop Guard. The current turn's background results and input queued mid-turn are no longer continued at a stop point: ACP takes them at a tool boundary as before, and otherwise they start the next turn, a background-notification turn or the host's next prompt. The other surfaces pass no policy and do not change.
+ACP passes one policy, the Todo Stop Guard. The current turn's background results and input queued mid-turn are no longer continued at a stop point: ACP takes them at a tool boundary as before, and otherwise they start the next turn, a background-notification turn or the host's next prompt. The other surfaces pass no policy and do not change. The Todo Stop Guard was later removed; the policy ACP still passes never continues the turn.
 
 ### The setting
 
@@ -297,7 +297,7 @@ The core changes of this step are additive:
 
 ### ACP's stop point on the client's chain (PR 2c-1)
 
-PR 2c-1 moves the stop point of the turns PR 2a moved onto the client's chain. ACP keeps its Stop loop only for the turns that have not moved.
+PR 2c-1 moves the stop point of the turns PR 2a moved onto the client's chain. ACP keeps its Stop loop only for the turns that have not moved. The Todo Stop Guard this section describes was later removed.
 
 | ACP's Stop loop today                                                                                            | With the setting on                                                                                                                                                                           |
 | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -349,7 +349,7 @@ Every round of the turn, its tool-result requests and continuations included, ca
 
 The model has started once the round's request reached history, read from the chat's push count; a runtime continuation is marked delivered then, before the client can finish the turn.
 
-Input a round took as its response finished is answered within the turn, as today. So when the Todo Stop Guard gives way to such input, ACP ends the round's signal instead of letting the client finish the Goal turn, and the next round answers the input under the same permit. Once the Stop hook's cap has paused the Goal, a round that still answers input taken then runs outside the Goal.
+Input a round took as its response finished is answered within the turn, as today. So when the Todo Stop Guard gives way to such input, ACP ends the round's signal instead of letting the client finish the Goal turn, and the next round answers the input under the same permit. Once the Stop hook's cap has paused the Goal, a round that still answers input taken then runs outside the Goal. The Todo Stop Guard was later removed; the policy ACP still passes gives way to such input in its place.
 
 The core changes of this step: `userTurnRecordedByHost` also covers a `Goal` round, whose message the host recorded, and a stop policy's continuation keeps the Goal fields of its send, so it runs under the same permit.
 
@@ -364,7 +364,7 @@ The prompt loop's shared round becomes a method that the three loops share. The 
 | cron                    | a `Cron` round; the client resets the turn's memory state, adds its system and todo reminders and recalls memory, as for the other surfaces; ACP records the prompt once its request reached history, as today |
 | background notification | a `Notification` round; ACP records the notification and adds its system and todo reminders, as today, and shows each response as one background message once it ended                                         |
 
-Both kinds of turn run the Todo Stop Guard as their stop policy, after the Stop hook. Queued input does not cut their responses short, as today, and is taken at a tool boundary; it no longer continues a notification turn at its stop point, but starts the next turn, as on a prompt since PR 2c-1. A cron turn keeps ACP's interaction span; a notification turn, which has none on ACP's side, gets the client's.
+Both kinds of turn run the Todo Stop Guard as their stop policy, after the Stop hook. Queued input does not cut their responses short, as today, and is taken at a tool boundary; it no longer continues a notification turn at its stop point, but starts the next turn, as on a prompt since PR 2c-1. A cron turn keeps ACP's interaction span; a notification turn, which has none on ACP's side, gets the client's. The Todo Stop Guard was later removed; both kinds of turn keep a stop policy that never continues them.
 
 The core change of this step: `userTurnRecordedByHost` also covers a `Cron` and a `Notification` send, whose prompt or notification the host records.
 
@@ -683,7 +683,7 @@ From PR 5c each subagent scenario also runs with `experimental.eventBusAgentLoop
 - a model error;
 - a UserPromptSubmit hook that blocks;
 - a Stop hook that blocks once, and one that blocks up to the cap;
-- the Todo Stop Guard continuing past unfinished todos until its attempts are spent;
+- the Todo Stop Guard continuing past unfinished todos until its attempts are spent (removed with the guard);
 - a Goal whose first continuation stops on its own and whose second proposes it complete, which the verifier accepts;
 - a background shell whose result arrives after the prompt ended and starts a notification turn.
 

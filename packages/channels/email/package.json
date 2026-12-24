@@ -23,7 +23,7 @@
   "dependencies": {
     "@qwen-code/channel-base": "0.31.0",
     "imapflow": "^1.7.8",
-    "mailparser": "^3.9.28",
+    "mailparser": "3.9.28",
     "nodemailer": "^10.0.10",
     "proper-lockfile": "^4.1.2",
     "html-to-text": "^10.0.1"

@@ -8,6 +8,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
   {
     cases: ['Cases', '任务', '任務', 'Задачи', 'المهام', 'ケース'],
     settings: ['Settings', '设置', '設定', 'Настройки', 'الإعدادات', '設定'],
+    learning: [
+      'Learning',
+      '行为学习',
+      '行為學習',
+      'Обучение',
+      'التعلّم',
+      '学習',
+    ],
     manual: ['Manual', '手动', '手動', 'Вручную', 'يدوي', '手動'],
     events: [
       'Raw events',

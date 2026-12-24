@@ -81,16 +81,20 @@ export class WorkspaceSessionHistory {
   private async requireCapability(
     capability: string,
     options: DaemonSessionBundleOptions,
+    filesCapability: string,
   ) {
     options.signal?.throwIfAborted();
-    if (options.includeArtifacts !== false) {
-      throw new Error(
-        'Only session history is supported. Set includeArtifacts to false.',
-      );
-    }
+    if (typeof options.includeArtifacts !== 'boolean')
+      throw new Error('Set includeArtifacts to true or false.');
     const { features, workspaces } =
       await this.client.sessionHistoryCapabilities(options.signal);
     options.signal?.throwIfAborted();
+    if (options.includeArtifacts && !features.includes(filesCapability)) {
+      throw new DaemonCapabilityMissingError(
+        filesCapability,
+        'unsupported session file transfer',
+      );
+    }
     if (!features.includes(capability)) {
       throw new DaemonCapabilityMissingError(
         capability,
@@ -115,17 +119,22 @@ export class WorkspaceSessionHistory {
     if (!sessionId || sessionId === '.' || sessionId === '..') {
       throw new Error('Expected a session ID');
     }
-    await this.requireCapability('workspace_session_bundle_export_v1', options);
+    await this.requireCapability(
+      'workspace_session_bundle_export_v1',
+      options,
+      'workspace_session_bundle_export_files_v1',
+    );
     const { workspaceGeneration, signal } = options;
     const query = new URLSearchParams({
       workspaceGeneration,
-      includeArtifacts: 'false',
+      includeArtifacts: String(options.includeArtifacts),
     });
     return this.client.workspaceSessionRequest(
       this.workspaceSelector,
       `/session/${encodeURIComponent(sessionId)}/bundle?${query}`,
       { headers: { Accept: 'application/zip' }, signal },
-      (response) => readSessionBundle(response, sessionId),
+      (response) =>
+        readSessionBundle(response, sessionId, options.includeArtifacts),
     );
   }
 
@@ -134,7 +143,11 @@ export class WorkspaceSessionHistory {
     items: readonly DaemonSessionImportItem[],
     options: DaemonSessionImportOptions,
   ): Promise<DaemonSessionImportResult[]> {
-    await this.requireCapability('workspace_session_import_v1', options);
+    await this.requireCapability(
+      'workspace_session_import_v1',
+      options,
+      'workspace_session_import_files_v1',
+    );
     const results: DaemonSessionImportResult[] = [];
     for (const item of items) {
       options.signal?.throwIfAborted();
@@ -145,7 +158,12 @@ export class WorkspaceSessionHistory {
 
   private async importSession(
     { file, operationId }: DaemonSessionImportItem,
-    { workspaceGeneration, idPolicy, signal }: DaemonSessionImportOptions,
+    {
+      workspaceGeneration,
+      idPolicy,
+      includeArtifacts,
+      signal,
+    }: DaemonSessionImportOptions,
   ): Promise<DaemonSessionImportResult> {
     if (!isOperationId(operationId)) {
       return {
@@ -163,7 +181,7 @@ export class WorkspaceSessionHistory {
       JSON.stringify({
         workspaceGeneration,
         idPolicy,
-        includeArtifacts: false,
+        includeArtifacts,
       }),
     );
     body.set('file', file, file.name);

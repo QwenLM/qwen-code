@@ -81,7 +81,7 @@
 ### 处理
 
 1. **认证。** 以常数时间比较 bearer token 与 `qwen.managed-agent.harness.token`。要求 `capabilityDigest` 等于 `qwen.managed-agent.harness.capability-digest`，`features` 包含 `work-pull/1` 以及本 Java 实例对任何 Harness 都要求的特性。用现有的标识符规则校验 `instanceId` 和 `bootId`。否则回答 403 `harness_work_poller_refused`。不查成员表；唯一的例外是过渡规则：停留在 P1.1 的 poller 只能以已配置成员的身份认领（§9）。当本 Java 实例开启了上报，且 poller 声明了 `holder-channel/1` 和 `event-ingest/1` 并发送了 `capabilities` 时，它是持有者通道 poller；只有提供 `events/push` 的 Harness 才会发送这些。过渡规则不适用于这样的 poller。
-2. **请求。** 向声明了 `holder-channel/1` 的 poller 下发本实例和 boot 在当前 epoch 所持有 Session 的待处理请求项（§7）。它们不计入 `freeSlots`。一次 poll 回复最多携带 32 个请求项、16 MiB 请求体，请求体以 base64 编码传输；其余请求项保持 `PENDING`，留给紧接着的下一次 poll。如果某次 poll 在一次尝试正在下发时结束（被同一进程更新的 poll 取代，或等待时间已到），该次尝试取出的请求项回到 `PENDING`，因为没有任何回复带走它们。
+2. **请求。** 向声明了 `holder-channel/1` 的 poller 下发本实例和 boot 在当前 epoch 所持有 Session 的待处理请求项（§7）。它们不计入 `freeSlots`。一次 poll 回复最多携带 100 个请求项、16 MiB 请求体，请求体以 base64 编码传输；其余请求项保持 `PENDING`，留给紧接着的下一次 poll。如果某次 poll 在一次尝试正在下发时结束（被同一进程更新的 poll 取代，或等待时间已到），该次尝试取出的请求项回到 `PENDING`，因为没有任何回复带走它们。
 3. **重新提供。** 返回所有 placement 为 `ACTIVE`、属于本实例和 boot、且预留未被消费也未过期的 Session。epoch、token 和截止时间保持不变。它们计入 `freeSlots`。
 4. **认领。** 按需求从早到晚读取候选：`harness_claim_requested_at IS NOT NULL` 且没有有效预留。对每个候选执行认领事务（§5）。是否可接管完全由 takeover CAS 按现有规则判断：带回执的已释放 placement，或 writer 租约已过期且 activation 已知。遇到拒绝（`harness_owner_still_live`、`harness_placement_changed`、`harness_placement_not_admitted`）则跳过该候选。每个 Java 实例同一时间只有一个 poll 执行此步骤；无法在有界等待内获取租户守卫的生命周期认领（`tenant_guard_contended`）同样会被跳过（[2026-12-04 修订](2026-12-04-hosted-harness-claim-admission.zh-CN.md)）。只有 poll 的第一次检查、或在 poll 到达后 2 s 内开始的检查才会预留认领；较旧的 poll 遇到自己能服务的候选时，收到不含 claim 的应答，其进程随即再次轮询，并在新鲜的 poll 上完成认领（[2026-12-14 修订](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)）。候选按租户排名次，每个 Java 实例优先为最久没被服务的租户认领（[2026-12-22 修订](2026-12-22-managed-tenant-claim-rotation.zh-CN.md)）。
 5. **构造内容。** 对每个认领，构造成员连接器为 `recoverForWake` 会发送的被动 load 请求，所用 pool call 携带新的 placement 及其 writer token；构造后返回而不发送。对于不是已配置成员的持有者通道 poller，由认领者自己的通道客户端用其 poll 中的能力构造。
@@ -162,7 +162,7 @@
 
 预留在获取 writer 之前就过期的认领不会再等第二次。在 P1.1 中，认领者的 placement 是 `ACTIVE`，不在闸门范围内。在 P1.2 中，需求早于认领，因此已经超过兜底时长。无论哪种情况，发现认领者不可达的推送路径都会立即接管，所走的正是放行 poller 的同一个 CAS（§5）。预留有效期间，这次接管以 `harness_owner_still_live` 被拒绝，而 `HarnessCoordinator` 已经把它当作池等待。
 
-`harness_placement_released` 现在就会在 owner 于选择与调用之间释放时到达调用方。`HarnessCoordinator` 把它当作不扣重试预算的池等待；`WakeRecovery` 在认领候选时已把 `wake_retry_at` 推后 30 秒。实现时需确认 `ActionResponseCoordinator`、消息、子结果和 channel relay 以及自动化扫描器都会重试它而不进入终态，并在不满足的地方补上。
+`harness_placement_released` 现在就会在 owner 于选择与调用之间释放时到达调用方。`HarnessCoordinator` 把它当作不扣重试预算的池等待；`WakeRecovery` 在认领候选时已把 `wake_retry_at` 推后 30 秒。实现时需确认 `ActionResponseCoordinator`、消息、子结果和 channel relay 以及自动化扫描器都会重试它而不进入终态，并在不满足的地方补上。Action 应答与 Turn 一样，在同一次投递尝试内继续等待，直到有 poller 认领该 Session 或该 Action 到期。
 
 认领之后，各推送路径的下一次尝试会看到属于认领者的 `ACTIVE` placement。推送放置的 owner 像现在一样经 HTTP 调用。pull-held 的 owner 经持有者通道调用（§7）。认领者自己的 load 尚未结束时到达的调用，会在同一套 attachment 规则（#17521）下收敛到同一个驻留实例；正是这套规则让现在的决定投递 load 与派发 load 收敛。
 

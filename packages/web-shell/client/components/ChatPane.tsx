@@ -3251,6 +3251,7 @@ export function ChatPane({
                         onShellModeChange: setComposerShellMode,
                         onImageIngestionNotice,
                         onImagePreview: handleImagePreview,
+                        draftImagePreviewInComposer: true,
                         onAttachmentPreview: handleAttachmentPreview,
                         placeholderText: t('splitView.composerPlaceholder'),
                       }}
