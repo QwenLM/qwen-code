@@ -98,14 +98,19 @@ async function runRuntimeWorker(args: string[]): Promise<void> {
   const { runManagedRuntimeAttestationWorker } = await import(
     './managed-runtime-attestation-worker.js'
   );
+  const runtimeOptions = options.passthroughEnv
+    ? { passthroughEnv: options.passthroughEnv }
+    : undefined;
   if (options.standby) {
     await runManagedRuntimeAttestationWorker(undefined, undefined, {
       standby: true,
+      ...runtimeOptions,
     });
   } else {
     await runManagedRuntimeAttestationWorker(
       options.bootPath,
       options.containerPort,
+      runtimeOptions,
     );
   }
 }

@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SettingsContext } from './SettingsContext.js';
 import type React from 'react';
 import { Component, type ReactNode, act } from 'react';
 import { renderHook, render } from '../../test-utils/render.js';
@@ -27,7 +28,7 @@ import {
   type Config,
   type Model,
 } from '@qwen-code/core';
-import { SettingsContext, useSettingsStore } from './SettingsContext.js';
+import { useSettingsStore } from './SettingsContext.js';
 
 import {
   SettingScope,

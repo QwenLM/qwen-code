@@ -17,11 +17,8 @@ import {
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import { formatEffortChangeMessage } from './effort-utils.js';
-import {
-  getReasoningEffortsForConfig,
-  getReasoningEffortForDisplay,
-} from '../../acp-integration/model-configuration.js';
+import { formatEffortChangeMessage, getEffortDisplay } from './effort-utils.js';
+import { getReasoningEffortsForConfig } from '../../acp-integration/model-configuration.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 
 const TIER_LIST = REASONING_EFFORT_TIERS.join(', ');
@@ -64,18 +61,36 @@ export const effortCommand: SlashCommand = {
 
     const availableTierList = availableTiers.join(', ');
 
+    const {
+      currentEffort: current,
+      effortNote,
+      pinned,
+    } = getEffortDisplay(config);
+    if (pinned) {
+      const hint = t(
+        'Remove the reasoning override in extra_body or samplingParams before selecting an effort.',
+      );
+      return {
+        type: 'message',
+        messageType: args ? 'error' : 'info',
+        content: args ? hint : [effortNote, hint].join('\n'),
+      };
+    }
     // No argument: open the interactive picker, or (non-interactive/ACP) report
     // the current tier and the available options.
     if (!args) {
       if (context.executionMode === 'interactive') {
         return { type: 'dialog', dialog: 'effort' };
       }
-      const current = getReasoningEffortForDisplay(config);
       return {
         type: 'message',
         messageType: 'info',
-        content:
-          current && availableTiers.includes(current)
+        content: effortNote
+          ? [
+              effortNote,
+              t('Available: {{tiers}}', { tiers: availableTierList }),
+            ].join('\n')
+          : current
             ? t(
                 'Current reasoning effort: {{current}}\nAvailable: {{tiers}}\nUse "/effort <tier>" to change it.',
                 { current, tiers: availableTierList },

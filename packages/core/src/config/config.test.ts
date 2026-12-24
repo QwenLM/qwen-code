@@ -1370,6 +1370,10 @@ describe('Server Config (config.ts)', () => {
 
     it('copies the fresh primary directory in memory without changing scene or API routes', async () => {
       const source = await subscriptionConfig();
+      const thinkingStrength = [
+        { level: 'low' as const, budget_tokens: 1024 },
+        { level: 'high' as const, budget_tokens: 3456 },
+      ];
       vi.mocked(
         QwenSubscriptionSession.prototype.getModels,
       ).mockResolvedValueOnce({
@@ -1379,7 +1383,8 @@ describe('Server Config (config.ts)', () => {
             id: 'qwen3.8-max',
             contextWindowSize: 123456,
             modalities: { image: true },
-            thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+            thinkingStrength,
+            defaultEffort: 'high',
           },
         ],
         cached: false,
@@ -1406,7 +1411,8 @@ describe('Server Config (config.ts)', () => {
           contextWindowSize: 123456,
           modalities: { image: true },
         },
-        thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+        thinkingStrength,
+        capabilities: { reasoning: { defaultEffort: 'high' } },
       });
       expect(
         target
