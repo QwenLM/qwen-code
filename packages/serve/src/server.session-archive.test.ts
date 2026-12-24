@@ -84,6 +84,22 @@ describe('createServeApp', () => {
       });
     });
 
+    it.each([
+      'requireIdle=true&requireIdle=true',
+      'requireIdle=yes',
+      'requireIdle=',
+    ])('rejects malformed requireIdle (%s) without closing', async (query) => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .delete(`/session/session-A?${query}`)
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send();
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid_request');
+      expect(bridge.closeCalls).toEqual([]);
+    });
+
     it('404 on unknown session', async () => {
       const bridge = fakeBridge({
         closeImpl: async (sessionId) => {

@@ -167,6 +167,7 @@ describe('acpRouteTable – matchRoute', () => {
 
   it('DELETE /session/:id carries requireIdle when requested', () => {
     const result = matchRoute('/session/s2', 'DELETE')!;
+    expect(result.mapping.responseStatus).toBe(204);
     expect(
       result.mapping.extractParams(
         result.segments,

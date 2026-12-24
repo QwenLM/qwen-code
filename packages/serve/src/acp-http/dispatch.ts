@@ -1206,6 +1206,12 @@ export function toRpcError(err: unknown): {
           field: (err as { field?: unknown }).field,
         },
       };
+    case 'SessionBusyError':
+      return {
+        code: RPC.INTERNAL_ERROR,
+        message: errMsg(err),
+        data: { errorKind: 'session_busy', httpStatus: 409 },
+      };
     case 'SessionNotFoundError':
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
@@ -2921,6 +2927,7 @@ export class AcpDispatcher {
 
         case 'session/close': {
           const sessionId = String(params['sessionId'] ?? '');
+          const requireIdle = this.parseRequireIdle(params);
           if (!this.requireOwned(conn, sessionId, id)) return;
           if (this.rejectActiveLiveSessionMutation(conn, id, [sessionId])) {
             return;
@@ -2946,9 +2953,7 @@ export class AcpDispatcher {
               this.sessionCtx(conn, sessionId, loopback),
               {
                 cancelReason: 'user',
-                ...(params['requireIdle'] === true
-                  ? { requireIdle: true }
-                  : {}),
+                ...(requireIdle ? { requireIdle: true } : {}),
               },
             );
           };

@@ -7720,7 +7720,18 @@ export function registerSessionRoutes(
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
-    const requireIdle = req.query['requireIdle'] === 'true';
+    const rawRequireIdle = req.query['requireIdle'];
+    let requireIdle = false;
+    if (rawRequireIdle !== undefined) {
+      if (rawRequireIdle !== 'true' && rawRequireIdle !== 'false') {
+        res.status(400).json({
+          error: '`requireIdle` must be true or false',
+          code: 'invalid_request',
+        });
+        return;
+      }
+      requireIdle = rawRequireIdle === 'true';
+    }
     try {
       const owner = await resolveOwnerSessionRuntime(
         sessionId,

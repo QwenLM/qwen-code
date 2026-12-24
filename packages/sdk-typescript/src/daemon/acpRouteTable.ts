@@ -186,6 +186,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
         sessionId: segs[0],
         ...(query?.get('requireIdle') === 'true' ? { requireIdle: true } : {}),
       }),
+      responseStatus: 204,
     },
   },
   // POST /session/:id/load → session/load

@@ -8468,8 +8468,18 @@ export class DaemonClient {
     clientId?: string,
     options?: { requireIdle?: boolean },
   ): Promise<void> {
+    const requireIdle = options?.requireIdle === true;
+    if (requireIdle) {
+      const caps = await this.capabilities();
+      if (caps.sessionCloseRequireIdle !== true) {
+        throw new DaemonCapabilityMissingError(
+          'sessionCloseRequireIdle',
+          'daemon cannot guarantee idle-only session close; omit requireIdle to force close',
+        );
+      }
+    }
     return await this.fetchWithTimeout(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}${options?.requireIdle ? '?requireIdle=true' : ''}`,
+      `${this.baseUrl}/session/${urlEncode(sessionId)}${requireIdle ? '?requireIdle=true' : ''}`,
       {
         method: 'DELETE',
         headers: this.headers({}, clientId),
