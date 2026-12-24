@@ -222,14 +222,9 @@ export type {
 } from './tools/shell.js';
 export type { SkillTool, SkillParams } from './tools/skill.js';
 export {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-  type TurnSkillSnapshotLease,
-} from './skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from './extension/turn-resource-work.js';
 export type { AgentTool, AgentParams } from './tools/agent/agent.js';
 export { FORK_SUBAGENT_TYPE } from './tools/agent/fork-subagent.js';
 export type {
@@ -569,6 +564,7 @@ export * from './services/worktreeSessionService.js';
 export * from './services/worktree-snapshot-service.js';
 export * from './services/session-pr-service.js';
 export * from './services/session-goal-sidecar.js';
+export * from './services/session-followup-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,

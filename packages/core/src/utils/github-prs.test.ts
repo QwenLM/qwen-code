@@ -1950,7 +1950,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
         '--repo',
         'o/r',
       ],
@@ -1995,7 +1995,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
       ],
     );
     const result = await fetchGitHubPullRequestFiles(repo, 7);
@@ -2017,7 +2017,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'other/repo',
     ]);
@@ -2037,7 +2037,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp/other/repo',
     ]);
@@ -2057,7 +2057,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp:8443/other/repo',
     ]);
@@ -3357,6 +3357,13 @@ describe('GitHub PR comment activity', () => {
         createdAt: '2026-12-01T08:00:00Z',
         author: 'octocat',
       },
+      recentComments: [
+        {
+          id: 'conversation',
+          createdAt: '2026-12-01T08:00:00Z',
+          author: 'octocat',
+        },
+      ],
     });
     const args = mockExecFile.mock.calls[0]?.[1] as string[];
     const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
@@ -3437,6 +3444,7 @@ describe('GitHub PR comment activity', () => {
       ),
     ).toEqual({
       latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+      recentComments: [{ id: 'good', createdAt: '2026-12-01T09:00:00Z' }],
     });
   });
 
@@ -3599,6 +3607,7 @@ describe('GitHub PR comment activity', () => {
     });
     expect(parseGhPrCommentActivity(withThreads(resolved, true))).toEqual({
       unresolvedReviewThreads: 0,
+      unresolvedReviewThreadsTruncated: true,
       reviewThreadsHasPreviousPage: true,
     });
     expect(

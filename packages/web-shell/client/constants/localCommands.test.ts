@@ -12,6 +12,17 @@ const en = getTranslator('en');
 const ar = getTranslator('ar');
 
 describe('getLocalCommands', () => {
+  it('only offers /artifacts when the host supports the workspace library', () => {
+    expect(getLocalCommands(zh).some((c) => c.name === 'artifacts')).toBe(
+      false,
+    );
+    expect(getLocalCommands(zh, { artifactsAvailable: true })).toContainEqual({
+      name: 'artifacts',
+      description: zh('workspaceArtifactLibrary.description'),
+      source: 'builtin-command',
+    });
+  });
+
   it('adds subscription account commands only when available', () => {
     expect(
       getLocalCommands(en).some((command) => command.name === 'upgrade'),

@@ -51,6 +51,22 @@ export const RU_PART4: Record<
     'Сначала откройте другой чат, чтобы удалить текущую сессию без рабочей области',
   'sidebar.deleteConfirmDescription': (v) =>
     `Удалить «${v?.name ?? ''}»? Это действие нельзя отменить.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'Чистые управляемые worktree удаляются автоматически; worktree с незафиксированными изменениями остаются на диске.',
+  'sidebar.deleteConfirmIncludeChildren': (v) =>
+    `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессию', 'подсессии', 'подсессий')}`,
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+    `Также удалить ${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'невыбранную подсессию', 'невыбранные подсессии', 'невыбранных подсессий')}`,
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'Также удалить подсессии (поиск не завершён)',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+    `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'подсессия всё ещё активна', 'подсессии всё ещё активны', 'подсессий всё ещё активны')}. После удаления этой сессии работа продолжится, но вернуть результаты не удастся.`,
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+    `${v?.count ?? 0}${v?.atLeast ? '+' : ''} ${ruPlural(v?.count, 'активная или защищённая подсессия будет пропущена', 'активные или защищённые подсессии будут пропущены', 'активных или защищённых подсессий будут пропущены')}.`,
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    'Включает открытую сейчас подсессию; после удаления она будет закрыта.',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `Родительская сессия удалена; пропущено ${v?.count ?? 0} ${ruPlural(v?.count, 'активная или защищённая подсессия', 'активные или защищённые подсессии', 'активных или защищённых подсессий')}.`,
   'sidebar.clients': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'клиент', 'клиента', 'клиентов')}`,
   'sidebar.running': 'Выполняется',
@@ -140,6 +156,12 @@ export const RU_PART4: Record<
   'queue.cleared': 'Очередь очищена.',
   'queue.deleteTip': 'Убрать из очереди',
   'queue.editTip': 'Убрать из очереди и изменить снова',
+  'queue.shellEdit': 'Изменить команду оболочки',
+  'queue.shellEditTip': 'Убрать из очереди и вставить в поле ввода',
+  'queue.shellDelete': 'Удалить команду оболочки',
+  'queue.shellDeleteTip': 'Удалить эту команду оболочки из очереди',
+  'shellHistory.quickLabel': 'Недавние команды оболочки',
+  'shellHistory.quickHint': 'Нажмите, чтобы вставить в поле ввода для правки',
   'queue.submitting': 'Отправка...',
   'queue.midTurnQueued': 'В очереди...',
   'queue.serverQueued': 'В очереди на сервере...',
@@ -420,7 +442,8 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
+  'language.invalid':
+    'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar, ja',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
   'language.outputBusy':
@@ -430,7 +453,7 @@ export const RU_PART4: Record<
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar|ja] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':
@@ -441,11 +464,12 @@ export const RU_PART4: Record<
     'Пока нет рабочей области, для которой можно показать запросы на слияние.',
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
-  'prCommand.usage': 'Использование: /pr <номер | url>',
+  'prCommand.usage':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
   'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'prCommand.resolveFailed': (v) =>
     `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
   'prCommand.ghUnavailable':
@@ -457,6 +481,18 @@ export const RU_PART4: Record<
   'prCommand.bindFailed': (v) => `Не удалось привязать PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbound': (v) =>
+    `PR #${v?.number ?? ''} отвязан от этой сессии: ${v?.url ?? ''}`,
+  'prCommand.notBound': (v) =>
+    `PR #${v?.number ?? ''} не привязан к этой сессии.`,
+  'prCommand.urlMismatch': (v) =>
+    `PR #${v?.number ?? ''} привязан к другому URL в этой сессии: ${v?.url ?? ''}`,
+  'prCommand.unbindFailed': (v) =>
+    `Не удалось отвязать PR #${v?.number ?? ''}.`,
+  'prCommand.unbindFailedWithMessage': (v) =>
+    `Не удалось отвязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.unbindUnsupported':
+    'Этот демон не поддерживает отвязку запросов на слияние.',
   'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
   'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',
@@ -966,6 +1002,7 @@ export const RU_PART4: Record<
       'записей',
     )} ${v?.name ?? ''}${v?.failedReasons ? ` (ошибки: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Источник',
+  'mcp.source.bundled': 'Встроенный',
   'mcp.source.extension': 'Расширение',
   'mcp.source.project': 'Проектный MCP (.mcp.json)',
   'mcp.source.workspace': 'Настройки рабочей области',
@@ -978,6 +1015,7 @@ export const RU_PART4: Record<
   'mcp.status.needsApproval': 'Требуется подтверждение',
   'mcp.status.rejected': 'Отклонён',
   'mcp.status.connected': 'подключён',
+  'mcp.status.standby': 'в режиме ожидания',
   'mcp.status.connecting': 'подключение',
   'mcp.status.disconnected': 'отключён',
   'mcp.status.disconnectedTitle': 'Отключён',

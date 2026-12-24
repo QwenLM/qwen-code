@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { RETRY_STATUS_NOTIFICATION_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { redactSensitiveText } from '../../ui/utils/textUtils.js';
 
-export const RETRY_STATUS_NOTIFICATION_METHOD =
-  'qwen/notify/session/retry-status';
+export { RETRY_STATUS_NOTIFICATION_METHOD };
 
 export interface RetryInfoLike {
   attempt: number;
@@ -179,14 +179,6 @@ export class RetryStatusNotifier {
       event.type === 'tool_call_request' ||
       event.type === 'model_fallback'
     ) {
-      this.clear();
-    }
-  }
-
-  observeStreamEvent(event: { type: string; retryInfo?: RetryInfoLike }): void {
-    if (event.type === 'retry') {
-      this.onRetry(event.retryInfo);
-    } else if (event.type === 'model_fallback' || event.type === 'chunk') {
       this.clear();
     }
   }

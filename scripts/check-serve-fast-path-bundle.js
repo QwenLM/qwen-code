@@ -18,22 +18,22 @@ const SERVE_PRE_LISTEN_ROOTS = [
   {
     label: 'serve fast path entry',
     suffixes: [
-      'packages/cli/src/serve/fast-path.ts',
-      'packages/cli/dist/src/serve/fast-path.js',
+      'packages/serve/src/fast-path.ts',
+      'packages/serve/dist/fast-path.js',
     ],
   },
   {
     label: 'serve fast path settings',
     suffixes: [
-      'packages/cli/src/serve/fast-path-settings.ts',
-      'packages/cli/dist/src/serve/fast-path-settings.js',
+      'packages/serve/src/fast-path-settings.ts',
+      'packages/serve/dist/fast-path-settings.js',
     ],
   },
   {
     label: 'run qwen serve entry',
     suffixes: [
-      'packages/cli/src/serve/run-qwen-serve.ts',
-      'packages/cli/dist/src/serve/run-qwen-serve.js',
+      'packages/serve/src/run-qwen-serve.ts',
+      'packages/serve/dist/run-qwen-serve.js',
     ],
   },
 ];
@@ -88,8 +88,8 @@ const FORBIDDEN_SOURCE_INPUTS = [
   {
     label: 'Serve ACP compatibility shim',
     suffixes: [
-      'packages/cli/src/serve/acp-session-bridge.ts',
-      'packages/cli/dist/src/serve/acp-session-bridge.js',
+      'packages/serve/src/acp-session-bridge.ts',
+      'packages/serve/dist/acp-session-bridge.js',
     ],
   },
   {
@@ -97,10 +97,10 @@ const FORBIDDEN_SOURCE_INPUTS = [
     suffixes: [
       'packages/acp-bridge/src/bridge.ts',
       'packages/acp-bridge/dist/bridge.js',
-      'packages/acp-bridge/src/session-control-plane.ts',
-      'packages/acp-bridge/dist/session-control-plane.js',
-      'packages/acp-bridge/src/channel-harness.ts',
-      'packages/acp-bridge/dist/channel-harness.js',
+      'packages/acp-bridge/src/session/session-control-plane.ts',
+      'packages/acp-bridge/dist/session/session-control-plane.js',
+      'packages/acp-bridge/src/channel/channel-harness.ts',
+      'packages/acp-bridge/dist/channel/channel-harness.js',
     ],
   },
   {
@@ -113,22 +113,22 @@ const FORBIDDEN_SOURCE_INPUTS = [
   {
     label: 'ACP spawnChannel runtime',
     suffixes: [
-      'packages/acp-bridge/src/spawnChannel.ts',
-      'packages/acp-bridge/dist/spawnChannel.js',
+      'packages/acp-bridge/src/channel/spawnChannel.ts',
+      'packages/acp-bridge/dist/channel/spawnChannel.js',
     ],
   },
   {
     label: 'ACP permission mediator runtime',
     suffixes: [
-      'packages/acp-bridge/src/permissionMediator.ts',
-      'packages/acp-bridge/dist/permissionMediator.js',
+      'packages/acp-bridge/src/permission/permissionMediator.ts',
+      'packages/acp-bridge/dist/permission/permissionMediator.js',
     ],
   },
   {
     label: 'ACP compaction engine runtime',
     suffixes: [
-      'packages/acp-bridge/src/compactionEngine.ts',
-      'packages/acp-bridge/dist/compactionEngine.js',
+      'packages/acp-bridge/src/replay/compactionEngine.ts',
+      'packages/acp-bridge/dist/replay/compactionEngine.js',
     ],
   },
   {
@@ -272,6 +272,169 @@ const FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES = [
   { label: 'yargs CLI parser', packageName: 'yargs' },
   INK_UI_PACKAGE,
   REACT_UI_PACKAGE,
+];
+
+const MANAGED_RUNTIME_WORKER_ROOT = {
+  label: 'Managed Runtime attestation worker',
+  suffixes: [
+    'packages/serve/src/managed-runtime-attestation-worker.ts',
+    'packages/serve/dist/managed-runtime-attestation-worker.js',
+  ],
+};
+
+const MANAGED_WORKER_TOOLSET_ROOT = {
+  label: 'Managed Runtime lazy toolset',
+  suffixes: [
+    'packages/serve/src/managed-runtime-toolset.ts',
+    'packages/serve/dist/managed-runtime-toolset.js',
+  ],
+};
+
+const CORE_BARREL_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[0];
+const CORE_CONFIG_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[1];
+
+const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+  MANAGED_WORKER_TOOLSET_ROOT,
+  {
+    label: 'Core shell tool runtime',
+    suffixes: [
+      'packages/core/src/tools/shell.ts',
+      'packages/core/dist/src/tools/shell.js',
+    ],
+  },
+  {
+    label: 'Core read-file tool runtime',
+    suffixes: [
+      'packages/core/src/tools/read-file.ts',
+      'packages/core/dist/src/tools/read-file.js',
+    ],
+  },
+  {
+    label: 'Core write-file tool runtime',
+    suffixes: [
+      'packages/core/src/tools/write-file.ts',
+      'packages/core/dist/src/tools/write-file.js',
+    ],
+  },
+  {
+    label: 'Core edit tool runtime',
+    suffixes: [
+      'packages/core/src/tools/edit.ts',
+      'packages/core/dist/src/tools/edit.js',
+    ],
+  },
+  {
+    label: 'Core glob tool runtime',
+    suffixes: [
+      'packages/core/src/tools/glob.ts',
+      'packages/core/dist/src/tools/glob.js',
+    ],
+  },
+  {
+    label: 'Core web-fetch tool runtime',
+    suffixes: [
+      'packages/core/src/tools/web-fetch.ts',
+      'packages/core/dist/src/tools/web-fetch.js',
+    ],
+  },
+  {
+    label: 'Managed CSI worker runtime',
+    suffixes: [
+      'packages/serve/src/managed-csi-file-worker.ts',
+      'packages/serve/dist/managed-csi-file-worker.js',
+      'packages/serve/src/managed-csi-mount.ts',
+      'packages/serve/dist/managed-csi-mount.js',
+      'packages/serve/src/managed-csi-worker.ts',
+      'packages/serve/dist/managed-csi-worker.js',
+    ],
+  },
+  {
+    label: 'Managed external storage/publication runtime',
+    suffixes: [
+      'packages/serve/src/managed-external-storage.ts',
+      'packages/serve/dist/managed-external-storage.js',
+      'packages/serve/src/managed-external-publication.ts',
+      'packages/serve/dist/managed-external-publication.js',
+    ],
+  },
+  {
+    label: 'Managed interactive terminal runtime',
+    suffixes: [
+      'packages/serve/src/managed-runtime-terminal.ts',
+      'packages/serve/dist/managed-runtime-terminal.js',
+      'packages/serve/src/managed-terminal-routes.ts',
+      'packages/serve/dist/managed-terminal-routes.js',
+      'packages/serve/src/managed-user-shell-routes.ts',
+      'packages/serve/dist/managed-user-shell-routes.js',
+    ],
+  },
+  {
+    label: 'Managed extension runtime',
+    suffixes: [
+      'packages/serve/src/managed-extension-runtime.ts',
+      'packages/serve/dist/managed-extension-runtime.js',
+      'packages/serve/src/managed-extension-command-runtime.ts',
+      'packages/serve/dist/managed-extension-command-runtime.js',
+      'packages/serve/src/managed-extension-context-setup.ts',
+      'packages/serve/dist/managed-extension-context-setup.js',
+      'packages/core/src/extension/managed-package.ts',
+      'packages/core/dist/src/extension/managed-package.js',
+    ],
+  },
+  {
+    label: 'Managed MCP runtime',
+    suffixes: [
+      'packages/serve/src/managed-mcp-runtime.ts',
+      'packages/serve/dist/managed-mcp-runtime.js',
+    ],
+  },
+  {
+    label: 'Managed Hook runtime',
+    suffixes: [
+      'packages/serve/src/managed-hook-runtime.ts',
+      'packages/serve/dist/managed-hook-runtime.js',
+    ],
+  },
+  {
+    label: 'Managed provider worker runtime',
+    suffixes: [
+      'packages/serve/src/managed-runtime-provider-worker.ts',
+      'packages/serve/dist/managed-runtime-provider-worker.js',
+    ],
+  },
+];
+
+const FORBIDDEN_MANAGED_WORKER_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'OpenAI SDK', packageName: 'openai' },
+  { label: 'Google GenAI SDK', packageName: '@google/genai' },
+  { label: 'Google auth library', packageName: 'google-auth-library' },
+  { label: 'MCP SDK', packageName: '@modelcontextprotocol/sdk' },
+  { label: 'zod schema runtime', packageName: 'zod' },
+  { label: 'ajv schema validator', packageName: 'ajv' },
+  { label: 'glob vendor package', packageName: 'glob' },
+  { label: 'chokidar vendor package', packageName: 'chokidar' },
+  { label: 'OTel NodeSDK', packageName: '@opentelemetry/sdk-node' },
+];
+
+const FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+];
+
+const FORBIDDEN_MANAGED_TOOLSET_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'OpenAI SDK', packageName: 'openai' },
+  { label: 'Google GenAI SDK', packageName: '@google/genai' },
+  { label: 'Google auth library', packageName: 'google-auth-library' },
+  { label: 'MCP SDK', packageName: '@modelcontextprotocol/sdk' },
+  { label: 'zod schema runtime', packageName: 'zod' },
 ];
 
 export function normalizeMetafilePath(filePath) {
@@ -459,6 +622,48 @@ export function findEntryBootstrapOffenders(metafile) {
   );
 }
 
+function findSingleRootOutput(outputs, root) {
+  for (const [outputPath, output] of outputs) {
+    const inputs = Object.keys(output.inputs ?? {});
+    if (inputs.some((input) => inputMatchesAnySuffix(input, root.suffixes))) {
+      return outputPath;
+    }
+  }
+  throw new Error(
+    `Could not find bundled output for ${root.label} ` +
+      `(${root.suffixes.join(' or ')}).\n` +
+      `Run \`${METAFILE_BUILD_COMMAND}\` to produce the metafile.`,
+  );
+}
+
+export function findManagedRuntimeWorkerOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  const entryOutput = findSingleRootOutput(
+    outputs,
+    MANAGED_RUNTIME_WORKER_ROOT,
+  );
+  return collectClosureOffenders(
+    outputs,
+    [entryOutput],
+    FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS,
+    FORBIDDEN_MANAGED_WORKER_PACKAGES,
+  );
+}
+
+export function findManagedWorkerToolsetOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  const entryOutput = findSingleRootOutput(
+    outputs,
+    MANAGED_WORKER_TOOLSET_ROOT,
+  );
+  return collectClosureOffenders(
+    outputs,
+    [entryOutput],
+    FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS,
+    FORBIDDEN_MANAGED_TOOLSET_PACKAGES,
+  );
+}
+
 export function findServeFastPathBundleOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
   const entryOutputs = findServePreListenRootOutputs(outputs);
@@ -588,6 +793,24 @@ export function checkEntryBootstrapBoundary({
   return { ok: offenders.length === 0, offenders };
 }
 
+export function checkManagedRuntimeWorkerBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedRuntimeWorkerOffenders(
+    readMetafile(metafilePath),
+  );
+  return { ok: offenders.length === 0, offenders };
+}
+
+export function checkManagedWorkerToolsetBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedWorkerToolsetOffenders(
+    readMetafile(metafilePath),
+  );
+  return { ok: offenders.length === 0, offenders };
+}
+
 /**
  * `cli.ts` bootstraps only when it is the main module, comparing
  * `import.meta.url` against `process.argv[1]`. The bundle is built with
@@ -667,12 +890,32 @@ function main() {
       process.exitCode = 1;
     }
 
+    const managedWorkerResult = checkManagedRuntimeWorkerBoundary();
+    if (!managedWorkerResult.ok) {
+      console.error(
+        'Managed Runtime worker static closure includes forbidden or lazy-only modules:\n' +
+          formatServeFastPathBundleOffenders(managedWorkerResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
+    const managedToolsetResult = checkManagedWorkerToolsetBoundary();
+    if (!managedToolsetResult.ok) {
+      console.error(
+        'Managed Runtime lazy toolset static closure includes forbidden heavy modules:\n' +
+          formatServeFastPathBundleOffenders(managedToolsetResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
     if (
       serveResult.ok &&
       acpResult.ok &&
       sdkImplResult.ok &&
       entryResult.ok &&
-      entryBoundaryResult.ok
+      entryBoundaryResult.ok &&
+      managedWorkerResult.ok &&
+      managedToolsetResult.ok
     ) {
       console.log('Startup bundle closure checks passed.');
     }

@@ -120,6 +120,7 @@ import type {
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
   DaemonWriteMemoryResult,
@@ -160,6 +161,7 @@ export interface DaemonInitialCapabilities {
 }
 
 export interface DaemonWorkspaceProviderProps {
+  clientType?: 'web' | 'desktop' | 'vscode';
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
@@ -176,6 +178,12 @@ export interface DaemonWorkspaceProviderProps {
    * omitted the client uses the default REST+SSE transport.
    */
   transport?: import('@qwen-code/sdk/daemon').DaemonTransport;
+  /**
+   * Custom `fetch` implementation used for daemon HTTP, SSE, and health-probe
+   * requests when the embedding host relays traffic instead of letting the
+   * browser reach the daemon directly.
+   */
+  fetch?: typeof globalThis.fetch;
   children: ReactNode;
 }
 
@@ -555,6 +563,32 @@ export type DaemonAutofixPrWatchBatchEntry =
   | { ok: true; list: DaemonAutofixPrWatchList }
   | { ok: false; error: string };
 
+/** Engine-level diagnostics for one PR watch state file, read-only. */
+export interface DaemonPrWatchDiagnosticEntry {
+  key: string;
+  observedAt?: string;
+  detailObservedAt?: string;
+  eval?: {
+    awaitingBaseline?: 'checks';
+    checksPending?: boolean;
+    checksAwaitedSince?: string | null;
+  };
+  ended: boolean;
+  pendingCount: number;
+  pendingKinds: string[];
+}
+
+/** The `GET /autofix-pr/watch-diagnostics` payload. */
+export interface DaemonPrWatchDiagnosticsSnapshot {
+  v: 1;
+  now: string;
+  watches: DaemonPrWatchDiagnosticEntry[];
+  unreadableCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  unavailable?: true;
+}
+
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
 
@@ -742,6 +776,9 @@ export interface DaemonWorkspaceActions
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
+  loadUsageDashboardProgress?(opts?: {
+    signal?: AbortSignal;
+  }): Promise<DaemonUsageDashboardProgressResponse>;
 
   // Skills
   loadSkillsStatus(): Promise<DaemonWorkspaceSkillsStatus>;
@@ -877,15 +914,22 @@ export interface DaemonWorkspaceActions
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+  /** Read-only engine diagnostics for the daemon's native PR watch store.
+   * Resolves `null` when the daemon does not expose the endpoint. */
+  getPrWatchDiagnostics?(): Promise<DaemonPrWatchDiagnosticsSnapshot | null>;
   listPrLinks?(cwd: string): Promise<{
     links: Array<{
       url: string;
       sessionId: string;
       kind: 'binding' | 'verify';
       role?: 'review' | 'verify' | 'fix';
-      activity?: DaemonSessionPrActivity;
+      activity?: Omit<
+        DaemonSessionPrActivity,
+        'unresolvedReviewThreadsTruncated'
+      > & { unresolvedReviewThreadsTruncated?: boolean };
     }>;
     partial: boolean;
+    bindingsPartial?: boolean;
     journal?: DaemonChannelEventsSnapshot;
   }>;
 
@@ -1030,6 +1074,7 @@ export interface DaemonWorkspaceActions
     workspaceSelector: string,
     update: DaemonWorkspaceUpdate,
   ): Promise<DaemonWorkspaceCapability>;
+  testCodexConnection?(workspaceId: string): Promise<unknown>;
   listWorkspaceDirectories(
     workspaceSelector: string,
   ): Promise<DaemonWorkspaceDirectories>;

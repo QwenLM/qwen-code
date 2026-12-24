@@ -131,6 +131,8 @@ class DaemonSessionClientTest {
             assertEquals("client-1", clientId.get());
             assertTrue(createBody.get().contains("\"sessionScope\":\"thread\""));
             assertTrue(promptBody.get().contains("\"deadlineMs\":1234"));
+            assertEquals(Map.of("qwen.clientType", "sdk"),
+                    JsonSupport.parseObject(promptBody.get(), "prompt").get("_meta"));
         }
     }
 

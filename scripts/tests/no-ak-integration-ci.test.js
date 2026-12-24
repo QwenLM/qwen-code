@@ -263,8 +263,11 @@ describe('no-AK integration CI wiring', () => {
       './qwen-live-m2-permission.test.ts',
       './qwen-live-m2-steering.test.ts',
       './cli/_prompt-latency-policy.test.ts',
+      './cli/compress-cancel.test.ts',
+      './cli/headless-managed-memory-write.test.ts',
+      './cli/headless-unattended-write.test.ts',
+      './cli/headless-subagents-and-skills.test.ts',
       './cli/agent-loop-parity.test.ts',
-      './cli/agent-loop-visibility.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',
       './cli/daemon-invocation-context.test.ts',
@@ -317,6 +320,7 @@ describe('no-AK integration CI wiring', () => {
       './interactive/tui-agent-loop-parity.test.ts',
       './sdk-typescript/abort-and-lifecycle.test.ts',
       './sdk-typescript/permission-control.test.ts',
+      './sdk-typescript/release-contracts.test.ts',
       './sdk-typescript/sdk-mcp-server.test.ts',
       './sdk-typescript/subagents.test.ts',
       './sdk-typescript/system-control.test.ts',
@@ -980,7 +984,7 @@ describe('no-AK integration CI wiring', () => {
       .split('\n')
       .find((line) => line.startsWith('    runs-on:'));
     expect(windowsRunsOn).toBe("    runs-on: 'windows-2022'");
-    expect(windowsJob.split('\n')).toContain('    timeout-minutes: 60');
+    expect(windowsJob.split('\n')).toContain('    timeout-minutes: 120');
 
     // The guard must stay wired to the expected head for this job: the
     // event-aware shape, since the revived triggers have no merge-queue head.

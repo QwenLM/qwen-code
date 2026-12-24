@@ -22,6 +22,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
       ['ZH_TW', inboxMessages.EVENT_INBOX_MESSAGES_ZH_TW],
       ['RU', inboxMessages.EVENT_INBOX_MESSAGES_RU],
       ['AR', inboxMessages.EVENT_INBOX_MESSAGES_AR],
+      ['JA', inboxMessages.EVENT_INBOX_MESSAGES_JA],
     ] as const) {
       expect(Object.keys(catalog).sort()).toEqual(INBOX_KEYS);
     }
@@ -33,6 +34,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
     expect(inboxStub.EVENT_INBOX_MESSAGES_ZH_TW).toEqual({});
     expect(inboxStub.EVENT_INBOX_MESSAGES_RU).toEqual({});
     expect(inboxStub.EVENT_INBOX_MESSAGES_AR).toEqual({});
+    expect(inboxStub.EVENT_INBOX_MESSAGES_JA).toEqual({});
 
     const viteLibConfig = readFileSync(
       resolve(__dirname, '../../../vite.lib.config.ts'),
@@ -92,7 +94,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
         interpolatedKeyCount += 1;
       }
 
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translatedA = getTranslator(language)(key, varsA);
         const translatedB = getTranslator(language)(key, varsB);
         expect(translatedA, `${language}:${key}`).not.toBe(key);
@@ -112,5 +114,20 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
     }
 
     expect(interpolatedKeyCount).toBeGreaterThan(10);
+  });
+
+  it('uses plural verb forms for Russian and Arabic attention labels', () => {
+    expect(getTranslator('ru')('eventInbox.navAttention', { count: 1 })).toBe(
+      'Входящие события · 1 требует внимания',
+    );
+    expect(getTranslator('ru')('eventInbox.navAttention', { count: 2 })).toBe(
+      'Входящие события · 2 требуют внимания',
+    );
+    expect(getTranslator('ar')('eventInbox.navAttention', { count: 2 })).toBe(
+      'صندوق الأحداث · 2 يتطلبان الانتباه',
+    );
+    expect(getTranslator('ar')('eventInbox.navAttention', { count: 3 })).toBe(
+      'صندوق الأحداث · 3 تتطلب الانتباه',
+    );
   });
 });

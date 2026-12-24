@@ -14,6 +14,10 @@
 // hand the same underlying server to two sessions while keeping a project file
 // and a plugin that happen to share a name apart.
 
+import { createHash } from 'node:crypto';
+import stableStringify from 'json-stable-stringify';
+import { MCP_PROCESS_ENV, type RuntimeMcpServerConfig } from './mcpServerConfig.js';
+
 /**
  * Where a server config came from. Fixed for the life of the config: a server
  * that changes source is a different server, not an update to the same one.
@@ -103,4 +107,20 @@ export function mcpServerKeyId(key: McpServerKey): string {
 
 export function mcpServerKeysEqual(a: McpServerKey, b: McpServerKey): boolean {
   return a.source === b.source && a.name === b.name;
+}
+
+/**
+ * Fingerprint of the connection inputs (scope excluded) for flag-injected
+ * servers, so two sessions injecting the same name with different endpoints
+ * keep separate pool identities while identical injections share one.
+ */
+export function mcpConfigFingerprint(config: RuntimeMcpServerConfig): string {
+  const { scope: _scope, ...rest } = config;
+  // A prewarmed transport cannot acquire session variables after it starts.
+  const provider = config[MCP_PROCESS_ENV];
+  const inputs = typeof provider === 'object' ? [rest, provider.project()] : rest;
+  return createHash('sha256')
+    .update(stableStringify(inputs) ?? '')
+    .digest('hex')
+    .slice(0, 16);
 }

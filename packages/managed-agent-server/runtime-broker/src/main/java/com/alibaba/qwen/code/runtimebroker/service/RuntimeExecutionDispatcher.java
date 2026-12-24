@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -32,6 +33,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.evidenceUnavailable;
@@ -70,6 +72,8 @@ final class RuntimeExecutionDispatcher {
     // Executions whose transport.execute call is in flight in this process,
     // as opposed to dispatches, which also covers a claim being fenced.
     private final Set<String> invocations = ConcurrentHashMap.newKeySet();
+    private final RuntimeExecutionPhaseTimings phaseTimings =
+            new RuntimeExecutionPhaseTimings();
 
     RuntimeExecutionDispatcher(RuntimeBindingRegistry bindingRegistry,
             RuntimeExecutionState executionState,
@@ -117,9 +121,9 @@ final class RuntimeExecutionDispatcher {
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
         // The renewal pool also offloads the shared-dispatch occupant
-        // reconcile: it is a separate multi-thread executor, so a blocking
-        // repository read there never occupies the single-threaded
-        // coordination scheduler that must run the deadline watchdog.
+        // reconcile onto a separate multi-thread executor, so a blocking
+        // repository read there stays isolated from the coordination scheduler
+        // even when a caller or test injects a single-threaded scheduler.
         this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
                 executionState, bindingRepository, executionRepository, scheduler,
                 renewalScheduler, this::dispatchClaimed, brokerOwnerId,
@@ -217,10 +221,12 @@ final class RuntimeExecutionDispatcher {
         if (existing != null) {
             return;
         }
+        phaseTimings.markWaitStart(prepared.getExecutionCallId());
         CompletionStage<Void> operation;
         try {
             operation = dispatch(context, prepared, payload, grant, verifiedPayload, externalChannelId);
         } catch (RuntimeException | Error exception) {
+            phaseTimings.clear(prepared.getExecutionCallId());
             dispatches.remove(prepared.getExecutionCallId(), created);
             created.completeExceptionally(exception);
             if (exception instanceof RuntimeBrokerException refused) {
@@ -230,6 +236,7 @@ final class RuntimeExecutionDispatcher {
                     "Runtime execution dispatch failed", exception);
         }
         operation.whenComplete((ignored, error) -> {
+            phaseTimings.clear(prepared.getExecutionCallId());
             dispatches.remove(prepared.getExecutionCallId(), created);
             if (error == null) {
                 created.complete(null);
@@ -312,13 +319,33 @@ final class RuntimeExecutionDispatcher {
             throw exception;
         }
         invocations.add(executing.getExecutionCallId());
-        CompletionStage<Map<String, Object>> invocation = channel.thenCompose(id ->
-                invoke(context, executing, payload, grant));
+        AtomicReference<Long> runtimeWaitMs = new AtomicReference<>();
+        AtomicReference<Long> brokerDispatchMs = new AtomicReference<>();
+        AtomicReference<Long> asyncInitialRpcMs = new AtomicReference<>();
+        AtomicLong invokeStartNanos = new AtomicLong(-1L);
+        AtomicLong invokeDoneNanos = new AtomicLong(-1L);
+        AtomicBoolean settledSuccessfully = new AtomicBoolean(false);
+        CompletionStage<Map<String, Object>> invocation = channel.thenCompose(id -> {
+            runtimeWaitMs.compareAndSet(null,
+                    phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
+            invokeStartNanos.set(System.nanoTime());
+            return invoke(context, executing, payload, grant, asyncInitialRpcMs);
+        });
         return invocation
-                .thenCompose(result -> result == null
-                        ? CompletableFuture.<Map<String, Object>>completedFuture(null)
-                        : channel.thenCompose(id -> externalShellLane.move(
-                                context, executing, grant, id, result)))
+                .thenCompose(result -> {
+                    long doneAt = System.nanoTime();
+                    invokeDoneNanos.set(doneAt);
+                    long startedAt = invokeStartNanos.get();
+                    if (startedAt >= 0L) {
+                        long roundTripMs = RuntimeExecutionPhaseTimings.toMillis(doneAt - startedAt);
+                        brokerDispatchMs.set(RuntimeExecutionPhaseTimings.computeBrokerDispatchMs(
+                                roundTripMs, result, asyncInitialRpcMs.get()));
+                    }
+                    return result == null
+                            ? CompletableFuture.<Map<String, Object>>completedFuture(null)
+                            : channel.thenCompose(id -> externalShellLane.move(
+                                    context, executing, grant, id, result));
+                })
                 .<Void>handle((result, error) -> {
                     // Stop counting as running before the outcome is
                     // written, so a cancel that reads that outcome does not
@@ -332,27 +359,58 @@ final class RuntimeExecutionDispatcher {
                         executionState.settleExecution(executing, result);
                         executionState.settleUnstartedBackgroundSiblings(
                                 executing.getExecutionCallId(), result);
+                        settledSuccessfully.set(true);
                     } catch (RuntimeException exception) {
                         executionState.markUnknown(executing);
                     }
                     return null;
                 }).thenCompose(ignored -> {
                     if (!RuntimeProviderKinds.SSH_PROCESS.equals(context.binding().getRequest().getProvisionerKind())
+                            && !RuntimeProviderKinds.LOCAL_PROCESS.equals(
+                                    context.binding().getRequest().getProvisionerKind())
                             && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
                             && !RuntimeToolMeasurements.selected(executing.getReference())) {
                         return CompletableFuture.completedFuture(null);
                     }
                     ToolExecutionRecord settled = executionRepository.findByExecutionCallId(executing.getExecutionCallId());
-                    return settled != null && settled.sameIdentity(executing)
-                            ? acknowledgePersistedTools(context.binding(), settled).exceptionally(error -> null)
-                            : CompletableFuture.completedFuture(null);
-                }).whenComplete((ignored, error) -> renewal.close());
+                    if (settled == null || !settled.sameIdentity(executing)) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                    try {
+                        CompletionStage<Void> acknowledgement = acknowledgePersistedTools(context.binding(), settled);
+                        return acknowledgement == null
+                                ? CompletableFuture.completedFuture(null)
+                                : acknowledgement.exceptionally(error -> null);
+                    } catch (RuntimeException error) {
+                        return CompletableFuture.completedFuture(null);
+                    }
+                }).whenComplete((ignored, error) -> {
+                    try {
+                        Long deliveryMs = settledSuccessfully.get() && invokeDoneNanos.get() >= 0L
+                                ? RuntimeExecutionPhaseTimings.toMillis(
+                                        System.nanoTime() - invokeDoneNanos.get())
+                                : null;
+                        Long waitMs = runtimeWaitMs.get();
+                        if (waitMs == null) {
+                            waitMs = phaseTimings.consumeRuntimeWaitMs(
+                                    executing.getExecutionCallId());
+                        }
+                        ToolPhaseTimings timings = new ToolPhaseTimings(
+                                null, waitMs, brokerDispatchMs.get(), deliveryMs);
+                        RuntimeExecutionPhaseTimings.recordBestEffort(
+                                executionRepository, executing.getExecutionCallId(), timings);
+                    } finally {
+                        phaseTimings.clear(executing.getExecutionCallId());
+                        renewal.close();
+                    }
+                });
     }
 
     private CompletionStage<Map<String, Object>> invoke(SessionContext context,
             ToolExecutionRecord executing, Map<String, Object> payload,
-            RuntimePublicationGrant grant) {
+            RuntimePublicationGrant grant, AtomicReference<Long> asyncInitialRpcMs) {
         boolean externalShell = RuntimeExecutionExternalShell.lane(context, executing);
+        long rpcStartNanos = System.nanoTime();
         return RuntimeToolMeasurements.selected(executing.getReference())
                 ? safeStage(() -> transport.executeV4(
                         context.lease(), context.session(),
@@ -365,6 +423,9 @@ final class RuntimeExecutionDispatcher {
                                 Map<String, Object> result = (Map<String, Object>) raw;
                                 return CompletableFuture.completedFuture(result);
                             }
+                            asyncInitialRpcMs.compareAndSet(null,
+                                    RuntimeExecutionPhaseTimings.toMillis(
+                                            System.nanoTime() - rpcStartNanos));
                             return awaitV3Result(context, executing, clock.instant().plus(v3ResultWindow));
                         })
                 : grant == null
@@ -386,6 +447,11 @@ final class RuntimeExecutionDispatcher {
                                 @SuppressWarnings("unchecked")
                                 Map<String, Object> settled = (Map<String, Object>) result;
                                 return settled;
+                            }
+                            if (error == null) {
+                                asyncInitialRpcMs.compareAndSet(null,
+                                        RuntimeExecutionPhaseTimings.toMillis(
+                                                System.nanoTime() - rpcStartNanos));
                             }
                             return null;
                         })
@@ -414,9 +480,10 @@ final class RuntimeExecutionDispatcher {
 
     /**
      * The v3 result-poll backoff: 100ms doubling, capped at 2s. The cap
-     * bounds the scheduled delay between rounds for one execution; rounds
-     * for all executions share the single coordination thread, so pick-up
-     * lateness under concurrency also carries that thread's queue wait.
+     * bounds the scheduled delay between rounds for one execution; the
+     * coordination timer dispatches each due round onto its own virtual
+     * thread, so slow store or transport work for one execution does not
+     * stall pick-up for others.
      */
     static long v3PollDelayMillis(int attempt) {
         return Math.min(2_000, 100L << Math.min(attempt, 6));

@@ -288,9 +288,10 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
           approval ? styles.sessionApprovalDot : styles.sessionQuestionDot,
         ),
       ).toBe(true);
-      expect(
-        dots[0]?.classList.contains(styles.sessionConcurrentBackground),
-      ).toBe(true);
+      expect(dots[0]?.getAttribute('data-web-shell-session-status-icon')).toBe(
+        approval ? 'approval' : 'question',
+      );
+      expect(dots[0]?.querySelector('svg')).not.toBeNull();
       expect(
         row
           .querySelector(`.${styles.sessionAttention}`)

@@ -17,10 +17,12 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   CloudUploadIcon,
+  FolderInputIcon,
   CopyIcon,
   EllipsisVerticalIcon,
   ExternalLinkIcon,
   FolderClosedIcon,
+  FolderGit2Icon,
   FolderOpenIcon,
   GitBranchIcon,
   GitForkIcon,
@@ -135,6 +137,38 @@ export function WorkspaceMenuSheet({
   }
 
   const primary: ReactNode[] = [];
+  if (actions.newSession) {
+    const newSession = actions.newSession;
+    primary.push(
+      <button
+        key="new"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(newSession)}
+      >
+        <SquarePenIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('sidebar.newTask')}</span>
+      </button>,
+    );
+  }
+  if (actions.newWorktreeSession) {
+    const newWorktreeSession = actions.newWorktreeSession;
+    primary.push(
+      <button
+        key="worktree"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(newWorktreeSession)}
+      >
+        <GitForkIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          {t('sidebar.newWorktreeTask')}
+        </span>
+      </button>,
+    );
+  }
   if (actions.rename) {
     const rename = actions.rename;
     primary.push(
@@ -203,35 +237,18 @@ export function WorkspaceMenuSheet({
       </button>,
     );
   }
-  if (actions.newSession) {
-    const newSession = actions.newSession;
+  if (actions.importSessions) {
+    const importSessions = actions.importSessions;
     primary.push(
       <button
-        key="new"
+        key="import-sessions"
         type="button"
         role="menuitem"
         className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(newSession)}
+        onClick={() => runAction(importSessions, true)}
       >
-        <SquarePenIcon aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">{t('sidebar.newTask')}</span>
-      </button>,
-    );
-  }
-  if (actions.newWorktreeSession) {
-    const newWorktreeSession = actions.newWorktreeSession;
-    primary.push(
-      <button
-        key="worktree"
-        type="button"
-        role="menuitem"
-        className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(newWorktreeSession)}
-      >
-        <GitForkIcon aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">
-          {t('sidebar.newWorktreeTask')}
-        </span>
+        <FolderInputIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('portable.import')}</span>
       </button>,
     );
   }
@@ -277,6 +294,24 @@ export function WorkspaceMenuSheet({
       >
         <GitPullRequestIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{t('githubPrs.title')}</span>
+      </button>,
+    );
+  }
+  if (actions.openWorktrees) {
+    const openWorktrees = actions.openWorktrees;
+    primary.push(
+      <button
+        key="worktrees"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        data-web-shell-workspace-menu-worktrees
+        onClick={() => runAction(openWorktrees)}
+      >
+        <FolderGit2Icon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          {t('branchPicker.action.worktrees')}
+        </span>
       </button>,
     );
   }
