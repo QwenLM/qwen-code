@@ -1569,6 +1569,11 @@ export class ManagedMcpRuntime {
     try {
       writeFileSync(file, JSON.stringify(entry.view), { mode: 0o600 });
     } catch {
+      try {
+        rmSync(file, { force: true });
+      } catch {
+        // Best-effort cleanup for a partially written spool file.
+      }
       return false;
     }
     this.evictedReplayBytes -= entry.bytes;
@@ -1632,6 +1637,7 @@ export class ManagedMcpRuntime {
     const cloned = structuredClone(view);
     const bytes = Buffer.byteLength(JSON.stringify(cloned));
     if (bytes > MAX_EVICTED_REPLAY_BYTES) return;
+    let spoolUnavailable = false;
     while (this.evictedReplays.size > 0) {
       if (this.evictedReplays.size >= MAX_EVICTED_REPLAY_ENTRIES) {
         const oldestKey = this.evictedReplays.keys().next().value;
@@ -1641,9 +1647,11 @@ export class ManagedMcpRuntime {
       }
       if (this.evictedReplayBytes + bytes <= MAX_EVICTED_REPLAY_BYTES) break;
       let spilled = false;
-      for (const [oldestKey, oldest] of this.evictedReplays) {
-        if (oldest.view && this.spillReplay(oldestKey, oldest)) {
-          spilled = true;
+      if (!spoolUnavailable) {
+        for (const [oldestKey, oldest] of this.evictedReplays) {
+          if (!oldest.view) continue;
+          spilled = this.spillReplay(oldestKey, oldest);
+          if (!spilled) spoolUnavailable = true;
           break;
         }
       }
