@@ -485,10 +485,13 @@ function isUnescapedQuote(line: string, index: number, quote: string): boolean {
   );
 }
 
-function collectUnescapedDoubleQuotes(line: string): number[] {
+function collectUnescapedQuotes(line: string): number[] {
   const positions: number[] = [];
   for (let i = 0; i < line.length; i += 1) {
-    if (line[i] === '"' && countPrecedingBackslashes(line, i) % 2 === 0) {
+    if (
+      (line[i] === '"' || line[i] === "'") &&
+      countPrecedingBackslashes(line, i) % 2 === 0
+    ) {
       positions.push(i);
     }
   }
@@ -511,20 +514,28 @@ function findQuoteBefore(quotes: number[], position: number): number {
   return result;
 }
 
-function findQuoteAtOrAfter(quotes: number[], position: number): number {
+function findQuoteAtOrAfter(
+  line: string,
+  quotes: number[],
+  position: number,
+  kind: string,
+): number {
   let lo = 0;
   let hi = quotes.length - 1;
-  let result = -1;
+  let start = quotes.length;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (quotes[mid]! >= position) {
-      result = quotes[mid]!;
+      start = mid;
       hi = mid - 1;
     } else {
       lo = mid + 1;
     }
   }
-  return result;
+  for (let i = start; i < quotes.length; i += 1) {
+    if (line[quotes[i]!] === kind) return quotes[i]!;
+  }
+  return -1;
 }
 
 function findQuotedFieldEnd(
@@ -534,7 +545,7 @@ function findQuotedFieldEnd(
 ): number {
   const open = findQuoteBefore(unescapedQuotes, position);
   if (open < 1 || line[open - 1] !== '=') return -1;
-  return findQuoteAtOrAfter(unescapedQuotes, position);
+  return findQuoteAtOrAfter(line, unescapedQuotes, position, line[open]!);
 }
 
 function firstEscapedTokenAtOrAfter(
@@ -735,7 +746,7 @@ function redactEscapedCookieHeaders(line: string): string {
   let unescapedQuotes: number[] | null = null;
   let escapedTokens: EscapedQuoteToken[] | null = null;
   let hasBackslash: boolean | null = null;
-  let hasDoubleQuote: boolean | null = null;
+  let hasQuote: boolean | null = null;
   let lastSemicolon: number | null = null;
   COOKIE_HEADER_PREFIX_RE.lastIndex = 0;
   for (
@@ -745,13 +756,12 @@ function redactEscapedCookieHeaders(line: string): string {
   ) {
     if (match.index < cursor) continue;
     const end = match.index + match[0].length;
-    hasDoubleQuote ??= line.includes('"');
-    unescapedQuotes ??= hasDoubleQuote
-      ? collectUnescapedDoubleQuotes(line)
-      : [];
+    hasQuote ??= line.includes('"') || line.includes("'");
+    unescapedQuotes ??= hasQuote ? collectUnescapedQuotes(line) : [];
     const quotedEnd = findQuotedFieldEnd(line, match.index, unescapedQuotes);
     let headerEnd: number;
     let spacedKey: boolean;
+    let hasRawQuote = false;
     if (quotedEnd >= 0) {
       headerEnd = quotedEnd;
       spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
@@ -770,20 +780,49 @@ function redactEscapedCookieHeaders(line: string): string {
       );
       headerEnd = direct.end;
       spacedKey = direct.spacedKey;
+      const rawValue = line.slice(end, headerEnd);
+      hasRawQuote = rawValue.includes('"') || rawValue.includes("'");
     }
     hasBackslash ??= line.includes('\\');
     const shouldRedact =
       spacedKey ||
+      hasRawQuote ||
       (hasBackslash && hasCookieEscapedQuote(line, end, headerEnd));
     if (!shouldRedact) {
+      if (quotedEnd >= 0) {
+        const gluedEnd = gluedChunkEnd(line, quotedEnd + 1);
+        if (gluedEnd >= 0) {
+          out += line.slice(cursor, quotedEnd + 1) + '[REDACTED]';
+          cursor = gluedEnd;
+          COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
+          continue;
+        }
+      }
       COOKIE_HEADER_PREFIX_RE.lastIndex = headerEnd;
       continue;
     }
     out += line.slice(cursor, end) + '[REDACTED]';
     cursor = headerEnd;
+    if (quotedEnd >= 0) {
+      const gluedEnd = gluedChunkEnd(line, quotedEnd + 1);
+      if (gluedEnd >= 0) {
+        out += line.slice(cursor, quotedEnd + 1) + '[REDACTED]';
+        cursor = gluedEnd;
+      }
+    }
     COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
   }
   return out ? out + line.slice(cursor) : line;
+}
+
+// A non-delimiter chunk glued right after an enclosing quoted field's closing
+// quote is ambiguous: the closing quote may be data inside the credential and
+// the glued chunk its continuation. Return the chunk's end to fail closed.
+function gluedChunkEnd(line: string, start: number): number {
+  if (start >= line.length || /[\s,;}\])]/.test(line[start]!)) return -1;
+  let end = start;
+  while (end < line.length && !/\s/.test(line[end]!)) end += 1;
+  return end;
 }
 
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
@@ -926,17 +965,14 @@ function redactAuthorizationQuotedValues(line: string): string {
         pendingClose = null;
         chunks.push(ch);
         i += 1;
-        // A quote glued right after the enclosing field's closing quote (no
+        // A chunk glued right after the enclosing field's closing quote (no
         // delimiter) is ambiguous: under a nested-quote parse the glued chunk
-        // is quoted data. Fail closed whenever that chunk carries quotes.
-        if (i < line.length && !/[\s,;}\])]/.test(line[i]!)) {
-          let j = i;
-          while (j < line.length && !/\s/.test(line[j]!)) j += 1;
-          if (/["'\\]/.test(line.slice(i, j))) {
-            chunks.push('[REDACTED]');
-            i = j;
-            changed = true;
-          }
+        // is quoted data. Fail closed over the glued chunk.
+        const gluedEnd = gluedChunkEnd(line, i);
+        if (gluedEnd >= 0) {
+          chunks.push('[REDACTED]');
+          i = gluedEnd;
+          changed = true;
         }
         continue;
       }

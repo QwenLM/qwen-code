@@ -294,6 +294,47 @@ describe('daemon log redaction escape boundaries', () => {
     expect(gluedNestedAuth).not.toContain('gluedNestedSecret');
     expect(gluedNestedAuth).not.toContain('gluedNestedSecret2');
     expect(gluedNestedAuth).toContain('status=200');
+    const gluedPlainChunks = redactDaemonLogText(
+      [
+        String.raw`note="authorization: x"gluedPlainShort status=200`,
+        String.raw`note="authorization: OAuth sec"gluedPlainUnknown status=200`,
+        String.raw`note="authorization: Negotiate sec"gluedPlainNeg status=200`,
+        String.raw`message="authorization: Bearer abcdef"gluedPlainBearer status=200`,
+        String.raw`note='authorization: OAuth sec'gluedPlainSingle status=200`,
+        String.raw`headers="Cookie: sid=cookieGluedSecret"gluedCookieTail status=200`,
+        String.raw`headers="Cookie: a=1"gluedBenignCookieTail status=200`,
+        String.raw`headers="Set-Cookie: sid=x"gluedSetCookieTail status=200`,
+        String.raw`note='cookie: sid=secret'gluedSingleCookieTail status=200`,
+        String.raw`Cookie: sid=secret"rawQuoteTail status=200`,
+        String.raw`Cookie: sid=secret'rawSingleTail status=200`,
+        String.raw`Cookie: sid="secret"quotedTail status=200`,
+        String.raw`note="authorization: x" status=200 marker=keepMe`,
+        String.raw`note="Cookie: sid=x" status=200 marker=keepMe`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'gluedPlainShort',
+      'gluedPlainUnknown',
+      'gluedPlainNeg',
+      'gluedPlainBearer',
+      'gluedPlainSingle',
+      'cookieGluedSecret',
+      'gluedCookieTail',
+      'gluedBenignCookieTail',
+      'gluedSetCookieTail',
+      'gluedSingleCookieTail',
+      'rawQuoteTail',
+      'rawSingleTail',
+      'quotedTail',
+    ]) {
+      expect(gluedPlainChunks).not.toContain(secret);
+    }
+    expect(gluedPlainChunks).toContain('status=200 marker=keepMe');
+    const quotedCookieTailStatus = redactDaemonLogText(
+      String.raw`Cookie: sid="secret"tailHere status=200`,
+    );
+    expect(quotedCookieTailStatus).not.toContain('tailHere');
+    expect(quotedCookieTailStatus).toContain('status=200');
     const diagnosticQuotedFields = redactDaemonLogText(
       [
         'note="mentions authorization: Bearer x" message="benign message" status=200',
