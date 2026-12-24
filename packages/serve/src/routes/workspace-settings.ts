@@ -6,6 +6,10 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  boundActionTemplateEntries,
+  validateBoundActionEntries,
+} from '@qwen-code/channel-base/bound-session-prompt';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
@@ -41,7 +45,9 @@ import {
   validateBrandSetting,
 } from '../support/services/web-shell-brand.js';
 import {
+  isSessionEffortPolicy,
   isSessionModelPolicy,
+  isSessionPolicyKey,
   policyOptions,
   validPolicyWrite,
 } from '../session-model-policy.js';
@@ -52,6 +58,7 @@ import {
 } from '../support/i18n/languageUtils.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import { SESSION_PR_WATCH_ACTION_VOCABULARY } from '../server/pr-watch-config.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -129,16 +136,65 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
 const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
+const SESSION_PR_WATCH_ACTIONS_KEY = 'serve.sessionPrWatch.actions';
+const SESSION_PR_WATCH_ACTION_SOURCE = {
+  settingName: SESSION_PR_WATCH_ACTIONS_KEY,
+  ownerLabel: 'in workspace settings',
+} as const;
+
+function validateSessionPrWatchActionsSetting(
+  value: unknown,
+): string | undefined {
+  try {
+    const entries = boundActionTemplateEntries(
+      value,
+      SESSION_PR_WATCH_ACTION_SOURCE,
+    );
+    if (entries) {
+      validateBoundActionEntries(
+        entries,
+        SESSION_PR_WATCH_ACTION_SOURCE,
+        SESSION_PR_WATCH_ACTION_VOCABULARY,
+      );
+    }
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+function normalizeSessionPrWatchActionsSetting(
+  value: unknown,
+): Record<string, string> {
+  const entries = boundActionTemplateEntries(
+    value,
+    SESSION_PR_WATCH_ACTION_SOURCE,
+  );
+  const validated = validateBoundActionEntries(
+    entries ?? [],
+    SESSION_PR_WATCH_ACTION_SOURCE,
+    SESSION_PR_WATCH_ACTION_VOCABULARY,
+  );
+  const normalized: Record<string, string> = {};
+  for (const [k, v] of validated) {
+    normalized[k] = v;
+  }
+  return normalized;
+}
+
 const WEB_SHELL_SETTINGS = new Set([
   ...BRAND_SETTINGS,
   'serve.newSessionModel',
   'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
   // its row; without this the follow-up chip opt-in is unreachable from the UI.
   'ui.followupSuggestionCount',
   'serve.maxSessions',
+  SESSION_PR_WATCH_ACTIONS_KEY,
   'voiceModel',
   'imageModel',
   'videoModel',
@@ -256,6 +312,12 @@ function validateWebShellSettingValue(
       value,
     );
   }
+  if (key === SESSION_PR_WATCH_ACTIONS_KEY) {
+    return (
+      validateSettingValue(def, value) ??
+      validateSessionPrWatchActionsSetting(value)
+    );
+  }
   return validateSettingValue(def, value);
 }
 
@@ -264,6 +326,7 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   ...BRAND_SETTINGS,
+  SESSION_PR_WATCH_ACTIONS_KEY,
   ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
@@ -434,23 +497,35 @@ function buildSettingsResponse(
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionPolicyKey(key) && !policyEnvAvailable) continue;
     if (isSessionModelPolicy(key)) {
-      if (!workspaceTrusted || !policyEnvAvailable) continue;
       const options = policyOptions(loaded, key, environment);
-      const saved = getNestedProperty(
-        loaded.workspace.settings as Record<string, unknown>,
-        key,
+      const validValues = new Set(options.map((option) => option.value));
+      const normalizeSaved = (raw: unknown): string | undefined => {
+        if (typeof raw !== 'string') return undefined;
+        const normalized = raw.trim();
+        if (!normalized) return undefined;
+        return validValues.has(normalized) ? normalized : 'unavailable';
+      };
+      const user = normalizeSaved(
+        getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
       );
-      const effective =
-        saved === undefined
-          ? 'default'
-          : (options.find((option) => option.value === saved)?.value ??
-            'unavailable');
-      if (effective === 'unavailable')
+      const workspace = workspaceTrusted
+        ? normalizeSaved(
+            getNestedProperty(
+              loaded.workspace.settings as Record<string, unknown>,
+              key,
+            ),
+          )
+        : undefined;
+      const userEffective = user ?? 'default';
+      const effective = workspace ?? userEffective;
+      if (user === 'unavailable' || workspace === 'unavailable') {
         options.push({
-          value: effective,
+          value: 'unavailable',
           label: 'Channel unavailable — select another',
         });
+      }
       settings.push({
         key,
         type: 'enum',
@@ -460,10 +535,55 @@ function buildSettingsResponse(
         requiresRestart: false,
         default: def.default,
         options,
-        writableScopes: ['workspace'],
+        writableScopes: ['workspace', 'user'],
         values: {
           effective,
-          ...(saved !== undefined ? { workspace: effective } : {}),
+          userEffective,
+          ...(user !== undefined ? { user } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
+        },
+      });
+      continue;
+    }
+
+    if (isSessionEffortPolicy(key)) {
+      const options = optionsForWebShellSetting(key, def) ?? [];
+      const validValues = new Set(options.map((option) => option.value));
+      const normalizeSaved = (raw: unknown): string | undefined => {
+        if (typeof raw !== 'string') return undefined;
+        const normalized = raw.trim();
+        return normalized && validValues.has(normalized)
+          ? normalized
+          : undefined;
+      };
+      const user = normalizeSaved(
+        getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
+      );
+      const workspace = workspaceTrusted
+        ? normalizeSaved(
+            getNestedProperty(
+              loaded.workspace.settings as Record<string, unknown>,
+              key,
+            ),
+          )
+        : undefined;
+      const userEffective = user ?? 'default';
+      const effective = workspace ?? userEffective;
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace', 'user'],
+        values: {
+          effective,
+          userEffective,
+          ...(user !== undefined ? { user } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
         },
       });
       continue;
@@ -587,7 +707,7 @@ export function prepareSettingWrites(
   companionWriteFactory?: (fresh: LoadedSettings) => WorkspaceSettingsWrite[];
 } {
   if (key !== 'mcpServers') {
-    const { persistedValue, companionWriteFactory } =
+    const { persistedValue: resolvedPersistedValue, companionWriteFactory } =
       resolveAuxModelSettingWrites({
         workspace,
         scope,
@@ -598,6 +718,10 @@ export function prepareSettingWrites(
             : value,
         workspaceTrusted,
       });
+    const persistedValue =
+      key === SESSION_PR_WATCH_ACTIONS_KEY
+        ? normalizeSessionPrWatchActionsSetting(resolvedPersistedValue)
+        : resolvedPersistedValue;
     return {
       persistedValue,
       // Aux-model selectors persist with their endpoint suffix (runtime
@@ -1174,17 +1298,20 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (
-      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      (isSessionPolicyKey(key) && deps.policyEnvAvailable?.() === false) ||
       !validPolicyWrite(
         boundWorkspace,
         deps.env,
         key,
         scope,
         mode === 'set' ? value : undefined,
+        deps.isWorkspaceTrusted?.() ?? true,
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in Workspace settings.',
+        error: isSessionEffortPolicy(key)
+          ? 'Session effort policy is unavailable for this workspace.'
+          : 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;
@@ -1515,9 +1642,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         runtime.routeFileSystemFactory?.sshWorkspace ||
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv
-          ? new Set(
-              [...allowedKeys].filter((key) => !isSessionModelPolicy(key)),
-            )
+          ? new Set([...allowedKeys].filter((key) => !isSessionPolicyKey(key)))
           : allowedKeys,
         modelPolicyEnv ?? {},
       );
@@ -1630,7 +1755,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     }
     const modelPolicyEnv = runtime.env?.effectiveEnv;
     if (
-      (isSessionModelPolicy(key) &&
+      (isSessionPolicyKey(key) &&
         (runtime.routeFileSystemFactory?.sshWorkspace ||
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv)) ||
@@ -1640,10 +1765,13 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         key,
         scope,
         mode === 'set' ? value : undefined,
+        runtime.trusted !== false,
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in Workspace settings.',
+        error: isSessionEffortPolicy(key)
+          ? 'Session effort policy is unavailable for this workspace.'
+          : 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;

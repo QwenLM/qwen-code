@@ -60,6 +60,7 @@ import type {
   DaemonTranscriptBlock,
   DaemonTranscriptStore,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonStandaloneCreationRecovery,
   DaemonStandaloneWorkingDirectory,
@@ -67,6 +68,8 @@ import type {
   GoalControlRequest,
   GoalSnapshotV2,
   GoalStateResponse,
+  DaemonSessionGoalStageAckRequest,
+  DaemonSessionGoalStagesResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -188,6 +191,7 @@ export interface DaemonConnectionState {
   tokenCount?: number;
   contextWindow?: number;
   providers?: DaemonWorkspaceProvidersStatus;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   supportedCommands?: DaemonSessionSupportedCommandsStatus;
   context?: DaemonSessionContextStatus;
   capabilities?: DaemonCapabilities;
@@ -1019,6 +1023,10 @@ export interface DaemonSessionActions {
     name: string,
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
+  getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  acknowledgeGoalStage(
+    request?: DaemonSessionGoalStageAckRequest,
+  ): Promise<DaemonSessionGoalStagesResponse | undefined>;
   controlGoal(request: GoalControlRequest): Promise<GoalStateResponse>;
   /**
    * Install a Goal snapshot obtained outside the session action layer — a

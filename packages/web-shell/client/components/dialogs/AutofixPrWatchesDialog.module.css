@@ -76,7 +76,7 @@
     min-height: 44px;
   }
 
-  .list > input[type='search'] + div:has(> button[aria-pressed]) {
+  .filterRow {
     flex-wrap: nowrap;
     overflow-x: auto;
   }

@@ -14,7 +14,6 @@ export type RequestReason =
   | 'tool_results'
   | 'stop_hook'
   | 'escalation'
-  | 'truncation'
   | 'malformed'
   | 'ptl'
   | 'reactive_compact'
@@ -39,7 +38,7 @@ export type LlmFailureKind =
   /** Cancelled while the request was in flight. */
   | 'aborted'
   | 'ptl'
-  | 'max_tokens_escalatable'
+  | 'max_output_tokens'
   | 'refusal_406'
   | 'context_limit'
   | 'reactive_compact_failed'
@@ -51,7 +50,6 @@ export interface LlmSettledData {
   outcome: LlmOutcome;
   failure?: LlmFailureKind;
   stopReason?: ModelStopReason;
-  nextMaxOutputTokens?: number;
   /** Last assistant message of this response; tool results pair with it. */
   assistantMessageUuid?: string;
   /** Final tool calls of the response; for failures, the dispatched ones. */
@@ -74,6 +72,7 @@ export interface ToolSettledData {
 export interface QueryBusEventMap {
   'query.submitted': Record<string, never>;
   'query.output': { event: QueryEvent };
+  'query.drain': { barrierId: string };
   'query.cancelled': { reason: QueryCancelReason; signalReason?: unknown };
   'query.finished': { reason: Terminal['reason'] | 'thrown' };
   'llm.request': { reason: RequestReason; requestIndex: number };

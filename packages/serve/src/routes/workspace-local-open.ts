@@ -24,7 +24,10 @@ import {
 } from '../local-file-applications.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
-import { resolveTrustedRuntime } from '../workspace-route-runtime.js';
+import {
+  resolveTrustedRuntime,
+  sendGenerationClosedError,
+} from '../workspace-route-runtime.js';
 
 type LocalOpenTarget = 'folder' | 'terminal';
 
@@ -151,29 +154,50 @@ export function registerWorkspaceLocalOpenRoutes(
           });
           return;
         }
-        if (applicationId !== undefined) {
-          const apps = await localFileApplications(file, false);
-          const app = apps.find((candidate) => candidate.id === applicationId);
-          if (!app) {
-            res
-              .status(400)
-              .json({ error: 'Application is unavailable for this file' });
-            return;
-          }
-          if ((await realpath(file)) !== file) {
-            res.status(403).json({ error: 'Workspace file changed' });
-            return;
-          }
-          runtime.generationGuard?.assertOpen();
-          await openWithApplication(file, app);
+        const application =
+          applicationId === undefined
+            ? undefined
+            : (await localFileApplications(file, false)).find(
+                (candidate) => candidate.id === applicationId,
+              );
+        if (applicationId !== undefined && !application) {
+          res
+            .status(400)
+            .json({ error: 'Application is unavailable for this file' });
+          return;
+        }
+        if ((await realpath(file)) !== file) {
+          res.status(403).json({ error: 'Workspace file changed' });
+          return;
+        }
+        runtime.generationGuard?.assertOpen();
+        if (application) {
+          await openWithApplication(file, application);
         } else if (action === 'reveal') {
           await revealLocalFile(file);
         } else {
           await openLocally(file);
         }
         res.json({ opened: true });
-      } catch {
+      } catch (error) {
+        // execFile messages can include the full command and local paths.
+        const detail =
+          error instanceof Error && 'code' in error
+            ? `${error.name} (${error.code})`
+            : error instanceof Error
+              ? error.message
+              : String(error);
+        writeStderrLine(`qwen serve: local file ${action} failed: ${detail}`);
+        if (sendGenerationClosedError(res, error)) return;
+        if (error instanceof LocalPathOpenUnavailableError) {
+          res.status(501).json({
+            error: 'Local path open is unavailable',
+            code: 'local_path_open_unavailable',
+          });
+          return;
+        }
         res.status(500).json({
+          code: 'local_path_open_failed',
           error: 'Could not access the workspace file or its local application',
         });
       }

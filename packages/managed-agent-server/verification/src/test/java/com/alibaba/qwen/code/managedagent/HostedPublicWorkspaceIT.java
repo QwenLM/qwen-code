@@ -4,10 +4,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
 import com.alibaba.qwen.code.managedagent.channel.PrWatchOperations;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.ImportMetadata;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Manifest;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
-import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Target;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelRouteRepository;
@@ -15,7 +12,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
@@ -32,7 +28,6 @@ import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -920,7 +915,6 @@ class HostedPublicWorkspaceIT {
             for (var instance : List.of(spring, pullReplica)) {
                 var connector = instance.getBean(HarnessConnector.class);
                 assertThat(connector.awaitsContract()).isFalse();
-                assertThat(connector.supportsEventIngest()).isTrue();
             }
         });
     }
@@ -2491,7 +2485,6 @@ class HostedPublicWorkspaceIT {
     private void assertNoPreparationAdmission(String session, HarnessConnector observed) {
         verify(observed, never()).createOrLoad(eq(tenant), eq(session), anyBoolean());
         verify(observed, never()).recoverManagedRuntime(eq(tenant), eq(session), anyBoolean());
-        verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString());
         verify(observed, never()).submit(eq(tenant), eq(session), anyString(), any(), anyString(), anyString(),
                 any(BooleanSupplier.class));
         assertThat(modelRequests).isEmpty();
@@ -3011,112 +3004,7 @@ class HostedPublicWorkspaceIT {
                 ---
                 !{printf 'once\\n' >> park-proof.txt}
                 """);
-        Path archive = temporary.resolve("parking-extension.tar.gz");
-        ProcessBuilder archiveCommand = new ProcessBuilder("tar", "-czf", archive.toString(), "-C", source.toString(),
-                "qwen-extension.json", "commands");
-        archiveCommand.environment().put("COPYFILE_DISABLE", "1");
-        Process tar = archiveCommand.start();
-        try {
-            assertThat(tar.waitFor(10, TimeUnit.SECONDS)).isTrue();
-            assertThat(tar.exitValue()).isZero();
-        } finally {
-            if (tar.isAlive()) {
-                tar.destroyForcibly();
-                assertThat(tar.waitFor(10, TimeUnit.SECONDS)).isTrue();
-            }
-        }
-        String digest;
-        try (var input = Files.newInputStream(archive)) {
-            digest = DigestUtils.sha256Hex(input);
-        }
-        String platform = "Linux".equals(System.getProperty("os.name")) ? "linux" : "darwin";
-        Map<String, Object> scope = Map.of("tenantId", tenant, "workspaceId", "workspace-0",
-                "actorKey", DigestUtils.sha256Hex("actor"));
-        var envelope = new LinkedHashMap<String, Object>(scope);
-        envelope.put("input", json.convertValue(new ImportMetadata("extension", new Target(platform, "any"), digest, 1, null),
-                json.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
-        var service = spring.getBean(ManagedExtensionPackageService.class);
-        Map<String, byte[]> linkObjects = new ConcurrentHashMap<>();
-        HttpServer linkServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        linkServer.createContext("/", exchange -> {
-            try (exchange) {
-                String key = exchange.getRequestURI().getRawPath().replaceFirst("^/", "");
-                if ("GET".equals(exchange.getRequestMethod())) {
-                    byte[] data = linkObjects.get(key);
-                    if (data == null) {
-                        exchange.sendResponseHeaders(404, -1);
-                        return;
-                    }
-                    exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
-                    exchange.sendResponseHeaders(200, data.length);
-                    exchange.getResponseBody().write(data);
-                } else if ("PUT".equals(exchange.getRequestMethod())) {
-                    byte[] data = exchange.getRequestBody().readAllBytes();
-                    linkObjects.put(key, data);
-                    exchange.sendResponseHeaders(200, -1);
-                } else {
-                    exchange.sendResponseHeaders(405, -1);
-                }
-            }
-        });
-        linkServer.start();
-        try {
-            int linkPort = linkServer.getAddress().getPort();
-            var linkStore = new com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore() {
-                @Override
-                public void putIfAbsent(String key, byte[] bytes) {
-                    linkObjects.putIfAbsent(key, bytes);
-                }
-
-                @Override
-                public URI presign(String key, String method, java.time.Instant expiresAt) {
-                    return URI.create("http://127.0.0.1:" + linkPort + "/" + key);
-                }
-
-                @Override
-                public java.io.InputStream open(String key) {
-                    byte[] bytes = linkObjects.get(key);
-                    if (bytes == null) {
-                        throw new IllegalStateException("Missing staged object " + key);
-                    }
-                    return new java.io.ByteArrayInputStream(bytes);
-                }
-
-                @Override
-                public java.io.InputStream openRange(String key, long offset, long length, Runnable guard) {
-                    guard.run();
-                    byte[] bytes = linkObjects.get(key);
-                    return new java.io.ByteArrayInputStream(bytes, (int) offset, (int) length);
-                }
-
-                @Override
-                public void deleteIfPresent(String key) {
-                    linkObjects.remove(key);
-                }
-
-                @Override
-                public void validateConfiguration() {
-                }
-            };
-            ((com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector) HostedGateTestSupport
-                    .connectorOwning(spring.getBean(HarnessConnector.class)))
-                    .usePackagePreparationLinks(linkStore, 120_000L);
-            spring.getBean(com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll.class)
-                    .usePackagePreparationLinks(linkStore);
-            try (var input = Files.newInputStream(archive);
-                    var prepared = spring.getBean(HarnessConnector.class).preparePackage(envelope, input)) {
-                JsonNode tree = json.valueToTree(prepared.descriptor());
-                String preparedDigest = tree.path("packageDigest").asText();
-                Manifest manifest = service.decodeManifest(Base64.getUrlEncoder().withoutPadding()
-                        .encodeToString(json.writeValueAsBytes(tree.get("manifest"))));
-                var published = service.publish(tenant, "actor", "workspace-0", null,
-                        preparedDigest, "parking-extension", manifest, prepared.archive());
-                assertThat(published.state()).isEqualTo("settled");
-                return new Pin(published.extensionId(), published.revision(), published.packageDigest(), null);
-            }
-        } finally {
-            linkServer.stop(0);
-        }
+        return HostedGateTestSupport.publishExtension(spring, tenant, "workspace-0", source);
     }
 
     @Test

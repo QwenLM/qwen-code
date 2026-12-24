@@ -52,7 +52,7 @@ class PhaseTimingsMySqlIT {
         source = database.source();
         Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
         ManagedSchema.validate(source);
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(10);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(11);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,approval_mode,"
                         + "gmt_create,gmt_modified) VALUES (?,?,'agent','ACTIVE','manual',0,0)",

@@ -877,10 +877,7 @@ export async function executeHostedTurn(
     async (modelScope) =>
       harness.run(async () => {
         const committedSequence = authority.committedSequence;
-        const turnEvents = authority.eventsInSequenceRange(
-          1,
-          committedSequence,
-        );
+        const turnEvents = authority.eventOutline(committedSequence);
         const { records: projected, modelRecords: rawModelRecords } =
           await session.managed.sink.projectTurnRecords(
             committedSequence,
@@ -2040,6 +2037,9 @@ export function registerHostedPromptRoute({
           systemPayload: { promptId, state, stopReason, endedAt: Date.now() },
         });
       try {
+        await session.extensions?.restoreRuntime(() =>
+          session.hooks?.workerRestarted(),
+        );
         // MCP connection and discovery are lazy: the first readiness of a
         // load is where the reinstall cost lands, so measure it once.
         const mcpReadyStart =
