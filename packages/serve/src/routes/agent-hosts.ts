@@ -1120,7 +1120,13 @@ export function registerAgentHostTransportRoutes(
         res.status(409).json({ error: 'unknown_run' });
         return;
       }
-      await orchestrator.ready();
+      try {
+        await orchestrator.ready();
+      } catch (error) {
+        debugLogger.warn('Agent Host events unavailable:', error);
+        res.status(503).json({ error: 'Agent Host events not applied.' });
+        return;
+      }
       const raw = orchestrator.acceptHostEvents(hostId, batch);
       const ack = readHostAck(raw);
       if (!ack.ok) {
@@ -1161,8 +1167,8 @@ export function registerAgentHostTransportRoutes(
         res.status(409).json({ error: 'unknown_run' });
         return;
       }
-      await orchestrator.ready();
       try {
+        await orchestrator.ready();
         const ack = readHostAck(
           await orchestrator.completeHostTurn(hostId, input),
         );

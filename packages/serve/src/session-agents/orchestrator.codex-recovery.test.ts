@@ -614,3 +614,75 @@ it('keeps a waiting squad intact when Codex finishes while collaboration is off'
   await vi.waitFor(() => expect(turns).toHaveLength(2));
   expect(turns[1]!.input.prompt).toContain('member done');
 });
+
+it('propagates collaboration recovery failures and retries after the lock clears', async () => {
+  let collaboration = false;
+  let locked = true;
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push(
+      {
+        id: 'sr_lock_queued',
+        agentId: remote.id,
+        status: 'queued',
+        triggerRecordIds: ['rec-lq'],
+        chainDepth: 0,
+        createdAt: 1,
+        attempts: 0,
+      },
+      {
+        id: 'sr_lock_running',
+        agentId: remote.id,
+        status: 'running',
+        triggerRecordIds: ['rec-lr'],
+        chainDepth: 0,
+        createdAt: 2,
+        startedAt: 3,
+        attempts: 1,
+        lease: {
+          hostId: 'h1',
+          leaseId: 'LL',
+          attempt: 1,
+          expiresAt: 1_234_567_890,
+          lastSequence: 1,
+        },
+      },
+    );
+  });
+  const lockError = Object.assign(
+    new Error('Lock file is already being held'),
+    {
+      code: 'ELOCKED',
+    },
+  );
+  const { orchestrator } = harness({
+    readAgents: async () => {
+      if (locked) throw lockError;
+      return collaboration ? [remote] : [];
+    },
+    collaborationEnabled: () => collaboration,
+  });
+  await orchestrator.ready();
+  collaboration = true;
+  await expect(orchestrator.ready()).rejects.toThrow('Lock file');
+  await expect(orchestrator.stopAll(SESSION, 'all')).rejects.toThrow(
+    'Lock file',
+  );
+  await expect(orchestrator.cancel(SESSION, 'sr_lock_running')).rejects.toThrow(
+    'Lock file',
+  );
+  await expect(orchestrator.snapshot(SESSION)).rejects.toThrow('Lock file');
+  const disk = await readSessionAgents(projectRoot, SESSION);
+  expect(disk.runs.find((run) => run.id === 'sr_lock_queued')?.status).toBe(
+    'queued',
+  );
+  expect(disk.runs.find((run) => run.id === 'sr_lock_running')).toMatchObject({
+    status: 'running',
+    lease: { leaseId: 'LL', attempt: 1, expiresAt: 1_234_567_890 },
+  });
+
+  locked = false;
+  expect((await orchestrator.stopAll(SESSION, 'all')).sort()).toEqual([
+    'sr_lock_queued',
+    'sr_lock_running',
+  ]);
+});

@@ -2072,6 +2072,7 @@ export class SessionAgentOrchestrator {
           writeStderrLine(
             `qwen serve: session agent collaboration recovery failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
           );
+          throw error;
         })
         .finally(() => {
           this.collaborationRecovery = undefined;
@@ -2175,7 +2176,7 @@ export class SessionAgentOrchestrator {
 
   private async recoverOnStartup(): Promise<void> {
     let collaboration = this.collaborationEnabled();
-    this.collaborationRecovered = collaboration;
+    this.collaborationRecovered = false;
     const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
     if (ids.length === 0) {
       this.collaborationRecovered =

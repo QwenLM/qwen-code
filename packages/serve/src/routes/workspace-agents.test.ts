@@ -319,6 +319,51 @@ it('disables an agent and reports it offline', async () => {
   });
 });
 
+it('keeps a Host when recovery fails and removes it after a retry', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-busy');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'busy',
+    workspaceCwd: '/remote/busy',
+    providers: ['Qwen Code ACP'],
+  });
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    {
+      id: 'ag_alice',
+      name: 'alice',
+      createdAt: 1,
+      execution: { mode: 'managed-host', hostIds: [host.id] },
+    },
+  ]);
+  liveRuns.value = [];
+  liveRuns.ready.mockClear();
+  liveRuns.endRunsForRemovedHost.mockClear();
+  liveRuns.ready.mockRejectedValueOnce(
+    new Error('Lock file is already being held'),
+  );
+  const app = appFor(runtimeAt(workspaceCwd));
+  const first = await request(app).delete(
+    `/workspaces/workspace/agent/hosts/${host.id}`,
+  );
+  expect(first.status).toBe(503);
+  expect(first.headers['retry-after']).toBe('11');
+  expect(first.body).toEqual({ error: 'workspace_busy' });
+  expect(liveRuns.endRunsForRemovedHost).not.toHaveBeenCalled();
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(true);
+
+  await request(app)
+    .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
+    .expect(200, { agentsMadeLocal: ['ag_alice'] });
+  expect(liveRuns.endRunsForRemovedHost).toHaveBeenCalledWith(host.id, [
+    'ag_alice',
+  ]);
+});
+
 it('waits for orchestrator recovery before removing a Host', async () => {
   const workspaceCwd = path.join(runtimeDir, 'remove-host-ready');
   const { token } = await issueAgentHostEnrollment(workspaceCwd);

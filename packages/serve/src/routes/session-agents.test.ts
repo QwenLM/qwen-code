@@ -201,6 +201,27 @@ describe('session agent routes', () => {
     );
     expect(collaborationFlags).toEqual([true, false]);
   });
+  it('answers workspace_busy with Retry-After when recovery is locked', async () => {
+    const app = setup({ enabled: true, local: true });
+    const busy = new Error('Lock file is already being held');
+    orchestrator.snapshot.mockRejectedValueOnce(busy);
+    orchestrator.stopAll.mockRejectedValueOnce(busy);
+    orchestrator.cancel.mockRejectedValueOnce(busy);
+    const runs = await request(app).get(`${BASE}/runs`);
+    expect(runs.status).toBe(503);
+    expect(runs.headers['retry-after']).toBe('11');
+    expect(runs.body).toEqual({ error: 'workspace_busy' });
+    const stop = await request(app).post(`${BASE}/stop`).send({});
+    expect(stop.status).toBe(503);
+    expect(stop.headers['retry-after']).toBe('11');
+    expect(stop.body).toEqual({ error: 'workspace_busy' });
+    const cancel = await request(app)
+      .post(`${BASE}/runs/sr_remote_1/cancel`)
+      .send({});
+    expect(cancel.status).toBe(503);
+    expect(cancel.headers['retry-after']).toBe('11');
+    expect(cancel.body).toEqual({ error: 'workspace_busy' });
+  });
   it('probes and dispatches only installed Codex for an owned live session', async () => {
     const app = setup({ local: true, enabled: false });
     const input = { text: '@codex hi', clientMessageId: 'abc' };
