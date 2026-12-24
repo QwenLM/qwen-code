@@ -421,6 +421,12 @@ describe('episode-backfill', () => {
               reason: 'readonly_diagnosis_ready',
               decisionId: 'dec-1',
             },
+            {
+              at: nowMs - 3500_000,
+              state: 'awaiting_user',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-old',
+            },
           ],
           feedback: [
             {

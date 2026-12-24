@@ -786,6 +786,22 @@ describe('episode-backfill edge cases', () => {
     expect(owned.store.list().items).toHaveLength(1);
     expect(owned.store.list().items[0]!.workspaceId).toBe('ws-b');
 
+    writeFileSync(
+      cwdPath,
+      JSON.stringify({
+        version: 1,
+        cwd: join(projectB, '.qwen', 'worktrees', 'wt-1'),
+      }),
+      { mode: 0o600 },
+    );
+    const worktree = createFixture(join(dir, 'episodes-worktree.json'));
+    expect(await worktree.backfill(request)).toEqual({
+      scannedSessions: 1,
+      addedEpisodes: 1,
+      skippedDuplicates: 0,
+    });
+    expect(worktree.store.list().items[0]!.workspaceId).toBe('ws-b');
+
     rmSync(cwdPath);
     const ambiguous = createFixture(join(dir, 'episodes-ambiguous.json'));
     expect(await ambiguous.backfill(request)).toEqual({

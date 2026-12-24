@@ -13,6 +13,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -376,6 +377,7 @@ describe('episode-store', () => {
           now: () => nowMs,
         }),
       ).toThrowError(InboxEpisodeError);
+      unlinkSync(hardLink);
     }
 
     const snapshot = JSON.parse(readFileSync(file, 'utf8')) as {
@@ -384,7 +386,12 @@ describe('episode-store', () => {
     };
     snapshot.episodes[0]!['summary'] = 'bad\u0007summary';
     writeFileSync(file, JSON.stringify(snapshot), { mode: 0o600 });
-    expect(reload).toThrowError(InboxEpisodeError);
+    expect(reload).toThrowError(
+      expect.objectContaining({
+        status: 503,
+        message: 'Corrupt inbox episode store',
+      }),
+    );
   });
 
   it('live recorder writes nothing when disabled or unauthorized and never throws on write failure', () => {

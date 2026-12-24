@@ -661,7 +661,34 @@ function scanCaseJournal(
     const row = parsed.data;
     if (!authorizedWorkspaceIds.has(row.case.workspaceId)) continue;
     const currentDecision = row.case.decision;
-    if (!currentDecision) continue;
+    const history = row.history ?? [];
+    let attributedDecisionId = currentDecision?.id;
+    if (!attributedDecisionId) {
+      let lastDecisionIndex = -1;
+      for (let i = history.length - 1; i >= 0; i--) {
+        const decisionId = history[i]!.decisionId;
+        if (decisionId !== undefined) {
+          lastDecisionIndex = i;
+          attributedDecisionId = decisionId;
+          break;
+        }
+      }
+      if (
+        !attributedDecisionId ||
+        history
+          .slice(lastDecisionIndex + 1)
+          .some(
+            (entry) =>
+              entry.reason === 'evidence' || entry.reason === 'review_required',
+          )
+      ) {
+        continue;
+      }
+    }
+    const decisionContext =
+      currentDecision?.id === attributedDecisionId
+        ? currentDecision
+        : undefined;
     const prSignals = parsePrSignals(row.evidence?.signals);
     const eventKind = deriveCaseEventKind(row.case.correlationKey, prSignals);
     if (!eventKind) continue;
@@ -671,15 +698,15 @@ function scanCaseJournal(
     );
 
     for (const fb of row.feedback) {
-      if (fb.at < sinceMs || fb.decisionId !== currentDecision.id) continue;
+      if (fb.at < sinceMs || fb.decisionId !== attributedDecisionId) continue;
       const humanAction = mapFeedbackHumanAction(fb.feedback);
       if (!humanAction) continue;
       const intent = intentsByDecision.get(fb.decisionId);
       const proposedAction = parseOptionalAction(
-        intent?.action ?? currentDecision.action,
+        intent?.action ?? decisionContext?.action,
       );
       const proposedPlaybook = parseOptionalPlaybook(
-        intent?.playbookId ?? currentDecision.playbookId,
+        intent?.playbookId ?? decisionContext?.playbookId,
       );
       episodes.push({
         source: 'backfill',
@@ -701,7 +728,8 @@ function scanCaseJournal(
       });
     }
 
-    for (const hist of row.history ?? []) {
+    if (!currentDecision) continue;
+    for (const hist of history) {
       if (
         hist.at < sinceMs ||
         hist.reason !== 'readonly_diagnosis_ready' ||
