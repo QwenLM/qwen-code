@@ -814,8 +814,7 @@ store cannot be listed, and never selects or falls back to a workspace runtime.
 | `external_tool_guard`                    | `qwen serve` completed the startup handshake for `--external-tool-guard-mode=required`; every spawned ACP channel must acknowledge the installed callback before Session creation, and every supported top-level managed ACP tool invocation that reaches the final execution boundary must receive one external pre-execution allow. Earlier permission/hook denials make no provider request. Nested AgentCore execution is outside v1 and is rejected while this external provider mode is active. The tag reflects only the external provider: independently of it, every daemon applies the built-in Git relocation guard to the managed tools that carry a shell command line (`run_shell_command` and `monitor`), so the absence of this tag does not mean no pre-execution denials.                                                                                                                                                                                                                                                                    |
 | `allow_origin`                           | T2.4 ([#4514](https://github.com/QwenLM/qwen-code/issues/4514)). The daemon was started with at least one `--allow-origin <pattern>` (or `allowOrigins: [...]` via the embedded API). Cross-origin requests from matched origins receive proper CORS response headers; unmatched origins still get the default 403. The configured pattern list is intentionally NOT echoed in `/capabilities` to avoid leaking the trusted-origin set to unauthenticated readers — a browser client already knows its own origin.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `prompt_absolute_deadline`               | `--prompt-deadline-ms` / `QWEN_SERVE_PROMPT_DEADLINE_MS` / `ServeOptions.promptDeadlineMs` is set to a positive integer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `turn_skill_file_snapshot`               | A trusted local session runtime supports retaining managed Skill files until its turn settles.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `turn_skill_session_effects_check`       | A caller may require a pre-admission check on the captured managed Skills for session-level hooks and grants.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `turn_extension_lease_only`              | Reserve a managed extension generation independently of Skill file snapshots.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `turn_extension_store_lease`             | A trusted local runtime can hold a verified managed extension generation while a turn executes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `session_retire_if_idle`                 | A trusted local runtime is available for generation-fenced, durable source session retirement.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `writer_idle_timeout`                    | `--writer-idle-timeout-ms` / `QWEN_SERVE_WRITER_IDLE_TIMEOUT_MS` / `ServeOptions.writerIdleTimeoutMs` is set to a positive integer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -2029,6 +2028,14 @@ daemons, single-destination deliveries, and run-level failures can omit it.
 When a batch fails authorization, the daemon warning omits the structured
 `taskId`, `firedAt`, and `channelName` fields.
 
+A run whose first turn ends while work it started is still running delivers at
+most twice: that turn's final text at once, and the run's last final text after
+the work has settled. There is no second delivery, and no second set of result
+events, when no later turn ends with a reply. Both sets carry the same `taskId`
+and `firedAt`. For a single destination the second `deliveryId` is the first
+one with a `:final` suffix. The daemon rejects the second delivery if the task
+was deleted, or its destinations changed, in the meantime.
+
 ### `GET /capabilities`
 
 ```json
@@ -2817,11 +2824,12 @@ interface DaemonPreflightCell extends DaemonStatusCell {
 
 `errorKind` semantics:
 
-- `missing_binary` — Node version below required, missing `QWEN_CLI_ENTRY`,
-  ripgrep / git / npm not on PATH (warnings rather than errors for the
-  optional binaries).
-- `missing_file` — `boundWorkspace` does not exist or is not a directory;
-  skill parse error pointing at a missing or unreadable file.
+- `missing_binary` — Node version below required, a missing or non-file CLI
+  entry, or ripgrep / git / npm not on PATH (warnings for optional binaries).
+- `missing_file` — missing or invalid workspace directory, a missing or
+  unreadable skill file, or permission denied (`EACCES` or `EPERM`) while
+  inspecting the CLI entry. Other unclassified CLI entry inspection errors
+  retain the filesystem message and omit `errorKind` and the installation hint.
 - `parse_error` — `SKILL.md` parse failure, malformed config JSON.
 - `auth_env_error` — `validateAuthMethod` returned a non-null failure
   string, or a `ModelConfigError` subclass propagated from provider
@@ -4849,66 +4857,40 @@ configured server deadline. Expiry emits a correlated `turn_error` with
 killing the agent; if the agent later settles, turn-status polls for that
 `promptId` return the settled transcript outcome instead of the deadline error.
 
-A daemon that advertises `turn_skill_file_snapshot` supports opt-in file
-snapshots for sessions on compatible trusted local runtimes. Send
-`"pinSkills": true` and optionally `"expectedSkillDigest"` with a lowercase
-64-character SHA-256 value from a previous admission. The `202` includes
-`skillDigest` in addition to the usual prompt ID and event cursor.
+#### Managed extension generations
+
+For a trusted local session, check for both `turn_extension_store_lease` and
+`turn_extension_lease_only`. Read the workspace extension catalog, verify the
+active generation and artifacts, then submit a nonblocking prompt.
 
 ```json
 {
-  "prompt": [{ "type": "text", "text": "Use the reporting skill." }],
-  "pinSkills": true,
-  "idempotencyKey": "report-2026-11-23"
+  "pinExtensions": true,
+  "expectedExtensionGeneration": 7,
+  "idempotencyKey": "live-7",
+  "prompt": [{ "type": "text", "text": "Review" }]
 }
 ```
 
-Retry the same prompt under the same key to recover its admission receipt
-within the daemon's bounded in-memory idempotency window. A repeat returns the
-same `promptId`, `skillDigest`, and pre-admission event cursor with `deduplicated: true`, so the caller can replay an already published terminal event. If the live event epoch changed, the old receipt cannot attest to a turn in the new session generation. An incompatible
-retry receives `409 turn_skill_receipt_conflict`, a new request whose expected
-digest differs receives `409 turn_skill_digest_mismatch`, and an unsupported
-runtime responds with `409 turn_skill_snapshot_unavailable`. These receipts
-do not promise recovery across a daemon restart.
+Verify `extensionGeneration` in the HTTP 202 response. A matching retry
+returns the original receipt and replay cursor. Reusing a key for a different
+generation or prompt returns HTTP 409 `turn_extension_receipt_conflict`.
+If the generation cannot be acquired, HTTP 409
+`turn_extension_generation_unavailable` includes the session ID and
+`definitivelyNotStarted: true`. Refresh the catalog before resubmitting.
 
-Skill copies use a private temporary directory. The owning runtime removes
-the directory after the turn and tracked work release it. An abrupt process
-exit can leave files behind until the host cleans its temporary directory.
+Skills run from their installed paths. A script can change after its
+instructions have loaded, including during approval. The lease coordinates
+managed extension writes only. Normal trust, permission and hook rules apply.
 
-The snapshot covers each selected `SKILL.md` and regular files under its skill
-directory, including skills provided by extensions. Bundled system Skills
-resolve through their existing installed definitions and do not affect this
-digest. A configured Skill with the same name takes precedence as usual.
-Path references to files outside those directories, session-scoped hooks and permission grants,
-process-wide tool registrations, MCP server processes, and external executable
-dependencies have their existing behavior. An unused skill that declares session-level hooks or allow rules does not block admission. If invoked, a pinned skill requiring such side effects fails at the tool boundary with `turn_skill_session_effects_unavailable` before applying either its hooks or grants. This keeps its security behavior intact.
-Hosts that need every managed skill in the turn to be usable can negotiate
-`turn_skill_session_effects_check` and send `"requireSessionSkillEffects": true`
-alongside `"pinSkills": true`. The runtime checks the same immutable files it
-reserves for this prompt. A skill declaring a session hook or allow rule
-produces HTTP 409 with `code: "turn_skill_session_effects_unavailable"`,
-`sessionId` and `definitivelyNotStarted: true`, even if the prompt might never
-invoke that skill. A negotiated daemon backed by an older native child that
-cannot verify the files also declines. Older daemons may ignore unknown fields;
-callers must check the advertised capability before posting.
-A successful 202 includes `sessionSkillEffectsChecked: true`; retries with the
-same key must request the same guarantee. Hosts can use an explicitly safe
-alternative only after a confirmed pre-admission decline. A lost receipt or a
-tool failure in an accepted turn must never trigger a replay on another runtime.
-
-Requests without `pinSkills` keep the ordinary prompt contract.
-
-#### Managed extension generations
-
-With `turn_extension_store_lease`, read the workspace extension catalog and
-verify its desired and applied generations and active artifacts. To reserve
-that generation on the native session, submit the nonblocking prompt with
-`{"pinSkills":true,"pinExtensions":true,"expectedExtensionGeneration":7,"idempotencyKey":"task-7","prompt":[{"type":"text","text":"Review"}]}`.
-The 202 includes `extensionGeneration: 7`; require the receipt. A matching
-retry gets the same prompt, even after an upgrade. If the native runtime
-cannot reserve the selected generation, the server returns HTTP 409 with
-`code: "turn_extension_generation_unavailable"`, `sessionId` and
-`definitivelyNotStarted: true`.
+**Migration.** Serve no longer advertises `turn_skill_file_snapshot` or
+`turn_skill_session_effects_check`. Remove `pinSkills`, `expectedSkillDigest`
+and `requireSessionSkillEffects` from prompt requests. Requests that require
+these guarantees fail before admission with HTTP 400
+`invalid_turn_skill_options`. Neither `skillDigest` nor
+`sessionSkillEffectsChecked` is returned. Clients that require immutable
+Skill files must stop if the capability is absent. Upgrade clients before
+upgrading the daemon and drain existing pinned turns before restarting.
 
 An unverified transaction journal, including a quarantined corrupt record,
 prevents admission of a new protected generation. Inspect the Store recovery

@@ -114,6 +114,22 @@ class RequestBodyTooLargeError extends Error {
   }
 }
 
+// 提取请求会重复用户原文，只检查系统消息，避免把用户输入当成后台请求。
+export function isIncrementalMemoryRequest(body: JsonObject): boolean {
+  const messages = body['messages'] as
+    | Array<{ role?: string; content?: unknown }>
+    | undefined;
+  return (
+    messages?.some(
+      (message) =>
+        message.role === 'system' &&
+        JSON.stringify(message.content ?? '').includes(
+          'incremental-memory-extractor',
+        ),
+    ) ?? false
+  );
+}
+
 export function fakeToolCall(
   name: string,
   args: JsonObject,

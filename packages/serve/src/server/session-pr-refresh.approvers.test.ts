@@ -53,7 +53,9 @@ const WATCH_IDENTITY: PrWatchIdentity = {
 const tempDirs: string[] = [];
 
 async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  const dir = await fsp.realpath(
+    await fsp.mkdtemp(path.join(os.tmpdir(), prefix)),
+  );
   tempDirs.push(dir);
   return dir;
 }
@@ -303,6 +305,53 @@ describe('refreshBoundSessionPr approvedBy projection', () => {
       'u5',
     ]);
     expect(refreshed.pr.activity?.approvedByTotal).toBe(6);
+  });
+
+  it('forwards the committed active-session snapshot to observePrs', async () => {
+    const { runtime, watchDir } = await seedSweepTarget('ws-observe-forward');
+    const observePrs = vi.fn();
+    const refreshed = await refreshBoundSessionPr(
+      runtime,
+      SESSION_ID,
+      PR_NUMBER,
+      {
+        onClaimed: () => {},
+        observePrs,
+        now: () => Date.parse('2026-12-11T02:05:00.000Z'),
+        prWatch: {
+          watchDir,
+          locks: new PathMutexRegistry(),
+          allowedHosts: new Set(['github.com']),
+          eventsForHost: () => new Set(),
+          viewPullRequest: async () => ({
+            kind: 'ok',
+            view: {
+              url: PR_URL,
+              title: 'PR observe forwarding',
+              state: 'open',
+              headSha: 'b'.repeat(40),
+              checks: 'passing',
+              reviewDecision: 'approved',
+              failingChecks: [],
+            },
+          }),
+          viewCommentActivity: async () => ({
+            kind: 'ok',
+            unresolvedReviewThreads: 0,
+            approvedBy: [],
+          }),
+        },
+      },
+    );
+    expect(refreshed.kind).toBe('ok');
+    expect(observePrs).toHaveBeenCalledTimes(1);
+    expect(observePrs).toHaveBeenCalledWith(
+      runtime,
+      SESSION_ID,
+      expect.arrayContaining([
+        expect.objectContaining({ number: PR_NUMBER, url: PR_URL }),
+      ]),
+    );
   });
 });
 

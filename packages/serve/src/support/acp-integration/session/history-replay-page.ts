@@ -35,6 +35,7 @@ import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result
 import { HistoryReplayer } from './history-replayer.js';
 import type { PendingReplayToolCall } from './history-replayer.js';
 import type { CumulativeUsage, SessionEmitterContext } from './types.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 interface ReplayLogger {
   warn(message: string, ...args: unknown[]): void;
@@ -305,7 +306,7 @@ function replayContext(
         const meta = isObjectRecord(record['_meta']) ? record['_meta'] : {};
         return {
           ...record,
-          _meta: { ...meta, 'qwen.session.recordId': activeRecordId },
+          _meta: { ...meta, [META_KEYS.recordId]: activeRecordId },
         } as unknown as SessionUpdate;
       })();
       let deliveredUpdate = liftSessionUpdateTimestamp(updateWithRecordId);
@@ -494,8 +495,9 @@ function readTranscriptSourceRecordIds(
       ? (value['_meta'] as Record<string, unknown>)
       : undefined;
   const transcript =
-    meta?.['qwenTranscript'] && typeof meta['qwenTranscript'] === 'object'
-      ? (meta['qwenTranscript'] as Record<string, unknown>)
+    meta?.[META_KEYS.transcript] &&
+    typeof meta[META_KEYS.transcript] === 'object'
+      ? (meta[META_KEYS.transcript] as Record<string, unknown>)
       : undefined;
   const sourceRecordIds = transcript?.['sourceRecordIds'];
   if (!Array.isArray(sourceRecordIds)) return undefined;
@@ -535,12 +537,13 @@ function stampBranchPoints(
         ? (value['_meta'] as Record<string, unknown>)
         : undefined;
     const transcript =
-      meta?.['qwenTranscript'] && typeof meta['qwenTranscript'] === 'object'
-        ? (meta['qwenTranscript'] as Record<string, unknown>)
+      meta?.[META_KEYS.transcript] &&
+      typeof meta[META_KEYS.transcript] === 'object'
+        ? (meta[META_KEYS.transcript] as Record<string, unknown>)
         : undefined;
     value['_meta'] = {
       ...meta,
-      qwenTranscript: {
+      [META_KEYS.transcript]: {
         ...transcript,
         branchRecordId: branchPoints[recordId],
       },
