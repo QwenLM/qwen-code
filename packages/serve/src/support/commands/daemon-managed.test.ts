@@ -27,6 +27,7 @@ import {
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import { readTailText, tailLines } from './daemon.js';
 import { MANAGED_CHILD_STOP_GRACE_MS } from '../../managed-local-serve.js';
+import { DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS } from '../../managed-local-worker-gateway.js';
 import type {
   DaemonDiscoveryEntry,
   DaemonDiscoveryRecord,
@@ -476,10 +477,13 @@ describe('daemon-managed helpers', () => {
       ).toBe('--token must not be empty.');
     });
 
-    it('keeps MANAGED_STOP_TIMEOUT_MS above the worst-case sequential two-child stopChild grace budget', () => {
-      // Shutdown sequentially stops Hosted Harness then Java, each up to MANAGED_CHILD_STOP_GRACE_MS.
+    it('keeps MANAGED_STOP_TIMEOUT_MS above the worst-case sequential two-child stopChild and worker-gateway grace budget', () => {
+      // Shutdown sequentially stops the optional worker gateway, Hosted Harness,
+      // and Java, each bounded by its own stop grace period.
       expect(MANAGED_STOP_TIMEOUT_MS).toBeGreaterThanOrEqual(
-        2 * MANAGED_CHILD_STOP_GRACE_MS + 5_000,
+        2 * MANAGED_CHILD_STOP_GRACE_MS +
+          DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS +
+          5_000,
       );
     });
 

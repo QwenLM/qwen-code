@@ -167,7 +167,7 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
-        return provider(request).confirm(request, lease);
+        return provider(request).confirm(request, lease).thenRun(() -> remember(request, lease));
     }
 
     @Override

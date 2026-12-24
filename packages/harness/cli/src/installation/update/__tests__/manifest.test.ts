@@ -38,6 +38,10 @@ import type { ManifestFile, ManifestJSON } from '../updateTypes.js';
 
 vi.mock('@qwen-code/core', () => ({
   BRAND_FIXED_CLI_BIN: 'qwen',
+  // The updater reaches the network through the core fetch wrapper; tests
+  // replace `globalThis.fetch`, so forward to it at call time.
+  proxiedFetch: (input: RequestInfo | URL, init?: RequestInit) =>
+    globalThis.fetch(input, init),
   runLogger: {
     debug: vi.fn(),
     error: vi.fn(),
