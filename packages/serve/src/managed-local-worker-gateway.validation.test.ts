@@ -5,7 +5,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -223,8 +230,31 @@ describe('managed-local worker-gateway config validation edge cases', () => {
           }),
         ).toThrow(/Invalid worker gateway dbPath file URI/);
       }
+      await writeFile(path.join(root, 'immutable-existing.db'), '');
+      for (const immutableUri of [
+        `file:${path.join(root, 'immutable-existing.db')}?mode=rwc&immutable=1`,
+        `file:${path.join(root, 'immutable.db')}?mode=rwc&immutable=true`,
+        `file:${path.join(root, 'immutable.db')}?mode=rwc&immutable=ON`,
+        `file:${path.join(root, 'immutable.db')}?mode=rwc&immutable=2`,
+        `file:${path.join(root, 'immutable.db')}?mode=rwc&immutable=1&immutable=0`,
+        `file:${path.join(root, 'immutable.db')}?mode=rwc&%69mmutable=1`,
+        `file:${path.join(root, 'immutable.db')}?immutable=1&mode=memory&mode=rwc`,
+      ]) {
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: immutableUri,
+          }),
+        ).toThrow(/cannot use immutable SQLite option/);
+      }
       for (const memoryUri of [
         `file:${directoryTarget}?mode=memory`,
+        `file:${directoryTarget}?mode=memory&immutable=1`,
+        `file:${directoryTarget}?immutable=1&mode=rwc&mode=memory`,
+        `file:${directoryTarget}?immutable=0&immutable=1&mode=memory`,
+        'file::memory:?immutable=1',
+        'file:?immutable=1&mode=memory',
         `file:${directoryTarget}?mo%64e=%6Demory#ignored`,
         `file:${directoryTarget}?mode=rwc&mode=memory`,
         `file:${directoryTarget}?mode=ro&mode=memory`,
@@ -272,6 +302,75 @@ describe('managed-local worker-gateway config validation edge cases', () => {
         throw new Error('Expected spawn config');
       }
       expect(existingRwConfig.dbPath).toBe(existingRwUri);
+      const writableImmutableFalse = resolveManagedLocalWorkerGatewayConfig({
+        enabled: true,
+        entryPath: process.execPath,
+        dbPath: `file:${path.join(root, 'existing-rw.db')}?mode=rw&immutable=0`,
+      });
+      expect(writableImmutableFalse.mode).toBe('spawn');
+      for (const immutableValue of ['0', 'false', 'no', 'off', 'bogus']) {
+        expect(
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: `file:${path.join(root, 'existing-rw.db')}?mode=rw&immutable=${immutableValue}`,
+          }).mode,
+        ).toBe('spawn');
+      }
+      expect(
+        resolveManagedLocalWorkerGatewayConfig({
+          enabled: true,
+          entryPath: process.execPath,
+          dbPath: `file:${path.join(root, 'existing-rw.db')}?mode=rw&immutable=0&immutable=1`,
+        }).mode,
+      ).toBe('spawn');
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const readOnlyDb = path.join(root, 'readonly.db');
+        await writeFile(readOnlyDb, '');
+        await chmod(readOnlyDb, 0o444);
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: readOnlyDb,
+          }),
+        ).toThrow(/dbPath target is not writable/);
+        expect(() =>
+          resolveManagedLocalWorkerGatewayConfig({
+            enabled: true,
+            entryPath: process.execPath,
+            dbPath: `file:${readOnlyDb}?mode=rw`,
+          }),
+        ).toThrow(/dbPath target is not writable/);
+        const readOnlyDir = path.join(root, 'readonly-dir');
+        await mkdir(readOnlyDir);
+        const readOnlyDirDb = path.join(readOnlyDir, 'db.sqlite');
+        await writeFile(readOnlyDirDb, '');
+        await chmod(readOnlyDir, 0o555);
+        try {
+          expect(() =>
+            resolveManagedLocalWorkerGatewayConfig({
+              enabled: true,
+              entryPath: process.execPath,
+              dbPath: readOnlyDirDb,
+            }),
+          ).toThrow(/dbPath parent is not writable/);
+          for (const dbPath of [
+            `file:${path.join(readOnlyDir, 'new.sqlite')}?mode=rwc`,
+            path.join(readOnlyDir, 'new.sqlite'),
+          ]) {
+            expect(() =>
+              resolveManagedLocalWorkerGatewayConfig({
+                enabled: true,
+                entryPath: process.execPath,
+                dbPath,
+              }),
+            ).toThrow(/dbPath parent is not writable/);
+          }
+        } finally {
+          await chmod(readOnlyDir, 0o755);
+        }
+      }
       for (const invalidModeUri of [
         `file:${path.join(root, 'upper.db')}?mode=MEMORY`,
         `file:${path.join(root, 'duplicate.db')}?mode=invalid&mode=memory`,

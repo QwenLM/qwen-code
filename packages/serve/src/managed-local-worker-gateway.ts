@@ -6,7 +6,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 export const DEFAULT_WORKER_GATEWAY_HOST = '127.0.0.1';
@@ -409,6 +409,38 @@ function invalidWorkerGatewayDbPathUri(rawPath: string): Error {
   return new Error(`Invalid worker gateway dbPath file URI: "${rawPath}".`);
 }
 
+function isWorkerGatewayImmutableEnabled(value: string): boolean {
+  const normalized = value.toLowerCase();
+  if (normalized === 'true' || normalized === 'yes' || normalized === 'on') {
+    return true;
+  }
+  if (!/^[0-9]/.test(value)) {
+    return false;
+  }
+  if (/^0x/i.test(value)) {
+    return /^0x0*[1-9a-f]/i.test(value);
+  }
+  return /^0*[1-9]/.test(value);
+}
+
+function assertWorkerGatewayDbPathWritable(
+  targetPath: string,
+  rawPath: string,
+  kind: 'target' | 'parent',
+  resolved: string,
+): void {
+  try {
+    accessSync(
+      targetPath,
+      kind === 'parent' ? constants.W_OK | constants.X_OK : constants.W_OK,
+    );
+  } catch {
+    throw new Error(
+      `Worker gateway dbPath ${kind} is not writable: "${rawPath}" (resolved to "${resolved}").`,
+    );
+  }
+}
+
 function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   if (rawPath === ':memory:') {
     return rawPath;
@@ -420,6 +452,7 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
     let rest = rawPath.slice('file:'.length).split('#', 1)[0];
     const queryIndex = rest.indexOf('?');
     let isMemoryMode = false;
+    let immutable: string | undefined;
     if (queryIndex !== -1) {
       // SQLite decodes names and values case-sensitively, validates every
       // cache, rejects permission escalation between mode parameters, and
@@ -455,6 +488,8 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
           }
         } else if (key === 'vfs') {
           vfs = value;
+        } else if (key === 'immutable' && immutable === undefined) {
+          immutable = value;
         }
       }
       if (vfs !== undefined && !SUPPORTED_WORKER_GATEWAY_VFS.has(vfs)) {
@@ -491,6 +526,11 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
     if (isMemoryMode || filePath === ':memory:') {
       return rawPath;
     }
+    if (immutable !== undefined && isWorkerGatewayImmutableEnabled(immutable)) {
+      throw new Error(
+        `Worker gateway dbPath cannot use immutable SQLite option: "${rawPath}".`,
+      );
+    }
     if (!filePath) {
       throw invalidWorkerGatewayDbPathUri(rawPath);
     }
@@ -520,6 +560,13 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
         `Worker gateway dbPath target is not a regular file: "${rawPath}" (resolved to "${resolved}").`,
       );
     }
+    assertWorkerGatewayDbPathWritable(resolved, rawPath, 'target', resolved);
+    assertWorkerGatewayDbPathWritable(
+      path.dirname(resolved),
+      rawPath,
+      'parent',
+      resolved,
+    );
     return returnPath;
   }
   let link;
@@ -575,6 +622,7 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
         `Worker gateway dbPath parent is not a directory: "${rawPath}" (parent "${parent}").`,
       );
     }
+    assertWorkerGatewayDbPathWritable(parent, rawPath, 'parent', resolved);
     return returnPath;
   }
   let ancestor = path.dirname(resolved);
@@ -618,6 +666,7 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
         `Worker gateway dbPath parent is not a directory: "${rawPath}" (ancestor "${ancestor}").`,
       );
     }
+    assertWorkerGatewayDbPathWritable(ancestor, rawPath, 'parent', resolved);
     break;
   }
   return returnPath;

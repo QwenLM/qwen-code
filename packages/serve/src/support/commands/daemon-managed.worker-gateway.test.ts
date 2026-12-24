@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -274,11 +281,19 @@ describe('daemon-managed worker-gateway wiring', () => {
         `file:${dbDirectory}?MODE=memory`,
         'file::memory:?mode=ro&mode=rw',
         'file::memory:?mode=rw&cache=bogus',
+        `file:${existingDb}?mode=rwc&immutable=1`,
+        `file:${path.join(dbRoot, 'immutable.db')}?mode=rwc&immutable=true`,
       ];
       if (process.platform !== 'win32') {
         const dangling = path.join(dbRoot, 'dangling.db');
         await symlink('missing/target.db', dangling);
         dbPaths.push(dangling);
+      }
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const readOnlyDb = path.join(dbRoot, 'readonly.db');
+        await writeFile(readOnlyDb, '');
+        await chmod(readOnlyDb, 0o444);
+        dbPaths.push(readOnlyDb, `file:${readOnlyDb}?mode=rw`);
       }
       for (const dbPath of dbPaths) {
         invalidEnvs.push({
@@ -591,7 +606,7 @@ describe('daemon-managed worker-gateway wiring', () => {
       }
       await expect(
         prepareManagedStartChildEnv(
-          { PATH: '/usr/bin' },
+          { ...env, PATH: '/usr/bin' },
           managedConfig,
           undefined,
           workspace,

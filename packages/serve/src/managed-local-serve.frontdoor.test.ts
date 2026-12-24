@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import {
+  chmod,
   mkdir,
   mkdtemp,
   realpath,
@@ -528,6 +529,14 @@ describe('runManagedLocalServe front-door parity', () => {
           dbPath: `file:${dbDirectory}?mode=memory&cache=bogus`,
           expected: /Invalid worker gateway dbPath file URI/,
         },
+        {
+          dbPath: `file:${existingDb}?mode=rwc&immutable=1`,
+          expected: /cannot use immutable SQLite option/,
+        },
+        {
+          dbPath: `file:${path.join(dataDirectory, 'immutable.db')}?mode=rwc&immutable=true`,
+          expected: /cannot use immutable SQLite option/,
+        },
       ];
       if (process.platform !== 'win32') {
         const dangling = path.join(dataDirectory, 'dangling.db');
@@ -536,6 +545,21 @@ describe('runManagedLocalServe front-door parity', () => {
           dbPath: dangling,
           expected: /dbPath target is not a regular file/,
         });
+      }
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        const readOnlyDb = path.join(dataDirectory, 'readonly.db');
+        await writeFile(readOnlyDb, '');
+        await chmod(readOnlyDb, 0o444);
+        scenarios.push(
+          {
+            dbPath: readOnlyDb,
+            expected: /dbPath target is not writable/,
+          },
+          {
+            dbPath: `file:${readOnlyDb}?mode=rw`,
+            expected: /dbPath target is not writable/,
+          },
+        );
       }
       for (const scenario of scenarios) {
         vi.clearAllMocks();
