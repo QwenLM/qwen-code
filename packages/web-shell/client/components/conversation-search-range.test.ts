@@ -93,6 +93,17 @@ it('locates cross-paragraph quoted selections via whitespace-normalized fallback
   expect(range?.endContainer.parentElement).toBe(root.children[5]);
 });
 
+it('matches a collapsed-whitespace snippet against a rendered preformatted newline', () => {
+  const root = document.createElement('div');
+  root.innerHTML = '<pre>a\nb</pre>';
+  const range = findConversationSearchRange(root, {
+    snippet: 'a b',
+    matchStart: 0,
+    matchEnd: 3,
+  });
+  expect(range?.toString()).toBe('a\nb');
+});
+
 it('extracts renderedText, prefix, and suffix around a DOM Range spanning inline elements', () => {
   const root = document.createElement('div');
   root.innerHTML =

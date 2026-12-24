@@ -376,6 +376,32 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     );
   });
 
+  it('submits a quote-only prompt when the composer text is empty and ignores a truly empty submit', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-quote-only' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-only',
+      text: 'Quote-only excerpt',
+    })!;
+
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+    });
+    expect(h.getLatest().mobileComposer?.value).toBe('');
+
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    const [submittedText] = h.onSubmit.mock.calls[0]!;
+    expect(submittedText).toBe(expandPromptWithReplyQuotes([quote], ''));
+
+    // After submission clears the only quote, an empty draft is still ignored.
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it('decodes leading quotes and shifts restored annotations when setText restores an expanded prompt', () => {
     const h = mountCore({ touch: true, sessionId: 'sess-restore-quote' });
     const quote = createReplyQuote({

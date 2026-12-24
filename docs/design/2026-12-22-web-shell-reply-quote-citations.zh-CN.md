@@ -41,7 +41,7 @@ Web Shell 现已具备助手回复划词弹窗（`SelectionCopyMenu`）以及消
   - 纯文本复制时去除 `> [Quoted reply](qwen-quote://...)` 元数据头行，仅保留干净可读的 `> 原文\n\n追问`。
   - 会话自动标题（`sessionTitleFromPrompt`）与排队消息预览（`QueuedPromptDisplay`）剥离前导引用协议头，避免 `qwen-quote://` 泄露到侧栏标题或队列行中。
 - **国际化词条与 transcript 体积预算**：
-  - 新增交互文案收口至独立的六语种词条模块（`reply-quote-messages.ts`，含日语 `ja`），并在 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 中挂接空桩，对 `/export html` 产物实现零语言字节增量。静态导出文档中已解码的引用芯片降级为只读静态芯片，悬停 `title` 仍可查看原文；导出文档可见的解码与静态芯片渲染使导出渲染器 JS 达到 2,191,171 字节（约增加 8 KB），因此按既有边距惯例重标定 `MEASURED_DOCUMENT_RUNTIME_BYTES`。
+  - 新增交互文案收口至独立的六语种词条模块（`reply-quote-messages.ts`，含日语 `ja`），并在 `vite.lib.config.ts` 的 `TRANSCRIPT_STUBS` 中挂接空桩，对 `/export html` 产物实现零语言字节增量。静态导出文档中已解码的引用芯片降级为只读静态芯片，悬停 `title` 仍可查看原文；导出文档可见的解码与静态芯片渲染使导出渲染器 JS 达到 2,191,518 字节（约增加 9 KB），因此按既有边距惯例重标定 `MEASURED_DOCUMENT_RUNTIME_BYTES`。
   - 恢复输入框文本（取消当前轮次、编辑/恢复排队消息、托管待发提示）时会把前导引用块还原为引用芯片并平移恢复的注解偏移；时间线标签、回退列表预览、会话搜索 snippet 与轮次通知也会剥离引用协议头。
 - **定位高亮生命周期与防复活**：
   - `useMessageLocate` 记录并按需取消 `flashMessage` 的挂起 `requestAnimationFrame`（重触发、显式 `clearFlash()`、`Escape` 关闭及卸载时均取消），并在 React StrictMode 开发态 effect 重放后恢复待执行调度，避免开发环境丢失定位高亮，同时通过已消费目标保护阻止虚拟项更新或节点 remount 时重播已关闭的高亮。

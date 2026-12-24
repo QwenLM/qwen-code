@@ -25,7 +25,7 @@ class FakeHighlight {
 }
 
 describe('useMessageLocate', () => {
-  let root: Root;
+  let root: Root | null = null;
   let host: HTMLDivElement;
   let highlightsRegistry: Map<string, FakeHighlight>;
 
@@ -40,7 +40,11 @@ describe('useMessageLocate', () => {
   });
 
   afterEach(() => {
-    act(() => root.unmount());
+    if (root) {
+      const current = root;
+      act(() => current.unmount());
+      root = null;
+    }
     host.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -58,26 +62,31 @@ describe('useMessageLocate', () => {
     const frozenViewportRef = { current: false };
     let api!: ReturnType<typeof useMessageLocate>;
 
+    const flashOnMountTarget: LocateFlashTarget = {
+      messageId: 'a1',
+      searchMatch: {
+        snippet: 'Second copy of retry backoff with jitter.',
+        matchStart: 'Second copy of '.length,
+        matchEnd: 'Second copy of retry backoff'.length,
+      },
+    };
+
     function FlashOnMount({
       flash,
+      clearFlash,
+      clearAfterFlash = false,
     }: {
       flash: ReturnType<typeof useMessageLocate>['flashMessage'];
+      clearFlash: ReturnType<typeof useMessageLocate>['clearFlash'];
+      clearAfterFlash?: boolean;
     }) {
+      const fired = useRef(false);
       useLayoutEffect(() => {
-        flash(
-          {
-            messageId: 'a1',
-            searchMatch: {
-              snippet: 'Second copy of retry backoff with jitter.',
-              matchStart: 'Second copy of '.length,
-              matchEnd: 'Second copy of retry backoff'.length,
-            },
-          },
-          'row-a1',
-          1,
-          0,
-        );
-      }, [flash]);
+        if (fired.current) return;
+        fired.current = true;
+        flash(flashOnMountTarget, 'row-a1', 1, 0);
+        if (clearAfterFlash) clearFlash();
+      }, [clearAfterFlash, clearFlash, flash]);
       return null;
     }
 
@@ -86,11 +95,13 @@ describe('useMessageLocate', () => {
       rowEpoch,
       virtualItems,
       flashOnMount = false,
+      flashClearOnMount = false,
     }: {
       showRow: boolean;
       rowEpoch: number;
       virtualItems: VirtualItem[];
       flashOnMount?: boolean;
+      flashClearOnMount?: boolean;
     }) {
       const containerRef = useRef<HTMLDivElement | null>(null);
       api = useMessageLocate({
@@ -104,7 +115,13 @@ describe('useMessageLocate', () => {
       });
       return (
         <>
-          {flashOnMount && <FlashOnMount flash={api.flashMessage} />}
+          {(flashOnMount || flashClearOnMount) && (
+            <FlashOnMount
+              flash={api.flashMessage}
+              clearFlash={api.clearFlash}
+              clearAfterFlash={flashClearOnMount}
+            />
+          )}
           <div ref={containerRef} data-testid="scroll-container">
             {showRow && (
               <div key={rowEpoch} data-message-row-key="row-a1">
@@ -125,6 +142,7 @@ describe('useMessageLocate', () => {
       virtualItems?: VirtualItem[];
       strict?: boolean;
       flashOnMount?: boolean;
+      flashClearOnMount?: boolean;
     }) => {
       act(() => {
         const tree = (
@@ -133,9 +151,10 @@ describe('useMessageLocate', () => {
             rowEpoch={opts.rowEpoch ?? 1}
             virtualItems={opts.virtualItems ?? []}
             flashOnMount={opts.flashOnMount}
+            flashClearOnMount={opts.flashClearOnMount}
           />
         );
-        root.render(opts.strict ? <StrictMode>{tree}</StrictMode> : tree);
+        root!.render(opts.strict ? <StrictMode>{tree}</StrictMode> : tree);
       });
     };
 
@@ -144,6 +163,12 @@ describe('useMessageLocate', () => {
       getApi: () => api,
       scrollToOffset,
       scrollGeneration,
+      unmount: () => {
+        if (!root) return;
+        const current = root;
+        act(() => current.unmount());
+        root = null;
+      },
     };
   }
 
@@ -281,7 +306,7 @@ describe('useMessageLocate', () => {
     expect(highlightsRegistry.size).toBe(0);
   });
 
-  it('keeps a flash scheduled by a child layout effect during StrictMode effect replay', () => {
+  it('keeps a flash scheduled by a one-shot child layout effect during StrictMode effect replay', () => {
     const harness = mountHarness();
     harness.render({
       showRow: true,
@@ -299,6 +324,44 @@ describe('useMessageLocate', () => {
     });
     expect(harness.getApi().flashTarget?.messageId).toBe('a1');
     expect(highlightsRegistry.get('qwen-conversation-search')?.size).toBe(1);
+  });
+
+  it('does not resurrect a flash cleared in the same layout effect during StrictMode replay', () => {
+    const harness = mountHarness();
+    harness.render({
+      showRow: true,
+      strict: true,
+      flashClearOnMount: true,
+      virtualItems: [
+        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
+      ],
+    });
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(harness.getApi().flashTarget).toBeNull();
+    expect(highlightsRegistry.size).toBe(0);
+  });
+
+  it('cancels a pending flash frame on unmount before the animation frame runs', () => {
+    const harness = mountHarness();
+    harness.render({
+      showRow: true,
+      flashOnMount: true,
+      virtualItems: [
+        { key: 'row-a1', index: 0, start: 0, end: 80, size: 80, lane: 0 },
+      ],
+    });
+    const cancelSpy = vi.spyOn(globalThis, 'cancelAnimationFrame');
+    harness.unmount();
+    expect(cancelSpy).toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+    expect(highlightsRegistry.size).toBe(0);
   });
 
   it('degrades gracefully without throwing when the quoted text is no longer in the message', () => {
