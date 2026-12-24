@@ -914,8 +914,16 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         url: `https://github.com/org/a/pull/${prNumber}`,
       }),
     }));
+    let resolveError = false;
     const resolvePullRequestUrl = vi.fn(
       async (_cwd: string, prNumber: number) => {
+        if (resolveError) {
+          return {
+            kind: 'error' as const,
+            reason: 'rate_limited' as const,
+            message: 'API rate limit exceeded',
+          };
+        }
         const [, host, repo] = /https:\/\/([^/]+)\/org\/([a-z]+)/.exec(
           fs.readFileSync(configPath, 'utf8'),
         )!;
@@ -949,14 +957,24 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(JSON.parse(unchanged.text).decision.url).toBe(
       'https://github.com/org/a/pull/42',
     );
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
     const hiddenSwitch = await requestAndSwitch(() => writeOrigin('b', hidden));
     expect(hiddenSwitch.status).toBe(409);
     expect(hiddenSwitch.body.code).toBe('github_repository_changed');
     expect(hiddenSwitch.body.decision).toBeUndefined();
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(2);
     writeOrigin('a', hidden);
     const resolvableSwitch = await requestAndSwitch(() => writeOrigin('b'));
     expect(resolvableSwitch.status).toBe(409);
     expect(resolvableSwitch.body.code).toBe('github_repository_changed');
     expect(resolvableSwitch.body.decision).toBeUndefined();
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(3);
+    writeOrigin('a', hidden);
+    resolveError = true;
+    const rateLimited = await requestAndSwitch(() => {});
+    expect(rateLimited.status).toBe(503);
+    expect(rateLimited.body.code).toBe('github_rate_limited');
+    expect(rateLimited.body.decision).toBeUndefined();
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(4);
   });
 });

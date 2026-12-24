@@ -196,6 +196,24 @@ function daemonErrorMessage(err: unknown): string | null {
   return null;
 }
 
+function sameGitHubPullRequestUrl(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  if (!left || !right) return true;
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    return (
+      a.host.toLowerCase() === b.host.toLowerCase() &&
+      a.pathname.replace(/\/+$/, '').toLowerCase() ===
+        b.pathname.replace(/\/+$/, '').toLowerCase()
+    );
+  } catch {
+    return left === right;
+  }
+}
+
 function mergeGatePillClass(
   status: DaemonGitHubPrDecision['mergeStateStatus'],
   mergeable: DaemonGitHubPrDecision['mergeable'],
@@ -486,6 +504,8 @@ export function PrPanelView({
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
+  const canSubmitCommentRef = useRef(false);
+  const discussionResetSeqRef = useRef(0);
   const discussionEventSeqRef = useRef(0);
   const postedCommentsRef = useRef<
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
@@ -526,6 +546,20 @@ export function PrPanelView({
     pendingViewedMutationsRef.current.clear();
     deferredViewedOutcomesRef.current.clear();
     if (aliveRef.current) setPendingViewedPaths(new Set());
+  }, []);
+
+  const resetDiscussion = useCallback(() => {
+    discussionAbortRef.current?.abort();
+    olderAbortRef.current?.abort();
+    loadingOlderRef.current = false;
+    discussionGenRef.current += 1;
+    discussionResetSeqRef.current += 1;
+    discussionRef.current = null;
+    postedCommentsRef.current = [];
+    setDiscussion(null);
+    setDiscussionError(null);
+    setDiscussionLoading(false);
+    setLoadingOlder(false);
   }, []);
 
   const rememberConfirmedViewedState = useCallback(
@@ -617,6 +651,7 @@ export function PrPanelView({
           decisionHeadShaRef.current = null;
           setDecisionResponse(null);
           setLabelsEditorOpen(false);
+          resetDiscussion();
         }
         setDecisionError(extractPrActionErrorMessage(err));
       } finally {
@@ -632,6 +667,7 @@ export function PrPanelView({
       prNumber,
       selector,
       clearPendingViewedMutations,
+      resetDiscussion,
     ],
   );
 
@@ -688,6 +724,13 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          resetDiscussion();
+          decisionHeadShaRef.current = null;
+          setDecisionResponse(null);
+          setDecisionError(extractPrActionErrorMessage(err));
+          return;
+        }
         setDiscussionError(extractPrActionErrorMessage(err));
       } finally {
         if (discussionGenRef.current === gen && aliveRef.current) {
@@ -695,7 +738,7 @@ export function PrPanelView({
         }
       }
     },
-    [discussionSupported, hasDiscussionFetcher],
+    [discussionSupported, hasDiscussionFetcher, resetDiscussion],
   );
 
   const loadFiles = useCallback(
@@ -773,10 +816,15 @@ export function PrPanelView({
           let nextData = res;
           if (res.viewedStateStatus === 'unavailable') {
             const prior = lastKnownViewedByHeadRef.current;
+            const sameNodeId =
+              res.prNodeId === undefined ||
+              prior?.prNodeId === undefined ||
+              res.prNodeId === prior.prNodeId;
             if (
               prior !== null &&
               res.headSha !== '' &&
-              prior.headSha === res.headSha
+              prior.headSha === res.headSha &&
+              sameNodeId
             ) {
               nextData = {
                 ...res,
@@ -794,7 +842,7 @@ export function PrPanelView({
             } else if (
               prior !== null &&
               res.headSha !== '' &&
-              prior.headSha !== res.headSha
+              (prior.headSha !== res.headSha || !sameNodeId)
             ) {
               lastKnownViewedByHeadRef.current = null;
             }
@@ -1176,9 +1224,12 @@ export function PrPanelView({
 
   const handleCreateComment = useCallback(
     async (body: string) => {
-      if (!createComment) return;
+      if (!createComment || !canSubmitCommentRef.current) return;
+      const resetSeq = discussionResetSeqRef.current;
       const result = await createComment(body);
-      if (!aliveRef.current) return;
+      if (!aliveRef.current || discussionResetSeqRef.current !== resetSeq) {
+        return;
+      }
       const appended: PrDiscussionComment = {
         ...result.comment,
         kind: 'issue_comment',
@@ -1230,6 +1281,13 @@ export function PrPanelView({
     }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
 
+  const handleRetryDecision = useCallback(() => {
+    void loadDecision(false);
+    if (discussionSupported && fetchDiscussionRef.current) {
+      void loadDiscussion(true);
+    }
+  }, [discussionSupported, loadDecision, loadDiscussion]);
+
   const handleDiffHeadMismatch = useCallback(() => {
     if (
       readyFilesGenRef.current === 0 ||
@@ -1249,6 +1307,14 @@ export function PrPanelView({
   }, []);
 
   const decision = decisionResponse?.decision;
+  const canSubmitComment =
+    decisionError === null &&
+    (!decisionSupported ||
+      (decision !== undefined &&
+        !decisionLoading &&
+        !refreshing &&
+        sameGitHubPullRequestUrl(decision.url, discussion?.url)));
+  canSubmitCommentRef.current = canSubmitComment;
   const effectivePrUrl = decision?.url || prUrl;
   const safePrUrl = isSafeHttpUrl(effectivePrUrl) ? effectivePrUrl : undefined;
   const effectiveTitle =
@@ -2010,7 +2076,7 @@ export function PrPanelView({
                     type="button"
                     className={styles.compactBtn}
                     data-testid="pr-panel-decision-retry"
-                    onClick={() => void loadDecision(false)}
+                    onClick={handleRetryDecision}
                   >
                     <RefreshCwIcon size={13} aria-hidden="true" />
                     {t('prDecision.retry')}
@@ -2231,9 +2297,11 @@ export function PrPanelView({
             initialFragment={initialFragment}
             navigationSeq={navigationSeq}
             onAddToChat={handleDiscussionAddToChat}
-            canComment={Boolean(discussionSupported && createComment)}
+            canComment={Boolean(
+              discussionSupported && createComment && canSubmitComment,
+            )}
             onSubmitComment={
-              discussionSupported && createComment
+              discussionSupported && createComment && canSubmitComment
                 ? handleCreateComment
                 : undefined
             }

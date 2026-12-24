@@ -106,15 +106,31 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-  it('does not start automation report queries after runtime trust is revoked', async () => {
+  it('does not resolve hidden decision targets after runtime trust is revoked during decision or report waits', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.git', 'config'),
+      '[remote "origin"]\n\turl = https://github.com/org/a.git\n[include]\n\tpath = extra.inc\n',
+    );
     let resolveDecision!: (value: FetchGitHubPullRequestDecisionResult) => void;
-    const fetchWorkspaceDecision = vi.fn(
+    let decisionResolved = false;
+    const fetchWorkspaceDecision = vi.fn(() =>
+      decisionResolved
+        ? Promise.resolve(
+            okDecision({ url: 'https://github.com/org/a/pull/42' }),
+          )
+        : new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
+            resolveDecision = resolve;
+          }),
+    );
+    let resolveReports!: (value: unknown) => void;
+    const fetchAutomationReports = vi.fn(
       () =>
-        new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
-          resolveDecision = resolve;
+        new Promise<unknown>((resolve) => {
+          resolveReports = resolve;
         }),
     );
-    const fetchAutomationReports = vi.fn(async () => ({ reports: [] }));
+    const resolvePullRequestUrl = vi.fn();
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     const app = express();
     registerWorkspaceGitHubPrDecisionRoutes(app, {
@@ -123,26 +139,48 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
+      resolvePullRequestUrl: resolvePullRequestUrl as never,
     });
+    const revokeTrust = (revision: string) => {
+      const entry = registry.getEntryByWorkspaceId('primary')!;
+      expect(registry.beginReplacement(entry, revision)).toBe(true);
+      registry.activateReplacement(
+        entry,
+        makeRuntime(tmpDir, { trusted: false }),
+        revision,
+      );
+    };
+    const restoreTrust = (revision: string) => {
+      const entry = registry.getEntryByWorkspaceId('primary')!;
+      expect(registry.beginReplacement(entry, revision)).toBe(true);
+      registry.activateReplacement(entry, makeRuntime(tmpDir), revision);
+    };
     const firstPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((response) => response);
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1),
     );
-    const entry = registry.getEntryByWorkspaceId('primary')!;
-    expect(registry.beginReplacement(entry, 'rev-2')).toBe(true);
-    registry.activateReplacement(
-      entry,
-      makeRuntime(tmpDir, { trusted: false }),
-      'rev-2',
-    );
-    const blocked = await getDecision(app);
-    expect(blocked.status).toBe(403);
+    revokeTrust('rev-2');
+    expect((await getDecision(app)).status).toBe(403);
     resolveDecision(okDecision({ headSha: 'a'.repeat(40) }));
-    await firstPromise;
+    expect((await firstPromise).status).toBe(503);
     await new Promise((r) => setTimeout(r, 15));
     expect(fetchAutomationReports).not.toHaveBeenCalled();
+    expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+    decisionResolved = true;
+    restoreTrust('rev-3');
+    const reportPromise = request(app)
+      .get('/workspaces/primary/github/prs/42/decision')
+      .then((response) => response);
+    await vi.waitFor(() =>
+      expect(fetchAutomationReports).toHaveBeenCalledTimes(1),
+    );
+    revokeTrust('rev-4');
+    expect((await getDecision(app)).status).toBe(403);
+    resolveReports({ reports: [] });
+    expect((await reportPromise).status).toBe(503);
+    expect(resolvePullRequestUrl).not.toHaveBeenCalled();
   });
   it('does not start background automation report queries after runtime trust is revoked', async () => {
     let now = 1_000;

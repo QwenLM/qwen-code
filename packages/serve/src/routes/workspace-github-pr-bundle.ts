@@ -74,26 +74,30 @@ export function registerWorkspaceGitHubPrRoutesBundle(
 ): void {
   const prNodeIdCache = createPrNodeIdCache();
   const fileDiffCache = createWorkspacePrFileDiffCache();
-  const { invalidatePrsCache, invalidatePrFiles, latestFilesRepoScope } =
-    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
-      ...deps,
-      onViewedFilesResolved: (entry) => {
-        prNodeIdCache.set(
-          entry.rootKey,
-          entry.envFingerprint,
-          entry.repo,
-          entry.prNumber,
-          {
-            url: entry.url,
-            host: entry.host,
-            prNodeId: entry.prNodeId,
-          },
-        );
-      },
-      onInvalidatePrsCache: (cwd, prNumber) => {
-        fileDiffCache.invalidate(cwd, prNumber);
-      },
-    });
+  const {
+    invalidatePrsCache,
+    invalidatePrFiles,
+    latestFilesRepoScope,
+    filesReadScopesFor,
+  } = registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+    ...deps,
+    onViewedFilesResolved: (entry) => {
+      prNodeIdCache.set(
+        entry.rootKey,
+        entry.envFingerprint,
+        entry.repo,
+        entry.prNumber,
+        {
+          url: entry.url,
+          host: entry.host,
+          prNodeId: entry.prNodeId,
+        },
+      );
+    },
+    onInvalidatePrsCache: (cwd, prNumber) => {
+      fileDiffCache.invalidate(cwd, prNumber);
+    },
+  });
   const isRuntimeActive = (runtime: WorkspaceRuntime): boolean =>
     isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
   const decisionCache = createWorkspacePrDecisionCache({ isRuntimeActive });
@@ -308,6 +312,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     mutate: deps.mutate,
     prNodeIdCache,
     latestFilesRepoScope,
+    filesReadScopesFor,
     onPrViewedMutated: (workspaceCwd, prNumber) => {
       invalidatePrFiles(workspaceCwd, prNumber);
     },

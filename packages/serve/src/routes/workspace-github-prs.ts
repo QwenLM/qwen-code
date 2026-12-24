@@ -564,6 +564,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     cwd: string,
     prNumber: number,
   ) => WorkspacePrFilesReadInfo | undefined;
+  filesReadScopesFor: (
+    cwd: string,
+    prNumber: number,
+  ) => WorkspacePrFilesReadInfo[];
 } {
   const ttlMs = Math.max(0, deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
   const staleTtlMs = Math.max(
@@ -1919,19 +1923,36 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   });
 
   const lastFilesReadScopes = new Map<string, WorkspacePrFilesReadInfo>();
+  const filesReadsByScope = new Map<
+    string,
+    {
+      rootKey: string;
+      number: number;
+      info: WorkspacePrFilesReadInfo;
+    }
+  >();
   const recordFilesReadScope = (
     rootKey: string,
     number: number,
     repoScope: string | undefined,
     identity?: Omit<WorkspacePrFilesReadInfo, 'repoScope'>,
   ): void => {
+    const info: WorkspacePrFilesReadInfo = { repoScope, ...identity };
     const key = `${rootKey}\u0000${number}`;
     lastFilesReadScopes.delete(key);
-    lastFilesReadScopes.set(key, { repoScope, ...identity });
+    lastFilesReadScopes.set(key, info);
+    const scopeKey = `${rootKey}\u0000${number}\u0000${repoScope ?? ''}`;
+    filesReadsByScope.delete(scopeKey);
+    filesReadsByScope.set(scopeKey, { rootKey, number, info });
     while (lastFilesReadScopes.size > maxCacheEntries) {
       const oldest = lastFilesReadScopes.keys().next().value;
       if (oldest === undefined) break;
       lastFilesReadScopes.delete(oldest);
+    }
+    while (filesReadsByScope.size > maxCacheEntries) {
+      const oldest = filesReadsByScope.keys().next().value;
+      if (oldest === undefined) break;
+      filesReadsByScope.delete(oldest);
     }
   };
   const latestFilesRepoScope = (
@@ -1939,6 +1960,24 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     prNumber: number,
   ): WorkspacePrFilesReadInfo | undefined =>
     lastFilesReadScopes.get(`${resolvePrCacheKey(cwd)}\u0000${prNumber}`);
+  const filesReadScopesFor = (
+    cwd: string,
+    prNumber: number,
+  ): WorkspacePrFilesReadInfo[] => {
+    const rootKey = resolvePrCacheKey(cwd);
+    const reads: WorkspacePrFilesReadInfo[] = [];
+    for (const entry of filesReadsByScope.values()) {
+      if (entry.rootKey === rootKey && entry.number === prNumber) {
+        reads.push(entry.info);
+      }
+    }
+    return reads;
+  };
 
-  return { invalidatePrsCache, invalidatePrFiles, latestFilesRepoScope };
+  return {
+    invalidatePrsCache,
+    invalidatePrFiles,
+    latestFilesRepoScope,
+    filesReadScopesFor,
+  };
 }

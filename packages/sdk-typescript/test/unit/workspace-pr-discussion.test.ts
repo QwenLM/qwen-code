@@ -3,13 +3,11 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it, vi } from 'vitest';
 import {
   createWorkspaceGitHubPrComment,
   fetchWorkspaceGitHubPrDiscussion,
 } from '../../src/daemon/workspace-pr-discussion.js';
-
 describe('workspace-pr-discussion SDK helpers', () => {
   it('fetches PR discussion, creates comments, and rejects bad PR numbers/responses', async () => {
     const discClient = {
@@ -63,7 +61,6 @@ describe('workspace-pr-discussion SDK helpers', () => {
     await expect(
       fetchWorkspaceGitHubPrDiscussion(discClient, 'primary', 0),
     ).rejects.toThrow('positive integer');
-
     const postClient = {
       workspaceJsonRequest: vi.fn().mockResolvedValue({
         v: 1,

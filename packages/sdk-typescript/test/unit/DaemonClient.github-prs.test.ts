@@ -5,22 +5,24 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+const jsonResponse = (body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'content-type': 'application/json', ...headers },
+  });
+
 describe('workspaceGitHubPullRequests query serialization', () => {
   it('omits the query string when called with no arguments', async () => {
-    const fetch = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            v: 1,
-            workspaceCwd: '/repo',
-            available: true,
-            pullRequests: [],
-            fetchedAt: 1_800_000_123_456,
-            truncated: false,
-            limit: 30,
-          }),
-          { headers: { 'content-type': 'application/json' } },
-        ),
+    const fetch = vi.fn(async () =>
+      jsonResponse({
+        v: 1,
+        workspaceCwd: '/repo',
+        available: true,
+        pullRequests: [],
+        fetchedAt: 1_800_000_123_456,
+        truncated: false,
+        limit: 30,
+      }),
     );
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     const result = await client
@@ -254,5 +256,50 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     expect(seen[1]?.inm).toBe('W/"files-1"');
     expect(seen[2]?.inm).toBeNull();
     expect(new URL(seen[2]!.url).searchParams.get('refresh')).toBe('1');
+  });
+  it('injects the last files prNodeId into legacy viewed writes', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    let step = 0;
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      step += 1;
+      if (step === 1) {
+        return jsonResponse({
+          v: 1,
+          workspaceCwd: '/repo',
+          available: true,
+          files: [],
+          hiddenCount: 0,
+          additions: 0,
+          deletions: 0,
+          headSha: 'a'.repeat(40),
+          prNodeId: 'PR_A',
+        });
+      }
+      bodies.push(JSON.parse(String(init?.body ?? '{}')));
+      return jsonResponse({
+        v: 1,
+        workspaceCwd: '/repo',
+        prNumber: 42,
+        prNodeId: 'PR_A',
+        path: 'src/a.ts',
+        viewed: true,
+        viewedState: 'VIEWED',
+      });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws = client.workspaceByCwd('/repo');
+    await ws.workspaceGitHubPullRequestFiles(42);
+    await ws.workspaceGitHubSetPullRequestFileViewed(42, {
+      path: 'src/a.ts',
+      viewed: true,
+    });
+    expect(bodies[0]).toMatchObject({
+      path: 'src/a.ts',
+      viewed: true,
+      expectedPrNodeId: 'PR_A',
+    });
   });
 });

@@ -54,7 +54,6 @@ const viewedOk = (prNodeId: string, path = 'src/a.ts') => ({
   viewedState: 'VIEWED' as const,
   prNodeId,
 });
-
 function makeRuntime(
   workspaceId: string,
   workspaceCwd: string,
@@ -112,7 +111,7 @@ function makeApp(overrides?: {
       next: express.NextFunction,
     ) => next();
   };
-  const { invalidatePrFiles, latestFilesRepoScope } =
+  const { invalidatePrFiles, latestFilesRepoScope, filesReadScopesFor } =
     registerWorkspaceQualifiedGitHubPrsRoutes(app, {
       workspaceRegistry,
       sendBridgeError,
@@ -144,6 +143,7 @@ function makeApp(overrides?: {
     mutate,
     prNodeIdCache,
     latestFilesRepoScope,
+    filesReadScopesFor,
     onPrViewedMutated: (cwd, prNumber) => invalidatePrFiles(cwd, prNumber),
     resolvePrNodeId: vi.fn().mockResolvedValue({
       kind: 'ok',
@@ -524,6 +524,8 @@ describe('workspace GitHub PR viewed files routes', () => {
       { path: 'src/a.ts', viewed: true, sessionId: 'sess-1' },
       { path: '', viewed: true },
       { path: 'src/a.ts', viewed: 'yes' },
+      { path: 'src/a.ts', viewed: true, expectedPrNodeId: '   ' },
+      { path: 'src/a.ts', viewed: true, expectedPrNodeId: 42 },
     ]) {
       const r = await request(app)
         .post('/workspaces/primary/github/prs/42/files/viewed')
@@ -1110,6 +1112,12 @@ describe('workspace GitHub PR viewed files routes', () => {
         repoDir,
         expect.objectContaining({ prNodeId: 'PR_A' }),
       );
+      const calls = setFileViewedState.mock.calls.length;
+      const legacy = await request(app)
+        .post('/workspaces/primary/github/prs/42/files/viewed')
+        .send({ path: 'src/a.ts', viewed: true });
+      expect(legacy.status).toBe(200);
+      expect(setFileViewedState).toHaveBeenCalledTimes(calls + 1);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }

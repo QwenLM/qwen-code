@@ -187,6 +187,10 @@ export interface WorkspaceGitHubPrViewedRouteDeps {
     cwd: string,
     prNumber: number,
   ) => WorkspacePrFilesReadInfo | undefined;
+  filesReadScopesFor?: (
+    cwd: string,
+    prNumber: number,
+  ) => WorkspacePrFilesReadInfo[];
   onPrViewedMutated?: (workspaceCwd: string, prNumber: number) => void;
   resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
   resolvePrNodeId?: typeof fetchGitHubPullRequestNodeId;
@@ -494,12 +498,25 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         canonicalRepo === undefined
           ? deps.latestFilesRepoScope?.(cwd, prNumber)
           : undefined;
-      if (
-        expectedPrNodeId === undefined &&
-        canonicalRepo === undefined &&
-        latestRead !== undefined &&
-        !repositoryScopeResolvesSameRepo(latestRead.repoScope, repoScope)
-      ) {
+      const legacyReads =
+        expectedPrNodeId === undefined && canonicalRepo === undefined
+          ? (deps.filesReadScopesFor?.(cwd, prNumber) ??
+            (latestRead ? [latestRead] : []))
+          : [];
+      const legacyRead =
+        expectedPrNodeId !== undefined || canonicalRepo !== undefined
+          ? undefined
+          : repoScope?.startsWith('unresolved:') === true
+            ? latestRead
+            : (legacyReads.find((read) => read.repoScope === repoScope) ??
+              legacyReads.find(
+                (read) =>
+                  read.repoScope !== undefined &&
+                  !read.repoScope.startsWith('unresolved:') &&
+                  repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
+              ) ??
+              latestRead);
+      const sendStaleRepoScope = (): void => {
         sendActionError(res, {
           status: 409,
           code: 'github_action_failed',
@@ -507,13 +524,21 @@ export function registerWorkspaceGitHubPrViewedRoutes(
             'The workspace repository changed since the files were loaded. Reload the pull request and try again.',
           retryable: true,
         });
+      };
+      if (
+        expectedPrNodeId === undefined &&
+        canonicalRepo === undefined &&
+        legacyRead !== undefined &&
+        !repositoryScopeResolvesSameRepo(legacyRead.repoScope, repoScope)
+      ) {
+        sendStaleRepoScope();
         return;
       }
       const targetStillCurrent = (url: string, nodeId: string): boolean =>
         expectedPrNodeId !== undefined
           ? expectedPrNodeId === nodeId
-          : latestRead?.repoScope?.startsWith('unresolved:') === true
-            ? filesReadTargetMatches(latestRead, url, nodeId)
+          : legacyRead?.repoScope?.startsWith('unresolved:') === true
+            ? filesReadTargetMatches(legacyRead, url, nodeId)
             : true;
       const sendStaleTarget = (): void => {
         sendActionError(res, {

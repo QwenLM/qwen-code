@@ -1000,6 +1000,22 @@ export class DaemonClient {
   private activeAttachmentUploads = 0;
   private readonly attachmentUploadQueue: Array<() => void> = [];
   private readonly etagCache = new DaemonEtagCache();
+  private readonly lastPrNodeIds = new Map<string, string>();
+  setWorkspacePrViewedNodeId(
+    workspaceSelector: string,
+    key: string,
+    prNodeId: string | undefined,
+  ): void {
+    const scopedKey = `${workspaceSelector}\u0000${key}`;
+    if (prNodeId !== undefined) this.lastPrNodeIds.set(scopedKey, prNodeId);
+    else this.lastPrNodeIds.delete(scopedKey);
+  }
+  getWorkspacePrViewedNodeId(
+    workspaceSelector: string,
+    key: string,
+  ): string | undefined {
+    return this.lastPrNodeIds.get(`${workspaceSelector}\u0000${key}`);
+  }
   // In-flight dedup for workspace-providers reads, keyed on the
   // fully-resolved request URL so root and per-workspace scopes never alias
   // (#11604). Entries exist only while a request is pending: this is not a
@@ -10295,7 +10311,7 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  workspaceGitHubPullRequestFiles(
+  async workspaceGitHubPullRequestFiles(
     number: number,
     cwd?: string,
     sessionId?: string,
@@ -10311,12 +10327,24 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     if (refresh) params.set('refresh', '1');
     const query = params.toString();
     const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
-    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
-      this.workspaceSelector,
-      suffix,
-      'GET /workspaces/:workspace/github/prs/:number/files',
-      { mode: 'rest', conditionalGet: true },
-    );
+    const key = this.prViewedIdentityKey(number, repo);
+    const files =
+      await this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
+        this.workspaceSelector,
+        suffix,
+        'GET /workspaces/:workspace/github/prs/:number/files',
+        { mode: 'rest', conditionalGet: true },
+      );
+    const clearIdentity =
+      !files.available || files.viewedStateStatus === 'unavailable';
+    if (files.prNodeId || clearIdentity) {
+      this.client.setWorkspacePrViewedNodeId(
+        this.workspaceSelector,
+        key,
+        clearIdentity ? undefined : files.prNodeId,
+      );
+    }
+    return files;
   }
 
   workspaceGitHubSetPullRequestFileViewed(
@@ -10324,13 +10352,25 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     request: DaemonWorkspacePrFileViewedRequest,
     options?: DaemonWorkspacePrFileViewedOptions,
   ): Promise<DaemonWorkspacePrFileViewedResult> {
+    const expectedPrNodeId =
+      request.expectedPrNodeId ??
+      this.client.getWorkspacePrViewedNodeId(
+        this.workspaceSelector,
+        this.prViewedIdentityKey(number, request.repo),
+      );
     return requestWorkspaceGitHubPrFileViewed(
       this.client,
       this.workspaceSelector,
       number,
-      request,
+      expectedPrNodeId !== undefined
+        ? { ...request, expectedPrNodeId }
+        : request,
       options,
     );
+  }
+
+  private prViewedIdentityKey(number: number, repo?: string): string {
+    return `${number}\u0000${repo ?? ''}`;
   }
 
   private githubQuery(base: string, cwd?: string, sessionId?: string): string {

@@ -30,6 +30,7 @@ import {
   resolveSessionManagedGitCwdForRoute,
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
+  sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
   createRequestAbortScope,
@@ -53,6 +54,14 @@ const debugLogger = createDebugLogger('GITHUB_PR_DECISION');
 const REPOSITORY_CHANGED_CODE = 'github_repository_changed';
 const REPOSITORY_CHANGED_MESSAGE =
   'The repository changed during the request. Reload the pull request and try again.';
+
+type RepositoryTargetCheck =
+  | { kind: 'current' }
+  | { kind: 'changed' }
+  | {
+      kind: 'error';
+      error: Extract<FetchGitHubPullRequestDecisionResult, { kind: 'error' }>;
+    };
 
 function sameGitHubPrTarget(
   expectedUrl: string,
@@ -629,26 +638,43 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
-        const repositoryScopeChanged = async (
+        const checkRepositoryScope = async (
           decisionUrl: string,
           signal?: AbortSignal,
-        ): Promise<boolean> => {
-          if (repo !== undefined) return false;
+        ): Promise<RepositoryTargetCheck> => {
+          if (repo !== undefined) return { kind: 'current' };
           if (repoScope?.startsWith('unresolved:') === true) {
+            if (signal?.aborted || !canCommit()) {
+              return { kind: 'changed' };
+            }
             const resolved = await resolvePullRequestUrl(cwd, prNumber, {
               env,
               ...(signal ? { signal } : {}),
             });
-            return (
-              resolved.kind !== 'ok' ||
-              !sameGitHubPrTarget(decisionUrl, resolved.url, prNumber)
-            );
+            if (resolved.kind === 'error') {
+              return {
+                kind: 'error',
+                error: {
+                  kind: 'error',
+                  reason: resolved.reason,
+                  message: resolved.message,
+                  ...(resolved.binary !== undefined
+                    ? { binary: resolved.binary }
+                    : {}),
+                },
+              };
+            }
+            return sameGitHubPrTarget(decisionUrl, resolved.url, prNumber)
+              ? { kind: 'current' }
+              : { kind: 'changed' };
           }
-          return !(await repositoryScopeStillCurrent(
+          return (await repositoryScopeStillCurrent(
             cwd,
             repoScope,
             runtime.env.effectiveEnv,
-          ));
+          ))
+            ? { kind: 'current' }
+            : { kind: 'changed' };
         };
         const sendRepositoryScopeChanged = (): void => {
           sendActionError(res, {
@@ -658,10 +684,24 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
             retryable: true,
           });
         };
-        const repositoryChangedResult: FetchGitHubPullRequestDecisionResult = {
-          kind: 'error',
-          reason: 'failed',
-          message: REPOSITORY_CHANGED_MESSAGE,
+        const sendRepositoryCheckError = (
+          error: Extract<
+            FetchGitHubPullRequestDecisionResult,
+            { kind: 'error' }
+          >,
+        ): void => {
+          sendActionError(
+            res,
+            mapActionFailureToHttp(
+              error.reason,
+              error.message,
+              runtime.workspaceCwd,
+              { binary: error.binary, isMutation: false },
+            ),
+          );
+        };
+        const sendUnavailableRuntime = (): void => {
+          sendWorkspaceRuntimeUnavailable(res);
         };
         const automationMemoKey = (
           target: GitHubPullRequestDecision,
@@ -729,9 +769,6 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
             });
             if (fetched.kind !== 'ok') return fetched;
-            if (await repositoryScopeChanged(fetched.decision.url, signal)) {
-              return repositoryChangedResult;
-            }
             if (!deps.fetchAutomationReports) {
               return fetched;
             }
@@ -745,9 +782,6 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
               signal,
               refresh,
             );
-            if (await repositoryScopeChanged(result.decision.url, signal)) {
-              return repositoryChangedResult;
-            }
             return result;
           },
           { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
@@ -756,6 +790,10 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
+        if (!canCommit()) {
+          sendUnavailableRuntime();
+          return;
+        }
         if (outcome.result.kind === 'error') {
           debugLogger.debug('GitHub PR decision failed', {
             workspaceCwd: runtime.workspaceCwd,
@@ -763,10 +801,6 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
             reason: outcome.result.reason,
             message: outcome.result.message,
           });
-          if (outcome.result.message === REPOSITORY_CHANGED_MESSAGE) {
-            sendRepositoryScopeChanged();
-            return;
-          }
           sendActionError(
             res,
             mapActionFailureToHttp(
@@ -831,7 +865,11 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
-        const scopeChanged = await repositoryScopeChanged(
+        if (!canCommit()) {
+          sendUnavailableRuntime();
+          return;
+        }
+        const scopeCheck = await checkRepositoryScope(
           decision.url,
           abortScope.signal,
         );
@@ -839,7 +877,15 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
-        if (scopeChanged) {
+        if (!canCommit()) {
+          sendUnavailableRuntime();
+          return;
+        }
+        if (scopeCheck.kind === 'error') {
+          sendRepositoryCheckError(scopeCheck.error);
+          return;
+        }
+        if (scopeCheck.kind === 'changed') {
           sendRepositoryScopeChanged();
           return;
         }
