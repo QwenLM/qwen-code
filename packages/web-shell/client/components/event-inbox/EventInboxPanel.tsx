@@ -36,6 +36,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
+  type DaemonInboxAgentStatus,
   type DaemonInboxCase,
   type DaemonSessionClient,
   type DaemonSessionSummary,
@@ -115,6 +116,12 @@ import type {
   InboxAskScope,
   InboxAskTarget,
 } from './inbox-ask-context';
+import {
+  computeInboxBriefing,
+  readBriefingWatermark,
+  writeBriefingWatermark,
+  type InboxBriefingWatermark,
+} from './inbox-briefing';
 import {
   EventInboxMergedList,
   useMergedCleanupBatchArchive,
@@ -246,8 +253,20 @@ export function EventInboxPanel({
     bucket: Bucket;
     visibleCount: number;
   }>({ bucket: 'decisions', visibleCount: 0 });
+  const [schedulerStatus, setSchedulerStatus] =
+    useState<DaemonInboxAgentStatus>();
+  const [briefingWatermark, setBriefingWatermark] =
+    useState<InboxBriefingWatermark>();
+  const watermarkScopeRef = useRef<string | undefined>(undefined);
+  const retryFocusRef = useRef(false);
+  const decisionsSnapshotRef = useRef(decisions);
+  decisionsSnapshotRef.current = decisions;
+  const mountSnapshotRef = useRef(decisions);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
+  const snapshotFailure = Boolean(
+    agent && decisions.reason === 'failed' && !showingAgent,
+  );
   useEffect(() => {
     setAgentOpen(undefined);
     setAutoOpened(false);
@@ -257,12 +276,38 @@ export function EventInboxPanel({
     analysisSequenceRef.current = 0;
     setAnalysisSequence(0);
     setSelectedCase(undefined);
+    watermarkScopeRef.current = undefined;
+    setBriefingWatermark(undefined);
+    mountSnapshotRef.current = decisionsSnapshotRef.current;
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
     setAutoOpened(true);
     setAgentOpen('decisions');
   }, [hasAgent, decisions.available, agentOpen]);
+  useEffect(() => {
+    if (!decisions.available || !scope) {
+      watermarkScopeRef.current = undefined;
+      setBriefingWatermark(undefined);
+      return;
+    }
+    if (watermarkScopeRef.current === scope) return;
+    const existing = readBriefingWatermark(scope);
+    if (!existing) {
+      if (
+        decisions === mountSnapshotRef.current ||
+        decisions.reason === 'failed'
+      ) {
+        return;
+      }
+      watermarkScopeRef.current = scope;
+      const baseline = writeBriefingWatermark(scope, decisions.cases);
+      setBriefingWatermark(baseline);
+      return;
+    }
+    watermarkScopeRef.current = scope;
+    setBriefingWatermark(existing);
+  }, [decisions, scope]);
   const handleViewContextChange = useCallback(
     (bucket: Bucket, visibleCount: number) => {
       setAgentViewContext((prev) =>
@@ -273,6 +318,15 @@ export function EventInboxPanel({
     },
     [],
   );
+  const handleDismissBriefing = useCallback(() => {
+    if (!scope) return;
+    const next = writeBriefingWatermark(scope, decisions.cases);
+    setBriefingWatermark(next);
+  }, [decisions.cases, scope]);
+  const handleRetryDecisions = useCallback(() => {
+    retryFocusRef.current = true;
+    revalidateDecisions();
+  }, [revalidateDecisions]);
   useEffect(() => {
     if (!autoOpened || agentOpen !== 'decisions' || decisions.reason !== 'off')
       return;
@@ -284,6 +338,34 @@ export function EventInboxPanel({
   );
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!retryFocusRef.current || !decisions.available) return;
+    if (decisions.reason === 'failed') return;
+    if (scope && !briefingWatermark) return;
+    if (!showingAgent && agentOpen !== false) return;
+    retryFocusRef.current = false;
+    const root = rootRef.current;
+    if (!root) return;
+    const target = showingAgent
+      ? (root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-new-decisions-toggle"]',
+        ) ??
+        root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-agent"] button:not([disabled])',
+        ))
+      : (root.querySelector<HTMLElement>(
+          '[data-testid="event-inbox-view-decisions"]',
+        ) ??
+        root.querySelector<HTMLElement>('[data-testid="event-inbox-refresh"]'));
+    target?.focus();
+  }, [
+    agentOpen,
+    briefingWatermark,
+    decisions.available,
+    decisions.reason,
+    scope,
+    showingAgent,
+  ]);
   const [containerWidth, setContainerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
@@ -1125,6 +1207,23 @@ export function EventInboxPanel({
         : [],
     [showingAgent, watches],
   );
+  const briefing = useMemo(() => {
+    if (!decisions.available || !scope) return undefined;
+    const activeCount = schedulerStatus
+      ? schedulerStatus.queued + schedulerStatus.running
+      : undefined;
+    return computeInboxBriefing(decisions.cases, briefingWatermark, {
+      activeCount,
+      manualCount: manualAttention.count,
+    });
+  }, [
+    briefingWatermark,
+    decisions.available,
+    decisions.cases,
+    manualAttention.count,
+    schedulerStatus,
+    scope,
+  ]);
   const askScopeDefault = useMemo<InboxAskScope>(() => {
     if (showingAgent) return selectedCase ? 'selected' : 'view';
     return selectedItem ? 'selected' : 'view';
@@ -1204,6 +1303,24 @@ export function EventInboxPanel({
     workspaceFilter,
   ]);
   const showSideOverlay = isNarrow && selectedItem !== undefined;
+  const markRawViewInteraction = (target: EventTarget | null, key?: string) => {
+    if (
+      key === 'Tab' ||
+      key === 'Shift' ||
+      key === 'Control' ||
+      key === 'Alt' ||
+      key === 'Meta'
+    ) {
+      return;
+    }
+    if (
+      target instanceof Element &&
+      target.closest('[data-testid="event-inbox-snapshot-failure"]')
+    ) {
+      return;
+    }
+    if (agentOpen === undefined) setAgentOpen(false);
+  };
   const narrowOverlayRef = useRef<HTMLDivElement>(null);
   const restoreOverlayFocus = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -1247,9 +1364,13 @@ export function EventInboxPanel({
             onExitInbox={onClose}
             onOpenAsk={() => setAskOpen(true)}
             wakeContext={wakeContext}
+            briefing={briefing}
+            onDismissBriefing={handleDismissBriefing}
+            onRetryDecisions={handleRetryDecisions}
             onRefreshSessions={handleRefreshAll}
             onSelectedCaseChange={setSelectedCase}
             onViewContextChange={handleViewContextChange}
+            onStatusChange={setSchedulerStatus}
             manualTrigger={manualTrigger}
             manualHandoff={manualHandoff}
             analysisSequence={analysisSequence}
@@ -1346,12 +1467,10 @@ export function EventInboxPanel({
         style={isNarrow ? undefined : { flexBasis: `${splitRatio * 100}%` }}
         aria-hidden={showSideOverlay || showingAgent || undefined}
         inert={showSideOverlay || showingAgent || undefined}
-        onPointerDownCapture={() => {
-          if (agentOpen === undefined) setAgentOpen(false);
-        }}
-        onKeyDownCapture={() => {
-          if (agentOpen === undefined) setAgentOpen(false);
-        }}
+        onPointerDownCapture={(event) => markRawViewInteraction(event.target)}
+        onKeyDownCapture={(event) =>
+          markRawViewInteraction(event.target, event.key)
+        }
         data-testid="event-inbox-list-pane"
       >
         <header className={styles.inboxHeader}>
@@ -1561,6 +1680,23 @@ export function EventInboxPanel({
         ) : null}
 
         <div className={styles.list} data-testid="event-inbox-list">
+          {snapshotFailure && (
+            <div
+              className="flex flex-wrap items-center gap-2 rounded-md border p-2 text-xs"
+              role="status"
+              data-testid="event-inbox-snapshot-failure"
+            >
+              <span>{t('eventInbox.home.loadFailed')}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={handleRetryDecisions}
+              >
+                {t('eventInbox.scheduler.retry')}
+              </Button>
+            </div>
+          )}
           {available && activeTab === 'inbox' && !searchQuery.trim() && (
             <InboxRecovery
               client={workspace.client}
@@ -1586,23 +1722,28 @@ export function EventInboxPanel({
               <Spinner />
             </div>
           ) : visibleItems.length === 0 ? (
-            <div className={styles.emptyState} data-testid="event-inbox-empty">
-              <InboxIcon size={28} aria-hidden="true" />
-              <h3 className={styles.emptyTitle}>
-                {filtered
-                  ? t('eventInbox.scheduler.empty')
-                  : t(`eventInbox.empty.${activeTab}Title`)}
-              </h3>
-              {filtered ? (
-                <Button variant="outline" size="sm" onClick={clearFilters}>
-                  {t('eventInbox.home.reset')}
-                </Button>
-              ) : (
-                <p className={styles.emptyDescription}>
-                  {t(`eventInbox.empty.${activeTab}Description`)}
-                </p>
-              )}
-            </div>
+            snapshotFailure && !filtered ? null : (
+              <div
+                className={styles.emptyState}
+                data-testid="event-inbox-empty"
+              >
+                <InboxIcon size={28} aria-hidden="true" />
+                <h3 className={styles.emptyTitle}>
+                  {filtered
+                    ? t('eventInbox.scheduler.empty')
+                    : t(`eventInbox.empty.${activeTab}Title`)}
+                </h3>
+                {filtered ? (
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
+                    {t('eventInbox.home.reset')}
+                  </Button>
+                ) : (
+                  <p className={styles.emptyDescription}>
+                    {t(`eventInbox.empty.${activeTab}Description`)}
+                  </p>
+                )}
+              </div>
+            )
           ) : (
             <EventInboxMergedList
               items={visibleItems}
