@@ -53,6 +53,7 @@ import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messag
 import { TASK_OBSERVABILITY_MESSAGES_ZH_TW } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH_TW } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH_TW } from './components/dialogs/portable-session-messages.js';
+import { GOAL_STAGES_MESSAGES_ZH_TW } from './components/workflow/goal-stages-messages.js';
 
 type MessageValue =
   | string
@@ -1450,6 +1451,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'restartRecovery.inFlight': '處理程序中斷',
   'restartRecovery.daemonShutdown': 'Daemon 重新啟動',
   'restartRecovery.interrupted': '已中斷',
+  'restartRecovery.workspaceRemoved': '工作區已移除',
+  'restartRecovery.trustReconfigured': '工作區信任設定已變更',
   'restartRecovery.circuitBroken':
     '連續異常崩潰已觸發熔斷，自動續跑已暫停；請人工確認後再繼續或忽略。',
   'restartRecovery.cancellationNeedsConversation': '請開啟會話確認這次取消。',
@@ -3269,8 +3272,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrMergeBlocked': '受合併規則阻擋',
   'sidebar.sessionPrApproved': '已核准',
   'sidebar.sessionPrApprovedCount': (v) => `已核准（${v?.count ?? 0}）`,
-  'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.count ?? 0} 人`,
+  'sidebar.sessionPrMore': (v) => `另有 ${v?.count ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `需要修改（${v?.count ?? 0}）`,
   'sidebar.sessionPrReviewRequired': '待審核',
   'sidebar.sessionPrNewComment': '有新留言',
   'sidebar.sessionPrNewCommentAt': (v) => `有新留言 · ${v?.time ?? ''}`,
@@ -7309,6 +7314,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.serve.maxSessions': '最大併發會話數',
   'settings.description.serve.maxSessions':
     '單個工作區同時存活的會話數上限；超出的新會話請求返回 503，接入已有會話不受影響。設為 0 表示不限制。僅在使用者、系統、系統預設作用域生效；傳入 qwen serve --max-sessions 時以命令列參數為準。修改後需要重啟 daemon。',
+  'settings.label.serve.sessionPrWatch.actions': 'PR 動作提示詞範本',
+  'settings.description.serve.sessionPrWatch.actions':
+    '依 PR 事件與角色自訂提示詞範本；同時用於自動投遞與輸入框上方 PR 建議條，修改後立即生效。僅在使用者作用域生效。',
   'settings.label.experimental.cron': '啟用 Cron/Loop 工具',
   'settings.description.experimental.cron':
     '啟用會話內 cron/loop 工具。啟用後，模型可以用 cron_create、cron_list 和 cron_delete 建立週期性提示。也可透過 QWEN_CODE_DISABLE_CRON=1 環境變數禁用。',
@@ -7897,6 +7905,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
   ...NEW_SESSION_POLICY_MESSAGES_ZH_TW,
   ...PORTABLE_SESSION_MESSAGES_ZH_TW,
+  ...GOAL_STAGES_MESSAGES_ZH_TW,
   'runningCommands.history.succeeded': (v) => `成功 ${v?.count}`,
   'runningCommands.history.failed': (v) => `失敗 ${v?.count}`,
   'runningCommands.history.cancelled': (v) => `取消 ${v?.count}`,
