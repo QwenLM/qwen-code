@@ -138,14 +138,9 @@ describe('Unattended writes in a one-shot run', () => {
     ]);
   };
 
-  it.each([
-    ['default', REFUSAL],
-    ['plan', 'blocked by plan mode'],
-    ['auto', REFUSAL],
-  ])(
+  it.each(['default', 'plan', 'auto'])(
     'refuses a project write from the main conversation in %s',
-    async (mode, reason) => {
-      refusal = reason;
+    async (mode) => {
       await run(mode, ['src.txt']);
       expect(refusals).toBeGreaterThan(0);
       expect(existsSync(file('src.txt'))).toBe(false);
@@ -250,20 +245,24 @@ describe('Unattended writes in a one-shot run', () => {
     );
 
     it.each([
-      ['auto', undefined, REFUSAL],
-      ['plan', undefined, 'blocked by plan mode'],
-      ['plan', 'touch src.txt', 'Matching deny rule'],
+      ['auto', undefined, undefined, REFUSAL],
+      ['plan', undefined, undefined, REFUSAL],
+      ['plan', 'yolo-agent', undefined, REFUSAL],
+      ['plan', undefined, 'touch src.txt', 'Matching deny rule'],
+      ['plan', 'yolo-agent', 'touch src.txt', 'Matching deny rule'],
       [
         'plan',
+        undefined,
         `node -e "require('fs').writeFileSync('src.txt', '')"`,
         'could not determine whether this shell command is read-only',
       ],
     ])(
-      'does not let it approve a write in %s with command %s',
-      async (mode, shellCommand, reason) => {
+      'does not let it approve a write in %s via %s with command %s',
+      async (mode, agent, shellCommand, reason) => {
         command = shellCommand;
         refusal = reason;
-        await run(mode, ['src.txt'], undefined, answer({ behavior: 'allow' }));
+        await run(mode, ['src.txt'], agent, answer({ behavior: 'allow' }));
+        expect(subagentAsked).toBe(agent !== undefined);
         expect(refusals).toBeGreaterThan(0);
         expect(existsSync(file('src.txt'))).toBe(false);
       },

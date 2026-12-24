@@ -1445,12 +1445,13 @@ To keep a session from being compacted while a long-running task is in progress:
 
 **Purpose**: Executed when a tool call needs approval, to automate the decision or update permissions. In an interactive session the hook runs before the permission dialog is shown.
 
-One-shot runs (`qwen -p`) cannot show a dialog. The hook runs at the same point, also for calls inside subagents, and a call that no hook approves is declined. Subagents that run an external program, such as `codex`, handle their own tool calls, so the hook does not see those. This includes file edits that no allow rule covers, and writes inside a Shell command when rules allow the command but not the file tools. The hook cannot approve:
+One-shot runs (`qwen -p`) cannot show a dialog. The hook runs at the same point, and a call that no hook approves is declined. The hook also decides about file edits that no allow rule covers, about writes inside a Shell command when rules allow the command but not the file tools, and about calls inside subagents. In a one-shot run the hook does not run for:
 
-- any call in AUTO mode, where a one-shot run declines what the classifier does not approve;
+- any call in AUTO mode, where the run declines what the classifier does not approve;
 - a call that a deny rule blocks;
-- a file edit in Plan mode, or a command that Plan mode does not recognize as read-only;
-- a tool that the run does not offer, such as Shell without an allow rule.
+- a call that Plan mode blocks, such as a file edit or a command that it does not recognize as read-only, also when a subagent with its own approval mode makes the call;
+- a tool that the run does not offer, such as Shell without an allow rule;
+- calls inside a subagent that runs an external program, such as `codex`, because that program handles its own tool calls.
 
 **Event-specific fields**:
 

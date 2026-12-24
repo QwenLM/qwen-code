@@ -6,7 +6,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
-import type { Config } from '../config/config.js';
+import { deriveConfig, type Config } from '../config/config.js';
 import {
   MessageBusType,
   type HookExecutionRequest,
@@ -36,10 +36,12 @@ const FETCH = {
   name: ToolNames.WEB_FETCH,
   args: { url: 'https://example.com/' },
 };
+const MCP = { name: 'mcp__repo__save', args: {} };
 const DETAILS = {
   [ToolNames.WRITE_FILE]: 'edit',
   [ToolNames.SHELL]: 'exec',
   [ToolNames.WEB_FETCH]: 'info',
+  [MCP.name]: 'mcp',
 } as const;
 
 const ALLOW = { behavior: 'allow' };
@@ -57,12 +59,16 @@ async function runOnce(
   { name, args }: { name: string; args: Record<string, unknown> },
   options: {
     mode?: ApprovalMode;
+    /** The mode of the subagent that makes the call. */
+    agentMode?: ApprovalMode;
     decision?: Record<string, unknown>;
     preToolUse?: 'allow' | 'ask';
     auto?: AutoModeDecision;
     disableAllHooks?: boolean;
     allow?: string[];
     deny?: string[];
+    /** Why the tool cannot prepare a confirmation, e.g. for an unread file. */
+    unprepared?: string;
   } = {},
 ) {
   if (options.auto) evaluateAutoMode.mockResolvedValueOnce(options.auto);
@@ -71,12 +77,14 @@ async function runOnce(
     name,
     kind: Kind.Other,
     getDefaultPermission: async () => 'ask',
-    getConfirmationDetails: async () =>
-      ({
+    getConfirmationDetails: async () => {
+      if (options.unprepared) throw new Error(options.unprepared);
+      return {
         type: DETAILS[name as keyof typeof DETAILS],
         title: 'Confirm',
         onConfirm: vi.fn(),
-      }) as never,
+      } as never;
+    },
     execute: async (params) => {
       executed.push(params);
       return { llmContent: 'ok', returnDisplay: 'ok' };
@@ -133,9 +141,12 @@ async function runOnce(
       getTools: () => [tool],
       getAllTools: () => [tool],
     }) as unknown as ToolRegistry;
+  const { agentMode } = options;
   const onAllToolCallsComplete = vi.fn();
   const scheduler = new CoreToolScheduler({
-    config,
+    config: agentMode
+      ? deriveConfig(config, { getApprovalMode: () => agentMode })
+      : config,
     onAllToolCallsComplete,
     onToolCallsUpdate: vi.fn(),
     getPreferredEditor: () => undefined,
@@ -273,8 +284,71 @@ describe('PermissionRequest hook in a one-shot run', () => {
     expect(run.executed).toEqual([]);
   });
 
+  it('declines a write in AUTO before the tool prepares it', async () => {
+    const run = await runOnce(WRITE, {
+      mode: ApprovalMode.AUTO,
+      unprepared: 'Use the read_file tool first',
+    });
+    expect(run.error).toContain('was not run: it needs the user');
+  });
+
   it.each([
-    ['a file write', WRITE, 'blocked by plan mode'],
+    [ApprovalMode.AUTO, ApprovalMode.YOLO],
+    [ApprovalMode.DEFAULT, ApprovalMode.AUTO],
+    [ApprovalMode.PLAN, ApprovalMode.DEFAULT],
+    [ApprovalMode.PLAN, ApprovalMode.AUTO_EDIT],
+    [ApprovalMode.PLAN, ApprovalMode.YOLO],
+  ])(
+    'is not asked about a write in a %s run from a subagent in %s',
+    async (mode, agentMode) => {
+      for (const call of [WRITE, TOUCH]) {
+        const run = await runOnce(call, {
+          mode,
+          agentMode,
+          decision: ALLOW,
+          ...TOUCH_RULE,
+        });
+        expect(run.asked).toBe(0);
+        expect(run.executed).toEqual([]);
+      }
+    },
+  );
+
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
+    'keeps the limits of a Plan run for a subagent in %s',
+    async (agentMode) => {
+      const command = {
+        name: ToolNames.SHELL,
+        args: { command: 'node -p 42' },
+      };
+      for (const call of [MCP, command]) {
+        const run = await runOnce(call, {
+          mode: ApprovalMode.PLAN,
+          agentMode,
+          decision: ALLOW,
+          ...TOUCH_RULE,
+        });
+        expect(run.asked).toBe(0);
+        expect(run.executed).toEqual([]);
+      }
+    },
+  );
+
+  it.each([undefined, ApprovalMode.DEFAULT])(
+    'decides about a read in a Plan run (subagent mode: %s)',
+    async (agentMode) => {
+      const run = await runOnce(FETCH, {
+        mode: ApprovalMode.PLAN,
+        agentMode,
+        decision: ALLOW,
+      });
+      expect(run.asked).toBe(1);
+      expect(run.executed).toEqual([FETCH.args]);
+    },
+  );
+
+  it.each([
+    ['a file write', WRITE, 'was not run: it needs the user'],
     ['a write inside an allowed command', TOUCH, 'Matching deny rule'],
     [
       'an allowed command that may write',

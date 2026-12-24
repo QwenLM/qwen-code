@@ -199,14 +199,14 @@ export async function evaluatePermissionFlow(
     pmExplicitAllow,
   } = await evaluatePermissionRules(pm, defaultPermission, pmCtx);
   // The manager answers `deny` for a write inside a command, for callers that
-  // cannot ask a hook. Here a hook still can approve it, except in Plan mode.
+  // cannot ask a hook. Here a hook still can approve it.
   const isUnattendedCommandWrite =
     ruled === 'deny' &&
     defaultPermission !== 'deny' &&
     (await (
       pm as Partial<UnattendedWriteRules> | undefined
     )?.refusesOnlyForWrite?.(pmCtx)) === true &&
-    config.getApprovalMode() !== ApprovalMode.PLAN;
+    hookMayApproveWrite(config);
   const finalPermission = isUnattendedCommandWrite ? 'ask' : ruled;
   const requiresUserInteraction =
     invocation.requiresUserInteraction?.() === true;
@@ -225,14 +225,21 @@ export async function evaluatePermissionFlow(
     requiresUserInteraction,
   };
 
-  // A one-shot run has nobody to approve a write. Decide here, where every
-  // agent's calls pass. Memory agents still get `allow` for their own folders.
-  if (
-    isUnattendedCommandWrite ||
-    ((effectivePermission === 'ask' || effectivePermission === 'default') &&
-      config.permissionsAllowOnly?.includes(toolName))
-  ) {
+  // A one-shot run has nobody to confirm a write, so an allow rule or a hook
+  // has to approve it. Checked here, where every agent's calls pass. Memory
+  // agents still get `allow` for their own folders.
+  if (isUnattendedCommandWrite) {
     result.needsRuleOrHook = true;
+  } else if (
+    (effectivePermission === 'ask' || effectivePermission === 'default') &&
+    config.permissionsAllowOnly?.includes(toolName)
+  ) {
+    if (hookMayApproveWrite(config)) {
+      result.needsRuleOrHook = true;
+    } else {
+      result.finalPermission = 'deny';
+      result.denyMessage = `Tool "${toolName}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+    }
   }
 
   // Add deny message if denied
@@ -258,6 +265,17 @@ export async function evaluatePermissionFlow(
   }
 
   return result;
+}
+
+/**
+ * Whether a hook may approve a write in a one-shot run. Not in Plan mode, and
+ * not in AUTO, where the classifier has not judged the write. A subagent can
+ * have its own mode, which does not lift the limits of the run.
+ */
+function hookMayApproveWrite(config: Config): boolean {
+  return [config.getApprovalMode(), config.getSessionApprovalMode()].every(
+    (mode) => mode !== ApprovalMode.PLAN && mode !== ApprovalMode.AUTO,
+  );
 }
 
 /**

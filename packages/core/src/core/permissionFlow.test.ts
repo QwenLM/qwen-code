@@ -45,6 +45,7 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     getPermissionManager: vi.fn().mockReturnValue(null),
     getTargetDir: vi.fn().mockReturnValue('/test'),
     getApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
+    getSessionApprovalMode: vi.fn().mockReturnValue(ApprovalMode.DEFAULT),
     ...overrides,
   }) as unknown as Config;
 
@@ -572,10 +573,16 @@ describe('tools that run only when allowed outright', () => {
     ({
       getDefaultPermission: async () => permission,
     }) as unknown as AnyToolInvocation;
-  const run = (mode: ApprovalMode, permission: string, toolName: string) =>
+  const run = (
+    mode: ApprovalMode,
+    permission: string,
+    toolName: string,
+    session = ApprovalMode.DEFAULT,
+  ) =>
     evaluatePermissionFlow(
       mockConfig({
         getApprovalMode: () => mode,
+        getSessionApprovalMode: () => session,
         permissionsAllowOnly: [ToolNames.EDIT],
       }),
       invocation(permission),
@@ -585,12 +592,27 @@ describe('tools that run only when allowed outright', () => {
 
   // The session's own mode is not enough: a subagent can run in auto-edit
   // or yolo under a default-mode session.
-  it.each(Object.values(ApprovalMode))(
-    'lets no mode approve a call that would ask in %s',
+  it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT, ApprovalMode.YOLO])(
+    'leaves a call that would ask in %s to a rule or a hook',
     async (mode) => {
       const flow = await run(mode, 'ask', ToolNames.EDIT);
       expect(flow.finalPermission).toBe('ask');
       expect(flow.needsRuleOrHook).toBe(true);
+    },
+  );
+
+  it.each([
+    [ApprovalMode.AUTO, ApprovalMode.DEFAULT],
+    [ApprovalMode.PLAN, ApprovalMode.DEFAULT],
+    [ApprovalMode.YOLO, ApprovalMode.AUTO],
+    [ApprovalMode.YOLO, ApprovalMode.PLAN],
+  ])(
+    'refuses a call that would ask in %s under a session in %s',
+    async (mode, session) => {
+      const flow = await run(mode, 'ask', ToolNames.EDIT, session);
+      expect(flow.finalPermission).toBe('deny');
+      expect(flow.needsRuleOrHook).toBeUndefined();
+      expect(flow.denyMessage).toContain('was not run');
     },
   );
 

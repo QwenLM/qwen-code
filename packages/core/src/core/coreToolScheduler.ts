@@ -4883,13 +4883,22 @@ export class CoreToolScheduler {
               reqInfo.callId,
             );
             // Not in a one-shot AUTO run: the classifier stops judging there after
-            // a few blocks and never sees file writes, so a hook could approve
-            // what it blocked or would have blocked. Nor for a command that may
-            // write in a one-shot Plan run.
+            // a few blocks, so a hook could approve what it blocked or would have
+            // blocked. Nor for what a one-shot Plan run blocks, whatever mode the
+            // subagent that calls it has.
             const hookMayDecide =
               !isNonInteractiveDeny ||
               (approvalMode !== ApprovalMode.AUTO &&
-                planShellDecision.classification !== 'unknown');
+                (planShellDecision.classification === 'not-applicable'
+                  ? !isPlanModeBlocked(
+                      this.config.getSessionApprovalMode() ===
+                        ApprovalMode.PLAN,
+                      isExitPlanModeTool,
+                      isAskUserQuestionTool,
+                      planModeDetails,
+                      isEnterPlanModeTool,
+                    )
+                  : planShellDecision.classification !== 'unknown'));
             if (
               hookMayDecide &&
               ((hooksEnabled && messageBus) || permissionRequestGrant)
