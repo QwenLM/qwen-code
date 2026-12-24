@@ -136,6 +136,26 @@ it('stops a pausing workflow but not a paused one', async () => {
   );
 });
 
+it('lists starting background workflows and stops by run id', async () => {
+  client.sessionWorkflowTasks.mockResolvedValue({
+    sessionId: 'mixed',
+    tasks: [],
+    startingWorkflowRunIds: ['wf-start'],
+  });
+  client.sessionTaskCancel.mockResolvedValue({ cancelled: true });
+  mount();
+  await click(toggle);
+  expect(get('live-monitor-card-tasks-empty')).toBeNull();
+  expect(get('live-monitor-task-wf-start')?.textContent).toContain('Starting');
+  await click('live-monitor-task-stop-wf-start');
+  await click('live-monitor-task-confirm-stop-wf-start');
+  expect(client.sessionTaskCancel).toHaveBeenCalledExactlyOnceWith(
+    'mixed',
+    'wf-start',
+    'workflow',
+  );
+});
+
 it('shows active video tasks read-only instead of an empty state', async () => {
   client.sessionWorkflowTasks.mockResolvedValue({
     sessionId: 'mixed',

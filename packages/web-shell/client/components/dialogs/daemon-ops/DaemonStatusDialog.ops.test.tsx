@@ -60,6 +60,7 @@ const {
   const workspaceClient = {
     cancel: cancelMock,
     closeSession: closeSessionMock,
+    capabilities: vi.fn(async () => ({ sessionCloseRequireIdle: true })),
     daemonStatus: vi.fn(async () => stateRef.fullReport),
     workspaceByCwd: workspaceByCwdMock,
   };

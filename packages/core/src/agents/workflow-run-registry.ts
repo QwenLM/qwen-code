@@ -878,6 +878,15 @@ export class WorkflowRunRegistry {
     return [...this.starting.keys()];
   }
 
+  /** Reserved background starts not yet registered, for on-demand task lists. */
+  listStartingBackgroundRunIds(): string[] {
+    const ids: string[] = [];
+    for (const [runId, controller] of this.starting) {
+      if (this.backgroundStarts.has(controller)) ids.push(runId);
+    }
+    return ids;
+  }
+
   /**
    * Cancel a run that has been reserved but not yet registered. Aborts
    * the reserved controller only — the reservation itself is the

@@ -38,6 +38,7 @@ export interface DaemonOpsClient {
     detail: 'full',
     options?: { includeMetrics?: boolean },
   ) => Promise<DaemonStatusReport>;
+  capabilities?: () => Promise<{ sessionCloseRequireIdle?: boolean }>;
   workspaceByCwd?: (workspaceCwd: string) => DaemonOpsWorkspaceChannelClient;
 }
 
@@ -105,7 +106,19 @@ export async function releaseDiagnosticsSession(
   if (typeof client.closeSession !== 'function') {
     throw new Error('Daemon client does not support releasing sessions');
   }
-  if (typeof client.daemonStatus !== 'function') {
+  if (
+    typeof client.capabilities !== 'function' ||
+    typeof client.daemonStatus !== 'function'
+  ) {
+    throw new ReleaseRunningSessionError();
+  }
+  try {
+    const capabilities = await client.capabilities();
+    if (capabilities?.sessionCloseRequireIdle !== true) {
+      throw new ReleaseRunningSessionError();
+    }
+  } catch (error) {
+    if (error instanceof ReleaseRunningSessionError) throw error;
     throw new ReleaseRunningSessionError();
   }
   let fresh: DaemonStatusReport;

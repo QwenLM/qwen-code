@@ -2483,6 +2483,8 @@ describe('WorkflowRunRegistry', () => {
       background: true,
     });
     expect(starting.hasRunningBackgroundEntries()).toBe(true);
+    starting.reserveStart('wf_fg_start', () => new AbortController());
+    expect(starting.listStartingBackgroundRunIds()).toEqual(['wf_bg_start']);
   });
 
   // R12 (doudouOUC): a paused run has drained its dispatches and suspended its

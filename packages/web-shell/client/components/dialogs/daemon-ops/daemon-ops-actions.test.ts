@@ -60,9 +60,12 @@ describe('daemon-ops-actions', () => {
         pendingPromptCount: 0,
       }),
     );
+    const capabilities = vi.fn(async () => ({
+      sessionCloseRequireIdle: true,
+    }));
 
     await releaseDiagnosticsSession(
-      { closeSession, daemonStatus },
+      { closeSession, daemonStatus, capabilities },
       {
         sessionId: 'sess-idle',
         workspaceCwd: '/work/secondary',
@@ -72,6 +75,7 @@ describe('daemon-ops-actions', () => {
       { invalidateWorkspace },
     );
 
+    expect(capabilities).toHaveBeenCalledBefore(daemonStatus);
     expect(daemonStatus).toHaveBeenCalledWith('full', {
       includeMetrics: false,
     });
@@ -131,7 +135,13 @@ describe('daemon-ops-actions', () => {
     const invalidateWorkspace = vi.fn();
     await expect(
       releaseDiagnosticsSession(
-        { closeSession, daemonStatus: vi.fn(async () => freshStatus()) },
+        {
+          closeSession,
+          capabilities: vi.fn(async () => ({
+            sessionCloseRequireIdle: true,
+          })),
+          daemonStatus: vi.fn(async () => freshStatus()),
+        },
         {
           sessionId: 'sess-idle',
           workspaceCwd: '/work/secondary',
@@ -151,10 +161,48 @@ describe('daemon-ops-actions', () => {
       releaseDiagnosticsSession(
         {
           closeSession,
+          capabilities: vi.fn(async () => ({
+            sessionCloseRequireIdle: true,
+          })),
           daemonStatus: vi.fn(async () => {
             throw new Error('offline');
           }),
         },
+        {
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/secondary',
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        },
+      ),
+    ).rejects.toBeInstanceOf(ReleaseRunningSessionError);
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing method', undefined],
+    ['missing capability', vi.fn(async () => ({}))],
+    [
+      'false capability',
+      vi.fn(async () => ({ sessionCloseRequireIdle: false })),
+    ],
+    [
+      'failed capability read',
+      vi.fn(async () => {
+        throw new Error('offline');
+      }),
+    ],
+  ])('refuses release with %s', async (_name, capabilities) => {
+    const closeSession = vi.fn(async () => undefined);
+    const daemonStatus = vi.fn(async () =>
+      statusWithSession({
+        sessionId: 'sess-idle',
+        workspaceCwd: '/work/secondary',
+      }),
+    );
+    await expect(
+      releaseDiagnosticsSession(
+        { closeSession, daemonStatus, capabilities },
         {
           sessionId: 'sess-idle',
           workspaceCwd: '/work/secondary',

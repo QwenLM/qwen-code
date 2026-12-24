@@ -791,6 +791,7 @@ export const SESSION_INITIAL_CWD_META_KEY = 'qwen.session.initialCwd';
  */
 export type ActiveWorkHoldCategory =
   | 'agent'
+  | 'monitor'
   | 'notification'
   | 'shell'
   | 'session'
@@ -804,6 +805,7 @@ export const ACTIVE_WORK_LEGACY_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory
 
 export const ACTIVE_WORK_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory[] = [
   'agent',
+  'monitor',
   'notification',
   'shell',
   'session',

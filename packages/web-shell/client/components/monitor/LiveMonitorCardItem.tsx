@@ -143,12 +143,15 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
     Task[] | 'loading' | 'stopping' | 'failed' | null
   >(null);
   const [videos, setVideos] = useState<DaemonVideoTaskSnapshot[]>([]);
+  const [starting, setStarting] = useState<string[]>([]);
   const [confirming, setConfirming] = useState<Task>();
+  const [confirmingStarting, setConfirmingStarting] = useState<string>();
   const [stopError, setStopError] = useState<string>();
   const sequence = useRef(0);
   useEffect(() => {
     setTasks(null);
     setVideos([]);
+    setStarting([]);
     return () => {
       sequence.current += 1;
     };
@@ -156,20 +159,36 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
 
   if (!client) return null;
   const expanded = tasks !== null;
-  const refresh = async (stop?: Task) => {
+  const refresh = async (stop?: Task | { startingId: string }) => {
     const request = ++sequence.current;
     setConfirming(undefined);
+    setConfirmingStarting(undefined);
     setStopError(undefined);
     setTasks(stop ? 'stopping' : 'loading');
     if (stop) {
       try {
-        await cancelComposerTask(
-          {
-            cancelTask: (id, kind) =>
-              client.sessionTaskCancel(sessionId, id, kind),
-          },
-          stop,
-        );
+        if ('startingId' in stop) {
+          const result = await client.sessionTaskCancel(
+            sessionId,
+            stop.startingId,
+            'workflow',
+          );
+          if (!result.cancelled) {
+            const reason = (result as { reason?: unknown }).reason;
+            const message = typeof reason === 'string' ? reason : '';
+            throw Object.assign(new Error(message || 'cancel failed'), {
+              code: message || undefined,
+            });
+          }
+        } else {
+          await cancelComposerTask(
+            {
+              cancelTask: (id, kind) =>
+                client.sessionTaskCancel(sessionId, id, kind),
+            },
+            stop,
+          );
+        }
       } catch (error) {
         if (request !== sequence.current) return;
         const code =
@@ -186,16 +205,16 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
     try {
       const snapshot = await client.sessionWorkflowTasks(sessionId);
       if (request !== sequence.current) return;
-      setTasks(
-        snapshot.sessionId !== sessionId
-          ? 'failed'
-          : snapshot.tasks.filter(
+      const active =
+        snapshot.sessionId === sessionId
+          ? snapshot.tasks.filter(
               (task) =>
                 isBackgroundChipTask(task) &&
                 (task.status === 'running' || task.status === 'pausing') &&
                 !(task.kind === 'workflow' && task.isHistorical),
-            ),
-      );
+            )
+          : [];
+      setTasks(snapshot.sessionId !== sessionId ? 'failed' : active);
       setVideos(
         snapshot.sessionId === sessionId
           ? (snapshot.videoTasks ?? []).filter(
@@ -203,10 +222,23 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
             )
           : [],
       );
+      const listedWorkflows = new Set(
+        active
+          .filter((task) => task.kind === 'workflow')
+          .map((task) => task.id),
+      );
+      setStarting(
+        snapshot.sessionId === sessionId
+          ? (snapshot.startingWorkflowRunIds ?? []).filter(
+              (id) => !listedWorkflows.has(id),
+            )
+          : [],
+      );
     } catch {
       if (request === sequence.current) {
         setTasks('failed');
         setVideos([]);
+        setStarting([]);
       }
     }
   };
@@ -226,6 +258,7 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
           sequence.current += 1;
           setTasks(null);
           setVideos([]);
+          setStarting([]);
         }}
       >
         {t('tasks.title')}
@@ -252,12 +285,67 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
             <p role="alert" data-testid="live-monitor-card-tasks-load-error">
               {t('common.failedToLoad')}
             </p>
-          ) : tasks.length === 0 && videos.length === 0 ? (
+          ) : tasks.length === 0 &&
+            videos.length === 0 &&
+            starting.length === 0 ? (
             <p role="status" data-testid="live-monitor-card-tasks-empty">
               {t('tasks.empty')}
             </p>
           ) : (
             <>
+              {starting.length > 0 && (
+                <ul data-testid="live-monitor-card-starting-workflows">
+                  {starting.map((id) => {
+                    const confirm = confirmingStarting === id;
+                    return (
+                      <li
+                        key={`workflow:starting:${id}`}
+                        className="flex flex-wrap items-center gap-1"
+                        data-testid={`live-monitor-task-${id}`}
+                      >
+                        <span className="min-w-0 flex-1 wrap-anywhere">
+                          {t('tasks.kind.workflow')}: <bdi>{id}</bdi> ·{' '}
+                          {t('tasks.starting')}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={confirm ? 'destructive' : 'outline'}
+                          className="min-h-11 sm:min-h-7"
+                          data-testid={`live-monitor-task-${confirm ? 'confirm-stop' : 'stop'}-${id}`}
+                          onClick={() => {
+                            if (confirm) {
+                              void refresh({ startingId: id });
+                              return;
+                            }
+                            setConfirming(undefined);
+                            setConfirmingStarting(id);
+                          }}
+                        >
+                          {t(
+                            confirm
+                              ? 'tasks.action.confirmStop'
+                              : 'tasks.action.stop',
+                          )}
+                          <span className="sr-only">{id}</span>
+                        </Button>
+                        {confirm && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            className="min-h-11 sm:min-h-7"
+                            data-testid={`live-monitor-task-cancel-stop-${id}`}
+                            onClick={() => setConfirmingStarting(undefined)}
+                          >
+                            {t('common.cancel')}
+                          </Button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
               {videos.length > 0 && (
                 <ul data-testid="live-monitor-card-video-tasks">
                   {videos.map((video) => (
@@ -305,9 +393,14 @@ function CardTasks({ sessionId, now }: { sessionId: string; now: number }) {
                           variant={confirm ? 'destructive' : 'outline'}
                           className="min-h-11 sm:min-h-7"
                           data-testid={`live-monitor-task-${confirm ? 'confirm-stop' : 'stop'}-${task.id}`}
-                          onClick={() =>
-                            confirm ? void refresh(task) : setConfirming(task)
-                          }
+                          onClick={() => {
+                            if (confirm) {
+                              void refresh(task);
+                              return;
+                            }
+                            setConfirmingStarting(undefined);
+                            setConfirming(task);
+                          }}
                         >
                           {t(
                             confirm

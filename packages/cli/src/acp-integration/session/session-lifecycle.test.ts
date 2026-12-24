@@ -1418,8 +1418,25 @@ describe('Session', () => {
       );
     }
 
+    it('holds conditional close for a running monitor but not a finished one', () => {
+      createReportingSession();
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'running' },
+      ]);
+      expect(
+        session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+      ).toContainEqual({ category: 'monitor', id: 'mon-running' });
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'completed' },
+      ]);
+      expect(session.collectActiveWorkHolds()).not.toContainEqual({
+        category: 'monitor',
+        id: 'mon-running',
+      });
+    });
+
     function holdIds(
-      category: 'agent' | 'notification' | 'shell' | 'workflow',
+      category: 'agent' | 'monitor' | 'notification' | 'shell' | 'workflow',
     ): string[] {
       return session
         .collectActiveWorkHolds()

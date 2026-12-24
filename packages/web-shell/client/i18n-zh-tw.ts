@@ -5234,6 +5234,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.failed': '失敗',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暫停',
+  'tasks.starting': '啟動中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
   'tasks.kind.mcpEvents': 'MCP 事件',

@@ -182,7 +182,10 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/session\/([^/]+)\/?$/,
     mapping: {
       method: 'session/close',
-      extractParams: (segs) => ({ sessionId: segs[0] }),
+      extractParams: (segs, _body, _httpMethod, query) => ({
+        sessionId: segs[0],
+        ...(query?.get('requireIdle') === 'true' ? { requireIdle: true } : {}),
+      }),
     },
   },
   // POST /session/:id/load → session/load

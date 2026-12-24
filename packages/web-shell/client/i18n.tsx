@@ -5223,6 +5223,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.failed': 'Failed',
   'tasks.cancelled': 'Stopped',
   'tasks.paused': 'Paused',
+  'tasks.starting': 'Starting',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
   'tasks.kind.mcpEvents': 'MCP events',

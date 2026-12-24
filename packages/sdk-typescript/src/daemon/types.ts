@@ -880,6 +880,8 @@ export interface DaemonCapabilities {
    * omit it; polling consumers should default to 5000 ms.
    */
   sessionLiveStatePollIntervalMs?: number;
+  /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
+  sessionCloseRequireIdle?: boolean;
   mode: DaemonMode;
   /**
    * Feature tags the client should gate UI off (e.g. `permission_vote`,
@@ -4099,6 +4101,8 @@ export type DaemonSessionTaskWithWorkflowStatus =
 
 export interface DaemonSessionTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4142,6 +4146,8 @@ export interface DaemonAgentTrace {
 
 export interface DaemonSessionWorkflowTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;

@@ -165,6 +165,26 @@ describe('acpRouteTable – matchRoute', () => {
     expect(result!.mapping.method).toBe('session/close');
   });
 
+  it('DELETE /session/:id carries requireIdle when requested', () => {
+    const result = matchRoute('/session/s2', 'DELETE')!;
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=true'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: true });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams(),
+      ),
+    ).toEqual({ sessionId: 's2' });
+  });
+
   // ---- POST /session/:id/load → session/load --------------------------
 
   it('POST /session/:id/load maps to session/load', () => {

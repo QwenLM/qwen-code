@@ -85,6 +85,42 @@ describe('live-monitor-model', () => {
     expect(deriveLiveMonitorStatus({})).toBe('idle');
   });
 
+  it('offers turn stop only when a foreground turn is cancelable', () => {
+    const cards = deriveLiveMonitorCards(
+      [
+        makeSession('bg-approval', {
+          isWaitingForPermission: true,
+          hasRunningBackgroundTasks: true,
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }),
+        makeSession('fg-approval', {
+          isWaitingForPermission: true,
+          hasActivePrompt: true,
+          hasRunningBackgroundTasks: true,
+        }),
+        makeSession('queued-only', {
+          hasActivePrompt: false,
+          pendingPromptCount: 1,
+        }),
+      ],
+      { standaloneLabel: 'Standalone' },
+    );
+    expect(
+      cards.find((card) => card.sessionId === 'bg-approval'),
+    ).toMatchObject({
+      status: 'needsApproval',
+      canCancel: false,
+      hasBackgroundTasks: true,
+    });
+    expect(
+      cards.find((card) => card.sessionId === 'fg-approval'),
+    ).toMatchObject({ status: 'needsApproval', canCancel: true });
+    expect(
+      cards.find((card) => card.sessionId === 'queued-only'),
+    ).toMatchObject({ status: 'running', canCancel: true });
+  });
+
   it('counts and filters live tasks independently of the turn status', () => {
     const cards = deriveLiveMonitorCards(
       [
