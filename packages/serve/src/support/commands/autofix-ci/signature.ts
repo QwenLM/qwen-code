@@ -1457,7 +1457,7 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*['"`]|['"`]?)(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
 
 const JS_SKIP_OPTION_SHORTHAND_RE =
   /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
@@ -1549,6 +1549,16 @@ function extractOpenAssignmentVar(line: string): string | null {
     if (m[0].length === 0) SHORTHAND_ASSIGN_RE.lastIndex++;
   }
   return target;
+}
+
+function extractOpenFunctionVar(line: string): string | null {
+  const decl = /\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/.exec(line);
+  if (decl) return decl[1]!;
+  const arrow =
+    /^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*\{\s*$/.exec(
+      line,
+    );
+  return arrow?.[1] ?? null;
 }
 
 type ShorthandExpressionAnalysis = {
@@ -1872,6 +1882,33 @@ const CAST_ALIAS_PENDING_RHS_RE =
   /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\s*$/;
 const CAST_ALIAS_POST_CAST_MEMBER_RE =
   /\)\s*!*\s*(?:[.[(]|(?!(?:as|satisfies)\b)[A-Za-z_$])/;
+const CAST_DECLARED_NAME_RE =
+  /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g;
+
+function clearTaintedCastTargets(
+  state: CastAliasState,
+  sanitized: string,
+): void {
+  if (state.taintedVars.size === 0) return;
+  CAST_DECLARED_NAME_RE.lastIndex = 0;
+  for (
+    let m = CAST_DECLARED_NAME_RE.exec(sanitized);
+    m;
+    m = CAST_DECLARED_NAME_RE.exec(sanitized)
+  ) {
+    state.taintedVars.delete(m[1]!);
+    if (m[0].length === 0) CAST_DECLARED_NAME_RE.lastIndex++;
+  }
+  SHORTHAND_ASSIGN_RE.lastIndex = 0;
+  for (
+    let m = SHORTHAND_ASSIGN_RE.exec(sanitized);
+    m;
+    m = SHORTHAND_ASSIGN_RE.exec(sanitized)
+  ) {
+    state.taintedVars.delete(m[1]!);
+    if (m[0].length === 0) SHORTHAND_ASSIGN_RE.lastIndex++;
+  }
+}
 
 function isCastAliasRhs(rhs: string): boolean {
   const root = CAST_ALIAS_ROOT_START_RE.exec(rhs);
@@ -1934,6 +1971,7 @@ function trackCastAlias(
   sanitized: string,
   isAdded: boolean,
 ): boolean {
+  clearTaintedCastTargets(state, sanitized);
   if (state.active) {
     if (
       /(?:^|[;{}])\s*(?:const|let|var|function|class|import|export)\b/.test(
@@ -1966,7 +2004,7 @@ function trackCastAlias(
     }
     return false;
   }
-  if (hasTaintedCastSkipAccess(state, sanitized)) return true;
+  if (isAdded && hasTaintedCastSkipAccess(state, sanitized)) return true;
   if (CAST_ALIAS_ACCESS_RE.test(sanitized)) return false;
   if (CAST_ALIAS_START_RE.test(sanitized)) {
     const eqIndex = sanitized.indexOf('=');
@@ -2307,6 +2345,7 @@ function detectJsTestSkipsInSource(
   const castAliasState = createCastAliasState();
   const pendingOptionVars = new Set<string>();
   let pendingOpenAssignVar: string | null = null;
+  let pendingFunctionVar: string | null = null;
   const lines = source.split('\n');
   for (
     let idx = 0;
@@ -2370,10 +2409,9 @@ function detectJsTestSkipsInSource(
     const bracketKeyLine: boolean =
       pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(lines[idx]!);
     const enteredPendingParenObject: boolean = pendingParenObject;
-    const continuationFallback =
-      pendingOpenAssignVar && /^\s*(?:\|\||&&|\?\?|\?|:|\{|\()/.test(sanitized)
-        ? pendingOpenAssignVar
-        : null;
+    const continuationFallback = /^\s*return\b/.test(sanitized)
+      ? (pendingFunctionVar ?? pendingOpenAssignVar)
+      : pendingOpenAssignVar;
     const shorthandAnalysis = isAdded
       ? analyzeShorthandObjectExpression(sanitized, continuationFallback)
       : { immediate: false, trackVar: null };
@@ -2498,6 +2536,9 @@ function detectJsTestSkipsInSource(
       /(?:[=?(]|&&|\|\|)\s*$/.test(sanitized);
     pendingOpenParen = pendingObjectOpen && /\(\s*$/.test(sanitized);
     pendingOpenAssignVar = extractOpenAssignmentVar(sanitized);
+    const functionVar = extractOpenFunctionVar(sanitized);
+    if (functionVar) pendingFunctionVar = functionVar;
+    else if (/^\}\s*$/.test(sanitized)) pendingFunctionVar = null;
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -2583,6 +2624,7 @@ export function detectAddedTestSkips(
   const castAliasState = createCastAliasState();
   const pendingOptionVars = new Set<string>();
   let pendingOpenAssignVar: string | null = null;
+  let pendingFunctionVar: string | null = null;
   const resetLineState = () => {
     jsCallState.callStack.length = 0;
     jsCallState.awaitingEachCall = false;
@@ -2599,6 +2641,7 @@ export function detectAddedTestSkips(
     pendingParenAwaitArrow = false;
     pendingParenAwaitHit = false;
     pendingOpenAssignVar = null;
+    pendingFunctionVar = null;
     resetDestructureAliasState(destructureAliasState);
     clearCastAliasState(castAliasState);
     pendingOptionVars.clear();
@@ -2734,11 +2777,9 @@ export function detectAddedTestSkips(
         PENDING_BARE_SKIP_LINE_RE.test(sanitized);
       const bracketKeyLine: boolean =
         pendingBracketKey && JS_SKIP_BRACKET_KEY_LINE_RE.test(rawContent);
-      const continuationFallback =
-        pendingOpenAssignVar &&
-        /^\s*(?:\|\||&&|\?\?|\?|:|\{|\()/.test(sanitized)
-          ? pendingOpenAssignVar
-          : null;
+      const continuationFallback = /^\s*return\b/.test(sanitized)
+        ? (pendingFunctionVar ?? pendingOpenAssignVar)
+        : pendingOpenAssignVar;
       const shorthandAnalysis = isAdded
         ? analyzeShorthandObjectExpression(sanitized, continuationFallback)
         : { immediate: false, trackVar: null };
@@ -2863,6 +2904,9 @@ export function detectAddedTestSkips(
         /(?:[=?(]|&&|\|\|)\s*$/.test(sanitized);
       pendingOpenParen = pendingObjectOpen && /\(\s*$/.test(sanitized);
       pendingOpenAssignVar = extractOpenAssignmentVar(sanitized);
+      const functionVar = extractOpenFunctionVar(sanitized);
+      if (functionVar) pendingFunctionVar = functionVar;
+      else if (/^\}\s*$/.test(sanitized)) pendingFunctionVar = null;
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
