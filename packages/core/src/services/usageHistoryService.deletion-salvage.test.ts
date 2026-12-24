@@ -19,7 +19,10 @@ import {
   prepareUsageBeforeTranscriptDeletion,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
-import { isUsageCoveredSync } from './usage-coverage-index.js';
+import {
+  hasAuthoritativeLegacyCoverage,
+  isUsageCoveredSync,
+} from './usage-coverage-index.js';
 
 function makeUsageRecord(
   overrides: Partial<UsageSummaryRecord>,
@@ -679,5 +682,472 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     _resetReplayCacheForTest();
     expect(isUsageCoveredSync(usagePath, target)).toBe(true);
     expect(syncBytesRead).toBe(fileSize);
+  });
+
+  it('salvages after a same-inode middle rewrite + append (stale prefix source rejected)', async () => {
+    const project = '/salvage/rewrite';
+    const sessionId = 'sess-rewrite';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 777,
+    });
+
+    const headLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'head-sess',
+          project,
+          startTime: 10,
+          timestamp: 20,
+        }),
+      ) + '\n';
+    const aLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId,
+          project,
+          // Legacy authoritative record for the transcript session.
+        }),
+      ) + '\n';
+    const bLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'sess-rewritX',
+          project,
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(aLine)).toBe(Buffer.byteLength(bLine));
+    const tailLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'tail-sess',
+          project,
+          requestExecutionIds: Array.from(
+            { length: 20 },
+            (_, i) => `tail-pad-${i}`,
+          ),
+        }),
+      ) + '\n';
+    expect(Buffer.byteLength(tailLine)).toBeGreaterThan(256);
+    const extraLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'extra-sess',
+          project,
+          runScoped: true,
+        }),
+      ) + '\n';
+
+    fs.writeFileSync(usagePath, headLine + aLine + tailLine);
+    // Warm the coverage cache with the old ledger contents.
+    expect(
+      await hasAuthoritativeLegacyCoverage(usagePath, 'head-sess', project),
+    ).toBe(true);
+
+    // Rewrite the middle record with an equal-length different session and append.
+    fs.writeFileSync(usagePath, headLine + bLine + tailLine + extraLine);
+    const future = new Date(Date.now() + 10_000);
+    fs.utimesSync(usagePath, future, future);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.sessionId).toBe(sessionId);
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(777);
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+  });
+
+  it('salvages after the ledger path is replaced while a scan is in flight', async () => {
+    const project = '/salvage/replaced';
+    const sessionId = 'sess-replaced';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 100,
+    });
+
+    const padIds = Array.from({ length: 120 }, (_, i) => `replace-pad-${i}`);
+    const padLines = (prefix: string) =>
+      Array.from({ length: 70 }, (_, i) =>
+        JSON.stringify(
+          makeUsageRecord({
+            sessionId: `${prefix}-${i}`,
+            project,
+            runScoped: true,
+            requestExecutionIds: padIds,
+          }),
+        ),
+      );
+    fs.writeFileSync(
+      usagePath,
+      [
+        JSON.stringify(makeUsageRecord({ sessionId, project })),
+        ...padLines('old'),
+      ].join('\n') + '\n',
+    );
+    expect(fs.statSync(usagePath).size).toBeGreaterThan(64 * 1024);
+    const replacement = path.join(tmpHome, 'replacement-ledger.jsonl');
+    fs.writeFileSync(
+      replacement,
+      [
+        JSON.stringify(
+          makeUsageRecord({ sessionId: 'sess-new-ledger', project }),
+        ),
+        ...padLines('new'),
+      ].join('\n') + '\n',
+    );
+
+    let pendingFirstRead = true;
+    let transcriptOpened = false;
+    let renamed = false;
+    let releaseRename!: () => void;
+    const renameGate = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      const resolved = path.resolve(String(p));
+      if (resolved === path.resolve(transcriptPath)) {
+        transcriptOpened = true;
+      }
+      if (resolved === path.resolve(usagePath) && !renamed) {
+        const origRead = handle.read.bind(handle) as (
+          ...args: unknown[]
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        let wrapped = false;
+        handle.read = (async (...args: unknown[]) => {
+          const res = await origRead(...args);
+          if (!wrapped) {
+            wrapped = true;
+            pendingFirstRead = false;
+            await renameGate;
+            if (!renamed) {
+              renamed = true;
+              fs.renameSync(replacement, usagePath);
+            }
+          }
+          return res;
+        }) as unknown as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const first = hasAuthoritativeLegacyCoverage(
+      usagePath,
+      'unrelated-sess',
+      project,
+    );
+    while (pendingFirstRead) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const preparedPromise =
+      prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    while (!transcriptOpened) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    releaseRename();
+    await expect(first).resolves.toBe(false);
+    const prepared = await preparedPromise;
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(100);
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+  });
+
+  it('catches up an append during an async cold ledger scan and avoids a sync full read in commit', async () => {
+    const project = '/salvage/grow';
+    const sessionId = 'sess-grow';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    const wideHeader = JSON.stringify({
+      uuid: 'u-wide-grow',
+      parentUuid: null,
+      sessionId,
+      cwd: project,
+      timestamp: '2026-07-01T00:00:00.000Z',
+      type: 'user',
+      padding: 'p'.repeat(70 * 1024),
+    });
+    const telemetryLine = JSON.stringify({
+      uuid: 'u-wide-grow-tel',
+      parentUuid: 'u-wide-grow',
+      sessionId,
+      cwd: project,
+      timestamp: '2026-07-01T00:00:05.000Z',
+      type: 'system',
+      subtype: 'ui_telemetry',
+      systemPayload: {
+        uiEvent: {
+          'event.name': 'qwen-code.api_response',
+          'event.timestamp': '2026-07-01T00:00:05.000Z',
+          model: 'qwen-max',
+          duration_ms: 100,
+          input_token_count: 200,
+          output_token_count: 100,
+          cached_content_token_count: 0,
+          thoughts_token_count: 0,
+          total_token_count: 300,
+        },
+      },
+    });
+    fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+    fs.writeFileSync(transcriptPath, `${wideHeader}\n${telemetryLine}\n`);
+
+    const padIds = Array.from({ length: 1_500 }, (_, i) => `grow-pad-${i}`);
+    const ledgerLines = Array.from({ length: 30 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `grow-seed-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, ledgerLines.join('\n') + '\n');
+    const ledgerBytes = fs.statSync(usagePath).size;
+    expect(ledgerBytes).toBeGreaterThan(500 * 1024);
+    const appendedLine =
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'grow-appended',
+          project,
+          runScoped: true,
+        }),
+      ) + '\n';
+
+    let appended = false;
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(usagePath)) {
+        const origRead = handle.read.bind(handle) as (
+          ...args: unknown[]
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        let wrapped = false;
+        handle.read = (async (...args: unknown[]) => {
+          const res = await origRead(...args);
+          if (!wrapped) {
+            wrapped = true;
+            if (!appended) {
+              appended = true;
+              fs.appendFileSync(usagePath, appendedLine);
+            }
+          }
+          return res;
+        }) as unknown as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(300);
+    expect(appended).toBe(true);
+
+    const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    expect(readFileSyncSpy).not.toHaveBeenCalled();
+    expect(syncBytesRead).toBeLessThan(64 * 1024);
+  });
+
+  it('caches a symlinked ledger so commit does not perform a whole-file sync parse', async () => {
+    if (process.platform === 'win32') return;
+    const project = '/salvage/symlink';
+    const sessionId = 'sess-symlink-save';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 300,
+    });
+    const realLedger = path.join(tmpHome, 'real-usage-ledger.jsonl');
+    const padIds = Array.from({ length: 1_500 }, (_, i) => `sym-save-pad-${i}`);
+    const lines = Array.from({ length: 30 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `sym-seed-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(realLedger, lines.join('\n') + '\n');
+    const ledgerBytes = fs.statSync(realLedger).size;
+    expect(ledgerBytes).toBeGreaterThan(500 * 1024);
+    fs.symlinkSync(realLedger, usagePath);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+
+    const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    expect(readFileSyncSpy).not.toHaveBeenCalled();
+    expect(syncBytesRead).toBeLessThan(64 * 1024);
+  });
+
+  it('bounds synchronous catch-up when an external append is huge', async () => {
+    const project = '/salvage/huge-append';
+    const sessionId = 'sess-huge-append';
+    const transcriptPath = path.join(
+      tmpHome,
+      'projects',
+      sanitizeCwd(project),
+      'chats',
+      `${sessionId}.jsonl`,
+    );
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 250,
+    });
+    const padIds = Array.from({ length: 1_500 }, (_, i) => `huge-pad-${i}`);
+    const seedLines = Array.from({ length: 5 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `huge-seed-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, seedLines.join('\n') + '\n');
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+
+    // External writer appends >1 MiB before commit.
+    const hugeLines = Array.from({ length: 50 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: `huge-external-${i}`,
+          project,
+          runScoped: true,
+          requestExecutionIds: padIds,
+        }),
+      ),
+    );
+    const hugeAppend = hugeLines.join('\n') + '\n';
+    expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
+    fs.appendFileSync(usagePath, hugeAppend);
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
+    expect(syncBytesRead).toBeLessThan(64 * 1024);
+  });
+
+  it('commitUsageBeforeTranscriptDeletion advances the coverage cache for the next sync check', () => {
+    const project = '/salvage/commit-cache';
+    fs.writeFileSync(
+      usagePath,
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'commit-seed',
+          project,
+          runScoped: true,
+        }),
+      ) + '\n',
+    );
+    // Prime the cache with a sync non-hit lookup.
+    expect(
+      isUsageCoveredSync(usagePath, {
+        sessionId: 'prime-miss',
+        project,
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(false);
+
+    const bigIds = Array.from({ length: 1_200 }, (_, i) => `commit-pad-${i}`);
+    const bigRecord = makeUsageRecord({
+      sessionId: 'big-commit',
+      project,
+      runScoped: true,
+      startTime: 5_000,
+      timestamp: 6_000,
+      requestExecutionIds: bigIds,
+    });
+    expect(
+      commitUsageBeforeTranscriptDeletion({
+        usagePath,
+        record: bigRecord,
+      }),
+    ).toBe(true);
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+    expect(
+      isUsageCoveredSync(usagePath, {
+        sessionId: 'still-miss',
+        project,
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(false);
+    // Without the post-commit cache advance this query would re-parse the
+    // >20 KiB appended record; with it only the 384B recent-mtime anchors read.
+    expect(syncBytesRead).toBeLessThanOrEqual(1_024);
   });
 });

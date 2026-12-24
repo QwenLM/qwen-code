@@ -490,30 +490,465 @@ describe('usage-coverage-index', () => {
   });
 
   it('evicts oldest paths beyond the 16-entry LRU limit without stale reads', async () => {
-    const files: string[] = [];
+    const padIds = Array.from({ length: 200 }, (_, i) => `lru-pad-${i}`);
+    const files: Array<{ file: string; size: number }> = [];
     for (let i = 0; i < 20; i++) {
-      const f = path.join(tmpDir, `usage-${i}.jsonl`);
-      fs.writeFileSync(
-        f,
-        makeRecordLine({ sessionId: `lru-${i}`, project: '/proj/a' }) + '\n',
-      );
-      files.push(f);
+      const file = path.join(tmpDir, `usage-${i}.jsonl`);
+      const content =
+        makeRecordLine({
+          sessionId: `lru-${i}`,
+          project: '/proj/a',
+          requestExecutionIds: padIds,
+        }) + '\n';
+      fs.writeFileSync(file, content);
+      files.push({ file, size: Buffer.byteLength(content) });
       expect(
-        await hasAuthoritativeLegacyCoverage(f, `lru-${i}`, '/proj/a'),
+        await hasAuthoritativeLegacyCoverage(file, `lru-${i}`, '/proj/a'),
       ).toBe(true);
     }
+    expect(files[0]!.size).toBeGreaterThan(1_500);
+
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+
+    // File 0 was evicted by the 16-entry LRU cap, so a warm query must re-read
+    // the whole file instead of hitting cached anchors.
+    expect(
+      isUsageCoveredSync(files[0]!.file, {
+        sessionId: 'lru-0',
+        project: '/proj/a',
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(true);
+    expect(syncBytesRead).toBeGreaterThanOrEqual(files[0]!.size);
+
+    // File 19 is still cached: the recent-mtime guard only reads anchors.
+    syncBytesRead = 0;
+    expect(
+      isUsageCoveredSync(files[19]!.file, {
+        sessionId: 'lru-19',
+        project: '/proj/a',
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(true);
+    expect(syncBytesRead).toBeLessThanOrEqual(512);
 
     // Mutate the evicted first file and verify re-read picks up the new record.
     fs.writeFileSync(
-      files[0]!,
+      files[0]!.file,
       makeRecordLine({ sessionId: 'lru-0-new', project: '/proj/a' }) + '\n',
     );
     expect(
-      await hasAuthoritativeLegacyCoverage(files[0]!, 'lru-0', '/proj/a'),
+      await hasAuthoritativeLegacyCoverage(files[0]!.file, 'lru-0', '/proj/a'),
     ).toBe(false);
     expect(
-      await hasAuthoritativeLegacyCoverage(files[0]!, 'lru-0-new', '/proj/a'),
+      await hasAuthoritativeLegacyCoverage(
+        files[0]!.file,
+        'lru-0-new',
+        '/proj/a',
+      ),
     ).toBe(true);
+  });
+
+  it('rejects stale coverage after a same-inode middle rewrite + append in sync and async queries', async () => {
+    const file = path.join(tmpDir, 'usage_record.jsonl');
+    const headLine =
+      makeRecordLine({
+        sessionId: 'head-sess',
+        project: '/proj/a',
+        startTime: 10,
+        timestamp: 20,
+      }) + '\n';
+    const aLine =
+      makeRecordLine({
+        sessionId: 'sess-AAAA',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      }) + '\n';
+    const bLine =
+      makeRecordLine({
+        sessionId: 'sess-BBBB',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      }) + '\n';
+    expect(Buffer.byteLength(aLine)).toBe(Buffer.byteLength(bLine));
+    const tailLine =
+      makeRecordLine({
+        sessionId: 'tail-sess',
+        project: '/proj/a',
+        startTime: 30,
+        timestamp: 40,
+        requestExecutionIds: Array.from(
+          { length: 20 },
+          (_, i) => `tail-pad-${i}`,
+        ),
+      }) + '\n';
+    expect(Buffer.byteLength(headLine)).toBeGreaterThan(128);
+    expect(Buffer.byteLength(tailLine)).toBeGreaterThan(256);
+    const extraLine =
+      makeRecordLine({
+        sessionId: 'extra-sess',
+        project: '/proj/a',
+        startTime: 50,
+        timestamp: 60,
+      }) + '\n';
+
+    const oldContent = headLine + aLine + tailLine;
+    const newContent = headLine + bLine + tailLine + extraLine;
+
+    // Sync path: prime cache, rewrite middle equal-length line and append.
+    fs.writeFileSync(file, oldContent);
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'sess-AAAA',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      }),
+    ).toBe(true);
+    fs.writeFileSync(file, newContent);
+    const future = new Date(Date.now() + 10_000);
+    fs.utimesSync(file, future, future);
+
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'sess-AAAA',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      }),
+    ).toBe(false);
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'sess-BBBB',
+        project: '/proj/a',
+        startTime: 1_000,
+        timestamp: 2_000,
+      }),
+    ).toBe(true);
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'extra-sess',
+        project: '/proj/a',
+        startTime: 50,
+        timestamp: 60,
+      }),
+    ).toBe(true);
+
+    // Async path: same stale-cache scenario through the async loader.
+    resetUsageCoverageIndexForTesting();
+    fs.writeFileSync(file, oldContent);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-AAAA', '/proj/a'),
+    ).toBe(true);
+    fs.writeFileSync(file, newContent);
+    fs.utimesSync(file, future, future);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-AAAA', '/proj/a'),
+    ).toBe(false);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-BBBB', '/proj/a'),
+    ).toBe(true);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'extra-sess', '/proj/a'),
+    ).toBe(true);
+  });
+
+  it('does not reuse an in-flight scan after the ledger path is replaced', async () => {
+    const file = path.join(tmpDir, 'usage_record.jsonl');
+    const replacement = path.join(tmpDir, 'replacement.jsonl');
+    const padIds = Array.from({ length: 120 }, (_, i) => `repl-pad-${i}`);
+    const padLines = (prefix: string) =>
+      Array.from({ length: 70 }, (_, i) =>
+        makeRecordLine({
+          sessionId: `${prefix}-${i}`,
+          project: '/proj/a',
+          runScoped: true,
+          startTime: 100,
+          timestamp: 200,
+          requestExecutionIds: padIds,
+        }),
+      );
+    fs.writeFileSync(
+      file,
+      [
+        makeRecordLine({ sessionId: 'sess-A', project: '/proj/a' }),
+        ...padLines('old'),
+      ].join('\n') + '\n',
+    );
+    expect(fs.statSync(file).size).toBeGreaterThan(64 * 1024);
+    fs.writeFileSync(
+      replacement,
+      [
+        makeRecordLine({ sessionId: 'sess-new', project: '/proj/a' }),
+        ...padLines('new'),
+      ].join('\n') + '\n',
+    );
+
+    let pendingFirstRead = true;
+    let renamed = false;
+    let releaseRename!: () => void;
+    const renameGate = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+    const origOpen = fs.promises.open;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      p: fs.PathLike,
+      flags?: string | number,
+      mode?: fs.Mode,
+    ) => {
+      const handle = await origOpen(p, flags as number, mode);
+      if (path.resolve(String(p)) === path.resolve(file) && !renamed) {
+        const origRead = handle.read.bind(handle) as (
+          ...args: unknown[]
+        ) => Promise<{ bytesRead: number; buffer: Buffer }>;
+        let wrapped = false;
+        handle.read = (async (...args: unknown[]) => {
+          const res = await origRead(...args);
+          if (!wrapped) {
+            wrapped = true;
+            pendingFirstRead = false;
+            await renameGate;
+            if (!renamed) {
+              renamed = true;
+              fs.renameSync(replacement, file);
+            }
+          }
+          return res;
+        }) as unknown as typeof handle.read;
+      }
+      return handle;
+    }) as typeof fs.promises.open);
+
+    const first = hasAuthoritativeLegacyCoverage(
+      file,
+      'missing-sess',
+      '/proj/a',
+    );
+    while (pendingFirstRead) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const joined = hasAuthoritativeLegacyCoverage(file, 'sess-A', '/proj/a');
+    releaseRename();
+    await expect(first).resolves.toBe(false);
+    await expect(joined).resolves.toBe(false);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-new', '/proj/a'),
+    ).toBe(true);
+  });
+
+  it('rejects a completed scan when the ledger path is replaced before path identity verification', async () => {
+    const file = path.join(tmpDir, 'usage_record.jsonl');
+    const replacement = path.join(tmpDir, 'replacement.jsonl');
+    fs.writeFileSync(
+      file,
+      makeRecordLine({ sessionId: 'sess-A', project: '/proj/a' }) + '\n',
+    );
+    fs.writeFileSync(
+      replacement,
+      makeRecordLine({ sessionId: 'sess-new', project: '/proj/a' }) + '\n',
+    );
+
+    let statCalls = 0;
+    let renamed = false;
+    const origStat = fs.promises.stat;
+    vi.spyOn(fs.promises, 'stat').mockImplementation((async (
+      p: fs.PathLike,
+      options?: fs.StatOptions,
+    ) => {
+      if (path.resolve(String(p)) === path.resolve(file) && ++statCalls === 2) {
+        renamed = true;
+        fs.renameSync(replacement, file);
+      }
+      return origStat(p, options);
+    }) as typeof fs.promises.stat);
+
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-A', '/proj/a'),
+    ).toBe(false);
+    expect(renamed).toBe(true);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-new', '/proj/a'),
+    ).toBe(true);
+  });
+
+  it('does not merge partially overlapping windows or drop a later dominated window', async () => {
+    const file = path.join(tmpDir, 'usage_record.jsonl');
+    fs.writeFileSync(
+      file,
+      [
+        // Out-of-order dominated window inserted after its dominator.
+        makeRecordLine({
+          sessionId: 'dominated',
+          project: '/proj/a',
+          runScoped: true,
+          startTime: 1_000,
+          timestamp: 31_000,
+        }),
+        makeRecordLine({
+          sessionId: 'dominated',
+          project: '/proj/a',
+          runScoped: true,
+          startTime: 5_000,
+          timestamp: 15_000,
+        }),
+        // Two windows that overlap but neither contains the other.
+        makeRecordLine({
+          sessionId: 'overlap',
+          project: '/proj/a',
+          runScoped: true,
+          startTime: 10_000,
+          timestamp: 20_000,
+        }),
+        makeRecordLine({
+          sessionId: 'overlap',
+          project: '/proj/a',
+          runScoped: true,
+          startTime: 15_000,
+          timestamp: 25_000,
+        }),
+      ].join('\n') + '\n',
+    );
+
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'dominated',
+        project: '/proj/a',
+        startTime: 10_000,
+        timestamp: 20_000,
+      }),
+    ).toBe(true);
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'overlap',
+        project: '/proj/a',
+        startTime: 12_000,
+        timestamp: 23_000,
+      }),
+    ).toBe(false);
+  });
+
+  it('keeps trailing legacy records project-isolated and ignores non-numeric window times', async () => {
+    const file = path.join(tmpDir, 'usage_record.jsonl');
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        sessionId: 'malformed-window',
+        project: '/proj/a',
+        startTime: null,
+        timestamp: 999_999_999,
+        durationMs: 1,
+        models: {},
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        runScoped: true,
+      }) +
+        '\n' +
+        // Last line with NO trailing newline => parsed into trailing bucket.
+        makeRecordLine({ sessionId: 'sess-trail', project: '/proj/beta' }),
+    );
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-trail', '/proj/alpha'),
+    ).toBe(false);
+    expect(
+      await hasAuthoritativeLegacyCoverage(file, 'sess-trail', '/proj/beta'),
+    ).toBe(true);
+    expect(
+      isUsageCoveredSync(file, {
+        sessionId: 'sess-trail',
+        project: '/proj/alpha',
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(false);
+    expect(
+      await isUsageCoveredAsync(file, {
+        sessionId: 'malformed-window',
+        project: '/proj/a',
+        startTime: 100,
+        timestamp: 200,
+      }),
+    ).toBe(false);
+  });
+
+  it('caches symlinked ledgers and invalidates when the symlink is re-pointed', async () => {
+    if (process.platform === 'win32') return;
+    const targetA = path.join(tmpDir, 'ledger-a.jsonl');
+    const targetB = path.join(tmpDir, 'ledger-b.jsonl');
+    const link = path.join(tmpDir, 'usage_record.jsonl');
+    const padIds = Array.from({ length: 200 }, (_, i) => `sym-pad-${i}`);
+    const contentA =
+      makeRecordLine({
+        sessionId: 'sym-A',
+        project: '/proj/a',
+        requestExecutionIds: padIds,
+      }) + '\n';
+    const contentB =
+      makeRecordLine({
+        sessionId: 'sym-B',
+        project: '/proj/a',
+        requestExecutionIds: padIds,
+      }) + '\n';
+    fs.writeFileSync(targetA, contentA);
+    fs.writeFileSync(targetB, contentB);
+    fs.symlinkSync(targetA, link);
+    expect(Buffer.byteLength(contentA)).toBeGreaterThan(1_500);
+
+    expect(await hasAuthoritativeLegacyCoverage(link, 'sym-A', '/proj/a')).toBe(
+      true,
+    );
+
+    const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+    let syncBytesRead = 0;
+    const origReadSync = fs.readSync;
+    vi.spyOn(fs, 'readSync').mockImplementation((...args) => {
+      const n = origReadSync.apply(fs, args);
+      syncBytesRead += n;
+      return n;
+    });
+    expect(
+      isUsageCoveredSync(link, {
+        sessionId: 'sym-A',
+        project: '/proj/a',
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(true);
+    expect(readFileSyncSpy).not.toHaveBeenCalled();
+    expect(syncBytesRead).toBeLessThanOrEqual(512);
+
+    // Re-point the symlink atomically to a different inode.
+    const pendingLink = path.join(tmpDir, 'usage_record.next');
+    fs.symlinkSync(targetB, pendingLink);
+    fs.renameSync(pendingLink, link);
+    syncBytesRead = 0;
+    expect(
+      isUsageCoveredSync(link, {
+        sessionId: 'sym-A',
+        project: '/proj/a',
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(false);
+    expect(
+      isUsageCoveredSync(link, {
+        sessionId: 'sym-B',
+        project: '/proj/a',
+        startTime: 1,
+        timestamp: 2,
+      }),
+    ).toBe(true);
+    expect(readFileSyncSpy).not.toHaveBeenCalled();
   });
 
   it('fails open on missing, non-regular, and unreadable files, and follows symlinked ledgers without readFileSync', async () => {

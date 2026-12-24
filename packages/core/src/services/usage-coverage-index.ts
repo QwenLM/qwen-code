@@ -26,16 +26,31 @@ const realDateNow = Date.now;
 const MAX_CACHED_COVERAGE_FILES = 16;
 const CHUNK_BYTES = 64 * 1024;
 const TRANSCRIPT_HEADER_PREFETCH_BYTES = 64 * 1024;
-const MAX_POST_APPEND_INCREMENTAL_BYTES = 1024 * 1024;
+const MAX_SYNC_INCREMENTAL_BYTES = 1024 * 1024;
+const MAX_SCAN_CATCHUP_ROUNDS = 2;
 const HEAD_ANCHOR_BYTES = 128;
 const TAIL_ANCHOR_BYTES = 256;
 // Linux coarse kernel timestamps can leave mtime/ctime unchanged across an
 // immediate same-size rewrite; verify anchors while the file mtime is fresh.
 const RACY_MTIME_GUARD_MS = 2_000;
 
+interface CoverageSource {
+  /** Absolute byte offset where the source physical line starts. */
+  offset: number;
+  /** Raw byte length of the source physical line (may include trailing '\n'). */
+  length: number;
+  /**
+   * Cache epoch at which the bytes at this location were parsed. Older epochs
+   * become suspect after an incremental resume because the prefix could have
+   * been rewritten in place before the append.
+   */
+  epoch: number;
+}
+
 interface CoverageWindow {
   startTime: number;
   timestamp: number;
+  source?: CoverageSource;
 }
 
 export type TranscriptHeaderPrefetchResult =
@@ -52,6 +67,7 @@ export interface CoverageTarget {
 
 interface SessionCoverage {
   hasAuthoritativeLegacy: boolean;
+  legacySource?: CoverageSource;
   /**
    * Minimal non-dominated coverage windows sorted by strictly ascending
    * `startTime` and strictly ascending `timestamp`.
@@ -65,6 +81,20 @@ interface CoverageRecord {
   hasAuthoritativeLegacy: boolean;
   startTime: number;
   timestamp: number;
+  source?: CoverageSource;
+}
+
+interface ExpectedCoverageSource {
+  sessionId: string;
+  project: string | undefined;
+  hasAuthoritativeLegacy: boolean;
+  startTime: number;
+  timestamp: number;
+}
+
+interface CoverageMatch {
+  source?: CoverageSource;
+  expected: ExpectedCoverageSource;
 }
 
 interface CoverageCacheEntry {
@@ -78,12 +108,16 @@ interface CoverageCacheEntry {
   headAnchorBytes: Buffer;
   tailAnchorOffset: number;
   tailAnchorBytes: Buffer;
+  epoch: number;
   committed: Map<string, SessionCoverage>;
   trailing: CoverageRecord[];
   snapshotStamp: string;
 }
 
 interface CoverageView {
+  dev: bigint;
+  ino: bigint;
+  epoch: number;
   base: ReadonlyMap<string, SessionCoverage>;
   delta?: ReadonlyMap<string, SessionCoverage>;
   trailing: readonly CoverageRecord[];
@@ -174,6 +208,7 @@ function addWindow(
   windows: CoverageWindow[],
   startTime: number,
   timestamp: number,
+  source?: CoverageSource,
 ): void {
   if (!Number.isFinite(startTime) || !Number.isFinite(timestamp)) return;
   const prevIdx = findLastStartAtOrBefore(windows, startTime);
@@ -191,23 +226,17 @@ function addWindow(
   ) {
     removeEnd++;
   }
-  windows.splice(firstGe, removeEnd - firstGe, { startTime, timestamp });
+  windows.splice(firstGe, removeEnd - firstGe, {
+    startTime,
+    timestamp,
+    source,
+  });
 }
 
-function isWindowCovered(
-  windows: readonly CoverageWindow[],
-  startTime: number,
-  timestamp: number,
-): boolean {
-  if (
-    windows.length === 0 ||
-    !Number.isFinite(startTime) ||
-    !Number.isFinite(timestamp)
-  ) {
-    return false;
-  }
-  const prevIdx = findLastStartAtOrBefore(windows, startTime);
-  return prevIdx >= 0 && windows[prevIdx]!.timestamp >= timestamp;
+function cloneSource(
+  source: CoverageSource | undefined,
+): CoverageSource | undefined {
+  return source ? { ...source } : undefined;
 }
 
 function foldCoverageRecord(
@@ -220,13 +249,19 @@ function foldCoverageRecord(
     state = { hasAuthoritativeLegacy: false, windows: [] };
     map.set(key, state);
   }
-  if (state.hasAuthoritativeLegacy) return;
+  if (state.hasAuthoritativeLegacy) {
+    if (record.hasAuthoritativeLegacy && record.source) {
+      state.legacySource = record.source;
+    }
+    return;
+  }
   if (record.hasAuthoritativeLegacy) {
     state.hasAuthoritativeLegacy = true;
+    state.legacySource = record.source;
     state.windows.length = 0;
     return;
   }
-  addWindow(state.windows, record.startTime, record.timestamp);
+  addWindow(state.windows, record.startTime, record.timestamp, record.source);
 }
 
 function mergeCoverageMapInto(
@@ -238,21 +273,32 @@ function mergeCoverageMapInto(
     if (!dest) {
       dest = {
         hasAuthoritativeLegacy: incoming.hasAuthoritativeLegacy,
+        legacySource: cloneSource(incoming.legacySource),
         windows: incoming.hasAuthoritativeLegacy
           ? []
-          : incoming.windows.map((w) => ({ ...w })),
+          : incoming.windows.map((w) => ({
+              startTime: w.startTime,
+              timestamp: w.timestamp,
+              source: cloneSource(w.source),
+            })),
       };
       target.set(key, dest);
       continue;
     }
-    if (dest.hasAuthoritativeLegacy) continue;
+    if (dest.hasAuthoritativeLegacy) {
+      if (incoming.hasAuthoritativeLegacy && incoming.legacySource) {
+        dest.legacySource = cloneSource(incoming.legacySource);
+      }
+      continue;
+    }
     if (incoming.hasAuthoritativeLegacy) {
       dest.hasAuthoritativeLegacy = true;
+      dest.legacySource = cloneSource(incoming.legacySource);
       dest.windows.length = 0;
       continue;
     }
     for (const w of incoming.windows) {
-      addWindow(dest.windows, w.startTime, w.timestamp);
+      addWindow(dest.windows, w.startTime, w.timestamp, cloneSource(w.source));
     }
   }
 }
@@ -322,42 +368,108 @@ function recordCoversTarget(
   );
 }
 
-function viewHasAuthoritativeLegacy(
+function findLegacyMatch(
   view: CoverageView,
   sessionId: string,
   project: string,
-): boolean {
-  const key = coverageKey(sessionId, project);
-  if (view.base.get(key)?.hasAuthoritativeLegacy) return true;
-  if (view.delta?.get(key)?.hasAuthoritativeLegacy) return true;
+): CoverageMatch | undefined {
+  const expected: ExpectedCoverageSource = {
+    sessionId,
+    project,
+    hasAuthoritativeLegacy: true,
+    startTime: 0,
+    timestamp: 0,
+  };
   for (const record of view.trailing) {
-    if (recordMatchesLegacy(record, sessionId, project)) return true;
+    if (recordMatchesLegacy(record, sessionId, project)) {
+      return { source: record.source, expected };
+    }
   }
-  return false;
+  const key = coverageKey(sessionId, project);
+  const deltaState = view.delta?.get(key);
+  if (deltaState?.hasAuthoritativeLegacy) {
+    return { source: deltaState.legacySource, expected };
+  }
+  const baseState = view.base.get(key);
+  if (baseState?.hasAuthoritativeLegacy) {
+    return { source: baseState.legacySource, expected };
+  }
+  return undefined;
 }
 
-function viewCoversTarget(view: CoverageView, target: CoverageTarget): boolean {
-  const key = coverageKey(target.sessionId, target.project);
-  const baseState = view.base.get(key);
-  if (
-    baseState &&
-    (baseState.hasAuthoritativeLegacy ||
-      isWindowCovered(baseState.windows, target.startTime, target.timestamp))
-  ) {
-    return true;
+function findWindowMatchInState(
+  state: SessionCoverage | undefined,
+  target: CoverageTarget,
+): CoverageMatch | undefined {
+  if (!state) return undefined;
+  if (state.hasAuthoritativeLegacy) {
+    return {
+      source: state.legacySource,
+      expected: {
+        sessionId: target.sessionId,
+        project: target.project,
+        hasAuthoritativeLegacy: true,
+        startTime: 0,
+        timestamp: 0,
+      },
+    };
   }
-  const deltaState = view.delta?.get(key);
-  if (
-    deltaState &&
-    (deltaState.hasAuthoritativeLegacy ||
-      isWindowCovered(deltaState.windows, target.startTime, target.timestamp))
-  ) {
-    return true;
-  }
+  const prevIdx = findLastStartAtOrBefore(state.windows, target.startTime);
+  if (prevIdx < 0) return undefined;
+  const window = state.windows[prevIdx]!;
+  if (window.timestamp < target.timestamp) return undefined;
+  return {
+    source: window.source,
+    expected: {
+      sessionId: target.sessionId,
+      project: target.project,
+      hasAuthoritativeLegacy: false,
+      startTime: window.startTime,
+      timestamp: window.timestamp,
+    },
+  };
+}
+
+function findTargetMatch(
+  view: CoverageView,
+  target: CoverageTarget,
+): CoverageMatch | undefined {
   for (const record of view.trailing) {
-    if (recordCoversTarget(record, target)) return true;
+    if (recordCoversTarget(record, target)) {
+      return {
+        source: record.source,
+        expected: {
+          sessionId: record.sessionId,
+          project: record.project,
+          hasAuthoritativeLegacy: record.hasAuthoritativeLegacy,
+          startTime: record.startTime,
+          timestamp: record.timestamp,
+        },
+      };
+    }
   }
-  return false;
+  const key = coverageKey(target.sessionId, target.project);
+  const deltaMatch = findWindowMatchInState(view.delta?.get(key), target);
+  if (deltaMatch) return deltaMatch;
+  return findWindowMatchInState(view.base.get(key), target);
+}
+
+function coverageRecordMatchesExpected(
+  record: CoverageRecord,
+  expected: ExpectedCoverageSource,
+): boolean {
+  if (
+    record.sessionId !== expected.sessionId ||
+    record.project !== expected.project ||
+    record.hasAuthoritativeLegacy !== expected.hasAuthoritativeLegacy
+  ) {
+    return false;
+  }
+  if (record.hasAuthoritativeLegacy) return true;
+  return (
+    record.startTime === expected.startTime &&
+    record.timestamp === expected.timestamp
+  );
 }
 
 /**
@@ -379,6 +491,7 @@ class CoverageChunkParser {
     private readonly fileKey: string,
     private readonly committedTarget: Map<string, SessionCoverage>,
     startByte: number,
+    private readonly trustedEpoch: number,
     initialHeadAnchorBytes?: Buffer,
     initialTailAnchorBytes?: Buffer,
   ) {
@@ -414,6 +527,7 @@ class CoverageChunkParser {
       }
 
       const segmentWithNl = chunk.subarray(lineStart, nl + 1);
+      const lineOffset = this.completeEndBytes;
       if (this.carryByteLength > 0) {
         this.pendingHeadAnchor = appendHeadAnchor(
           this.pendingHeadAnchor,
@@ -425,7 +539,8 @@ class CoverageChunkParser {
         );
         this.headAnchor = this.pendingHeadAnchor;
         this.rollingAnchor = this.pendingRollingAnchor;
-        this.completeEndBytes += this.carryByteLength + segmentWithNl.length;
+        const lineByteLength = this.carryByteLength + segmentWithNl.length;
+        this.completeEndBytes += lineByteLength;
         this.carryByteLength = 0;
 
         const decoder = this.lineDecoder!;
@@ -438,7 +553,7 @@ class CoverageChunkParser {
         if (tail.length > 0) this.lineFragments.push(tail);
         const rawLine = this.lineFragments.join('');
         this.lineFragments.length = 0;
-        this.foldLine(rawLine);
+        this.foldLine(rawLine, lineOffset, lineByteLength);
       } else {
         this.headAnchor = appendHeadAnchor(this.headAnchor, segmentWithNl);
         this.rollingAnchor = appendRollingAnchor(
@@ -448,7 +563,11 @@ class CoverageChunkParser {
         this.pendingHeadAnchor = this.headAnchor;
         this.pendingRollingAnchor = this.rollingAnchor;
         this.completeEndBytes += segmentWithNl.length;
-        this.foldLine(chunk.toString('utf8', lineStart, nl));
+        this.foldLine(
+          chunk.toString('utf8', lineStart, nl),
+          lineOffset,
+          segmentWithNl.length,
+        );
       }
       lineStart = nl + 1;
     }
@@ -467,12 +586,21 @@ class CoverageChunkParser {
       this.lineFragments.length = 0;
       const trimmed = rawLine.trim();
       if (trimmed.length > 0) {
+        const trailingOffset = this.completeEndBytes;
+        const trailingLength = this.carryByteLength;
         for (const row of jsonl.parseLineTolerant<unknown>(
           trimmed,
           this.fileKey,
         )) {
           const parsed = toCoverageRecord(row);
-          if (parsed) trailing.push(parsed);
+          if (parsed) {
+            parsed.source = {
+              offset: trailingOffset,
+              length: trailingLength,
+              epoch: this.trustedEpoch,
+            };
+            trailing.push(parsed);
+          }
         }
       }
     }
@@ -488,12 +616,23 @@ class CoverageChunkParser {
     };
   }
 
-  private foldLine(rawLine: string): void {
+  private foldLine(
+    rawLine: string,
+    lineOffset: number,
+    lineByteLength: number,
+  ): void {
     const trimmed = rawLine.trim();
     if (trimmed.length === 0) return;
     for (const row of jsonl.parseLineTolerant<unknown>(trimmed, this.fileKey)) {
       const parsed = toCoverageRecord(row);
-      if (parsed) foldCoverageRecord(this.committedTarget, parsed);
+      if (parsed) {
+        parsed.source = {
+          offset: lineOffset,
+          length: lineByteLength,
+          epoch: this.trustedEpoch,
+        };
+        foldCoverageRecord(this.committedTarget, parsed);
+      }
     }
   }
 }
@@ -585,6 +724,7 @@ async function parseHandleByteRangeAsync(options: {
   committedTarget: Map<string, SessionCoverage>;
   startByte: number;
   targetSize: number;
+  trustedEpoch: number;
   initialHeadAnchorBytes?: Buffer;
   initialTailAnchorBytes?: Buffer;
 }): Promise<{ outcome: ParsedRangeResult; truncated: boolean }> {
@@ -594,6 +734,7 @@ async function parseHandleByteRangeAsync(options: {
     committedTarget,
     startByte,
     targetSize,
+    trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
   } = options;
@@ -601,6 +742,7 @@ async function parseHandleByteRangeAsync(options: {
     fileKey,
     committedTarget,
     startByte,
+    trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
   );
@@ -627,6 +769,7 @@ function parseFdByteRangeSync(options: {
   committedTarget: Map<string, SessionCoverage>;
   startByte: number;
   targetSize: number;
+  trustedEpoch: number;
   initialHeadAnchorBytes?: Buffer;
   initialTailAnchorBytes?: Buffer;
 }): { outcome: ParsedRangeResult; truncated: boolean } {
@@ -636,6 +779,7 @@ function parseFdByteRangeSync(options: {
     committedTarget,
     startByte,
     targetSize,
+    trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
   } = options;
@@ -643,6 +787,7 @@ function parseFdByteRangeSync(options: {
     fileKey,
     committedTarget,
     startByte,
+    trustedEpoch,
     initialHeadAnchorBytes,
     initialTailAnchorBytes,
   );
@@ -693,6 +838,7 @@ function applyIncrementalUpdateToCache(
   before: fs.BigIntStats,
   signature: string,
   outcome: ParsedRangeResult,
+  epoch: number,
 ): void {
   if (
     coverageCache.get(key) !== expectedEntry ||
@@ -708,6 +854,7 @@ function applyIncrementalUpdateToCache(
   expectedEntry.headAnchorBytes = outcome.headAnchorBytes;
   expectedEntry.tailAnchorOffset = outcome.tailAnchorOffset;
   expectedEntry.tailAnchorBytes = outcome.tailAnchorBytes;
+  expectedEntry.epoch = epoch;
   expectedEntry.trailing = outcome.trailing;
   expectedEntry.snapshotStamp = signature;
   touchCacheEntry(key, expectedEntry);
@@ -719,6 +866,7 @@ function storeFullCacheEntry(
   before: fs.BigIntStats,
   signature: string,
   outcome: ParsedRangeResult,
+  epoch: number,
 ): void {
   const concurrent = coverageCache.get(key);
   if (
@@ -740,49 +888,170 @@ function storeFullCacheEntry(
     headAnchorBytes: outcome.headAnchorBytes,
     tailAnchorOffset: outcome.tailAnchorOffset,
     tailAnchorBytes: outcome.tailAnchorBytes,
+    epoch,
     committed,
     trailing: outcome.trailing,
     snapshotStamp: signature,
   });
 }
 
+function viewFromEntry(entry: CoverageCacheEntry): CoverageView {
+  return {
+    dev: entry.dev,
+    ino: entry.ino,
+    epoch: entry.epoch,
+    base: entry.committed,
+    trailing: entry.trailing,
+  };
+}
+
+function viewFromState(
+  stat: fs.BigIntStats,
+  epoch: number,
+  base: ReadonlyMap<string, SessionCoverage>,
+  trailing: readonly CoverageRecord[],
+  delta?: ReadonlyMap<string, SessionCoverage>,
+): CoverageView {
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    epoch,
+    base,
+    delta,
+    trailing,
+  };
+}
+
+async function verifyPathIdentityAsync(
+  key: string,
+  dev: bigint,
+  ino: bigint,
+): Promise<boolean> {
+  try {
+    const st = await fs.promises.stat(key, { bigint: true });
+    return st.isFile() && st.dev === dev && st.ino === ino;
+  } catch {
+    return false;
+  }
+}
+
+function verifyPathIdentitySync(
+  key: string,
+  dev: bigint,
+  ino: bigint,
+): boolean {
+  try {
+    const st = fs.statSync(key, { bigint: true });
+    return st.isFile() && st.dev === dev && st.ino === ino;
+  } catch {
+    return false;
+  }
+}
+
 async function openUsageFileForReadAsync(
   key: string,
-): Promise<{ handle: fs.promises.FileHandle; allowCache: boolean }> {
+): Promise<fs.promises.FileHandle> {
   try {
-    const handle = await openNoFollow(key, { nonBlocking: true });
-    return { handle, allowCache: true };
+    return await openNoFollow(key, { nonBlocking: true });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ELOOP' || isUnverifiableIdentityError(error)) {
       // The authoritative ledger writer follows symlinks; degrade to a
-      // non-blocking follow open (still checking isFile()) without caching.
+      // non-blocking follow open. Cache entries remain safe because their
+      // signature carries the target's dev/ino plus size/mtime/ctime.
       const flags =
         (fs.constants?.O_RDONLY ?? 0) | (fs.constants?.O_NONBLOCK ?? 0);
-      const handle = await fs.promises.open(key, flags);
-      return { handle, allowCache: false };
+      return fs.promises.open(key, flags);
     }
     throw error;
   }
 }
 
-function openUsageFileForReadSync(key: string): {
-  fd: number;
-  allowCache: boolean;
-} {
+function openUsageFileForReadSync(key: string): number {
   try {
-    const fd = openSyncNoFollow(key, { nonBlocking: true });
-    return { fd, allowCache: true };
+    return openSyncNoFollow(key, { nonBlocking: true });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ELOOP' || isUnverifiableIdentityError(error)) {
       const flags =
         (fs.constants?.O_RDONLY ?? 0) | (fs.constants?.O_NONBLOCK ?? 0);
-      const fd = fs.openSync(key, flags);
-      return { fd, allowCache: false };
+      return fs.openSync(key, flags);
     }
     throw error;
   }
+}
+
+interface SettledRange {
+  outcome: ParsedRangeResult;
+  stat: fs.BigIntStats;
+  signature: string;
+  epoch: number;
+}
+
+async function settleAppendedGrowthAsync(options: {
+  handle: fs.promises.FileHandle;
+  fileKey: string;
+  committedTarget: Map<string, SessionCoverage>;
+  parsedStat: fs.BigIntStats;
+  parsedSignature: string;
+  parsedEpoch: number;
+  outcome: ParsedRangeResult;
+  identity: { dev: bigint; ino: bigint };
+}): Promise<SettledRange | null> {
+  let { outcome, parsedStat, parsedSignature, parsedEpoch } = options;
+  for (let round = 0; round <= MAX_SCAN_CATCHUP_ROUNDS; round++) {
+    const after = await options.handle.stat({ bigint: true });
+    if (
+      !after.isFile() ||
+      after.dev !== options.identity.dev ||
+      after.ino !== options.identity.ino
+    ) {
+      return null;
+    }
+    if (
+      !(await verifyPathIdentityAsync(
+        options.fileKey,
+        options.identity.dev,
+        options.identity.ino,
+      ))
+    ) {
+      return null;
+    }
+    const afterSig = fileStamp(after);
+    if (afterSig === parsedSignature) {
+      return { outcome, stat: after, signature: afterSig, epoch: parsedEpoch };
+    }
+    if (after.size <= parsedStat.size) {
+      return null;
+    }
+    if (round === MAX_SCAN_CATCHUP_ROUNDS) {
+      return null;
+    }
+    if (outcome.headAnchorBytes.length > 0) {
+      const head = await readExactHandleRangeAsync(
+        options.handle,
+        0,
+        outcome.headAnchorBytes.length,
+      );
+      if (!head || !head.equals(outcome.headAnchorBytes)) return null;
+    }
+    parsedEpoch += 1;
+    const next = await parseHandleByteRangeAsync({
+      handle: options.handle,
+      fileKey: options.fileKey,
+      committedTarget: options.committedTarget,
+      startByte: outcome.completeEndBytes,
+      targetSize: Number(after.size),
+      trustedEpoch: parsedEpoch,
+      initialHeadAnchorBytes: outcome.headAnchorBytes,
+      initialTailAnchorBytes: outcome.tailAnchorBytes,
+    });
+    if (next.truncated) return null;
+    outcome = next.outcome;
+    parsedStat = after;
+    parsedSignature = afterSig;
+  }
+  return null;
 }
 
 async function loadCoverageViewAsyncUncoalesced(
@@ -791,8 +1060,7 @@ async function loadCoverageViewAsyncUncoalesced(
   const generation = cacheGeneration;
   let handle: fs.promises.FileHandle | undefined;
   try {
-    const opened = await openUsageFileForReadAsync(key);
-    handle = opened.handle;
+    handle = await openUsageFileForReadAsync(key);
     const before = await handle.stat({ bigint: true });
     if (!before.isFile()) {
       coverageCache.delete(key);
@@ -800,7 +1068,7 @@ async function loadCoverageViewAsyncUncoalesced(
     }
 
     const signature = fileStamp(before);
-    const cached = opened.allowCache ? coverageCache.get(key) : undefined;
+    const cached = coverageCache.get(key);
     if (cached && cached.snapshotStamp === signature) {
       const racy = isWithinRacyMtimeWindow(before);
       const anchorsStillValid =
@@ -814,7 +1082,7 @@ async function loadCoverageViewAsyncUncoalesced(
           )));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
-        return { base: cached.committed, trailing: cached.trailing };
+        return viewFromEntry(cached);
       }
     }
 
@@ -830,62 +1098,105 @@ async function loadCoverageViewAsyncUncoalesced(
       ))
     ) {
       const deltaCommitted = new Map<string, SessionCoverage>();
-      const { outcome, truncated } = await parseHandleByteRangeAsync({
+      const parsed = await parseHandleByteRangeAsync({
         handle,
         fileKey: key,
         committedTarget: deltaCommitted,
         startByte: cached.parsedBytes,
         targetSize,
+        trustedEpoch: cached.epoch + 1,
         initialHeadAnchorBytes: cached.headAnchorBytes,
         initialTailAnchorBytes: cached.tailAnchorBytes,
       });
-      if (
-        !truncated &&
-        generation === cacheGeneration &&
-        signature === fileStamp(await handle.stat({ bigint: true }))
-      ) {
+      if (parsed.truncated) {
+        if (generation === cacheGeneration) coverageCache.delete(key);
+        return null;
+      }
+      const settled = await settleAppendedGrowthAsync({
+        handle,
+        fileKey: key,
+        committedTarget: deltaCommitted,
+        parsedStat: before,
+        parsedSignature: signature,
+        parsedEpoch: cached.epoch + 1,
+        outcome: parsed.outcome,
+        identity: { dev: before.dev, ino: before.ino },
+      });
+      if (!settled) {
+        if (generation === cacheGeneration) coverageCache.delete(key);
+        return null;
+      }
+      if (generation === cacheGeneration) {
         applyIncrementalUpdateToCache(
           key,
           cached,
           deltaCommitted,
-          before,
-          signature,
-          outcome,
+          settled.stat,
+          settled.signature,
+          settled.outcome,
+          settled.epoch,
         );
         if (coverageCache.get(key) === cached) {
-          return { base: cached.committed, trailing: cached.trailing };
+          return viewFromEntry(cached);
         }
       }
-      return {
-        base: cached.committed,
-        delta: deltaCommitted,
-        trailing: outcome.trailing,
-      };
+      return viewFromState(
+        settled.stat,
+        settled.epoch,
+        cached.committed,
+        settled.outcome.trailing,
+        deltaCommitted,
+      );
     }
 
     if (cached && coverageCache.get(key) === cached) {
       coverageCache.delete(key);
     }
     const committed = new Map<string, SessionCoverage>();
-    const { outcome, truncated } = await parseHandleByteRangeAsync({
+    const parsed = await parseHandleByteRangeAsync({
       handle,
       fileKey: key,
       committedTarget: committed,
       startByte: 0,
       targetSize,
+      trustedEpoch: 1,
     });
-    if (
-      opened.allowCache &&
-      before.ino !== 0n &&
-      !truncated &&
-      generation === cacheGeneration &&
-      signature === fileStamp(await handle.stat({ bigint: true }))
-    ) {
-      storeFullCacheEntry(key, committed, before, signature, outcome);
+    if (parsed.truncated) {
+      if (generation === cacheGeneration) coverageCache.delete(key);
+      return null;
+    }
+    const settled = await settleAppendedGrowthAsync({
+      handle,
+      fileKey: key,
+      committedTarget: committed,
+      parsedStat: before,
+      parsedSignature: signature,
+      parsedEpoch: 1,
+      outcome: parsed.outcome,
+      identity: { dev: before.dev, ino: before.ino },
+    });
+    if (!settled) {
+      if (generation === cacheGeneration) coverageCache.delete(key);
+      return null;
+    }
+    if (generation === cacheGeneration && before.ino !== 0n) {
+      storeFullCacheEntry(
+        key,
+        committed,
+        settled.stat,
+        settled.signature,
+        settled.outcome,
+        settled.epoch,
+      );
     } else if (generation === cacheGeneration) {
       coverageCache.delete(key);
     }
-    return { base: committed, trailing: outcome.trailing };
+    return viewFromState(
+      settled.stat,
+      settled.epoch,
+      committed,
+      settled.outcome.trailing,
+    );
   } catch (error) {
     if (generation === cacheGeneration) {
       coverageCache.delete(key);
@@ -901,10 +1212,9 @@ async function loadCoverageViewAsyncUncoalesced(
   }
 }
 
-function loadCoverageViewAsync(
-  usagePath: string,
+function loadCoverageViewAsyncShared(
+  key: string,
 ): Promise<CoverageView | null> {
-  const key = path.resolve(usagePath);
   const existing = inFlightRefreshes.get(key);
   if (existing) return existing;
   const promise = loadCoverageViewAsyncUncoalesced(key).finally(() => {
@@ -916,12 +1226,28 @@ function loadCoverageViewAsync(
   return promise;
 }
 
-function loadCoverageViewSync(usagePath: string): CoverageView | null {
+async function loadCoverageViewAsync(
+  usagePath: string,
+  allowRetry = true,
+): Promise<CoverageView | null> {
   const key = path.resolve(usagePath);
+  const view = await loadCoverageViewAsyncShared(key);
+  if (!view) return null;
+  if (!(await verifyPathIdentityAsync(key, view.dev, view.ino))) {
+    const cached = coverageCache.get(key);
+    if (cached && cached.dev === view.dev && cached.ino === view.ino) {
+      coverageCache.delete(key);
+    }
+    if (allowRetry) return loadCoverageViewAsync(usagePath, false);
+    return null;
+  }
+  return view;
+}
+
+function loadCoverageViewSyncUnchecked(key: string): CoverageView | null {
   let fd: number | undefined;
   try {
-    const opened = openUsageFileForReadSync(key);
-    fd = opened.fd;
+    fd = openUsageFileForReadSync(key);
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile()) {
       coverageCache.delete(key);
@@ -929,7 +1255,7 @@ function loadCoverageViewSync(usagePath: string): CoverageView | null {
     }
 
     const signature = fileStamp(before);
-    const cached = opened.allowCache ? coverageCache.get(key) : undefined;
+    const cached = coverageCache.get(key);
     if (cached && cached.snapshotStamp === signature) {
       const racy = isWithinRacyMtimeWindow(before);
       const anchorsStillValid =
@@ -943,74 +1269,88 @@ function loadCoverageViewSync(usagePath: string): CoverageView | null {
           ));
       if (anchorsStillValid) {
         touchCacheEntry(key, cached);
-        return { base: cached.committed, trailing: cached.trailing };
+        return viewFromEntry(cached);
       }
     }
 
     const targetSize = Number(before.size);
-    if (
-      cached &&
-      canResumeIncrementally(cached, before) &&
-      verifyFdAnchorsSync(
-        fd,
-        cached.headAnchorBytes,
-        cached.tailAnchorOffset,
-        cached.tailAnchorBytes,
-      )
-    ) {
-      const deltaCommitted = new Map<string, SessionCoverage>();
-      const { outcome, truncated } = parseFdByteRangeSync({
-        fd,
-        fileKey: key,
-        committedTarget: deltaCommitted,
-        startByte: cached.parsedBytes,
-        targetSize,
-        initialHeadAnchorBytes: cached.headAnchorBytes,
-        initialTailAnchorBytes: cached.tailAnchorBytes,
-      });
+    if (cached && canResumeIncrementally(cached, before)) {
+      if (targetSize - cached.parsedBytes > MAX_SYNC_INCREMENTAL_BYTES) {
+        return null;
+      }
       if (
-        !truncated &&
-        signature === fileStamp(fs.fstatSync(fd, { bigint: true }))
+        verifyFdAnchorsSync(
+          fd,
+          cached.headAnchorBytes,
+          cached.tailAnchorOffset,
+          cached.tailAnchorBytes,
+        )
       ) {
+        const deltaCommitted = new Map<string, SessionCoverage>();
+        const parsed = parseFdByteRangeSync({
+          fd,
+          fileKey: key,
+          committedTarget: deltaCommitted,
+          startByte: cached.parsedBytes,
+          targetSize,
+          trustedEpoch: cached.epoch + 1,
+          initialHeadAnchorBytes: cached.headAnchorBytes,
+          initialTailAnchorBytes: cached.tailAnchorBytes,
+        });
+        if (
+          parsed.truncated ||
+          signature !== fileStamp(fs.fstatSync(fd, { bigint: true }))
+        ) {
+          coverageCache.delete(key);
+          return null;
+        }
         applyIncrementalUpdateToCache(
           key,
           cached,
           deltaCommitted,
           before,
           signature,
-          outcome,
+          parsed.outcome,
+          cached.epoch + 1,
         );
-        return { base: cached.committed, trailing: cached.trailing };
+        if (coverageCache.get(key) === cached) {
+          return viewFromEntry(cached);
+        }
+        return viewFromState(
+          before,
+          cached.epoch + 1,
+          cached.committed,
+          parsed.outcome.trailing,
+          deltaCommitted,
+        );
       }
-      return {
-        base: cached.committed,
-        delta: deltaCommitted,
-        trailing: outcome.trailing,
-      };
     }
 
     if (cached && coverageCache.get(key) === cached) {
       coverageCache.delete(key);
     }
     const committed = new Map<string, SessionCoverage>();
-    const { outcome, truncated } = parseFdByteRangeSync({
+    const parsed = parseFdByteRangeSync({
       fd,
       fileKey: key,
       committedTarget: committed,
       startByte: 0,
       targetSize,
+      trustedEpoch: 1,
     });
     if (
-      opened.allowCache &&
-      before.ino !== 0n &&
-      !truncated &&
-      signature === fileStamp(fs.fstatSync(fd, { bigint: true }))
+      parsed.truncated ||
+      signature !== fileStamp(fs.fstatSync(fd, { bigint: true }))
     ) {
-      storeFullCacheEntry(key, committed, before, signature, outcome);
+      coverageCache.delete(key);
+      return null;
+    }
+    if (before.ino !== 0n) {
+      storeFullCacheEntry(key, committed, before, signature, parsed.outcome, 1);
     } else {
       coverageCache.delete(key);
     }
-    return { base: committed, trailing: outcome.trailing };
+    return viewFromState(before, 1, committed, parsed.outcome.trailing);
   } catch (error) {
     coverageCache.delete(key);
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
@@ -1028,6 +1368,20 @@ function loadCoverageViewSync(usagePath: string): CoverageView | null {
       }
     }
   }
+}
+
+function loadCoverageViewSync(usagePath: string): CoverageView | null {
+  const key = path.resolve(usagePath);
+  const view = loadCoverageViewSyncUnchecked(key);
+  if (!view) return null;
+  if (!verifyPathIdentitySync(key, view.dev, view.ino)) {
+    const cached = coverageCache.get(key);
+    if (cached && cached.dev === view.dev && cached.ino === view.ino) {
+      coverageCache.delete(key);
+    }
+    return null;
+  }
+  return view;
 }
 
 export async function readTranscriptHeaderIdentityForSalvage(
@@ -1110,14 +1464,157 @@ export async function readTranscriptHeaderIdentityForSalvage(
   }
 }
 
+function parseCoverageBytesForKey(
+  bytes: Buffer,
+  key: string,
+): CoverageRecord[] {
+  const trimmed = bytes.toString('utf8').trim();
+  if (!trimmed) return [];
+  const records: CoverageRecord[] = [];
+  for (const row of jsonl.parseLineTolerant<unknown>(trimmed, key)) {
+    const parsed = toCoverageRecord(row);
+    if (parsed) records.push(parsed);
+  }
+  return records;
+}
+
+async function verifyMatchAsync(
+  key: string,
+  view: CoverageView,
+  match: CoverageMatch,
+): Promise<boolean> {
+  if (!match.source) return false;
+  if (match.source.epoch === view.epoch) return true;
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await openUsageFileForReadAsync(key);
+    const st = await handle.stat({ bigint: true });
+    if (!st.isFile() || st.dev !== view.dev || st.ino !== view.ino) {
+      return false;
+    }
+    if (
+      match.source.offset < 0 ||
+      match.source.length <= 0 ||
+      BigInt(match.source.offset + match.source.length) > st.size
+    ) {
+      return false;
+    }
+    const bytes = await readExactHandleRangeAsync(
+      handle,
+      match.source.offset,
+      match.source.length,
+    );
+    if (!bytes) return false;
+    for (const record of parseCoverageBytesForKey(bytes, key)) {
+      if (coverageRecordMatchesExpected(record, match.expected)) {
+        match.source.epoch = view.epoch;
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+function verifyMatchSync(
+  key: string,
+  view: CoverageView,
+  match: CoverageMatch,
+): boolean {
+  if (!match.source) return false;
+  if (match.source.epoch === view.epoch) return true;
+  let fd: number | undefined;
+  try {
+    fd = openUsageFileForReadSync(key);
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.dev !== view.dev || st.ino !== view.ino) {
+      return false;
+    }
+    if (
+      match.source.offset < 0 ||
+      match.source.length <= 0 ||
+      BigInt(match.source.offset + match.source.length) > st.size
+    ) {
+      return false;
+    }
+    const bytes = readExactFdRangeSync(
+      fd,
+      match.source.offset,
+      match.source.length,
+    );
+    if (!bytes) return false;
+    for (const record of parseCoverageBytesForKey(bytes, key)) {
+      if (coverageRecordMatchesExpected(record, match.expected)) {
+        match.source.epoch = view.epoch;
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
+}
+
+function invalidateCacheIfIdentityMatches(
+  key: string,
+  view: CoverageView,
+): void {
+  const cached = coverageCache.get(key);
+  if (cached && cached.dev === view.dev && cached.ino === view.ino) {
+    coverageCache.delete(key);
+  }
+}
+
+async function queryCoverageAsync(
+  usagePath: string,
+  findMatch: (view: CoverageView) => CoverageMatch | undefined,
+): Promise<boolean> {
+  const key = path.resolve(usagePath);
+  const view = await loadCoverageViewAsync(usagePath);
+  if (!view) return false;
+  const match = findMatch(view);
+  if (!match || !match.source) return false;
+  if (match.source.epoch === view.epoch) return true;
+  if (await verifyMatchAsync(key, view, match)) return true;
+  invalidateCacheIfIdentityMatches(key, view);
+  return false;
+}
+
+function queryCoverageSync(
+  usagePath: string,
+  findMatch: (view: CoverageView) => CoverageMatch | undefined,
+): boolean {
+  const key = path.resolve(usagePath);
+  const view = loadCoverageViewSync(usagePath);
+  if (!view) return false;
+  const match = findMatch(view);
+  if (!match || !match.source) return false;
+  if (match.source.epoch === view.epoch) return true;
+  if (verifyMatchSync(key, view, match)) return true;
+  invalidateCacheIfIdentityMatches(key, view);
+  return false;
+}
+
 export async function hasAuthoritativeLegacyCoverage(
   usagePath: string,
   sessionId: string,
   project: string,
 ): Promise<boolean> {
   if (!sessionId) return false;
-  const view = await loadCoverageViewAsync(usagePath);
-  return view ? viewHasAuthoritativeLegacy(view, sessionId, project) : false;
+  return queryCoverageAsync(usagePath, (view) =>
+    findLegacyMatch(view, sessionId, project),
+  );
 }
 
 export async function isUsageCoveredAsync(
@@ -1125,8 +1622,7 @@ export async function isUsageCoveredAsync(
   target: CoverageTarget,
 ): Promise<boolean> {
   if (!target.sessionId) return false;
-  const view = await loadCoverageViewAsync(usagePath);
-  return view ? viewCoversTarget(view, target) : false;
+  return queryCoverageAsync(usagePath, (view) => findTargetMatch(view, target));
 }
 
 export function isUsageCoveredSync(
@@ -1134,8 +1630,7 @@ export function isUsageCoveredSync(
   target: CoverageTarget,
 ): boolean {
   if (!target.sessionId) return false;
-  const view = loadCoverageViewSync(usagePath);
-  return view ? viewCoversTarget(view, target) : false;
+  return queryCoverageSync(usagePath, (view) => findTargetMatch(view, target));
 }
 
 /**
@@ -1149,12 +1644,7 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
   let fd: number | undefined;
   try {
     const cached = coverageCache.get(key);
-    const opened = openUsageFileForReadSync(key);
-    fd = opened.fd;
-    if (!opened.allowCache) {
-      coverageCache.delete(key);
-      return;
-    }
+    fd = openUsageFileForReadSync(key);
     const before = fs.fstatSync(fd, { bigint: true });
     if (!before.isFile() || before.ino === 0n) {
       coverageCache.delete(key);
@@ -1169,7 +1659,7 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
         coverageCache.delete(key);
         return;
       }
-      if (targetSize - cached.parsedBytes > MAX_POST_APPEND_INCREMENTAL_BYTES) {
+      if (targetSize - cached.parsedBytes > MAX_SYNC_INCREMENTAL_BYTES) {
         return;
       }
       if (
@@ -1184,45 +1674,57 @@ export function recordUsageCommittedInCoverageCache(usagePath: string): void {
         return;
       }
       const deltaCommitted = new Map<string, SessionCoverage>();
-      const { outcome, truncated } = parseFdByteRangeSync({
+      const parsed = parseFdByteRangeSync({
         fd,
         fileKey: key,
         committedTarget: deltaCommitted,
         startByte: cached.parsedBytes,
         targetSize,
+        trustedEpoch: cached.epoch + 1,
         initialHeadAnchorBytes: cached.headAnchorBytes,
         initialTailAnchorBytes: cached.tailAnchorBytes,
       });
       if (
-        !truncated &&
-        signature === fileStamp(fs.fstatSync(fd, { bigint: true }))
+        parsed.truncated ||
+        signature !== fileStamp(fs.fstatSync(fd, { bigint: true }))
       ) {
-        applyIncrementalUpdateToCache(
-          key,
-          cached,
-          deltaCommitted,
-          before,
-          signature,
-          outcome,
-        );
+        coverageCache.delete(key);
+        return;
       }
+      applyIncrementalUpdateToCache(
+        key,
+        cached,
+        deltaCommitted,
+        before,
+        signature,
+        parsed.outcome,
+        cached.epoch + 1,
+      );
       return;
     }
 
     if (targetSize <= CHUNK_BYTES) {
       const committed = new Map<string, SessionCoverage>();
-      const { outcome, truncated } = parseFdByteRangeSync({
+      const parsed = parseFdByteRangeSync({
         fd,
         fileKey: key,
         committedTarget: committed,
         startByte: 0,
         targetSize,
+        trustedEpoch: 1,
       });
       if (
-        !truncated &&
+        !parsed.truncated &&
         signature === fileStamp(fs.fstatSync(fd, { bigint: true }))
       ) {
-        storeFullCacheEntry(key, committed, before, signature, outcome);
+        storeFullCacheEntry(
+          key,
+          committed,
+          before,
+          signature,
+          parsed.outcome,
+          1,
+        );
       }
     }
   } catch {
