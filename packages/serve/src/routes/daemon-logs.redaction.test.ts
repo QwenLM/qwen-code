@@ -357,6 +357,55 @@ describe('daemon log redaction escape boundaries', () => {
     }
     expect(cookieFieldPunctuation).toContain('status=200 marker=keepMe');
     expect(cookieFieldPunctuation).toContain('"Cookie: [REDACTED]" status=200');
+    const escapedWriterAndGluedValues = redactDaemonLogText(
+      [
+        String.raw`message="users' msg=\"authorization: OAuth writerM3Secret\" marker=writerTrail status=200"`,
+        String.raw`message="can't parse 'msg=\"authorization: OAuth writerM3Parse\" status=200 marker=keepMe"`,
+        String.raw`message="note=\"authorization: OAuth writerM3Glue\"gluedWriterTail status=200"`,
+        String.raw`authorization: Bearer "quotedCredSecret"gluedBearerTail status=200`,
+        String.raw`authorization="quotedAssignedSecret"gluedAssignedTail status=200`,
+        String.raw`password="pwGluedSecret"gluedPasswordTail status=200`,
+        String.raw`{\"password\":\"escapedGluedSecret\"gluedEscapedTail}`,
+        String.raw`users' msg="authorization: OAuth proseKeepSecret" failed; retrying status=200`,
+        String.raw`headers="Cookie: api key=spacedCookieSecret"gluedSpacedCookieTail status=200`,
+        String.raw`note='Cookie: sid=singleCookieRegSecret' status=200`,
+        String.raw`note="Cookie: sid=oppositeQuoteCookieSecret it's" status=200`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'writerM3Secret',
+      'writerM3Parse',
+      'writerM3Glue',
+      'gluedWriterTail',
+      'quotedCredSecret',
+      'gluedBearerTail',
+      'quotedAssignedSecret',
+      'gluedAssignedTail',
+      'pwGluedSecret',
+      'gluedPasswordTail',
+      'escapedGluedSecret',
+      'gluedEscapedTail',
+      'proseKeepSecret',
+      'spacedCookieSecret',
+      'gluedSpacedCookieTail',
+      'singleCookieRegSecret',
+      'oppositeQuoteCookieSecret',
+    ]) {
+      expect(escapedWriterAndGluedValues).not.toContain(secret);
+    }
+    expect(escapedWriterAndGluedValues).toContain(
+      'marker=writerTrail status=200"',
+    );
+    expect(escapedWriterAndGluedValues).toContain('status=200 marker=keepMe"');
+    expect(escapedWriterAndGluedValues).toContain(
+      ' failed; retrying status=200',
+    );
+    expect(escapedWriterAndGluedValues).toContain(
+      String.raw`note='Cookie: [REDACTED]' status=200`,
+    );
+    expect(escapedWriterAndGluedValues).toContain(
+      String.raw`note="Cookie: [REDACTED] it's" status=200`,
+    );
     const diagnosticQuotedFields = redactDaemonLogText(
       [
         'note="mentions authorization: Bearer x" message="benign message" status=200',

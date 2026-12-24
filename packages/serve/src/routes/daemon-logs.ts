@@ -124,6 +124,8 @@ const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
 const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const JWT_TOKEN_RE =
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+const GLUED_AFTER_REDACTED_QUOTE_RE =
+  /(\\?["']\[REDACTED\]\\?["'])((?![A-Za-z_][A-Za-z0-9_.-]*=)[^\s,;}\])]+)/g;
 // RFC 4716 SSH2 armor uses four dashes and a space; only private-key armor is
 // secret, so `---- BEGIN SSH2 PUBLIC KEY ----` must stay untouched.
 const PEM_PRIVATE_KEY_BEGIN_RE =
@@ -881,6 +883,28 @@ function enclosingPlainQuote(line: string, position: number): string | null {
   return inQuote;
 }
 
+function enclosingEscapedQuote(
+  line: string,
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  let open: EscapedQuoteToken | null = null;
+  for (const token of collectEscapedQuoteTokens(line)) {
+    if (token.start >= position) break;
+    if (open === null) {
+      open = token;
+    } else if (
+      open.run === token.run &&
+      open.unicode === token.unicode &&
+      open.char === token.char
+    ) {
+      open = null;
+    }
+  }
+  return open
+    ? { run: open.run, unicode: open.unicode, char: open.char }
+    : null;
+}
+
 function redactAuthorizationQuotedValues(line: string): string {
   const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
   if (!prefix || prefix.index === undefined) return line;
@@ -891,6 +915,7 @@ function redactAuthorizationQuotedValues(line: string): string {
   // (and any literal inner quotes) verbatim, then resume normal redaction so
   // a real header later on the same line is still processed.
   let pendingClose = enclosingPlainQuote(line, prefix.index);
+  let pendingCloseEscaped = enclosingEscapedQuote(line, prefix.index);
   // Output is assembled from chunks: closing an escaped span truncates the
   // chunk array instead of rebuilding the accumulated string, so a line with
   // many escaped credentials stays linear rather than quadratic.
@@ -932,6 +957,24 @@ function redactAuthorizationQuotedValues(line: string): string {
       if (!quoteChar) {
         chunks.push(syn);
         i = j;
+        continue;
+      }
+      if (
+        pendingCloseEscaped !== null &&
+        openEscaped === null &&
+        pendingCloseEscaped.run === run &&
+        pendingCloseEscaped.unicode === unicode &&
+        pendingCloseEscaped.char === quoteChar
+      ) {
+        pendingCloseEscaped = null;
+        chunks.push(syn);
+        i = j;
+        const gluedEnd = gluedChunkEnd(line, i);
+        if (gluedEnd >= 0) {
+          chunks.push('[REDACTED]');
+          i = gluedEnd;
+          changed = true;
+        }
         continue;
       }
       if (openEscaped === null) {
@@ -1129,11 +1172,21 @@ function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
   const safeTailMemo = new Map<number, boolean>();
   let inQuote: string | null = null;
   let proseQuote: string | null = null;
+  let inEscaped: { char: string; open: number } | null = null;
   let open = -1;
   let i = 0;
   while (i < line.length) {
     const ch = line[i]!;
     if (ch === '\\') {
+      const next = line[i + 1];
+      if (next === '"' || next === "'") {
+        if (inEscaped === null) {
+          inEscaped = { char: next, open: i };
+        } else if (inEscaped.char === next) {
+          spans.push({ open: inEscaped.open, close: i });
+          inEscaped = null;
+        }
+      }
       i += 2;
       continue;
     }
@@ -1141,6 +1194,7 @@ function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
       if (ch === inQuote) {
         spans.push({ open, close: i });
         inQuote = null;
+        inEscaped = null;
       }
     } else if (proseQuote !== null) {
       if (ch === proseQuote) {
@@ -1161,6 +1215,7 @@ function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
         ) {
           proseQuote = null;
           inQuote = ch;
+          inEscaped = null;
           open = i;
         }
       }
@@ -1195,11 +1250,15 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
     while (spanIndex < spans.length && spans[spanIndex]!.close < match.index) {
       spanIndex += 1;
     }
-    const span = spans[spanIndex];
-    let end =
-      span && match.index > span.open && match.index < span.close
-        ? span.close
-        : line.length;
+    let end = line.length;
+    for (let index = spanIndex; index < spans.length; index += 1) {
+      const candidate = spans[index]!;
+      if (candidate.close < match.index) continue;
+      if (match.index > candidate.open && match.index < candidate.close) {
+        end = candidate.close;
+        break;
+      }
+    }
     if (end <= prefixEnd) end = prefixEnd;
     out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
     cursor = end;
@@ -1226,7 +1285,8 @@ function redactSingleLogLine(line: string): string {
     .replace(GITHUB_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_PAT_RE, '[REDACTED]')
     .replace(AWS_KEY_RE, '[REDACTED]')
-    .replace(JWT_TOKEN_RE, '[REDACTED]');
+    .replace(JWT_TOKEN_RE, '[REDACTED]')
+    .replace(GLUED_AFTER_REDACTED_QUOTE_RE, '$1[REDACTED]');
 }
 
 function redactPemAwareLine(
