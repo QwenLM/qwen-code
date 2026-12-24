@@ -705,13 +705,21 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     });
 
     it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
-      'checks the parts next to an allowed command (%#)',
+      'asks for unruled file reads after an allowed step that may write (%#)',
       async ({ allowOnly }) => {
         const allow = [rule('npm test')];
         const beside = (command: string) =>
           decide(`npm test && ${command}`, allow, allowOnly);
-        expect(await beside('cat notes.txt')).toBe('allow');
+        expect(await beside('cat notes.txt')).toBe('ask');
         expect(await beside('cat ../secret.txt')).toBe('ask');
+        expect(await beside('echo done')).toBe('allow');
+        expect(
+          await decide(
+            'npm test && cat notes.txt',
+            [...allow, rule('cat notes.txt')],
+            allowOnly,
+          ),
+        ).toBe('allow');
       },
     );
 

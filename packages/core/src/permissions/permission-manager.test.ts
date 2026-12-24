@@ -4035,8 +4035,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     });
 
     expect(decision).toBe('ask');
-    expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo');
+    expect(resolveSpy.mock.calls).toEqual([[fallbackCmd, '/repo', false]]);
 
     // Also verify `fullCommandDefaultDecision ??=` memoization directly when
     // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
@@ -4053,7 +4052,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
           cwd: '/repo',
         }),
       ).toBe('allow');
-      expect(resolveSpy).toHaveBeenCalledExactlyOnceWith(command, '/repo');
+      expect(resolveSpy.mock.calls).toEqual([[command, '/repo', false]]);
     }
   });
 
@@ -4081,8 +4080,7 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
     ).toBe('deny');
     // Only the first default segment (`node a.js`) invokes AST resolution;
     // `node b.js` and `node c.js` skip it once `ask`, and `rm -rf` still denies.
-    expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo');
+    expect(resolveSpy.mock.calls).toEqual([['node a.js', '/repo', false]]);
   });
 
   it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs while keeping L4 authoritative over L3 (R5-2)', async () => {

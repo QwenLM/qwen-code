@@ -10,6 +10,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 import type { CommandContext } from '../../ui/commands/types.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
 import os from 'node:os';
 import { quote } from 'shell-quote';
 import { createPartFromText } from '@google/genai';
@@ -223,7 +224,7 @@ describe('ShellProcessor', () => {
     await expect(processor.process(prompt, context)).rejects.toMatchObject({
       commandsToConfirm: [command],
     });
-    expect(isCommandAllowed).toHaveBeenCalledWith(command, '/test/dir');
+    expect(isCommandAllowed).toHaveBeenCalledWith(command, '/test/dir', false);
     expect(mockShellExecute).not.toHaveBeenCalled();
 
     context.session.sessionShellAllowlist.add(command);
@@ -251,6 +252,48 @@ describe('ShellProcessor', () => {
     ).rejects.toThrow('Blocked command');
     expect(mockShellExecute).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { first: 'npm test', allow: ['Bash(npm test)'], asks: true },
+    {
+      first: 'npm test',
+      allow: ['Bash(npm test)', 'Bash(cat notes.txt)'],
+      asks: false,
+    },
+    { first: 'echo ready', allow: [], asks: false },
+  ])(
+    'checks a later read before starting either injection ($first, asks=$asks)',
+    async ({ first, allow, asks }) => {
+      const pm = new PermissionManager(
+        {
+          getPermissionsAllow: () => allow,
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+        },
+        () => true,
+      );
+      pm.initialize();
+      (mockConfig.getPermissionManager as Mock).mockReturnValue(pm);
+      mockConfig.getTargetDir = vi.fn().mockReturnValue(process.cwd());
+      const processor = new ShellProcessor('test-command');
+      const read = 'cat notes.txt';
+      const prompt = createPromptPipelineContent(`!{${first}}\n!{${read}}`);
+
+      if (asks) {
+        await expect(processor.process(prompt, context)).rejects.toMatchObject({
+          commandsToConfirm: [read],
+        });
+        expect(mockShellExecute).not.toHaveBeenCalled();
+        context.session.sessionShellAllowlist.add(read);
+      }
+
+      await processor.process(prompt, context);
+      expect(mockShellExecute.mock.calls.map(([command]) => command)).toEqual([
+        first,
+        read,
+      ]);
+    },
+  );
 
   it('should process multiple valid shell injections if all are allowed', async () => {
     const processor = new ShellProcessor('test-command');

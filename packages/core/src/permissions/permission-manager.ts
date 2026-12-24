@@ -454,13 +454,17 @@ export class PermissionManager {
     const monitorCommand = this.getMonitorCommand(ctx);
     ctx = this.normalizePermissionContext(ctx, monitorCommand);
     const { command, toolName } = ctx;
-    const resolveDefault = (subCommand: string): Promise<'allow' | 'ask'> =>
+    const resolveDefault = (
+      subCommand: string,
+      pathsMayChange = false,
+    ): Promise<'allow' | 'ask'> =>
       monitorCommand &&
       monitorCommand.safetyCommand !== monitorCommand.spawnCommand
         ? Promise.resolve('ask')
         : this.resolveDefaultPermission(
             subCommand,
             ctx.cwd ?? this.config.getCwd?.(),
+            ctx.shellPathsMayChange || pathsMayChange,
           );
 
     const isShellTool = command !== undefined && SHELL_TOOL_NAMES.has(toolName);
@@ -820,7 +824,10 @@ export class PermissionManager {
   private async evaluateCompoundCommand(
     ctx: PermissionCheckContext,
     subCommands: string[],
-    resolveDefault: (command: string) => Promise<'allow' | 'ask'>,
+    resolveDefault: (
+      command: string,
+      pathsMayChange?: boolean,
+    ) => Promise<'allow' | 'ask'>,
   ): Promise<PermissionDecision> {
     // Type for resolved decisions (excludes 'default' since it's resolved)
     type ResolvedDecision = 'allow' | 'ask' | 'deny';
@@ -837,6 +844,7 @@ export class PermissionManager {
       ) || undefined;
     let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
     const uncheckedAllowedCommands: string[] = [];
+    let pathsMayChange = false;
 
     for (const subCmd of subCommands) {
       const subCtx: PermissionCheckContext = {
@@ -846,14 +854,20 @@ export class PermissionManager {
       const rawDecision = this.evaluateSingle(subCtx);
       if (rawDecision === 'allow') uncheckedAllowedCommands.push(subCmd);
 
-      // An allowed step with unknown effects may leave a different working
-      // directory for a later step that has no rule of its own.
+      // Even steps that run in a separate process can replace paths before a
+      // later step with no rule gets to use them.
       if (rawDecision === 'default' && mostRestrictive === 'allow') {
         for (const earlier of uncheckedAllowedCommands) {
+          if ((await classifyShellCommandSafety(earlier)) === 'read-only') {
+            continue;
+          }
+          if (!pathsMayChange) {
+            pathsMayChange = true;
+            fullCommandDefaultDecision = undefined;
+          }
           if (
-            (await classifyShellCommandSafety(earlier)) !== 'read-only' &&
-            (getShellConfiguration().shell !== 'bash' ||
-              !(await isKnownExternalBashCommand(earlier)))
+            getShellConfiguration().shell !== 'bash' ||
+            !(await isKnownExternalBashCommand(earlier))
           ) {
             mostRestrictive = 'ask';
             break;
@@ -874,10 +888,13 @@ export class PermissionManager {
         } else if (
           (changesDirectory ??= await mayChangeDirectory(ctx.command!))
         ) {
-          fullCommandDefaultDecision ??= await resolveDefault(ctx.command!);
+          fullCommandDefaultDecision ??= await resolveDefault(
+            ctx.command!,
+            pathsMayChange,
+          );
           decision = fullCommandDefaultDecision;
         } else {
-          decision = await resolveDefault(subCmd);
+          decision = await resolveDefault(subCmd, pathsMayChange);
         }
       } else {
         decision = rawDecision as ResolvedDecision;
@@ -1241,11 +1258,16 @@ export class PermissionManager {
   private async resolveDefaultPermission(
     command: string,
     cwd?: string,
+    pathsMayChange = false,
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
       if (
-        await isUnpromptedShellRead(command, cwd ?? process.cwd(), this.canRead)
+        await isUnpromptedShellRead(
+          command,
+          cwd ?? process.cwd(),
+          pathsMayChange ? () => false : this.canRead,
+        )
       ) {
         return 'allow';
       }
@@ -1739,11 +1761,13 @@ export class PermissionManager {
   async isCommandAllowed(
     command: string,
     cwd?: string,
+    shellPathsMayChange = false,
   ): Promise<PermissionDecision> {
     return this.evaluate({
       toolName: 'run_shell_command',
       command,
       cwd,
+      shellPathsMayChange,
     });
   }
 

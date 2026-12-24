@@ -156,7 +156,7 @@ A command runs without approval when it passes three checks. Otherwise the resul
 
 No `git` subcommand is exempt from the path check: `git diff ../secret.txt notes.txt` prints the outside file.
 
-A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today. A later step without a rule asks when an allowed step's effect on the working directory cannot be determined. Shell and Monitor commands run through a shell wrapper ask by default because the wrapper can change the script's shell or environment.
+A matching Shell allow rule still covers whatever its command reads, as today. In a compound command, the parts that no rule covers are checked. If the command contains a `cd`, it is judged as a whole, also as today. A later step without a rule asks when an allowed step's effect on the working directory cannot be determined. A later file read without a rule also asks if an earlier step could change the filesystem. This also applies across the shell substitutions in a custom command. Shell and Monitor commands run through a shell wrapper ask by default because the wrapper can change the script's shell or environment.
 
 ### Who uses the checks
 
