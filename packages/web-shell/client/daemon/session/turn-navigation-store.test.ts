@@ -768,7 +768,13 @@ describe('createDaemonTurnNavigationStore', () => {
     expect(getTurnIndexPage).not.toHaveBeenCalled();
   });
 
-  it('recovers evicted newer pages through backward-only gaps and resumes forward cursors', async () => {
+  it('recovers evicted newer pages through backward-only gaps and resumes forward cursors', () =>
+    verifyGapRecovery(8));
+
+  it('resumes paging down after scrolling beyond the first turn and back up', () =>
+    verifyGapRecovery(0));
+
+  async function verifyGapRecovery(anchor: number) {
     const ids = Array.from({ length: 12 }, (_, i) => `turn-${i}`);
     const store = createDaemonTurnNavigationStore({ maxHistoricalPages: 3 });
     const { client, getTurnIndexPage, getTranscriptPage } = createClient();
@@ -803,7 +809,7 @@ describe('createDaemonTurnNavigationStore', () => {
       });
     });
     await ready(store, client);
-    const location = await store.locateOrdinal(8);
+    const location = await store.locateOrdinal(anchor);
     const rangeId = location.rangeId!;
     const records = () =>
       store
@@ -811,7 +817,14 @@ describe('createDaemonTurnNavigationStore', () => {
         .historicalRanges[0]!.pageIds.flatMap((pageId) => [
           ...store.getSnapshot().historicalPages.get(pageId)!.recordIds,
         ]);
-    for (const selected of [8, 6, 4, 2]) {
+    if (anchor === 0) {
+      for (const selected of [0, 2, 4, 6, 8]) {
+        await store.locateOrdinal(selected);
+        await store.loadNewer(rangeId);
+      }
+      expect(records()).toEqual(ids.slice(6));
+    }
+    for (const selected of anchor === 0 ? [6, 4, 2] : [8, 6, 4, 2]) {
       await store.locateOrdinal(selected);
       await store.loadOlder(rangeId);
       expect(store.getSnapshot().historicalPages.size).toBeLessThanOrEqual(3);
@@ -822,7 +835,7 @@ describe('createDaemonTurnNavigationStore', () => {
       kind: 'loadable',
       request: {
         kind: 'gap',
-        anchorRecordId: 'turn-8',
+        anchorRecordId: `turn-${anchor}`,
         afterRecordId: 'turn-5',
       },
     });
@@ -840,7 +853,7 @@ describe('createDaemonTurnNavigationStore', () => {
     expect(store.getSnapshot().historicalRanges[0]!.newer).toEqual({
       kind: 'end',
     });
-  });
+  }
 
   it.each(['overlap', 'disconnect', 'no-progress'] as const)(
     'guards %s while recovering a newer gap',

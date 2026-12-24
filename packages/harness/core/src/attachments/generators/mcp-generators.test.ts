@@ -5,20 +5,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createToolFileStateCache } from '../../utils/fileStateCache.js';
+import {
+  createToolFileStateCache,
+  createFileStateCacheWithSizeLimit,
+  READ_FILE_STATE_CACHE_SIZE,
+} from '../../utils/fileStateCache.js';
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   getMcpInstructionsDeltaAttachments,
   resetMcpInstructionsDeltaState,
 } from './mcp-generators.js';
+import { createAttachmentMessage } from '../factory.js';
+import { DateChangeAttachment } from '../models/system-attachments.js';
+import { snapshotAttachmentDeltaState } from '../transcript-state.js';
 import type {
   AttachmentToolUseContext,
   AttachmentExternalContext,
 } from '../types.js';
 import {
-  createFileStateCacheWithSizeLimit,
-  READ_FILE_STATE_CACHE_SIZE,
-} from '../../utils/fileStateCache.js';
+  DEFAULT_MAX_MCP_INSTRUCTIONS_LENGTH,
+  DEFAULT_MAX_MCP_INSTRUCTIONS_TOTAL_LENGTH,
+  MCP_INSTRUCTIONS_TRUNCATION_SUFFIX,
+} from '../../mcp/mcp-instructions-budget.js';
 
 function createCtx(): AttachmentToolUseContext {
   return {
@@ -217,7 +225,6 @@ describe('getMcpInstructionsDeltaAttachments', () => {
     const result = getMcpInstructionsDeltaAttachments(ctx, ext);
 
     expect(result[0].addedNames).toEqual(['alpha', 'bravo', 'charlie']);
-    // blocks should be sorted consistently with names
     expect(result[0].addedBlocks).toEqual([
       '## alpha\nA',
       '## bravo\nB',
@@ -236,6 +243,101 @@ describe('getMcpInstructionsDeltaAttachments', () => {
     const result = getMcpInstructionsDeltaAttachments(ctx, ext2);
 
     expect(result[0].removedNames).toEqual(['alpha', 'charlie']);
+  });
+
+  it('truncates single-server instructions exceeding 4,096 chars on connect', () => {
+    const raw = 'X'.repeat(5_405);
+    const ext = createExternalContext([
+      { serverName: 'Xmind', instructions: raw },
+    ]);
+
+    const result = getMcpInstructionsDeltaAttachments(ctx, ext);
+    expect(result).toHaveLength(1);
+    expect(result[0].addedNames).toEqual(['Xmind']);
+    expect(result[0].addedBlocks[0].length).toBeLessThanOrEqual(
+      '## Xmind\n'.length + DEFAULT_MAX_MCP_INSTRUCTIONS_LENGTH,
+    );
+    expect(
+      result[0].addedBlocks[0].endsWith(MCP_INSTRUCTIONS_TRUNCATION_SUFFIX),
+    ).toBe(true);
+  });
+
+  it('enforces the 10,000-char per-request total budget across multiple connected servers', () => {
+    const ext = createExternalContext([
+      { serverName: 'aliding', instructions: 'Short guidance for aliding.' },
+      { serverName: 'srv-a', instructions: 'A'.repeat(6_000) },
+      { serverName: 'srv-b', instructions: 'B'.repeat(6_000) },
+      { serverName: 'srv-c', instructions: 'C'.repeat(6_000) },
+    ]);
+
+    const deltas = getMcpInstructionsDeltaAttachments(ctx, ext);
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0].addedNames).toEqual([
+      'aliding',
+      'srv-a',
+      'srv-b',
+      'srv-c',
+    ]);
+
+    const renderedMessages = deltas[0].toUserMessages();
+    expect(renderedMessages).toHaveLength(1);
+    const content = renderedMessages[0].content;
+    const rawVisibleText =
+      typeof content === 'string'
+        ? content
+        : content
+            .map((part) => ('text' in part ? part.text : ''))
+            .join('');
+    const instructionPayload = rawVisibleText
+      .replace(/^<system-reminder>\n?/, '')
+      .replace(/\n?<\/system-reminder>$/, '');
+
+    expect(instructionPayload.length).toBeLessThanOrEqual(
+      DEFAULT_MAX_MCP_INSTRUCTIONS_TOTAL_LENGTH,
+    );
+    expect(instructionPayload).toContain(
+      '## aliding\nShort guidance for aliding.',
+    );
+    expect(instructionPayload).toContain('## srv-a\nAAAA');
+    expect(instructionPayload).toContain('## srv-b\nBBBB');
+    expect(instructionPayload).toContain('## srv-c\nCCCC');
+    expect(getMcpInstructionsDeltaAttachments(ctx, ext)).toEqual([]);
+  });
+
+  it('re-emits undelivered instructions after full rollback and avoids duplicates on partial delivery rollback', () => {
+    const ext = createExternalContext([
+      { serverName: 'srv', instructions: 'Must pass requestId.' },
+    ]);
+
+    // 1. 全部未交付：rollback([]) 后再次生成应重发该未交付附件
+    const rollbackNone = snapshotAttachmentDeltaState(ctx);
+    const generated1 = getMcpInstructionsDeltaAttachments(ctx, ext);
+    expect(generated1).toHaveLength(1);
+    expect(generated1[0].addedNames).toEqual(['srv']);
+
+    rollbackNone([]);
+    const retried = getMcpInstructionsDeltaAttachments(ctx, ext);
+    expect(retried).toHaveLength(1);
+    expect(retried[0].addedNames).toEqual(['srv']);
+
+    // 2. 部分交付（其他附件已交付、MCP 说明未交付）：仍应重发 MCP 说明
+    rollbackNone([]);
+    const rollbackPartialUndelivered = snapshotAttachmentDeltaState(ctx);
+    const generated2 = getMcpInstructionsDeltaAttachments(ctx, ext);
+    expect(generated2).toHaveLength(1);
+    const otherMsg = createAttachmentMessage(
+      new DateChangeAttachment({ type: 'date_change', newDate: '2026-12-15' }),
+    );
+    rollbackPartialUndelivered([otherMsg]);
+    const retriedAfterPartial = getMcpInstructionsDeltaAttachments(ctx, ext);
+    expect(retriedAfterPartial).toHaveLength(1);
+    expect(retriedAfterPartial[0].addedNames).toEqual(['srv']);
+
+    // 3. 部分交付（MCP 说明附件本身已进入历史）：回滚后不应重复发送
+    rollbackPartialUndelivered([
+      createAttachmentMessage(retriedAfterPartial[0]),
+    ]);
+    expect(getMcpInstructionsDeltaAttachments(ctx, ext)).toEqual([]);
   });
 });
 
