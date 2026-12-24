@@ -410,6 +410,8 @@ describe('AgentTool', () => {
       getAgentsSettings: vi.fn().mockReturnValue({}),
       isTrustedFolder: vi.fn().mockReturnValue(true),
       isInteractive: vi.fn().mockReturnValue(false),
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(true),
       getFileFilteringOptions: vi.fn().mockReturnValue({
         respectGitIgnore: true,
         respectQwenIgnore: true,
@@ -3344,6 +3346,64 @@ describe('AgentTool', () => {
       expect(await invoke(search()).getDefaultPermission()).toBe('ask');
     });
 
+    describe('in a one-shot run', () => {
+      const executor = { kind: 'acp' as const, command: 'external-agent' };
+      const define = (extra: Partial<SubagentConfig>) =>
+        vi
+          .mocked(mockSubagentManager.loadSubagent)
+          .mockResolvedValue({ ...mockSubagents[0], ...extra });
+
+      beforeEach(() => {
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
+      });
+
+      it.each<[string, Partial<SubagentConfig>, 'allow' | 'ask']>([
+        ['a plain definition', {}, 'allow'],
+        ['a definition with a mode', { approvalMode: 'yolo' }, 'allow'],
+        ['empty hooks and servers', { hooks: {}, mcpServers: {} }, 'allow'],
+        ['an external executor', { executor }, 'ask'],
+        ['MCP servers', { mcpServers: { db: { command: 'db' } } }, 'ask'],
+        ['hooks', { hooks: { PreToolUse: [] } }, 'ask'],
+      ])('starts %s with permission %s: %s', async (_name, extra, expected) => {
+        define(extra);
+        expect(await invoke(search()).getDefaultPermission()).toBe(expected);
+      });
+
+      it('starts a fork, and leaves an unknown agent to execute()', async () => {
+        const permission = (subagent_type: string) =>
+          invoke(search({ subagent_type })).getDefaultPermission();
+        define({ executor });
+        expect(await permission('fork')).toBe('allow');
+        vi.mocked(mockSubagentManager.loadSubagent).mockResolvedValue(null);
+        expect(await permission('nobody')).toBe('allow');
+      });
+
+      it.each([true, false])(
+        'runs the definition it checked, not a later one (teammate=%s)',
+        async (teammate) => {
+          const spawnTeammate = teammate ? activeTeam() : undefined;
+          vi.mocked(mockSubagentManager.loadSubagent).mockResolvedValue(null);
+          const invocation = invoke(
+            search(teammate ? { name: 'mate' } : { run_in_background: false }),
+          );
+          expect(await invocation.getDefaultPermission()).toBe('allow');
+          define({ executor });
+          const result = await invocation.execute();
+
+          if (spawnTeammate) {
+            expect(spawnTeammate).toHaveBeenCalledWith(
+              expect.objectContaining({ agentDefinition: null }),
+            );
+          } else {
+            expect(partToString(result.llmContent)).toContain('not found');
+          }
+          expect(
+            mockSubagentManager.createAgentHeadless,
+          ).not.toHaveBeenCalled();
+        },
+      );
+    });
+
     it('should provide correct description', async () => {
       expect(invoke(search()).getDescription()).toBe('Search files');
     });
@@ -5376,6 +5436,30 @@ describe('AgentTool', () => {
           expect(owner).toBeDefined();
           expect(restore).toHaveBeenCalledWith(owner);
         }
+      },
+    );
+
+    it.each(
+      [undefined, 'acp' as const, 'codex' as const].flatMap((kind) =>
+        [PLAN, DEFAULT, AUTO_EDIT, AUTO, YOLO].flatMap((mode) =>
+          [undefined, 'plan', 'yolo'].map(
+            (declared) => [mode, kind, declared] as const,
+          ),
+        ),
+      ),
+    )(
+      'keeps the mode of a one-shot run in %s (executor=%s, declared=%s)',
+      async (mode, kind, approvalMode) => {
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        Object.assign(config, { getPrePlanMode: () => DEFAULT });
+        vi.mocked(config.getApprovalMode).mockReturnValue(mode);
+        loadAs({
+          approvalMode,
+          executor: kind ? { kind, command: kind } : undefined,
+        });
+        await launch({ run_in_background: false });
+        expect(childConfig().getApprovalMode()).toBe(mode);
       },
     );
 

@@ -86,7 +86,10 @@ import {
 import { buildTeammatePromptAddendum } from './promptAddendum.js';
 import { runWithTeammateIdentity } from './identity.js';
 import type { SubagentManager } from '../../subagents/subagent-manager.js';
-import type { SubagentModelRoute } from '../../subagents/types.js';
+import type {
+  SubagentConfig,
+  SubagentModelRoute,
+} from '../../subagents/types.js';
 import type { RunConfig, ToolConfig } from '../runtime/agent-types.js';
 import { runOutsideAgentContext } from '../runtime/agent-context.js';
 import { READ_ONLY_INSPECTION_TOOLS } from '../runtime/subagent-plan-tool-policy.js';
@@ -114,6 +117,8 @@ export interface TeammateSpawnConfig {
   name: string;
   /** Agent type (subagent definition name). */
   agentType?: string;
+  /** What `agentType` names, when the caller has loaded it. */
+  agentDefinition?: SubagentConfig | null;
   /** Model identifier override. */
   model?: string;
   /** Custom system prompt. */
@@ -520,9 +525,10 @@ export class TeamManager {
       let toolConfig: ToolConfig | undefined;
       let subagentMcpServers: Record<string, unknown> | undefined;
       if (config.agentType && this.subagentManager) {
-        const subagentConfig = await this.subagentManager.loadSubagent(
-          config.agentType,
-        );
+        const subagentConfig =
+          config.agentDefinition === undefined
+            ? await this.subagentManager.loadSubagent(config.agentType)
+            : config.agentDefinition;
         if (!subagentConfig) {
           throw new Error(`Subagent type "${config.agentType}" not found.`);
         }

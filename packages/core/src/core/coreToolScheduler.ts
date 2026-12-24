@@ -192,6 +192,7 @@ import {
   isPlanModeBlocked,
   isAutoEditApproved,
 } from './permissionFlow.js';
+import { resolveInteractionMode } from './prompts.js';
 import {
   claimPreDispatchedToolExecution,
   discardPreDispatchedToolExecution,
@@ -4835,7 +4836,11 @@ export class CoreToolScheduler {
               !preToolUseAsk &&
               !pmForcedAsk &&
               !planShellRequiresConfirmation &&
-              isAutoEditApproved(approvalMode, confirmationDetails)
+              isAutoEditApproved(
+                approvalMode,
+                confirmationDetails,
+                resolveInteractionMode(this.config) === 'headless',
+              )
             ) {
               this.setToolCallOutcome(
                 reqInfo.callId,

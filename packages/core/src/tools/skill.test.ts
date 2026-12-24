@@ -161,6 +161,8 @@ describe('SkillTool', () => {
       // Read by refreshSkills, validateToolParams and execute to apply the
       // user's `skills.disabled` filter; empty by default, per-test overrides.
       getDisabledSkillNames: vi.fn().mockReturnValue(new Set<string>()),
+      isInteractive: vi.fn().mockReturnValue(true),
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(false),
       isSkillEnabled: vi.fn(
         (skill: SkillConfig) =>
           !config.getDisabledSkillNames().has(skill.name.toLowerCase()),
@@ -1167,6 +1169,61 @@ describe('SkillTool', () => {
       // PR #4151 was never reached and skill invocations bypassed its review.
       const permission = await inv('code-review').getDefaultPermission();
       expect(permission).toBe('ask');
+    });
+
+    describe('in a one-shot run', () => {
+      const text: SkillConfig = {
+        ...mockSkills[0],
+        allowedTools: undefined,
+        hooks: undefined,
+      };
+      const permission = (skill = inv('code-review')) =>
+        skill.getDefaultPermission();
+
+      beforeEach(() => {
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+      });
+
+      it.each<[string, Partial<SkillConfig>, 'allow' | 'ask']>([
+        ['only text', {}, 'allow'],
+        ['a model', { model: 'fast' }, 'allow'],
+        ['empty lists', { allowedTools: [], hooks: {} }, 'allow'],
+        ['allowedTools', { allowedTools: ['Edit'] }, 'ask'],
+        ['hooks', { hooks: { PreToolUse: [] } }, 'ask'],
+        ['no model invocation', { disableModelInvocation: true }, 'ask'],
+      ])('loads a skill with %s: %s %s', async (_name, extra, expected) => {
+        loads({ ...text, ...extra });
+        expect(await permission()).toBe(expected);
+      });
+
+      it('asks for a command, a disabled skill and a failed load', async () => {
+        loads(null);
+        expect(await permission()).toBe('ask');
+        loads(text);
+        setDisabled('code-review');
+        expect(await permission()).toBe('ask');
+        setDisabled();
+        loadFails('unreadable');
+        expect(await permission()).toBe('ask');
+      });
+
+      it('loads the skill it checked, not a later skill or command', async () => {
+        const executor = setExecutor(vi.fn().mockResolvedValue('command'));
+        loads(text);
+        const invocation = inv('code-review');
+        expect(await permission(invocation)).toBe('allow');
+
+        const later = { ...text, body: 'changed', allowedTools: ['Edit'] };
+        loads(later);
+        setSkills([{ ...later, disableModelInvocation: true }]);
+        await skillTool.refreshSkills();
+        setDisabled('code-review');
+        const result = await invocation.execute();
+
+        expect(partToString(result.llmContent)).toContain(text.body);
+        expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+        expect(executor).not.toHaveBeenCalled();
+      });
     });
 
     it('should provide correct description', () => {

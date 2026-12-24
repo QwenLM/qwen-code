@@ -121,6 +121,8 @@ import {
 } from '../../subagents/builtin-agents.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
+import { resolveInteractionMode } from '../../core/prompts.js';
+import { startsWithoutApproval } from './one-shot-launch.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
 import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
@@ -1707,6 +1709,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private callId?: string;
   private executionBackend?: 'container';
   private attributedDurationMs?: number;
+  /** What the permission check of a one-shot run read, so that this runs. */
+  private checkedAgent?: Promise<SubagentConfig | null>;
 
   constructor(
     private readonly config: Config,
@@ -2013,10 +2017,16 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    * prompt before the spawn happens — but the scheduler short-circuits
    * at L4 when `finalPermission === 'allow'`, so the L3 default must be
    * `'ask'` or the classifier projection added in this PR would never
-   * be reached.
+   * be reached. A one-shot run checks the calls of the agent instead.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    return 'ask';
+    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    const type = this.params.subagent_type || DEFAULT_BUILTIN_SUBAGENT_TYPE;
+    if (type.toLowerCase() === FORK_SUBAGENT_TYPE) return 'allow';
+    this.checkedAgent = this.subagentManager.loadSubagent(type);
+    const agent = await this.checkedAgent.catch(() => null);
+    // Without an agent nothing can start: execute() gives the reason.
+    return !agent || startsWithoutApproval(agent) ? 'allow' : 'ask';
   }
 
   /**
@@ -3158,9 +3168,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       if (isFork) {
         subagentConfig = FORK_AGENT;
       } else {
-        const loadedConfig = await this.subagentManager.loadSubagent(
-          effectiveSubagentType,
-        );
+        const loadedConfig = await (this.checkedAgent ??
+          this.subagentManager.loadSubagent(effectiveSubagentType));
         if (!loadedConfig) {
           // loadSubagent() reads from disk, so reaching this point means the
           // agent genuinely doesn't exist (validation no longer rejects on a
@@ -3707,14 +3716,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       }
       // Codex has no Qwen classifier: native writes need an explicit grant,
       // not an intermediate subagent's implicit auto-edit or fork yolo mode.
-      const ungrantedMode = resolveSubagentApprovalMode(
-        isCodex && parentApprovalMode === ApprovalMode.AUTO
-          ? ApprovalMode.DEFAULT
-          : parentApprovalMode,
-        subagentConfig.approvalMode ??
-          (isCodex ? parentApprovalMode : undefined),
-        this.config.isTrustedFolder(),
-      );
+      // Nobody can answer in a one-shot run, so an agent gets the run's mode.
+      const ungrantedMode =
+        resolveInteractionMode(this.config) === 'headless'
+          ? approvalModeToPermissionMode(parentApprovalMode)
+          : resolveSubagentApprovalMode(
+              isCodex && parentApprovalMode === ApprovalMode.AUTO
+                ? ApprovalMode.DEFAULT
+                : parentApprovalMode,
+              subagentConfig.approvalMode ??
+                (isCodex ? parentApprovalMode : undefined),
+              this.config.isTrustedFolder(),
+            );
       const resolvedMode = unattendedFixes
         ? PermissionMode.Yolo
         : ungrantedMode;
@@ -5497,6 +5510,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         name,
         prompt: this.params.prompt,
         agentType: this.params.subagent_type,
+        agentDefinition: await this.checkedAgent,
         cwd,
         planModeRequired: this.params.plan_mode_required === true,
         readOnly: this.params.read_only === true,

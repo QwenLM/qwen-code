@@ -45,6 +45,7 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  isTextOnlySkill,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
@@ -56,6 +57,7 @@ import {
   type AvailableSkillEntry,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
+import { resolveInteractionMode } from '../core/prompts.js';
 
 /**
  * Static description for the Skill tool. The live list of available skills is
@@ -1135,6 +1137,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // createInvocation only builds this invocation for a non-query call, where
   // validateToolParams has already guaranteed a non-empty skill name.
   private readonly skillName: string;
+  /** The skill a one-shot run loads without approval, as it was checked. */
+  private textSkill?: SkillConfig;
 
   constructor(
     private readonly config: Config,
@@ -1175,10 +1179,25 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
    * needs to inspect the skill name and any inline args before the
    * skill loads, but the scheduler short-circuits at L4 when
    * `finalPermission === 'allow'`. The L3 default must be `'ask'` so
-   * the classifier projection added in this PR can be reached.
+   * the classifier projection added in this PR can be reached. A one-shot run
+   * checks the calls that follow instead, if the skill is only text.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    return 'ask';
+    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    const skill = await this.loadSkill().catch(() => null);
+    this.textSkill =
+      skill &&
+      isTextOnlySkill(skill) &&
+      !skillModelInvocationBlock(this.config, this.skillManager, skill)
+        ? skill
+        : undefined;
+    return this.textSkill ? 'allow' : 'ask';
+  }
+
+  private async loadSkill(): Promise<SkillConfig | null> {
+    return this.getPinnedSkill
+      ? this.getPinnedSkill()
+      : this.skillManager.loadSkillForRuntime(this.skillName);
   }
 
   /**
@@ -1264,7 +1283,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     _updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
     const nestedSignal = getCurrentToolCallSource() ? signal : undefined;
-    if (this.isSkillHidden(this.skillName)) {
+    if (!this.textSkill && this.isSkillHidden(this.skillName)) {
       let hiddenCommandFallbackAttempted = false;
       if (this.commandExecutor) {
         hiddenCommandFallbackAttempted = true;
@@ -1318,7 +1337,7 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
     const disabled = this.config
       .getDisabledSkillNames()
       .has(this.skillName.toLowerCase());
-    if (disabled) {
+    if (!this.textSkill && disabled) {
       return this.executeDisabledSkill();
     }
 
@@ -1326,11 +1345,13 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
 
     try {
       // Load the skill with runtime config (includes additional files)
-      const skill = this.getPinnedSkill
-        ? this.getPinnedSkill()
-        : await this.skillManager.loadSkillForRuntime(this.skillName);
+      const skill = this.textSkill ?? (await this.loadSkill());
       nestedSignal?.throwIfAborted();
-      if (skill && !this.config.isSkillEnabled(getSkillSource(skill))) {
+      if (
+        skill &&
+        !this.textSkill &&
+        !this.config.isSkillEnabled(getSkillSource(skill))
+      ) {
         return this.executeDisabledSkill();
       }
 
