@@ -12,6 +12,8 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import javax.sql.DataSource;
@@ -140,6 +142,35 @@ class ManagedSchemaMySqlIT {
     void baselineAndConstraintsWorkOnRealMySql() throws Exception {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
             verifyBaselineAndConstraints(database.source());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"10", "11"})
+    void upgradingPreservesRuntimeSessionsWithoutGrantingAMountClaim(String version) throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target(version).load().migrate();
+            var jdbc = new ManagedSchemaJdbcTemplate(source);
+            jdbc.update("""
+                    INSERT INTO ma_runtime_session
+                        (scope_id, runtime_session_id, tenant_id, workspace_id, workspace_generation,
+                         canonical_cwd, capability_digest, isolation_class, harness_session_id, turn_kind,
+                         binding_id, runtime_generation, session_state, record_version, last_active_at)
+                    VALUES ('scope', 'runtime', 'tenant', 'workspace', 1, '/workspace', 'digest', 'session',
+                            'harness', 'bootstrap', 'binding', 1, 'READY', 0, 1)
+                    """);
+
+            var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
+            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+            assertEquals(12, ManagedSchema.schemaVersion(source));
+            assertThat(jdbc.queryForMap("SELECT * FROM ma_runtime_session WHERE runtime_session_id = 'runtime'"))
+                    .containsEntry("session_state", "READY")
+                    .containsEntry("mount_claim_hash", null)
+                    .containsEntry("mount_operation_id", null)
+                    .containsEntry("mount_operation_until", null);
         }
     }
 

@@ -7,6 +7,11 @@
 // Korean translations for Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
+  'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 응답이 잘못되었습니다. 기본 URL과 동영상 프로토콜을 확인하세요.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '동영상 서비스의 할당량 또는 잔액이 부족합니다. 크레딧과 청구 내역을 확인하세요.',
   'Reopen this session to resume tracking.':

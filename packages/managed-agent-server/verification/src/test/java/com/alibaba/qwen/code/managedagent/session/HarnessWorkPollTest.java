@@ -139,7 +139,7 @@ class HarnessWorkPollTest {
     void aPollerReceivesItsRequestsWithinTheReplyCaps() throws Exception {
         var request = new Request("t", "held", "request-1", 7, 99,
                 new Exchange("POST", "/session/held/decision", Map.of("Content-Type", "application/json"), new byte[3]));
-        when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(request));
+        when(requests.deliver("boot-b", 100, 16L << 20, null)).thenReturn(List.of(request));
 
         var reply = work.poll("test-token", poll(0, 20_000)).get(5, TimeUnit.SECONDS);
         assertThat(reply.claims()).isEmpty();
@@ -163,19 +163,19 @@ class HarnessWorkPollTest {
         verify(harness).onRequestQueued(queued.capture());
         var request = new Request("t", "held", "request-1", 7, 99,
                 new Exchange("POST", "/session/held/decision", Map.of(), new byte[3]));
-        when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(), List.of(request));
+        when(requests.deliver("boot-b", 100, 16L << 20, null)).thenReturn(List.of(), List.of(request));
         var held = work.poll("test-token", poll(0, 20_000));
         var other = work.poll("test-token", new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 0,
                 20_000, CAPABILITIES));
-        verify(requests, timeout(1_000)).deliver("boot-b", 32, 16L << 20, null);
-        verify(requests, timeout(1_000)).deliver("boot-c", 32, 16L << 20, null);
+        verify(requests, timeout(1_000)).deliver("boot-b", 100, 16L << 20, null);
+        verify(requests, timeout(1_000)).deliver("boot-c", 100, 16L << 20, null);
 
         queued.getValue().accept("boot-b");
 
         assertThat(held.get(1, TimeUnit.SECONDS).requests())
                 .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
         // The other boot's open poll could not deliver the item, so it is not checked again.
-        verify(requests, after(200).times(1)).deliver("boot-c", 32, 16L << 20, null);
+        verify(requests, after(200).times(1)).deliver("boot-c", 100, 16L << 20, null);
         assertThat(other).isNotDone();
     }
 
@@ -183,7 +183,7 @@ class HarnessWorkPollTest {
     void aPollWithTurnSlotsReceivesNoMorePromptsThanItReported() throws Exception {
         var prompt = new Request("t", "held", "request-1", 7, 99,
                 new Exchange("POST", "/session/held/prompt", Map.of(), new byte[3]));
-        when(requests.deliver("boot-b", 32, 16L << 20, 3)).thenReturn(List.of(prompt));
+        when(requests.deliver("boot-b", 100, 16L << 20, 3)).thenReturn(List.of(prompt));
 
         assertThat(work.poll("test-token", turnPoll(3, 20_000)).get(5, TimeUnit.SECONDS).requests())
                 .extracting(HarnessWorkPoll.RequestItem::requestId).containsExactly("request-1");
@@ -194,7 +194,7 @@ class HarnessWorkPollTest {
         var cancel = new Request("t", "held", "request-1", 7, 99,
                 new Exchange("POST", "/session/held/cancel", Map.of(), new byte[3]));
         var arrived = new AtomicBoolean();
-        when(requests.deliver("boot-b", 32, 16L << 20, 0))
+        when(requests.deliver("boot-b", 100, 16L << 20, 0))
                 .thenAnswer(call -> arrived.get() ? List.of(cancel) : List.of());
         // Only a query that leaves this boot's Turn starts out reports it, so a held prompt alone wakes nothing.
         when(requests.findPendingBoots(Set.of("boot-b"), Set.of("boot-b")))
@@ -214,7 +214,7 @@ class HarnessWorkPollTest {
         var prompt = new Request("t", "held", "request-1", 7, 99,
                 new Exchange("POST", "/session/held/prompt", Map.of(), new byte[3]));
         var arrived = new AtomicBoolean();
-        when(requests.deliver("boot-b", 32, 16L << 20, 2))
+        when(requests.deliver("boot-b", 100, 16L << 20, 2))
                 .thenAnswer(call -> arrived.get() ? List.of(prompt) : List.of());
         // Only a boot that reported no free slot is left out for its Turn starts.
         when(requests.findPendingBoots(Set.of("boot-b"), Set.of()))
@@ -269,7 +269,7 @@ class HarnessWorkPollTest {
         when(objects.presign(anyString(), anyString(), any())).thenThrow(new IllegalStateException("no credentials"));
         work.usePackagePreparationLinks(objects);
         var held = new Request("t", "held", "request-1", 7, 99, new Exchange("GET", "/x", Map.of(), null));
-        when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(held));
+        when(requests.deliver("boot-b", 100, 16L << 20, null)).thenReturn(List.of(held));
         when(requests.deliverUnaddressed("boot-b", 1)).thenReturn(List.of(preparation("prep-3")));
         var features = new ArrayList<>(FEATURES);
         features.add(PackagePreparationLinks.FEATURE);
@@ -388,7 +388,7 @@ class HarnessWorkPollTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var calls = new AtomicInteger();
-        when(requests.deliver("boot-b", 32, 16L << 20, null)).thenAnswer(call -> {
+        when(requests.deliver("boot-b", 100, 16L << 20, null)).thenAnswer(call -> {
             if (calls.getAndIncrement() > 0) {
                 return List.of();
             }
@@ -422,7 +422,7 @@ class HarnessWorkPollTest {
                     + "\"generation\":1},\"store\":{\"tenantId\":\"t\"}}").getBytes(StandardCharsets.UTF_8);
             byte[] register = "{\"action\":\"register\",\"serverId\":\"local-files\",\"tokenNonce\":\"n\"}"
                     .getBytes(StandardCharsets.UTF_8);
-            when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(
+            when(requests.deliver("boot-b", 100, 16L << 20, null)).thenReturn(List.of(
                     new Request("t", "held", "load", 7, 99, new Exchange("POST", "/session/held/load", Map.of(), stored)),
                     new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision)),
                     new Request("t", "held", "query", 7, 99, new Exchange("POST", "/side-queries", Map.of(), sideQuery)),
@@ -463,7 +463,7 @@ class HarnessWorkPollTest {
         try {
             byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
             byte[] prompt = "{\"managedSessionStore\":{\"tenantId\":\"t\"}}".getBytes(StandardCharsets.UTF_8);
-            when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(
+            when(requests.deliver("boot-b", 100, 16L << 20, null)).thenReturn(List.of(
                     new Request("t", "s0", "r0", 1, 99, new Exchange("POST", "/session/s0/decision", Map.of(), decision)),
                     new Request("t", "s1", "r1", 2, 99, new Exchange("POST", "/session/s1/prompt", Map.of(), prompt)),
                     new Request("t", "s2", "r2", 3, 99, new Exchange("POST", "/session/s2/prompt", Map.of(), prompt)),
@@ -485,7 +485,7 @@ class HarnessWorkPollTest {
             verify(placements, never()).get(anyString(), anyString());
 
             // A batch without any managedSessionStore block performs zero placement workspace lookups.
-            when(requests.deliver("boot-b", 32, 16L << 20, null)).thenReturn(List.of(
+            when(requests.deliver("boot-b", 100, 16L << 20, null)).thenReturn(List.of(
                     new Request("t", "s0", "r4", 1, 99, new Exchange("POST", "/session/s0/cancel", Map.of(), decision))));
             var withoutStore = bound.poll("test-token", poll(0, 0)).get(5, TimeUnit.SECONDS).requests();
             assertThat(withoutStore).singleElement().satisfies(item -> assertThat(item.body()).isSameAs(decision));
@@ -739,7 +739,7 @@ class HarnessWorkPollTest {
             second = work.poll("test-token",
                     new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
             // Delivery follows the claim attempt; the second poll has now skipped the busy claimer.
-            verify(requests, timeout(2_000)).deliver("boot-c", 32, 16L << 20, null);
+            verify(requests, timeout(2_000)).deliver("boot-c", 100, 16L << 20, null);
             assertThat(second).isNotDone();
         } finally {
             release.countDown();
@@ -829,7 +829,7 @@ class HarnessWorkPollTest {
         var create = new Request("t", "fresh", "request-1", 1, 99,
                 new Exchange("POST", "/session", Map.of("Content-Type", "application/json"), new byte[3]));
         var arrived = new AtomicBoolean();
-        when(requests.deliver("boot-b", 32, 16L << 20, null))
+        when(requests.deliver("boot-b", 100, 16L << 20, null))
                 .thenAnswer(call -> arrived.get() ? List.of(create) : List.of());
         // The caller queued the create on another instance, so only the tick finds it here.
         when(requests.findPendingBoots(Set.of("boot-b"), Set.of()))
@@ -854,7 +854,7 @@ class HarnessWorkPollTest {
         var decision = new Request("t", "other", "request-1", 2, 99,
                 new Exchange("POST", "/session/other/decision", Map.of(), new byte[3]));
         var arrived = new AtomicBoolean();
-        when(requests.deliver("boot-b", 32, 16L << 20, null))
+        when(requests.deliver("boot-b", 100, 16L << 20, null))
                 .thenAnswer(call -> arrived.get() ? List.of(decision) : List.of());
         when(requests.findPendingBoots(Set.of("boot-b"), Set.of()))
                 .thenAnswer(call -> arrived.get() ? Set.of("boot-b") : Set.of());
