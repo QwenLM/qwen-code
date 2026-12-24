@@ -47,6 +47,7 @@ export interface UseSidebarWorkingFoldParams {
   isSessionUnread: (session: DaemonSessionSummary) => boolean;
   isPinnedSectionMember: (session: DaemonSessionSummary) => boolean;
   editingSessionIdentity: string | null;
+  editingRecent?: boolean;
   getIdentityForSession: (session: DaemonSessionSummary) => string;
   connection: {
     sessionContext?: { kind?: string } | null;
@@ -65,6 +66,7 @@ export function useSidebarWorkingFold({
   isSessionUnread,
   isPinnedSectionMember,
   editingSessionIdentity,
+  editingRecent = false,
   getIdentityForSession,
   connection,
 }: UseSidebarWorkingFoldParams) {
@@ -108,15 +110,21 @@ export function useSidebarWorkingFold({
     ],
   );
 
-  const filteredPartition = useMemo(
-    () => partitionWorkingSessions(filteredSessions, primaryPartitionOptions),
-    [filteredSessions, primaryPartitionOptions],
-  );
-
   const scopedPartition = useMemo(
     () =>
       partitionWorkingSessions(sourceScopedSessions, primaryPartitionOptions),
     [primaryPartitionOptions, sourceScopedSessions],
+  );
+  const scopedActiveIds = useMemo(
+    () => new Set(scopedPartition.active.map((session) => session.sessionId)),
+    [scopedPartition.active],
+  );
+  const filteredActive = useMemo(
+    () =>
+      filteredSessions.filter((session) =>
+        scopedActiveIds.has(session.sessionId),
+      ),
+    [filteredSessions, scopedActiveIds],
   );
 
   const withLoadMore = useCallback(
@@ -137,10 +145,8 @@ export function useSidebarWorkingFold({
       ): ReactNode => {
         let foldNode: ReactNode = null;
         if (mode) {
-          const partition =
-            mode === 'scoped' ? scopedPartition : filteredPartition;
-          if (partition.workingRootCount > 0) {
-            const workingTree = buildTree(partition.working);
+          if (scopedPartition.workingRootCount > 0) {
+            const workingTree = buildTree(scopedPartition.working);
             if (primaryFold.expanded && visible) {
               // Expanded working rows join primaryVisibleSessions through this shared array.
               for (const row of workingTree.rows) visible.push(row.session);
@@ -148,7 +154,7 @@ export function useSidebarWorkingFold({
             foldNode = (
               <WorkingSessionsFold
                 scopeId={primaryScopeId}
-                count={partition.workingRootCount}
+                count={scopedPartition.workingRootCount}
                 itemCount={workingTree.rootCount}
                 expanded={primaryFold.expanded}
                 onToggle={primaryFold.toggle}
@@ -173,7 +179,6 @@ export function useSidebarWorkingFold({
         );
       },
     [
-      filteredPartition,
       onExpandVisible,
       primaryFold.expanded,
       primaryFold.toggle,
@@ -191,6 +196,7 @@ export function useSidebarWorkingFold({
   const recentProps = useMemo(
     () => ({
       foldWorking,
+      editingRecent,
       isCurrentSession: (
         session: DaemonSessionSummary,
         workspaceCwd?: string,
@@ -230,6 +236,7 @@ export function useSidebarWorkingFold({
       },
     }),
     [
+      editingRecent,
       editingSessionIdentity,
       foldWorking,
       getIdentityForSession,
@@ -252,7 +259,7 @@ export function useSidebarWorkingFold({
     () => ({
       foldWorking,
       menuProps,
-      filteredActive: filteredPartition.active,
+      filteredActive,
       scopedActive: scopedPartition.active,
       withLoadMore,
       recentProps,
@@ -260,7 +267,7 @@ export function useSidebarWorkingFold({
     }),
     [
       activityDateProps,
-      filteredPartition.active,
+      filteredActive,
       foldWorking,
       menuProps,
       recentProps,

@@ -165,4 +165,11 @@ describe('useSidebarWorkingFold recentProps', () => {
       latest?.recentProps.isEditingSession(standalone, standalone.workspaceCwd),
     ).toBe(false);
   });
+
+  it('forwards editingRecent to RecentSessions', () => {
+    renderHook(baseParams({ editingRecent: true }));
+    expect(latest?.recentProps.editingRecent).toBe(true);
+    renderHook(baseParams({ editingRecent: false }));
+    expect(latest?.recentProps.editingRecent).toBe(false);
+  });
 });

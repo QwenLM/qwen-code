@@ -585,6 +585,8 @@ interface RecentSessionsProps {
     session: DaemonSessionSummary,
     workspaceCwd?: string,
   ) => boolean;
+  /** True only when the active rename editor is hosted by this Recent list. */
+  editingRecent?: boolean;
 }
 
 export function RecentSessions({
@@ -613,6 +615,7 @@ export function RecentSessions({
   isCurrentSession,
   isSessionUnread,
   isEditingSession,
+  editingRecent = false,
 }: RecentSessionsProps) {
   const { t } = useI18n();
   const daemonAvailable = useDaemonAvailability() === 'available';
@@ -1158,17 +1161,18 @@ export function RecentSessions({
   );
   const activeRows = partitionedRows.active;
   const workingRows = partitionedRows.working;
-  const editingRowIndex = isEditingSession
-    ? activeRows.findIndex((row) => {
-        const entry = row.entry;
-        const session =
-          entry.workspaceCwd === undefined ||
-          entry.session.workspaceCwd === entry.workspaceCwd
-            ? entry.session
-            : { ...entry.session, workspaceCwd: entry.workspaceCwd };
-        return isEditingSession(session, session.workspaceCwd);
-      })
-    : -1;
+  const editingRowIndex =
+    editingRecent && isEditingSession
+      ? activeRows.findIndex((row) => {
+          const entry = row.entry;
+          const session =
+            entry.workspaceCwd === undefined ||
+            entry.session.workspaceCwd === entry.workspaceCwd
+              ? entry.session
+              : { ...entry.session, workspaceCwd: entry.workspaceCwd };
+          return isEditingSession(session, session.workspaceCwd);
+        })
+      : -1;
   const previewLimit =
     editingRowIndex >= visibleCount ? editingRowIndex + 1 : visibleCount;
   const rows = activeRows.slice(0, previewLimit);

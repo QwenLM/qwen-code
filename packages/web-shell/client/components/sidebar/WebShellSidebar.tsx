@@ -6399,6 +6399,7 @@ export function WebShellSidebar({
     isSessionUnread,
     isPinnedSectionMember,
     editingSessionIdentity,
+    editingRecent,
     getIdentityForSession,
     connection,
   });
@@ -8087,9 +8088,10 @@ export function WebShellSidebar({
       pinnedSessions,
     ],
   );
-  const editingSessionIdForSections = pinnedSectionHostsEditing
-    ? undefined
-    : editingSession?.sessionId;
+  const editingSessionIdForSections =
+    pinnedSectionHostsEditing || editingRecent
+      ? undefined
+      : editingSession?.sessionId;
 
   const buildSessionTreeRows = useCallback(
     (treeSessions: readonly DaemonSessionSummary[]) =>
@@ -8108,7 +8110,9 @@ export function WebShellSidebar({
     // is measured in root space, matching every caller's slice budget: one
     // top-level root per slot, its expanded children riding along.
     const isEditingRow =
-      !pinnedSectionHostsEditing && editingSessionIdentity !== null
+      !pinnedSectionHostsEditing &&
+      !editingRecent &&
+      editingSessionIdentity !== null
         ? (session: DaemonSessionSummary) =>
             getIdentityForSession(session) === editingSessionIdentity
         : undefined;
@@ -8195,7 +8199,11 @@ export function WebShellSidebar({
       visible: DaemonSessionSummary[],
     ) => {
       const tree = buildSessionTreeRows(sectionSessions);
-      const expanded = !collapsedSessionSectionIds.has(sectionId);
+      const isEditingInSection =
+        isEditingRow !== undefined &&
+        sectionSessions.some((session) => isEditingRow(session));
+      const expanded =
+        !collapsedSessionSectionIds.has(sectionId) || isEditingInSection;
       const preview = resolveSessionTreePreview({
         rows: tree.rows,
         baseRootLimit:
@@ -8314,6 +8322,7 @@ export function WebShellSidebar({
     canOrganizeWorkspace,
     channelSessionSections,
     daemonAvailable,
+    editingRecent,
     editingSessionIdentity,
     error,
     filteredSessions.length,

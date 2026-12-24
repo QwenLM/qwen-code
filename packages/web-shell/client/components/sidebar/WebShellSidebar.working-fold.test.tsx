@@ -745,4 +745,137 @@ describe('WebShellSidebar working fold integration', () => {
     ) as string[];
     expect(collapsed).toContain('color:blue');
   });
+
+  it('keeps a running parent of a pinned child active in the flat primary list', async () => {
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    active.sessions = [
+      makeSession('parent-running', {
+        displayName: 'Parent running',
+        hasActivePrompt: true,
+      }),
+      makeSession('pinned-child', {
+        displayName: 'Pinned child',
+        parentSessionId: 'parent-running',
+        isPinned: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+    expect(container.textContent).toContain('Parent running');
+  });
+
+  it('keeps a running parent of a pinned child active in a grouped primary list', async () => {
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    const orgCapabilities = {
+      ...baseCapabilities,
+      features: [...baseCapabilities.features, 'session_organization'],
+    };
+    connection.capabilities = orgCapabilities;
+    workspace.capabilities = orgCapabilities;
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [{ id: 'group-1', name: 'Work', color: 'blue' }],
+      colorOptions: ['blue'],
+    });
+    active.sessions = [
+      makeSession('parent-running', {
+        displayName: 'Parent running',
+        hasActivePrompt: true,
+      }),
+      makeSession('pinned-child', {
+        displayName: 'Pinned child',
+        parentSessionId: 'parent-running',
+        isPinned: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+
+    expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
+    expect(container.textContent).toContain('Parent running');
+  });
+
+  it('temporarily expands a collapsed group while renaming a session moved from Working', async () => {
+    window.localStorage.setItem(SESSION_FOLD_WORKING_STORAGE_KEY, 'true');
+    const renameCapabilities = {
+      ...baseCapabilities,
+      features: [
+        ...baseCapabilities.features,
+        'session_organization',
+        'workspace_session_metadata',
+      ],
+    };
+    connection.capabilities = renameCapabilities;
+    workspace.capabilities = renameCapabilities;
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [{ id: 'group-1', name: 'Work', color: 'blue' }],
+      colorOptions: ['blue'],
+    });
+    active.sessions = [
+      makeSession('group-idle', {
+        displayName: 'Group idle',
+        groupId: 'group-1',
+      }),
+      makeSession('group-running', {
+        displayName: 'Group running',
+        groupId: 'group-1',
+        hasActivePrompt: true,
+      }),
+    ];
+    active.data = active.sessions;
+
+    await renderSidebar();
+    await flushSidebar();
+    const workHeader = () =>
+      Array.from(container.querySelectorAll('button')).find((button) =>
+        (button.textContent ?? '').startsWith('Work·'),
+      );
+    expect(workHeader()?.getAttribute('aria-expanded')).toBe('true');
+    await pointerClick(workHeader()!);
+    await flushSidebar();
+    expect(workHeader()?.getAttribute('aria-expanded')).toBe('false');
+
+    const foldButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-working-fold] > div > button',
+    );
+    expect(foldButton).not.toBeNull();
+    await pointerClick(foldButton!);
+    await flushSidebar();
+
+    const runningTitle = Array.from(
+      container.querySelectorAll('[data-web-shell-session-title]'),
+    ).find((title) => title.textContent?.includes('Group running'));
+    expect(runningTitle).toBeDefined();
+    act(() => {
+      runningTitle!.dispatchEvent(
+        new MouseEvent('dblclick', { bubbles: true }),
+      );
+    });
+    await flushSidebar();
+
+    const renameInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label^="Rename:"]',
+    );
+    expect(renameInput).not.toBeNull();
+    expect(workHeader()?.getAttribute('aria-expanded')).toBe('true');
+    const collapsed = JSON.parse(
+      window.localStorage.getItem(COLLAPSED_SESSION_SECTIONS_STORAGE_KEY) ??
+        '[]',
+    ) as string[];
+    expect(collapsed).toContain('group:group-1');
+
+    act(() => {
+      renameInput!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await flushSidebar();
+    expect(container.querySelector('input[aria-label^="Rename:"]')).toBeNull();
+    expect(workHeader()?.getAttribute('aria-expanded')).toBe('false');
+  });
 });

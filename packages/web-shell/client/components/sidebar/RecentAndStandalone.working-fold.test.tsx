@@ -469,7 +469,7 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
       { id: 'ws-1', cwd: '/repo/demo', trusted: true, primary: true },
     ];
     const onVisibleRowsChange = vi.fn();
-    const renderRecent = (editing: boolean) =>
+    const renderRecent = (editing: boolean, editingRecent = true) =>
       act(async () => {
         root.render(
           <I18nProvider locale="en">
@@ -484,11 +484,14 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
               newSessionDisabled={false}
               onVisibleRowsChange={onVisibleRowsChange}
               foldWorking
+              editingRecent={editingRecent}
               isEditingSession={(session) =>
                 editing && session.sessionId === 'work-old'
               }
               renderSession={(entry) =>
-                entry.session.sessionId === 'work-old' && editing ? (
+                entry.session.sessionId === 'work-old' &&
+                editing &&
+                editingRecent ? (
                   <input
                     key={entry.session.sessionId}
                     data-testid="rename-input"
@@ -520,6 +523,15 @@ describe('RecentSessions and StandaloneRecents working fold', () => {
         (node) => node.getAttribute('data-session-id'),
       ),
     ).toEqual(['idle-1', 'idle-2', 'idle-3', 'idle-4', 'idle-5']);
+
+    // Editing hosted by the workspace must not expand Recent's preview.
+    await renderRecent(true, false);
+    await flushSidebar();
+    expect(container.querySelector('[data-testid="rename-input"]')).toBeNull();
+    expect(container.textContent).toContain('Show 1 more');
+    expect(
+      container.querySelectorAll('[data-testid="recent-row"]'),
+    ).toHaveLength(SIDEBAR_SESSION_PREVIEW_LIMIT);
 
     onVisibleRowsChange.mockClear();
     await renderRecent(true);

@@ -1127,6 +1127,15 @@ export function WorkspaceSection({
         : undefined,
     [editingSessionId],
   );
+  const isGroupExpanded = (
+    id: string,
+    sessions: readonly DaemonSessionSummary[],
+  ): boolean =>
+    !collapsedGroupIds.has(id) ||
+    Boolean(
+      isEditingSessionRow &&
+        sessions.some((session) => isEditingSessionRow(session)),
+    );
   const workingFoldActive =
     Boolean(foldWorking) && !readOnly && !selectionToggle;
   const workingPartitionOptions = useMemo(
@@ -1349,22 +1358,22 @@ export function WorkspaceSection({
     } else if (channelGroupEntries) {
       const collected: DaemonSessionSummary[] = [];
       for (const { group, preview } of channelGroupEntries) {
-        if (collapsedGroupIds.has(group.id)) continue;
+        if (!isGroupExpanded(group.id, group.sessions)) continue;
         for (const row of preview.displayedRows) collected.push(row.session);
       }
       raw = collected;
     } else if (groupedSessions && groupedSectionEntries) {
       const collected: DaemonSessionSummary[] = [];
-      for (const { id, preview } of groupedColorEntries ?? []) {
-        if (collapsedGroupIds.has(id)) continue;
+      for (const { id, sessions, preview } of groupedColorEntries ?? []) {
+        if (!isGroupExpanded(id, sessions)) continue;
         for (const row of preview.displayedRows) collected.push(row.session);
       }
-      for (const { group, preview } of groupedSectionEntries) {
-        if (collapsedGroupIds.has(group.id)) continue;
+      for (const { group, sessions, preview } of groupedSectionEntries) {
+        if (!isGroupExpanded(group.id, sessions)) continue;
         for (const row of preview.displayedRows) collected.push(row.session);
       }
       for (const section of groupedSessions.scheduledSections) {
-        if (collapsedGroupIds.has(section.id)) continue;
+        if (!isGroupExpanded(section.id, section.sessions)) continue;
         const sectionLimited =
           limitSessions &&
           !searchActive &&
@@ -1379,7 +1388,7 @@ export function WorkspaceSection({
       if (
         groupedSessions.ungrouped.length > 0 &&
         ungroupedPreview &&
-        !collapsedGroupIds.has('ungrouped')
+        isGroupExpanded('ungrouped', groupedSessions.ungrouped)
       ) {
         for (const row of ungroupedPreview.displayedRows) {
           collected.push(row.session);
@@ -1775,7 +1784,7 @@ export function WorkspaceSection({
               onVisibleCountChange={(next) =>
                 setGroupVisibleCount(group.id, next)
               }
-              expanded={!collapsedGroupIds.has(group.id)}
+              expanded={isGroupExpanded(group.id, group.sessions)}
               onToggle={() => {
                 setCollapsedGroupIds((current) => {
                   const next = new Set(current);
@@ -1790,7 +1799,7 @@ export function WorkspaceSection({
       ) : groupedSessions && groupedSectionEntries ? (
         <>
           {(groupedColorEntries ?? []).map(
-            ({ id, color, tree, preview, groupLimited }) => (
+            ({ id, color, sessions, tree, preview, groupLimited }) => (
               <SessionGroupSection
                 id={id}
                 key={`${id}:${sourceType ?? ''}`}
@@ -1802,7 +1811,7 @@ export function WorkspaceSection({
                 visibleCount={preview.visibleCount}
                 onVisibleCountChange={(next) => setGroupVisibleCount(id, next)}
                 color={color}
-                expanded={!collapsedGroupIds.has(id)}
+                expanded={isGroupExpanded(id, sessions)}
                 onToggle={() => {
                   setCollapsedGroupIds((current) => {
                     const next = new Set(current);
@@ -1815,7 +1824,7 @@ export function WorkspaceSection({
             ),
           )}
           {groupedSectionEntries.map(
-            ({ group, tree, preview, groupLimited }) => {
+            ({ group, sessions, tree, preview, groupLimited }) => {
               const groupKey = `group:${group.id}`;
               return (
                 <SessionGroupSection
@@ -1831,7 +1840,7 @@ export function WorkspaceSection({
                     setGroupVisibleCount(groupKey, next)
                   }
                   color={group.color}
-                  expanded={!collapsedGroupIds.has(group.id)}
+                  expanded={isGroupExpanded(group.id, sessions)}
                   onToggle={() => {
                     setCollapsedGroupIds((current) => {
                       const next = new Set(current);
@@ -1878,7 +1887,7 @@ export function WorkspaceSection({
                 setGroupVisibleCount(section.id, next)
               }
               icon={<CalendarClockIcon data-web-shell-scheduled-task-group />}
-              expanded={!collapsedGroupIds.has(section.id)}
+              expanded={isGroupExpanded(section.id, section.sessions)}
               onToggle={() => {
                 setCollapsedGroupIds((current) => {
                   const next = new Set(current);
@@ -1910,7 +1919,10 @@ export function WorkspaceSection({
                 onVisibleCountChange={(next) =>
                   setGroupVisibleCount('ungrouped', next)
                 }
-                expanded={!collapsedGroupIds.has('ungrouped')}
+                expanded={isGroupExpanded(
+                  'ungrouped',
+                  groupedSessions.ungrouped,
+                )}
                 onToggle={() => {
                   setCollapsedGroupIds((current) => {
                     const next = new Set(current);

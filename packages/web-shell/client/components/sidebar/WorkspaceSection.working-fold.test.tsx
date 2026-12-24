@@ -445,4 +445,50 @@ describe('WorkspaceSection working fold', () => {
     expect(visibleRowIds().sort()).toEqual(['blue-1', 'child-running']);
     expect(container.querySelector('[data-web-shell-working-fold]')).toBeNull();
   });
+
+  it('temporarily expands a collapsed color group while its session is being edited', () => {
+    catalogState.sessions = [
+      makeSession('blue-idle', { color: 'blue' }),
+      makeSession('blue-edit', { color: 'blue' }),
+    ];
+    const renderWithEditing = (editingSessionId?: string) =>
+      renderSection({
+        organizationEnabled: true,
+        editingSessionId,
+        renderSession: (session) => (
+          <div
+            key={session.sessionId}
+            data-testid="session-row"
+            data-session-id={session.sessionId}
+          >
+            {session.sessionId === editingSessionId ? (
+              <input data-testid="rename-input" />
+            ) : (
+              session.displayName
+            )}
+          </div>
+        ),
+      });
+    const blueHeader = () =>
+      Array.from(container.querySelectorAll('button[aria-expanded]')).find(
+        (button) => button.textContent?.includes('Blue'),
+      );
+
+    renderWithEditing(undefined);
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('true');
+    act(() => {
+      blueHeader()?.click();
+    });
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('false');
+
+    renderWithEditing('blue-edit');
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="rename-input"]'),
+    ).not.toBeNull();
+
+    renderWithEditing(undefined);
+    expect(blueHeader()?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="rename-input"]')).toBeNull();
+  });
 });
