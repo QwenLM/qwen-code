@@ -116,7 +116,7 @@ import { InboxRecovery } from './InboxRecovery';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
   resolveInboxDecisionScope,
-  useEventInboxAttention,
+  useEventInboxAttentionWithWakeContext,
 } from './event-inbox-attention';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
@@ -1092,14 +1092,16 @@ export function EventInboxPanel({
     () => [...sessionsByIdentity.values()],
     [sessionsByIdentity],
   );
-  const manualAttention = useEventInboxAttention({
-    client: workspace.client,
-    enabled: showingAgent,
-    workspaceCwds: pollableLiveStateWorkspaceCwds,
-    sessions: manualAttentionSessions,
-    daemonIssues,
-    prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
-  });
+  const { attention: manualAttention, wakeContext } =
+    useEventInboxAttentionWithWakeContext({
+      client: workspace.client,
+      enabled: showingAgent,
+      workspaces: registeredWorkspaces,
+      workspaceCwds: pollableLiveStateWorkspaceCwds,
+      sessions: manualAttentionSessions,
+      daemonIssues,
+      prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
+    });
   const alerts = useMemo(
     () =>
       showingAgent
@@ -1160,6 +1162,8 @@ export function EventInboxPanel({
             decisions={decisions}
             start={agentOpen}
             onExitInbox={onClose}
+            wakeContext={wakeContext}
+            onRefreshSessions={handleRefreshAll}
             attention={
               alerts.length || prAlerts.length ? (
                 <details className="max-h-48 overflow-y-auto rounded-md border p-2">
