@@ -153,6 +153,58 @@ describe('Managed transcript projection', () => {
     });
   });
 
+  it.each(['completed', 'cancelled', 'failed'] as const)(
+    'puts the usage of a %s Turn on its last reply, even before a trailing tool',
+    (terminal) => {
+      const usage = {
+        inputTokens: 300,
+        outputTokens: 30,
+        cachedReadTokens: 140,
+      };
+      const messages = managedEventsToMessages(
+        [
+          event(1, 'accepted', { prompt: [{ text: 'first' }] }),
+          event(2, 'assistant_delta', { text: 'Earlier turn' }),
+          event(3, 'completed', {}),
+          event(4, 'accepted', { prompt: [{ text: 'second' }] }, 'p2'),
+          event(5, 'assistant_delta', { text: 'Commentary' }, 'p2'),
+          event(6, 'tool_started', { toolCallId: 'a' }, 'p2'),
+          event(7, 'tool_completed', { toolCallId: 'a' }, 'p2'),
+          event(8, 'assistant_delta', { text: 'Reply' }, 'p2'),
+          event(9, 'tool_started', { itemId: 'item-2' }, 'p2'),
+          event(10, terminal, { usage }, 'p2'),
+        ],
+        '[truncated]',
+      );
+      expect(
+        messages.flatMap((message) =>
+          message.role === 'assistant'
+            ? [[message.content, message.usage]]
+            : [],
+        ),
+      ).toEqual([
+        ['Earlier turn', undefined],
+        ['Commentary', undefined],
+        ['Reply', { inputTokens: 300, outputTokens: 30, cachedTokens: 140 }],
+      ]);
+    },
+  );
+
+  it('times a cancelled Turn to its cancellation', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'accepted', { prompt: [{ text: 'check' }] }),
+        event(2, 'assistant_delta', { text: 'Partial' }),
+        event(9, 'cancelled'),
+      ],
+      '[truncated]',
+    );
+    expect(messages.at(-1)).toMatchObject({
+      role: 'assistant',
+      timestamp: 900,
+    });
+  });
+
   it('keeps the original tool clock through repeated progress and separates commentary', () => {
     const messages = managedEventsToMessages(
       [

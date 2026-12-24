@@ -3,14 +3,13 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
-import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.PublicItemHandoffPage;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -201,6 +200,45 @@ class ManagedAcpSessionLoadHandoffTest {
             assertThat("Hello" + liveText).isEqualTo("Hello world, streamed!");
             assertThat(settled.path("status").asText()).isEqualTo("completed");
             assertThat(settled.path("stopReason").asText()).isEqualTo("end_turn");
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void sessionLoadTimesTheTranscriptFromItsEventsAndReportsTurnUsage() throws Exception {
+        String sessionId = seedMultiPageSessionWithActiveTurn("acp-usage", 0, "turn-used", "Used");
+        appendHarness(sessionId, "turn-used", List.of(
+                delta(2L, "item.output_text.delta", " tokens"),
+                new HarnessEvent(3L, "boot-1:" + EPOCH + ":3:" + UUID.randomUUID(),
+                        new ProjectedEvent("turn.completed", Map.of("stopReason", "end_turn", "usage",
+                                Map.of("inputTokens", 300, "outputTokens", 30, "cachedReadTokens", 140)),
+                                true, "COMPLETED", null, null))));
+        long base = 1_700_000_000_000L;
+        jdbc.update("UPDATE ma_public_event SET gmt_create = ? + sequence_id WHERE tenant_id = ? AND session_id = ?",
+                base, TENANT, sessionId);
+        jdbc.update("DELETE FROM ma_message WHERE tenant_id = ? AND session_id = ?", TENANT, sessionId);
+        jdbc.update("UPDATE ma_event_stream SET covered_sequence = 0 WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionId);
+        materializeAll(sessionId);
+        long lastText = jdbc.queryForObject("SELECT MAX(sequence_id) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'item.output_text.delta'", Long.class, TENANT, sessionId);
+        long accepted = jdbc.queryForObject("SELECT MAX(sequence_id) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'turn.accepted'", Long.class, TENANT, sessionId);
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            post(connection, null, loadRequest(2, sessionId), 202);
+            JsonNode question = next(control).at("/params/update");
+            assertThat(question.path("sessionUpdate").asText()).isEqualTo("user_message_chunk");
+            assertThat(question.at("/_meta/timestamp").asLong()).isEqualTo(base + accepted);
+            JsonNode reply = next(control).at("/params/update");
+            assertThat(reply.at("/content/text").asText()).isEqualTo("Used tokens");
+            assertThat(reply.at("/_meta/timestamp").asLong()).isEqualTo(base + lastText);
+            assertThat(reply.at("/_meta/usage/inputTokens").asLong()).isEqualTo(300L);
+            assertThat(reply.at("/_meta/usage/outputTokens").asLong()).isEqualTo(30L);
+            assertThat(reply.at("/_meta/usage/cachedReadTokens").asLong()).isEqualTo(140L);
+            assertThat(next(control).path("id").asInt()).isEqualTo(2);
         } finally {
             close(connection);
         }
@@ -409,9 +447,9 @@ class ManagedAcpSessionLoadHandoffTest {
                 new ProjectedEvent(type, Map.of("stopReason", "end_turn"), true, terminalStatus, null, null));
     }
 
-    private static PublicItemHandoffPage page(long covered, long last, String activeTurnId,
+    private static MessageHandoffPage page(long covered, long last, String activeTurnId,
             UnprojectedTail tail) {
-        return new PublicItemHandoffPage(List.<PublicItem>of(), false, null,
+        return new MessageHandoffPage(List.of(), Map.of(), false, null,
                 covered, covered, last, activeTurnId, tail);
     }
 

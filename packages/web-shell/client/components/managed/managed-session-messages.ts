@@ -120,6 +120,22 @@ function hasTodoSnapshot(value: unknown): boolean {
   return Array.isArray(record(value)['todos']);
 }
 
+export function turnTokenUsage(
+  value: unknown,
+): Extract<Message, { role: 'assistant' }>['usage'] {
+  const usage = record(value);
+  const inputTokens = usage['inputTokens'];
+  const outputTokens = usage['outputTokens'];
+  const cachedTokens = usage['cachedReadTokens'];
+  if (typeof inputTokens !== 'number' || typeof outputTokens !== 'number')
+    return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    ...(typeof cachedTokens === 'number' ? { cachedTokens } : {}),
+  };
+}
+
 // Only these Turn-bearing types may settle a Turn boundary. Control-plane
 // re-broadcasts (runtime_*, stream_gap, cancelling) must never settle: a
 // stale-Turn runtime_failed landing mid-stream would otherwise split one
@@ -660,7 +676,10 @@ function appendManagedEvents(
       // the live one.
       (event.type === 'runtime_failed' && event.turnId === currentTurnId)
     ) {
-      if (event.type === 'completed' && textMessageIndex !== undefined) {
+      if (
+        (event.type === 'completed' || event.type === 'cancelled') &&
+        textMessageIndex !== undefined
+      ) {
         const currentText = messages[textMessageIndex]!;
         if (
           currentText.role === 'assistant' &&
@@ -669,6 +688,16 @@ function appendManagedEvents(
           // Snapshot text parts share the Item's creation time; the shared
           // transcript measures a settled Turn through its final assistant.
           ensureMutableMessage(textMessageIndex).timestamp = event.at;
+        }
+      }
+      const usage = turnTokenUsage(data['usage']);
+      if (usage) {
+        const turnPrefix = `managed:${event.sessionId}:${event.turnId}:`;
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const { id, role } = messages[index]!;
+          if (role !== 'assistant' || !id.startsWith(turnPrefix)) continue;
+          Object.assign(ensureMutableMessage(index), { usage });
+          break;
         }
       }
       // environment.failed is a non-fatal diagnostic and the Turn keeps
