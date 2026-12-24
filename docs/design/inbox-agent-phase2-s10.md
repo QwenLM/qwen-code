@@ -7,7 +7,7 @@
 ## Scope and boundaries
 
 - **Added modules**:
-  - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
+  - `packages/serve/src/inbox/policy-proposals.ts` + `policy-proposal-scope.ts` + `policy-proposals.test.ts` + `policy-proposals.lifecycle.test.ts`
   - `packages/serve/src/routes/inbox-agent-learning-proposals.ts` + `inbox-agent-learning-proposals.test.ts`
   - `docs/design/inbox-agent-phase2-s10.md` + `docs/design/inbox-agent-phase2-s10.zh-CN.md`
 - **Untouched modules**: `server.ts`, `daemon-agent.ts`, `case-store.ts`, `policy.ts`, `packages/settings/`, `packages/sdk-typescript/`, and `packages/web-shell/` remain unmodified to keep parallel Phase 2 slice boundaries disjoint.
@@ -43,7 +43,7 @@
 `assertDraftPolicyNoEscalation` is enforced both before persisting mined proposals and before accepting `draftPolicy` or `editedPolicy`, throwing `403` on any violation:
 
 1. **Workspace binding**: `draftPolicy` must pass `inboxAgentSettingsSchema` policy constraints, `draftPolicy.workspaceIds` must strictly equal `[proposal.workspaceId]`, and `proposal.workspaceId` must be both visible and in `currentSettings.workspaceIds`.
-2. **Mode ceiling**: `draftPolicy.mode` cannot exceed `currentSettings.mode`. Prior grants are checked separately for every event and `pr_attention` signal in the same workspace. Each scope needs coverage and every matching enabled rule must grant `automatic` and all proposed actions and playbooks; otherwise `draftPolicy.mode` is capped at `'assist'`. Signal-specific rules cannot authorize an unrestricted draft. For `tighten_policy`, `draftPolicy` can never raise `mode` or widen `allowedActions`, `allowedPlaybooks`, `eventKinds`, or `prSignals`.
+2. **Mode ceiling**: `draftPolicy.mode` cannot exceed `currentSettings.mode`. Prior grants are checked separately for every event and `pr_attention` signal in the same workspace. Each scope needs coverage and every matching enabled rule must grant `automatic` and all proposed actions and playbooks; otherwise `draftPolicy.mode` is capped at `'assist'`. Signal-specific rules cannot authorize an unrestricted draft. For `tighten_policy`, `draftPolicy` can never raise `mode` or widen `allowedActions`, `allowedPlaybooks`, `eventKinds`, or `prSignals`. Replacing or disabling a target also cannot drop its coverage where removing that rule would unlock a higher effective mode or additional actions or playbooks through the intersection with other enabled policies, or resolve an instruction conflict that previously prevented execution.
 3. **Production capability intersection**: `allowedActions` is restricted to `defer`, `escalate_human`, `dismiss_event`, and `archive_session`. Only if `session.allowCreate === true && session.useWorktree === false` may it also include `create_session`. `allowedPlaybooks` intersects Settings’ `INBOX_AGENT_PLAYBOOK_IDS` with S11’s simulated `diagnose_pr_readonly` identifier. The intersection is currently empty: all `dispatch_playbook` proposals are rejected, including those with empty playbook lists. Future dispatch requires explicit registration and selection of that read-only playbook. `resume_session`, `complete_case`, and all mutating/unsupported playbooks (`maintain_pr`, `investigate_pr_ci`, `address_pr_review`, `resolve_pr_conflict`, `post_merge_worktree_cleanup`, `retry_transient_error`, `summarize_sub_session`) are rejected.
 
 ## Atomic CAS adoption and one-click rollback

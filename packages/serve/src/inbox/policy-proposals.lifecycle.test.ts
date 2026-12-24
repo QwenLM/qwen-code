@@ -26,6 +26,7 @@ import {
 } from './episode-store.js';
 import { createInboxExperienceStore } from './experience-store.js';
 import {
+  assertDraftPolicyNoEscalation,
   createInboxPolicyProposalService,
   resolveInboxProposalsFilePath,
   type InboxProposalRationalePolisher,
@@ -46,6 +47,14 @@ const dismissTurn: EpisodeTemplate = {
   humanAction: 'accept',
   outcome: 'completed',
   summary: 'Dismiss turn',
+};
+const rejectCi: EpisodeTemplate = {
+  ...dismissTurn,
+  eventKind: 'pr_attention',
+  prSignals: ['failingCi'],
+  proposedAction: 'escalate_human',
+  humanAction: 'reject',
+  outcome: 'escalated',
 };
 const tempDirs: string[] = [];
 
@@ -325,27 +334,12 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       initialSettings: makeSettings({ policies: [original] }),
     });
 
-    h.addEpisodes(2, {
-      workspaceId: 'ws-a',
-      eventKind: 'pr_attention',
-      prSignals: ['failingCi'],
-      sessionOwnership: 'agent_private',
-      hadActiveWatch: false,
-      proposedAction: 'escalate_human',
-      policyIds: ['p-ci'],
-      humanAction: 'reject',
-      outcome: 'escalated',
-      summary: 'Reject CI',
-    });
+    h.addEpisodes(2, { ...rejectCi, policyIds: ['p-ci'] });
     h.addEpisodes(
       2,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'turn_errored',
-        prSignals: [],
-        sessionOwnership: 'developer',
-        hadActiveWatch: false,
-        policyIds: [],
         humanAction: 'redirect',
         outcome: 'escalated',
         summary: 'Redirect error',
@@ -437,15 +431,9 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         }),
       });
       h.addEpisodes(3, {
-        workspaceId: 'ws-a',
-        eventKind: 'pr_attention',
-        prSignals: ['failingCi'],
-        sessionOwnership: 'developer',
-        hadActiveWatch: false,
-        proposedAction: 'escalate_human',
+        ...rejectCi,
         policyIds: kind === 'create' ? [] : [original.id],
         humanAction: kind === 'create' ? 'accept' : 'reject',
-        outcome: 'escalated',
         summary: 'Escalation',
       });
       const [proposal] = (await h.service.mine()).created;
@@ -564,22 +552,48 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
         policies: [makePolicy({ id: 'p-higher' })],
       }),
     });
-    h.addEpisodes(2, {
-      workspaceId: 'ws-a',
-      eventKind: 'pr_attention',
-      prSignals: ['failingCi'],
-      sessionOwnership: 'agent_private',
-      hadActiveWatch: false,
-      proposedAction: 'escalate_human',
-      policyIds: ['p-higher'],
-      humanAction: 'reject',
-      outcome: 'escalated',
-      summary: 'Reject higher mode policy',
-    });
+    h.addEpisodes(2, { ...rejectCi, policyIds: ['p-higher'] });
 
     const mined = await h.service.mine({ workspaceIds: ['ws-a'] });
     expect(mined.created).toHaveLength(1);
     expect(mined.created[0]!.kind).toBe('tighten_policy');
     expect(mined.created[0]!.draftPolicy?.mode).toBe('observe');
+  });
+  it('rejects narrowing coverage that unlocks broader access through other policies', () => {
+    const automatic = makePolicy({
+      id: 'p-auto',
+      prSignals: ['failingCi'],
+      mode: 'automatic',
+      allowedActions: ['create_session', 'escalate_human'],
+    });
+    const target = makePolicy({
+      id: 'p-assist',
+      prSignals: ['failingCi', 'conflict'],
+      allowedActions: ['escalate_human'],
+    });
+    const settings = makeSettings({
+      mode: 'automatic',
+      session: {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        allowCreate: true,
+        useWorktree: false,
+      },
+      policies: [automatic, target],
+    });
+    for (const draftPolicy of [
+      { ...target, prSignals: ['conflict'] },
+      { ...target, enabled: false },
+    ] as InboxAgentPolicy[]) {
+      expect(() =>
+        assertDraftPolicyNoEscalation({
+          kind: 'tighten_policy',
+          workspaceId: 'ws-a',
+          draftPolicy,
+          currentSettings: settings,
+          isWorkspaceVisible: () => true,
+          targetPolicy: target,
+        }),
+      ).toThrowError(expect.objectContaining({ status: 403 }));
+    }
   });
 });

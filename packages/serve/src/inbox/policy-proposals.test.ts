@@ -261,6 +261,11 @@ describe('resolveInboxProposalsFilePath & private 0600 storage security', () => 
         expect.objectContaining({ status: 503 }),
       );
     }
+    const snoozed = { ...proposal, status: 'snoozed' };
+    writeFileSync(h.file, JSON.stringify({ version: 1, proposals: [snoozed] }));
+    expect(() => h.makeService()).toThrowError(
+      expect.objectContaining({ status: 503 }),
+    );
   });
 
   it('fails closed with 503 on symlink, hardlink, permissive mode, empty, or corrupt store', () => {
@@ -376,11 +381,10 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     });
 
     h.addEpisodes(2, {
-      workspaceId: 'ws-a',
+      ...dismissTurn,
       eventKind: 'pr_attention',
       prSignals: ['failingCi'],
       sessionOwnership: 'agent_private',
-      hadActiveWatch: false,
       proposedAction: 'escalate_human',
       policyIds: ['p-multi-sig'],
       humanAction: 'reject',
@@ -390,11 +394,10 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     h.addEpisodes(
       6,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'pr_attention',
         prSignals: ['failingCi'],
         sessionOwnership: 'agent_private',
-        hadActiveWatch: false,
         proposedAction: 'defer',
         policyIds: ['p-multi-sig'],
         humanAction: 'accept',
@@ -406,11 +409,10 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     h.addEpisodes(
       2,
       {
-        workspaceId: 'ws-a',
+        ...dismissTurn,
         eventKind: 'pr_attention',
         prSignals: ['changesRequested'],
         sessionOwnership: 'none',
-        hadActiveWatch: false,
         proposedAction: 'create_session',
         policyIds: ['p-multi-act'],
         humanAction: 'reject',
@@ -422,12 +424,7 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     h.addEpisodes(
       2,
       {
-        workspaceId: 'ws-a',
-        eventKind: 'turn_completed',
-        prSignals: [],
-        sessionOwnership: 'developer',
-        hadActiveWatch: false,
-        proposedAction: 'dismiss_event',
+        ...dismissTurn,
         policyIds: ['p-auto'],
         humanAction: 'undo',
         outcome: 'reverted',
@@ -561,7 +558,7 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
         );
       }
       if (input.kind === 'update_policy') throw new Error('model offline');
-      return 'Polished\nrationale Bearer supersecrettoken12345 \u0007';
+      return 'Polished\nrationale Bearer supersecrettoken12345 \u0007\u202E';
     });
 
     const h = createHarness({
@@ -682,7 +679,7 @@ describe('mine(): fail-closed, correction priority, positive patterns, replay, p
     expect(createProp.rationale).toContain('Polished rationale');
     expect(createProp.rationale).toContain('[REDACTED]');
     expect(createProp.rationale).not.toContain('supersecrettoken');
-    expect(createProp.rationale).not.toMatch(/\p{Cc}/u);
+    expect(createProp.rationale).not.toMatch(/[\p{Cc}\p{Cf}]/u);
 
     const updateProp = mined.created.find((p) => p.kind === 'update_policy')!;
     expect(updateProp.targetPolicyId).toBe('p-obs-ci');
@@ -765,14 +762,11 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
       initialSettings: makeSettings({ mode: 'automatic', policies: [grant] }),
     });
     h.addEpisodes(3, {
-      workspaceId: 'ws-a',
+      ...dismissTurn,
       eventKind: 'pr_attention',
       prSignals: ['conflict'],
-      sessionOwnership: 'developer',
-      hadActiveWatch: false,
       proposedAction: 'escalate_human',
       proposedMode: 'automatic',
-      humanAction: 'accept',
       outcome: 'escalated',
       summary: 'Escalate conflict',
     });
