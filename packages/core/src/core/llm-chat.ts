@@ -254,6 +254,7 @@ import {
   isFlushedToolCallPark,
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
+  isRetryableUpstreamModelOutputError,
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
@@ -661,13 +662,14 @@ export interface LlmPreparedRequest {
   promptTokensForClamp: number;
   allowPersistentRetry?: boolean;
 }
-export type LlmPreparedRequestCallback = ((
+/**
+ * `prepared` borrows the live conversation. Read or serialize it before the
+ * callback settles; do not mutate or retain it.
+ */
+export type LlmPreparedRequestCallback = (
   prepared: LlmPreparedRequest,
   captureUnsupported?: boolean,
-) => Promise<void>) & {
-  /** Over-budget requests are borrowed views and must not be retained. */
-  maxSnapshotBytes?: number;
-};
+) => Promise<void>;
 
 export class LlmRequestPreparationError extends Error {
   constructor(cause: unknown) {
@@ -3851,15 +3853,15 @@ export class LlmChat {
         // overflow recovery below is the documented safety net when this
         // under-count causes hard-rescue to miss.
         // `historyWalk` is the projection a count-less estimate walks; the
-        // effective count and its baseline pass one projection so a cold
-        // estimate copies the history once.
+        // effective count and its baseline share one projection, so a cold
+        // estimate builds it once.
         const estimatePendingPrompt = (
           pending: Content,
           conservative = false,
           withPendingContent = true,
           historyWalk: Content[] = this.lastPromptTokenCount > 0
             ? []
-            : this.getHistoryShallow(true),
+            : extractCuratedHistory(this.curatedBaseHistory()),
         ): number => {
           const visiblePendingContent = this.pendingContentAsSent(
             pending,
@@ -4168,7 +4170,9 @@ export class LlmChat {
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop') stalledError = stall.error;
         const pendingEstimateWalk =
-          this.lastPromptTokenCount > 0 ? [] : this.getHistoryShallow(true);
+          this.lastPromptTokenCount > 0
+            ? []
+            : extractCuratedHistory(this.curatedBaseHistory());
         const effectiveTokens = estimatePendingPrompt(
           userContent,
           false,
@@ -5141,7 +5145,9 @@ export class LlmChat {
             // verdict it had before this branch existed.
             const isContinuableStreamCut =
               isRetryableStreamTransportError(classification) ||
-              (isRetryableStatuslessUpstreamError(classification) &&
+              ((isRetryableStatuslessUpstreamError(classification) ||
+                (streamEstablished &&
+                  isRetryableUpstreamModelOutputError(classification))) &&
                 !contextOverflow.isExceeded &&
                 !requestPayloadOverflow.isTooLarge &&
                 !repetitiveToolCalls.isRepetitiveToolCalls);
@@ -6664,13 +6670,8 @@ export class LlmChat {
           promptTokensForClamp,
           allowPersistentRetry: overrides?.allowPersistentRetry ?? !overrides,
         };
-        const overBudget =
-          onPreparedRequest.maxSnapshotBytes !== undefined &&
-          (onPreparedRequest.maxSnapshotBytes <= 0 ||
-            Buffer.byteLength(JSON.stringify(prepared)) >
-              onPreparedRequest.maxSnapshotBytes);
         await onPreparedRequest(
-          overBudget ? prepared : structuredClone(prepared),
+          prepared,
           !!stalledError ||
             continuationInFlight ||
             transportContinuationPrefix !== undefined ||
@@ -6990,6 +6991,15 @@ export class LlmChat {
    */
   peekLastHistoryEntry(): Content | undefined {
     return this.history.at(-1);
+  }
+
+  /**
+   * Returns the raw history itself for read-only scans on hot per-send paths.
+   * Callers must finish with it synchronously: they must not mutate it, or
+   * keep it across an await.
+   */
+  peekHistory(): readonly Content[] {
+    return this.history;
   }
 
   /**

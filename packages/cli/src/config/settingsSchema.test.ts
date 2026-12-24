@@ -28,13 +28,13 @@ import {
   type SettingsSchema,
 } from './settingsSchema.js';
 import { DAEMON_APPROVAL_MODES } from '@qwen-code/sdk/daemon';
-import { advertisedMaxSessions } from '../serve/server/serve-features.js';
+import { advertisedMaxSessions } from '@qwen-code/serve/server/serve-features.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import {
   MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER,
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_TRACKED_SPAWNED_SESSIONS,
-} from '../serve/create-sub-session.js';
+} from '@qwen-code/serve/create-sub-session.js';
 
 describe('SettingsSchema', () => {
   it('bounds dialog numeric settings that previously lacked schema limits', () => {
@@ -904,6 +904,17 @@ describe('SettingsSchema', () => {
         type: 'boolean',
         default: false,
         requiresRestart: false,
+        showInDialog: true,
+      });
+    });
+
+    it('keeps Goal Stages Workflow opt-in and restart-scoped', () => {
+      expect(
+        getSettingsSchema().experimental.properties.goalStages,
+      ).toMatchObject({
+        type: 'boolean',
+        default: false,
+        requiresRestart: true,
         showInDialog: true,
       });
     });

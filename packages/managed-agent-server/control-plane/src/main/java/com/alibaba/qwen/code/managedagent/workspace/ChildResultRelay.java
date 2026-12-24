@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.PendingChild;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
+import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -19,6 +20,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.annotation.PreDestroy;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,9 +28,11 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -36,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Supplier;
 
 /**
@@ -65,6 +70,7 @@ public class ChildResultRelay {
             ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES;
     /** Bounded retries before a fact is declared unknown, never guessed. */
     private static final int MAX_ATTEMPTS = 64;
+    /** A claim's life between renewals; a running step renews it every third of it. */
     private static final long LEASE_MS = 30_000;
     /** The watch gap for a Turn that keeps running — a wait, not a failure. */
     private static final long HEARTBEAT_MS = 5_000;
@@ -91,8 +97,12 @@ public class ChildResultRelay {
     private final ObjectMapper mapper;
     private final ChildLifecycleAdmissions childCloses;
     private final ChildWorkspaceService childWorkspaces;
+    private final ThreadPoolExecutor executor;
     private final Supplier<Long> clock;
+    private final long renewMillis;
     private final String owner = "child-relay-" + UUID.randomUUID();
+    private final LeaseRenewalRunner runner =
+            new LeaseRenewalRunner(owner, "child-relay-renewal");
     private volatile ManagedAgentSettings settings;
 
     @Autowired(required = false)
@@ -106,9 +116,11 @@ public class ChildResultRelay {
             ObjectProvider<RuntimeBrokerOperations> broker,
             HarnessConnector harness, @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
-            ChildWorkspaceService childWorkspaces) {
+            ChildWorkspaceService childWorkspaces,
+            @Qualifier("childRelayExecutor") ThreadPoolTaskExecutor pool) {
         this(relayStore, sessions, broker, harness, mapper, childCloses,
-                childWorkspaces, System::currentTimeMillis);
+                childWorkspaces, pool.getThreadPoolExecutor(),
+                System::currentTimeMillis, LEASE_MS / 3);
     }
 
     ChildResultRelay(ChildResultRelayStore relayStore,
@@ -117,7 +129,8 @@ public class ChildResultRelay {
             HarnessConnector harness, ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
             ChildWorkspaceService childWorkspaces,
-            Supplier<Long> clock) {
+            ThreadPoolExecutor executor, Supplier<Long> clock,
+            long renewMillis) {
         this.relayStore = relayStore;
         this.sessions = sessions;
         this.broker = broker.getIfAvailable();
@@ -125,12 +138,21 @@ public class ChildResultRelay {
         this.mapper = mapper;
         this.childCloses = childCloses;
         this.childWorkspaces = childWorkspaces;
+        this.executor = executor;
         this.clock = clock;
+        this.renewMillis = renewMillis;
     }
 
-    // Its own one-thread scheduler: the default taskScheduler also ticks
-    // every sibling recovery, and this scan's page of sequential harness
-    // calls would otherwise stall all of theirs behind one slow Session.
+    @PreDestroy
+    void stopRenewals() {
+        runner.close();
+    }
+
+    // Its own one-thread scheduler, apart from the default one that ticks
+    // every sibling recovery. The scan only hands its page to the pool, one
+    // task per parent, and never waits for it: one slow Session then holds
+    // its own parent's rows alone. See
+    // docs/design/2026-12-23-managed-relay-parallel-processing.md.
     @Scheduled(scheduler = "childRelayScheduler", fixedDelayString =
             "${qwen.managed-agent.child-relay.scan-delay:2s}")
     public void scan() {
@@ -143,16 +165,32 @@ public class ChildResultRelay {
                 && !current.admitsExternalPackageChildAgents()) {
             return;
         }
+        // Parents of the last page still wait for a thread: a new page would
+        // only pile up behind them.
+        if (!executor.getQueue().isEmpty()) {
+            return;
+        }
+        Map<String, List<PendingChild>> parents = new LinkedHashMap<>();
         for (PendingChild pending : relayStore
                 .findPendingChildren(owner, SCAN_LIMIT)) {
-            try {
-                work(pending);
-            } catch (RuntimeException error) {
-                LOG.warn("child result relay failed tenant={} parent={}"
-                        + " run={} failure={}", pending.tenantId(),
-                        pending.parentSessionId(), pending.childRunId(),
-                        error.getMessage(), error);
-            }
+            parents.computeIfAbsent(pending.tenantId() + '\n'
+                    + pending.parentSessionId(), key -> new ArrayList<>())
+                    .add(pending);
+        }
+        // Once per parent: this worker may claim its own live rows again, so
+        // the claim alone does not keep a running row from starting twice.
+        parents.forEach((parent, page) -> runner.dispatchOnce(executor,
+                parent, () -> page.forEach(this::relay)));
+    }
+
+    private void relay(PendingChild pending) {
+        try {
+            work(pending);
+        } catch (RuntimeException error) {
+            LOG.warn("child result relay failed tenant={} parent={}"
+                    + " run={} failure={}", pending.tenantId(),
+                    pending.parentSessionId(), pending.childRunId(),
+                    error.getMessage(), error);
         }
     }
 
@@ -184,10 +222,23 @@ public class ChildResultRelay {
                 pending.parentSessionId(), pending.childRunId(),
                 ManagedAgentService.childCreationKey(
                         pending.parentSessionId(), pending.childRunId()),
-                owner, now + LEASE_MS, now);
-        if (row == null || row.nextRetryAt() > now) {
+                owner, LEASE_MS, now);
+        if (row == null) {
             return;
         }
+        // One step can outlast the claim: a Session load alone takes minutes.
+        var renewal = runner.startFixedDelay(Duration.ofMillis(LEASE_MS),
+                renewMillis, () -> relayStore.renew(row, owner, LEASE_MS),
+                error -> LOG.warn("child result relay claim renewal failed"
+                        + " tenant={} parent={} run={}", row.tenantId(),
+                        row.parentSessionId(), row.childRunId(), error));
+        try (renewal) {
+            step(pending, row, parentStatus, now);
+        }
+    }
+
+    private void step(PendingChild pending, RelayRow row, String parentStatus,
+            long now) {
         // Retirement authorization never reads the discovery page's own
         // captured delivery — another worker can have settled the record
         // between the page and this claim, and a verdict on the stale
@@ -221,11 +272,11 @@ public class ChildResultRelay {
             if (child != null
                     && childSessionNeedsClose(row.tenantId(), child)) {
                 relayStore.advance(row, owner, "close_debt", child,
-                        now + HEARTBEAT_MS,
+                        HEARTBEAT_MS,
                         "close debt retained at parent "
                                 + (parentStatus == null ? "gone"
                                         : parentStatus),
-                        now + LEASE_MS, now);
+                        LEASE_MS, now);
                 return;
             }
             relayStore.classify(row, owner, "orphaned",
@@ -251,9 +302,9 @@ public class ChildResultRelay {
             if (child != null
                     && childSessionNeedsClose(row.tenantId(), child)) {
                 relayStore.advance(row, owner, "close_debt", child,
-                        now + HEARTBEAT_MS,
+                        HEARTBEAT_MS,
                         "close debt retained over a settled record",
-                        now + LEASE_MS, now);
+                        LEASE_MS, now);
                 return;
             }
             relayStore.classify(row, owner, "unknown",
@@ -422,8 +473,7 @@ public class ChildResultRelay {
             if (stopFailure != null) {
                 throw stopFailure;
             }
-            relayStore.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            relayStore.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
             return true;
         }
         // A child the lineage names but the row never bound — its creation
@@ -433,7 +483,7 @@ public class ChildResultRelay {
         // stop stays committed; a later pass settles it bound.
         if (row.childSessionId() == null) {
             relayStore.advance(row, owner, "binding", child, 0, null,
-                    now + LEASE_MS, now);
+                    LEASE_MS, now);
             return true;
         }
         // The child's work was cancelled before any result. The settling revision
@@ -574,7 +624,7 @@ public class ChildResultRelay {
                     "child result relay cannot create kind " + kind);
         }
         relayStore.advance(row, owner, "binding", admission.sessionId(), 0,
-                null, now + LEASE_MS, now);
+                null, LEASE_MS, now);
     }
 
     /**
@@ -727,8 +777,8 @@ public class ChildResultRelay {
                 return false;
             }
             case ChildWorkspaceStore.PREPARING -> {
-                relayStore.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                relayStore.scheduleRetry(row, owner, HEARTBEAT_MS,
+                        LEASE_MS, now);
                 return false;
             }
             default -> {
@@ -852,7 +902,7 @@ public class ChildResultRelay {
             LOG.debug(waiting, row.tenantId(), row.parentSessionId(),
                     row.childRunId(), wait);
         }
-        relayStore.scheduleRetry(row, owner, now + wait, now + LEASE_MS, now);
+        relayStore.scheduleRetry(row, owner, wait, LEASE_MS, now);
     }
 
     /**
@@ -889,7 +939,7 @@ public class ChildResultRelay {
     private void bind(RelayRow row, long now) {
         if (row.childSessionId() == null) {
             relayStore.advance(row, owner, "creating", null, 0,
-                    "creation answer lost", now + LEASE_MS, now);
+                    "creation answer lost", LEASE_MS, now);
             return;
         }
         ChildDispatchEvidence evidence = dispatchEvidence(row, row.childSessionId(), false);
@@ -940,13 +990,13 @@ public class ChildResultRelay {
         harness.runChildOperation(row.tenantId(), row.parentSessionId(),
                 attach);
         relayStore.advance(row, owner, "watching", row.childSessionId(), 0,
-                null, now + LEASE_MS, now);
+                null, LEASE_MS, now);
     }
 
     private void watch(RelayRow row, PendingChild pending, long now) {
         if (row.childSessionId() == null) {
             relayStore.advance(row, owner, "creating", null, 0,
-                    "creation answer lost", now + LEASE_MS, now);
+                    "creation answer lost", LEASE_MS, now);
             return;
         }
         ChildResultRelayStore.TurnLine turn = ChildDispatchEvidence.originalTurn(relayStore, row, row.childSessionId());
@@ -989,8 +1039,8 @@ public class ChildResultRelay {
             ChildResultRelayStore.JournalTurns journal = journalTurns(row);
             if (journal != null && journal.pendingMessageInputs() > 0) {
                 if (now - journal.lastActivityAt() < MESSAGE_TURN_WAIT_MS) {
-                    relayStore.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                            now + LEASE_MS, now);
+                    relayStore.scheduleRetry(row, owner, HEARTBEAT_MS,
+                            LEASE_MS, now);
                     return;
                 }
                 // The wait ran out with a message the child never answered:
@@ -1016,8 +1066,8 @@ public class ChildResultRelay {
                     input -> journal == null
                             || !journal.messageInputs().contains(input));
             if (edge.undelivered() > 0 || unseen) {
-                relayStore.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                        now + LEASE_MS, now);
+                relayStore.scheduleRetry(row, owner, HEARTBEAT_MS,
+                        LEASE_MS, now);
                 return;
             }
             messageCount = edge.toChild();
@@ -1030,8 +1080,7 @@ public class ChildResultRelay {
                 throw error;
             }
             // A message opened after the reads above: watch again.
-            relayStore.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            relayStore.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
         }
     }
 
@@ -1092,8 +1141,7 @@ public class ChildResultRelay {
             // scan gap instead of eating the attempt budget — the lifetime
             // cap measures failures, never a child's own runtime.
             default -> relayStore.scheduleRetry(row, owner,
-                    now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+                    HEARTBEAT_MS, LEASE_MS, now);
         }
     }
 
@@ -1284,7 +1332,7 @@ public class ChildResultRelay {
         harness.runChildOperation(row.tenantId(), row.parentSessionId(),
                 accept);
         relayStore.advance(row, owner, "delivering", row.childSessionId(), 0,
-                null, now + LEASE_MS, now);
+                null, LEASE_MS, now);
     }
 
     /**
@@ -1365,8 +1413,7 @@ public class ChildResultRelay {
             // H4d-b: a message the child sent after the settlement's reads
             // (a later wake turn) still leaves before its Session closes;
             // the message relay's give-up bounds the wait.
-            relayStore.scheduleRetry(row, owner, now + HEARTBEAT_MS,
-                    now + LEASE_MS, now);
+            relayStore.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
             return;
         }
         Map<String, Object> accepted = new LinkedHashMap<>();
@@ -1409,8 +1456,7 @@ public class ChildResultRelay {
                     row.parentSessionId(), child, row.childRunId());
         } catch (RuntimeException error) {
             relayStore.advance(row, owner, row.state(), child,
-                    0, "child close admission faltered",
-                    now + LEASE_MS, now);
+                    0, "child close admission faltered", LEASE_MS, now);
             LOG.warn("child result relay's close admission for a done child"
                             + " faltered tenant={} parent={} run={} child={}"
                             + " — owed, retried on the ledger row; failure={}",
@@ -1438,9 +1484,9 @@ public class ChildResultRelay {
             return;
         }
         relayStore.retainCloseDebt(row, owner, classification, child,
-                now + HEARTBEAT_MS,
+                HEARTBEAT_MS,
                 "close debt retained: host cannot close a Workspace Session",
-                now + LEASE_MS, now);
+                LEASE_MS, now);
     }
 
     /** A retained close debt owes exactly one verb: admit the durable
@@ -1455,8 +1501,8 @@ public class ChildResultRelay {
             return;
         }
         if (!childCloses.closeSupported()) {
-            relayStore.scheduleRetry(row, owner, now + CLOSE_DEBT_IDLE_MS,
-                    now + LEASE_MS, now);
+            relayStore.scheduleRetry(row, owner, CLOSE_DEBT_IDLE_MS,
+                    LEASE_MS, now);
             return;
         }
         // A debt whose child no longer stands is discharged by fact, not
@@ -1472,8 +1518,7 @@ public class ChildResultRelay {
                     row.childRunId());
         } catch (RuntimeException error) {
             relayStore.advance(row, owner, "close_debt", row.childSessionId(),
-                    0, "child close admission faltered", now + LEASE_MS,
-                    now);
+                    0, "child close admission faltered", LEASE_MS, now);
             LOG.warn("child result relay's close-debt discharge faltered"
                             + " tenant={} parent={} run={} child={} — owed,"
                             + " retried on the ledger row; failure={}",
@@ -1485,6 +1530,12 @@ public class ChildResultRelay {
     }
 
     private void defer(RelayRow row, RuntimeException error, long now) {
+        if (error instanceof HarnessHttpFailure http
+                && "hosted_session_open_busy".equals(http.getErrorCode())) {
+            // The Harness is out of cold-open slots: a wait, not an attempt.
+            relayStore.scheduleRetry(row, owner, HEARTBEAT_MS, LEASE_MS, now);
+            return;
+        }
         if (row.attempts() + 1 >= MAX_ATTEMPTS
                 && !"close_debt".equals(row.state())) {
             // The close and the parent settlement outlive the bounded
@@ -1496,8 +1547,7 @@ public class ChildResultRelay {
         }
         long delay = Math.min(300_000L,
                 1_000L * (1L << Math.min(row.attempts(), 8)));
-        relayStore.defer(row, owner, now + delay, error.getMessage(),
-                now + LEASE_MS, now);
+        relayStore.defer(row, owner, delay, error.getMessage(), LEASE_MS, now);
     }
 
     /**
@@ -1589,9 +1639,9 @@ public class ChildResultRelay {
                     row.parentSessionId(), row.childRunId(),
                     settlementError.getMessage(), settlementError);
             relayStore.defer(row, owner,
-                    now + Math.min(300_000L,
+                    Math.min(300_000L,
                             1_000L * (1L << Math.min(row.attempts(), 8))),
-                    settlementError.getMessage(), now + LEASE_MS, now);
+                    settlementError.getMessage(), LEASE_MS, now);
             return;
         }
         finishOrRetainDebt(row, resolvedChild, closed, "unknown",

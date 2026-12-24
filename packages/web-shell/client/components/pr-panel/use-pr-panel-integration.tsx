@@ -119,7 +119,6 @@ export interface UsePrPanelIntegrationOptions<
 > {
   managedMode: boolean;
   activeWorkspaceCwd: string | undefined;
-  activeSessionId: string | undefined;
   features?: readonly string[] | undefined;
   resolveWorkspaceId?: (workspaceCwd: string) => string | undefined;
   artifactPanelOpenRef: { current: boolean };
@@ -141,7 +140,6 @@ export function usePrPanelIntegration<
 >({
   managedMode,
   activeWorkspaceCwd,
-  activeSessionId,
   features: featuresOverride,
   resolveWorkspaceId: resolveWorkspaceIdOverride,
   artifactPanelOpenRef,
@@ -168,8 +166,6 @@ export function usePrPanelIntegration<
   capabilitiesRef.current = capabilities;
   const activeWorkspaceCwdRef = useRef(activeWorkspaceCwd);
   activeWorkspaceCwdRef.current = activeWorkspaceCwd;
-  const activeSessionIdRef = useRef(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
   const resolveWorkspaceIdOverrideRef = useRef(resolveWorkspaceIdOverride);
   resolveWorkspaceIdOverrideRef.current = resolveWorkspaceIdOverride;
   const getDefaultPanelWidthRef = useRef(getDefaultPanelWidth);
@@ -195,11 +191,6 @@ export function usePrPanelIntegration<
           (entry) => entry.cwd === workspaceCwd,
         )?.id;
       const id = makePrTabId(request.prNumber, request.repo);
-      const gitSessionId =
-        request.gitSessionId ??
-        (workspaceCwd === activeWorkspaceCwdRef.current
-          ? activeSessionIdRef.current
-          : undefined);
 
       setArtifactPanelTabs((tabs) => {
         const existing = tabs.find(
@@ -229,16 +220,6 @@ export function usePrPanelIntegration<
               : {}),
           ...(request.fragment ? { initialFragment: request.fragment } : {}),
           navigationSeq: (existing?.navigationSeq ?? 0) + 1,
-          ...(request.gitCwd
-            ? { gitCwd: request.gitCwd }
-            : existing?.gitCwd
-              ? { gitCwd: existing.gitCwd }
-              : {}),
-          ...(gitSessionId
-            ? { gitSessionId }
-            : existing?.gitSessionId
-              ? { gitSessionId: existing.gitSessionId }
-              : {}),
         };
         return upsertPrTab(tabs, nextTab as unknown as TTab);
       });

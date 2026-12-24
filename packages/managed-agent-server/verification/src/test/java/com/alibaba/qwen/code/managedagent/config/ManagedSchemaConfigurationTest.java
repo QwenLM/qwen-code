@@ -41,12 +41,14 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         ManagedSchema.initialize(source);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(11);
         assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
         assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session"))
                 .isEqualTo(session)
                 .containsEntry("model_id", null)
                 .containsEntry("model_revision", 0L)
+                .containsEntry("reasoning_effort", null)
+                .containsEntry("is_model_config_reasoning", 0)
                 .containsEntry("selected_approval_mode", null)
                 .containsEntry("approval_revision", 0L)
                 .containsEntry("harness_instance_id", null)
@@ -56,7 +58,7 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7");
+                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11");
     }
 
     @Test
@@ -72,8 +74,8 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         strategy.migrate(flyway);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("7");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(7);
+                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("11");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(11);
         assertThat(sessionListColumns(source)).containsExactly("tenant_id", "gmt_create", "session_id");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isEqualTo(1);
     }
@@ -194,7 +196,7 @@ class ManagedSchemaConfigurationTest {
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flywayLatest);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(11);
         String expected = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
                 "external-storage-alias-path/1", "/aliases/legacy-v2");
         assertThat(jdbc.queryForObject(

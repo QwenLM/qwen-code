@@ -11,6 +11,7 @@ import { OAuthSessionCard, type OAuthSessionItem } from './OAuthSessionCard';
 import {
   OAUTH_SESSION_MESSAGES_AR,
   OAUTH_SESSION_MESSAGES_EN,
+  OAUTH_SESSION_MESSAGES_JA,
   OAUTH_SESSION_MESSAGES_RU,
   OAUTH_SESSION_MESSAGES_ZH,
   OAUTH_SESSION_MESSAGES_ZH_TW,
@@ -125,6 +126,7 @@ describe('OAuthSessionCard', () => {
       OAUTH_SESSION_MESSAGES_ZH_TW,
       OAUTH_SESSION_MESSAGES_RU,
       OAUTH_SESSION_MESSAGES_AR,
+      OAUTH_SESSION_MESSAGES_JA,
     ]) {
       expect(Object.keys(messages).sort()).toEqual(
         [...OAUTH_SESSION_KEYS].sort(),
@@ -135,6 +137,7 @@ describe('OAuthSessionCard', () => {
     expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_ZH_TW).toEqual({});
     expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_RU).toEqual({});
     expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_AR).toEqual({});
+    expect(oauthSessionStub.OAUTH_SESSION_MESSAGES_JA).toEqual({});
   });
 
   it('renders nothing when the daemon returns 404 or enabled:false for OAuth sessions', async () => {
