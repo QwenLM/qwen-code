@@ -16,7 +16,10 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { CronScheduler } from '@qwen-code/qwen-code-core/services/cronScheduler.js';
-import { updateCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import {
+  getCronFilePath,
+  updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import { CronDeleteTool } from '@qwen-code/qwen-code-core/tools/cron-delete.js';
 import { removeTasksForSessions } from '../scheduled-task-session-lifecycle.js';
 import type {
@@ -1661,6 +1664,94 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     expect(getA.status).toBe(404);
   });
 
+  it('preserves recoverable webhook state when task or config file is temporarily missing', async () => {
+    const { app } = buildApp();
+    const created = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Missing file recovery',
+      cron: '0 9 * * *',
+      prompt: 'Recoverable webhook prompt.',
+      recurring: true,
+      sessionMode: 'persistent',
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const put = await request(app)
+      .put(`/scheduled-tasks/${id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true, authMode: 'bearer' });
+    expect(put.status).toBe(200);
+    await Storage.runWithResolvedRuntimeBaseDir(primaryRuntimeDir, () =>
+      appendScheduledTaskWebhookDelivery(
+        primaryWorkspace,
+        id,
+        created.body.sessionId as string,
+        createWebhookDeliveryRecord({
+          eventType: 'push',
+          matched: true,
+          status: 'triggered',
+          payloadPreview: '{}',
+        }),
+      ),
+    );
+    const cronPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getCronFilePath(primaryWorkspace),
+    );
+    const webhookPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhooksFilePath(primaryWorkspace),
+    );
+    const deliveriesPath = Storage.runWithResolvedRuntimeBaseDir(
+      primaryRuntimeDir,
+      () => getScheduledTaskWebhookDeliveriesFilePath(primaryWorkspace),
+    );
+
+    const tasksBackup = `${cronPath}.bak`;
+    await fsp.rename(cronPath, tasksBackup);
+    const listMissingTasks = await request(app)
+      .get('/scheduled-tasks')
+      .set(AUTH);
+    expect(listMissingTasks.status).toBe(200);
+    expect(listMissingTasks.body.tasks).toEqual([]);
+    await fsp.rename(tasksBackup, cronPath);
+    const configAfterTasksRestore = await request(app)
+      .get(`/scheduled-tasks/${id}/webhook`)
+      .set(AUTH);
+    expect(configAfterTasksRestore.status).toBe(200);
+    expect(configAfterTasksRestore.body.webhook.lastDeliveryAt).not.toBeNull();
+
+    const webhookBackup = `${webhookPath}.bak`;
+    await fsp.rename(webhookPath, webhookBackup);
+    const listMissingConfig = await request(app)
+      .get('/scheduled-tasks')
+      .set(AUTH);
+    expect(listMissingConfig.status).toBe(200);
+    await fsp.rename(webhookBackup, webhookPath);
+    const deliveriesAfterConfigRestore = await request(app)
+      .get(`/scheduled-tasks/${id}/webhook/deliveries`)
+      .set(AUTH);
+    expect(deliveriesAfterConfigRestore.status).toBe(200);
+    expect(deliveriesAfterConfigRestore.body.total).toBe(1);
+    const configAfterConfigRestore = await request(app)
+      .get(`/scheduled-tasks/${id}/webhook`)
+      .set(AUTH);
+    expect(configAfterConfigRestore.status).toBe(200);
+    expect(configAfterConfigRestore.body.webhook.lastDeliveryAt).not.toBeNull();
+
+    // Control: an existing empty task file still cleans orphaned webhook data.
+    await fsp.writeFile(cronPath, '[]', 'utf8');
+    const listEmptyTasks = await request(app).get('/scheduled-tasks').set(AUTH);
+    expect(listEmptyTasks.status).toBe(200);
+    const configAfterEmpty = JSON.parse(
+      await fsp.readFile(webhookPath, 'utf8'),
+    ) as { webhooks: unknown[] };
+    expect(configAfterEmpty.webhooks).toEqual([]);
+    const deliveriesAfterEmpty = JSON.parse(
+      await fsp.readFile(deliveriesPath, 'utf8'),
+    ) as { byTask: Record<string, unknown> };
+    expect(Object.keys(deliveriesAfterEmpty.byTask)).toEqual([]);
+  });
+
   it('serializes task deletion against concurrent webhook creation without leaving orphan records', async () => {
     const { app } = buildApp();
     const webhookPath = Storage.runWithResolvedRuntimeBaseDir(
@@ -1688,7 +1779,8 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
           .send({ enabled: true, authMode: 'bearer' }),
       ]);
       expect(deleteRes.status).toBe(200);
-      expect([200, 404]).toContain(putRes.status);
+      expect(putRes.status).toBe(404);
+      expect(putRes.body.code).toBe('task_not_found');
       const config = await fsp.readFile(webhookPath, 'utf8').then(
         (raw) => JSON.parse(raw) as { webhooks: Array<{ taskId: string }> },
         () => ({ webhooks: [] as Array<{ taskId: string }> }),

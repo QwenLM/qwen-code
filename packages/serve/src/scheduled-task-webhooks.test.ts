@@ -319,15 +319,57 @@ describe('scheduled-task-webhooks core utilities', () => {
       {
         url: 'https://alice:url-s3cret@example.com/hook',
         link: 'https://ghp_url-token@github.com/org/repo.git',
+        emptyUser: 'redis://:f11-redis-secret@cache:6379/0',
         plain: 'https://example.com:8443/hook',
       },
       '',
     );
     expect(urlPreview).not.toContain('url-s3cret');
     expect(urlPreview).not.toContain('ghp_url-token');
+    expect(urlPreview).not.toContain('f11-redis-secret');
     expect(urlPreview).toContain('https://alice:[REDACTED]@example.com/hook');
     expect(urlPreview).toContain('https://[REDACTED]@github.com/org/repo.git');
+    expect(urlPreview).toContain('redis://:[REDACTED]@cache:6379/0');
     expect(urlPreview).toContain('https://example.com:8443/hook');
+    const emptyUserRawPreview = redactAndTruncatePayloadPreview(
+      undefined,
+      'https://:f11-raw-secret@host.example/x',
+    );
+    expect(emptyUserRawPreview).not.toContain('f11-raw-secret');
+    expect(emptyUserRawPreview).toContain('https://:[REDACTED]@host.example/x');
+
+    for (const [input, secret] of [
+      [
+        'Authorization: Bearer f9-lf\n  response="f9-multiline-secret-lf"\nnext=visible',
+        'f9-multiline-secret-lf',
+      ],
+      [
+        'Authorization: Basic f9-crlf\r\n\tresponse="f9-multiline-secret-crlf"\r\nnext=visible',
+        'f9-multiline-secret-crlf',
+      ],
+      [
+        'Authorization:\n\tf9-tab\n\tf9-multiline-secret-tab\nnext=visible',
+        'f9-multiline-secret-tab',
+      ],
+    ] as const) {
+      const multilinePreview = redactAndTruncatePayloadPreview(
+        undefined,
+        input,
+      );
+      expect(multilinePreview).not.toContain(secret);
+      expect(multilinePreview).not.toContain('f9-tab');
+      expect(multilinePreview).toContain('[REDACTED]');
+      expect(multilinePreview).toContain('next=visible');
+    }
+
+    for (const [input, secret] of [
+      ['{"password": """f10-triple-secret-dq}', 'f10-triple-secret-dq'],
+      ["{'password': '''f10-triple-secret-sq}", 'f10-triple-secret-sq'],
+    ] as const) {
+      const triplePreview = redactAndTruncatePayloadPreview(undefined, input);
+      expect(triplePreview).not.toContain(secret);
+      expect(triplePreview).toContain('[REDACTED]');
+    }
 
     const rawPreview = redactAndTruncatePayloadPreview(
       undefined,

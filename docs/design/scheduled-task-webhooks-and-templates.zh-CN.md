@@ -60,7 +60,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
 - `scheduled-task-webhooks.json`（`0o600` 权限、随机临时文件原子 `rename`、按路径串行写锁）
 - `scheduled-task-webhook-deliveries.json`（`0o600` 权限、原子写，每个 `(taskId, sessionId, webhookId)` 实例键最多保留 50 条最新记录）
 
-将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。`PUT .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享按工作区/任务粒度的状态转换互斥锁，并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
+将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。投递历史与最近一次投递摘要按 Webhook 实例 id 隔离，删除后重建的新实例不会继承旧实例的残留记录。通过 `DELETE .../scheduled-tasks/:id` 删除定时任务、删除绑定会话或消费单次任务时，即投递存储不可读也会级联移除对应的 Webhook 配置；残留投递行仍按原 `(taskId, sessionId, webhookId)` 键保留，并由对账流程（Serve 列表/管理读取以及定时任务 keepalive/文件监听触发）在任何持久任务删除后（包括 `cron_delete`）清理孤儿配置与投递行，且不影响后来重建的实例或其他任务。对账与投递清理在任务文件或 Webhook 配置文件缺失时会跳过，而不是当作空集合处理，因此临时移走的文件仍可恢复；确实存在且为空的任务列表仍会正常清理孤儿数据。`PUT .../webhook` 与 `PATCH .../scheduled-tasks/:id` 转单次任务共享按工作区/任务粒度的状态转换互斥锁，并发请求不会产生「单次任务仍带启用 Webhook」的组合（分别返回 `409 task_has_webhook` 或 `409 webhook_requires_recurring`）。直接 `DELETE .../webhook` 在无法读取投递存储以完成清理时返回 `webhook_store_unreadable`/`webhook_store_corrupt`（`500`）且保留配置，调用方修复存储后可重试。
 
 ### 5.2 鉴权、限流与并发保护
 
@@ -76,7 +76,7 @@ Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`p
   - 字段路径拒绝 `__proto__`、`constructor`、`prototype`，深度上限 8 层，严格通过 `Object.hasOwn` 访问属性。
 - **脱敏与 Prompt Injection 隔离**：
   - 请求头仅白名单保留非敏感元信息（`content-type`、`user-agent`、`x-github-event`、`x-github-delivery`、`x-qwen-event`、`x-event-type`），鉴权与 Cookie 头一律丢弃。
-  - 载荷预览递归替换敏感键（`secret`、`token`、`password`、`api_key`、`authorization`、`credential`、`cookie`、`signature` 等）、内联凭据串及 URL userinfo 凭据（`scheme://user:password@host` 与仅 token 形式 `scheme://token@host`）为 `[REDACTED]`，再按码点安全截断至 512 字符。
+  - 载荷预览递归替换敏感键（`secret`、`token`、`password`、`api_key`、`authorization`、`credential`、`cookie`、`signature` 等）、内联凭据串及多行 `Authorization` 续行、引号/三引号包裹值，以及 URL userinfo 凭据（`scheme://user:password@host`、空用户名 `scheme://:password@host` 与仅 token 形式 `scheme://token@host`）为 `[REDACTED]`，再按码点安全截断至 512 字符。
   - 派发给模型的 Prompt 将脱敏后的事件元数据与载荷预览包裹在 `<external_webhook_payload untrusted="true">...</external_webhook_payload>` 隔离块内（转义闭合标签），明确声明为不可信外部数据。
 
 ### 5.3 任务执行派发

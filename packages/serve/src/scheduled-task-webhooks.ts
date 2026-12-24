@@ -81,10 +81,10 @@ const SENSITIVE_KEY_RE =
   /(secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)/i;
 
 const RAW_AUTHORIZATION_HEADER_RE =
-  /((?:proxy-)?authorization\s*[:=]\s*)([^\r\n]+)/gi;
+  /((?:proxy-)?authorization\s*[:=]\s*)([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/gi;
 
 const RAW_URL_USERINFO_RE =
-  /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(@)/gi;
+  /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]*:)([^\s/@]+)(@)/gi;
 
 const RAW_URL_TOKEN_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+)(@)/gi;
 
@@ -92,16 +92,16 @@ const RAW_TEXT_CREDENTIAL_RE =
   /(authorization\s*[:=]\s*(?:bearer|basic|token)\s+|bearer\s+|(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*)([^\s"',;}&]+)/gi;
 
 const RAW_JSON_KEY_VALUE_RE =
-  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]])|[^"\\])*)("?)/gi;
+  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]]|")|[^"\\])*)("?)/gi;
 
 const RAW_DOUBLE_KEY_SINGLE_VALUE_RE =
-  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]])|[^'\\])*)('?)/gi;
+  /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]]|')|[^'\\])*)('?)/gi;
 
 const RAW_SINGLE_QUOTED_KEY_VALUE_RE =
-  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]])|[^'\\])*)('?)/gi;
+  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]]|')|[^'\\])*)('?)/gi;
 
 const RAW_SINGLE_KEY_DOUBLE_VALUE_RE =
-  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]])|[^"\\])*)("?)/gi;
+  /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]]|")|[^"\\])*)("?)/gi;
 
 const RAW_DOUBLE_KEY_UNQUOTED_VALUE_RE =
   /("(?:[^"\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^"\\]|\\.){0,128}"\s*(?:::|=>|:=|->|[:=])\s*(?!["']))([^\s,}\]]+)/gi;
@@ -110,10 +110,10 @@ const RAW_SINGLE_KEY_UNQUOTED_VALUE_RE =
   /('(?:[^'\\]|\\.){0,128}(?:secret|token|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential|cookie|session[_-]?key|client[_-]?secret|signature)(?:[^'\\]|\\.){0,128}'\s*(?:::|=>|:=|->|[:=])\s*(?!["']))([^\s,}\]]+)/gi;
 
 const RAW_DOUBLE_QUOTED_VALUE_RE =
-  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]])|[^"\\])*)("?)/gi;
+  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*")((?:\\.|"(?=[^"'\s,;:})\]]|")|[^"\\])*)("?)/gi;
 
 const RAW_SINGLE_QUOTED_VALUE_RE =
-  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]])|[^'\\])*)('?)/gi;
+  /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|session[_-]?key|authorization|credential|cookie|signature)\s*(?:::|=>|:=|->|[:=])\s*')((?:\\.|'(?=[^"'\s,;:})\]]|')|[^'\\])*)('?)/gi;
 
 function redactInlineSecretText(text: string): string {
   return text
@@ -200,6 +200,16 @@ async function withFileLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   return withKeyedLock(fileWriteChains, filePath, fn);
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 export async function withScheduledTaskWebhookTaskLock<T>(
@@ -832,7 +842,9 @@ async function pruneOrphanScheduledTaskWebhookDeliveries(
     getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
   try {
     await withFileLock(configPath, async () => {
+      if (!(await fileExists(configPath))) return;
       const records = await readWebhooksFile(workspaceCwd);
+      if (!(await fileExists(configPath))) return;
       const validKeys = new Set(
         records.map((record) => webhookDeliveryStorageKey(record)),
       );
@@ -860,9 +872,12 @@ async function pruneOrphanScheduledTaskWebhookDeliveries(
 export async function reconcileScheduledTaskWebhooks(
   workspaceCwd: string,
 ): Promise<void> {
+  const cronFilePath = getCronFilePath(workspaceCwd);
   let tasks;
   try {
+    if (!(await fileExists(cronFilePath))) return;
     tasks = await readCronTasks(workspaceCwd);
+    if (!(await fileExists(cronFilePath))) return;
   } catch {
     return;
   }
@@ -887,7 +902,10 @@ export async function reconcileScheduledTaskWebhooks(
         workspaceCwd,
         orphan.taskId,
         async () => {
+          const lockCronFilePath = getCronFilePath(workspaceCwd);
+          if (!(await fileExists(lockCronFilePath))) return;
           const freshTasks = await readCronTasks(workspaceCwd);
+          if (!(await fileExists(lockCronFilePath))) return;
           const ownerKey = webhookOwnerStorageKey(
             orphan.taskId,
             orphan.sessionId,
