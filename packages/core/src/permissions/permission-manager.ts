@@ -202,19 +202,24 @@ async function mayChangeDirectory(command: string): Promise<boolean> {
   }
 }
 
-async function pipelineMayChangePaths(
+async function overlappingCommandsMayChangePaths(
   command: string,
   cwd: string,
 ): Promise<boolean> {
-  if (!command.includes('|')) return false;
+  if (!/[|&]/.test(command)) return false;
   try {
     const tree = await parseShellCommand(command);
     try {
-      if (tree.rootNode.hasError) return true;
-      for (const pipeline of collectDescendants(
-        tree.rootNode,
-        new Set(['pipeline']),
-      )) {
+      const root = tree.rootNode;
+      if (root.hasError) return true;
+      if (
+        collectDescendants(root, new Set(['&'])).some(
+          (operator) => operator.parent?.type !== 'binary_expression',
+        )
+      ) {
+        return await shellCommandMayChangePaths(command, cwd);
+      }
+      for (const pipeline of collectDescendants(root, new Set(['pipeline']))) {
         if (await shellCommandMayChangePaths(pipeline.text, cwd)) return true;
       }
       return false;
@@ -889,8 +894,11 @@ export class PermissionManager {
         mostRestrictive === 'allow' &&
         !sandboxed
       ) {
-        // Pipeline stages can overlap regardless of their position in the list.
-        pathsMayChange ??= await pipelineMayChangePaths(ctx.command!, cwd);
+        // Pipelines and backgrounded commands can overlap later steps.
+        pathsMayChange ??= await overlappingCommandsMayChangePaths(
+          ctx.command!,
+          cwd,
+        );
         for (const earlier of uncheckedAllowedCommands) {
           if (!(await shellCommandMayChangePaths(earlier, cwd))) {
             continue;

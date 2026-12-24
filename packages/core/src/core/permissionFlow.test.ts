@@ -715,6 +715,23 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide(command, [rule('npm test')])).toBe(expected);
     });
 
+    if (toolName === ToolNames.SHELL) {
+      it.each([
+        ['cat notes.txt & npm test quiet', 'ask'],
+        ['npm test quiet & cat notes.txt', 'ask'],
+        ['cat notes.txt & wc -l', 'allow'],
+        ["cat 'notes&draft.txt' && npm test quiet", 'allow'],
+        ['cat notes.txt && npm test $((3 & 1))', 'allow'],
+      ])(
+        'checks file reads around background steps in %s',
+        async (command, expected) => {
+          expect(
+            await decide(command, [rule('npm test *'), rule('wc -l')]),
+          ).toBe(expected);
+        },
+      );
+    }
+
     it.each([{ allowOnly: [] }, { allowOnly: [ToolNames.EDIT] }])(
       'asks for unruled file reads after an allowed step that may write (%#)',
       async ({ allowOnly }) => {
