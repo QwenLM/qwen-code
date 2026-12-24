@@ -263,6 +263,15 @@ it('requires durable terminal receipts to be present in the restored ledger', as
       new Map([[row.turnId!, row.promptId]]),
     ),
   ).toThrow();
+  expect(() =>
+    open().assertLedgerTurnIds(
+      input.sessionId,
+      new Map([
+        [row.turnId!, row.promptId],
+        [failed.turnId!, failed.promptId],
+      ]),
+    ),
+  ).toThrow('Restricted turn unavailable');
 });
 
 it('fails closed on malformed, over-permissioned, or symlinked receipts', async () => {
@@ -290,6 +299,12 @@ it('fails closed on malformed, over-permissioned, or symlinked receipts', async 
     'Restricted turn unavailable',
   );
   unlinkSync(file);
+  writeFileSync(file, valid.padEnd(9000, ' '));
+  chmodSync(file, 0o600);
+  expect(turns.completedTurn(input.workspaceId, input.key)).toBeUndefined();
+  expect(() => turns.assertLedgerTurnIds(input.sessionId, set)).toThrow(
+    'Restricted turn unavailable',
+  );
   const claim = JSON.parse(valid) as Record<string, unknown>;
   delete claim['terminal'];
   delete claim['turnId'];
