@@ -330,6 +330,7 @@ interface SlimStats {
   documentsStripped: number;
   textPartsTruncated: number;
   thoughtsStripped: number;
+  thoughtSignaturesStripped: number;
   foldedToolCalls: number;
 }
 
@@ -348,6 +349,7 @@ export function slimCompactionInput(
     documentsStripped: 0,
     textPartsTruncated: 0,
     thoughtsStripped: 0,
+    thoughtSignaturesStripped: 0,
     foldedToolCalls: 0,
   };
   let anyChange = false;
@@ -366,6 +368,7 @@ export function slimCompactionInput(
       ) {
         part = { ...source };
         delete part.thoughtSignature;
+        stats.thoughtSignaturesStripped += 1;
         touched = true;
       }
       if (

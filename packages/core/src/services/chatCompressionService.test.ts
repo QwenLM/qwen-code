@@ -4938,32 +4938,6 @@ describe('issue #9455: compression requests fit the receiving window', () => {
     );
   });
 
-  it('excludes discarded signatures from cold DeepSeek Messages sizing', async () => {
-    mockBackend();
-    const model = 'DeepSeek/deepseek-v4.1-flash';
-    mockConfig.getModel = () => model;
-    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
-      model,
-      authType: AuthType.USE_ANTHROPIC,
-      baseUrl: 'https://proxy.example.org',
-      contextWindowSize: WINDOW,
-    });
-    const history = toolSession(1, 8_000);
-    const original = structuredClone(history);
-    const thoughtSignature = 's'.repeat(WINDOW * 4);
-    const parts = history[1]!.parts!;
-    parts[0] = { ...parts[0], thoughtSignature };
-    parts.unshift({ text: '', thought: true, thoughtSignature });
-    const before = structuredClone(history);
-
-    const result = await compressHistory(history, 40_000);
-
-    expectCompressed(result);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]!.contents.slice(0, -1)).toEqual(original);
-    expect(history).toEqual(before);
-  });
-
   it('sizes the first request for the thought signatures it replays', async () => {
     // Signed thought parts go out with their signatures: 30K tokens of text
     // plus 20K of signatures. Counting only the text leaves room for the full

@@ -14,6 +14,10 @@ import {
 } from '../core/baseLlmClient.js';
 import { isQwenFamilyWireModel } from '../core/modalityDefaults.js';
 import { resolveReasoningForModel } from '../core/reasoning-overrides.js';
+import {
+  isDeepSeekAnthropicRoute,
+  resolveEffectiveBaseUrl,
+} from '../core/anthropicContentGenerator/deepseek-route.js';
 import { AuthType } from '../core/contentGenerator.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import {
@@ -1590,11 +1594,18 @@ export class ChatCompressionService {
       abortSignal.throwIfAborted();
       // DeepSeek Messages drops thinking with includeThoughts:false. A prior
       // window check may have cached input for a different summary route.
+      const reasoningConfig = {
+        ...contentGeneratorConfig,
+        authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
+        baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
+      };
       if (
         sideQueryOnMainRoute &&
         compactionAuthType === AuthType.USE_ANTHROPIC &&
-        resolveReasoningForModel(config, contentGeneratorConfig)?.profile ===
-          'deepseek-anthropic'
+        isDeepSeekAnthropicRoute(
+          reasoningConfig,
+          resolveReasoningForModel(config, reasoningConfig)?.profile,
+        )
       ) {
         stripThoughtSignatures = true;
         coldInput = undefined;
@@ -1605,6 +1616,7 @@ export class ChatCompressionService {
         slim.stats.documentsStripped > 0 ||
         slim.stats.textPartsTruncated > 0 ||
         slim.stats.thoughtsStripped > 0 ||
+        slim.stats.thoughtSignaturesStripped > 0 ||
         slim.stats.foldedToolCalls > 0
       ) {
         config
@@ -1612,13 +1624,18 @@ export class ChatCompressionService {
           .debug(
             `[chat-compression] slimmed ${slim.stats.imagesStripped} image(s), ` +
               `${slim.stats.documentsStripped} document(s), stripped ` +
-              `${slim.stats.thoughtsStripped} thought part(s), ` +
+              `${slim.stats.thoughtsStripped} thought part(s) and ` +
+              `${slim.stats.thoughtSignaturesStripped} thought signature(s), ` +
               `folded ${slim.stats.foldedToolCalls} completed tool call(s), and ` +
               `truncated ${slim.stats.textPartsTruncated} text part(s) in ` +
               `side-query payload`,
           );
       }
-      if (slim.stats.thoughtsStripped > 0 || slim.stats.foldedToolCalls > 0) {
+      if (
+        slim.stats.thoughtsStripped > 0 ||
+        slim.stats.thoughtSignaturesStripped > 0 ||
+        slim.stats.foldedToolCalls > 0
+      ) {
         coldInputReduced = true;
       }
       let coldTextReduced = Boolean(opts.requestPayloadTooLarge);
