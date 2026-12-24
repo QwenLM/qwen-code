@@ -33,6 +33,11 @@ const workflows = [
     titlePrefix: 'Chrome extension release failed for ',
     publishCondition: "needs.build.outputs.should_publish == 'true'",
   },
+  {
+    path: '.github/workflows/desktop-release.yml',
+    titlePrefix: 'Desktop Release Failed for ',
+    publishCondition: "github.event_name != 'workflow_call'",
+  },
 ];
 
 describe.each(workflows)('$path failure reporting', ({ path, ...meta }) => {
