@@ -87,7 +87,7 @@ async function openFile(page: Page, baseURL: string, mobile: boolean) {
   return { daemon };
 }
 
-test('loops through source details in a narrow Shadow DOM drawer', async ({
+test('@smoke loops through source details in a narrow Shadow DOM drawer', async ({
   page,
   baseURL,
 }) => {
@@ -135,7 +135,8 @@ test('loops through source details in a narrow Shadow DOM drawer', async ({
   await page.keyboard.press('Tab');
   const profile = panel.locator('[data-web-shell-column-profile]');
   await expect(profile.locator('select')).toBeFocused();
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('b');
+  await expect(profile.locator('select')).toHaveValue('1');
   await expect(profile.locator('dd').last()).toHaveText('3.5');
   await page.keyboard.press('Shift+Tab');
   await expect(toggle).toBeFocused();
@@ -163,7 +164,7 @@ for (const mobile of [false, true]) {
       isMobile: mobile,
     });
     for (const file of [false, true]) {
-      test(`move ${file ? 'preview' : 'Markdown'} chart without submitting or fetching`, async ({
+      test(`@smoke move ${file ? 'preview' : 'Markdown'} chart without submitting or fetching`, async ({
         page,
         baseURL,
       }) => {

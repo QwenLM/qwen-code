@@ -23,6 +23,10 @@ function decimalMean(values: number[]) {
   const magnitude = sum < 0n ? -sum : sum;
   const count = BigInt(values.length);
   const length = String(magnitude / count).length;
+  // chartNumber accepts canonical round-tripping decimals with at most 17
+  // significant digits and magnitude <= MAX_SAFE_INTEGER. After scaling by
+  // 10^(324 + 2 + precision), any nonzero sum divided by <= 100 rows still
+  // has at least `precision` integer digits, so this exponent is nonnegative.
   const divisor = count * 10n ** BigInt(length - precision);
   const rounded = String((magnitude + divisor / 2n) / divisor);
   const prefix = (magnitude % divisor ? '≈ ' : '') + (sum < 0n ? '-' : '');

@@ -108,4 +108,62 @@ it('labels every metric in every supported language', () => {
       Object.values(profileMessages[language]).every((label) => label.trim()),
     ).toBe(true);
   }
+  expect(profileMessages).toMatchInlineSnapshot(`
+    {
+      "ar": {
+        "blank": "نسبة الخلايا الفارغة",
+        "column": "العمود",
+        "distinct": "القيم المختلفة غير الفارغة",
+        "numeric": "أرقام قابلة للرسم من غير الفارغة",
+        "repeats": "التكرارات بعد المرة الأولى",
+        "sample": "العينة",
+        "title": "إحصاءات العمود وجودة البيانات",
+      },
+      "en": {
+        "blank": "Blank",
+        "column": "Column",
+        "distinct": "Distinct (nonblank)",
+        "numeric": "Plottable numbers (of nonblank)",
+        "repeats": "Repeats after first",
+        "sample": "Sample",
+        "title": "Column statistics & quality",
+      },
+      "ja": {
+        "blank": "空白率",
+        "column": "対象列",
+        "distinct": "異なる値の数（空白を除く）",
+        "numeric": "描画できる数値の割合（空白を除く）",
+        "repeats": "重複回数（初回を除く）",
+        "sample": "サンプル",
+        "title": "列の統計とデータ品質",
+      },
+      "ru": {
+        "blank": "Пустые",
+        "column": "Столбец",
+        "distinct": "Различные непустые",
+        "numeric": "Числа для графика среди непустых",
+        "repeats": "Повторы после первого",
+        "sample": "Выборка",
+        "title": "Статистика и качество столбца",
+      },
+      "zh-CN": {
+        "blank": "空白率",
+        "column": "统计列",
+        "distinct": "不同值数（非空）",
+        "numeric": "可绘图数值占非空比例",
+        "repeats": "重复次数（不含首次）",
+        "sample": "样本",
+        "title": "列统计与数据质量",
+      },
+      "zh-TW": {
+        "blank": "空白率",
+        "column": "統計欄",
+        "distinct": "相異值數（非空白）",
+        "numeric": "可繪圖數值占非空白比例",
+        "repeats": "重複次數（不含首次）",
+        "sample": "樣本",
+        "title": "欄統計與資料品質",
+      },
+    }
+  `);
 });
