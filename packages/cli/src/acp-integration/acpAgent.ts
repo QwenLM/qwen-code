@@ -196,10 +196,9 @@ import {
   type InboundPolicy,
   SessionSourceService,
   SessionSourceError,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
+  runWithTurnExtensionLease,
   UnsupportedTurnExtensionComponentError,
-  runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -347,6 +346,13 @@ import {
   sessionWorkspaceRoot,
   workspaceCwd as liveWorkspaceCwd,
 } from './workspace-settings.js';
+import {
+  AcpWorkspaceSessionCache,
+  readGeneratedUiStartupSettingWithCache,
+  reconcileSessionHooksBeforePublish,
+  reconcileSessionSettingsBeforePublish,
+  type SessionSettingsSnapshotState,
+} from './workspace/workspace-session-cache.js';
 import { applyProjectHooksDecision, reloadHooks } from './hooks-reload.js';
 import {
   normalizeSessionIdForLookup,
@@ -371,7 +377,7 @@ import {
   resolveMcpTransportState,
   type PoolSnapshotByNameRow,
 } from './mcp-status-projection.js';
-import { applyHooksReload, recomputeMcpGating } from '../config/hot-reload.js';
+import { recomputeMcpGating } from '../config/hot-reload.js';
 import {
   applyHooksReloadToConfigs,
   startAcpHooksSettingsWatcher,
@@ -4097,6 +4103,9 @@ class QwenAgent implements Agent {
   private inboxAddress: { ipcPath: string; ipcToken: string } | null = null;
   private modelProviderReloadRevision = 0;
   private generatedUiReloadRevision = 0;
+  private hooksReloadRevision = 0;
+  private modelPreferencesReloadRevision = 0;
+  private readonly workspaceSessionCache = new AcpWorkspaceSessionCache();
   private readonly generatedUiReloads = new WeakMap<
     Session,
     { enabled: boolean; completion: Promise<boolean> }
@@ -4359,6 +4368,7 @@ class QwenAgent implements Agent {
   applyHooksReloadToKnownConfigs(
     reloadPrimaryFromDisk = false,
   ): Promise<Set<Config>> {
+    this.hooksReloadRevision += 1;
     if (this.config.getShellExecutionSandbox?.())
       return Promise.resolve(new Set<Config>());
     const primarySettings = reloadPrimaryFromDisk
@@ -4487,6 +4497,7 @@ class QwenAgent implements Agent {
     this.initializingHookConfigs.clear();
     this.pendingConfigCleanup.clear();
     this.disposeTranscriptReplayConfigs();
+    this.workspaceSessionCache.dispose();
     if (failures.length > 0) {
       throw new AggregateError(failures, 'Managed session cleanup failed');
     }
@@ -5736,6 +5747,23 @@ class QwenAgent implements Agent {
         .map((config) => this.cleanupUnstoredConfig(config)),
     );
     this.disposeTranscriptReplayConfigs();
+    this.workspaceSessionCache.dispose();
+  }
+
+  private captureSessionSettingsSnapshot(
+    settings: LoadedSettings,
+    settingsLoadDir: string,
+  ): SessionSettingsSnapshotState {
+    return this.workspaceSessionCache.captureSettingsSnapshot(
+      settings,
+      settingsLoadDir,
+      {
+        providerReloadRevision: this.modelProviderReloadRevision,
+        generatedUiReloadRevision: this.generatedUiReloadRevision,
+        hooksReloadRevision: this.hooksReloadRevision,
+        modelPreferencesReloadRevision: this.modelPreferencesReloadRevision,
+      },
+    );
   }
 
   constructor(
@@ -6371,6 +6399,10 @@ class QwenAgent implements Agent {
             const settings = profiler.timeSync('settings_load', () =>
               loadSessionSettings(this.config.getTargetDir(), cwd),
             );
+            const settingsSnapshot = this.captureSessionSettingsSnapshot(
+              settings,
+              cwd,
+            );
             const startupModel =
               params._meta?.[SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY];
             const allowSubscriptionStartupFallback =
@@ -6406,7 +6438,8 @@ class QwenAgent implements Agent {
                 sessionSource?.sourceType,
                 initializationDeadline?.signal,
               );
-            const configProviderRevision = this.modelProviderReloadRevision;
+            const configProviderRevision =
+              settingsSnapshot.providerReloadRevision;
             const config = await profiler.time('config_setup', () =>
               this.newSessionConfig(
                 cwd,
@@ -6422,6 +6455,7 @@ class QwenAgent implements Agent {
                 startupSubscriptionModel,
                 initialWorkingDir,
                 automaticMemory,
+                settingsSnapshot,
               ),
             );
             let session: Session;
@@ -6448,6 +6482,7 @@ class QwenAgent implements Agent {
                     ? { signal: initializationDeadline.signal }
                     : {}),
                   configProviderRevision,
+                  settingsSnapshot,
                 }),
               );
             } catch (error) {
@@ -6784,6 +6819,10 @@ class QwenAgent implements Agent {
       const settings = profiler.timeSync('settings_load', () =>
         loadSessionSettingsForRestore(this.config.getTargetDir(), params.cwd),
       );
+      const settingsSnapshot = this.captureSessionSettingsSnapshot(
+        settings,
+        params.cwd,
+      );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
           const worktreeRoot = settings?.merged?.worktree?.root;
@@ -6815,7 +6854,7 @@ class QwenAgent implements Agent {
       // agent-level readers at this request's workspace.
       this.adoptRequestSettings(settings, params.cwd);
 
-      const configProviderRevision = this.modelProviderReloadRevision;
+      const configProviderRevision = settingsSnapshot.providerReloadRevision;
       const config = await profiler.time('config_setup', () =>
         this.newSessionConfig(
           params.cwd,
@@ -6835,6 +6874,8 @@ class QwenAgent implements Agent {
           executionEngine,
           undefined,
           initialWorkingDir,
+          undefined,
+          settingsSnapshot,
         ),
       );
       if (suppressRestoreAskUserQuestion) {
@@ -6920,6 +6961,7 @@ class QwenAgent implements Agent {
             deferAutomaticWorkUntilCwdRestore:
               deferAutomaticWorkUntilCwdRestore && !initialWorkingDir,
             configProviderRevision,
+            settingsSnapshot,
             fileDerivedApprovalMode,
             ...(provisionalStandalone
               ? { beforeDeferredWorkspaceActivation: restoreModel }
@@ -7291,6 +7333,10 @@ class QwenAgent implements Agent {
       const settings = profiler.timeSync('settings_load', () =>
         loadSessionSettingsForRestore(this.config.getTargetDir(), params.cwd),
       );
+      const settingsSnapshot = this.captureSessionSettingsSnapshot(
+        settings,
+        params.cwd,
+      );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
           const worktreeRoot = settings?.merged?.worktree?.root;
@@ -7319,7 +7365,7 @@ class QwenAgent implements Agent {
       );
       this.adoptRequestSettings(settings, params.cwd);
 
-      const configProviderRevision = this.modelProviderReloadRevision;
+      const configProviderRevision = settingsSnapshot.providerReloadRevision;
       const config = await profiler.time('config_setup', () =>
         this.newSessionConfig(
           params.cwd,
@@ -7335,6 +7381,8 @@ class QwenAgent implements Agent {
           executionEngine,
           undefined,
           initialWorkingDir,
+          undefined,
+          settingsSnapshot,
         ),
       );
       if (suppressRestoreAskUserQuestion) {
@@ -7378,6 +7426,7 @@ class QwenAgent implements Agent {
             deferAutomaticWorkUntilCwdRestore:
               deferAutomaticWorkUntilCwdRestore && !initialWorkingDir,
             configProviderRevision,
+            settingsSnapshot,
             fileDerivedApprovalMode,
             ...(provisionalStandalone
               ? { beforeDeferredWorkspaceActivation: restoreModel }
@@ -8071,13 +8120,13 @@ class QwenAgent implements Agent {
       if (!skillLeaseKey) return await execute();
       const lease = this.turnSkillLeases.claim(sessionId, skillLeaseKey);
       try {
-        return await runWithTurnSkillSnapshot(lease.snapshot, execute);
+        return await runWithTurnExtensionLease(lease, execute);
       } finally {
         this.turnSkillLeases.settle(
           sessionId,
           skillLeaseKey,
           () =>
-            !hasTurnResourceWork(lease.snapshot) &&
+            !hasTurnResourceWork(lease) &&
             session.collectActiveWorkHolds(true).length === 0,
         );
       }
@@ -8151,6 +8200,7 @@ class QwenAgent implements Agent {
     sessionsRefreshed: string[];
     sessionsSkipped: string[];
   } {
+    this.modelPreferencesReloadRevision += 1;
     const sessionsRefreshed: string[] = [];
     const sessionsSkipped: string[] = [];
     const workspaceModels = new Map<
@@ -10873,30 +10923,20 @@ class QwenAgent implements Agent {
         )
           throw RequestError.invalidParams(
             undefined,
-            'Invalid turn skill reservation',
+            'Invalid extension reservation',
           );
         if (params['action'] === 'release') {
           await this.turnSkillLeases.releaseQueued(sessionId, key);
-        } else if (params['action'] === 'prepare') {
+        } else if (params['action'] === 'prepareExtensions') {
           const session = this.sessions.get(sessionId)!;
           if (!session.collectActiveWorkHolds().length)
             await this.turnSkillLeases.collect(sessionId);
-          const expectedDigest = params['expectedDigest'];
-          if (
-            expectedDigest !== undefined &&
-            (typeof expectedDigest !== 'string' ||
-              !/^[a-f0-9]{64}$/.test(expectedDigest))
-          )
-            throw RequestError.invalidParams(
-              undefined,
-              'Invalid expected skill digest',
-            );
           const expectedGeneration = params['expectedExtensionGeneration'];
           if (
-            expectedGeneration !== undefined &&
-            (typeof expectedGeneration !== 'number' ||
-              !Number.isSafeInteger(expectedGeneration) ||
-              expectedGeneration < 0)
+            typeof expectedGeneration !== 'number' ||
+            !Number.isSafeInteger(expectedGeneration) ||
+            expectedGeneration < 0 ||
+            params['expectedDigest'] !== undefined
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -10905,71 +10945,21 @@ class QwenAgent implements Agent {
           }
           let unavailable = false;
           let unsupportedComponent = false;
-          let sessionSkillEffectsCompatible: boolean | undefined;
           try {
-            const digest = await this.turnSkillLeases.prepare(
-              sessionId,
-              key,
-              async () => {
-                let releaseExtensions: (() => Promise<void>) | undefined;
-                if (typeof expectedGeneration === 'number') {
-                  try {
-                    releaseExtensions = await sessionConfig
-                      .getExtensionManager()
-                      .acquireTurnExtensionLease(expectedGeneration);
-                  } catch (error) {
-                    unavailable = true;
-                    unsupportedComponent =
-                      error instanceof UnsupportedTurnExtensionComponentError;
-                    throw error;
-                  }
-                }
-                try {
-                  const manager = sessionConfig.getSkillManager();
-                  if (!manager) throw new Error('Skill manager unavailable');
-                  const skills = await manager.listSkills({ force: true });
-                  if (manager.hasDiscoveryReadErrors())
-                    throw new Error('Skill discovery incomplete');
-                  const enabled = skills.filter(
-                    (skill) =>
-                      skill.level !== 'bundled' &&
-                      sessionConfig.isSkillEnabled(skill),
-                  );
-                  const lease = await prepareTurnSkillSnapshot(enabled, {
-                    baseDirectory: sessionConfig.storage.getProjectTempDir(),
-                    skillManager: manager,
-                    expectedDigest,
-                  });
-                  // Check the material actually reserved by this admission. Trust
-                  // can change while a turn waits for permission.
-                  sessionSkillEffectsCompatible = lease.snapshot.skills.every(
-                    (skill) =>
-                      !skill.allowedTools?.length &&
-                      !Object.keys(skill.hooks ?? {}).length,
-                  );
-                  if (!releaseExtensions) return lease;
-                  const releaseStore = releaseExtensions;
-                  return {
-                    snapshot: lease.snapshot,
-                    dispose: async () => {
-                      try {
-                        await lease.dispose();
-                      } finally {
-                        await releaseStore();
-                      }
-                    },
-                  };
-                } catch (error) {
-                  await releaseExtensions?.();
-                  throw error;
-                }
-              },
-            );
-            return {
-              digest,
-              extensionGeneration: expectedGeneration,
-              sessionSkillEffectsCompatible,
-            };
+            await this.turnSkillLeases.prepare(sessionId, key, async () => {
+              try {
+                const dispose = await sessionConfig
+                  .getExtensionManager()
+                  .acquireTurnExtensionLease(expectedGeneration);
+                return { dispose };
+              } catch (error) {
+                unavailable = true;
+                unsupportedComponent =
+                  error instanceof UnsupportedTurnExtensionComponentError;
+                throw error;
+              }
+            });
+            return { extensionGeneration: expectedGeneration };
           } catch (error) {
             if (unavailable)
               return unsupportedComponent
@@ -10980,7 +10970,7 @@ class QwenAgent implements Agent {
         } else
           throw RequestError.invalidParams(
             undefined,
-            'Invalid turn skill reservation action',
+            'Invalid extension reservation action',
           );
         return {};
       }
@@ -11876,6 +11866,7 @@ class QwenAgent implements Agent {
               decisionRoot,
           ),
         );
+        this.hooksReloadRevision += 1;
         await applyProjectHooksDecision(configs, decision, decisionHash);
         return { decision, reloaded: true } as unknown as Record<
           string,
@@ -11883,6 +11874,7 @@ class QwenAgent implements Agent {
         >;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceHooksReload:
+        this.hooksReloadRevision += 1;
         return reloadHooks(
           this.settings,
           this.config,
@@ -16663,6 +16655,7 @@ class QwenAgent implements Agent {
         >;
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload: {
+        this.workspaceSessionCache.invalidateExtensions();
         if (
           !this.settings.reloadScopesFromDiskAtomically([
             SettingScope.User,
@@ -16735,6 +16728,9 @@ class QwenAgent implements Agent {
             ? this.settings.workspace?.settings?.env
             : undefined,
         );
+        // This replaces the process-wide env, so no previously applied
+        // workspace stamp may survive it.
+        this.workspaceSessionCache.invalidateOwnWorkspaceEnv();
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
@@ -16879,6 +16875,7 @@ class QwenAgent implements Agent {
         }
         const envChanged =
           envResult.updatedKeys.length > 0 || envResult.removedKeys.length > 0;
+        this.workspaceSessionCache.invalidateAll();
         const providersChanged =
           changed.has('modelProviders') || changed.has('providerProtocol');
         if (providersChanged) {
@@ -17675,6 +17672,7 @@ class QwenAgent implements Agent {
     startupSubscriptionModel?: string,
     initialWorkingDir?: string,
     automaticMemory?: SessionAutomaticMemoryPolicy,
+    settingsSnapshot?: SessionSettingsSnapshotState,
   ): Promise<Config> {
     // Transcript replay is the only recording-disabled Config and must remain
     // id-less; it borrows the validated target session context from extMethod.
@@ -17715,6 +17713,7 @@ class QwenAgent implements Agent {
             startupSubscriptionModel,
             initialWorkingDir,
             automaticMemory,
+            settingsSnapshot,
           );
         }),
       );
@@ -17759,6 +17758,7 @@ class QwenAgent implements Agent {
     startupSubscriptionModel?: string,
     initialWorkingDir?: string,
     automaticMemory?: SessionAutomaticMemoryPolicy,
+    settingsSnapshot?: SessionSettingsSnapshotState,
   ): Promise<Config> {
     const provisionalWorkspace = isReservedStandaloneSessionSourceType(
       sessionSource?.sourceType,
@@ -17871,14 +17871,18 @@ class QwenAgent implements Agent {
       this.isTrustedManagedParent() &&
       chatRecording !== false &&
       sessionSource?.sourceType !== 'channel'
-        ? (workspaceTrusted: boolean) => {
-            // Settings can change while the session waits for its extensions.
-            try {
-              return this.readGeneratedUiSettingValue(cwd, workspaceTrusted);
-            } catch {
-              return mergedSettings.experimental.generatedUi;
-            }
-          }
+        ? (workspaceTrusted: boolean) =>
+            readGeneratedUiStartupSettingWithCache({
+              cwd,
+              workspaceTrusted,
+              settings,
+              mergedGeneratedUi: mergedSettings.experimental.generatedUi,
+              settingsSnapshot,
+              currentGeneratedUiReloadRevision: this.generatedUiReloadRevision,
+              workspaceSessionCache: this.workspaceSessionCache,
+              readFromDisk: (targetCwd, trusted) =>
+                this.readGeneratedUiSettingValue(targetCwd, trusted),
+            })
         : undefined;
 
     const sessionArg =
@@ -18217,6 +18221,13 @@ class QwenAgent implements Agent {
       }
       await config.initialize({
         ...effectiveInitializeOptions,
+        workspaceSessionCache:
+          effectiveInitializeOptions.workspaceSessionCache ??
+          (!provisionalWorkspace &&
+          !agentHostReadOnly &&
+          chatRecording !== false
+            ? this.workspaceSessionCache
+            : undefined),
         // Reverse tool channel (issue #5626, Phase 2): bind the session
         // manager's SDK MCP callback to the `client_mcp/message` ext-method so a
         // client-hosted (extension) MCP server added at runtime reaches the
@@ -18938,6 +18949,7 @@ class QwenAgent implements Agent {
       deferWorkspaceActivation?: boolean;
       deferAutomaticWorkUntilCwdRestore?: boolean;
       configProviderRevision?: number;
+      settingsSnapshot?: SessionSettingsSnapshotState;
       fileDerivedApprovalMode?: ApprovalMode;
       beforeDeferredWorkspaceActivation?: () => Promise<void>;
       prepareBeforeSessionCreate?: () => Promise<void>;
@@ -19040,6 +19052,7 @@ class QwenAgent implements Agent {
                 ? settings.workspace?.settings?.env
                 : undefined,
             );
+            this.workspaceSessionCache.invalidateOwnWorkspaceEnv();
           } else {
             debugLogger.warn(
               'Deferred session settings reload failed; keeping current environment',
@@ -19095,95 +19108,30 @@ class QwenAgent implements Agent {
         await registerDesktopProjectTool(config);
       }
       options.signal?.throwIfAborted();
-      let forceAuthenticationRefresh =
-        options.deferWorkspaceActivation !== true &&
-        options.configProviderRevision !== this.modelProviderReloadRevision;
-      const generatedUiStartedEnabled =
-        config.getBundledGeneratedUiStatus?.().enabled === true;
-      while (true) {
-        const providerReloadRevision = this.modelProviderReloadRevision;
-        const generatedUiReloadRevision = this.generatedUiReloadRevision;
-        const previousModelProviders = settings.merged.modelProviders;
-        const previousProviderProtocol = settings.merged.providerProtocol;
-        const settingsReloaded =
-          settings.reloadScopesFromDiskAtomically?.([
-            SettingScope.User,
-            SettingScope.Workspace,
-          ]) !== false;
-        if (!settingsReloaded) {
-          if (providerReloadRevision !== options.configProviderRevision) {
-            throw new Error(
-              'Unable to reload model-provider settings from disk.',
-            );
-          }
-          debugLogger.warn(
-            'Final model-provider settings reload failed; keeping current settings',
-          );
-        }
-        config.reloadModelProvidersConfig?.(
-          settings.merged.modelProviders,
-          settings.merged.providerProtocol ?? {},
-        );
-        baseUrlLayers.syncHostConfig(this, config, settings.merged);
-        config.setFastModel?.(settings.merged.fastModel);
-        config.setCompactionModel?.(settings.merged.compactionModel);
-        config.setVisionModel?.(settings.merged.visionModel);
-        await config.setImageModel(settings.merged.imageModel);
-        await config.setVideoModel?.(settings.merged.videoModel);
-        if (options.deferWorkspaceActivation !== true) {
-          const envReload = reloadWorkspaceEnvironment(
-            this.config.getTargetDir(),
-            config.getTargetDir(),
-            settings.merged,
-            settings.isTrusted ? settings.workspace?.settings?.env : undefined,
-          );
-          const providerSettingsChanged =
-            !isDeepStrictEqual(
-              previousModelProviders,
-              settings.merged.modelProviders,
-            ) ||
-            !isDeepStrictEqual(
-              previousProviderProtocol,
-              settings.merged.providerProtocol,
-            );
-          if (
-            forceAuthenticationRefresh ||
-            providerSettingsChanged ||
-            envReload.updatedKeys.length > 0 ||
-            envReload.removedKeys.length > 0
-          ) {
-            await this.ensureAuthenticated(config, settings);
-          }
-        }
-        if (generatedUiStartedEnabled && settingsReloaded) {
-          const enabled = isGeneratedUiSettingEnabled(
-            settings.merged.experimental?.generatedUi,
-          );
-          if (config.getBundledGeneratedUiStatus().enabled !== enabled) {
-            // Publish without waiting for unrelated MCP servers to finish discovery.
-            const { changed } = await config.applyGeneratedUiSetting(enabled, {
-              deferMcpReconcile: true,
-            });
-            if (changed) await config.getLlmClient().setTools();
-            options.signal?.throwIfAborted();
-          }
-        }
-        if (providerReloadRevision !== this.modelProviderReloadRevision) {
-          forceAuthenticationRefresh = true;
-          continue;
-        }
-        // A concurrent reload cannot update this session until it is published.
-        if (
-          !generatedUiStartedEnabled ||
-          generatedUiReloadRevision === this.generatedUiReloadRevision
-        ) {
-          break;
-        }
-      }
-      await applyHooksReload(
+      await reconcileSessionSettingsBeforePublish({
+        daemonRoot: this.config.getTargetDir(),
         config,
-        loadRequestSettings(sessionWorkspaceRoot(config)),
-      );
+        settings,
+        workspaceSessionCache: this.workspaceSessionCache,
+        settingsSnapshot: options.settingsSnapshot,
+        configProviderRevision: options.configProviderRevision,
+        deferWorkspaceActivation: options.deferWorkspaceActivation === true,
+        signal: options.signal,
+        getProviderReloadRevision: () => this.modelProviderReloadRevision,
+        getGeneratedUiReloadRevision: () => this.generatedUiReloadRevision,
+        syncHostBaseUrlLayers: () =>
+          baseUrlLayers.syncHostConfig(this, config, settings.merged),
+        ensureAuthenticated: () => this.ensureAuthenticated(config, settings),
+      });
+      const postConfigSettings = await reconcileSessionHooksBeforePublish({
+        config,
+        settings,
+        workspaceSessionCache: this.workspaceSessionCache,
+        settingsSnapshot: options.settingsSnapshot,
+        currentHooksReloadRevision: this.hooksReloadRevision,
+        getModelPreferencesReloadRevision: () =>
+          this.modelPreferencesReloadRevision,
+      });
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
       if (options.deferWorkspaceActivation !== true) {
@@ -19202,11 +19150,9 @@ class QwenAgent implements Agent {
           () => this.sessionWorkflowEnabledOverride === true,
         );
       }
-      if (config.usesWorkspaceModelPreferences?.()) {
-        const model = loadRequestSettings(sessionWorkspaceRoot(config)).merged
-          .model;
-        session.reloadWorkspaceModelPreferences(model);
-      }
+      postConfigSettings.applyModelPreferences((model) =>
+        session.reloadWorkspaceModelPreferences(model),
+      );
       this.assertHostedSessionIdAvailable(sessionId);
       this.sessions.set(sessionId, session);
       session.bindWorkflowModeUpdates?.(
