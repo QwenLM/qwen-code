@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   SettingScope,
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
@@ -390,6 +391,13 @@ function requestAbortSignal(req: Request, res: Response): AbortSignal {
 
 function loadVoiceSettings(deps: WorkspaceVoiceRouteDeps): LoadedSettings {
   const workspaceTrusted = deps.isWorkspaceTrusted?.();
+  if (deps.env && workspaceTrusted !== undefined) {
+    return readSettingsSnapshot(deps.boundWorkspace, {
+      environment: deps.env,
+      workspaceTrusted,
+      tolerateUnsupportedVersion: true,
+    });
+  }
   return loadSettings(
     deps.boundWorkspace,
     deps.env
