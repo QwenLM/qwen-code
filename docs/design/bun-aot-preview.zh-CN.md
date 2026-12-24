@@ -4,7 +4,7 @@
 
 ## 范围
 
-[#21268](https://github.com/QwenLM/qwen-code/issues/21268) 中直接运行二进制文件的测试未覆盖安装、外部工作进程和升级。保留现有 npm、经典 Node 和 OpenTUI 包。在目标主机上构建，支持 Linux x64 与 Linux arm64（glibc），macOS arm64 用于本地验证。Windows 仍需实现 Bun PTY。
+[#21268](https://github.com/QwenLM/qwen-code/issues/21268) 中直接运行二进制文件的测试未覆盖安装、外部工作进程和升级。保留现有 npm、经典 Node 和 OpenTUI 包。在目标主机上构建，支持 Linux x64、Linux arm64（glibc）以及经 Apple 签名与公证的 macOS arm64。Windows 仍需实现 Bun PTY。
 
 ## 目录结构与启动
 
@@ -16,4 +16,4 @@
 
 ## 验收与待办
 
-移动解压目录，在没有全局 Node 和 Bun 的其他工作目录下验证 JS 工作进程、PTY、Rust 扫描、ripgrep、守护进程会话与取消。验证两版间升级、错误摘要、错误发行包以及恢复旧版。与对应的 Node 安装包比较归档大小、RSS 和耗时。公开预览需通过[验收计划](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7868827296)，包括冷分页、长会话和真实模型任务。手动构建候选包（`.github/workflows/bun-aot-candidate.yml`，在托管 `ubuntu-24.04` 上构建 `linux-x64`、在托管 `ubuntu-24.04-arm` 上构建 `linux-arm64`）不得发布或阻塞常规版本。通过 `.github/workflows/bun-aot-preview-release.yml` 发布可选 Linux 预览版时，仅支持手动触发（默认 `dry_run: true`、`include_arm64: false`）并使用隔离的 `bun-aot-preview-v<version>` 标签（`--latest=false`），确保不会触发任何现有 `v*` 发布联动或阿里云 OSS 同步工作流；开启 `include_arm64: true` 时会在 GitHub 托管 `ubuntu-24.04-arm` 上构建并验收 `linux-arm64` 归档，并在同一草稿预发布中合并校验 `SHA256SUMS`。该工作流始终以草稿创建 Release，因为它自带的检查只是构建冒烟；把这份确切的归档提升为公开预发布版仍是人工步骤，且必须先通过本验收计划。macOS 公开分发还需检查签名与公证。
+移动解压目录，在没有全局 Node 和 Bun 的其他工作目录下验证 JS 工作进程、PTY、Rust 扫描、ripgrep、守护进程会话与取消。验证两版间升级、错误摘要、错误发行包以及恢复旧版。与对应的 Node 安装包比较归档大小、RSS 和耗时。公开预览需通过[验收计划](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7868827296)，包括冷分页、长会话和真实模型任务。手动构建候选包（`.github/workflows/bun-aot-candidate.yml`，在托管 `ubuntu-24.04` 上构建 `linux-x64`、在托管 `ubuntu-24.04-arm` 上构建 `linux-arm64`）不得发布或阻塞常规版本。通过 `.github/workflows/bun-aot-preview-release.yml` 发布可选预览版时，仅支持手动触发（默认 `dry_run: true`、`include_arm64: false`、`include_darwin_arm64: false`）并使用隔离的 `bun-aot-preview-v<version>` 标签（`--latest=false`），确保不会触发任何现有 `v*` 发布联动或阿里云 OSS 同步工作流；开启 `include_arm64: true` 时会在 GitHub 托管 `ubuntu-24.04-arm` 上构建并验收 `linux-arm64` 归档，开启 `include_darwin_arm64: true` 时会在 `macos-15` 上构建 `darwin-arm64` 归档，通过 `.github/scripts/sign-bun-aot-macos.sh` 为归档内所有 Mach-O 二进制签名并启用 Hardened Runtime（为 `lib/qwen-aot` 与 `bun/bin/bun` 附加最小化 JIT 与库校验权限），在非 `dry_run` 时强制执行 Apple Developer ID 签名与公证（`dry_run: true` 时仅做本地 ad-hoc Hardened Runtime 冒烟），完成安装/回滚/ACP 回放验收后在同一草稿预发布中合并校验 `SHA256SUMS`。该工作流始终以草稿创建 Release，因为它自带的检查只是构建冒烟；把这份确切的归档提升为公开预发布版仍是人工步骤，且必须先通过本验收计划。

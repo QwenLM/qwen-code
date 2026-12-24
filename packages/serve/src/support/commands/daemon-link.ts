@@ -19,6 +19,7 @@ import {
 
 interface TargetArgs {
   port?: number;
+  sessionTransfer?: boolean;
 }
 
 interface RevokeArgs extends TargetArgs {
@@ -29,13 +30,13 @@ interface GrantArgs extends RevokeArgs {
   workspace?: string[];
 }
 
-interface AddArgs {
+interface AddArgs extends TargetArgs {
   name: string;
   url: string;
   allowHttp?: boolean;
 }
 
-interface RemoveArgs {
+interface RemoveArgs extends TargetArgs {
   name: string;
 }
 
@@ -55,7 +56,7 @@ async function report(action: () => Promise<void>): Promise<void> {
 }
 
 /** The grant file of the daemon `--port` selects, or the only one. */
-async function grantsFile(port: number | undefined) {
+async function grantsFile({ port, sessionTransfer }: TargetArgs) {
   if (
     port !== undefined &&
     (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -83,32 +84,46 @@ async function grantsFile(port: number | undefined) {
     );
   }
   const store = await import('../../daemon-link-grants.js');
+  const grantsPath = sessionTransfer
+    ? store.sessionTransferGrantsPath
+    : store.daemonLinkGrantsPath;
   return {
     store,
-    filePath: store.daemonLinkGrantsPath(candidates[0]!.record, discoveryDir),
+    filePath: grantsPath(candidates[0]!.record, discoveryDir),
   };
 }
 
 function run(
-  port: number | undefined,
+  argv: TargetArgs,
   action: (store: GrantStore, filePath: string) => Promise<void>,
 ): Promise<void> {
   return report(async () => {
-    const { store, filePath } = await grantsFile(port);
+    const { store, filePath } = await grantsFile(argv);
     await action(store, filePath);
   });
 }
 
-function withLinks(action: (store: LinkStore) => Promise<void>) {
+function withLinks(
+  { sessionTransfer }: TargetArgs,
+  action: (store: LinkStore, filePath: string) => Promise<void>,
+) {
   return report(async () => {
-    await action(await import('../../daemon-links.js'));
+    const store = await import('../../daemon-links.js');
+    await action(
+      store,
+      sessionTransfer
+        ? store.sessionTransferLinksPath()
+        : store.daemonLinksPath(),
+    );
   });
 }
 
-async function readSecret(): Promise<string> {
+async function readSecret({ sessionTransfer }: TargetArgs): Promise<string> {
   if (process.stdin.isTTY) {
     throw new Error(
-      'Pass the secret on standard input, for example: ssh <host> qwen daemon link grant <label> | qwen daemon link add <name> <url>',
+      sessionTransfer
+        ? 'Pass the secret from qwen daemon link --session-transfer grant on standard input.'
+        : 'Pass the secret on standard input, for example: ssh <host> qwen daemon link grant <label> | qwen daemon link add <name> <url>',
     );
   }
   const chunks: Buffer[] = [];
@@ -119,7 +134,7 @@ async function readSecret(): Promise<string> {
 const grantCommand: CommandModule<unknown, GrantArgs> = {
   command: 'grant <label>',
   describe:
-    'Let another daemon start sub-sessions here; prints the secret once',
+    'Allow sub-sessions or, with --session-transfer, receive sessions. Prints the secret once',
   builder: (yargs: Argv) =>
     yargs
       .positional('label', {
@@ -132,9 +147,12 @@ const grantCommand: CommandModule<unknown, GrantArgs> = {
         array: true,
         nargs: 1,
         describe:
-          'A workspace path or id the grant reaches; repeat for more. Default: every trusted workspace',
+          'Workspace path or id. Repeat for more. Required for transfers, defaults to every trusted workspace for sub-sessions',
       })
-      .check(({ workspace }) => {
+      .check(({ workspace, sessionTransfer }) => {
+        if (sessionTransfer && !workspace?.length) {
+          throw new Error('--session-transfer grant requires --workspace.');
+        }
         if (
           workspace !== undefined &&
           (workspace.length === 0 || workspace.some((entry) => !entry.trim()))
@@ -144,7 +162,7 @@ const grantCommand: CommandModule<unknown, GrantArgs> = {
         return true;
       }) as Argv<GrantArgs>,
   handler: (argv) =>
-    run(argv.port, async ({ createDaemonLinkGrant }, filePath) => {
+    run(argv, async ({ createDaemonLinkGrant }, filePath) => {
       const { grant, secret } = await createDaemonLinkGrant(
         filePath,
         argv.label,
@@ -167,7 +185,7 @@ const revokeCommand: CommandModule<unknown, RevokeArgs> = {
       describe: 'The grant to revoke',
     }) as Argv<RevokeArgs>,
   handler: (argv) =>
-    run(argv.port, async ({ revokeDaemonLinkGrant }, filePath) => {
+    run(argv, async ({ revokeDaemonLinkGrant }, filePath) => {
       if (!(await revokeDaemonLinkGrant(filePath, argv.label))) {
         throw new Error(`no grant is labelled "${argv.label}".`);
       }
@@ -184,7 +202,7 @@ const addCommand: CommandModule<unknown, AddArgs> = {
       .positional('name', {
         type: 'string',
         demandOption: true,
-        describe: 'The name the model uses for that daemon',
+        describe: 'A name for the linked daemon',
       })
       .positional('url', {
         type: 'string',
@@ -194,14 +212,19 @@ const addCommand: CommandModule<unknown, AddArgs> = {
       .option('allow-http', {
         type: 'boolean',
         describe:
-          'Allow plain HTTP to a host that is not loopback (trusted networks only)',
+          'Allow plain HTTP off loopback for sub-sessions on trusted networks only',
       }) as Argv<AddArgs>,
   handler: (argv) =>
-    withLinks(async ({ addDaemonLink, daemonLinksPath }) => {
-      const link = await addDaemonLink(daemonLinksPath(), {
+    withLinks(argv, async ({ addDaemonLink }, filePath) => {
+      if (argv.sessionTransfer && argv.allowHttp) {
+        throw new Error(
+          'Session transfers require HTTPS outside loopback. Omit --allow-http.',
+        );
+      }
+      const link = await addDaemonLink(filePath, {
         name: argv.name,
         url: argv.url,
-        secret: await readSecret(),
+        secret: await readSecret(argv),
         ...(argv.allowHttp ? { allowHttp: true } : {}),
       });
       writeStdoutLine(`Linked "${link.name}" (${link.url}).`);
@@ -218,8 +241,8 @@ const removeCommand: CommandModule<unknown, RemoveArgs> = {
       describe: 'The link to remove',
     }) as Argv<RemoveArgs>,
   handler: (argv) =>
-    withLinks(async ({ removeDaemonLink, daemonLinksPath }) => {
-      if (!(await removeDaemonLink(daemonLinksPath(), argv.name))) {
+    withLinks(argv, async ({ removeDaemonLink }, filePath) => {
+      if (!(await removeDaemonLink(filePath, argv.name))) {
         throw new Error(`no link is named "${argv.name}".`);
       }
       writeStdoutLine(`Removed "${argv.name}".`);
@@ -231,16 +254,15 @@ const listCommand: CommandModule<unknown, TargetArgs> = {
   describe:
     'List the daemons linked from here and the grants other daemons hold',
   handler: (argv) =>
-    report(async () => {
-      const { readDaemonLinks } = await import('../../daemon-links.js');
-      const links = readDaemonLinks();
+    withLinks(argv, async ({ readDaemonLinks }, linksPath) => {
+      const links = readDaemonLinks(linksPath);
       writeStdoutLine(links.length === 0 ? 'No links.' : 'Links:');
       for (const link of links) {
         writeStdoutLine(
           `  ${link.name}  ${link.url}  created ${link.createdAt}`,
         );
       }
-      const { store, filePath } = await grantsFile(argv.port);
+      const { store, filePath } = await grantsFile(argv);
       const grants = await store.readDaemonLinkGrants(filePath);
       writeStdoutLine(grants.length === 0 ? 'No grants.' : 'Grants:');
       for (const grant of grants) {
@@ -254,9 +276,13 @@ const listCommand: CommandModule<unknown, TargetArgs> = {
 export const daemonLinkCommand: CommandModule = {
   command: 'link',
   describe:
-    'Manage links to other daemons and the grants that let them start sub-sessions here',
+    'Manage daemon links and grants for sub-sessions or session transfers',
   builder: (yargs: Argv) =>
     yargs
+      .option('session-transfer', {
+        type: 'boolean',
+        describe: 'Manage separate links and grants for session transfers',
+      })
       .option('port', {
         type: 'number',
         nargs: 1,
