@@ -85,7 +85,9 @@ async function setup(mode: 'history' | 'files' | 'missing' = 'history') {
     .set('Authorization', auth)
     .expect(200);
   const receiverId: string = list.body.receiverId;
-  const workspaceGeneration = target.generationGuard.id;
+  const workspaceGeneration: string =
+    list.body.workspaces[0].workspaceGeneration;
+  expect(workspaceGeneration).toEqual(expect.any(String));
   expect(list.body).toMatchObject({
     protocolVersion: 1,
     receiverId: expect.any(String),
@@ -201,6 +203,16 @@ describe('session transfer receiver', () => {
     expect((await status(restarted.app).expect(409)).body.code).toBe(
       'target_changed',
     );
+  });
+
+  it('rejects a replacement directory between preflight and the first upload', async () => {
+    const { target, check, send, service } = await setup();
+    await check().expect(200);
+    const cwd = target.workspaceCwd;
+    await rename(cwd, cwd + '-moved');
+    await mkdir(cwd);
+    await send().expect(409);
+    expect(await service.getSessionLocation(sessionId)).toBeUndefined();
   });
 
   it('cannot confirm history against a missing or replaced workspace directory', async () => {

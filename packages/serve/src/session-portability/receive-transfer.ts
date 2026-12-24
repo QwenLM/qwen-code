@@ -18,6 +18,7 @@ import {
   bundleLimits,
   check,
   sessionIdSchema,
+  sha,
   type PortableContext,
 } from './bundle.js';
 import {
@@ -78,15 +79,22 @@ function directoryIdentity({ workspaceCwd }: WorkspaceRuntime) {
   return undefined;
 }
 
+// Replacing a directory does not necessarily reload its registered runtime.
+function transferGeneration(runtime: WorkspaceRuntime, directory: string) {
+  return sha(JSON.stringify([runtime.generationGuard?.id, directory]));
+}
+
 function selection(
   ctx: PortableContext,
   grant: DaemonLinkGrant,
+  directory: string,
   input: unknown,
 ) {
   const options = transferOptions.parse(input);
   check(
     options.receiverId === grant.id &&
-      options.workspaceGeneration === ctx.runtime.generationGuard?.id,
+      options.workspaceGeneration ===
+        transferGeneration(ctx.runtime, directory),
     'workspace_changed',
     'Select the destination again.',
     409,
@@ -174,19 +182,18 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
       res.json({
         protocolVersion: 1,
         receiverId: grant.id,
-        workspaces: deps.workspaceRegistry
-          .list()
-          .filter(
-            (runtime) =>
-              supported(runtime) &&
-              allowed(grant, runtime) &&
-              directoryIdentity(runtime),
-          )
-          .map(({ workspaceId, workspaceCwd, generationGuard }) => ({
-            workspaceId,
-            workspaceCwd,
-            workspaceGeneration: generationGuard!.id,
-          })),
+        workspaces: deps.workspaceRegistry.list().flatMap((runtime) => {
+          if (!supported(runtime) || !allowed(grant, runtime)) return [];
+          const directory = directoryIdentity(runtime);
+          if (!directory) return [];
+          return [
+            {
+              workspaceId: runtime.workspaceId,
+              workspaceCwd: runtime.workspaceCwd,
+              workspaceGeneration: transferGeneration(runtime, directory),
+            },
+          ];
+        }),
       });
     }),
   );
@@ -195,12 +202,20 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
     base + '/:workspace/check',
     auth,
     portableRoute(async (req, res) => {
-      const { ctx, assertGranted } = context(res, req.params['workspace']!);
+      const { ctx, assertGranted, directory } = context(
+        res,
+        req.params['workspace']!,
+      );
       const { runtime } = ctx;
-      const { sessionId, sizeBytes } = selection(ctx, current(res), req.body);
-      const directory = operationsDir(runtime);
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      const { bavail, bsize } = await statfs(directory);
+      const { sessionId, sizeBytes } = selection(
+        ctx,
+        current(res),
+        directory,
+        req.body,
+      );
+      const staging = operationsDir(runtime);
+      await mkdir(staging, { recursive: true, mode: 0o700 });
+      const { bavail, bsize } = await statfs(staging);
       check(
         bavail * bsize >= sizeBytes,
         'insufficient_space',
@@ -235,7 +250,7 @@ export function registerTransferReceiver(app: Application, deps: ReceiverDeps) {
       const operationId = operationKey.parse(req.get('Idempotency-Key'));
       await withStaging(operationsDir(ctx.runtime), async (stage) => {
         const upload = await receiveImport(req, stage);
-        const options = selection(ctx, current(res), upload.options);
+        const options = selection(ctx, current(res), directory, upload.options);
         check(
           upload.digest === options.digest &&
             (await stat(upload.file)).size === options.sizeBytes,
