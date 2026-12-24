@@ -788,6 +788,14 @@ describe('Desktop OSS mirror workflow', () => {
     const publish = getWorkflowJob(releaseWorkflow, 'publish');
     expect(publish).toContain("environment:\n      name: 'production-release'");
   });
+
+  it('publishes Desktop releases and stable feed with the CI bot PAT', () => {
+    const createStep = releaseYaml.jobs.publish.steps.find(
+      ({ name }) => name === 'Create GitHub release',
+    );
+    expect(createStep.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+    expect(feedUpdateStep.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
+  });
 });
 
 describe('Desktop release event', () => {

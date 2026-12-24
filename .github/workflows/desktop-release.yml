@@ -1222,7 +1222,8 @@ jobs:
       - name: 'Create GitHub release'
         id: 'release'
         env:
-          GH_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT required: github.token hits fail-closed 403s on POST /releases (#18496, #22267).
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_TAG: '${{ needs.prepare.outputs.tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
           RELEASE_DRAFT: '${{ inputs.draft }}'
@@ -1268,7 +1269,8 @@ jobs:
         if: "${{ github.event_name == 'release' || (inputs.draft == false && inputs.prerelease == false) }}"
         env:
           ELECTRON_BRIDGE: '${{ inputs.electron_bridge }}'
-          GH_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT avoids integration-token 403s on gh release create/edit for desktop-latest.
+          GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           FEED_TAG: '${{ env.DESKTOP_FEED_TAG }}'
           RELEASE_TAG: '${{ needs.prepare.outputs.tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
