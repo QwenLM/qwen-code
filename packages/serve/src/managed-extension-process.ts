@@ -540,9 +540,11 @@ export class ManagedExtensionProcessOwners {
       const value = JSON.parse(
         await fs.readFile(path.join(this.options.directory, file), 'utf8'),
       ) as Record<string, unknown>;
+      // A stopped owner has no process left, so its host no longer matters.
+      const stopped = files.includes(file.replace(/\.json$/u, '.receipt.json'));
       if (
         value['version'] !== 1 ||
-        value['bootIdentity'] !== this.bootIdentity ||
+        (!stopped && value['bootIdentity'] !== this.bootIdentity) ||
         value['mode'] !== this.mode ||
         typeof value['ownerId'] !== 'string' ||
         `${value['ownerId']}.json` !== file ||
@@ -553,7 +555,7 @@ export class ManagedExtensionProcessOwners {
       )
         throw new Error('Extension owner journal is invalid.');
       // Never infer ownership after a reboot or a clock-domain inconsistency.
-      if (Number(value['uptimeMs']) > os.uptime() * 1000)
+      if (!stopped && Number(value['uptimeMs']) > os.uptime() * 1000)
         throw new Error('Original extension owner boot is unavailable.');
       const owner: Owner = {
         ownerId: value['ownerId'],
@@ -572,7 +574,7 @@ export class ManagedExtensionProcessOwners {
           : {}),
       };
       this.owners.set(owner.ownerId, owner);
-      if (this.mode === 'developer-process-group' && owner.pgid)
+      if (!stopped && this.mode === 'developer-process-group' && owner.pgid)
         this.options.ledger!.addGroup({
           pgid: owner.pgid,
           callId: owner.ownerId,

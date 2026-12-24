@@ -70,6 +70,8 @@ import type {
   GoalStateResponse,
   DaemonSessionGoalStageAckRequest,
   DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1024,6 +1026,7 @@ export interface DaemonSessionActions {
   ): Promise<DaemonSessionSavedWorkflowDetail | null>;
   getGoal(): Promise<GoalStateResponse>;
   getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
+  getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
   acknowledgeGoalStage(
     request?: DaemonSessionGoalStageAckRequest,
   ): Promise<DaemonSessionGoalStagesResponse | undefined>;

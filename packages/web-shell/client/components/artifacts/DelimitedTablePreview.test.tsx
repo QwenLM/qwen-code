@@ -467,6 +467,7 @@ describe('DelimitedTablePreview', () => {
     // Rerender with the same workspacePath but only 2 columns.
     await renderPreview({ previewContent: 'A,B\n1,2\n3,4' });
     expect(container.querySelector('[data-web-shell-cell-address]')).toBeNull();
+    expect(container.querySelector('td[data-selected=true]')).toBeNull();
     expect(
       [...container.querySelectorAll('thead th[scope="col"]')].every(
         (th) => th.getAttribute('aria-sort') === 'none',
