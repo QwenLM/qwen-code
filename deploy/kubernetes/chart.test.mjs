@@ -372,7 +372,7 @@ test('passes an optional resident Session limit to Harness Pods and fails closed
   }
 });
 
-test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async () => {
+test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async (t) => {
   const drain = async (args) => {
     const { spec } = find(await render(args), 'Deployment', 'fixture-harness')
       .spec.template;
@@ -385,7 +385,21 @@ test('keeps the Harness Pod grace period longer than its drain limit and fails c
 
   for (const args of [[], ['--set', 'harness.drainTimeoutSeconds=null']])
     assert.deepEqual(await drain(args), { grace: 60, limit: undefined });
-  assert.deepEqual(await drain(['--set', 'harness.drainTimeoutSeconds=600']), {
+  for (const [seconds, grace, limit] of [
+    [1, 16, '1000'],
+    [999999, 1000014, '999999000'],
+  ])
+    assert.deepEqual(
+      await drain(['--set', `harness.drainTimeoutSeconds=${seconds}`]),
+      { grace, limit },
+    );
+
+  // Helm reads a number in a values file as a float, and one in --set as an int.
+  const directory = await mkdtemp(join(tmpdir(), 'qwen-drain-limit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const values = join(directory, 'values.yaml');
+  await writeFile(values, 'harness:\n  drainTimeoutSeconds: 600\n');
+  assert.deepEqual(await drain(['-f', values]), {
     grace: 615,
     limit: '600000',
   });
