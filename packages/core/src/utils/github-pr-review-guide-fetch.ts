@@ -32,6 +32,7 @@ import {
   PR_REVIEW_GUIDE_BODY_MAX_CHARS,
   PR_REVIEW_GUIDE_PATCH_PER_FILE_MAX_BYTES,
   truncateUtf8Bytes,
+  type PrReviewGuideFileStatus,
   type PrReviewGuideInput,
   type PrReviewGuideInputFile,
 } from './github-pr-review-guide.js';
@@ -81,6 +82,10 @@ export type FetchGitHubPrReviewGuideFilesResult =
       kind: 'ok';
       files: PrReviewGuideInputFile[];
       filesTruncated: boolean;
+      /** Commit SHA observed from REST `blob_url` when all non-removed files agree. */
+      observedHeadSha?: string;
+      /** True when fetched file rows disagree on their blob commit SHA. */
+      hasInconsistentHeadSha?: boolean;
     }
   | {
       kind: 'error';
@@ -88,6 +93,26 @@ export type FetchGitHubPrReviewGuideFilesResult =
       message: string;
       binary?: string;
     };
+
+const BLOB_URL_COMMIT_RE = /\/blob\/([0-9a-f]{40})\//i;
+
+function extractBlobHeadSha(
+  rawBlobUrl: unknown,
+  status: PrReviewGuideFileStatus,
+): string | undefined {
+  if (status === 'removed' || typeof rawBlobUrl !== 'string') return undefined;
+  const trimmed = rawBlobUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
+    if (url.username !== '' || url.password !== '') return undefined;
+    const match = BLOB_URL_COMMIT_RE.exec(url.pathname);
+    return match?.[1]?.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
 
 function nonNegativeInt(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
@@ -181,9 +206,15 @@ export function parseGitHubPullRequestMetaResponse(
   };
 }
 
-export function parseGitHubPullRequestFilesPage(
+export interface ParsedGitHubPullRequestFilesPage {
+  files: PrReviewGuideInputFile[];
+  observedHeadSha?: string;
+  hasInconsistentHeadSha: boolean;
+}
+
+export function parseGitHubPullRequestFilesPageWithHead(
   stdout: string,
-): PrReviewGuideInputFile[] | null {
+): ParsedGitHubPullRequestFilesPage | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
@@ -193,6 +224,9 @@ export function parseGitHubPullRequestFilesPage(
   if (!Array.isArray(parsed)) return null;
 
   const out: PrReviewGuideInputFile[] = [];
+  let observedHeadSha: string | undefined;
+  let hasInconsistentHeadSha = false;
+
   for (const item of parsed) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
@@ -207,6 +241,15 @@ export function parseGitHubPullRequestFilesPage(
     const status = normalizePrFileStatus(obj['status']);
     const additions = nonNegativeInt(obj['additions']);
     const deletions = nonNegativeInt(obj['deletions']);
+
+    const blobHeadSha = extractBlobHeadSha(obj['blob_url'], status);
+    if (blobHeadSha) {
+      if (observedHeadSha === undefined) {
+        observedHeadSha = blobHeadSha;
+      } else if (observedHeadSha !== blobHeadSha) {
+        hasInconsistentHeadSha = true;
+      }
+    }
 
     // Drop patches for mechanical files immediately and clip remaining patches
     // to a bounded byte cap so large diffs never accumulate unbounded in memory.
@@ -236,7 +279,19 @@ export function parseGitHubPullRequestFilesPage(
       ...(patch ? { patch } : {}),
     });
   }
-  return out;
+  return {
+    files: out,
+    ...(observedHeadSha !== undefined && !hasInconsistentHeadSha
+      ? { observedHeadSha }
+      : {}),
+    hasInconsistentHeadSha,
+  };
+}
+
+export function parseGitHubPullRequestFilesPage(
+  stdout: string,
+): PrReviewGuideInputFile[] | null {
+  return parseGitHubPullRequestFilesPageWithHead(stdout)?.files ?? null;
 }
 
 /**
@@ -368,6 +423,8 @@ export async function fetchGitHubPullRequestFilesWithPatches(
   const binaryField = fallbackBinaryField(ghEnv(childEnv), cwd);
   const allFiles: PrReviewGuideInputFile[] = [];
   let filesTruncated = false;
+  let observedHeadSha: string | undefined;
+  let hasInconsistentHeadSha = false;
 
   for (let page = 1; page <= PR_REVIEW_GUIDE_MAX_FILE_PAGES; page += 1) {
     if (options?.signal?.aborted) {
@@ -398,7 +455,7 @@ export async function fetchGitHubPullRequestFilesWithPatches(
         cwd,
       );
     }
-    const parsedPage = parseGitHubPullRequestFilesPage(raw.stdout);
+    const parsedPage = parseGitHubPullRequestFilesPageWithHead(raw.stdout);
     if (!parsedPage) {
       return {
         kind: 'error',
@@ -407,8 +464,16 @@ export async function fetchGitHubPullRequestFilesWithPatches(
         ...binaryField,
       };
     }
-    allFiles.push(...parsedPage);
-    if (parsedPage.length < PR_REVIEW_GUIDE_FILES_PER_PAGE) {
+    allFiles.push(...parsedPage.files);
+    if (parsedPage.hasInconsistentHeadSha) hasInconsistentHeadSha = true;
+    if (parsedPage.observedHeadSha !== undefined) {
+      if (observedHeadSha === undefined) {
+        observedHeadSha = parsedPage.observedHeadSha;
+      } else if (observedHeadSha !== parsedPage.observedHeadSha) {
+        hasInconsistentHeadSha = true;
+      }
+    }
+    if (parsedPage.files.length < PR_REVIEW_GUIDE_FILES_PER_PAGE) {
       break;
     }
     if (page === PR_REVIEW_GUIDE_MAX_FILE_PAGES) {
@@ -419,7 +484,16 @@ export async function fetchGitHubPullRequestFilesWithPatches(
     }
   }
 
-  return { kind: 'ok', files: allFiles, filesTruncated };
+  return {
+    kind: 'ok',
+    files: allFiles,
+    filesTruncated,
+    ...(hasInconsistentHeadSha
+      ? { hasInconsistentHeadSha: true }
+      : observedHeadSha !== undefined
+        ? { observedHeadSha }
+        : {}),
+  };
 }
 
 export function buildPrReviewGuideInputFromGitHub(

@@ -839,4 +839,140 @@ describe('workspace-github-pr-review-guide routes', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it('does not call the model when workspace generation closes while fetching files', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchFiles: async () => {
+        primary.generationGuard!.close();
+        return makeFiles();
+      },
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(503);
+    expect(generateFn).not.toHaveBeenCalled();
+  });
+
+  it('stops generation before the model when files carry a different blob commit than metadata', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const fetchMeta = vi.fn(async () => makeMeta());
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchMeta,
+      fetchFiles: async () => ({
+        ...makeFiles(),
+        observedHeadSha: HEAD_SHA_2,
+      }),
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('review_guide_head_mismatch');
+    expect(fetchMeta).toHaveBeenCalledTimes(1);
+    expect(generateFn).not.toHaveBeenCalled();
+
+    const cached = await request(app).get(
+      `/workspaces/${primary.workspaceId}/github/prs/42/review-guide?repo=QwenLM/qwen-code&headSha=${HEAD_SHA_1}`,
+    );
+    expect(cached.body.status).toBe('empty');
+  });
+
+  it('rechecks the PR head when files omit blob commit metadata and stops on mismatch', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    let metaCalls = 0;
+    const { app } = createApp({
+      runtimes: [primary],
+      fetchMeta: async () => {
+        metaCalls += 1;
+        return makeMeta({
+          headSha: metaCalls === 1 ? HEAD_SHA_1 : HEAD_SHA_2,
+        });
+      },
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('review_guide_head_mismatch');
+    expect(metaCalls).toBe(2);
+    expect(generateFn).not.toHaveBeenCalled();
+  });
+
+  it('skips the extra head recheck when files carry a matching blob commit', async () => {
+    const generateFn = vi.fn(makeGenerateStream());
+    const primary = makeRuntime(root, 'ws-primary', {
+      primary: true,
+      trusted: true,
+      generateWorkspaceContent: generateFn,
+    });
+    const { app, fetchMeta } = createApp({
+      runtimes: [primary],
+      fetchFiles: async () => ({
+        ...makeFiles(),
+        observedHeadSha: HEAD_SHA_1,
+      }),
+    });
+
+    const res = await request(app)
+      .post(`/workspaces/${primary.workspaceId}/github/prs/42/review-guide`)
+      .send({});
+    expect(res.status).toBe(200);
+    expect(fetchMeta).toHaveBeenCalledTimes(1);
+    expect(generateFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('serializes concurrent cache writes for the same PR so no headSha snapshot is lost', async () => {
+    const runtimeBaseDir = path.join(root, 'store-concurrent-test');
+    const key = {
+      workspaceId: 'ws-concurrent',
+      host: 'github.com',
+      repo: 'QwenLM/qwen-code',
+      prNumber: 101,
+    };
+    for (let round = 0; round < 5; round += 1) {
+      const shaLow = (round * 2).toString(16).padStart(2, '0').repeat(20);
+      const shaHigh = (round * 2 + 1).toString(16).padStart(2, '0').repeat(20);
+      const generatedAt = `2026-12-22T0${round}:00:00.000Z`;
+      const makeGuide = (sha: string) => ({
+        headSha: sha,
+        generatedAt,
+        summary: `Summary ${sha.slice(0, 7)}`,
+        stops: [],
+        mechanicalFiles: [],
+        totalFiles: 0,
+      });
+      await Promise.all([
+        writeCachedPrReviewGuide(runtimeBaseDir, key, makeGuide(shaLow)),
+        writeCachedPrReviewGuide(runtimeBaseDir, key, makeGuide(shaHigh)),
+      ]);
+      expect(
+        (await readCachedPrReviewGuide(runtimeBaseDir, key, shaLow)).status,
+      ).toBe('ready');
+      expect(
+        (await readCachedPrReviewGuide(runtimeBaseDir, key, shaHigh)).status,
+      ).toBe('ready');
+    }
+  });
 });

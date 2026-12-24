@@ -19,6 +19,29 @@ export const PR_REVIEW_GUIDE_STORE_SUBDIR = path.join(
 export const PR_REVIEW_GUIDE_MAX_HEADS_PER_PR = 3;
 export const PR_REVIEW_GUIDE_MAX_PERSISTED_FILES = 200;
 
+// Serialize read-modify-write cycles per PR cache file so two concurrent
+// generations for different headShas cannot overwrite each other's snapshot.
+const cacheWriteQueues = new Map<string, Promise<void>>();
+
+function enqueueCacheWrite<T>(
+  filePath: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const previous = cacheWriteQueues.get(filePath) ?? Promise.resolve();
+  const result = previous.catch(() => undefined).then(task);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  cacheWriteQueues.set(filePath, tail);
+  void tail.then(() => {
+    if (cacheWriteQueues.get(filePath) === tail) {
+      cacheWriteQueues.delete(filePath);
+    }
+  });
+  return result;
+}
+
 export interface PrReviewGuideCacheKey {
   workspaceId: string;
   host: string;
@@ -209,7 +232,7 @@ async function pruneOldGuideFiles(
   }
 }
 
-export async function writeCachedPrReviewGuide(
+export function writeCachedPrReviewGuide(
   sessionRuntimeBaseDir: string,
   key: PrReviewGuideCacheKey,
   guide: PrReviewGuide,
@@ -221,71 +244,73 @@ export async function writeCachedPrReviewGuide(
   },
 ): Promise<void> {
   const dirPath = reviewGuideStoreDir(sessionRuntimeBaseDir);
-  await ensurePrivateDir(dirPath);
-
   const norm = normalizeReviewGuideCacheKey(key);
   const fileName = reviewGuideCacheFileName(norm);
   const filePath = path.join(dirPath, fileName);
-  const existing = await readRecordFile(filePath, norm);
 
-  const nextGuides: Record<string, PrReviewGuide> = {};
-  if (existing) {
-    for (const [sha, entry] of Object.entries(existing.guides)) {
-      if (sha !== guide.headSha && isDaemonGitHubPrReviewGuide(entry)) {
-        nextGuides[sha] = entry;
+  return enqueueCacheWrite(filePath, async () => {
+    await ensurePrivateDir(dirPath);
+    const existing = await readRecordFile(filePath, norm);
+
+    const nextGuides: Record<string, PrReviewGuide> = {};
+    if (existing) {
+      for (const [sha, entry] of Object.entries(existing.guides)) {
+        if (sha !== guide.headSha && isDaemonGitHubPrReviewGuide(entry)) {
+          nextGuides[sha] = entry;
+        }
       }
     }
-  }
-  nextGuides[guide.headSha] = guide;
+    nextGuides[guide.headSha] = guide;
 
-  const maxHeads = Math.max(
-    1,
-    options?.maxHeadsPerPr ?? PR_REVIEW_GUIDE_MAX_HEADS_PER_PR,
-  );
-  const sortedEntries = Object.entries(nextGuides).sort(([, a], [, b]) => {
-    if (a.headSha === guide.headSha) return 1;
-    if (b.headSha === guide.headSha) return -1;
-    return a.generatedAt.localeCompare(b.generatedAt);
-  });
-  const boundedGuides: Record<string, PrReviewGuide> = {};
-  for (const [sha, entry] of sortedEntries.slice(-maxHeads)) {
-    boundedGuides[sha] = entry;
-  }
-
-  // Choose the newest generatedAt as latestHeadSha so an out-of-order write
-  // from an older-head generation finishing late cannot regress the pointer.
-  let latestHeadSha = guide.headSha;
-  let latestGeneratedAt = guide.generatedAt;
-  for (const [sha, entry] of Object.entries(boundedGuides)) {
-    if (entry.generatedAt > latestGeneratedAt) {
-      latestGeneratedAt = entry.generatedAt;
-      latestHeadSha = sha;
+    const maxHeads = Math.max(
+      1,
+      options?.maxHeadsPerPr ?? PR_REVIEW_GUIDE_MAX_HEADS_PER_PR,
+    );
+    const sortedEntries = Object.entries(nextGuides).sort(([, a], [, b]) => {
+      if (a.headSha === guide.headSha) return 1;
+      if (b.headSha === guide.headSha) return -1;
+      return a.generatedAt.localeCompare(b.generatedAt);
+    });
+    const boundedGuides: Record<string, PrReviewGuide> = {};
+    for (const [sha, entry] of sortedEntries.slice(-maxHeads)) {
+      boundedGuides[sha] = entry;
     }
-  }
 
-  const record: PersistedPrReviewGuideRecord = {
-    v: 1,
-    workspaceId: norm.workspaceId,
-    host: norm.host,
-    repo: norm.repo,
-    prNumber: norm.prNumber,
-    latestHeadSha,
-    updatedAt: (options?.now ?? Date.now)(),
-    guides: boundedGuides,
-  };
+    // Choose the newest generatedAt as latestHeadSha so an out-of-order write
+    // from an older-head generation finishing late cannot regress the pointer.
+    let latestHeadSha = guide.headSha;
+    let latestGeneratedAt = guide.generatedAt;
+    for (const [sha, entry] of Object.entries(boundedGuides)) {
+      if (entry.generatedAt > latestGeneratedAt) {
+        latestGeneratedAt = entry.generatedAt;
+        latestHeadSha = sha;
+      }
+    }
 
-  await atomicWriteJSON(filePath, record, {
-    mode: 0o600,
-    forceMode: true,
-    noFollow: true,
-    ...(options?.assertCanCommit
-      ? { assertCanCommit: options.assertCanCommit }
-      : {}),
+    const record: PersistedPrReviewGuideRecord = {
+      v: 1,
+      workspaceId: norm.workspaceId,
+      host: norm.host,
+      repo: norm.repo,
+      prNumber: norm.prNumber,
+      latestHeadSha,
+      updatedAt: (options?.now ?? Date.now)(),
+      guides: boundedGuides,
+    };
+
+    await atomicWriteJSON(filePath, record, {
+      mode: 0o600,
+      forceMode: true,
+      noFollow: true,
+      ...(options?.assertCanCommit
+        ? { assertCanCommit: options.assertCanCommit }
+        : {}),
+    });
+
+    await pruneOldGuideFiles(
+      dirPath,
+      Math.max(1, options?.maxFiles ?? PR_REVIEW_GUIDE_MAX_PERSISTED_FILES),
+      fileName,
+    );
   });
-
-  await pruneOldGuideFiles(
-    dirPath,
-    Math.max(1, options?.maxFiles ?? PR_REVIEW_GUIDE_MAX_PERSISTED_FILES),
-    fileName,
-  );
 }

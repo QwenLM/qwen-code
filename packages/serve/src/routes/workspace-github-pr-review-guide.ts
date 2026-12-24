@@ -124,7 +124,7 @@ type GenerationOutcome =
     }
   | {
       kind: 'generation_error';
-      status: 502 | 503;
+      status: 409 | 502 | 503;
       code: string;
       message: string;
       retryable: boolean;
@@ -599,6 +599,63 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
                   message: 'Review guide generation was cancelled.',
                   retryable: true,
                 };
+              }
+              // A workspace may enter replacement/shutdown while files are
+              // being fetched; fail before spending a model call.
+              runtime.generationGuard?.assertOpen();
+
+              const expectedHeadSha = meta.headSha.toLowerCase();
+              const headMismatchOutcome = (): GenerationOutcome => ({
+                kind: 'generation_error',
+                status: 409,
+                code: 'review_guide_head_mismatch',
+                message:
+                  'Pull request head commit changed while loading files. Please retry.',
+                retryable: true,
+              });
+              if (
+                filesResult.hasInconsistentHeadSha === true ||
+                (filesResult.observedHeadSha !== undefined &&
+                  filesResult.observedHeadSha.toLowerCase() !== expectedHeadSha)
+              ) {
+                return headMismatchOutcome();
+              }
+              if (filesResult.observedHeadSha === undefined) {
+                // Blob-less pages (e.g. removed-only or mocked responses) cannot
+                // prove which commit they came from; re-confirm the PR head once
+                // before invoking the model so new-commit files never get
+                // cached under an older headSha.
+                const confirm = await fetchMeta(cwd, prNumber, {
+                  repo:
+                    meta.host === 'github.com'
+                      ? meta.repoSlug
+                      : `${meta.host}/${meta.repoSlug}`,
+                  env: runtime.env.effectiveEnv,
+                  signal: controller.signal,
+                  isResolvedHostAllowed: (host) =>
+                    checkAllowedHost(host, cwd, runtime),
+                });
+                if (controller.signal.aborted) {
+                  return {
+                    kind: 'generation_error',
+                    status: 503,
+                    code: 'review_guide_aborted',
+                    message: 'Review guide generation was cancelled.',
+                    retryable: true,
+                  };
+                }
+                runtime.generationGuard?.assertOpen();
+                if (confirm.kind === 'error') {
+                  return {
+                    kind: 'github_error',
+                    reason: confirm.reason,
+                    message: confirm.message,
+                    binary: confirm.binary,
+                  };
+                }
+                if (confirm.meta.headSha.toLowerCase() !== expectedHeadSha) {
+                  return headMismatchOutcome();
+                }
               }
 
               const guideInput = buildPrReviewGuideInputFromGitHub(

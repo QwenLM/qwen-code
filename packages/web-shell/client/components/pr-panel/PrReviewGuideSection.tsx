@@ -121,6 +121,8 @@ export function PrReviewGuideSection({
   const genRef = useRef(0);
   const aliveRef = useRef(true);
   const identityRef = useRef('');
+  const generatingRef = useRef(false);
+  const loadCachedGuideRef = useRef<() => Promise<void>>(async () => {});
   const readAbortRef = useRef<AbortController | null>(null);
   const postAbortRef = useRef<AbortController | null>(null);
   const responseRef = useRef(response);
@@ -148,16 +150,20 @@ export function PrReviewGuideSection({
 
   const loadCachedGuide = useCallback(async () => {
     if (!supported) return;
+    // Ignore cache refreshes while a generate POST is in flight so the POST
+    // retains ownership of response/loading cleanup and never sticks in flight.
+    if (generatingRef.current) return;
     readAbortRef.current?.abort();
     const controller = new AbortController();
     readAbortRef.current = controller;
     const gen = ++genRef.current;
+    const requestHeadSha = headShaRef.current;
     setLoading(true);
     setError(null);
 
     const opts: DaemonWorkspacePrReviewGuideFetchOptions = {
       ...(repo ? { repo } : {}),
-      ...(headShaRef.current ? { headSha: headShaRef.current } : {}),
+      ...(requestHeadSha ? { headSha: requestHeadSha } : {}),
       signal: controller.signal,
     };
 
@@ -176,6 +182,14 @@ export function PrReviewGuideSection({
         genRef.current !== gen ||
         !aliveRef.current
       ) {
+        return;
+      }
+      const latestHeadSha = headShaRef.current;
+      if (requestHeadSha && latestHeadSha && latestHeadSha !== requestHeadSha) {
+        // This cache read started before the parent supplied a newer head.
+        // Discard it and re-query against the latest head so a late response
+        // cannot clear an already-shown stale banner.
+        void loadCachedGuideRef.current();
         return;
       }
       setResponse(res);
@@ -198,15 +212,18 @@ export function PrReviewGuideSection({
       }
     }
   }, [prNumber, repo, supported, workspaceCwd]);
+  loadCachedGuideRef.current = loadCachedGuide;
 
   const handleGenerate = useCallback(
     async (force = false) => {
-      if (!supported || generating) return;
+      if (!supported || generatingRef.current) return;
+      generatingRef.current = true;
       readAbortRef.current?.abort();
       postAbortRef.current?.abort();
       const controller = new AbortController();
       postAbortRef.current = controller;
       const gen = ++genRef.current;
+      setLoading(false);
       setGenerating(true);
       setLastGenerateForce(force);
       setError(null);
@@ -250,11 +267,12 @@ export function PrReviewGuideSection({
         setError(extractErrorMessage(err, tRef.current('prPanel.guide.error')));
       } finally {
         if (genRef.current === gen && aliveRef.current) {
+          generatingRef.current = false;
           setGenerating(false);
         }
       }
     },
-    [generating, prNumber, repo, supported, workspaceCwd],
+    [prNumber, repo, supported, workspaceCwd],
   );
 
   // Reset local state only when the PR identity changes; an explicit refresh
@@ -266,7 +284,9 @@ export function PrReviewGuideSection({
     readAbortRef.current?.abort();
     if (identityChanged) {
       postAbortRef.current?.abort();
+      generatingRef.current = false;
       setGenerating(false);
+      setLoading(false);
       setResponse(null);
       setPropHeadOverride(null);
       setError(null);

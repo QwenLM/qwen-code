@@ -39,6 +39,8 @@ const TOKEN = 'integration-review-guide-token';
 const SHA1 = '1'.repeat(40);
 const SHA2 = '2'.repeat(40);
 const SHA3 = '3'.repeat(40);
+const SHA4 = '4'.repeat(40);
+const SHA5 = '5'.repeat(40);
 const BASE_SHA = '0'.repeat(40);
 
 const GUIDE_CONTENT = JSON.stringify({
@@ -272,8 +274,12 @@ describe('qwen serve — PR review guide real end-to-end', () => {
     writeFileSync(filesPath, FILES_JSON);
     writeFileSync(path.join(fixturesDir, 'meta-42.json'), prMeta(42, SHA1));
     writeFileSync(path.join(fixturesDir, 'meta-43.json'), prMeta(43, SHA3));
+    writeFileSync(path.join(fixturesDir, 'meta-44-a.json'), prMeta(44, SHA4));
+    writeFileSync(path.join(fixturesDir, 'meta-44-b.json'), prMeta(44, SHA5));
     writeFileSync(path.join(fixturesDir, 'view-42.json'), prView(42));
     writeFileSync(path.join(fixturesDir, 'view-43.json'), prView(43));
+    writeFileSync(path.join(fixturesDir, 'view-44.json'), prView(44));
+    const meta44CounterPath = path.join(fixturesDir, 'meta-44-count.txt');
 
     ghLog = path.join(fixturesDir, 'gh-calls.log');
     const ghScript = `#!/usr/bin/env node
@@ -283,15 +289,22 @@ const fixtures = ${JSON.stringify(fixturesDir)};
 const read = (name) => process.stdout.write(fs.readFileSync(require('node:path').join(fixtures, name), 'utf8'));
 const args = process.argv.slice(2);
 if (args[0] === 'pr' && args[1] === 'view') {
-  if (args[2] === '42' || args[2] === '43') { read('view-' + args[2] + '.json'); process.exit(0); }
+  if (args[2] === '42' || args[2] === '43' || args[2] === '44') { read('view-' + args[2] + '.json'); process.exit(0); }
 }
 if (args[0] === 'api') {
   for (const arg of args) {
+    if (arg === 'repos/acme/demo/pulls/44') {
+      const counterPath = ${JSON.stringify(meta44CounterPath)};
+      const count = fs.existsSync(counterPath) ? Number(fs.readFileSync(counterPath, 'utf8')) || 0 : 0;
+      fs.writeFileSync(counterPath, String(count + 1));
+      read(count === 0 ? 'meta-44-a.json' : 'meta-44-b.json');
+      process.exit(0);
+    }
     if (arg === 'repos/acme/demo/pulls/42' || arg === 'repos/acme/demo/pulls/43') {
       read('meta-' + arg.slice(-2) + '.json');
       process.exit(0);
     }
-    if (arg.startsWith('repos/acme/demo/pulls/42/files') || arg.startsWith('repos/acme/demo/pulls/43/files')) {
+    if (arg.startsWith('repos/acme/demo/pulls/42/files') || arg.startsWith('repos/acme/demo/pulls/43/files') || arg.startsWith('repos/acme/demo/pulls/44/files')) {
       read('files.json');
       process.exit(0);
     }
@@ -521,5 +534,39 @@ process.exit(1);
     );
     expect(outsideCwd.status).toBe(400);
     expect(outsideCwd.body['error']).toBe('invalid_cwd');
+  }, 60_000);
+
+  it('stops before the model when the PR head advances between metadata and file fetch, then succeeds on retry', async () => {
+    const before = fakeServer.requests.length;
+    const first = await api(
+      'POST',
+      `/workspaces/${wsSelector}/github/prs/44/review-guide`,
+      {},
+    );
+    expect(first.status).toBe(409);
+    expect(first.body['code']).toBe('review_guide_head_mismatch');
+    expect(fakeServer.requests.length).toBe(before);
+
+    const emptyAfterMismatch = await api(
+      'GET',
+      `/workspaces/${wsSelector}/github/prs/44/review-guide?repo=acme/demo&headSha=${SHA4}`,
+    );
+    expect(emptyAfterMismatch.body).toMatchObject({
+      status: 'empty',
+      guide: null,
+    });
+
+    const retry = await api(
+      'POST',
+      `/workspaces/${wsSelector}/github/prs/44/review-guide`,
+      {},
+    );
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({
+      status: 'ready',
+      currentHeadSha: SHA5,
+    });
+    expect((retry.body['guide'] as { headSha: string }).headSha).toBe(SHA5);
+    expect(fakeServer.requests.length).toBe(before + 1);
   }, 60_000);
 });

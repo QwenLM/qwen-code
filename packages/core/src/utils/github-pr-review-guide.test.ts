@@ -19,6 +19,7 @@ import {
 import {
   buildPrReviewGuideInputFromGitHub,
   parseGitHubPullRequestFilesPage,
+  parseGitHubPullRequestFilesPageWithHead,
   parseGitHubPullRequestMetaResponse,
 } from './github-pr-review-guide-fetch.js';
 
@@ -461,6 +462,41 @@ describe('normalizePrReviewGuide', () => {
       makeInput([], { title: 'Title A\nTitle B' }),
     );
     expect(prompt).toContain('PR: #42 — Title A Title B');
+
+    const verticalTabAndFormFeed = normalizePrReviewGuide(
+      JSON.stringify({
+        summary: 'VT\u000bone VT\u000btwo',
+        stops: [
+          {
+            id: 's',
+            title: 'T\fA',
+            summary: 'S\fB',
+            files: [
+              {
+                path: 'packages/core/src/schema.ts',
+                note: 'Note\u000bA\fB',
+              },
+            ],
+            changes: ['C\u000bD'],
+          },
+        ],
+        mechanicalFiles: [],
+      }),
+      makeInput([
+        {
+          path: 'packages/core/src/schema.ts',
+          status: 'added',
+          additions: 1,
+          deletions: 0,
+        },
+      ]),
+    );
+    expect(verticalTabAndFormFeed).not.toBeNull();
+    expect(verticalTabAndFormFeed!.summary).toBe('VT one VT two');
+    expect(verticalTabAndFormFeed!.stops[0]!.title).toBe('T A');
+    expect(verticalTabAndFormFeed!.stops[0]!.summary).toBe('S B');
+    expect(verticalTabAndFormFeed!.stops[0]!.files[0]!.note).toBe('Note A B');
+    expect(verticalTabAndFormFeed!.stops[0]!.changes).toEqual(['C D']);
   });
 
   it('returns null for unparseable or structurally empty model output', () => {
@@ -550,5 +586,51 @@ describe('github-pr-review-guide-fetch parsers', () => {
     expect(parsed![1]!.patch).toBeUndefined();
     expect(parsed![2]!.previousPath).toBe('packages/core/src/old.ts');
     expect(parsed![2]!.patch).toBeUndefined();
+  });
+
+  it('extracts consistent blob commit SHAs and flags inconsistent or removed rows', () => {
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const consistent = parseGitHubPullRequestFilesPageWithHead(
+      JSON.stringify([
+        {
+          filename: 'packages/core/src/a.ts',
+          status: 'modified',
+          blob_url: `https://github.com/acme/demo/blob/${shaA}/packages/core/src/a.ts`,
+        },
+        {
+          filename: 'packages/core/src/removed.ts',
+          status: 'removed',
+          blob_url: `https://github.com/acme/demo/blob/${shaB}/packages/core/src/removed.ts`,
+        },
+      ]),
+    );
+    expect(consistent).not.toBeNull();
+    expect(consistent!.observedHeadSha).toBe(shaA);
+    expect(consistent!.hasInconsistentHeadSha).toBe(false);
+
+    const inconsistent = parseGitHubPullRequestFilesPageWithHead(
+      JSON.stringify([
+        {
+          filename: 'a.ts',
+          status: 'modified',
+          blob_url: `https://github.com/acme/demo/blob/${shaA}/a.ts`,
+        },
+        {
+          filename: 'b.ts',
+          status: 'added',
+          blob_url: `https://github.com/acme/demo/blob/${shaB}/b.ts`,
+        },
+      ]),
+    );
+    expect(inconsistent).not.toBeNull();
+    expect(inconsistent!.observedHeadSha).toBeUndefined();
+    expect(inconsistent!.hasInconsistentHeadSha).toBe(true);
+
+    const noBlobUrls = parseGitHubPullRequestFilesPageWithHead(
+      JSON.stringify([{ filename: 'a.ts', status: 'added' }]),
+    );
+    expect(noBlobUrls).toMatchObject({ hasInconsistentHeadSha: false });
+    expect(noBlobUrls!.observedHeadSha).toBeUndefined();
   });
 });

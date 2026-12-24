@@ -186,7 +186,7 @@ function cleanInlineText(value: unknown, maxChars: number): string {
   // Convert line breaks to spaces before stripping control characters so
   // multi-line model text does not glue adjacent words together.
   const collapsed = stripDisallowedControlChars(
-    value.replace(/\r\n?|\n/g, ' '),
+    value.replace(/[\r\n\v\f]/g, ' '),
     false,
   )
     .replace(/\s+/g, ' ')
