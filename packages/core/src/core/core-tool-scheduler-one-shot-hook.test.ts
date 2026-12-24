@@ -40,6 +40,7 @@ const MCP = { name: 'mcp__repo__save', args: {} };
 const DETAILS = {
   [ToolNames.WRITE_FILE]: 'edit',
   [ToolNames.SHELL]: 'exec',
+  [ToolNames.MONITOR]: 'exec',
   [ToolNames.WEB_FETCH]: 'info',
   [MCP.name]: 'mcp',
 } as const;
@@ -66,6 +67,7 @@ async function runOnce(
     auto?: AutoModeDecision;
     disableAllHooks?: boolean;
     allow?: string[];
+    ask?: string[];
     deny?: string[];
     /** Why the tool cannot prepare a confirmation, e.g. for an unread file. */
     unprepared?: string;
@@ -117,6 +119,7 @@ async function runOnce(
     usageStatisticsEnabled: false,
     permissions: {
       allow: options.allow,
+      ask: options.ask,
       deny: options.deny,
       allowOnly: [ToolNames.EDIT, ToolNames.WRITE_FILE],
     },
@@ -317,11 +320,11 @@ describe('PermissionRequest hook in a one-shot run', () => {
   it.each([ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
     'keeps the limits of a Plan run for a subagent in %s',
     async (agentMode) => {
-      const command = {
-        name: ToolNames.SHELL,
-        args: { command: 'node -p 42' },
-      };
-      for (const call of [MCP, command]) {
+      for (const call of [
+        MCP,
+        { name: ToolNames.SHELL, args: { command: 'node -p 42' } },
+        { name: ToolNames.MONITOR, args: { command: 'node -p 42' } },
+      ]) {
         const run = await runOnce(call, {
           mode: ApprovalMode.PLAN,
           agentMode,
@@ -333,6 +336,39 @@ describe('PermissionRequest hook in a one-shot run', () => {
       }
     },
   );
+
+  it.each([undefined, ApprovalMode.DEFAULT, ApprovalMode.AUTO_EDIT])(
+    'asks once for a read-only command in a Plan run (subagent mode: %s)',
+    async (agentMode) => {
+      for (const name of [ToolNames.SHELL, ToolNames.MONITOR]) {
+        const run = await runOnce(
+          { name, args: { command: 'pwd' } },
+          {
+            mode: ApprovalMode.PLAN,
+            agentMode,
+            ask: [`${name}(pwd)`],
+            decision: ALLOW,
+          },
+        );
+        expect(run.asked).toBe(1);
+        expect(run.executed).toEqual([{ command: 'pwd', directory: '/repo' }]);
+      }
+    },
+  );
+
+  it('keeps approval tied to the delegated Plan command', async () => {
+    const run = await runOnce(
+      { name: ToolNames.SHELL, args: { command: 'pwd' } },
+      {
+        mode: ApprovalMode.PLAN,
+        agentMode: ApprovalMode.DEFAULT,
+        decision: { ...ALLOW, updatedInput: { command: 'git status' } },
+      },
+    );
+    expect(run.asked).toBe(1);
+    expect(run.executed).toEqual([]);
+    expect(run.error).toContain('approval is no longer valid');
+  });
 
   it.each([undefined, ApprovalMode.DEFAULT])(
     'decides about a read in a Plan run (subagent mode: %s)',

@@ -210,6 +210,7 @@ export {
 import {
   decoratePlanModeShellConfirmation,
   evaluatePlanModeShellPolicy,
+  usesPlanShellPolicy,
   validatePlanModeShellApproval,
   validatePlanModeShellContext,
 } from './plan-mode-shell-policy.js';
@@ -4222,10 +4223,6 @@ export class CoreToolScheduler {
           const approvalMode = getToolApprovalMode(this.config, canonicalName);
           const isPlanMode =
             this.config.getApprovalMode() === ApprovalMode.PLAN;
-          const isPlanShellCall =
-            isPlanMode &&
-            (canonicalName === ToolNames.SHELL ||
-              canonicalName === ToolNames.MONITOR);
           const isExitPlanModeTool = canonicalName === ToolNames.EXIT_PLAN_MODE;
           const isEnterPlanModeTool =
             canonicalName === ToolNames.ENTER_PLAN_MODE;
@@ -4328,6 +4325,14 @@ export class CoreToolScheduler {
             continue;
           }
 
+          // A delegated call only needs the session's Plan checks when it
+          // would otherwise ask the one-shot PermissionRequest hook.
+          const isPlanShellCall =
+            (canonicalName === ToolNames.SHELL ||
+              canonicalName === ToolNames.MONITOR) &&
+            (isPlanMode ||
+              (finalPermission !== 'allow' &&
+                usesPlanShellPolicy(this.config)));
           let planShellAmbientWorkingDirectory: string | undefined;
           if (isPlanShellCall) {
             const directory = toolParams['directory'];
