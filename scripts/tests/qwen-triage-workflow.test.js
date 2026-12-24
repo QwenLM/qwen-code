@@ -16390,7 +16390,18 @@ describe('qwen-triage verify Java toolchain', () => {
               '--max-time 1',
             )} http://127.0.0.1:${port}${path}`;
           const args = wrapper.split(' ');
-          const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
+          const child = spawn(args[0], args.slice(1), {
+            env: {
+              ...process.env,
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: 'pipe',
+          });
           children.push(child);
           let stderr = '';
           child.stderr.on('data', (chunk) => {

@@ -71,6 +71,7 @@ import type {
 import type {
   BridgeModRowAnswer,
   ServeSessionAgentsStatus,
+  ServeSessionTeamStatus,
   ServeSessionAgentTrace,
   ServeSessionContextStatus,
   ServeSessionHooksStatus,
@@ -1989,39 +1990,6 @@ export interface BridgeHeartbeatState {
  */
 export const MID_TURN_RECONCILIATION_RING_SIZE = 200;
 
-/**
- * Child-to-parent request that atomically assigns the next Todo Stop Guard
- * model send to the current daemon FIFO owner. `promptId`, when present, is
- * the trusted bridge invocation id or admitted background execution id,
- * rather than the provider-facing prompt id.
- */
-export const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
-
-export interface TodoStopGuardContinuationClaimRequest {
-  sessionId: string;
-  promptId?: string;
-}
-
-export interface TodoStopGuardContinuationClaimResponse {
-  claimed: boolean;
-  hasQueuedPrompt: boolean;
-}
-
-/**
- * Parent-to-agent request reporting that the daemon FIFO no longer contains the
- * complete prompt an active Todo Stop Guard yielded to. The child clears the
- * old guard instead of letting background work revive it or leaving unrelated
- * automatic turns blocked forever.
- */
-export const TODO_STOP_GUARD_QUEUE_RELEASE_METHOD =
-  'craft/todoStopGuardQueueReleased';
-
-export interface TodoStopGuardQueueReleasedRequest {
-  sessionId: string;
-  promptId: string;
-}
-
 export const PROMPT_CANCEL_REASON_META_KEY = 'qwen.cancelReason';
 export const USER_CANCEL_ABORT_REASON = 'qwen:user-cancel';
 export const INTERRUPTED_PROMPT_ABORT_REASON = 'qwen:prompt-interrupted';
@@ -3225,6 +3193,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Read persisted and live subagents for a live session. */
   getSessionAgentsStatus(sessionId: string): Promise<ServeSessionAgentsStatus>;
+
+  /** Read live Agent Team state for a live session, when supported. */
+  getSessionTeamStatus?(
+    sessionId: string,
+    opts?: { teamName?: string; createdAt?: number },
+  ): Promise<ServeSessionTeamStatus>;
 
   /** Read the persisted subagent lineage for a live session. */
   getSessionAgentTrace(

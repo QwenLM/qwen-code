@@ -617,6 +617,8 @@ export class AgentCore {
   >();
   private readonly liveOutputs = new Map<string, ToolResultDisplay>();
   private readonly shellPids = new Map<string, number>();
+  // Each batch runs on a new scheduler, so its counts have to outlive it.
+  private readonly validationRetryCounts = new Map<string, number>();
 
   /**
    * Legacy execution stats maintained for aggregate tracking.
@@ -2716,6 +2718,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {
         trackToolSettlement: (work) => {

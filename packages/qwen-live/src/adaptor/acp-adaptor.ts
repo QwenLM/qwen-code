@@ -997,12 +997,8 @@ export class AcpAdaptor implements BackendAdaptor {
         typeof sessionId === 'string'
           ? this.sessions.get(sessionId)
           : undefined;
-      if (!state) return { messages: [], hasQueuedPrompt: false };
-      const messages = state.steerQueue.splice(0, DRAIN_BATCH);
-      return {
-        messages,
-        hasQueuedPrompt: state.pendingPrompts.length > 0,
-      };
+      if (!state) return { messages: [] };
+      return { messages: state.steerQueue.splice(0, DRAIN_BATCH) };
     }
     if (method === SPEAK_TO_USER_METHOD) {
       const sessionId = params['callerSessionId'];
