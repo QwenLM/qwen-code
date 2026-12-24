@@ -236,6 +236,90 @@ describe('Subagents (E2E)', () => {
     }
   });
 
+  it('asks the host about the calls of foreground subagents', async () => {
+    const shell = (command: string) =>
+      fakeToolCall('run_shell_command', { command, is_background: false });
+    const agent = (prompt: string) =>
+      fakeToolCall('agent', {
+        description: 'delegate',
+        prompt,
+        subagent_type: 'general-purpose',
+        run_in_background: false,
+      });
+    const turns: Record<
+      string,
+      Array<Array<ReturnType<typeof fakeToolCall>>>
+    > = {
+      'NESTED-TASK': [[shell('touch nested')]],
+      'OUTER-TASK': [
+        [
+          shell('touch allowed'),
+          shell('touch declined'),
+          shell('touch original'),
+        ],
+        [agent('NESTED-TASK')],
+      ],
+      'MAIN-TASK': [[agent('OUTER-TASK')]],
+    };
+    fakeResponse = ({ body }) => {
+      const messages = body['messages'] as Array<{
+        role: string;
+        content?: unknown;
+        tool_calls?: unknown;
+      }>;
+      const prompts = JSON.stringify(
+        messages.filter(({ role }) => role === 'user'),
+      );
+      const task = Object.keys(turns).find((name) => prompts.includes(name));
+      const turn = messages.filter((message) => message.tool_calls).length;
+      const toolCalls = task ? turns[task][turn] : undefined;
+      return toolCalls ? { toolCalls } : { content: 'Done.' };
+    };
+    const asked: unknown[] = [];
+    const q = query({
+      prompt: 'MAIN-TASK',
+      options: {
+        ...SHARED_TEST_OPTIONS,
+        ...fakeModelOptions(fakeServer.baseUrl),
+        cwd: testWorkDir,
+        permissionMode: 'default',
+        canUseTool: async (_toolName, input) => {
+          asked.push(input['command'] ?? input['prompt']);
+          if (input['command'] === 'touch original') {
+            return {
+              behavior: 'allow',
+              updatedInput: { ...input, command: 'touch replacement' },
+            };
+          }
+          return input['command'] === 'touch declined'
+            ? { behavior: 'deny', message: 'Not this one.' }
+            : { behavior: 'allow', updatedInput: input };
+        },
+      },
+    });
+
+    try {
+      const messages: SDKMessage[] = [];
+      for await (const message of q) messages.push(message);
+
+      assertSuccessfulCompletion(messages);
+      expect([...asked].sort()).toEqual([
+        'OUTER-TASK',
+        'touch allowed',
+        'touch declined',
+        'touch nested',
+        'touch original',
+      ]);
+      expect(helper.fileExists('allowed')).toBe(true);
+      expect(helper.fileExists('nested')).toBe(true);
+      expect(helper.fileExists('declined')).toBe(false);
+      expect(helper.fileExists('original')).toBe(false);
+      expect(helper.fileExists('replacement')).toBe(false);
+    } finally {
+      await q.close();
+    }
+  }, 60_000);
+
   it('accepts an empty subagent array', async () => {
     const q = query({
       prompt: 'Hello',
