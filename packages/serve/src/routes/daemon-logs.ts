@@ -1022,6 +1022,42 @@ interface PlainQuoteSpan {
   close: number;
 }
 
+function isSafeFieldTail(line: string, index: number): boolean {
+  let i = index;
+  while (i < line.length) {
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (i >= line.length) return true;
+    if (!/[A-Za-z_]/.test(line[i]!)) return false;
+    i += 1;
+    while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
+    if (line[i] !== '=') return false;
+    i += 1;
+    if (i < line.length && (line[i] === '"' || line[i] === "'")) {
+      const quote = line[i]!;
+      i += 1;
+      let closed = false;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === quote) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) return false;
+    } else {
+      const valueStart = i;
+      while (i < line.length && !/\s/.test(line[i]!)) i += 1;
+      if (i === valueStart) return false;
+    }
+  }
+  return true;
+}
+
 function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
   const spans: PlainQuoteSpan[] = [];
   let inQuote: string | null = null;
@@ -1040,20 +1076,29 @@ function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
         inQuote = null;
       }
     } else if (proseQuote !== null) {
-      if (ch === proseQuote) proseQuote = null;
+      if (ch === proseQuote) {
+        proseQuote = null;
+      } else if ((ch === '"' || ch === "'") && isFieldQuoteOpener(line, i)) {
+        let close = i + 1;
+        while (close < line.length) {
+          if (line[close] === '\\') {
+            close += 2;
+            continue;
+          }
+          if (line[close] === ch) break;
+          close += 1;
+        }
+        if (close < line.length && isSafeFieldTail(line, close + 1)) {
+          proseQuote = null;
+          inQuote = ch;
+          open = i;
+        }
+      }
     } else if (ch === '"' || ch === "'") {
       if (isFieldQuoteOpener(line, i)) {
         inQuote = ch;
         open = i;
-      } else if (
-        !(
-          ch === "'" &&
-          i > 0 &&
-          /[A-Za-z0-9]/.test(line[i - 1]!) &&
-          i + 1 < line.length &&
-          /[A-Za-z0-9]/.test(line[i + 1]!)
-        )
-      ) {
+      } else if (!(ch === "'" && i > 0 && /[A-Za-z0-9]/.test(line[i - 1]!))) {
         proseQuote = ch;
       }
     }

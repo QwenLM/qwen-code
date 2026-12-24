@@ -379,27 +379,61 @@ describe('daemon log redaction escape boundaries', () => {
       expect(proseSiblingQuotes).not.toContain(`retTailSecret${index}`);
     }
     expect(proseSiblingQuotes).not.toContain('tailSecret3');
-    const openerPunctuationFields = redactDaemonLogText(
+    const openerPunctuationLines: Array<[string, string]> = [
       [
         String.raw`msg: ('authorization: Negotiate sibParenOkSecret') status=200`,
+        'sibParenOkSecret',
+      ],
+      [
         String.raw`ctx=["authorization: OAuth sibBracketOkSecret"] status=200`,
+        'sibBracketOkSecret',
+      ],
+      [
         String.raw`ctx={"note":"authorization: OAuth sibBraceOkSecret"} status=200`,
+        'sibBraceOkSecret',
+      ],
+      [
         String.raw`ctx=[1,"authorization: OAuth sibCommaOkSecret"] status=200`,
+        'sibCommaOkSecret',
+      ],
+      [
         String.raw`note : "authorization: OAuth sibColonOkSecret" status=200`,
+        'sibColonOkSecret',
+      ],
+      [
         String.raw`ctx={"authorization: OAuth braceDirectSecret"} status=200`,
+        'braceDirectSecret',
+      ],
+      [
+        String.raw`"authorization: Negotiate sibLineStartSecret" status=200`,
+        'sibLineStartSecret',
+      ],
+    ];
+    for (const [line, secret] of openerPunctuationLines) {
+      const output = redactDaemonLogText(line);
+      expect(output).not.toContain(secret);
+      expect(output).toContain('status=200');
+    }
+    const unmatchedProseQuoteField = redactDaemonLogText(
+      [
+        String.raw`users' msg="authorization: OAuth trailingLostSecret" status=200`,
+        String.raw`can't parse 'msg="authorization: OAuth overLostMarker" status=200 marker=keepMe`,
       ].join('\n'),
     );
-    for (const secret of [
-      'sibParenOkSecret',
-      'sibBracketOkSecret',
-      'sibBraceOkSecret',
-      'sibCommaOkSecret',
-      'sibColonOkSecret',
-      'braceDirectSecret',
-    ]) {
-      expect(openerPunctuationFields).not.toContain(secret);
+    expect(unmatchedProseQuoteField).not.toContain('trailingLostSecret');
+    expect(unmatchedProseQuoteField).not.toContain('overLostMarker');
+    expect(unmatchedProseQuoteField).toContain('status=200 marker=keepMe');
+    const mixedProseKinds = redactDaemonLogText(
+      [
+        String.raw`don't 'x=" authorization: OAuth sec"mixedTailSecret1 status=200`,
+        String.raw`don't "x='" authorization: OAuth sec' mixedTailSecret2 status=200`,
+        String.raw`word 'x=" authorization: OAuth sec"mixedTailSecret3 status=200`,
+        String.raw`user said "don't config=' authorization: OAuth sec'mixedTailSecret4" status=200`,
+      ].join('\n'),
+    );
+    for (let index = 1; index <= 4; index += 1) {
+      expect(mixedProseKinds).not.toContain(`mixedTailSecret${index}`);
     }
-    expect(openerPunctuationFields).toContain('status=200');
     const repeatedUnknownSchemeLine =
       String.raw`note="authorization: Negotiate aB" `.repeat(20000);
     const unknownSchemePerfStart = performance.now();
