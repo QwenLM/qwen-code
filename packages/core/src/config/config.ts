@@ -33,7 +33,7 @@ import {
 } from '../models/model-preferences.js';
 import {
   captureReasoningSnapshot,
-  validateReasoningCapabilities,
+  validateReasoningRow,
   resolveReasoningForModel,
   type ReasoningSnapshot,
 } from '../core/reasoning-overrides.js';
@@ -321,6 +321,11 @@ import {
 
 // Local config modules
 import {
+  initializeExtensionsWithWorkspaceCache,
+  readAutoMemoryIndicesWithWorkspaceCache,
+  type WorkspaceSessionCache,
+} from './workspace-session-cache.js';
+import {
   BUNDLED_GENERATED_UI_SERVER,
   BUNDLED_GENERATED_UI_SKILL,
   BUNDLED_GENERATED_UI_TOOL,
@@ -446,18 +451,14 @@ import {
 } from '../utils/debugLogger.js';
 import {
   getAutoMemoryRoot,
-  getAutoMemoryIndexPath,
   getMemoryBaseDir,
   getTeamAutoMemoryRoot,
-  getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
   createLegacyProjectMemoryNoticeSlot,
-  readAutoMemoryIndexWithStats,
-  readUserAutoMemoryIndexWithStats,
 } from '../memory/store.js';
 import {
   rebuildAutoMemoryIndexAtRoot,
@@ -2199,6 +2200,8 @@ export interface ConfigInitializeOptions {
   lenientToolWarmup?: boolean;
   /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
   skipBuiltinTools?: boolean;
+  /** Optional workspace-level shared cache for cross-session reuse within an ACP worker. */
+  workspaceSessionCache?: WorkspaceSessionCache;
 }
 
 const DEFAULT_BARE_CORE_TOOLS = [
@@ -3187,6 +3190,7 @@ export class Config {
    */
   private ignoredExtensionRules: string[] = [];
   private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
+  private workspaceSessionCache?: WorkspaceSessionCache;
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -4177,6 +4181,10 @@ export class Config {
       }
       this.refreshWorkflowMode();
     } catch (error) {
+      this.skillManager?.stopWatching();
+      if (this.hookSystem) {
+        await this.hookSystem.close().catch(() => undefined);
+      }
       this.clearSessionRestoreProjection();
       if (this.sessionProjectDirRegistered) {
         unregisterSessionProjectDir(this.sessionId);
@@ -4289,6 +4297,8 @@ export class Config {
       : (this.overrideExtensions ?? []).filter(
           (n) => n.trim() !== '' && n.toLowerCase() !== 'none',
         );
+    const workspaceSessionCache = options?.workspaceSessionCache;
+    this.workspaceSessionCache = workspaceSessionCache;
     // Load before any startup consumer so they share the same extension cache.
     recordStartupEvent('config_initialize_extensions_initial_start');
     if (
@@ -4297,7 +4307,17 @@ export class Config {
       !this.isSafeMode() &&
       !this.getBareMode()
     ) {
-      await this.extensionManager.refreshCache();
+      await initializeExtensionsWithWorkspaceCache({
+        extensionManager: this.extensionManager,
+        workspaceSessionCache,
+        dimensions: {
+          cwd: this.getTargetDir(),
+          safeMode: this.isSafeMode(),
+          bareMode: this.getBareMode(),
+          runtimeBaseDir: this.getSessionRuntimeBaseDir(),
+          isTrustedFolder: this.isTrustedFolder(),
+        },
+      });
     } else if (
       !this.executionEnvironment &&
       !this.shellExecutionSandbox &&
@@ -4355,7 +4375,10 @@ export class Config {
           );
         }
       }
-      this.skillManager = new SkillManager(this);
+      this.skillManager = new SkillManager(
+        this,
+        workspaceSessionCache?.acquireSkillWatcher,
+      );
       if (
         this.shellExecutionSandbox ||
         this.getBareMode() ||
@@ -5386,26 +5409,27 @@ export class Config {
       }
       const projectRoot = this.getProjectRoot();
       const owner = this.getProjectMemoryOwner();
-      const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
-        await Promise.all([
-          readAutoMemoryIndexWithStats(
-            projectRoot,
-            owner,
-            this.legacyNotice,
-          ).catch((error) => {
-            this.debugLogger.warn('Project memory index read failed', error);
-            return null;
-          }),
-          readUserAutoMemoryIndexWithStats().catch(() => null),
-        ]);
+      const {
+        projectIndexPath,
+        userIndexPath,
+        managedAutoMemoryIndexRead,
+        userAutoMemoryIndexRead,
+      } = await readAutoMemoryIndicesWithWorkspaceCache({
+        projectRoot,
+        owner,
+        runtimeBaseDir: this.getSessionRuntimeBaseDir(),
+        loadReason,
+        legacyNotice: this.legacyNotice,
+        workspaceSessionCache: this.workspaceSessionCache,
+        onProjectReadError: (error) => {
+          this.debugLogger.warn('Project memory index read failed', error);
+        },
+      });
       this.recordAutoMemoryIndexRead(
-        getAutoMemoryIndexPath(projectRoot, owner),
+        projectIndexPath,
         managedAutoMemoryIndexRead,
       );
-      this.recordAutoMemoryIndexRead(
-        getUserAutoMemoryIndexPath(),
-        userAutoMemoryIndexRead,
-      );
+      this.recordAutoMemoryIndexRead(userIndexPath, userAutoMemoryIndexRead);
       // Always surface the user-level section so the main assistant knows the
       // dir exists and can route ad-hoc "remember this cross-project" saves
       // there. When empty the prompt builder emits a "MEMORY.md is currently
@@ -5639,9 +5663,12 @@ export class Config {
   }
 
   getReasoningSnapshot(): ReasoningSnapshot {
-    return (this.reasoningSnapshot ??= captureReasoningSnapshot(
+    if (this.reasoningSnapshot) return this.reasoningSnapshot;
+    const { snapshot } = this.captureValidatedReasoning(
       this.getAllConfiguredModels(),
-    ));
+    );
+    this.latestReasoningSnapshot ??= snapshot;
+    return (this.reasoningSnapshot = snapshot);
   }
 
   stageReasoningOverrides(
@@ -5684,19 +5711,40 @@ export class Config {
     return this.captureLatestReasoning(models);
   }
 
+  private captureValidatedReasoning(models: readonly AvailableModel[]) {
+    const previous = this.latestReasoningSnapshot ?? this.reasoningSnapshot;
+    const warnings: string[] = [];
+    const snapshot = captureReasoningSnapshot(models).flatMap((row) => {
+      try {
+        validateReasoningRow(row);
+        return [row];
+      } catch (error) {
+        warnings.push(getErrorMessage(error));
+        // Keep only this route's last valid declaration. Other routes can advance.
+        const prior = previous?.find(
+          (item) =>
+            item.id === row.id &&
+            item.authType === row.authType &&
+            item.registryBaseUrl === row.registryBaseUrl &&
+            item.baseUrl === row.baseUrl,
+        );
+        return prior ? [prior] : [];
+      }
+    });
+    const warning = warnings.length
+      ? `Ignoring invalid capabilities.reasoning. ${warnings.join(' ')}`
+      : undefined;
+    // eslint-disable-next-line no-console -- malformed user settings must be visible without --debug
+    if (warning) console.warn(warning);
+    return { snapshot: Object.freeze(snapshot), warning };
+  }
+
   private captureLatestReasoning(
     models = this.getAllConfiguredModels(),
   ): string | undefined {
     try {
-      const next = captureReasoningSnapshot(models);
-      for (const row of next) {
-        if (row.authType !== AuthType.QWEN_OAUTH || row.reasoning?.profile) {
-          validateReasoningCapabilities(
-            { model: row.id, authType: row.authType, baseUrl: row.baseUrl },
-            row.reasoning,
-          );
-        }
-      }
+      const { snapshot: next, warning } =
+        this.captureValidatedReasoning(models);
       const generation = this.getContentGeneratorConfig();
       if (generation)
         resolveReasoningForModel(
@@ -5709,7 +5757,7 @@ export class Config {
           true,
         );
       this.latestReasoningSnapshot = next;
-      return undefined;
+      return warning;
     } catch (error) {
       const message = `Reasoning settings not applied; keeping the previous configuration. ${getErrorMessage(error)}`;
       // eslint-disable-next-line no-console -- configuration rejection must be visible without debug logging
@@ -5801,6 +5849,11 @@ export class Config {
         modalities: model.modalities,
         contextWindowSize: model.contextWindowSize,
         thinkingStrength: model.thinkingStrength,
+        defaultEffort:
+          model.capabilities?.reasoning &&
+          'defaultEffort' in model.capabilities.reasoning
+            ? model.capabilities.reasoning.defaultEffort
+            : undefined,
       }));
     this.modelsConfig.setSubscriptionModels(models, metadata);
     if (!this.refreshSubscriptionReasoningSnapshot())

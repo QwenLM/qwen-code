@@ -742,7 +742,12 @@ describe('headless-owned Mod tool.check restriction', () => {
       'keeps the unchanged native ask executable under %s',
       async (approvalMode) => {
         const check = vi.fn<ModToolCheck>(async (_input, verdict) => verdict);
-        const harness = await setupWithMode(check, 'ask', approvalMode);
+        const harness = await setupWithMode(
+          check,
+          'ask',
+          approvalMode,
+          'person',
+        );
         expect((await harness.run()).status).toBe('success');
         expect(check.mock.calls[0][1]).toEqual({ decision: 'ask' });
         expect(harness.waiting()).toBeUndefined();

@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,6 +31,11 @@ import {
   writeClipboardText,
 } from '../../utils/clipboard';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { useTableSelectionScope } from '../table-selection/TableSelectionAction';
+import {
+  delimitedSelection,
+  nextSpreadsheetCell,
+} from '../table-selection/spreadsheet';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { readWorkspaceFileAsBlob, workspaceFileName } from './artifactUtils';
@@ -101,10 +107,18 @@ export default function DelimitedTablePreview({
     column: number;
     direction: 'asc' | 'desc';
   }>();
+  const scope = useTableSelectionScope();
   const [selectedCoord, setSelectedCoord] = useState<{
     sourceRowIndex: number;
+    row: number;
     col: number;
+    anchor?: { row: number; col: number };
   }>();
+  const pendingFocusRef = useRef<{
+    row: number;
+    col: number;
+    scope?: string;
+  } | null>(null);
   const [tableCopied, setTableCopied] = useState(false);
 
   const onLoadErrorRef = useRef(onLoadError);
@@ -320,6 +334,7 @@ export default function DelimitedTablePreview({
     setFirstRowHeader(true);
     setSearchQuery('');
     setSortState(undefined);
+    pendingFocusRef.current = null;
     setSelectedCoord(undefined);
     resetWidths();
     setTableCopied(false);
@@ -365,6 +380,51 @@ export default function DelimitedTablePreview({
       .catch(warnClipboardWriteFailure);
   }, [parsed, firstRowHeader, headerCells, visibleRows]);
 
+  const selectionScopeRef = useRef(scope);
+  useLayoutEffect(() => {
+    const scopeChanged = selectionScopeRef.current !== scope;
+    selectionScopeRef.current = scope;
+    setSelectedCoord((current) => {
+      if (!current) return current;
+      if (
+        scopeChanged ||
+        current.anchor ||
+        current.col >= (parsed?.columnCount ?? 0)
+      ) {
+        return undefined;
+      }
+      const row = visibleRows.findIndex(
+        (candidate) => candidate.sourceRowIndex === current.sourceRowIndex,
+      );
+      if (row < 0) return undefined;
+      return row === current.row ? current : { ...current, row };
+    });
+  }, [parsed, visibleRows, scope]);
+  const select = (row: number, col: number, extend: boolean) => {
+    const anchor =
+      extend && selectedCoord
+        ? (selectedCoord.anchor ?? {
+            row: selectedCoord.row,
+            col: selectedCoord.col,
+          })
+        : undefined;
+    setSelectedCoord({
+      row,
+      col,
+      anchor:
+        anchor && (anchor.row !== row || anchor.col !== col)
+          ? anchor
+          : undefined,
+      sourceRowIndex: visibleRows[row]!.sourceRowIndex,
+    });
+  };
+  const range = delimitedSelection(
+    selectedCoord,
+    visibleRows,
+    headerCells,
+    searchQuery,
+    activeSortState,
+  );
   const inspectedCell = useMemo<InspectedSpreadsheetCell | undefined>(() => {
     if (!selectedCoord || !parsed) return undefined;
     if (selectedCoord.col < 0 || selectedCoord.col >= parsed.columnCount) {
@@ -401,12 +461,62 @@ export default function DelimitedTablePreview({
       (vr) =>
         visibleRows[vr.index]?.sourceRowIndex === selectedCoord.sourceRowIndex,
     );
+  const firstMountedRow = virtualRows[0]?.index ?? 0;
+  const lastMountedRow = (virtualRows.at(-1)?.index ?? -1) + 1;
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    if (pending.scope !== scope) {
+      pendingFocusRef.current = null;
+      return;
+    }
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const cell = scroller.querySelector<HTMLTableCellElement>(
+      `tbody tr[data-index="${pending.row}"] td[data-col="${pending.col}"]`,
+    );
+    if (!cell) return;
+    pendingFocusRef.current = null;
+    cell.focus({ preventScroll: true });
+    const cellRect = cell.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const header =
+      scroller.querySelector('thead')?.getBoundingClientRect().height ?? 0;
+    const gutter =
+      cell.parentElement?.querySelector('th')?.getBoundingClientRect().width ??
+      0;
+    const visibleLeft = viewport.left + scroller.clientLeft + gutter;
+    const visibleRight =
+      viewport.left + scroller.clientLeft + scroller.clientWidth;
+    if (
+      cellRect.left < visibleLeft ||
+      cellRect.width > visibleRight - visibleLeft
+    ) {
+      scroller.scrollLeft += cellRect.left - visibleLeft;
+    } else if (cellRect.right > visibleRight) {
+      scroller.scrollLeft += cellRect.right - visibleRight;
+    }
+    const visibleTop = viewport.top + scroller.clientTop + header;
+    const visibleBottom =
+      viewport.top + scroller.clientTop + scroller.clientHeight;
+    if (
+      cellRect.top < visibleTop ||
+      cellRect.height > visibleBottom - visibleTop
+    ) {
+      scroller.scrollTop += cellRect.top - visibleTop;
+    } else if (cellRect.bottom > visibleBottom) {
+      scroller.scrollTop += cellRect.bottom - visibleBottom;
+    }
+  }, [firstMountedRow, lastMountedRow, scope, selectedCoord]);
 
   const fileLabel = workspaceFileName(workspacePath) ?? workspacePath;
   const maxRowNumber = Math.max(parsed?.rows.length ?? 1, 1);
   const gutterWidth = `max(48px, calc(${String(maxRowNumber).length}ch + 0.75rem + 1px))`;
   const sourceExceedsLimit = (sizeBytes ?? 0) > MAX_DELIMITED_SOURCE_BYTES;
 
+  const searchPlaceholder = t(
+    parsed?.truncated ? 'csv.searchPreview' : 'csv.searchPlaceholder',
+  );
   const truncationMessage = useMemo(() => {
     if (!parsed?.truncated) return undefined;
     switch (parsed.truncatedReason) {
@@ -428,7 +538,7 @@ export default function DelimitedTablePreview({
   return (
     <div
       data-web-shell-delimited-preview
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground has-[[data-web-shell-analysis-panel]]:grid has-[[data-web-shell-analysis-panel]]:grid-cols-1 has-[[data-web-shell-analysis-panel]]:grid-rows-[auto_auto_auto_minmax(0,1fr)] has-[[data-web-shell-analysis-panel]]:overflow-y-auto"
     >
       <div className="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-2.5 py-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -468,15 +578,22 @@ export default function DelimitedTablePreview({
               >
                 {parsed.delimiter === '\t' ? 'TSV' : 'CSV'}
               </span>
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {normalizedQuery
-                  ? t('csv.filteredRowCount', {
-                      matched: visibleRows.length.toLocaleString(),
-                      total: allDataRows.length,
-                    })
-                  : t('csv.rowCount', {
+              <span
+                className={`text-xs tabular-nums ${parsed.truncated ? 'text-foreground' : 'text-muted-foreground'}`}
+                aria-live="polite"
+              >
+                {parsed.truncated
+                  ? t('csv.previewCount', {
                       count: allDataRows.length,
-                    })}
+                      columns: parsed.columnCount,
+                      ...(normalizedQuery && { matched: visibleRows.length }),
+                    })
+                  : normalizedQuery
+                    ? t('csv.filteredRowCount', {
+                        matched: visibleRows.length.toLocaleString(),
+                        total: allDataRows.length,
+                      })
+                    : t('csv.rowCount', { count: allDataRows.length })}
               </span>
             </>
           )}
@@ -484,7 +601,9 @@ export default function DelimitedTablePreview({
 
         {viewMode === 'table' && parsed && parsed.columnCount > 0 && (
           <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 sm:w-auto">
-            <div className="relative flex min-w-28 flex-1 items-center sm:w-44 sm:flex-none">
+            <div
+              className={`relative flex flex-1 items-center sm:w-44 sm:flex-none ${parsed.truncated ? 'basis-full sm:basis-auto' : 'min-w-28'}`}
+            >
               <SearchIcon
                 className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground"
                 aria-hidden="true"
@@ -493,8 +612,8 @@ export default function DelimitedTablePreview({
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder={t('csv.searchPlaceholder')}
-                aria-label={t('csv.searchPlaceholder')}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
                 className="h-7 w-full pr-7 pl-7 text-xs [@media(any-pointer:coarse)]:h-8"
               />
               {searchQuery && (
@@ -534,8 +653,14 @@ export default function DelimitedTablePreview({
               ) : (
                 <CopyIcon className="h-3.5 w-3.5" aria-hidden="true" />
               )}
-              <span>
-                {tableCopied ? t('spreadsheet.copied') : t('csv.copyTable')}
+              <span aria-live="polite">
+                {tableCopied
+                  ? t(
+                      parsed.truncated
+                        ? 'csv.previewCopied'
+                        : 'spreadsheet.copied',
+                    )
+                  : t(parsed.truncated ? 'csv.copyPreview' : 'csv.copyTable')}
               </span>
             </Button>
           </div>
@@ -589,25 +714,39 @@ export default function DelimitedTablePreview({
           {truncationMessage && (
             <p
               role="status"
-              className="shrink-0 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+              className="shrink-0 border-b border-border px-3 py-1.5 text-xs text-foreground"
             >
-              {truncationMessage}
+              {truncationMessage}{' '}
+              {t(
+                firstRowHeader
+                  ? 'csv.previewWithHeader'
+                  : 'csv.previewWithoutHeader',
+              )}
             </p>
           )}
           <SpreadsheetCellInspector
             cell={inspectedCell}
+            selection={
+              range && {
+                source: parsed.delimiter === '\t' ? 'TSV' : 'CSV',
+                path: workspacePath,
+                version: artifactVersion,
+                previewTruncated: parsed.truncated,
+                ...range.sample,
+              }
+            }
             onClear={() => setSelectedCoord(undefined)}
           />
           {visibleRows.length === 0 && normalizedQuery ? (
             <div className="p-4 text-sm text-muted-foreground">
-              {t('csv.noMatches')}
+              {t(parsed.truncated ? 'csv.noPreviewMatches' : 'csv.noMatches')}
             </div>
           ) : (
             <div
               ref={scrollRef}
               dir="ltr"
               data-web-shell-delimited-scroll
-              className="min-h-0 flex-1 overflow-auto [overflow-anchor:none]"
+              className="col-start-1 row-start-4 min-h-0 flex-1 overflow-auto [overflow-anchor:none] [&[inert]]:invisible"
               tabIndex={0}
               role="region"
               aria-label={t('csv.tableRegion', { name: fileLabel })}
@@ -754,14 +893,19 @@ export default function DelimitedTablePreview({
                         </th>
                         {columnWidths.map((_, col) => {
                           const cellText = row.cells[col] ?? '';
-                          const isSelected =
-                            selectedCoord?.sourceRowIndex ===
-                              row.sourceRowIndex && selectedCoord?.col === col;
+                          const isSelected = range?.includes(
+                            virtualRow.index,
+                            col,
+                          );
+                          const focused =
+                            selectedCoord?.row === virtualRow.index &&
+                            selectedCoord.col === col;
                           return (
                             <td
                               key={col}
+                              data-col={col}
                               tabIndex={
-                                isSelected ||
+                                focused ||
                                 (!hasMountedSelectedCell &&
                                   virtualRow.index ===
                                     (virtualRows[0]?.index ?? 0) &&
@@ -771,28 +915,51 @@ export default function DelimitedTablePreview({
                               }
                               data-selected={isSelected ? 'true' : undefined}
                               title={cellText || undefined}
-                              onClick={() =>
-                                setSelectedCoord({
-                                  sourceRowIndex: row.sourceRowIndex,
-                                  col,
-                                })
-                              }
+                              onClick={(event) => {
+                                pendingFocusRef.current = null;
+                                select(virtualRow.index, col, event.shiftKey);
+                              }}
                               onKeyDown={(event) => {
-                                if (
+                                const next =
+                                  event.altKey || event.metaKey || event.ctrlKey
+                                    ? undefined
+                                    : nextSpreadsheetCell(
+                                        event.key,
+                                        virtualRow.index,
+                                        col,
+                                        visibleRows.length,
+                                        columnWidths.length,
+                                        [],
+                                      );
+                                if (next) {
+                                  event.preventDefault();
+                                  pendingFocusRef.current = {
+                                    ...next,
+                                    scope,
+                                  };
+                                  select(next.row, next.col, event.shiftKey);
+                                  if (
+                                    typeof scrollRef.current?.scrollTo ===
+                                    'function'
+                                  ) {
+                                    virtualizer.scrollToIndex(next.row, {
+                                      align: 'auto',
+                                    });
+                                  }
+                                } else if (
                                   event.key === 'Enter' ||
                                   event.key === ' '
                                 ) {
                                   event.preventDefault();
-                                  setSelectedCoord({
-                                    sourceRowIndex: row.sourceRowIndex,
-                                    col,
-                                  });
+                                  pendingFocusRef.current = null;
+                                  select(virtualRow.index, col, event.shiftKey);
                                 } else if (
                                   event.key === 'Escape' &&
                                   selectedCoord
                                 ) {
                                   event.preventDefault();
                                   event.stopPropagation();
+                                  pendingFocusRef.current = null;
                                   setSelectedCoord(undefined);
                                 }
                               }}

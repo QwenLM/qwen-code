@@ -23,6 +23,7 @@ import {
   isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
+import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { Session } from './session/Session.js';
 import { runRestrictedTurn } from './session/tool-ceiling.js';
@@ -67,6 +68,8 @@ async function history(service: SessionService, input: Opening) {
     { maxBytes: 1024 * 1024, strict: true },
   );
   check(!danglingInFlightPromptIds(ledger).length);
+  // Keep this restore validator aligned with the daemon's cold-reconcile
+  // transcript scan in packages/serve/src/inbox/session-lifecycle.ts.
   const lines = (await readFile(path, 'utf8')).split('\n');
   check(lines.pop() === '');
   let parent: string | null = null;
@@ -319,8 +322,7 @@ export async function runRestrictedWorker() {
             return { sessionId: session.config.getSessionId() };
           }
           const current = session;
-          if (!current || method !== 'qwen/control/session/restrictedTurn')
-            return deny();
+          if (!current || method !== RESTRICTED_TURN_METHOD) return deny();
           return await runRestrictedTurn(
             params,
             current.config,

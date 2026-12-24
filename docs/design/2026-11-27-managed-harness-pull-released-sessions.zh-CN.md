@@ -81,7 +81,7 @@
 ### 处理
 
 1. **认证。** 以常数时间比较 bearer token 与 `qwen.managed-agent.harness.token`。要求 `capabilityDigest` 等于 `qwen.managed-agent.harness.capability-digest`，`features` 包含 `work-pull/1` 以及本 Java 实例对任何 Harness 都要求的特性。用现有的标识符规则校验 `instanceId` 和 `bootId`。否则回答 403 `harness_work_poller_refused`。不查成员表；唯一的例外是过渡规则：停留在 P1.1 的 poller 只能以已配置成员的身份认领（§9）。当本 Java 实例开启了上报，且 poller 声明了 `holder-channel/1` 和 `event-ingest/1` 并发送了 `capabilities` 时，它是持有者通道 poller；只有提供 `events/push` 的 Harness 才会发送这些。过渡规则不适用于这样的 poller。
-2. **请求。** 向声明了 `holder-channel/1` 的 poller 下发本实例和 boot 在当前 epoch 所持有 Session 的待处理请求项（§7）。它们不计入 `freeSlots`。一次 poll 回复最多携带 100 个请求项、16 MiB 请求体，请求体以 base64 编码传输；其余请求项保持 `PENDING`，留给紧接着的下一次 poll。如果某次 poll 在一次尝试正在下发时结束（被同一进程更新的 poll 取代，或等待时间已到），该次尝试取出的请求项回到 `PENDING`，因为没有任何回复带走它们。
+2. **请求。** 向声明了 `holder-channel/1` 的 poller 下发本实例和 boot 在当前 epoch 所持有 Session 的待处理请求项（§7）。它们不计入 `freeSlots`。一次 poll 回复最多携带 32 个请求项、16 MiB 请求体，请求体以 base64 编码传输；其余请求项保持 `PENDING`，留给紧接着的下一次 poll。如果某次 poll 在一次尝试正在下发时结束（被同一进程更新的 poll 取代，或等待时间已到），该次尝试取出的请求项回到 `PENDING`，因为没有任何回复带走它们。
 3. **重新提供。** 返回所有 placement 为 `ACTIVE`、属于本实例和 boot、且预留未被消费也未过期的 Session。epoch、token 和截止时间保持不变。它们计入 `freeSlots`。
 4. **认领。** 按需求从早到晚读取候选：`harness_claim_requested_at IS NOT NULL` 且没有有效预留。对每个候选执行认领事务（§5）。是否可接管完全由 takeover CAS 按现有规则判断：带回执的已释放 placement，或 writer 租约已过期且 activation 已知。遇到拒绝（`harness_owner_still_live`、`harness_placement_changed`、`harness_placement_not_admitted`）则跳过该候选。每个 Java 实例同一时间只有一个 poll 执行此步骤；无法在有界等待内获取租户守卫的生命周期认领（`tenant_guard_contended`）同样会被跳过（[2026-12-04 修订](2026-12-04-hosted-harness-claim-admission.zh-CN.md)）。只有 poll 的第一次检查、或在 poll 到达后 2 s 内开始的检查才会预留认领；较旧的 poll 遇到自己能服务的候选时，收到不含 claim 的应答，其进程随即再次轮询，并在新鲜的 poll 上完成认领（[2026-12-14 修订](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)）。候选按租户排名次，每个 Java 实例优先为最久没被服务的租户认领（[2026-12-22 修订](2026-12-22-managed-tenant-claim-rotation.zh-CN.md)）。
 5. **构造内容。** 对每个认领，构造成员连接器为 `recoverForWake` 会发送的被动 load 请求，所用 pool call 携带新的 placement 及其 writer token；构造后返回而不发送。对于不是已配置成员的持有者通道 poller，由认领者自己的通道客户端用其 poll 中的能力构造。
@@ -129,7 +129,7 @@
 - 每个认领的 `load` 请求体交给现有的 load 处理逻辑执行，就像 Java 发来的一样：Harness 把它提交到自己 loopback 监听器上的 `/session/{sessionId}/load`。它像任何 load 一样占用一个冷启动槽位。load 会像现在一样拒绝没有把本进程列为 writer 和 placement owner 的描述符。这项检查只保护这条 load 路径（§15）。
 - load 中的 writer 获取会消费预留。load 失败时，Harness 记录日志，让预留自然过期。
 - 带有认领的应答会列出本进程的全部有效预留，所以只有上一次这样的应答没有带上的认领才是新的。空应答不改变任何记录，因为 poll 的截止时间可能在某个认领提交的过程中到达，下一次 poll 会重提供它。对加载中或已失败的认领的重提供不会再次加载。应答只带这类重提供时，Harness 先暂停一秒再 poll，而不是立即 poll，因为不支持 `startedClaims` 的控制面在 writer 获取之前会立即应答。poll 会在 `startedClaims` 中列出已开始加载的认领，Java 不会因它们立即应答（[2026-12-04 修订](2026-12-04-hosted-harness-started-claims.zh-CN.md)）。
-- Harness 只在有空闲冷启动槽位时 poll，排空中的 Harness 没有空闲槽位：没有槽位，收到的重提供本来也加载不了。上报的槽位已扣除在途冷启动（包括认领的 load），所以认领的 load 占到槽位之后、writer 获取之前，这个认领被计了两次，这段时间 Harness 少认领一个；这是安全的方向。Java 只能从下一次 poll 得知槽位空出，所以认领的 load，或作为请求投递的 create 和 load 占满槽位期间，Harness 以 250 ms 而非 20 s 的等待时间 poll（#19580、#21906）。
+- Harness 只在有空闲冷启动槽位时 poll，排空中的 Harness 没有空闲槽位：没有槽位，收到的重提供本来也加载不了。上报的槽位已扣除在途冷启动（包括认领的 load），所以认领的 load 占到槽位之后、writer 获取之前，这个认领被计了两次，这段时间 Harness 少认领一个；这是安全的方向。Java 只能从下一次 poll 得知槽位空出，所以认领的 load，或作为请求投递的 create 和 load 占满槽位期间，Harness 以 250 ms 而非 20 s 的等待时间 poll（#19580、#21906）。排空中的 Harness 在退出前，会等到挂起的 poll 不可能再得到认领，并交还仍然到达的认领（[2026-12-24 修订](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md#10-2026-12-24-修订正常退出的-harness)）。
 - 每个请求在进程内交给 Harness 自己的 HTTP 处理逻辑执行。Harness 用请求项的方法、路径、请求头和请求体构造请求，加上用自己的 `QWEN_SERVER_TOKEN`（即现在 Java 发给成员的 token）生成的 `Authorization: Bearer`，并重新计算分帧头。它把状态码、固定白名单内（SDK 客户端会读取的）响应头（其中包括 `X-Qwen-Harness-Boot-Id`）、响应体、请求项的 `tenantId` 以及自己的 `instanceId` 和 `bootId` 提交到 `POST /internal/managed-harness-work/v1/requests/{requestId}:reply`。应答路由像 poll 一样校验 bearer token（第 1 步）。应答落地时返回 204；请求项因迟到、重复或已过期而不再接受应答时返回 409 `harness_request_not_open`，Harness 丢弃这类应答。
 - 传输失败和其他失败的 poll（例如控制面开关关闭时的 404）从一秒开始退避，每次翻倍，最多五秒，远小于兜底窗口。收到 403 时退避一分钟并记录日志，因为这说明 Harness 与 Java 对契约的认识不一致。失败在首次出现或变化时记录一次，恢复时记录一次。
 
@@ -194,7 +194,7 @@ pull-held Session 永不打开 Harness 事件流。
   2. 经通道调用一条新的 Harness 路由 `POST /session/:id/events/push`，带上 `turnId`、`promptId`、`eventEpoch`，以及设为 Turn 已消费游标的 `afterSequence`；Harness 启动一个上报器，替换该 prompt 已有的上报器；
   3. 不打开事件流，直接返回。
 
-  这种事件流位置的交接是 P1.2 新增的。#18557 的准入交接（`AgentTurnHandOff.recordAdmissionHandOff`）只服务全新提交，且只接受 `RUNNING` 的 Turn，取消中的 Turn 留在派发器。交接必须在前：先启动的上报器会得到 `managed_event_ingest_not_owner` 并停止。如果调用失败，租约在 60 秒内过期，Turn 按现有路径恢复。与观察事件流一样，这次调用沿用受理该 Turn 的 attachment，从不加载新的 attachment。在 `observeBlockedHarness` 中，交接也取代了 recovery-blocked 探测：上报器在证据所在之处判断同样的条件，即没有活动 prompt、Session 处于阻塞状态、游标之后没有新提交。阻塞仍在时，它发出 `recovery_blocked` 结束标记，以与探测相同的错误码和 15 秒复查停放该 Turn。
+  这种事件流位置的交接是 P1.2 新增的。#18557 的准入交接（`AgentTurnHandOff.recordAdmissionHandOff`）只服务全新提交，且只接受 `RUNNING` 的 Turn，取消中的 Turn 留在派发器。交接必须在前：先启动的上报器会得到 `managed_event_ingest_not_owner` 并停止。如果 Harness 拒绝这次调用，派发器收回租约：运行中的 Turn 在准入后的重试预算内重试，已阻塞或已结算的 Turn 重新停放。如果调用失败且没有 HTTP 应答，上报器可能已经启动，因此租约留在 Harness，在 60 秒内过期，Turn 按现有路径恢复。与观察事件流一样，这次调用沿用受理该 Turn 的 attachment，从不加载新的 attachment。在 `observeBlockedHarness` 中，交接也取代了 recovery-blocked 探测：上报器在证据所在之处判断同样的条件，即没有活动 prompt、Session 处于阻塞状态、游标之后没有新提交。阻塞仍在时，它发出 `recovery_blocked` 结束标记，以与探测相同的错误码和 15 秒复查停放该 Turn。
 
 - **取消。** P1.2 收窄 #18557 在 `findDispatchable` 和 `claimTurn` 中加入的收回条件（`AgentTurnHandOff.HARNESS_HELD_CANCEL`），使其排除 pull-held Session。对于 pull-held Session 上由 Harness 持有的 Turn，`HarnessCoordinator.cancel` 和一个每秒一次的扫描经通道投递 `cancelOriginalTurn`，但不收回 Turn。扫描通过 `retry_after` 为每个 Turn 控制节奏，Harness 的租约续期不会改动它。投递的取消总是指向该 Turn 的 prompt，因此在队列中等待的请求项不会停掉后来的 Turn。`retry_after` 上的 CAS 让各 Java 实例合计每 5 秒最多投递一次。取消只投递给存活且其 boot 持有该 Turn 的持有者；Turn 的租约过期后，派发扫描按现有方式恢复它。Harness 中止该 Turn，其上报器写入终态。如果 Harness 因为 Turn 的执行处于停放而非运行状态而无法中止，会返回 409 `hosted_turn_recovery_required`；协调器随后经通道用现有的、有节奏的取消接管加载来完成它，由上报器写入结果。派发器自己在 `runClaimed` 中投递的取消，按上面的方式把 Turn 交还，所以事件流位置的交接允许 `CANCELLING`。如果只有 #18557 的 `RUNNING` 条件，这样的 Turn 会一直等到 60 秒租约过期。
 
@@ -239,7 +239,8 @@ P1 分两个切片落地，都在同一个开关之后。
 | 推送兜底与一次 poll 竞争                       | placement CAS 只放行一个；推送路径的下一次尝试送达持有该 placement 的一方                                         |
 | 请求的应答丢失或迟到                           | 调用方以结果未知超时并重试；Harness 路由去重                                                                      |
 | 有待处理请求时发生接管                         | 旧 epoch 的所有请求项过期：未下发的回答 `harness_placement_changed`，已下发的为结果未知；旧 boot 的迟到应答被拒绝 |
-| 交接之后启动上报器失败                         | Turn 租约在 60 秒内过期，Turn 按现有路径恢复                                                                      |
+| 交接之后 Harness 拒绝启动上报器                | 派发器收回租约；运行中的 Turn 在准入后的重试预算内重试，已阻塞或已结算的 Turn 重新停放                            |
+| 交接之后启动上报器没有得到 HTTP 应答           | Turn 租约在 60 秒内过期，Turn 按现有路径恢复                                                                      |
 | pull-held 的 Turn 运行中被取消                 | 通道送达取消；Turn 留在 Harness 手中，经上报写入唯一的终态                                                        |
 | 先前的持有者迟到写入                           | 与现在一样被 placement epoch 和 writer generation 拒绝                                                            |
 | load 比预留更慢                                | 另一个 poller 可能认领；慢的 load 在获取 writer 时因 epoch 失败；作为反复易主计入观测                             |

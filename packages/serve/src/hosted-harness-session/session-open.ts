@@ -3670,8 +3670,8 @@ export function registerHostedSessionOpenRoutes({
       // load carries a lifecycle authority, so a bare attach leaves it
       // undefined and this restore runs even for a Session that later settles
       // as v2 (R28-1). A load cannot know which protocol will close it, so the
-      // protection lives at the release instead — both drains skip a
-      // config-scoped owner unless the close is terminal (R13-1/R14-1).
+      // protection lives at release. A v1 detach can drain a restored Hook
+      // owner only with its current mount claim. Terminal close can release it.
       if (
         !create &&
         brokerOptions &&
@@ -3840,8 +3840,11 @@ export function registerHostedSessionOpenRoutes({
         }) as typeof res.end;
       }
     }
+    // The control plane may push without an attachment; the push route itself
+    // still rejects an empty or foreign client ID.
+    const unattachedPush = req.method === 'POST' && req.path === '/events/push';
     if (instance && session && req.method !== 'GET') {
-      if (!identity(req, sessions, req.method === 'DELETE'))
+      if (!identity(req, sessions, req.method === 'DELETE' || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
       if (session.ownershipRelease)
         return error(res, 409, 'hosted_harness_quiescing');
@@ -3890,7 +3893,7 @@ export function registerHostedSessionOpenRoutes({
       !['/lifecycle', '/detach', '/heartbeat'].includes(req.path)
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';
-      if (!identity(req, sessions, legacyClose))
+      if (!identity(req, sessions, legacyClose || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
       return error(res, 409, 'hosted_lifecycle_operation_active');
     }
@@ -3901,7 +3904,7 @@ export function registerHostedSessionOpenRoutes({
       !session.lifecycle
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';
-      if (!identity(req, sessions, legacyClose))
+      if (!identity(req, sessions, legacyClose || unattachedPush))
         return error(res, 404, 'hosted_session_not_found');
       try {
         const extensionBody = object(req.body);

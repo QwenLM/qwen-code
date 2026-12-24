@@ -410,6 +410,8 @@ describe('AgentTool', () => {
       getAgentsSettings: vi.fn().mockReturnValue({}),
       isTrustedFolder: vi.fn().mockReturnValue(true),
       isInteractive: vi.fn().mockReturnValue(false),
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(true),
       getFileFilteringOptions: vi.fn().mockReturnValue({
         respectGitIgnore: true,
         respectQwenIgnore: true,
@@ -5376,6 +5378,30 @@ describe('AgentTool', () => {
           expect(owner).toBeDefined();
           expect(restore).toHaveBeenCalledWith(owner);
         }
+      },
+    );
+
+    it.each(
+      [undefined, 'acp' as const, 'codex' as const].flatMap((kind) =>
+        [PLAN, DEFAULT, AUTO_EDIT, AUTO, YOLO].flatMap((mode) =>
+          [undefined, 'plan', 'yolo'].map(
+            (declared) => [mode, kind, declared] as const,
+          ),
+        ),
+      ),
+    )(
+      'keeps the mode of a one-shot run in %s (executor=%s, declared=%s)',
+      async (mode, kind, approvalMode) => {
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        Object.assign(config, { getPrePlanMode: () => DEFAULT });
+        vi.mocked(config.getApprovalMode).mockReturnValue(mode);
+        loadAs({
+          approvalMode,
+          executor: kind ? { kind, command: kind } : undefined,
+        });
+        await launch({ run_in_background: false });
+        expect(childConfig().getApprovalMode()).toBe(mode);
       },
     );
 
