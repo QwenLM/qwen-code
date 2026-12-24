@@ -15458,6 +15458,10 @@
           "state": {
             "type": "string",
             "enum": ["ready", "changing", "recovery_blocked"]
+          },
+          "filesSupported": {
+            "type": "boolean",
+            "description": "Whether this bound Workspace storage supports Server-side Workspace file browsing and editing; external storage reports false."
           }
         },
         "x-qwen-implementation-status": "partial"

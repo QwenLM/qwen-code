@@ -59,6 +59,51 @@ export function resolveDaemonWorktreePath(
   };
 }
 
+export function reconcileDaemonFilesTabs<
+  T extends {
+    id: string;
+    kind: string;
+    workspaceCwd?: string;
+    workspaceId?: string;
+  },
+>(
+  tabs: readonly T[],
+  scope: { id: string; workspaceCwd: string; workspaceId?: string },
+): { tabs: T[]; staleIds: string[] } {
+  const stale = tabs.filter(
+    (tab) =>
+      tab.kind === 'files' &&
+      tab.id !== scope.id &&
+      tab.workspaceCwd === scope.workspaceCwd &&
+      tab.workspaceId === scope.workspaceId,
+  );
+  if (stale.length === 0) return { tabs: [...tabs], staleIds: [] };
+  let assigned = tabs.some(
+    (tab) => tab.kind === 'files' && tab.id === scope.id,
+  );
+  const next: T[] = [];
+  for (const tab of tabs) {
+    if (
+      tab.kind !== 'files' ||
+      tab.id === scope.id ||
+      tab.workspaceCwd !== scope.workspaceCwd ||
+      tab.workspaceId !== scope.workspaceId
+    ) {
+      next.push(tab);
+      continue;
+    }
+    if (assigned) continue;
+    assigned = true;
+    next.push({
+      ...tab,
+      id: scope.id,
+      workspaceCwd: scope.workspaceCwd,
+      workspaceId: scope.workspaceId,
+    });
+  }
+  return { tabs: next, staleIds: stale.map((tab) => tab.id) };
+}
+
 export function resolveDaemonFileScope(
   capabilities: DaemonCapabilities | undefined,
   workspaceCwd: string | undefined,

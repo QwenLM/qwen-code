@@ -317,6 +317,7 @@ export interface ManagedAgentSessionSummary {
     cwdRelative: string;
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
+    filesSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;

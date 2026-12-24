@@ -2518,6 +2518,8 @@ export interface components {
             contextRevision: number;
             /** @enum {string} */
             state: "ready" | "changing" | "recovery_blocked";
+            /** @description Whether this bound Workspace storage supports Server-side Workspace file browsing and editing; external storage reports false. */
+            filesSupported?: boolean;
         };
         WebShellWorkspace: {
             workspaceId: string;

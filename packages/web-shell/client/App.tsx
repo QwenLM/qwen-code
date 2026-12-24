@@ -580,6 +580,7 @@ import {
 } from './components/artifacts/useArtifactWorkspaceTarget';
 import {
   filePreviewId,
+  reconcileDaemonFilesTabs,
   resolveDaemonFileScope,
   resolveDaemonWorktreePath,
 } from './components/artifacts/daemon-workspace-files';
@@ -6186,6 +6187,16 @@ export function App({
   );
   const filesAvailable =
     rightPanelItems.includes('files') && Boolean(fileScope);
+  useEffect(() => {
+    if (!fileScope) return;
+    const reconciled = reconcileDaemonFilesTabs(artifactPanelTabs, fileScope);
+    if (reconciled.staleIds.length === 0) return;
+    const staleIds = new Set(reconciled.staleIds);
+    setArtifactPanelTabs(reconciled.tabs);
+    setActiveArtifactPanelTabId((active) =>
+      active && staleIds.has(active) ? fileScope.id : active,
+    );
+  }, [artifactPanelTabs, fileScope]);
   const webPreviewAvailable =
     workspaceContextActive && rightPanelItems.includes('webPreview');
   const trajectoryAvailable = rightPanelItems.includes('trajectory');

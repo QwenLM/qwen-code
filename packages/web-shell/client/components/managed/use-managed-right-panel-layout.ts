@@ -207,6 +207,7 @@ export function managedPanelFiles(
       summary.lifecycleStatus !== 'active') ||
     !workspace?.workspaceId?.trim() ||
     !workspace.cwdRelative ||
+    workspace.filesSupported === false ||
     (workspace.state !== undefined && workspace.state !== 'ready') ||
     (worktree &&
       (worktree.state !== 'ready' ||

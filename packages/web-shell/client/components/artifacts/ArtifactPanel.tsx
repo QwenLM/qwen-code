@@ -1017,14 +1017,16 @@ export function ArtifactPanel({
           workspaceId: activeTab.workspaceId,
         }
       : undefined;
+  const activeFilesPreviewScope =
+    activeTab?.kind === 'file' &&
+    activeTab.id.startsWith('files-preview:') &&
+    fileScope &&
+    activeTab.id === filePreviewId(fileScope.id, activeTab.workspacePath)
+      ? fileScope
+      : undefined;
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
-    activeTab?.kind === 'file' && activeTab.id.startsWith('files-preview:')
-      ? fileScope &&
-        activeTab.id === filePreviewId(fileScope.id, activeTab.workspacePath)
-        ? fileScope
-        : null
-      : undefined,
+    activeFilesPreviewScope,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1509,8 +1511,14 @@ export function ArtifactPanel({
       onClose={onClose}
     >
       <PreviewInsertScope
-        tab={activeTab && 'workspaceCwd' in activeTab ? activeTab : undefined}
-        workspaceCwd={workspaceCwd}
+        tab={
+          activeFilesPreviewScope
+            ? { ...activeTab!, workspaceCwd: activeFilesPreviewScope.cwd }
+            : activeTab && 'workspaceCwd' in activeTab
+              ? activeTab
+              : undefined
+        }
+        workspaceCwd={activeFilesPreviewScope?.cwd ?? workspaceCwd}
         onInsertContext={onInsertPreviewContext}
       >
         {tabs

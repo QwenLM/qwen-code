@@ -7,6 +7,7 @@ import type { DaemonCapabilities, DaemonClient } from '@qwen-code/sdk/daemon';
 import type { ArtifactWorkspaceTarget } from './artifact-workspace-target';
 import {
   createDaemonFileActions,
+  reconcileDaemonFilesTabs,
   resolveDaemonFileScope,
   resolveDaemonWorktreePath,
   useDaemonWorkspaceFiles,
@@ -70,6 +71,33 @@ function setup() {
 }
 
 describe('daemon workspace Files', () => {
+  it('rebinds stale worktree Files tabs without touching other workspaces', () => {
+    const active = {
+      id: 'files:primary',
+      kind: 'files',
+      workspaceCwd: '/repo',
+      workspaceId: 'primary',
+    };
+    const stale = {
+      ...active,
+      id: `files:${JSON.stringify(['primary', 's', cwd])}`,
+    };
+    const other = {
+      id: 'files:other',
+      kind: 'files',
+      workspaceCwd: '/other',
+      workspaceId: 'other',
+    };
+    expect(reconcileDaemonFilesTabs([stale, other], active)).toEqual({
+      tabs: [active, other],
+      staleIds: [stale.id],
+    });
+    expect(reconcileDaemonFilesTabs([active, stale, other], active)).toEqual({
+      tabs: [active, other],
+      staleIds: [stale.id],
+    });
+  });
+
   it('keeps legacy daemons readable without edit and stabilizes worktree paths', async () => {
     const legacyCaps = {
       ...caps,

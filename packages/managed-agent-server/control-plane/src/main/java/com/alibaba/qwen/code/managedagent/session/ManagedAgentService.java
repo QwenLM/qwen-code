@@ -2268,7 +2268,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 : new WebShellWorkspace(session.workspace().getWorkspaceId(),
                         session.workspace().getCwdRelative(),
                         session.workspace().getContextRevision(),
-                        workspaceState(worktree));
+                        workspaceState(worktree),
+                        !WorkspaceToolProfiles.isExternal(session.toolProfile()));
     }
 
     private static PublicWorkspace publicWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

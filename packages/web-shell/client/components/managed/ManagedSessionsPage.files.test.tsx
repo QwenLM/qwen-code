@@ -355,4 +355,14 @@ describe('Managed session Files contribution', () => {
     );
     expect(browser()).toBeTruthy();
   });
+  it('hides Files for workspaces whose storage does not support files', async () => {
+    const external = makeManagedSessionSummary('s1', {
+      workspace: { ...workspace, filesSupported: false },
+      capabilities,
+    });
+    const provider = makeProvider(external);
+    await render(provider, true);
+    expect(folder()).toBeNull();
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+  });
 });
