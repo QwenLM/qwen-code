@@ -260,14 +260,14 @@ conformance.daemonToChildRequest(
 
 // cases/turn.conformance.ts
 conformance.childToDaemonNotification(
-  CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+  CHILD_NOTIFICATIONS.lastUserPrompt,
   async ({ daemon, model }) => {
     model.script([reply('ok')]);
     const { sessionId } = await daemon.newSession();
     await daemon.prompt(sessionId, 'hello');
 
     const params = await daemon.nextNotification(
-      CHILD_NOTIFICATIONS.sessionLastUserPrompt,
+      CHILD_NOTIFICATIONS.lastUserPrompt,
     );
     // As strict as the bridge: it drops a notification that fails these checks.
     expect(params).toMatchObject({ v: 1, sessionId });

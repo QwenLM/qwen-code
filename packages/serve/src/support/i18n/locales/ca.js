@@ -7,6 +7,12 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'No s’ha pogut pujar el fitxer multimèdia. No s’ha enviat cap sol·licitud de generació de vídeo.',
+  'Video submission timed out.':
+    'S’ha esgotat el temps d’espera de l’enviament del vídeo.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON no vàlida. Comprova l’URL base i el protocol de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'S’ha exhaurit la quota o el saldo del servei de vídeo. Comproveu els crèdits i la facturació.',
   'Reopen this session to resume tracking.':

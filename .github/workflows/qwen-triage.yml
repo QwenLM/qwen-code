@@ -112,6 +112,7 @@ jobs:
       REVIEW_OPENAI_API_KEY_CANARY: '${{ secrets.REVIEW_OPENAI_API_KEY_CANARY }}'
       REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
       QWEN_OPENAI_POOL_JSON: '${{ secrets.QWEN_OPENAI_POOL_JSON }}'
+      HZ15_OPENAI_PROXY_TOKEN: '${{ secrets.HZ15_OPENAI_PROXY_TOKEN }}'
 
   cancel-verify-on-close:
     if: "github.event_name == 'pull_request_target' && github.event.action == 'closed'"
