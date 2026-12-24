@@ -8,6 +8,9 @@ import type { KeyboardEvent } from 'react';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { ArtifactPanelTab } from '../artifacts/ArtifactPanel';
 import type { ArtifactWorkspaceOwner } from '../artifacts/artifact-workspace-target';
+import type { ExcelPreviewSheet } from '../artifacts/excel-preview-types';
+
+type MergedRange = ExcelPreviewSheet['merges'][number];
 
 export function matchesTableOwner(
   tab: ArtifactPanelTab | undefined,
@@ -66,6 +69,62 @@ export function delimitedSelection(
       value: (i: number, col: number) => rows[top + i]!.cells[col] ?? '',
     },
   };
+}
+
+export function nextSpreadsheetCell(
+  key: string,
+  row: number,
+  col: number,
+  rowCount: number,
+  columnCount: number,
+  merges: readonly MergedRange[],
+): { row: number; col: number } | undefined {
+  const source = merges.find(
+    (merge) =>
+      row >= merge.top &&
+      row <= merge.bottom &&
+      col >= merge.left &&
+      col <= merge.right,
+  );
+  let nextRow = row;
+  let nextCol = col;
+  if (source) {
+    if (key === 'ArrowDown') {
+      nextRow = source.bottom + 1;
+      nextCol = source.left;
+    } else if (key === 'ArrowUp') {
+      nextRow = source.top - 1;
+      nextCol = source.left;
+    } else if (key === 'ArrowRight') {
+      nextRow = source.top;
+      nextCol = source.right + 1;
+    } else if (key === 'ArrowLeft') {
+      nextRow = source.top;
+      nextCol = source.left - 1;
+    } else return undefined;
+  } else if (key === 'ArrowDown') nextRow++;
+  else if (key === 'ArrowUp') nextRow--;
+  else if (key === 'ArrowRight') nextCol++;
+  else if (key === 'ArrowLeft') nextCol--;
+  else return undefined;
+  if (
+    nextRow < 0 ||
+    nextRow >= rowCount ||
+    nextCol < 0 ||
+    nextCol >= columnCount
+  ) {
+    return undefined;
+  }
+  const target = merges.find(
+    (merge) =>
+      nextRow >= merge.top &&
+      nextRow <= merge.bottom &&
+      nextCol >= merge.left &&
+      nextCol <= merge.right,
+  );
+  return target
+    ? { row: target.top, col: target.left }
+    : { row: nextRow, col: nextCol };
 }
 
 export function moveCell(

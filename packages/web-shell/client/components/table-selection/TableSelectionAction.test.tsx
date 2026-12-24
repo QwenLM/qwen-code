@@ -165,6 +165,40 @@ describe('table draft references', () => {
     expect(button()).toBeUndefined();
   });
 
+  it('keeps the originating message row when adding from a fullscreen Markdown table', async () => {
+    await render(markdown);
+    const fullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    expect(fullscreen).not.toBeNull();
+    act(() => fullscreen.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const cell = dialog!.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+    expect(cell).not.toBeNull();
+    act(() => {
+      cell.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const add = [...dialog!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (candidate) => /Add .*to chat/.test(candidate.textContent ?? ''),
+    );
+    expect(add).toBeTruthy();
+    act(() => add!.click());
+    expect(snapshot()).toMatchObject({
+      messageRow: 'msg:123',
+      rows: [{ row: 1, values: ['East'] }],
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
   it('uses filtered results only when nonempty, and disables an old editor scope before insertion or focus', async () => {
     let current = true;
     target.isCurrent = () => current;

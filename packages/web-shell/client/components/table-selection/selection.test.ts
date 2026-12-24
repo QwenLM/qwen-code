@@ -4,7 +4,58 @@ import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag'
 import { selectionMessages } from './messages';
 import { selectionTag, type TableSelection } from './selection';
 import { markdownSelection } from './markdown';
-import { matchesTableOwner } from './spreadsheet';
+import { matchesTableOwner, nextSpreadsheetCell } from './spreadsheet';
+
+describe('spreadsheet cell navigation', () => {
+  const merges = [{ top: 1, left: 1, bottom: 1, right: 2 }];
+
+  it('moves around a merge and selects the master when entering it', () => {
+    expect(nextSpreadsheetCell('ArrowDown', 1, 1, 5, 5, merges)).toEqual({
+      row: 2,
+      col: 1,
+    });
+    expect(nextSpreadsheetCell('ArrowRight', 1, 1, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 3,
+    });
+    expect(nextSpreadsheetCell('ArrowLeft', 1, 3, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 1,
+    });
+    expect(nextSpreadsheetCell('ArrowUp', 2, 1, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 1,
+    });
+    expect(nextSpreadsheetCell('ArrowDown', 0, 2, 5, 5, merges)).toEqual({
+      row: 1,
+      col: 1,
+    });
+  });
+
+  it('leaves a merge taller than the rendered virtual window from worksheet bounds', () => {
+    const tall = [{ top: 0, left: 0, bottom: 99, right: 0 }];
+    expect(nextSpreadsheetCell('ArrowDown', 0, 0, 500, 3, tall)).toEqual({
+      row: 100,
+      col: 0,
+    });
+    expect(nextSpreadsheetCell('ArrowUp', 100, 0, 500, 3, tall)).toEqual({
+      row: 0,
+      col: 0,
+    });
+    expect(nextSpreadsheetCell('ArrowRight', 0, 0, 500, 3, tall)).toEqual({
+      row: 0,
+      col: 1,
+    });
+  });
+
+  it('does not navigate outside the worksheet or for unrelated keys', () => {
+    expect(nextSpreadsheetCell('ArrowUp', 0, 0, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('ArrowLeft', 0, 0, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('ArrowDown', 4, 0, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('ArrowRight', 0, 4, 5, 5, [])).toBeUndefined();
+    expect(nextSpreadsheetCell('Enter', 0, 0, 5, 5, [])).toBeUndefined();
+  });
+});
 
 describe('table target', () => {
   it('requires both workspace identity and source session, never just a matching path', () => {
@@ -89,6 +140,7 @@ describe('table selection snapshot', () => {
     )!;
     expect(data(selection)).toMatchObject({
       scope: 'filtered',
+      rowBasis: 'original body, 1-based',
       columns: [
         { column: 'C', name: 'Sales' },
         { column: 'A', name: 'Team' },
@@ -118,6 +170,17 @@ describe('table selection snapshot', () => {
       search: 'X',
     });
     expect(selectionTag(subset, 'en').serialized).not.toContain('Sales');
+    expect(
+      markdownSelection(
+        table,
+        sorted,
+        [0],
+        { minRow: 0, maxRow: sorted.length },
+        '',
+        {},
+        null,
+      ),
+    ).toBeUndefined();
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {
