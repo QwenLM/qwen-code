@@ -414,4 +414,131 @@ describe('SessionService batch delete I/O, bounded concurrency, and lease fences
       expect(entry.error).toBe(ioError);
     }
   });
+
+  it('re-checks ownership after awaiting batch unlink before deleting the next state sidecar', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const archiveChatsDir = service.getChatsDirForArchiveState('archived');
+    fsSync.mkdirSync(archiveChatsDir, { recursive: true });
+    const sessionId = makeUuid(320);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const activePrSidecar = path.join(activeChatsDir, `${sessionId}.pr.json`);
+    const archivedPrSidecar = path.join(
+      archiveChatsDir,
+      `${sessionId}.pr.json`,
+    );
+    fsSync.writeFileSync(activePrSidecar, '{}');
+    fsSync.writeFileSync(archivedPrSidecar, '{}');
+
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realUnlink = fs.unlink;
+    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      const result = await realUnlink(target);
+      if (String(target) === activePrSidecar) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup: service.createDeleteBatchContext(),
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(archivedPrSidecar)).toBe(true);
+  });
+
+  it('re-checks ownership after awaiting batch sidecar rm before deleting the next state sidecar', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const archiveChatsDir = service.getChatsDirForArchiveState('archived');
+    fsSync.mkdirSync(archiveChatsDir, { recursive: true });
+    const sessionId = makeUuid(321);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const activeTitleSidecar = path.join(
+      activeChatsDir,
+      `${sessionId}.title.json`,
+    );
+    const archivedTitleSidecar = path.join(
+      archiveChatsDir,
+      `${sessionId}.title.json`,
+    );
+    fsSync.writeFileSync(activeTitleSidecar, '{}');
+    fsSync.writeFileSync(archivedTitleSidecar, '{}');
+
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realRm = fs.rm;
+    vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      const result = await realRm(target, options);
+      if (String(target) === activeTitleSidecar) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup: service.createDeleteBatchContext(),
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(archivedTitleSidecar)).toBe(true);
+  });
+
+  it('re-checks ownership after awaiting video-tasks lstat before deleting a video job dir', async () => {
+    const activeChatsDir = service.getChatsDirForArchiveState('active');
+    const sessionId = makeUuid(322);
+    writeMinimalTranscript(
+      path.join(activeChatsDir, `${sessionId}.jsonl`),
+      sessionId,
+      workspaceCwd,
+    );
+    const projectDir = (
+      service as unknown as { storage: { getProjectDir(): string } }
+    ).storage.getProjectDir();
+    const videoRoot = path.join(projectDir, 'video-tasks');
+    const videoJobDir = path.join(
+      videoRoot,
+      Storage.sanitizePlanSessionId(sessionId),
+    );
+    fsSync.mkdirSync(videoJobDir, { recursive: true });
+    fsSync.writeFileSync(path.join(videoJobDir, 'record.json'), '{}');
+
+    const ownershipLost = new SessionWriterLostError();
+    let owned = true;
+    const realLstat = fs.lstat;
+    vi.spyOn(fs, 'lstat').mockImplementation(async (target, options) => {
+      const result = await realLstat(target, options);
+      if (String(target) === videoRoot) {
+        owned = false;
+      }
+      return result;
+    });
+
+    await expect(
+      service.removeSession(sessionId, {
+        batchCleanup: service.createDeleteBatchContext(),
+        assertCleanupOwned: () => {
+          if (!owned) throw ownershipLost;
+        },
+      }),
+    ).rejects.toBe(ownershipLost);
+
+    expect(fsSync.existsSync(path.join(videoJobDir, 'record.json'))).toBe(true);
+  });
 });
