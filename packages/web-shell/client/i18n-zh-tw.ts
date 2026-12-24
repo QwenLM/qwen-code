@@ -6405,6 +6405,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '麥克風需要安全上下文，請透過 localhost、127.0.0.1 或 HTTPS 開啟 Web Shell。',
   'voice.error.sampleRate': (v) =>
     `瀏覽器音訊取樣率為 ${v?.actual} Hz，不符合要求的 ${v?.required} Hz。`,
+  'voice.error.captureInterrupted': '錄音已中斷，請檢查麥克風後重試。',
   'voice.error.startTimeout': '語音採集啟動超時，請重試。',
   'voice.error.bufferLimit': '啟動期間的語音緩衝區已達上限，請重試。',
   'voice.error.noResponse': '伺服器無響應，請檢查語音模型是否正在執行。',
