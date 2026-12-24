@@ -124,6 +124,8 @@ interface AcquireOptions {
 export class McpTransportPool {
   private readonly entries = new Map<ConnectionId, PoolEntry>();
   private readonly unpooledIds = new Set<ConnectionId>();
+  /** Unpooled connections that are open, but whose tools are not shown. */
+  private readonly replacedIds = new Set<ConnectionId>();
   private readonly spawnInFlight = new Map<ConnectionId, Promise<PoolEntry>>();
   /** Reverse index for O(refs) `releaseSession`. */
   private readonly sessionToEntries = new Map<string, Set<ConnectionId>>();
@@ -759,7 +761,9 @@ export class McpTransportPool {
   aggregateStatusByName(serverName: string): MCPServerStatus {
     let sawConnecting = false;
     for (const entry of this.entries.values()) {
-      if (entry.serverName !== serverName) continue;
+      if (entry.serverName !== serverName || this.replacedIds.has(entry.id)) {
+        continue;
+      }
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
       if (s === MCPServerStatus.CONNECTING) sawConnecting = true;
@@ -948,21 +952,32 @@ export class McpTransportPool {
   }
 
   /**
-   * A session holds one connection per server name. Registrations are removed
+   * A session shows one connection per server name. Registrations are removed
    * by name, so an older one must be gone before the new one registers.
+   *
+   * An older connection to `sameTarget` can have running tool calls. It is only
+   * detached and stays open until the session releases the server.
    */
   private releaseOtherEntries(
     serverName: string,
     id: ConnectionId,
     sessionId: string,
+    sameTarget?: ConnectionId,
   ): void {
     for (const other of [...(this.sessionToEntries.get(sessionId) ?? [])]) {
       const entry = this.entries.get(other);
       if (
-        other !== id &&
-        entry?.serverName === serverName &&
-        entry.refs.has(sessionId)
+        !entry ||
+        other === id ||
+        entry.serverName !== serverName ||
+        !(entry.refs.has(sessionId) || this.replacedIds.has(other))
       ) {
+        continue;
+      }
+      if (entry.transportId === sameTarget) {
+        entry.detach(sessionId);
+        this.replacedIds.add(other);
+      } else {
         this.release(other, sessionId);
       }
     }
@@ -1301,6 +1316,7 @@ export class McpTransportPool {
       (closedId) => {
         this.entries.delete(closedId);
         this.unpooledIds.delete(closedId);
+        this.replacedIds.delete(closedId);
         this.opts.budget?.releaseUnused(serverName);
       },
       // Another connection with this name can outlive this one.
@@ -1390,32 +1406,18 @@ export class McpTransportPool {
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
         );
       }
-      // The session may be connected to this server by now. That connection
-      // can have running tool calls, so it stays and the new one is closed.
-      const inUse = [...this.entries.values()].find(
-        (other) =>
-          other.transportId === entry.transportId &&
-          other.refs.has(sessionId) &&
-          other.currentState === 'active' &&
-          other.getLocalStatus() === MCPServerStatus.CONNECTED,
-      );
-      if (inUse) {
-        this.indexDetach(sessionId, id);
-        void entry.forceShutdown('manual');
-      } else {
-        entry.markActive(snap.tools, snap.prompts, snap.resources);
-        this.releaseOtherEntries(serverName, id, sessionId);
-      }
+      entry.markActive(snap.tools, snap.prompts, snap.resources);
+      this.releaseOtherEntries(serverName, id, sessionId, entry.transportId);
       // Unpooled handle: snapshot replay through `view.applyTools` /
       // `applyPrompts` applies per-session `includeTools` / `excludeTools`
       // filtering and the per-session trust copy (fix). Release
       // callback runs `forceShutdown` directly — no pool refcount
       // accounting for unpooled entries since they're per-session.
-      const kept = inUse ?? entry;
-      const conn = kept.attach(sessionId, view, {
+      const conn = entry.attach(sessionId, view, {
         release: () => {
-          this.indexDetach(sessionId, kept.id);
-          void kept.forceShutdown('manual');
+          this.releaseOtherEntries(serverName, id, sessionId);
+          this.indexDetach(sessionId, id);
+          void entry.forceShutdown('manual');
         },
       });
       return conn;

@@ -374,7 +374,11 @@ describe('McpClientManager', () => {
     });
     const beginBulkPass = vi.fn();
     const endBulkPass = vi.fn();
-    const pool = mkPool(acquireSpy, { beginBulkPass, endBulkPass });
+    const pool = mkPool(acquireSpy, {
+      beginBulkPass,
+      endBulkPass,
+      users: new Set(),
+    });
     const config = poolCfg(() => ({ srvA: {}, srvB: {} }));
     const manager = mkManager({ config, options: { pool } });
     // Resolves: the srvB BudgetExhaustedError is downgraded to a debug log.

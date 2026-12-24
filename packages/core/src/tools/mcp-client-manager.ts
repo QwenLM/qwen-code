@@ -1850,6 +1850,8 @@ export class McpClientManager {
     // route AND the typed push event consumers depend on.
     const poolBudget = this.pool.getBudget();
     poolBudget?.beginBulkPass();
+    // A new session inherits the runtime SDK servers of the workspace.
+    poolBudget?.users.add(this.runtimeSdkServers);
     try {
       // A concurrent acquire for the same session can replace its own view.
       if (this.poolRestores.size)
@@ -2259,14 +2261,7 @@ export class McpClientManager {
 
     await Promise.all(disconnectionPromises);
     this.clients.clear();
-    const budget = this.pool?.getBudget();
-    if (budget?.users.delete(this.runtimeSdkServers)) {
-      for (const name of Object.keys(
-        this.cliConfig.getRuntimeMcpServers?.() ?? {},
-      )) {
-        if (this.runtimeSdkServers.has(name)) budget.releaseUnused(name);
-      }
-    }
+    this.pool?.getBudget()?.removeUser(this.runtimeSdkServers);
     this.connectedConfigKeys.clear();
     this.consecutiveFailures.clear();
     this.isReconnecting.clear();

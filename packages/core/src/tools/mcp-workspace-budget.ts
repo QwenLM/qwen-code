@@ -68,9 +68,12 @@ export class WorkspaceMcpBudget {
   /**
    * Each has the server names it uses: the pool, and every session with
    * runtime SDK servers, which live outside the pool. Asked when a pooled
-   * connection or a stopping session gives up a slot, not on a runtime remove.
+   * connection gives up a slot, not on a runtime remove.
    */
   readonly users = new Set<Pick<ReadonlySet<string>, 'has'>>();
+
+  /** Slots that were given up while something still used the name. */
+  private readonly skippedReleases = new Set<string>();
 
   /**
    * Server names refused during the most recent
@@ -185,8 +188,19 @@ export class WorkspaceMcpBudget {
 
   /** Releases the slot of a server name, unless something still uses it. */
   releaseUnused(serverName: string): void {
-    for (const user of this.users) if (user.has(serverName)) return;
+    for (const user of this.users) {
+      if (user.has(serverName)) {
+        this.skippedReleases.add(serverName);
+        return;
+      }
+    }
     this.release(serverName);
+  }
+
+  /** Makes up for the releases that were skipped because of this user. */
+  removeUser(user: Pick<ReadonlySet<string>, 'has'>): void {
+    this.users.delete(user);
+    for (const name of this.skippedReleases) this.releaseUnused(name);
   }
 
   /**
@@ -195,6 +209,7 @@ export class WorkspaceMcpBudget {
    * check whether the name is still in use, see `releaseUnused`.
    */
   release(serverName: string): boolean {
+    this.skippedReleases.delete(serverName);
     const had = this.reservedSlots.delete(serverName);
     if (had) this.evaluateState();
     return had;
