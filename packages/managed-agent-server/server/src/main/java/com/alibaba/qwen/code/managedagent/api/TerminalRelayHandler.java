@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -69,7 +70,10 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
     private final RuntimeBrokerOperations broker;
 
     public TerminalRelayHandler(RuntimeBrokerOperations broker) {
-        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), true);
+        this(broker, HttpClient.newBuilder()
+                .connectTimeout(CONNECT_TIMEOUT)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build(), true);
     }
 
     TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client) {
@@ -201,11 +205,12 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
         }
     }
 
-    private static URI workerUri(URI endpoint, String sessionId, String terminalId) {
-        String scheme = "https".equalsIgnoreCase(endpoint.getScheme()) ? "wss" : "ws";
+    static URI workerUri(URI endpoint, String sessionId, String terminalId) {
+        URI origin = BrokerValues.requireOrigin(endpoint, "Terminal worker endpoint");
+        String scheme = "https".equalsIgnoreCase(origin.getScheme()) ? "wss" : "ws";
         String query = "terminalId=" + encode(terminalId)
                 + "&cwd=" + encode(sessionId) + "&replay=1";
-        return URI.create(scheme + "://" + endpoint.getRawAuthority()
+        return URI.create(scheme + "://" + origin.getRawAuthority()
                 + WORKER_TERMINAL_PATH + "?" + query);
     }
 

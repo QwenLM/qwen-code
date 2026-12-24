@@ -161,7 +161,13 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         configuredNode(runtimeStorage(binding).nodeId());
     }
 
+    @Override
     public Map<String, Object> files(ContextBinding binding, Map<String, Object> files) {
+        return files(binding, null, files);
+    }
+
+    @Override
+    public Map<String, Object> files(ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> files) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("SSH file access must run outside SQL transactions");
         }
@@ -178,6 +184,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("cwdRelative", binding.getCwdRelative());
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
         request.put("files", files);
         var result = connections().bootstrap(node, request);
         if (!storage.registration().get("qwenVersion").equals(result.get("qwenVersion"))) {
@@ -187,7 +196,13 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         return result;
     }
 
+    @Override
     public FileTarget freezeFiles(ContextBinding binding) {
+        return freezeFiles(binding, null);
+    }
+
+    @Override
+    public FileTarget freezeFiles(ContextBinding binding, Map<String, Object> sessionFileScope) {
         verifyBinding(binding);
         var storage = runtimeStorage(binding);
         var node = configuredNode(storage.nodeId()).runtimeNode();
@@ -201,7 +216,38 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         request.put("cwdRelative", binding.getCwdRelative());
         request.put("identity", storage.registration().get("identity"));
         request.put("marker", storage.registration().get("marker"));
+        if (sessionFileScope != null) {
+            request.put("sessionFileScope", sessionFileScope);
+        }
         return new FileTarget(node, request, (String) storage.registration().get("qwenVersion"));
+    }
+
+    public Map<String, Object> bootstrapWorktree(ContextBinding binding, String operation,
+            Map<String, Object> payload) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("SSH worktree operations must run outside SQL transactions");
+        }
+        verifyBinding(binding);
+        var storage = runtimeStorage(binding);
+        var node = configuredNode(storage.nodeId()).runtimeNode();
+        Map<String, Object> request = new LinkedHashMap<>();
+        if (payload != null) {
+            request.putAll(payload);
+        }
+        request.put("protocolVersion", 1);
+        request.put("operation", operation);
+        request.put("nodeId", node.nodeId());
+        request.put("stateDirectory", node.stateDirectory());
+        request.put("root", storage.mountRoot());
+        request.put("allowedRoots", node.allowedRoots());
+        request.put("identity", storage.registration().get("identity"));
+        request.put("marker", storage.registration().get("marker"));
+        var result = connections().bootstrap(node, request);
+        if (!storage.registration().get("qwenVersion").equals(result.get("qwenVersion"))) {
+            throw unavailable();
+        }
+        verifyBinding(binding);
+        return result;
     }
 
     public Map<String, Object> upload(FileTarget target, Map<String, Object> files) {
@@ -293,9 +339,16 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             marker.put("tenantId", tenant);
             marker.put("storageId", intent.storageId());
             marker.put("registrationId", intent.registrationId());
-            Map<String, Object> registration = Map.of("nodeId", intent.nodeId(), "identity", identity, "marker", marker,
-                    "qwenVersion", node.qwenVersion());
-            if ((!intent.registration().isEmpty() && !intent.registration().equals(registration))
+            Map<String, Object> registration = new LinkedHashMap<>();
+            registration.put("nodeId", intent.nodeId());
+            if (result.get("platform") instanceof String platform && !platform.isBlank()) {
+                registration.put("platform", platform);
+            }
+            registration.put("identity", identity);
+            registration.put("marker", marker);
+            registration.put("qwenVersion", node.qwenVersion());
+            registration = Map.copyOf(registration);
+            if ((!intent.registration().isEmpty() && !sameReservation(intent.registration(), registration))
                     || (result.get("marker") != null && !marker.equals(result.get("marker")))) {
                 throw unavailable();
             }
@@ -387,6 +440,18 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         result.put("nodeId", node.nodeId());
         result.put("stateDirectory", node.stateDirectory());
         return result;
+    }
+
+    private static boolean sameReservation(Map<String, Object> existing, Map<String, Object> current) {
+        if (existing.equals(current)) {
+            return true;
+        }
+        if (!existing.containsKey("platform") && current.containsKey("platform")) {
+            Map<String, Object> withoutPlatform = new LinkedHashMap<>(current);
+            withoutPlatform.remove("platform");
+            return existing.equals(withoutPlatform);
+        }
+        return false;
     }
 
     private static RuntimeBrokerException unavailable() {

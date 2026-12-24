@@ -1109,6 +1109,33 @@ describe('useMessageQueue', () => {
     expect(result.current.messageQueue).toEqual(['later']);
   });
 
+  it.each([
+    ['check the logs', 1, true],
+    ['/goal clear', 2, true],
+    ['check the logs', 2, false],
+  ] as const)(
+    'queues %s for revision %i during a shell wait',
+    (text, revision, admitted) => {
+      const { result } = renderHook(() =>
+        useMessageQueue(() => ({ goalId: 'goal', revision })),
+      );
+      act(() => {
+        result.current.enqueueGoalTurn({
+          permit: { goalId: 'goal', revision: 1, turnId: 'next' },
+          continuationContext: 'continue',
+          waitForShellId: 'bg_1',
+        });
+        result.current.addMessage(text);
+        expect(result.current.hasQueuedUserMessages()).toBe(admitted);
+        const next = result.current.popNextSubmission('priority');
+        if (admitted)
+          expect(next).toMatchObject({ kind: 'user', modelText: text });
+        else expect(next).toBeNull();
+        expect(result.current.getWaitingShellId()).toBe('bg_1');
+      });
+    },
+  );
+
   it('admits user input during a wait and discards the wait on preemption', () => {
     const { result } = renderHook(() =>
       useMessageQueue(() => ({ goalId: 'goal', revision: 1 })),

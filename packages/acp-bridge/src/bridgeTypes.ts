@@ -1542,6 +1542,11 @@ export interface SessionPrCommentActivityInfo {
   excerpt?: string;
 }
 
+export interface SessionPrUnresolvedReviewThreadAuthorInfo {
+  author: string;
+  count: number;
+}
+
 export type SessionPrVerificationStatusInfo =
   | 'running'
   | 'passed'
@@ -1604,10 +1609,14 @@ export interface SessionPrActivityInfo {
   reviewDecision?: SessionPrReviewDecisionInfo;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   verification?: SessionPrVerificationInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: SessionPrUnresolvedReviewThreadAuthorInfo[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export interface SessionPrInfo {
@@ -2331,6 +2340,8 @@ export interface BridgeChannelQuarantineSnapshot {
 export interface BridgeDaemonStatusSnapshot {
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
+  /** Live private threads included in `sessionCount`; they own no ACP channel. */
+  privateSessionCount?: number;
   pendingPermissionCount: number;
   channelLive: boolean;
   liveChannelCount?: number;
@@ -3053,6 +3064,22 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * `hasActivePrompt` / `clientCount` without scanning the whole list.
    */
   getSessionSummary(sessionId: string): BridgeSessionSummary;
+
+  /**
+   * Private native sessions participate in ownership, never ordinary routing.
+   * Call `publish` once ready, `markActivityChanged` on every busy/idle flip
+   * observed by `active`, and `release` when the worker is gone.
+   */
+  reservePrivateSession?(
+    sessionId: string,
+    workspaceCwd: string,
+    operation: 'spawn' | 'resume',
+    close: () => Promise<void>,
+  ): {
+    publish(sourceId: string, createdAt: string, active: () => boolean): void;
+    markActivityChanged(): void;
+    release(): void;
+  };
 
   /** Includes cold restores and explicit-id spawns before they become live. */
   hasSessionOrPendingRegistration(sessionId: string): boolean;
@@ -4042,12 +4069,13 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    *
    * A Session counts as covered only when its owning channel negotiated
    * reporting, reports every category, and its last snapshot is still inside
-   * the freshness window. Without this a controller cannot tell "nothing is
-   * running" from "nobody told me what is running", and those must not lead to
-   * the same decision.
+   * the freshness window, or when it is a daemon-owned private thread whose
+   * activity the bridge tracks directly. Without this a controller cannot tell
+   * "nothing is running" from "nobody told me what is running", and those must
+   * not lead to the same decision.
    */
   readonly activeWorkCoverage: {
-    /** Live Sessions in this runtime. */
+    /** Live Sessions in this runtime, including private threads. */
     total: number;
     /** Of those, how many `activeWork` actually speaks for. */
     covered: number;
