@@ -103,6 +103,20 @@ export function createModelContent(value: PartListUnion): Content {
   return createContent('model', value);
 }
 
+/**
+ * Provider-level completion facts before compatibility normalization, for
+ * callers that must reject coerced normal completions or legacy tool calls.
+ * `explicitFinishReason` is provider-shaped: OpenAI Chat requires every raw
+ * choice to carry an explicit reason mapping to STOP; OpenAI Responses is true
+ * only for `response.completed`; Anthropic is true for any non-empty
+ * `stop_reason` (including `max_tokens`). Callers must still gate on the
+ * normalized finish reason.
+ */
+export interface ProviderCompletion {
+  explicitFinishReason: boolean;
+  toolCallOutput: boolean;
+}
+
 // Adapted from @google/genai 2.6.0's `GenerateContentResponse`
 // (Copyright 2025 Google LLC, Apache-2.0) so OpenAI/logging paths construct
 // normalized responses without eagerly importing @google/genai + google-auth-library.
@@ -115,6 +129,11 @@ export class GenerateContentResponse implements GenAiGenerateContentResponse {
   promptFeedback?: GenerateContentResponsePromptFeedback;
   responseId?: string;
   usageMetadata?: GenerateContentResponseUsageMetadata;
+  /**
+   * Provider-level completion facts before compatibility normalization, for
+   * callers that must reject coerced normal completions or legacy tool calls.
+   */
+  providerCompletion?: ProviderCompletion;
 
   get text(): string | undefined {
     const parts = this.candidates?.[0]?.content?.parts;

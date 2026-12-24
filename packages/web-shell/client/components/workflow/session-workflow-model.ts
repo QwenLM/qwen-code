@@ -117,10 +117,15 @@ function linkAgentTools(
   return { toolsByTaskId, tasksByTool };
 }
 
+export interface SessionWorkflowProjectionOptions {
+  pendingActionTodoIds?: ReadonlySet<string>;
+}
+
 export function buildSessionWorkflowProjection(
   todos: readonly TodoItem[],
   tools: readonly ACPToolCall[],
   tasks: readonly DaemonSessionTaskStatus[],
+  options?: SessionWorkflowProjectionOptions,
 ): SessionWorkflowProjection {
   // Built once and threaded through. Every helper below used to rebuild it —
   // `getPlanNodeState` per todo, `nestedTasksForTool` per tool — which made
@@ -150,16 +155,22 @@ export function buildSessionWorkflowProjection(
       ]);
     }
   }
+  const pendingActionTodoIds = options?.pendingActionTodoIds;
   const states = new Map(
-    todos.map((todo) => [
-      todo.id,
-      getPlanNodeStateFromIndex(
+    todos.map((todo) => {
+      const state = getPlanNodeStateFromIndex(
         todo,
         todosById,
         toolsByTodo.get(todo.id) ?? [],
         taskIndex,
-      ),
-    ]),
+      );
+      return [
+        todo.id,
+        pendingActionTodoIds?.has(todo.id) && !state.attention
+          ? { ...state, attention: true }
+          : state,
+      ] as const;
+    }),
   );
   const dependentsByTodo = new Map<string, TodoItem[]>();
   for (const todo of todos) {

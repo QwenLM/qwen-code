@@ -1092,7 +1092,8 @@ jobs:
         if: |-
           ${{ needs.prepare.outputs.is_dry_run == 'false' }}
         env:
-          GITHUB_TOKEN: '${{ github.token }}'
+          # CI_BOT_PAT required: github.token hits fail-closed 403s on POST /releases (#18496, #22263); drafts do not emit release: published.
+          GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_BRANCH: "${{ format('release/{0}', needs.prepare.outputs.release_tag) }}"
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
