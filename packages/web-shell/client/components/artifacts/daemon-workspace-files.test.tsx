@@ -18,7 +18,6 @@ import {
   WorkspaceFileConflict,
   WorkspaceFileReadError,
 } from './workspace-file-edit';
-
 const owner = {
   cwd: '/second',
   id: 'ws-2',
@@ -62,7 +61,6 @@ const bytes = (raw: Buffer) => ({
   hash: digest(raw),
 });
 const signal = new AbortController().signal;
-
 function setup() {
   const request = vi.fn();
   const { reads, edit } = createDaemonFileActions(
@@ -73,7 +71,6 @@ function setup() {
   );
   return { request, reads, edit };
 }
-
 describe('daemon workspace Files', () => {
   it('rebinds stale worktree Files tabs without touching other workspaces', () => {
     const active = {
@@ -121,7 +118,6 @@ describe('daemon workspace Files', () => {
       moved: {},
     });
   });
-
   it('keeps legacy daemons readable without edit and stabilizes worktree paths', async () => {
     const legacyCaps = {
       ...caps,
@@ -179,7 +175,6 @@ describe('daemon workspace Files', () => {
       await act(async () => root.unmount());
     }
   });
-
   it('fails closed for stale, untrusted, ambiguous and legacy worktree owners', () => {
     const resolve = (entry: typeof owner) =>
       resolveDaemonFileScope(
@@ -227,7 +222,6 @@ describe('daemon workspace Files', () => {
       resolveDaemonFileScope(caps, owner.cwd, 'another', cwd, true)?.id,
     ).not.toBe(scope.id);
   });
-
   it('binds every REST call to the same workspace, checkout, session and generation without normalizing bytes', async () => {
     const { request, reads, edit } = setup();
     await reads.listDirectory('.');
@@ -284,7 +278,6 @@ describe('daemon workspace Files', () => {
         });
     }
   });
-
   it('accepts empty and exactly 256 KiB, refuses partial, invalid, binary, mismatched-hash or oversized snapshots', async () => {
     const { request, edit } = setup();
     for (const size of [0, 262144]) {
@@ -309,17 +302,13 @@ describe('daemon workspace Files', () => {
       request.mockResolvedValueOnce({ ...valid, ...data });
       await expect(edit.read(path, signal)).rejects.toThrow();
     }
-    for (const [raw, kind] of [
-      [Buffer.from([0xc0, 0xaf]), 'invalid'],
-      [Buffer.from([0]), 'invalid'],
-      [Buffer.alloc(262145, 97), 'tooLarge'],
-      [Buffer.from('ok'), 'tooLarge'],
+    for (const [data, kind] of [
+      [bytes(Buffer.from([0xc0, 0xaf])), 'invalid'],
+      [bytes(Buffer.from([0])), 'invalid'],
+      [bytes(Buffer.alloc(262145, 97)), 'tooLarge'],
+      [{ ...valid, truncated: true, hash: undefined }, 'tooLarge'],
     ] as const) {
-      request.mockResolvedValueOnce(
-        kind === 'tooLarge' && raw.length === 2
-          ? { ...bytes(raw), truncated: true }
-          : bytes(raw),
-      );
+      request.mockResolvedValueOnce(data);
       await expect(edit.read(path, signal)).rejects.toMatchObject({
         name: WorkspaceFileReadError.name,
         kind,
@@ -340,7 +329,6 @@ describe('daemon workspace Files', () => {
       await expect(edit.save(path, snapshot, text)).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
   });
-
   it('drops an aborted response and rejects an unrelated or mismatched-hash write receipt', async () => {
     const { request, edit } = setup();
     const controller = new AbortController();
@@ -371,7 +359,6 @@ describe('daemon workspace Files', () => {
       'not confirmed',
     );
   });
-
   it('reports a CAS conflict or deletion but does not retry other failures', async () => {
     const { request, edit } = setup();
     for (const [status, errorKind] of [
@@ -388,7 +375,6 @@ describe('daemon workspace Files', () => {
     await expect(edit.save(path, snapshot, '')).rejects.toBe(failure);
     expect(request).toHaveBeenCalledTimes(3);
   });
-
   it('drops unscoped worktree actions and invalidates stale callbacks and in-flight results on revocation', async () => {
     const root = createRoot(document.createElement('div'));
     const target = {

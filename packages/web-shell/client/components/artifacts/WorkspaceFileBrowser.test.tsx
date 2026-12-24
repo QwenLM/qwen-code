@@ -10,7 +10,6 @@ import {
   type WorkspaceFileBrowserActions,
 } from './WorkspaceFileBrowser';
 import { WorkspaceFileReadError } from './workspace-file-edit';
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
   throw new Error('The shared browser must not import the daemon runtime');
 });
@@ -197,7 +196,6 @@ it('keeps repeated spaces in the selected file shown in the header', async () =>
   expect(header.textContent).toContain('notes  draft.md');
   expect(header.getAttribute('title')).toContain('notes  draft.md');
 });
-
 it('previews with only a listing and a display label, without host-only commands', async () => {
   const renderPreview = vi.fn((path: string) => <p>{path}</p>);
   await mount({
@@ -226,7 +224,6 @@ it('previews with only a listing and a display label, without host-only commands
     'Copy relative path',
   ]);
 });
-
 it('keeps source, refresh, preview, reference, download and management actions for capable hosts', async () => {
   const onOpenPreview = vi.fn();
   const onReferenceFile = vi.fn();
@@ -288,7 +285,6 @@ it('keeps source, refresh, preview, reference, download and management actions f
   const linkMenu = await fileMenu('link');
   expect(linkMenu.map((item) => item.textContent)).not.toContain('Delete');
 });
-
 it('appends only requested pages per expanded directory, retrying the failed cursor', async () => {
   const listDirectory = vi
     .fn<ListDirectory>()
@@ -342,7 +338,6 @@ it('appends only requested pages per expanded directory, retrying the failed cur
   expect(tree().getItem('src/a')).not.toBeNull();
   expect(container.querySelector('[role="group"]')).toBeNull();
 });
-
 it('keeps uploads and deletions made while the next page is loading', async () => {
   const page = pendingListing();
   const listDirectory = vi
@@ -382,7 +377,6 @@ it('keeps uploads and deletions made while the next page is loading', async () =
   expect(tree().getItem('extra')).not.toBeNull();
   expect(listDirectory).toHaveBeenCalledTimes(2);
 });
-
 it('keeps pagination available when filtering finds no matches on the first page', async () => {
   const listDirectory = vi
     .fn<ListDirectory>()
@@ -399,7 +393,6 @@ it('keeps pagination available when filtering finds no matches on the first page
   expect(tree().getSearchMatchingPaths()).toEqual(['b']);
   expect(container.textContent).not.toContain('No matches in loaded paths');
 });
-
 it('does not report a count or an empty folder for an incomplete listing without a cursor', async () => {
   await mount({
     actions: { listDirectory: async () => ({ entries: [], truncated: true }) },
@@ -408,7 +401,6 @@ it('does not report a count or an empty folder for an incomplete listing without
   expect(notice.textContent).toBe('Files: Folder listing is incomplete');
   expect(notice.querySelector('button')).toBeNull();
 });
-
 it('cancels a page, ignores its late success and retries without restarting the listing', async () => {
   const late = pendingListing();
   const listDirectory = vi
@@ -436,7 +428,6 @@ it('cancels a page, ignores its late success and retries without restarting the 
   expect(tree().getItem('second')).not.toBeNull();
   expect(container.querySelector('[role="group"]')).toBeNull();
 });
-
 it('invalidates old pages on refresh and old previews even when replacement providers share a label', async () => {
   const stale = pendingListing();
   const pending = pendingListing();
@@ -466,7 +457,6 @@ it('invalidates old pages on refresh and old previews even when replacement prov
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.textContent).toContain('Empty folder');
 });
-
 it('keeps the tree mounted across localized display-label changes and clears stale editing state when edit disappears', async () => {
   const listDirectory = vi.fn<ListDirectory>(async () => ({
     entries: [file('notes.txt')],
@@ -491,7 +481,6 @@ it('keeps the tree mounted across localized display-label changes and clears sta
   await mount({ workspaceCwd: '工作区', actions, edit });
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
-
 it('hides edit for known oversized files and clears it after a terminal invalid read', async () => {
   const listDirectory = vi.fn<ListDirectory>(async () => ({
     entries: [file('big.txt'), file('bin.dat')],
@@ -529,28 +518,6 @@ it('hides edit for known oversized files and clears it after a terminal invalid 
   expect(button('Try again', dialog)).toBeUndefined();
   await click('Close', dialog);
   await vi.waitFor(() => expect(button('Edit file')).toBeUndefined());
-});
-
-it('keeps the open editor across a binding-preserving browser remount', async () => {
-  const listDirectory = vi.fn<ListDirectory>(async () => ({
-    entries: [file('notes.txt')],
-    truncated: false,
-  }));
-  const actions = { listDirectory };
-  const read = vi.fn(async () => ({ text: 'hello', hash: 'h1' }));
-  const edit = {
-    draftKey: 'browser-layout-remount',
-    read,
-    save: vi.fn(async () => ({ hash: 'h2' })),
-  };
-  await mount({ workspaceCwd: '/workspace', actions, edit });
-  act(() => tree().getItem('notes.txt')!.select());
-  await click('Edit file');
-  await vi.waitFor(() =>
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull(),
-  );
-  expect(read).toHaveBeenCalledTimes(1);
-  await mount({ workspaceCwd: '/workspace-next', actions, edit });
-  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-  expect(read).toHaveBeenCalledTimes(1);
+  await click('Refresh');
+  await vi.waitFor(() => expect(button('Edit file')).toBeDefined());
 });

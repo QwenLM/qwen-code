@@ -314,21 +314,25 @@ function decodeSnapshot(path: string, bytes: DaemonWorkspaceFileBytes) {
   if (
     bytes.kind !== 'file_bytes' ||
     bytes.path !== path ||
-    bytes.offset !== 0 ||
-    typeof bytes.hash !== 'string' ||
-    !HASH.test(bytes.hash) ||
-    typeof bytes.contentBase64 !== 'string'
+    bytes.offset !== 0
   ) {
     throw new Error('Expected a complete workspace file');
   }
   if (
-    bytes.truncated !== false ||
-    bytes.sizeBytes > MAX_BYTES ||
-    bytes.contentBase64.length > Math.ceil(MAX_BYTES / 3) * 4
+    bytes.truncated === true ||
+    (typeof bytes.sizeBytes === 'number' && bytes.sizeBytes > MAX_BYTES) ||
+    (typeof bytes.contentBase64 === 'string' &&
+      bytes.contentBase64.length > Math.ceil(MAX_BYTES / 3) * 4)
   ) {
     throw new WorkspaceFileReadError('tooLarge');
   }
-  if (bytes.sizeBytes !== bytes.returnedBytes)
+  if (
+    bytes.truncated !== false ||
+    typeof bytes.hash !== 'string' ||
+    !HASH.test(bytes.hash) ||
+    typeof bytes.contentBase64 !== 'string' ||
+    bytes.sizeBytes !== bytes.returnedBytes
+  )
     throw new Error('Expected a complete workspace file');
   const raw = atob(bytes.contentBase64);
   if (raw.length !== bytes.sizeBytes)

@@ -12,7 +12,6 @@ import {
   type WorkspaceFileEdit,
   type WorkspaceFileSnapshot,
 } from './workspace-file-edit';
-
 const path = 'src/example.ts';
 const original = { text: 'one', hash: 'h1', scopeRevision: 'scope-1' };
 let root: Root;
@@ -22,7 +21,6 @@ const save = vi.fn<WorkspaceFileEdit['save']>();
 const edit = { read, save };
 const onSaved = vi.fn();
 const onClose = vi.fn();
-
 beforeEach(() => {
   portal = document.createElement('div');
   document.body.append(portal);
@@ -30,14 +28,12 @@ beforeEach(() => {
   read.mockResolvedValue(original);
   save.mockResolvedValue({ hash: 'h2' });
 });
-
 afterEach(() => {
   act(() => root.unmount());
   portal.remove();
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
-
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -45,7 +41,6 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
-
 async function render(
   file = path,
   provider = edit,
@@ -66,11 +61,9 @@ async function render(
     );
   });
 }
-
 function editor() {
   return EditorView.findFromDOM(portal.querySelector('.cm-editor')!)!;
 }
-
 function change(text: string) {
   const view = editor();
   act(() =>
@@ -79,7 +72,6 @@ function change(text: string) {
     }),
   );
 }
-
 function button(name: string) {
   const target = [...portal.querySelectorAll('button')].find(
     (button) =>
@@ -88,11 +80,9 @@ function button(name: string) {
   if (!target) throw new Error(`Missing button: ${name}`);
   return target;
 }
-
 async function click(name: string) {
   await act(async () => button(name).click());
 }
-
 async function confirmation(action: 'cancel' | 'action') {
   await act(async () =>
     portal
@@ -100,7 +90,6 @@ async function confirmation(action: 'cancel' | 'action') {
       .click(),
   );
 }
-
 async function key(key: string, options: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', {
     key,
@@ -113,11 +102,11 @@ async function key(key: string, options: KeyboardEventInit = {}) {
   });
   return event;
 }
-
 function unloadBlocked() {
   return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
 }
-
+const alertText = () => portal.querySelector('[role="alert"]')?.textContent;
+const statusText = () => portal.querySelector('[role="status"]')?.textContent;
 describe('WorkspaceFileEditor', () => {
   it('mounts an accessible editor in the scoped dialog, tracks undo/redo and guards dismissal', async () => {
     const trigger = document.createElement('button');
@@ -133,9 +122,7 @@ describe('WorkspaceFileEditor', () => {
     expect(button('Save').disabled).toBe(true);
     expect(unloadBlocked()).toBe(false);
     change('two');
-    expect(portal.querySelector('[role="status"]')?.textContent).toBe(
-      'Unsaved',
-    );
+    expect(statusText()).toBe('Unsaved');
     expect(unloadBlocked()).toBe(true);
     await click('Undo');
     expect(editor().state.doc.toString()).toBe('one');
@@ -161,7 +148,6 @@ describe('WorkspaceFileEditor', () => {
     expect(unloadBlocked()).toBe(false);
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   });
-
   it.each(['\n', '\r\n', '\r'])(
     'round trips BOM and %j with fresh hashes across button and shortcut saves',
     async (eol) => {
@@ -188,7 +174,6 @@ describe('WorkspaceFileEditor', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     },
   );
-
   it('allows empty files and empty saves, keeps history and never stores the draft', async () => {
     const writes = vi.spyOn(Storage.prototype, 'setItem');
     read.mockResolvedValue({ text: '', hash: 'empty' });
@@ -210,7 +195,6 @@ describe('WorkspaceFileEditor', () => {
     );
     expect(writes).not.toHaveBeenCalled();
   });
-
   it('suppresses duplicate submits and protects edits made while saving, including undo to the old baseline', async () => {
     const pending = deferred<{ hash: string }>();
     save.mockReturnValueOnce(pending.promise);
@@ -238,7 +222,6 @@ describe('WorkspaceFileEditor', () => {
     );
     expect(onSaved).toHaveBeenCalledTimes(2);
   });
-
   it('accepts the physical save shortcut in a non-Latin layout and focuses the draft on failure', async () => {
     save.mockRejectedValueOnce(new Error());
     await render();
@@ -251,7 +234,6 @@ describe('WorkspaceFileEditor', () => {
     expect(document.activeElement).toBe(editor().contentDOM);
     expect(onSaved).not.toHaveBeenCalled();
   });
-
   it('retains edits on failure and rejects a missing hash without changing the baseline', async () => {
     save
       .mockRejectedValueOnce(new Error('private details'))
@@ -261,9 +243,7 @@ describe('WorkspaceFileEditor', () => {
     for (let i = 0; i < 2; i++) {
       await click('Save');
       expect(portal.textContent).not.toContain('private details');
-      expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-        'draft',
-      );
+      expect(alertText()).toContain('draft');
       expect(onSaved).not.toHaveBeenCalled();
       expect(unloadBlocked()).toBe(true);
     }
@@ -271,15 +251,12 @@ describe('WorkspaceFileEditor', () => {
     expect(save).toHaveBeenLastCalledWith(path, original, 'two');
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
-
   it('blocks overwrites on conflict, retains the draft on cancel or failed reload, and only adopts a confirmed fresh snapshot', async () => {
     save.mockRejectedValueOnce(new WorkspaceFileConflict());
     await render();
     change('mine');
     await click('Save');
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      'changed elsewhere',
-    );
+    expect(alertText()).toContain('changed elsewhere');
     expect(button('Save').disabled).toBe(true);
     change('mine again');
     await key('s', { ctrlKey: true });
@@ -312,43 +289,18 @@ describe('WorkspaceFileEditor', () => {
     await click('Save');
     expect(save).toHaveBeenLastCalledWith(path, latest, 'merged');
   });
-
   it.each([
-    { name: 'missing text', snapshot: { hash: 'h' }, retry: true },
-    { name: 'missing hash', snapshot: { text: 'partial' }, retry: true },
-    { name: 'blank hash', snapshot: { ...original, hash: ' ' }, retry: true },
-    {
-      name: 'read error',
-      snapshot: { ...original, error: 'short read' },
-      retry: true,
-    },
-    {
-      name: 'truncated',
-      snapshot: { ...original, truncated: true },
-      retry: true,
-    },
-    {
-      name: 'incomplete',
-      snapshot: { ...original, complete: false },
-      retry: true,
-    },
-    {
-      name: 'mixed',
-      snapshot: { ...original, text: 'x\r\ny\nz' },
-      retry: true,
-    },
-    { name: 'binary', snapshot: { ...original, text: 'a\0b' }, retry: false },
-    {
-      name: 'invalid UTF-8',
-      snapshot: { ...original, text: '\uD800' },
-      retry: false,
-    },
-    {
-      name: 'oversized UTF-8',
-      snapshot: { ...original, text: 'é'.repeat(131073) },
-      retry: false,
-    },
-  ])('refuses a $name snapshot', async ({ snapshot, retry }) => {
+    ['missing text', { hash: 'h' }, true],
+    ['missing hash', { text: 'partial' }, true],
+    ['blank hash', { ...original, hash: ' ' }, true],
+    ['read error', { ...original, error: 'short read' }, true],
+    ['truncated', { ...original, truncated: true }, true],
+    ['incomplete', { ...original, complete: false }, true],
+    ['mixed', { ...original, text: 'x\r\ny\nz' }, true],
+    ['binary', { ...original, text: 'a\0b' }, false],
+    ['invalid UTF-8', { ...original, text: '\uD800' }, false],
+    ['oversized UTF-8', { ...original, text: 'é'.repeat(131073) }, false],
+  ] as const)('refuses a %s snapshot', async (_name, snapshot, retry) => {
     read.mockResolvedValueOnce(snapshot as WorkspaceFileSnapshot);
     await render();
     expect(portal.querySelector('.cm-editor')).toBeNull();
@@ -365,25 +317,16 @@ describe('WorkspaceFileEditor', () => {
     await click('Try again');
     expect(editor().state.doc.toString()).toBe('one');
   });
-
   it.each([
-    {
-      kind: 'invalid' as const,
-      message: 'Only valid UTF-8 text files can be edited.',
-    },
-    {
-      kind: 'tooLarge' as const,
-      message: 'The file exceeds the 256 KiB editing limit.',
-    },
-  ])(
-    'shows a terminal $kind read error without offering a retry',
-    async ({ kind, message }) => {
+    ['invalid', 'Only valid UTF-8 text files can be edited.'],
+    ['tooLarge', 'The file exceeds the 256 KiB editing limit.'],
+  ] as const)(
+    'shows a terminal %s read error without offering a retry',
+    async (kind, message) => {
       read.mockRejectedValueOnce(new WorkspaceFileReadError(kind));
       await render();
       expect(portal.querySelector('.cm-editor')).toBeNull();
-      expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-        message,
-      );
+      expect(alertText()).toContain(message);
       expect(
         [...portal.querySelectorAll('button')].some(
           (item) => item.textContent === 'Try again',
@@ -392,7 +335,6 @@ describe('WorkspaceFileEditor', () => {
       expect(button('Close').disabled).toBe(false);
     },
   );
-
   it('restores an unsaved draft and baseline after a layout unmount under the same binding', async () => {
     const provider = { ...edit, draftKey: 'editor-layout-draft' };
     await render(path, provider);
@@ -410,47 +352,62 @@ describe('WorkspaceFileEditor', () => {
       'draft retained across layout',
     );
   });
-
-  it('advances the baseline to a confirmed earlier draft while keeping newer edits unsaved', async () => {
+  it('keeps unconfirmed saves protected after undo and allows saving the undo', async () => {
     save
-      .mockResolvedValueOnce({
-        superseded: { hash: 'h-draft-a', text: 'draft A' },
-      })
-      .mockResolvedValueOnce({ hash: 'h-draft-b' });
+      .mockRejectedValueOnce(new Error('uncertain'))
+      .mockResolvedValueOnce({ hash: 'h2' });
     await render();
-    change('draft B');
+    change('draft');
     await click('Save');
-    expect(editor().state.doc.toString()).toBe('draft B');
+    change('one');
     expect(button('Save').disabled).toBe(false);
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      'Could not confirm the save',
-    );
-    expect(save).toHaveBeenLastCalledWith(path, original, 'draft B');
+    expect(statusText()).toBe('Unsaved');
+    expect(unloadBlocked()).toBe(true);
+    await click('Close');
+    expect(
+      portal.querySelector('[data-slot="alert-dialog-content"]'),
+    ).not.toBeNull();
+    await confirmation('cancel');
     await click('Save');
-    expect(save).toHaveBeenLastCalledWith(
-      path,
-      { ...original, text: 'draft A', hash: 'h-draft-a' },
-      'draft B',
-    );
+    expect(save).toHaveBeenLastCalledWith(path, original, 'one');
     expect(button('Save').disabled).toBe(true);
     expect(portal.querySelector('[role="alert"]')).toBeNull();
   });
-
+  it('preserves BOM and CRLF when a superseded receipt confirms a single-line draft', async () => {
+    const crlf = {
+      text: '\uFEFFone\r\ntwo',
+      hash: 'h1',
+      scopeRevision: 'scope-1',
+    };
+    read.mockResolvedValue(crlf);
+    save
+      .mockResolvedValueOnce({
+        superseded: { hash: 'hA', text: '\uFEFFdraft A' },
+      })
+      .mockResolvedValueOnce({ hash: 'hB' });
+    await render();
+    change('draft B\nline2');
+    await click('Save');
+    expect(editor().state.doc.toString()).toBe('draft B\nline2');
+    await click('Save');
+    expect(save).toHaveBeenLastCalledWith(
+      path,
+      { ...crlf, text: '\uFEFFdraft A', hash: 'hA' },
+      '\uFEFFdraft B\r\nline2',
+    );
+    expect(button('Save').disabled).toBe(true);
+  });
   it('restores a conflict state with its draft and baseline across a layout unmount', async () => {
     const provider = { ...edit, draftKey: 'editor-layout-conflict' };
     save.mockRejectedValueOnce(new WorkspaceFileConflict());
     await render(path, provider);
     change('conflicting draft');
     await click('Save');
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      'changed elsewhere',
-    );
+    expect(alertText()).toContain('changed elsewhere');
     act(() => root.render(null));
     await render(path, { ...provider });
     expect(editor().state.doc.toString()).toBe('conflicting draft');
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      'changed elsewhere',
-    );
+    expect(alertText()).toContain('changed elsewhere');
     expect(button('Save').disabled).toBe(true);
     expect(read).toHaveBeenCalledTimes(1);
     read.mockResolvedValueOnce({
@@ -463,7 +420,6 @@ describe('WorkspaceFileEditor', () => {
     expect(editor().state.doc.toString()).toBe('external edit');
     expect(save).toHaveBeenCalledTimes(1);
   });
-
   it('enforces the byte cap after restoring BOM and CRLF and accepts exactly 256 KiB', async () => {
     const content = 'é'.repeat(131069) + 'a';
     const snapshot = { ...original, text: `\uFEFF${content}\r\n` };
@@ -471,9 +427,7 @@ describe('WorkspaceFileEditor', () => {
     await render();
     change(content + 'b\n');
     await click('Save');
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      '256 KiB',
-    );
+    expect(alertText()).toContain('256 KiB');
     expect(save).not.toHaveBeenCalled();
     change('b\n' + content.slice(1) + 'c');
     expect(portal.querySelector('[role="alert"]')).toBeNull();
@@ -484,7 +438,6 @@ describe('WorkspaceFileEditor', () => {
       `\uFEFFb\r\n${content.slice(1)}c`,
     );
   });
-
   it('handles read errors without leaking host details, and ignores old reads on path change and unmount', async () => {
     const pending = deferred<WorkspaceFileSnapshot>();
     read
@@ -497,9 +450,7 @@ describe('WorkspaceFileEditor', () => {
     await act(async () => pending.resolve(original));
     expect(portal.textContent).not.toContain('sensitive');
     expect(portal.querySelector('.cm-editor')).toBeNull();
-    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
-      'full file',
-    );
+    expect(alertText()).toContain('full file');
     const retry = deferred<WorkspaceFileSnapshot>();
     read.mockReturnValueOnce(retry.promise);
     await click('Try again');
@@ -510,7 +461,6 @@ describe('WorkspaceFileEditor', () => {
     await act(async () => retry.resolve(original));
     expect(portal.querySelector('.cm-editor')).toBeNull();
   });
-
   it('does not adopt a late save from another provider or trigger stale callbacks after unmount', async () => {
     const pending = deferred<{ hash: string }>();
     save.mockReturnValueOnce(pending.promise);
@@ -539,7 +489,6 @@ describe('WorkspaceFileEditor', () => {
     await act(async () => last.resolve({ hash: 'last' }));
     expect(onSaved).not.toHaveBeenCalled();
   });
-
   it('keeps the current draft across language changes', async () => {
     await render();
     change('draft');
@@ -556,7 +505,6 @@ describe('WorkspaceFileEditor', () => {
     }
     expect(read).toHaveBeenCalledTimes(1);
   });
-
   it('ignores non-S Latin keys on physical KeyS and clears a mid-reload close prompt once reload finishes', async () => {
     const reload = deferred<WorkspaceFileSnapshot>();
     read.mockResolvedValueOnce(original).mockReturnValueOnce(reload.promise);

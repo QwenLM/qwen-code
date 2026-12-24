@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -21,14 +20,12 @@ import {
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerWorkspaceQualifiedFileReadRoutes } from './workspace-file-read.js';
 import { registerWorkspaceQualifiedFileWriteRoutes } from './workspace-file-write.js';
-
 const hash = (text: string | Buffer) =>
   `sha256:${createHash('sha256').update(text).digest('hex')}`;
 const filename = 'same.bat';
 const original = '\uFEFF文\r\nline\n';
 const sessionId: string = randomUUID();
 const base = '/workspaces/selected/files';
-
 function setup(root: string) {
   const workspaceCwd = path.join(root, 'repo');
   fs.mkdirSync(workspaceCwd);
@@ -147,7 +144,6 @@ function setup(root: string) {
     app,
   };
 }
-
 describe('scoped Files REST', () => {
   let root: string;
   let h: ReturnType<typeof setup>;
@@ -158,7 +154,6 @@ describe('scoped Files REST', () => {
     h = setup(root);
   });
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
-
   it('lists, previews, reads raw bytes and replaces only the owned checkout', async () => {
     const { read, save, file, primary, query, workspaceCwd } = h;
     fs.writeFileSync(
@@ -204,7 +199,6 @@ describe('scoped Files REST', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('external');
     expect(fs.readFileSync(primary, 'utf8')).toBe('workspace');
   });
-
   it('refuses symlinks back to the workspace including a directory component', async () => {
     const { read, save, primary, workspaceCwd, query } = h;
     fs.symlinkSync(workspaceCwd, path.join(query.cwd, 'back'), 'junction');
@@ -214,7 +208,6 @@ describe('scoped Files REST', () => {
     await save('wrong', hash('workspace'), primary).expect(400);
     expect(fs.readFileSync(primary, 'utf8')).toBe('workspace');
   });
-
   it('refuses unready, mismatched, removed, unknown and ambiguous ownership', async () => {
     const {
       read,
@@ -266,14 +259,12 @@ describe('scoped Files REST', () => {
     await save('wrong').expect(403);
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   });
-
   it('does not substitute the default worktree root for an unreadable runtime configuration', async () => {
     const { runtime, read, save } = h;
     Object.assign(runtime.env, { effectiveEnv: undefined });
     await read('list', '.').expect(403);
     await save('wrong').expect(403);
   });
-
   it('rechecks authority immediately before publication and drops the temporary file', async () => {
     const { query, save, file, runtime } = h;
     const write = fs.promises.open;
@@ -295,7 +286,6 @@ describe('scoped Files REST', () => {
       spy.mockRestore();
     }
   });
-
   it('saves an empty file in an ordinary session, refusing any unexpected worktree sidecar', async () => {
     const { query, read, save, sidecar, snapshot, workspaceCwd, primary } = h;
     Object.assign(snapshot, {
@@ -311,7 +301,6 @@ describe('scoped Files REST', () => {
     await save('a'.repeat(262144), bytes.hash, filename, scope).expect(200);
     expect(fs.statSync(primary).size).toBe(262144);
   });
-
   it('supports the explicit workspace draft but refuses new files, oversized documents and lost trust', async () => {
     const { query, read, save, primary, runtime, workspaceCwd, app } = h;
     const scope = { ...query, sessionId: 'draft', cwd: workspaceCwd };
@@ -327,7 +316,6 @@ describe('scoped Files REST', () => {
     await save('wrong', hash('draft'), filename, scope).expect(403);
     expect(fs.readFileSync(primary, 'utf8')).toBe('draft');
   });
-
   it('reports 409 hash_mismatch after external binary/oversized swaps, saves control-char UTF-8, and sanitizes post-read deletion races', async () => {
     const { query, read, save, file } = h;
     const ansi = '\x1b[31mA\x1b[0m';

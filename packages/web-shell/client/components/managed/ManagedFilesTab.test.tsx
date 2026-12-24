@@ -7,7 +7,6 @@ import { I18nProvider } from '../../i18n';
 import type { WorkspaceFileEdit } from '../artifacts/workspace-file-edit';
 import { ManagedFilesTab } from './ManagedFilesTab';
 import type { createManagedWorkspaceFiles } from './managed-workspace-files';
-
 type Props = {
   workspaceCwd: string;
   actions: ReturnType<typeof createManagedWorkspaceFiles>['actions'];
@@ -22,7 +21,6 @@ vi.mock('../artifacts/WorkspaceFileBrowser', () => ({
     return preview ? input.renderPreview(...preview) : null;
   },
 }));
-
 const page = {
   directory: '.',
   scopeRevision: 'scope',
@@ -39,7 +37,6 @@ function snapshot(text: string) {
     sha256: createHash('sha256').update(text).digest('hex'),
   };
 }
-
 describe('ManagedFilesTab browser contract', () => {
   let root: Root;
   let container: HTMLDivElement;

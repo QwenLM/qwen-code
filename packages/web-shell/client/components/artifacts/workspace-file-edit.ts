@@ -75,7 +75,6 @@ export interface WorkspaceFileBrowserSession {
   selectedPath?: string;
   regularFile?: boolean;
   editing?: string;
-  readOnlyPaths?: string[];
 }
 
 const MAX_CACHED_SESSIONS = 8;
@@ -89,12 +88,7 @@ export function getWorkspaceFileBrowserSession(
   if (!value) return undefined;
   sessions.delete(key);
   sessions.set(key, value);
-  return {
-    ...value,
-    ...(value.readOnlyPaths && {
-      readOnlyPaths: [...value.readOnlyPaths],
-    }),
-  };
+  return { ...value };
 }
 
 export function setWorkspaceFileBrowserSession(
@@ -103,12 +97,7 @@ export function setWorkspaceFileBrowserSession(
 ) {
   if (!key) return;
   sessions.delete(key);
-  sessions.set(key, {
-    ...session,
-    ...(session.readOnlyPaths && {
-      readOnlyPaths: [...session.readOnlyPaths],
-    }),
-  });
+  sessions.set(key, session);
   while (sessions.size > MAX_CACHED_SESSIONS) {
     const oldest = sessions.keys().next().value;
     if (oldest === undefined) break;

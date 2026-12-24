@@ -237,9 +237,7 @@ function WorkspaceFileTree({
   const [editing, setEditing] = useState<string | undefined>(
     initialSession?.editing,
   );
-  const [readOnlyPaths, setReadOnlyPaths] = useState(
-    () => new Set(initialSession?.readOnlyPaths ?? []),
-  );
+  const [readOnlyPaths, setReadOnlyPaths] = useState(() => new Set<string>());
   const [selectedSize, setSelectedSize] = useState<number>();
   const lastDraftKeyRef = useRef(browserSessionKey);
   const previousEditRef = useRef(Boolean(edit));
@@ -265,23 +263,8 @@ function WorkspaceFileTree({
       selectedPath,
       regularFile,
       editing,
-      readOnlyPaths: [...readOnlyPaths],
     });
-  }, [browserSessionKey, selectedPath, regularFile, editing, readOnlyPaths]);
-  useEffect(() => {
-    setSelectedSize(undefined);
-    if (!selectedPath || !regularFile || !actions.stat) return;
-    let active = true;
-    void actions.stat(selectedPath).then(
-      (info) => {
-        if (active) setSelectedSize(info.sizeBytes);
-      },
-      () => {},
-    );
-    return () => {
-      active = false;
-    };
-  }, [actions, selectedPath, regularFile]);
+  }, [browserSessionKey, selectedPath, regularFile, editing]);
   const [previewRevision, setPreviewRevision] = useState(0);
   const hasPreview = selectedPath !== undefined;
   const [source, setSource] = useState(false);
@@ -299,6 +282,20 @@ function WorkspaceFileTree({
   const lifetimeRef = useRef<object | undefined>(undefined);
   // Pierre restores focus synchronously and can reenter Radix dismissal.
   const closingMenuRef = useRef(false);
+  useEffect(() => {
+    setSelectedSize(undefined);
+    if (!selectedPath || !regularFile || !actions.stat) return;
+    let active = true;
+    void actions.stat(selectedPath).then(
+      (info) => {
+        if (active) setSelectedSize(info.sizeBytes);
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [actions, selectedPath, regularFile, version, previewRevision]);
 
   useEffect(() => {
     // Wait for the group to register the nonzero preview constraints.
@@ -397,6 +394,12 @@ function WorkspaceFileTree({
           setSelectedPath(path);
           setRegularFile(entry.kind === 'file');
           setSource(false);
+          setReadOnlyPaths((current) => {
+            if (!current.has(path)) return current;
+            const next = new Set(current);
+            next.delete(path);
+            return next;
+          });
         }
       },
     });
@@ -1220,7 +1223,12 @@ function WorkspaceFileTree({
         <Button
           variant="ghost"
           size="icon-sm"
-          onClick={() => setVersion((value) => value + 1)}
+          onClick={() => {
+            setReadOnlyPaths((current) =>
+              current.size ? new Set<string>() : current,
+            );
+            setVersion((value) => value + 1);
+          }}
           aria-label={t('common.refresh')}
           title={t('common.refresh')}
         >

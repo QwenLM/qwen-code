@@ -19,7 +19,6 @@ import {
 } from './managed-sessions-page.test-helpers';
 import { managedPanelFiles } from './use-managed-right-panel-layout';
 import type { createManagedWorkspaceFiles } from './managed-workspace-files';
-
 vi.mock('../MessageList', () => ({ MessageList: () => null }));
 vi.mock('../ChatEditor', async () => {
   const { forwardRef } = await import('react');
@@ -39,7 +38,6 @@ const workspace = {
 };
 const capabilities = { canSend: true, canCancel: false, workspaceTurns: true };
 const session = makeManagedSessionSummary('s1', { workspace, capabilities });
-
 function makeProvider(
   summary: ManagedAgentSessionSummary,
 ): ManagedAgentProvider {
@@ -65,7 +63,6 @@ function makeProvider(
     queryCancelOperation: vi.fn(),
   };
 }
-
 describe('Managed session Files contribution', () => {
   let root: Root;
   let container: HTMLDivElement;

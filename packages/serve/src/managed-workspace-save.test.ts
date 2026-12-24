@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -15,7 +14,6 @@ import {
 } from './managed-runtime-bootstrap.js';
 import { pinHostMachineId } from './managed-runtime-bootstrap.test-helper.js';
 import { workspaceUploadRequest } from './managed-workspace-upload.js';
-
 const sha = (data: string | Buffer) =>
   createHash('sha256').update(data).digest('hex');
 const original = '\ufeff中文\r\n';
@@ -34,7 +32,6 @@ function save(text = 'private-source', before: string | Buffer = original) {
 function status({ data: _data, ...info }: ReturnType<typeof save>) {
   return { ...info, operation: 'save-status' };
 }
-
 describe.skipIf(process.platform === 'win32')('Managed Workspace save', () => {
   let base: string;
   let root: string;
@@ -367,7 +364,6 @@ describe.skipIf(process.platform === 'win32')('Managed Workspace save', () => {
     expect(await run(info)).toEqual(result);
     expect(await fs.readFile(file, 'utf8')).toBe(original);
   });
-
   it('blocks a double ancestor symlink swap from pinning an external parent directory', async () => {
     const insideDir = path.join(root, 'a', 'b');
     const outsideBase = path.join(base, 'outside');
@@ -425,7 +421,6 @@ describe.skipIf(process.platform === 'win32')('Managed Workspace save', () => {
       original,
     );
   });
-
   it('rejects case-folded reserved paths and releases stale locks when target becomes unreadable', async () => {
     for (const reserved of [
       '.GIT',

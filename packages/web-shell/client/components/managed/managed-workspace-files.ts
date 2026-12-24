@@ -95,6 +95,7 @@ export function createManagedWorkspaceFiles(
   setEditable: (editable: boolean) => void,
   message: (kind: 'load' | 'save') => string,
   draftKey = `managed:${sessionId}:${clientId}`,
+  onReady?: () => void,
 ) {
   const options = { clientId, signal };
   let revision: string | undefined;
@@ -168,6 +169,7 @@ export function createManagedWorkspaceFiles(
           fullRead = result.maxEditBytes === MAX_EDIT_BYTES;
           editable = fullRead && typeof api.save === 'function';
           setEditable(editable);
+          onReady?.();
         }
         return {
           entries: result.entries.map(({ name, kind }) => ({

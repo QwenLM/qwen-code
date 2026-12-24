@@ -48,9 +48,11 @@ export function ManagedFilesTab({
   const [files, setFiles] =
     useState<ReturnType<typeof createManagedWorkspaceFiles>>();
   const [editable, setEditable] = useState(false);
+  const [scopeReady, setScopeReady] = useState(false);
   useLayoutEffect(() => {
     const controller = new AbortController();
     setEditable(false);
+    setScopeReady(false);
     setFiles(
       createManagedWorkspaceFiles(
         api,
@@ -60,6 +62,7 @@ export function ManagedFilesTab({
         setEditable,
         (kind) => messagesRef.current[kind],
         draftKey,
+        () => setScopeReady(true),
       ),
     );
     return () => controller.abort();
@@ -83,6 +86,7 @@ export function ManagedFilesTab({
               key={`${path}:${source}:${version}`}
               path={path}
               read={files.preview}
+              ready={scopeReady}
             />
           )}
         />
@@ -94,14 +98,18 @@ export function ManagedFilesTab({
 function ManagedFilePreview({
   path,
   read,
+  ready,
 }: {
   path: string;
   read: WorkspaceFileEdit['read'];
+  ready: boolean;
 }) {
   const { t } = useI18n();
   const [text, setText] = useState<string | null>();
   useEffect(() => {
+    if (!ready) return;
     const controller = new AbortController();
+    setText(undefined);
     void read(path, controller.signal).then(
       (file) => {
         if (!controller.signal.aborted) setText(file.text);
@@ -111,8 +119,9 @@ function ManagedFilePreview({
       },
     );
     return () => controller.abort();
-  }, [path, read]);
-  if (text === undefined) return <p role="status">{t('common.loading')}</p>;
+  }, [path, read, ready]);
+  if (!ready || text === undefined)
+    return <p role="status">{t('common.loading')}</p>;
   if (text === null) return <p role="alert">{t('files.previewFailed')}</p>;
   if (text === '')
     return (

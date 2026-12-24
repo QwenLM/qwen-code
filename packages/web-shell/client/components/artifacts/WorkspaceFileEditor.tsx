@@ -102,6 +102,7 @@ interface CachedWorkspaceDraft {
   text: string;
   phase: Exclude<Phase, 'loading' | 'saving'>;
   saveError: ReturnType<typeof textError> | 'saveFailed' | undefined;
+  unconfirmed: boolean;
 }
 
 export function WorkspaceFileEditor({
@@ -125,12 +126,18 @@ export function WorkspaceFileEditor({
   const [saveError, setSaveError] = useState<
     ReturnType<typeof textError> | 'saveFailed'
   >();
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const unconfirmedRef = useRef(false);
+  const markUnconfirmed = useCallback((value: boolean) => {
+    unconfirmedRef.current = value;
+    setUnconfirmed(value);
+  }, []);
   const [confirm, setConfirm] = useState<'close' | 'reload'>();
   const blocked =
     phase !== 'ready' && phase !== 'saving' && phase !== 'loading';
   const problem = blocked ? phase : saveError;
   const dirty = !!(baseline && draft && !baseline.doc.eq(draft.doc));
-  const protect = dirty || phase === 'saving';
+  const protect = dirty || unconfirmed || phase === 'saving';
   const cacheKey = workspaceFileDraftKey(edit, path);
 
   const makeEditor = useCallback(
@@ -148,7 +155,11 @@ export function WorkspaceFileEditor({
           EditorView.updateListener.of(({ docChanged, state }) => {
             if (!docChanged) return;
             setDraft(state);
-            setSaveError(undefined);
+            setSaveError((current) =>
+              unconfirmedRef.current && current === 'saveFailed'
+                ? current
+                : undefined,
+            );
           }),
         ],
       }),
@@ -180,6 +191,7 @@ export function WorkspaceFileEditor({
       view.current = editor;
       setDraft(editor.state);
       setBaseline(file);
+      markUnconfirmed(false);
       setConfirm(undefined);
       setPhase('ready');
     } catch (error) {
@@ -193,12 +205,13 @@ export function WorkspaceFileEditor({
     } finally {
       if (request.current === controller) request.current = null;
     }
-  }, [edit, host, makeEditor, markReadOnly, path]);
+  }, [edit, host, makeEditor, markReadOnly, markUnconfirmed, path]);
 
   useLayoutEffect(() => {
     setBaseline(undefined);
     setDraft(undefined);
     setConfirm(undefined);
+    markUnconfirmed(false);
     const cached = host
       ? getWorkspaceFileDraft<CachedWorkspaceDraft>(cacheKey)
       : undefined;
@@ -209,6 +222,7 @@ export function WorkspaceFileEditor({
       setDraft(editor.state);
       setBaseline(cached.baseline);
       setSaveError(cached.saveError);
+      markUnconfirmed(Boolean(cached.unconfirmed));
       setPhase(cached.phase);
     } else {
       void read();
@@ -219,7 +233,7 @@ export function WorkspaceFileEditor({
       view.current?.destroy();
       view.current = null;
     };
-  }, [cacheKey, makeEditor, read, host]);
+  }, [cacheKey, makeEditor, markUnconfirmed, read, host]);
 
   useEffect(() => {
     if (!cacheKey || !baseline || !draft) return;
@@ -228,9 +242,14 @@ export function WorkspaceFileEditor({
       text: draft.doc.toString(),
       phase: phase === 'saving' || phase === 'loading' ? 'ready' : phase,
       saveError:
-        phase === 'saving' || phase === 'loading' ? undefined : saveError,
+        phase === 'saving' || phase === 'loading'
+          ? unconfirmed
+            ? 'saveFailed'
+            : undefined
+          : saveError,
+      unconfirmed,
     } satisfies CachedWorkspaceDraft);
-  }, [baseline, cacheKey, draft, phase, saveError]);
+  }, [baseline, cacheKey, draft, phase, saveError, unconfirmed]);
 
   useLayoutEffect(() => {
     if (baseline) view.current?.focus();
@@ -259,7 +278,7 @@ export function WorkspaceFileEditor({
     }
     editor.focus();
     const { doc } = editor.state;
-    if (baseline.doc.eq(doc)) return;
+    if (baseline.doc.eq(doc) && !unconfirmedRef.current) return;
     const text = baseline.bom + doc.sliceString(0, doc.length, baseline.eol);
     const error = textError(text);
     if (error) {
@@ -275,13 +294,24 @@ export function WorkspaceFileEditor({
       const result = await edit.save(path, baseline.snapshot, text);
       if (controller.signal.aborted) return;
       if ('superseded' in result) {
-        const confirmed = decode({
-          ...baseline.snapshot,
-          text: result.superseded.text,
-          hash: result.superseded.hash,
+        const confirmedText = result.superseded.text;
+        if (textError(confirmedText) || !confirmedText.startsWith(baseline.bom))
+          throw new Error();
+        const lines = confirmedText
+          .slice(baseline.bom.length)
+          .split(baseline.eol);
+        if (lines.some((line) => /[\r\n]/.test(line))) throw new Error();
+        setBaseline({
+          snapshot: {
+            ...baseline.snapshot,
+            text: confirmedText,
+            hash: result.superseded.hash,
+          },
+          bom: baseline.bom,
+          eol: baseline.eol,
+          doc: Text.of(lines),
         });
-        if (typeof confirmed === 'string') throw new Error();
-        setBaseline(confirmed);
+        markUnconfirmed(false);
         setSaveError('saveFailed');
         setPhase('ready');
       } else {
@@ -292,13 +322,16 @@ export function WorkspaceFileEditor({
           doc,
           snapshot: { ...baseline.snapshot, text, hash },
         });
+        markUnconfirmed(false);
         setPhase('ready');
       }
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof WorkspaceFileConflict) {
+        markUnconfirmed(false);
         setPhase('conflict');
       } else {
+        markUnconfirmed(true);
         setSaveError('saveFailed');
         setPhase('ready');
       }
@@ -316,7 +349,7 @@ export function WorkspaceFileEditor({
 
   function close() {
     if (phase === 'saving') return;
-    if (dirty) setConfirm('close');
+    if (dirty || unconfirmed) setConfirm('close');
     else finishClose();
   }
 
@@ -370,7 +403,7 @@ export function WorkspaceFileEditor({
               >
                 {phase === 'loading'
                   ? t('common.loading')
-                  : dirty
+                  : dirty || unconfirmed
                     ? m.dirty
                     : null}
               </span>
@@ -406,7 +439,7 @@ export function WorkspaceFileEditor({
               </Button>
               <Button
                 onClick={() => void save()}
-                disabled={!dirty || phase !== 'ready'}
+                disabled={(!dirty && !unconfirmed) || phase !== 'ready'}
                 aria-keyshortcuts="Control+S Meta+S"
               >
                 {phase === 'saving' ? m.saving : m.save}
