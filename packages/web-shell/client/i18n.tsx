@@ -36,6 +36,7 @@ import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_EN } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_EN } from './components/artifacts/spreadsheet-messages.js';
@@ -2772,7 +2773,26 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'Revoke the inspector bridge session and return to the direct preview',
         'artifact.selectionPromptPlaceholder': 'Ask Qwen about this selection…',
         'artifact.selectionPromptLabel': 'Instruction for selected text',
+        'artifact.selectionMenuLabel': 'Selection actions',
         'artifact.selectionAddToChat': 'Add to chat',
+        'artifact.selectionAddNote': 'Save note',
+        'artifact.selectionAddNoteHint':
+          'Type a note first to save it for batched review',
+        'artifact.selectionNotesCountOne': '1 note',
+        'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} notes`,
+        'artifact.selectionNotesShow': 'Show notes',
+        'artifact.selectionNotesHide': 'Hide notes',
+        'artifact.selectionNotesInsertAll': 'Insert all into chat',
+        'artifact.selectionNotesClearAll': 'Clear all',
+        'artifact.selectionNoteOutdated': 'Outdated',
+        'artifact.selectionNoteOutdatedTitle':
+          'This passage changed in the document',
+        'artifact.selectionNoteLocate': 'Jump to passage',
+        'artifact.selectionNoteInsert': 'Insert into chat',
+        'artifact.selectionNoteEdit': 'Edit note',
+        'artifact.selectionNoteSave': 'Save',
+        'artifact.selectionNoteCancel': 'Cancel',
+        'artifact.selectionNoteDelete': 'Remove note',
         'artifact.selectionActionRemove': 'Remove this',
         'artifact.selectionActionRemovePrefix': 'Remove this: ',
         'artifact.selectionActionGoDeeper': 'Go deeper',
@@ -6270,6 +6290,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
+  ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
   ...CARE_MODE_MESSAGES_EN,
   ...SPREADSHEET_MESSAGES_EN,

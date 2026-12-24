@@ -12,15 +12,23 @@ import type {
 } from './managed-agent-provider';
 import {
   collectManagedArchivedWorkspaceOptions,
+  collectManagedSearchHits,
   EMPTY_MANAGED_SEARCH_MATCHES,
+  EMPTY_MANAGED_SESSIONS,
   filterManagedArchivedSessions,
   foldManagedSearchCase,
   managedWorkspaceIdFromFilter,
   type ManagedSidebarWorkspaceOption,
 } from './managed-sidebar-bridge';
+import {
+  EMPTY_MANAGED_HIGHLIGHT_RANGES,
+  ManagedHighlightText,
+  resolveManagedHighlightRange,
+  type ManagedHighlightRange,
+} from './ManagedSearchHighlight';
 
 const ARCHIVED_SEARCH_DEBOUNCE_MS = 300;
-const EMPTY_SESSIONS: ManagedAgentSessionSummary[] = [];
+const EMPTY_SESSIONS = EMPTY_MANAGED_SESSIONS;
 
 type ArchivePageMode = 'list' | 'content';
 
@@ -74,106 +82,6 @@ function appendArchiveSessions(
 }
 
 const SNIPPET_PREFIX_CHARS = 12;
-
-function findFoldedSnippetMatch(
-  snippet: string,
-  collapsedFoldedQuery: string,
-): [number, number] | undefined {
-  if (!collapsedFoldedQuery) return undefined;
-  let collapsed = '';
-  const unitStart: number[] = [];
-  const unitEnd: number[] = [];
-  let inWhitespace = false;
-  let offset = 0;
-
-  for (const ch of snippet) {
-    const nextOffset = offset + ch.length;
-    if (/\s/.test(ch)) {
-      if (!inWhitespace) {
-        collapsed += ' ';
-        unitStart.push(offset);
-        unitEnd.push(nextOffset);
-        inWhitespace = true;
-      }
-    } else {
-      inWhitespace = false;
-      const folded = foldManagedSearchCase(ch);
-      for (let i = 0; i < folded.length; i += 1) {
-        collapsed += folded[i];
-        unitStart.push(offset);
-        unitEnd.push(nextOffset);
-      }
-    }
-    offset = nextOffset;
-  }
-
-  const index = collapsed.indexOf(collapsedFoldedQuery);
-  if (index < 0) return undefined;
-  const start = unitStart[index];
-  const end = unitEnd[index + collapsedFoldedQuery.length - 1];
-  return start !== undefined && end !== undefined && end > start
-    ? [start, end]
-    : undefined;
-}
-
-function HighlightArchivedSnippet({
-  snippet,
-  matchStart,
-  matchEnd,
-  foldedQuery,
-}: {
-  snippet: string;
-  matchStart?: number;
-  matchEnd?: number;
-  foldedQuery: string;
-}) {
-  let start: number | undefined;
-  let end: number | undefined;
-  if (
-    typeof matchStart === 'number' &&
-    typeof matchEnd === 'number' &&
-    Number.isInteger(matchStart) &&
-    Number.isInteger(matchEnd) &&
-    matchStart >= 0 &&
-    matchEnd > matchStart &&
-    matchEnd <= snippet.length
-  ) {
-    start = matchStart;
-    end = matchEnd;
-  } else if (foldedQuery) {
-    const range = findFoldedSnippetMatch(snippet, foldedQuery);
-    if (range) {
-      [start, end] = range;
-    }
-  }
-  if (start === undefined || end === undefined) return snippet;
-  // Keep the highlighted range inside the visible single-line truncation even
-  // when the server prefixes the snippet with its full lookbehind budget.
-  let windowStart = Math.max(0, start - SNIPPET_PREFIX_CHARS);
-  // Never slice between a surrogate pair: a lone surrogate renders as U+FFFD.
-  if (
-    windowStart > 0 &&
-    snippet.charCodeAt(windowStart) >= 0xdc00 &&
-    snippet.charCodeAt(windowStart) <= 0xdfff &&
-    snippet.charCodeAt(windowStart - 1) >= 0xd800 &&
-    snippet.charCodeAt(windowStart - 1) <= 0xdbff
-  ) {
-    windowStart -= 1;
-  }
-  const prefix =
-    windowStart > 0
-      ? `…${snippet.slice(windowStart, start)}`
-      : snippet.slice(0, start);
-  return (
-    <>
-      {prefix}
-      <mark className="bg-transparent font-semibold text-foreground">
-        {snippet.slice(start, end)}
-      </mark>
-      {snippet.slice(end)}
-    </>
-  );
-}
 
 function useArchivedSessionPage({
   provider,
@@ -274,23 +182,10 @@ function useArchivedSessionPage({
                 limit: 50,
                 signal: abort.signal,
               })
-              .then((result) => {
-                const matches = new Map<string, ManagedSessionSearchMatch>();
-                const sessions: ManagedAgentSessionSummary[] = [];
-                for (const hit of result.hits) {
-                  if (!matches.has(hit.session.sessionId)) {
-                    sessions.push(hit.session);
-                    matches.set(hit.session.sessionId, hit.match);
-                  }
-                }
-                return {
-                  sessions: sessions.length === 0 ? EMPTY_SESSIONS : sessions,
-                  searchMatches:
-                    matches.size === 0 ? EMPTY_MANAGED_SEARCH_MATCHES : matches,
-                  truncated: result.truncated,
-                  nextCursor: undefined,
-                };
-              })
+              .then((result) => ({
+                ...collectManagedSearchHits(result),
+                nextCursor: undefined,
+              }))
           : scope.provider
               .listSessions({
                 clientId: scope.clientId,
@@ -597,6 +492,26 @@ export function ManagedArchivedSessions({
         : '',
     [useContentSearch, trimmedQuery],
   );
+  const archivedSnippetRanges = useMemo(() => {
+    if (!useContentSearch) {
+      return EMPTY_MANAGED_HIGHLIGHT_RANGES;
+    }
+    const ranges = new Map<string, ManagedHighlightRange>();
+    for (const session of filteredSessions) {
+      const match = activeSearchMatches.get(session.sessionId);
+      if (match?.field !== 'content' || !match.snippet) continue;
+      const range = resolveManagedHighlightRange({
+        text: match.snippet,
+        matchStart: match.matchStart,
+        matchEnd: match.matchEnd,
+        foldedQuery,
+      });
+      if (range) {
+        ranges.set(session.sessionId, range);
+      }
+    }
+    return ranges;
+  }, [useContentSearch, filteredSessions, activeSearchMatches, foldedQuery]);
 
   const activeLoading = serverSearchActive
     ? search.loading || unfiltered.loading
@@ -697,11 +612,10 @@ export function ManagedArchivedSessions({
                     className="mt-0.5 w-full truncate text-xs font-normal text-muted-foreground"
                     data-managed-search-snippet
                   >
-                    <HighlightArchivedSnippet
-                      snippet={contentSnippet}
-                      matchStart={match?.matchStart}
-                      matchEnd={match?.matchEnd}
-                      foldedQuery={foldedQuery}
+                    <ManagedHighlightText
+                      text={contentSnippet}
+                      range={archivedSnippetRanges.get(session.sessionId)}
+                      prefixWindowChars={SNIPPET_PREFIX_CHARS}
                     />
                   </span>
                 </span>

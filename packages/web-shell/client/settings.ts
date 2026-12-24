@@ -102,12 +102,14 @@ export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
 
 const BUILTIN_IDS = [
   'builtin:chat-width',
+  'builtin:chat-noise-mode',
   'builtin:font-size',
   'builtin:appearance',
   'builtin:care-mode',
   'builtin:arrow-key-history',
   'builtin:browser-notifications',
   'builtin:read-aloud',
+  'builtin:markdown-selection-actions',
   'builtin:live-setup',
   'builtin:local-control',
   'builtin:connections',
