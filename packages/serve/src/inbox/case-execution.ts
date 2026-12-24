@@ -391,20 +391,15 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     )
       return;
     const beforeSnapshot = deps.snapshot(before);
-    const previousIntent = store.journal(before.id).intents.at(-1);
-    if (
-      before.state === 'pending' &&
-      previousIntent?.failure &&
-      detail.history.at(-1)?.reason === 'dispatch_failed'
-    ) {
+    const beforeJournal = store.journal(before.id);
+    const failureReviewHead = beforeJournal.failureReviewHead;
+    if (before.state === 'pending' && failureReviewHead) {
       const inspected =
-        beforeSnapshot &&
-        previousIntent.head &&
-        beforeSnapshot.head !== previousIntent.head
+        beforeSnapshot && beforeSnapshot.head !== failureReviewHead
           ? inspectCaseResult(
               before,
               beforeSnapshot,
-              store.journal(before.id).intents.flatMap((i) => i.threads ?? []),
+              beforeJournal.intents.flatMap((i) => i.threads ?? []),
             )
           : undefined;
       if (!inspected?.current || !inspected.actionable) {

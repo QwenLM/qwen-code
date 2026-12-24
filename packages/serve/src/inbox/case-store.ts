@@ -92,6 +92,7 @@ const entry = z.strictObject({
   diagnosedHead: id.optional(),
   diagnosedSummary: z.string().max(2048).optional(),
   diagnosedScope: z.array(id).max(32).optional(),
+  failureReviewHead: id.optional(),
   eventSummary: z.string().max(2048).optional(),
   case: item,
   seen: z.array(ref).min(1),
@@ -591,12 +592,14 @@ export function createInboxCaseStore(deps: Dependencies) {
         diagnosedHead,
         diagnosedSummary,
         diagnosedScope,
+        failureReviewHead,
       } = lookup(caseId);
       return structuredClone({
         feedback,
         intents,
         review,
         evidence,
+        failureReviewHead,
         verified,
         diagnosedHead,
         diagnosedSummary,
@@ -605,6 +608,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     },
     analyze(caseId: string, expected: number, observedHead?: string) {
       const row = edit(caseId, expected, ['pending']);
+      delete row.failureReviewHead;
       const superseded =
         !!row.diagnosedHead &&
         !!observedHead &&
@@ -743,6 +747,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       ]);
       const decisionId = row.case.decision?.id;
       record(row, 'result', reason);
+      delete row.failureReviewHead;
       if (manual) {
         row.manual = true;
         clearPlan(row);
@@ -822,10 +827,17 @@ export function createInboxCaseStore(deps: Dependencies) {
           ),
       );
       intent.failure = failure.parse(value);
-      if (row.case.state !== 'cancelled' && row.manual !== true && row.review) {
+      if (
+        row.case.state !== 'cancelled' &&
+        row.manual !== true &&
+        row.review &&
+        intent.head
+      ) {
         clearPlan(row);
+        row.failureReviewHead = intent.head;
         return save(row, 'pending', 'dispatch_failed', intent.decisionId);
       }
+      delete row.failureReviewHead;
       return save(
         row,
         row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',

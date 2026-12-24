@@ -1008,6 +1008,7 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(after.case.state).toBe('pending');
     expect(after.history.at(-1)?.reason).toBe('dispatch_failed');
     expect(after.case.decision).toBeUndefined();
+    ctx.transitionEvent('pr_attention', 'v-b-interposed', 'CI update');
     await ctx.runStep(ac.signal, diag, false);
     expect(ctx.workerPrompts).toHaveLength(1);
     await ctx.execution.execute(
@@ -1018,6 +1019,38 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     );
     expect(ctx.calls).toHaveLength(2);
     expect(ctx.workerPrompts[1]).toContain(headB);
+  });
+
+  it('keeps a failed head protected across an interposed same-head event', async () => {
+    const gate = deferred<void>();
+    const ctx = await setupExecution({
+      terminal: 'error',
+      hangBeforeReply: gate,
+    });
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    const diag = planReply({
+      action: 'dispatch_playbook',
+      playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+    });
+    await ctx.runStep(ac.signal, diag, false);
+    const running = ctx.execution.execute(
+      ctx.execution.work()[0]!,
+      1,
+      ac.signal,
+      () => true,
+    );
+    await vi.waitFor(() => expect(ctx.calls).toHaveLength(1));
+    ctx.setHead(ctx.headA, 'v-a2');
+    gate.resolve();
+    await running;
+    ctx.transitionEvent('pr_attention', 'v-a3', 'CI update');
+    await ctx.runStep(ac.signal, diag, false);
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.history.at(-1)?.reason).toBe('dispatch_failed');
+    expect(ctx.calls).toHaveLength(1);
+    expect(ctx.execution.work()).toEqual([]);
   });
 
   it('keeps manual review protection when an old dispatch fails after a ready event', async () => {

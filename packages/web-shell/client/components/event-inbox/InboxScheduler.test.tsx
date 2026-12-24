@@ -1119,6 +1119,7 @@ describe('InboxScheduler', () => {
       });
       renderScheduler(client);
       await openCase('Manual final');
+      await screen.findByTestId('inbox-case-wake-picker');
       expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     },
   );
