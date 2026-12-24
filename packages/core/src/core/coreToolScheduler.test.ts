@@ -3481,6 +3481,24 @@ describe('CoreToolScheduler', () => {
       expect(execute).toHaveBeenCalledOnce();
     });
 
+    it('approves no info call of a one-shot run', async () => {
+      const execute = vi.fn().mockResolvedValue(textResult('executed'));
+      const { calls } = await runLoneTool(
+        askingInfoTool(execute),
+        'headless-no-rule-read',
+        'prompt-headless-no-rule-read',
+        {
+          approvalMode: ApprovalMode.AUTO_EDIT,
+          permissionManager: askingPm(false),
+          isInteractive: false,
+          waitForCompletion: true,
+        },
+      );
+
+      expect(calls[0].status).toBe('error');
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it('denies an ask-rule match when no one can be asked', async () => {
       const execute = vi.fn().mockResolvedValue(textResult('executed'));
       const { calls } = await runLoneTool(
@@ -15706,7 +15724,11 @@ describe('CoreToolScheduler telemetry spans', () => {
       new MockEditTool(),
       'noninteractive-1',
       'prompt-noninteractive',
-      { isInteractive: () => false, getInputFormat: () => undefined },
+      {
+        isInteractive: () => false,
+        getInputFormat: () => undefined,
+        getSessionApprovalMode: () => ApprovalMode.DEFAULT,
+      },
       'non_interactive_denied',
     );
     // The only denial a headless front end may answer with an approval-mode

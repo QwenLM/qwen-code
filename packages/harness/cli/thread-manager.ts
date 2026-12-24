@@ -16,5 +16,9 @@ export {
 export type * from './src/thread-manager/thread-session/contract/hostContext.js';
 export type { ThreadHostTokenSource } from './src/thread-manager/thread-session/contract/hostTokenSource.js';
 export type { SessionQueryRunner } from './src/thread-manager/thread-session/query/sessionQueryRunner.js';
+export type {
+  ContextUsageV2Detail,
+  ContextUsageV2Response,
+} from './src/services/contextUsage/contextUsageV2Projection.js';
 export type * from './src/thread-manager/thread-session/contract/threadSessionTypes.js';
 export type { ThreadForkRequest } from './src/thread-manager/thread-session/contract/threadOpenRequest.js';

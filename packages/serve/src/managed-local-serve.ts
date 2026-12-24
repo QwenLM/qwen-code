@@ -51,6 +51,13 @@ import {
 } from './managed-local-frontdoor-options.js';
 import { startManagedLocalGateway } from './managed-local-gateway.js';
 import {
+  assertWorkerGatewaySpawnPortsAvailable,
+  buildManagedLocalWorkerGatewayJavaEnv,
+  resolveManagedLocalWorkerGatewayConfig,
+  startManagedLocalWorkerGateway,
+  type ManagedLocalWorkerGatewayHandle,
+} from './managed-local-worker-gateway.js';
+import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
@@ -65,6 +72,8 @@ import {
 } from './managed-local-runtime-cache.js';
 import {
   openManagedLocalState,
+  readManagedLocalStateFile,
+  resolveManagedLocalStateDirectory,
   resetManagedLocalStorageBeforeStartup,
   type ManagedLocalState,
 } from './managed-local-state.js';
@@ -177,6 +186,18 @@ function withGitCeilingDirectories(
   return entries.length > 0 ? entries.join(path.delimiter) : undefined;
 }
 
+const WORKER_GATEWAY_CONFIG_ENV_PREFIX = 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY';
+const WORKER_GATEWAY_RUNTIME_ENV_PREFIX = 'QWEN_MANAGED_WORKER_GATEWAY';
+
+function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
+  const normalized = name.replace(/\./g, '_').toUpperCase();
+  return (
+    normalized === WORKER_GATEWAY_CONFIG_ENV_PREFIX ||
+    normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
+    normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
+  );
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -185,10 +206,15 @@ export function managedLocalJavaEnvironment(
   approvalMode: ManagedLocalApprovalMode = 'default',
   assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
   database: ManagedLocalDatabaseConfig = { engine: 'h2' },
-  options?: { internalPort?: number },
+  options?: {
+    internalPort?: number;
+    externalWorkspaceCompanionEnabled?: boolean;
+  },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
+  const externalWorkspaceCompanionEnabled =
+    options?.externalWorkspaceCompanionEnabled === true;
   const sessionStoreBaseUrl =
     internalPort !== undefined
       ? `http://127.0.0.1:${internalPort}`
@@ -207,6 +233,7 @@ export function managedLocalJavaEnvironment(
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
         !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
+        !isManagedLocalWorkerGatewayEnvKey(name) &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !normalized.startsWith('QWEN_HOSTED_') &&
@@ -266,6 +293,11 @@ export function managedLocalJavaEnvironment(
             'qwen.managed-agent.internal-server.port': String(internalPort),
           }
         : {}),
+      ...(externalWorkspaceCompanionEnabled
+        ? {
+            'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+          }
+        : {}),
     }),
     SPRING_PROFILES_ACTIVE: 'managed-local',
     SERVER_ADDRESS: '127.0.0.1',
@@ -307,6 +339,9 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: state.brokerToken,
     QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER: 'local-process',
+    ...(externalWorkspaceCompanionEnabled
+      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      : {}),
     QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
     QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED: 'true',
@@ -422,6 +457,41 @@ export async function runManagedLocalServe(
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
+  // Validate opt-in worker-gateway config and spawn port collisions before
+  // any destructive reset or state initialization. The final config is
+  // resolved again after opening state so its dbPath uses the canonical data
+  // directory.
+  const dataDirectoryForPreflight = resolveManagedLocalStateDirectory(
+    validated.dataDirectory,
+  );
+  const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
+    { dataDirectory: dataDirectoryForPreflight },
+    process.env,
+  );
+  if (workerGatewayPreflight.mode === 'spawn') {
+    const persistedState = await readManagedLocalStateFile(
+      dataDirectoryForPreflight,
+    );
+    const reservedPorts = new Map<number, string>([
+      [options.port, 'Managed local public port'],
+    ]);
+    if (persistedState) {
+      reservedPorts.set(
+        persistedState.javaPort,
+        'Managed local Java control plane port',
+      );
+      if (channelsRequested && persistedState.internalPort !== undefined) {
+        reservedPorts.set(
+          persistedState.internalPort,
+          'Managed local channel internal port',
+        );
+      }
+    }
+    assertWorkerGatewaySpawnPortsAvailable(
+      workerGatewayPreflight,
+      reservedPorts,
+    );
+  }
   if (options.resetLocalStorage) {
     const resetResult = await resetManagedLocalStorageBeforeStartup(
       validated.dataDirectory,
@@ -488,8 +558,10 @@ export async function runManagedLocalServe(
   let pendingFallbackCleanup: Promise<void> | undefined;
   let pendingStartupMetaWrite: Promise<void> | undefined;
   let pendingChannelStartup: Promise<unknown> | undefined;
+  let pendingWorkerGatewayStartup: Promise<unknown> | undefined;
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
+  let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
   let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
   let ready = false;
   let failure: Error | undefined;
@@ -522,6 +594,8 @@ export async function runManagedLocalServe(
       // adapter cleanly deregisters its channel row on SIGTERM.
       await cleanup(async () => pendingChannelStartup);
       await cleanup(async () => managedChannels?.stopAll());
+      await cleanup(async () => pendingWorkerGatewayStartup);
+      await cleanup(async () => workerGateway?.stop());
       // Wait for any in-flight extraction, cache-fallback cleanup, startup
       // metadata write, or background CDS training to finish before releasing
       // the data-directory lock.
@@ -646,7 +720,31 @@ export async function runManagedLocalServe(
   };
 
   try {
-    const launcherBaseEnv: NodeJS.ProcessEnv = { ...process.env };
+    const launcherBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !isManagedLocalWorkerGatewayEnvKey(name),
+      ),
+    );
+    const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
+      { dataDirectory: directory },
+      process.env,
+    );
+    if (workerGatewayConfig.mode === 'spawn') {
+      const reservedPorts = new Map<number, string>([
+        [options.port, 'Managed local public port'],
+        [state.javaPort, 'Managed local Java control plane port'],
+      ]);
+      if (channelInternalPort !== undefined) {
+        reservedPorts.set(
+          channelInternalPort,
+          'Managed local channel internal port',
+        );
+      }
+      assertWorkerGatewaySpawnPortsAvailable(
+        workerGatewayConfig,
+        reservedPorts,
+      );
+    }
     const { models, defaultModelId } = loadManagedLocalModels();
     if (
       state.javaPort === options.port ||
@@ -831,6 +929,52 @@ export async function runManagedLocalServe(
     const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
     const startedAt = new Date().toISOString();
+    const workerGatewayLogPath = path.join(
+      directory,
+      'logs',
+      'worker-gateway.log',
+    );
+    const workerGatewayStartupPromise = startManagedLocalWorkerGateway(
+      workerGatewayConfig,
+      {
+        baseEnv: harnessBaseEnv,
+        signal: shutdownAbort.signal,
+        onOutput: (_stream, chunk) => {
+          try {
+            appendFileSync(workerGatewayLogPath, chunk, {
+              encoding: 'utf8',
+              mode: 0o600,
+            });
+          } catch {
+            // Best-effort log capture for opt-in worker-gateway child output.
+          }
+        },
+        onUnexpectedExit: (code, sig) => {
+          if (closing) return;
+          const detail = `worker-gateway exited unexpectedly (${sig ?? code}). See ${workerGatewayLogPath}`;
+          appendLifecycleLog(workerGatewayLogPath, detail);
+          writeStderrLine(`qwen serve --managed: ${detail}`);
+        },
+      },
+    );
+    const trackedWorkerGatewayStartup = workerGatewayStartupPromise
+      .then((handle) => {
+        workerGateway = handle;
+      })
+      .finally(() => {
+        if (pendingWorkerGatewayStartup === trackedWorkerGatewayStartup) {
+          pendingWorkerGatewayStartup = undefined;
+        }
+      })
+      .catch(() => {});
+    pendingWorkerGatewayStartup = trackedWorkerGatewayStartup;
+    workerGateway = await workerGatewayStartupPromise;
+    const workerGatewayJavaEnv =
+      buildManagedLocalWorkerGatewayJavaEnv(workerGateway);
+    const externalWorkspaceCompanionEnabled =
+      workerGatewayJavaEnv[
+        'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'
+      ] === 'true';
     const javaEnv = managedLocalJavaEnvironment(
       state,
       directory,
@@ -839,10 +983,18 @@ export async function runManagedLocalServe(
       approvalMode,
       assetManifestPaths,
       database,
-      channelInternalPort !== undefined
-        ? { internalPort: channelInternalPort }
+      channelInternalPort !== undefined || externalWorkspaceCompanionEnabled
+        ? {
+            ...(channelInternalPort !== undefined
+              ? { internalPort: channelInternalPort }
+              : {}),
+            ...(externalWorkspaceCompanionEnabled
+              ? { externalWorkspaceCompanionEnabled: true }
+              : {}),
+          }
         : undefined,
     );
+    Object.assign(javaEnv, workerGatewayJavaEnv);
     const aotEnabled = shouldEnableManagedLocalAot(
       runtime.serverJar,
       javaEnv,
@@ -1131,6 +1283,18 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
+    const workerGatewaySecrets: string[] = [];
+    if (workerGateway.config.mode !== 'disabled') {
+      if (workerGateway.config.providerToken) {
+        workerGatewaySecrets.push(workerGateway.config.providerToken);
+      }
+      if (
+        workerGateway.config.mode === 'spawn' &&
+        workerGateway.config.managementToken
+      ) {
+        workerGatewaySecrets.push(workerGateway.config.managementToken);
+      }
+    }
     const redactedSecrets = [
       ...new Set([
         frontDoorToken,
@@ -1141,6 +1305,7 @@ export async function runManagedLocalServe(
         state.writerBindingKey,
         state.runtimeCredentialKey,
         ...databaseSecrets,
+        ...workerGatewaySecrets,
       ]),
     ];
     const managedLocalWeb = {
@@ -1173,6 +1338,16 @@ export async function runManagedLocalServe(
           : {}),
         harnessToken: state.harnessToken,
         redactedSecrets,
+        ...(workerGateway.enabled
+          ? {
+              probeWorkerGatewayStatus: async () => {
+                const active = workerGateway;
+                if (!active || !active.enabled) return undefined;
+                await active.probeHealth();
+                return active.getStatus();
+              },
+            }
+          : {}),
         runtimeInfo: {
           ...runtimeMetadata,
           approvalMode,

@@ -38,11 +38,13 @@ const cliSelfUpdateHost: ServeSelfUpdateHost = {
       latestVersion,
     );
   },
-  async prepareStandaloneUpdate(standaloneDir, latestVersion) {
+  async prepareStandaloneUpdate(standaloneDir, latestVersion, options) {
     const { prepareStandaloneUpdate } = await import(
       './ui/standalone-update.js'
     );
-    return prepareStandaloneUpdate(standaloneDir, latestVersion);
+    return options
+      ? prepareStandaloneUpdate(standaloneDir, latestVersion, options)
+      : prepareStandaloneUpdate(standaloneDir, latestVersion);
   },
   async stageManagedNpmUpdate(latestVersion, launcher) {
     const {

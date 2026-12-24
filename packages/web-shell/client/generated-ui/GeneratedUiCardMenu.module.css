@@ -1,0 +1,36 @@
+.menuRow {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 8px 0;
+}
+
+/* Physical side: the card frame below always lays its title out left to
+   right, whatever the page direction, and keeps this corner clear. */
+.menu {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  border-radius: 8px;
+  background: var(--background);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+:hover > .menu,
+.menu:has(:focus-visible),
+.menu:has([data-state='open']) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .menu {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu {
+    transition: none;
+  }
+}

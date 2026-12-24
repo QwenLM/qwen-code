@@ -354,8 +354,12 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     expect(steps[ossAuth].if).toContain(
       "needs.build_managed_runtime.outputs.has_runtime == 'true'",
     );
-    // Draft staging uses run-scoped github.token; only final publish uses CI_BOT_PAT.
-    expect(steps[stageDraft].env.GITHUB_TOKEN).toBe('${{ github.token }}');
+    // Both draft staging and final publish use CI_BOT_PAT so POST /releases
+    // does not hit GitHub integration-token 403s (#18496, #22263); drafts do
+    // not emit release: published.
+    expect(steps[stageDraft].env.GITHUB_TOKEN).toBe(
+      '${{ secrets.CI_BOT_PAT }}',
+    );
     expect(steps[ghPublish].env.GITHUB_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
     expect(steps[ghPublish].env.DRAFT_RELEASE_ID).toBe(
       '${{ steps.stage_github_release_draft.outputs.draft_release_id }}',

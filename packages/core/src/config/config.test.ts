@@ -1370,6 +1370,10 @@ describe('Server Config (config.ts)', () => {
 
     it('copies the fresh primary directory in memory without changing scene or API routes', async () => {
       const source = await subscriptionConfig();
+      const thinkingStrength = [
+        { level: 'low' as const, budget_tokens: 1024 },
+        { level: 'high' as const, budget_tokens: 3456 },
+      ];
       vi.mocked(
         QwenSubscriptionSession.prototype.getModels,
       ).mockResolvedValueOnce({
@@ -1379,7 +1383,8 @@ describe('Server Config (config.ts)', () => {
             id: 'qwen3.8-max',
             contextWindowSize: 123456,
             modalities: { image: true },
-            thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+            thinkingStrength,
+            defaultEffort: 'high',
           },
         ],
         cached: false,
@@ -1406,7 +1411,8 @@ describe('Server Config (config.ts)', () => {
           contextWindowSize: 123456,
           modalities: { image: true },
         },
-        thinkingStrength: [{ level: 'high', budget_tokens: 3456 }],
+        thinkingStrength,
+        capabilities: { reasoning: { defaultEffort: 'high' } },
       });
       expect(
         target
@@ -14500,6 +14506,29 @@ describe('Model Switching and Config Updates', () => {
   });
 
   describe('getMcpServers cascade with runtime overlay', () => {
+    it('reports server config changes after the session config has been updated', () => {
+      const config = liveMcpConfig({ tracker: { command: 'old-tracker' } });
+      const changes: Array<[boolean, string | undefined]> = [];
+      config.onMcpServerConfigChange(() => {
+        changes.push([
+          config.isMcpServerDisabled('tracker'),
+          config.getMcpServers()?.['tracker']?.command,
+        ]);
+      });
+
+      config.setExcludedMcpServers(['tracker']);
+      config.setExcludedMcpServers([]);
+      config.setMcpServers({ tracker: { command: 'new-tracker' } });
+      config.setMcpServers({});
+
+      expect(changes).toEqual([
+        [true, 'old-tracker'],
+        [false, 'old-tracker'],
+        [false, 'new-tracker'],
+        [false, undefined],
+      ]);
+    });
+
     /** Settings `shared` runs settings-cmd; the runtime overlay runs runtime-cmd. */
     const overlaidShared = () => {
       const config = liveMcpConfig({

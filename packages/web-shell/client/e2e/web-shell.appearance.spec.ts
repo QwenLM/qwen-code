@@ -4,17 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from './utils/test';
+import { expect, test, type Page } from './utils/test';
 import { submitLocalCommand } from './visuals/harness';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('browser appearance follows system changes and remembers each preset @smoke', async ({
-  page,
-  baseURL,
-}, info) => {
+async function openAppearanceSettings(page: Page, baseURL: string | undefined) {
   await page.setViewportSize({ width: 1280, height: 960 });
   await page.emulateMedia({ colorScheme: 'light' });
   const scenario = createWebShellDaemonScenario({
@@ -54,15 +51,26 @@ test('browser appearance follows system changes and remembers each preset @smoke
     .getByRole('navigation', { name: '设置' })
     .getByRole('button', { name: /界面/ })
     .click();
+  const area = page.locator('[data-web-shell-appearance]');
+  const portal = page.locator('[data-web-shell-portal-root]').first();
+  const theme = area.getByRole('combobox', { name: '主题' });
+  return { scenario, writes, root, area, portal, theme };
+}
+
+test('browser appearance remembers preset customizations, care mode, and reset @smoke', async ({
+  page,
+  baseURL,
+}, info) => {
+  const { writes, root, area, portal, theme } = await openAppearanceSettings(
+    page,
+    baseURL,
+  );
   const search = page.getByPlaceholder('搜索设置…');
   await search.fill('CLI 明暗模式');
   await expect(
     page.getByRole('combobox', { name: 'CLI 明暗模式' }),
   ).toBeVisible();
   await search.fill('');
-  const area = page.locator('[data-web-shell-appearance]');
-  const portal = page.locator('[data-web-shell-portal-root]').first();
-  const theme = area.getByRole('combobox', { name: '主题' });
   await area.getByRole('button', { name: '跟随系统' }).click();
   await theme.click();
   await page.getByRole('option', { name: '经典白' }).click();
@@ -119,6 +127,37 @@ test('browser appearance follows system changes and remembers each preset @smoke
   );
   await care.click();
   await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'qwen-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
+  await expect(area.getByRole('combobox', { name: '强调色' })).toContainText(
+    '紫色',
+  );
+  await page.reload();
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
+  await expect(area).toBeVisible();
+  await expect(area.getByRole('combobox', { name: '强调色' })).toContainText(
+    '紫色',
+  );
+  await area.getByText('高级', { exact: true }).click();
+  await area.getByRole('button', { name: '恢复当前主题' }).click();
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  expect(writes).toEqual([]);
+});
+
+test('browser appearance follows system changes, resets mode, and ignores CLI theme @smoke', async ({
+  page,
+  baseURL,
+}, info) => {
+  const { scenario, writes, root, area, theme } = await openAppearanceSettings(
+    page,
+    baseURL,
+  );
+  await area.getByRole('button', { name: '跟随系统' }).click();
+  await theme.click();
+  await page.getByRole('option', { name: '经典白' }).click();
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   await area.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(root).toHaveAttribute('data-web-shell-preset', 'qwen-dark');
@@ -143,24 +182,17 @@ test('browser appearance follows system changes and remembers each preset @smoke
   });
   await page.setViewportSize({ width: 1280, height: 960 });
   await page.emulateMedia({ colorScheme: 'light' });
-  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
-  await expect(area.getByRole('combobox', { name: '强调色' })).toContainText(
-    '紫色',
-  );
+  await expect(root).toHaveAttribute('data-web-shell-preset', 'classic-light');
+  await expect(root).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   expect(
     await page.evaluate(() =>
       localStorage.getItem('qwen-code-web-shell-theme'),
     ),
   ).toBe('system');
-  await page.reload();
-  await expect(root).toHaveCSS('background-color', 'rgb(255, 251, 239)');
-  await expect(area).toBeVisible();
-  await area.getByText('高级', { exact: true }).click();
-  await area.getByRole('button', { name: '恢复当前主题' }).click();
-  await expect(root).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   await area.getByRole('button', { name: '浅色', exact: true }).click();
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(root).toHaveAttribute('data-web-shell-preset', 'classic-light');
+  await area.getByText('高级', { exact: true }).click();
   await area.getByRole('button', { name: '恢复跟随系统' }).click();
   await expect(
     area.getByRole('button', { name: '恢复跟随系统' }),

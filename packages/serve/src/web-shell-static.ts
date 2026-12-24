@@ -25,13 +25,14 @@ const brotliCompressAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 
 const STATIC_ENCODINGS: readonly StaticContentEncoding[] = ['br', 'gzip'];
+// Keep in sync with COMPRESSIBLE_EXTENSIONS, COMPANION_SUFFIXES,
+// MIN_COMPRESS_BYTES and DEFAULT_BROTLI_QUALITY in
+// packages/web-shell/static-compression-build.ts
+// (parity guarded by scripts/tests/web-shell-compression-contract.test.js).
 const ENCODING_FILE_SUFFIX: Record<StaticContentEncoding, string> = {
   br: '.br',
   gzip: '.gz',
 };
-// Keep in sync with COMPRESSIBLE_EXTENSIONS, MIN_COMPRESS_BYTES and
-// DEFAULT_BROTLI_QUALITY in packages/web-shell/static-compression-build.ts
-// (parity guarded by scripts/tests/web-shell-compression-contract.test.js).
 const NEGOTIABLE_STATIC_EXTENSIONS = new Set([
   '.js',
   '.mjs',
@@ -306,12 +307,22 @@ async function sendNegotiatedStaticFile(
 
   if (res.headersSent || res.writableEnded) return;
   const negotiation = negotiateStaticEncoding(req.headers['accept-encoding']);
+  // Fail closed in parity with managed HTML: any If-Range (weak or strong,
+  // matching or mismatching, HTTP-date, empty, or malformed) disables Range
+  // processing so the full negotiated representation is returned instead of
+  // slicing or answering 406.
+  const hasRange = req.headers.range !== undefined;
+  const ignoreIfRange = hasRange && req.headers['if-range'] !== undefined;
+  const applyRange = hasRange && !ignoreIfRange;
+  const identitySendOptions = ignoreIfRange
+    ? { cacheControl: false, dotfiles: 'allow' as const, acceptRanges: false }
+    : { cacheControl: false, dotfiles: 'allow' as const };
   options.beforeSend?.();
   if (options.allowNegotiation) {
     res.vary('Accept-Encoding');
   }
 
-  if (options.allowNegotiation && req.headers.range === undefined) {
+  if (options.allowNegotiation && !applyRange) {
     if (negotiation.encodings.length > 0) {
       const companion = await resolveCompanionFile(
         realRoot,
@@ -354,7 +365,7 @@ async function sendNegotiatedStaticFile(
                 }
                 res.sendFile(
                   options.filePath,
-                  { cacheControl: false, dotfiles: 'allow' },
+                  identitySendOptions,
                   (fallbackErr) => {
                     if (fallbackErr) {
                       options.onSendError(fallbackErr as SendFileError);
@@ -379,13 +390,9 @@ async function sendNegotiatedStaticFile(
     return;
   }
 
-  res.sendFile(
-    options.filePath,
-    { cacheControl: false, dotfiles: 'allow' },
-    (err) => {
-      if (err) options.onSendError(err as SendFileError);
-    },
-  );
+  res.sendFile(options.filePath, identitySendOptions, (err) => {
+    if (err) options.onSendError(err as SendFileError);
+  });
 }
 
 /**
@@ -409,7 +416,7 @@ const WEB_SHELL_CSP_DIRECTIVES = [
   "style-src 'self' 'unsafe-inline' data:",
   "font-src 'self' data:",
   "img-src 'self' data: blob:",
-  "media-src 'self' data:",
+  "media-src 'self' data: blob:",
   "worker-src 'self' blob:",
   // base-uri does NOT fall back to default-src; lock it so an injected <base>
   // (the SPA renders AI-generated markdown) cannot repoint relative URLs to an
