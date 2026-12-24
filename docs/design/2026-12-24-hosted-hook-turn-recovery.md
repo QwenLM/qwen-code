@@ -22,6 +22,8 @@ Measured with real processes: MySQL, Java, two Harnesses, a Worker, command Hook
 | Hooks   | `Stop` Hook running                  | blocked                                                        | blocked, can be cancelled |
 | Hooks   | tool running                         | blocked                                                        | blocked, can be cancelled |
 | Hooks   | file-writing tool running            | blocked, and no Harness can load the Session                   | blocked, can be cancelled |
+| Hooks   | waiting for an approval              | blocked                                                        | blocked, can be cancelled |
+| Hooks   | Shell command running                | blocked                                                        | blocked, no cancel yet    |
 | MCP     | first reply                          | ends with the partial reply, `harness_interruption`            | completed                 |
 | MCP     | reply after a tool                   | completed                                                      | completed                 |
 | MCP     | tool running                         | completed, tool ran once                                       | completed, tool ran once  |
@@ -46,7 +48,7 @@ Goals:
 
 Out of scope:
 
-- Continuing a Turn whose `Stop` Hook, `PreToolUse` Hook or tool was running. These Turns stay blocked, but step 1 makes them cancellable. See §8.
+- Continuing a Turn whose `Stop` Hook, `PreToolUse` Hook or tool was running. These Turns stay blocked, but step 1 makes them cancellable, except while a Shell command runs. See §8.
 - Hooks whose outcome never becomes known. They block as today. #22354 (open) removes one cause of such outcomes and leaves blocked Turns as they are, so it and this design do not overlap.
 - Turns of workflows, wakes and channels, and child Sessions.
 
@@ -60,11 +62,12 @@ Out of scope:
 
 The reply after a tool does continue with Hooks, because another path resumes from the saved tool results. That path does not know which message was cut off, so the old text stays.
 
-**Cancelling.** The control plane sends a cancellation load to the new Harness. Three things go wrong:
+**Cancelling.** The control plane sends a cancellation load to the new Harness. Four things go wrong:
 
 1. The Harness settles a cancelled Turn on this load only when the Session has no Hooks. The Hook path instead waits for the cancellation of a single Hook, which is a different request that the user never sends. The route that stops running tools refuses Sessions with Hooks as well.
 2. The new Harness starts its event push while the Turn is still blocked, and reports `recovery_blocked`. The control plane refuses that report for a `CANCELLING` Turn, and since #19713 the push then stops for good. Even a correct settlement would never reach the control plane.
 3. If a file-writing tool was in flight, the file history of the Turn is still pending. A takeover load may ignore that for its own Turn, but only in a Session without Hooks. A Session with Hooks is refused with `file_history_unsettled` on every load.
+4. If the Turn was waiting for an approval, the new Harness does not take that wait over, because the Runtime of the Hooks belonged to the lost activation. The approval stays open, and the cancelled Turn waits for it.
 
 ## 4. Design
 
@@ -76,8 +79,9 @@ On a cancellation load for a Session with Hooks:
 
 1. Stop every pending Hook, as a cancel of a running Turn does, and watch it for at most 5 s. No Hook is started. A `Prompt` Hook of the lost Harness is recorded as cancelled: it ran inside that Harness, which can no longer save a result.
 2. If a Hook has not ended by then, answer as today. The control plane repeats the load every 5 s, so the cancel finishes once the Hook has ended.
-3. If no tool is in flight, settle the Turn as `cancelled` with the function that Sessions without Hooks use, and lift the block.
-4. If a tool is in flight, report it as for other Sessions. The control plane then calls the existing cancel route, which stops the tool under its original id. The route accepts a Session with Hooks only for the Turn that this load named.
+3. If the Turn waits for an approval, end the approval as `cancelled`, as the recovery of a wake Turn already does.
+4. If no tool is in flight, settle the Turn as `cancelled` with the function that Sessions without Hooks use, and lift the block.
+5. If a tool is in flight, report it as for other Sessions. The control plane then calls the existing cancel route, which stops the tool under its original id. The route accepts a Session with Hooks only for the Turn that this load named.
 
 A cancellation load may ignore the pending file history of the Turn it names, as in Sessions without Hooks. Every other load still refuses.
 
@@ -103,20 +107,21 @@ Hooks that ran before the request do not run again, because their effect is alre
 
 ## 5. Design decisions
 
-| Decision                       | Choice                                | Rationale                                                                                           |
-| ------------------------------ | ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Order                          | Cancel first                          | It is the only case where the user has no way out, and it also covers every case that stays blocked |
-| Proof that no Hook saw a reply | Records created after the attempt     | Needs no new event and no extra write                                                               |
-| Running Hook at a cancel       | Stop it                               | A cancel of a running Turn stops it too                                                             |
-| Refused `recovery_blocked`     | Keep pushing, never repeat the report | Repeating it caused the retry storm of #19713; stopping loses the result                            |
-| Hook records in step 3         | Three named domains                   | An MCP operation or any other domain before the first request still refuses                         |
-| Java                           | Unchanged                             | It already repeats the cancellation load and already handles both answers                           |
+| Decision                       | Choice                                | Rationale                                                                                                  |
+| ------------------------------ | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Order                          | Cancel first                          | It is the only case where the user has no way out, and it also covers almost every case that stays blocked |
+| Proof that no Hook saw a reply | Records created after the attempt     | Needs no new event and no extra write                                                                      |
+| Running Hook at a cancel       | Stop it                               | A cancel of a running Turn stops it too                                                                    |
+| Refused `recovery_blocked`     | Keep pushing, never repeat the report | Repeating it caused the retry storm of #19713; stopping loses the result                                   |
+| Hook records in step 3         | Three named domains                   | An MCP operation or any other domain before the first request still refuses                                |
+| Java                           | Unchanged                             | It already repeats the cancellation load and already handles both answers                                  |
 
 ## 6. Costs and risks
 
 - **Storage.** Step 2 stores about 16 KB more per model round in a Session with Hooks (measured with a small tool set). It does not grow with the history, because #22264 saves references to committed messages. The number of transactions did not change: 15 and 15 for a first reply, 37 and 37 for a reply after a tool.
 - **Tokens.** A cut-off reply is paid for twice, as in other Sessions today.
 - **Prompt Hooks.** They run inside the Harness, so a crash leaves their outcome unknown and the Turn stays blocked. Step 1 records such a Hook as cancelled when the user cancels the Turn. This also lets a Session with such a record be closed.
+- **A running Shell command.** Step 1 cannot cancel this Turn yet. The Shell's intent does not name the Runtime Session it runs in. Without Hooks and MCP servers that follows from the Turn, but with them it depends on the lost activation, so recovery refuses to guess. A wrong guess would report a running command as stopped. The control plane keeps repeating the cancel. See §8.
 - **Work whose end cannot be proven.** If the Worker cannot say whether a tool or a command Hook has ended, the cancel stays open and the control plane keeps repeating it, as in Sessions without Hooks.
 - **Mixed versions.** An older Harness behaves as today. A request saved by a newer Harness is ignored by an older one.
 - **Rollback.** No schema or format changes, so a rollback only brings today's behaviour back.
@@ -125,7 +130,7 @@ Hooks that ran before the request do not run again, because their effect is alre
 
 Acceptance for each step, in unit tests and in one integration test with real processes:
 
-- **Step 1.** For each blocked row in §1, a cancel ends the Turn as `cancelled`, and the next message completes. Measured with the Hook still running at the time of the cancel, this took 0.5 s or less. A tool that cannot be interrupted keeps the cancel open until it ends; one of the next repeats then finishes it. No Hook and no tool runs again. A repeated cancel gets the same answer. The refused report is sent once.
+- **Step 1.** For each blocked row in §1 except the running Shell command, a cancel ends the Turn as `cancelled`, and the next message completes. Measured with the Hook still running at the time of the cancel, this took 0.5 s or less. A tool that cannot be interrupted keeps the cancel open until it ends; one of the next repeats then finishes it. No Hook and no tool runs again. A repeated cancel gets the same answer. The refused report is sent once.
 - **Step 2.** Both reply rows for Hooks, the Stop continuation and the first reply with MCP complete with one reply and no old text. A Turn whose `Stop` or `MessageDisplay` Hook had started is not requested again.
 - **Step 3.** A Turn with a running `UserPromptSubmit` Hook completes, each Hook runs once, and the request contains the context of `SessionStart` and `UserPromptSubmit`.
 - **All steps.** The rows that complete today still do, after SIGKILL and after a drain that reaches its limit. The number of transactions per Turn does not change.
@@ -134,6 +139,7 @@ Each condition gets a test that fails when the condition is removed.
 
 ## 8. Open questions
 
-1. **Tool running.** Sessions with Hooks could continue such a Turn like other Sessions do: wait for the result, then run `PostToolUse` and ask the model. The pieces exist, but the order of `PostToolUse` and the saved result needs its own analysis. Long tool calls make this the most useful step after the three above.
-2. **`Stop` Hook running.** The Hook's saved input contains the text of the reply, but not its thought parts. Finishing the Turn from it would save a model call and lose the thoughts.
-3. **`PreToolUse` Hook running.** If the journal has no intent for the tool, the tool never started, and the model could be told so.
+1. **Shell command running.** Saving the Runtime Session with the Shell's intent would let the cancel route find and stop the command. That adds a field to the journal, so it needs its own decision. It is the last known case in which the user has no way out, so it should come before step 2.
+2. **Tool running.** Sessions with Hooks could continue such a Turn like other Sessions do: wait for the result, then run `PostToolUse` and ask the model. The pieces exist, but the order of `PostToolUse` and the saved result needs its own analysis. Long tool calls make this the most useful step after the three above.
+3. **`Stop` Hook running.** The Hook's saved input contains the text of the reply, but not its thought parts. Finishing the Turn from it would save a model call and lose the thoughts.
+4. **`PreToolUse` Hook running.** If the journal has no intent for the tool, the tool never started, and the model could be told so.

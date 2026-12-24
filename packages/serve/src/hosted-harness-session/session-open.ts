@@ -157,6 +157,7 @@ import {
 import { readHostedSkillActivations } from '../hosted-skill-grants.js';
 import { HostedTeamSession } from '../hosted-team-session.js';
 import {
+  endHostedAction,
   hostedApprovalDefinition,
   HostedApprovalWaiters,
   parseHostedApprovalSettings,
@@ -1352,9 +1353,8 @@ export function registerHostedSessionOpenRoutes({
       }
       // A cancellation that gets here names the Turn this Session has parked.
       cancelsHookTurn =
-        resident.hooks !== undefined &&
         typeof cancellationPromptId === 'string' &&
-        (await cancelPendingHooks(resident));
+        (await endCancelledHookWaits(resident));
       // The cancellation signal pays identically on an attached re-answer
       // (R9-2): the settle separation lived only on the first-load branch,
       // so a cancellation takeover forced onto an attached Session fell
@@ -4017,16 +4017,37 @@ export function registerHostedSessionOpenRoutes({
   };
 }
 
-/** Stops a cancelled Turn's Hooks; false while one may still be running. */
-async function cancelPendingHooks(session: HostedSession): Promise<boolean> {
-  const { hooks } = session;
-  if (!hooks?.hasPendingOperations) return true;
+/**
+ * Ends what a cancelled Hook Turn waits for: its Hooks and its approval, which
+ * no Harness can resume here. False while a Hook may still be running.
+ */
+async function endCancelledHookWaits(session: HostedSession): Promise<boolean> {
+  const { hooks, managed } = session;
+  if (!hooks) return false;
   try {
-    await hooks.reconcileUnsettled(undefined, Date.now() + 5_000);
+    if (hooks.hasPendingOperations)
+      await hooks.reconcileUnsettled(undefined, Date.now() + 5_000);
+    const { authority } = managed;
+    const authorization = await authority.harnessRunAuthorization();
+    const requestId =
+      authorization.status === 'runnable'
+        ? authorization.checkpoint.approval?.requestId
+        : undefined;
+    if (
+      requestId !== undefined &&
+      authority.action(requestId)?.state === 'requested'
+    )
+      await endHostedAction(
+        managed,
+        requestId,
+        'cancelled',
+        () => !authority.writesStopped,
+      );
   } catch (cause) {
     writeStderrLineSafe(
-      `qwen serve: Hosted Hooks of a cancelled Turn are not settled yet: ${sanitizeDaemonLogLine(String(cause))}`,
+      `qwen serve: Hosted waits of a cancelled Hook Turn are not settled yet: ${sanitizeDaemonLogLine(String(cause))}`,
     );
+    return false;
   }
   return !hooks.hasPendingOperations;
 }

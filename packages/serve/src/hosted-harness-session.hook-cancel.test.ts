@@ -44,7 +44,7 @@ const RUNTIME = {
   workspaceGeneration: '1',
 };
 
-async function outcomeOf(turnId: string) {
+async function journal() {
   const { events } = await LocalJsonlManagedSessionJournalStore.read({
     transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
     runtimeBaseDir: state.root,
@@ -54,10 +54,20 @@ async function outcomeOf(turnId: string) {
       sessionId: SESSION_ID,
     },
   });
-  return events.find(
+  return events;
+}
+
+async function outcomeOf(turnId: string) {
+  return (await journal()).find(
     (event) =>
       event.kind === 'turn.settled' && event.payload['turnId'] === turnId,
   )?.payload['outcome'];
+}
+
+async function actionStates() {
+  return (await journal())
+    .filter(({ kind }) => kind.startsWith('action.'))
+    .map(({ payload }) => payload['state']);
 }
 
 function promptBody(promptId: string) {
@@ -138,7 +148,11 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     controls.filter(({ kind }) => kind === 'hook-execute').length;
 
   /** The old host is never closed: its writer is only taken over. */
-  async function loseTurn(reached: () => void, claimable = true) {
+  async function loseTurn(
+    reached: () => void | Promise<void>,
+    claimable = true,
+    approvalMode = 'yolo',
+  ) {
     const server = await app(true);
     const created = await headers(supertest(server).post('/session'))
       .send({
@@ -146,7 +160,7 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
         sessionScope: 'thread',
         managedSessionStore: store(),
         toolProfile: FILE_PROFILE,
-        approvalMode: 'yolo',
+        approvalMode,
         hookCatalog: hookPin,
       })
       .expect(200);
@@ -320,6 +334,42 @@ describe('Hosted Harness cancellation of a lost Hook Turn', () => {
     expect(execute).toHaveBeenCalledOnce();
     expect(await outcomeOf(PROMPT_ID)).toBe('cancelled');
     expect(executed()).toBe(hooks);
+    await takesNextMessage();
+  });
+
+  it('ends the approval a lost Turn was waiting for', async () => {
+    const execute = vi.spyOn(HostedWorkspaceBroker.prototype, 'execute');
+    state.model.mockImplementationOnce(
+      async ({ toolTurn, signal }) =>
+        toolTurn!.execute(
+          [CALL],
+          [
+            {
+              functionCall: {
+                id: CALL.callId,
+                name: CALL.name,
+                args: CALL.args,
+              },
+            },
+          ],
+          'test-model',
+          signal,
+        ) as never,
+    );
+    const { load, blocked, takesNextMessage } = await loseTurn(
+      async () => expect(await actionStates()).toEqual(['requested']),
+      true,
+      'default',
+    );
+    await load(false).expect(200);
+    expect(await blocked()).toBe(true);
+    expect(await actionStates()).toHaveLength(1);
+
+    await load().expect(200);
+
+    expect(await actionStates()).toEqual(['requested', 'cancelled']);
+    expect(await outcomeOf(PROMPT_ID)).toBe('cancelled');
+    expect(execute).not.toHaveBeenCalled();
     await takesNextMessage();
   });
 });
