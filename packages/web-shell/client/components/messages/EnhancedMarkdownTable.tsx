@@ -2453,7 +2453,6 @@ export function EnhancedTable({
 
   const scope = useTableSelectionReset(() => {
     stopDragging();
-    resetCopiedSelection();
     setSelection(null);
   });
 
