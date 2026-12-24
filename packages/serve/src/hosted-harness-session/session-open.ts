@@ -1273,6 +1273,7 @@ export function registerHostedSessionOpenRoutes({
       }
       return;
     }
+    let cancelsHookTurn = false;
     // The re-answer hands over the resident Session's client id again, so
     // both below branches re-prove the store identity the attachment was
     // opened with once, before either runs: the writer fence proves the
@@ -1349,6 +1350,11 @@ export function registerHostedSessionOpenRoutes({
           );
         }
       }
+      // A cancellation that gets here names the Turn this Session has parked.
+      cancelsHookTurn =
+        resident.hooks !== undefined &&
+        typeof cancellationPromptId === 'string' &&
+        (await cancelPendingHooks(resident));
       // The cancellation signal pays identically on an attached re-answer
       // (R9-2): the settle separation lived only on the first-load branch,
       // so a cancellation takeover forced onto an attached Session fell
@@ -1358,7 +1364,7 @@ export function registerHostedSessionOpenRoutes({
       // unconditionally here too, and the owed-work gate reads the work
       // exactly as on the first load.
       if (
-        !resident.hooks &&
+        (!resident.hooks || cancelsHookTurn) &&
         resident.active === undefined &&
         (passiveRecovery || driveRecovery) &&
         body?.['cancellationTakeover'] === true
@@ -1417,6 +1423,7 @@ export function registerHostedSessionOpenRoutes({
             // with the re-answer, or /prompt refuses this Session for
             // the rest of the incarnation.
             resident.recoveredTurn = undefined;
+            if (resident.hooks) liftRecoveryBlock(resident);
             // The journal owes nothing more: the re-answer carries the
             // refreshed watermark the already-running stream settles from.
             refusedAdoptions.delete(sessionId);
@@ -1746,7 +1753,8 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_turn_recovery_required', 'inputs_unsettled');
           return;
         }
-        if (parked && !resident.hooks) {
+        if (parked && (!resident.hooks || cancelsHookTurn)) {
+          if (cancelsHookTurn) resident.recoveryCancelPromptId = parked;
           if (!resident.toolProfile || !brokerOptions) {
             error(
               res,
@@ -2987,7 +2995,8 @@ export function registerHostedSessionOpenRoutes({
         !pumpOwnedParked
           ? (takeover ||
               extensionsCommandStepTakeover ||
-              hooksNativeTakeover) &&
+              hooksNativeTakeover ||
+              typeof cancellationPromptId === 'string') &&
             unsettled !== undefined
             ? fileHistory.pendingTurn === unsettled
               ? null
@@ -4006,4 +4015,18 @@ export function registerHostedSessionOpenRoutes({
   return {
     freeColdOpenSlots: () => Math.max(0, coldOpenLimit - coldOpensInFlight),
   };
+}
+
+/** Stops a cancelled Turn's Hooks; false while one may still be running. */
+async function cancelPendingHooks(session: HostedSession): Promise<boolean> {
+  const { hooks } = session;
+  if (!hooks?.hasPendingOperations) return true;
+  try {
+    await hooks.reconcileUnsettled(undefined, Date.now() + 5_000);
+  } catch (cause) {
+    writeStderrLineSafe(
+      `qwen serve: Hosted Hooks of a cancelled Turn are not settled yet: ${sanitizeDaemonLogLine(String(cause))}`,
+    );
+  }
+  return !hooks.hasPendingOperations;
 }
