@@ -34,6 +34,7 @@ import { getSessionIdentity } from '../overview/overview-model';
 export interface SessionActionContext {
   viewerLogin?: string;
   newCommentIds?: ReadonlyMap<string, string>;
+  isNewComment?: (sessionId: string, pr: DaemonSessionPrInfo) => boolean;
   headByPr?: ReadonlyMap<string, string>;
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>;
   inboxAcks?: Readonly<EventInboxAckMap>;
@@ -170,7 +171,8 @@ function prAction(
     if (
       comment &&
       comment.id &&
-      context.newCommentIds?.get(prKey) === comment.id &&
+      (context.isNewComment?.(owner.session.sessionId, pr) ??
+        context.newCommentIds?.get(prKey) === comment.id) &&
       Number.isFinite(Date.parse(comment.createdAt)) &&
       (!context.viewerLogin?.trim() ||
         context.viewerLogin.trim().toLowerCase() !==

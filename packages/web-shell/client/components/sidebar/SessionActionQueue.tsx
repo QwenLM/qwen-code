@@ -202,7 +202,7 @@ export function SessionActionQueue({
             {!complete && (
               <div>
                 {labels[coverage]}
-                {coverage === 'error' && onRetry && (
+                {coverage !== 'loading' && onRetry && (
                   <button
                     type="button"
                     className={`${control} underline`}

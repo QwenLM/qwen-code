@@ -114,6 +114,11 @@ import {
   SidebarHealthStrips,
 } from './SidebarHealthStrips';
 import { useWorkspaceSessionPages } from './use-workspace-session-pages';
+import {
+  SessionActionQueue,
+  type SessionActionQueueProps,
+} from './SessionActionQueue';
+import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { WorkspaceLoadMoreFooter } from './WorkspaceLoadMoreFooter';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
@@ -1061,6 +1066,7 @@ function SidebarSessionSurface({
   onPendingGroupClose,
   home,
   children: defaultChildren,
+  actionQueue,
   content,
   header,
 }: {
@@ -1080,6 +1086,7 @@ function SidebarSessionSurface({
     actionSheet: boolean;
   };
   children: ReactNode;
+  actionQueue?: Omit<SessionActionQueueProps, 'children'>;
   content?: ReactNode;
   header?: ReactNode;
 }) {
@@ -1087,7 +1094,14 @@ function SidebarSessionSurface({
   const children = (
     <>
       {header}
-      {content === undefined ? defaultChildren : content}
+      {content === undefined && actionQueue && (
+        <SessionActionQueue {...actionQueue}>{null}</SessionActionQueue>
+      )}
+      {content !== undefined
+        ? content
+        : !actionQueue || actionQueue.view.filter === 'all'
+          ? defaultChildren
+          : null}
     </>
   );
   const closeTimerRef = useRef<number | undefined>(undefined);
@@ -9645,6 +9659,62 @@ export function WebShellSidebar({
   const phoneDrawerClose = phoneNav && !moreOpen && collapseControl && (
     <span className={styles.mobileDrawerClose}>{collapseControl}</span>
   );
+  const actionQueue = useSidebarActionQueue({
+    visible:
+      sessionCatalogRequestsEnabled &&
+      workspaceQualifiedRestCoreEnabled &&
+      managedWorkspaces === undefined &&
+      !isManagedWorkspaceFilter(workspaceFilter) &&
+      !sectionView &&
+      sessionSource !== 'channel' &&
+      !selectionMode &&
+      !archivedExpanded &&
+      !searchOpen &&
+      !activityOpen &&
+      (railLayout
+        ? !homeHidden || homePreviewOpen
+        : !collapsed || collapsedSessionsOpen),
+    client: workspace.client,
+    daemonScope: workspaceOrderScope,
+    workspaces:
+      providedWorkspaces ?? connection.capabilities?.workspaces ?? workspaces,
+    lockedWorkspaceCwd,
+    includeStandalone: standaloneSessionsSupported,
+    organizationEnabled,
+    sortBy: recencySort,
+    sessions: statusSessions,
+    standaloneSessions: standaloneAttention.sessions,
+    refreshKey:
+      workspaceSessionsReloadToken +
+      standaloneRefreshKey +
+      standaloneSessionsReloadToken,
+    autofix: autofixPrCtx,
+    currentIdentity: currentRowIdentity,
+    onSelect: async (session, current) => {
+      setPendingRecentCreation(null);
+      setSelectedSessionRow(null);
+      setHomePreviewOpen(false);
+      setCollapsedSessionsOpen(false);
+      if (session.workspaceCwd) {
+        handleLoadSession(
+          session.sessionId,
+          session.workspaceCwd,
+          session.artifactCount,
+        );
+      } else if (current && !connection.error) {
+        onSelectCurrentSession?.();
+      } else {
+        try {
+          await handleLoadStandaloneSession?.(
+            session.sessionId,
+            session.displayName,
+          );
+        } catch (error) {
+          if (!isAbortError(error)) onError(error, t('session.loadFailed'));
+        }
+      }
+    },
+  });
   const sidebarTree = (
     <>
       {searchOpen && searchEnabled && (
@@ -10574,6 +10644,7 @@ export function WebShellSidebar({
                 )
               }
               header={sessionHeader}
+              actionQueue={actionQueue}
               isCloseBlocked={isCollapsedCloseBlocked}
               onPendingGroupClose={invalidateGroupCatalogRequests}
             >
