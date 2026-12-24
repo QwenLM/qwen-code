@@ -610,9 +610,15 @@ export function createManagedRuntimeHttpApp(): Application {
       }
     }
 
+    const globalNormalMiddleware = globalMiddleware.filter(
+      (fn) => fn.length !== 4,
+    );
+    const globalErrorHandlers = globalMiddleware.filter(
+      (fn): fn is ErrorRequestHandler => fn.length === 4,
+    );
     const chains =
-      globalMiddleware.length > 0
-        ? [{ params: {}, handlers: globalMiddleware }, ...matchedChains]
+      globalNormalMiddleware.length > 0
+        ? [{ params: {}, handlers: globalNormalMiddleware }, ...matchedChains]
         : matchedChains;
     if (chains.length === 0) {
       rawRes.statusCode = 404;
@@ -622,9 +628,6 @@ export function createManagedRuntimeHttpApp(): Application {
 
     const req = augmentRequest(rawReq, pathname, search, {});
     const res = augmentResponse(rawRes);
-    const globalErrorHandlers = globalMiddleware.filter(
-      (fn): fn is ErrorRequestHandler => fn.length === 4,
-    );
 
     const finishError = (currentError: unknown): void => {
       if (rawRes.writableEnded) return;

@@ -493,6 +493,135 @@ describe('managed-runtime-http', () => {
     ]);
   });
 
+  it('runs forwarding global error handlers once when global middleware throws', async () => {
+    const app = createManagedRuntimeHttpApp();
+    const order: string[] = [];
+    app.use(() => {
+      order.push('mw-throw');
+      throw Object.assign(new Error('mw-boom'), { status: 503 });
+    });
+    app.use(
+      (
+        err: unknown,
+        _req: Request,
+        _res: Response,
+        next: (error?: unknown) => void,
+      ) => {
+        order.push(`err1:${err instanceof Error ? err.message : String(err)}`);
+        next(err);
+      },
+    );
+    app.use(
+      (
+        err: unknown,
+        _req: Request,
+        _res: Response,
+        next: (error?: unknown) => void,
+      ) => {
+        order.push(`err2:${err instanceof Error ? err.message : String(err)}`);
+        next(err);
+      },
+    );
+    app.get('/ok', (_req: Request, res: Response) => {
+      order.push('route');
+      res.status(200).json({ ok: true });
+    });
+    const { port } = await startServer(app);
+    const response = await sendRaw(port, 'GET', '/ok', {});
+    expect(response.status).toBe(503);
+    expect(order).toEqual(['mw-throw', 'err1:mw-boom', 'err2:mw-boom']);
+  });
+
+  it('forwards sync throws and async rejections from global error handlers', async () => {
+    const throwApp = createManagedRuntimeHttpApp();
+    const throwOrder: string[] = [];
+    throwApp.use(
+      (err: unknown, _req: Request, _res: Response, _next: unknown) => {
+        throwOrder.push(
+          `err1:${err instanceof Error ? err.message : String(err)}`,
+        );
+        throw new Error('err-throw');
+      },
+    );
+    throwApp.use(
+      (err: unknown, _req: Request, res: Response, _next: unknown) => {
+        throwOrder.push(
+          `err2:${err instanceof Error ? err.message : String(err)}`,
+        );
+        res
+          .status(500)
+          .json({ message: err instanceof Error ? err.message : String(err) });
+      },
+    );
+    throwApp.post('/throw', () => {
+      throw new Error('route-boom');
+    });
+    const throwServer = await startServer(throwApp);
+    const thrown = await sendRaw(throwServer.port, 'POST', '/throw', {});
+    expect(thrown.status).toBe(500);
+    expect(JSON.parse(thrown.body)).toEqual({ message: 'err-throw' });
+    expect(throwOrder).toEqual(['err1:route-boom', 'err2:err-throw']);
+
+    const rejectApp = createManagedRuntimeHttpApp();
+    const rejectOrder: string[] = [];
+    rejectApp.use(
+      async (err: unknown, _req: Request, _res: Response, _next: unknown) => {
+        rejectOrder.push(
+          `err1:${err instanceof Error ? err.message : String(err)}`,
+        );
+        throw new Error('err-reject');
+      },
+    );
+    rejectApp.use(
+      (err: unknown, _req: Request, res: Response, _next: unknown) => {
+        rejectOrder.push(
+          `err2:${err instanceof Error ? err.message : String(err)}`,
+        );
+        res
+          .status(500)
+          .json({ message: err instanceof Error ? err.message : String(err) });
+      },
+    );
+    rejectApp.post('/reject', () => {
+      throw new Error('route-boom');
+    });
+    const rejectServer = await startServer(rejectApp);
+    const rejected = await sendRaw(rejectServer.port, 'POST', '/reject', {});
+    expect(rejected.status).toBe(500);
+    expect(JSON.parse(rejected.body)).toEqual({ message: 'err-reject' });
+    expect(rejectOrder).toEqual(['err1:route-boom', 'err2:err-reject']);
+  });
+
+  it('ignores repeated next(err) calls from a global error handler', async () => {
+    const app = createManagedRuntimeHttpApp();
+    const order: string[] = [];
+    app.use(
+      (
+        err: unknown,
+        _req: Request,
+        _res: Response,
+        next: (error?: unknown) => void,
+      ) => {
+        order.push('err1');
+        next(err);
+        next(err);
+      },
+    );
+    app.use((err: unknown, _req: Request, res: Response, _next: unknown) => {
+      order.push('err2');
+      res
+        .status(500)
+        .json({ message: err instanceof Error ? err.message : String(err) });
+    });
+    app.post('/double-next', () => {
+      throw new Error('route-boom');
+    });
+    const { port } = await startServer(app);
+    const response = await sendRaw(port, 'POST', '/double-next', {});
+    expect(response.status).toBe(500);
+    expect(order).toEqual(['err1', 'err2']);
+  });
+
   it('runs global middleware before matched routes and rejects path-scoped use()', async () => {
     const app = createManagedRuntimeHttpApp();
     const order: string[] = [];
