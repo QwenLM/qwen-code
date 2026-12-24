@@ -364,13 +364,11 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
+  const onSnapshotView =
+    bucket === 'decisions' && filter === 'decisions' && page === undefined;
   const snapshotUnavailable =
-    bucket === 'decisions' &&
-    filter === 'decisions' &&
-    decisions !== undefined &&
-    !decisions.available &&
-    page === undefined;
-  const snapshotFailed = snapshotUnavailable && decisions?.reason === 'failed';
+    onSnapshotView && decisions !== undefined && !decisions.available;
+  const snapshotFailed = onSnapshotView && decisions?.reason === 'failed';
   const snapshotBlocked =
     snapshotUnavailable &&
     decisions?.reason !== undefined &&
@@ -770,7 +768,7 @@ export function InboxScheduler({
 
   const caseList = (
     <div className="space-y-2" data-testid="event-inbox-scheduler-list">
-      {groups.length === 0 && hasListResult && (
+      {groups.length === 0 && hasListResult && !snapshotFailed && (
         <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
       )}
       {groups.length === 0 && snapshotFailed && (
@@ -1022,7 +1020,10 @@ export function InboxScheduler({
               setFilter(key);
               closeDetail();
               setPage(undefined);
-              if (key === 'decisions' && decisions?.available) {
+              if (
+                key === 'decisions' &&
+                (decisions?.available || decisions?.reason === 'failed')
+              ) {
                 decisions.revalidate();
               } else {
                 void run((signal) => load(signal, key));
