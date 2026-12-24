@@ -421,13 +421,13 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments.',
       accesses: {
         'computed:name': 3,
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 3,
+        whole: 5,
       },
     },
   ],
@@ -445,6 +445,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'The one-shot SSH bootstrap copies a fixed allowlist from its host process into a detached worker without forwarding credentials or Node loader overrides.',
       accesses: { 'computed:key': 2 },
+    },
+  ],
+  [
+    'packages/serve/src/managed/ssh-worktree.ts',
+    {
+      reason:
+        'Remote SSH worktree git subprocesses run with a cleared environment that inherits only PATH from the bootstrap process (plus a private HOME, an empty global config, hooks/fsmonitor disabled and a fixed locale), so repository-controlled hooks/filters cannot read deployment or agent environment variables; PATH is read once to locate the git executable.',
+      accesses: { 'key:PATH': 1 },
     },
   ],
   [
@@ -830,8 +838,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/daemon-identity.ts',
     {
       reason:
-        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
-      accesses: { whole: 1 },
+        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; consumeExecveProcessStartedAt also defaults to process.env to read and delete the one-shot execve process start marker once at boot. No workspace overlay applies to process-identity helpers.',
+      accesses: { whole: 2 },
     },
   ],
   // The serve package; most of these modules moved here from the CLI.

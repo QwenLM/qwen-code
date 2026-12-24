@@ -152,6 +152,21 @@ export function isHostedFileHistoryRefusal(
   );
 }
 
+/** An External worker that restarted in place knows nothing of the Session and
+ * refuses a file history request before it touches a file: without the context,
+ * or, once that is installed again, without the binding. */
+export function isRestartedWorkerRefusal(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.status === 409 &&
+    (cause.code === 'managed_context_unavailable' ||
+      cause.code === 'managed_runtime_identity_conflict')
+  );
+}
+
+/** No connection to the External worker opened, so it received nothing. */
+export const RUNTIME_UNREACHABLE = 'managed_runtime_unreachable';
+
 /** The execution states the Broker can report: the four live states it
  * answers for a record it tracks, `unknown` for a still-reconcilable
  * outcome gap, and `abandoned` for a record it fenced terminally (see
@@ -1510,6 +1525,15 @@ export class HostedWorkspaceBroker {
     this.leaseAcquired = false;
   }
 
+  async drain(mountClaimId: string): Promise<void> {
+    const response = await this.request(
+      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}:drain`,
+      { mountClaimId },
+    );
+    if (response['drained'] !== true)
+      throw new Error('Runtime Session drain is unconfirmed.');
+  }
+
   // Frees only the Workspace execution mount: unlike release(), the
   // Runtime Session keeps its READY identity for the recovery fleet — a
   // recovery-blocked turn hands its mount back through here (#13800),
@@ -1624,9 +1648,12 @@ export class HostedWorkspaceBroker {
             : undefined,
           typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
         );
+        // The Broker recovers a Runtime binding before it forwards a request to
+        // the Worker, so one refused for another recovery started nothing.
         const contended =
           response.status === 503 &&
-          parsed['code'] === 'tenant_guard_contended' &&
+          (parsed['code'] === 'tenant_guard_contended' ||
+            parsed['code'] === 'runtime_reconcile_in_progress') &&
           parsed['retryable'] === true;
         if (
           contended &&

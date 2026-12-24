@@ -90,6 +90,8 @@ import type {
   GoalStateResponse,
   DaemonSessionGoalStageAckRequest,
   DaemonSessionGoalStagesResponse,
+  DaemonSessionTeamQuery,
+  DaemonSessionTeamResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -1150,8 +1152,14 @@ export class DaemonSessionClient {
     return this.client.heartbeat(this.sessionId, this.clientId);
   }
 
-  listSources(): Promise<SessionSourcesResult> {
-    return this.client.listSessionSources(this.sessionId, this.clientId);
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult> {
+    return this.client.listSessionSources(
+      this.sessionId,
+      this.clientId,
+      options,
+    );
   }
 
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult> {
@@ -1735,6 +1743,10 @@ export class DaemonSessionClient {
 
   goalStages(): Promise<DaemonSessionGoalStagesResponse> {
     return this.client.sessionGoalStages(this.sessionId, this.clientId);
+  }
+
+  team(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse> {
+    return this.client.sessionTeam(this.sessionId, query, this.clientId);
   }
 
   acknowledgeGoalStage(

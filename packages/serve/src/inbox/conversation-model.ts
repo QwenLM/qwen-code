@@ -23,6 +23,7 @@ export interface InboxModelConfig {
   providerProtocol?: ProviderProtocolConfig;
   env: NodeJS.ProcessEnv;
   fastModel?: string;
+  restrictedModelFingerprint?: string;
 }
 
 export interface InboxModelRoute {
@@ -84,7 +85,6 @@ export class CompletionError extends Error {
 interface CompletionOptions {
   maxTokens?: number;
   allowSystemMessages?: boolean;
-  anthropicProxyIdentity?: boolean;
   allowAnthropicThinking?: boolean;
   requireAnthropicEndTurn?: boolean;
   requireGeminiStop?: boolean;
@@ -94,17 +94,14 @@ interface CompletionOptions {
 const SUPERVISOR_COMPLETION: CompletionOptions = {
   maxTokens: SUPERVISOR_MAX_TOKENS,
   allowSystemMessages: true,
-  anthropicProxyIdentity: true,
   allowAnthropicThinking: true,
   requireAnthropicEndTurn: true,
   requireGeminiStop: true,
 };
 
 function isAnthropicNativeEndpoint(endpoint: string): boolean {
-  const hostname = new URL(endpoint).hostname.toLowerCase();
-  return (
-    hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')
-  );
+  const hostname = new URL(endpoint).hostname.toLowerCase().replace(/\.+$/, '');
+  return hostname === 'anthropic.com' || hostname.endsWith('.anthropic.com');
 }
 
 function isInboxModelProtocol(value: string): value is InboxModelProtocol {
@@ -321,16 +318,11 @@ function geminiReplySchema(options: CompletionOptions) {
 
 async function anthropicHeaders(
   route: InboxCompletionRoute,
-  proxyIdentity: boolean | undefined,
 ): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'anthropic-version': ANTHROPIC_VERSION,
   };
-  if (!proxyIdentity) {
-    headers['x-api-key'] = route.apiKey;
-    return headers;
-  }
   const version = await getServeHost().getVersion();
   if (isAnthropicNativeEndpoint(route.endpoint)) {
     headers['x-api-key'] = route.apiKey;
@@ -391,7 +383,7 @@ async function buildRequest(
       };
     case 'anthropic':
       return {
-        headers: await anthropicHeaders(route, options.anthropicProxyIdentity),
+        headers: await anthropicHeaders(route),
         body: JSON.stringify({
           model: route.model,
           ...(system ? { system } : {}),

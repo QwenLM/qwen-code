@@ -44,6 +44,7 @@ import {
   handleAckSessionGoalStage,
   handleGetSessionGoalStages,
 } from './session-goal-stages.js';
+import { handleGetSessionTeam } from './session-team.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -84,6 +85,7 @@ import type {
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
+import { sessionSourceSessionsEnabled } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   SubSessionLaunchRefusal,
   type SubSessionLauncher,
@@ -235,6 +237,10 @@ import {
   runWithSessionListInvalidation,
 } from './session-catalog.js';
 import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
+import {
+  archiveHistorySessions,
+  unarchiveHistorySessions,
+} from './session/history-archive.js';
 import {
   resolveUsePersistedForSessionList,
   sendSessionListWithEtag,
@@ -2397,7 +2403,7 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const archiveSessions = (
+  const archiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
@@ -2405,6 +2411,12 @@ export function registerSessionRoutes(
     resolveConflicts = false,
     requireIdle = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return archiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -2427,6 +2439,7 @@ export function registerSessionRoutes(
               coordinatorLockHeld,
               resolveConflicts,
               requireIdle,
+              isProtectedLiveSession: deps.isLiveSessionActive,
               assertCanMutate,
             }),
           ),
@@ -2437,13 +2450,19 @@ export function registerSessionRoutes(
     return runResolvedSessionBatch({ req, res, route, sessionIds, run });
   };
 
-  const unarchiveSessions = (
+  const unarchiveSessions = async (
     req: Request | undefined,
     res: Response,
     route: string,
     sessionIds: string[],
     resolveConflicts = false,
   ) => {
+    const history =
+      req && (await deps.resolveHistory?.(req.params['workspace'] ?? '', res));
+    if (history === null) return undefined;
+    if (history) {
+      return unarchiveHistorySessions(history, sessionIds, deps);
+    }
     const run = async (
       runtime: WorkspaceRuntime,
       coordinatorLockHeld: boolean,
@@ -5814,14 +5833,24 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        res
-          .status(200)
-          .json(
-            await runtime.bridge.getSessionSources(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-            ),
-          );
+        const result = await runtime.bridge.getSessionSources(
+          sessionId,
+          clientId !== undefined ? { clientId } : undefined,
+        );
+        // Older clients reject the entire list on an unknown locator.
+        const includeSessions =
+          req.query['includeSessions'] === 'true' &&
+          sessionSourceSessionsEnabled();
+        res.status(200).json(
+          includeSessions
+            ? result
+            : {
+                revision: result.revision,
+                sources: result.sources.filter(
+                  (source) => source.locator.type !== 'session',
+                ),
+              },
+        );
       },
     ),
   );
@@ -5841,9 +5870,21 @@ export function registerSessionRoutes(
           });
           return;
         }
+        const input = req.body as SessionSourceInput;
+        if (
+          input?.locator?.type === 'session' &&
+          (input.locator.scope !== 'external' ||
+            !sessionSourceSessionsEnabled())
+        ) {
+          res.status(400).json({
+            code: 'invalid_source',
+            error: 'Unsupported session source',
+          });
+          return;
+        }
         const result = await runtime.bridge.upsertSessionSource(
           sessionId,
-          req.body as SessionSourceInput,
+          input,
           { clientId },
         );
         res.status(200).json(result);
@@ -6588,6 +6629,11 @@ export function registerSessionRoutes(
     ),
   );
 
+  app.get(
+    '/session/:id/team',
+    withOwnerReadSession('GET /session/:id/team', handleGetSessionTeam),
+  );
+
   app.post(
     '/session/:id/goal-stages/ack',
     mutate({ strict: true }),
@@ -7111,7 +7157,6 @@ export function registerSessionRoutes(
           });
         };
         let turnSkillLease: string | undefined;
-        let skillDigest: string | undefined;
         let releasePreparation: (() => void) | undefined;
         const releaseLease = async () => {
           if (turnSkillLease)
@@ -7131,8 +7176,7 @@ export function registerSessionRoutes(
             (pinExtensions !== undefined &&
               typeof pinExtensions !== 'boolean') ||
             (pinExtensions === true
-              ? pinSkills !== true ||
-                typeof generation !== 'number' ||
+              ? typeof generation !== 'number' ||
                 !Number.isSafeInteger(generation) ||
                 generation < 0
               : generation !== undefined)
@@ -7140,7 +7184,7 @@ export function registerSessionRoutes(
             res.status(400).json({
               code: 'invalid_turn_extension_options',
               error:
-                'pinExtensions requires pinSkills and a nonnegative safe expectedExtensionGeneration',
+                'pinExtensions requires a nonnegative safe expectedExtensionGeneration',
             });
             return;
           }
@@ -7149,18 +7193,14 @@ export function registerSessionRoutes(
           delete forwardedBody['pinExtensions'];
           delete forwardedBody['expectedExtensionGeneration'];
           if (
-            (pinSkills !== undefined && typeof pinSkills !== 'boolean') ||
+            (pinSkills !== undefined && pinSkills !== false) ||
             (requireSessionSkillEffects !== undefined &&
-              (typeof requireSessionSkillEffects !== 'boolean' ||
-                (requireSessionSkillEffects && pinSkills !== true))) ||
-            (expectedDigest !== undefined &&
-              (pinSkills !== true ||
-                typeof expectedDigest !== 'string' ||
-                !/^[a-f0-9]{64}$/.test(expectedDigest)))
+              requireSessionSkillEffects !== false) ||
+            expectedDigest !== undefined
           ) {
             res.status(400).json({
               error:
-                'pinSkills must be boolean. Enable pinSkills for a SHA-256 expectedSkillDigest or requireSessionSkillEffects: true.',
+                'Skill snapshots are no longer supported. Remove pinSkills, expectedSkillDigest and requireSessionSkillEffects.',
               code: 'invalid_turn_skill_options',
             });
             return;
@@ -7168,8 +7208,9 @@ export function registerSessionRoutes(
           delete forwardedBody['pinSkills'];
           delete forwardedBody['requireSessionSkillEffects'];
           delete forwardedBody['expectedSkillDigest'];
-          const skillPromptHash =
-            pinSkills === true && idempotencyKey !== undefined
+          const reserveResources = pinExtensions === true;
+          const extensionPromptHash =
+            reserveResources && idempotencyKey !== undefined
               ? crypto
                   .createHash('sha256')
                   .update(JSON.stringify(prompt))
@@ -7198,7 +7239,7 @@ export function registerSessionRoutes(
               abort.signal.throwIfAborted();
             }
             if (
-              pinSkills === true &&
+              reserveResources &&
               !findPromptReceipt(receiptScope, idempotencyKey)
             ) {
               const pending = new Promise<void>((resolve) => {
@@ -7214,61 +7255,49 @@ export function registerSessionRoutes(
             const previous = findPromptReceipt(receiptScope, idempotencyKey);
             if (
               !previous ||
-              (pinSkills !== true && previous.skillDigest === undefined) ||
-              (previous.skillDigest !== undefined &&
+              (!reserveResources &&
+                previous.extensionGeneration === undefined) ||
+              (reserveResources &&
                 previous.replayCursor?.eventEpoch ===
                   runtime.bridge.getSessionEventEpoch(sessionId) &&
                 previous.extensionGeneration === extensionGeneration &&
-                (previous.sessionSkillEffectsChecked === true) ===
-                  (requireSessionSkillEffects === true) &&
-                previous.skillPromptHash === skillPromptHash &&
-                (expectedDigest === undefined ||
-                  expectedDigest === previous.skillDigest))
+                previous.extensionPromptHash === extensionPromptHash)
             )
               return false;
             res.status(409).json({
-              code: 'turn_skill_receipt_conflict',
+              code: 'turn_extension_receipt_conflict',
               error:
-                'The idempotency key belongs to a different prompt or skill revision',
+                'The idempotency key belongs to a different prompt or extension generation',
             });
             return true;
           };
           if (hasIncompatibleReceipt()) return;
           // An accepted retry uses its original receipt even after an update.
           if (
-            pinSkills === true &&
+            reserveResources &&
             !findPromptReceipt(receiptScope, idempotencyKey)
           ) {
             if (
               !runtime.trusted ||
               runtime.routeFileSystemFactory.sshWorkspace ||
+              runtime.bridge.supportsTurnExtensionStoreLease !== true ||
               !runtime.bridge.updateTurnSkillLease
             ) {
               res.status(409).json({
-                code: 'turn_skill_snapshot_unavailable',
-                error: 'The session runtime cannot pin skill files',
+                code: 'turn_extension_lease_unavailable',
+                error:
+                  'The session runtime cannot reserve an extension generation',
               });
               return;
             }
             turnSkillLease = crypto.randomUUID();
-            const receipt =
-              extensionGeneration === undefined
-                ? await runtime.bridge.updateTurnSkillLease(
-                    sessionId,
-                    turnSkillLease,
-                    'prepare',
-                  )
-                : await runtime.bridge.updateTurnSkillLease(
-                    sessionId,
-                    turnSkillLease,
-                    'prepare',
-                    undefined,
-                    extensionGeneration,
-                  );
-            if (
-              extensionGeneration !== undefined &&
-              receipt.extensionGeneration !== extensionGeneration
-            ) {
+            const receipt = await runtime.bridge.updateTurnSkillLease(
+              sessionId,
+              turnSkillLease,
+              'prepareExtensions',
+              extensionGeneration,
+            );
+            if (receipt.extensionGeneration !== extensionGeneration) {
               await releaseLease().catch(() => {});
               res.status(409).json({
                 code: receipt.unsupportedExtensionComponent
@@ -7278,35 +7307,6 @@ export function registerSessionRoutes(
                 definitivelyNotStarted: true,
                 error:
                   'The session could not reserve the requested extension generation',
-              });
-              return;
-            }
-            if (
-              requireSessionSkillEffects === true &&
-              receipt.sessionSkillEffectsCompatible !== true
-            ) {
-              await releaseLease().catch(() => {});
-              res.status(409).json({
-                code: 'turn_skill_session_effects_unavailable',
-                sessionId,
-                definitivelyNotStarted: true,
-                error:
-                  receipt.sessionSkillEffectsCompatible === false
-                    ? 'A captured skill declares session hooks or allow rules that cannot run in a pinned turn'
-                    : 'The runtime did not verify session effects for the captured skills',
-              });
-              return;
-            }
-            skillDigest = receipt.digest;
-            if (
-              !skillDigest ||
-              !/^[a-f0-9]{64}$/.test(skillDigest) ||
-              (expectedDigest && expectedDigest !== skillDigest)
-            ) {
-              await releaseLease().catch(() => {});
-              res.status(409).json({
-                code: 'turn_skill_digest_mismatch',
-                error: 'Runtime did not confirm the requested skill revision',
               });
               return;
             }
@@ -7346,10 +7346,7 @@ export function registerSessionRoutes(
                   prompt,
                   request: forwardedBody,
                   turnSkillLease,
-                  skillDigest,
-                  skillPromptHash,
-                  sessionSkillEffectsChecked:
-                    requireSessionSkillEffects === true ? true : undefined,
+                  extensionPromptHash,
                   extensionGeneration,
                   classification,
                   idempotencyKey,
@@ -7392,8 +7389,6 @@ export function registerSessionRoutes(
             lastEventId: admission.lastEventId,
             eventEpoch: admission.eventEpoch,
             deduplicated: true,
-            skillDigest: admission.skillDigest,
-            sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
             extensionGeneration: admission.extensionGeneration,
           });
           return;
@@ -7401,8 +7396,6 @@ export function registerSessionRoutes(
         recordInputHistory();
         recordPromptLinkSent(admission.promptId);
         res.status(202).json({
-          skillDigest: admission.skillDigest,
-          sessionSkillEffectsChecked: admission.sessionSkillEffectsChecked,
           extensionGeneration: admission.extensionGeneration,
           promptId: admission.promptId,
           lastEventId: admission.lastEventId,

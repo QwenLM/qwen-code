@@ -950,6 +950,7 @@ export class BackgroundTaskRegistry {
     entry.recentActivities = [];
     entry.pendingApprovals = [];
     entry.persistedCancellationStatus = undefined;
+    entry.todoWorkChainId = todoWorkChainContext.getStore();
 
     return this.register(entry);
   }

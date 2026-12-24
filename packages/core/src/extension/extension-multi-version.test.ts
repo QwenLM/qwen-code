@@ -536,6 +536,84 @@ describe('single-store multi-version extensions', () => {
     expect(fsSync.existsSync(sharedA.path)).toBe(false);
   });
 
+  it('declines the cache snapshot when a versioned workspace env file changes across the MCP load', async () => {
+    const { sourcesDir, wsA, makeManager } = await setupHarness();
+    const sharedSrc = await createLocalExtensionSource(
+      sourcesDir,
+      'env-race',
+      '1.0.0',
+      {
+        settings: [{ name: 'Mode', description: 'Mode', envVar: 'APP_MODE' }],
+        mcpServers: {
+          demo: {
+            command: 'node',
+            args: ['server.js'],
+          },
+        },
+      },
+    );
+    const mgr = await makeManager(wsA);
+    await installWorkspaceVersion(
+      mgr,
+      wsA,
+      { type: 'local', source: sharedSrc },
+      async () => 'alpha',
+    );
+    await mgr.refreshCache();
+    const extension = mgr
+      .getLoadedExtensions()
+      .find((candidate) => candidate.name === 'env-race');
+    expect(extension).toBeDefined();
+    expect(
+      mgr.getRuntimeMcpServers(extension!)?.['demo']?.env?.['APP_MODE'],
+    ).toBe('alpha');
+    const envPath = mgr.getWorkspaceEnvFilePath(extension!.id, wsA);
+    // Rewrite the env file after the runtime MCP servers were resolved, so the
+    // export sees a different stamp than the pre-load baseline sampled.
+    const original = await fs.readFile(envPath, 'utf8');
+    await fs.writeFile(envPath, original.replace('alpha', 'beta-updated'));
+    expect(mgr.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('keeps pre-load baselines isolated when two installs share the same extension path', async () => {
+    const { extensionsDir, wsA, makeManager } = await setupHarness();
+    // Place 4 extensions ahead so the unversioned install runs in batch 2 of
+    // loadExtensionDirs(batchSize=4), after the versioned link finishes.
+    for (let i = 0; i < 4; i++) {
+      await createLocalExtensionSource(extensionsDir, `000-pad-${i}`, '1.0.0');
+    }
+    const sharedDir = await createLocalExtensionSource(
+      extensionsDir,
+      'shared-link',
+      '1.0.0',
+      {
+        settings: [{ name: 'Mode', description: 'Mode', envVar: 'APP_MODE' }],
+        mcpServers: { demo: { command: 'node', args: ['server.js'] } },
+      },
+    );
+    const mgr = await makeManager(wsA);
+    await installWorkspaceVersion(
+      mgr,
+      wsA,
+      { type: 'link', source: sharedDir },
+      async () => 'alpha',
+    );
+    await mgr.refreshCache();
+    const versioned = mgr.getLoadedExtensions().find((e) => e.versionSlot);
+    expect(versioned?.path).toBe(sharedDir);
+    expect(
+      mgr.getRuntimeMcpServers(versioned!)?.['demo']?.env?.['APP_MODE'],
+    ).toBe('alpha');
+    const stable = mgr.exportCacheSnapshot();
+    expect(stable?.extensions.filter((e) => e.path === sharedDir)).toHaveLength(
+      2,
+    );
+    const envPath = mgr.getWorkspaceEnvFilePath(versioned!.id, wsA);
+    const original = await fs.readFile(envPath, 'utf8');
+    await fs.writeFile(envPath, original.replace('alpha', 'beta-updated'));
+    expect(mgr.exportCacheSnapshot()).toBeNull();
+  });
+
   it('clears workspace-scoped sensitive keychain settings on versioned uninstall without touching other workspaces', async () => {
     const { root, sourcesDir, wsA, wsB, makeManager } = await setupHarness();
     vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));

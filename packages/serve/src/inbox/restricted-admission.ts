@@ -13,6 +13,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -27,6 +28,10 @@ import {
 } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxExecutionDeps } from './case-execution.js';
+import {
+  isRestrictedNotDeliveredError,
+  RestrictedNotDeliveredError,
+} from './restricted-delivery.js';
 import { matchesInboxIsolation } from './session-lifecycle.js';
 
 type Admission = NonNullable<InboxExecutionDeps['restricted']>;
@@ -36,6 +41,10 @@ interface Options {
     'getByWorkspaceId' | 'resolveLiveSessionOwner'
   >;
   stateDir: string;
+  supportsCreate?: (
+    workspaceId: string,
+    options?: { reserved?: boolean },
+  ) => boolean;
   /** Trusted create-only primitive, never spawnOrAttach. Must reserve globally,
    * suppress workspace activation and recheck at any deferred commit. */
   createThread?: (request: {
@@ -54,6 +63,7 @@ const record = z.strictObject({
   key: uuid,
   sessionId: uuid,
   request: z.hash('sha256'),
+  caseId: uuid.optional(),
   id: uuid.optional(),
 });
 function digest(...values: unknown[]) {
@@ -74,8 +84,16 @@ function syncDirectory(dir: string) {
 export function createInboxRestrictedAdmission({
   registry,
   stateDir,
+  supportsCreate,
   createThread,
-}: Options): Admission {
+}: Options): Admission & {
+  boundSource(
+    runtime: WorkspaceRuntime,
+    key: string,
+    caseId: string,
+    sessionId: string,
+  ): string;
+} {
   const dir = join(stateDir, 'restricted-admission');
   function current(workspaceId: string) {
     const rt = registry.getByWorkspaceId(workspaceId);
@@ -84,7 +102,8 @@ export function createInboxRestrictedAdmission({
       rt.workspaceId === workspaceId &&
       rt.sessionRuntimeBaseDir &&
       !isInternalWorkspaceRuntime(rt) &&
-      !rt.routeFileSystemFactory.sshWorkspace
+      !rt.routeFileSystemFactory.sshWorkspace &&
+      !rt.generationGuard?.closed
     )
       return rt;
     return undefined;
@@ -121,12 +140,23 @@ export function createInboxRestrictedAdmission({
     };
   }
   return {
-    supports(workspaceId, action, sessionId) {
+    boundSource(runtime, key, caseId, sessionId) {
+      const row = load(runtime, key);
+      check(
+        current(runtime.workspaceId) === runtime &&
+          row?.id &&
+          row.caseId === caseId &&
+          row.sessionId === sessionId,
+      );
+      return row.id;
+    },
+    supports(workspaceId, action, sessionId, options) {
       return (
         action === 'create_session' &&
         sessionId === undefined &&
         !!createThread &&
-        !!current(workspaceId)
+        !!current(workspaceId) &&
+        (!supportsCreate || supportsCreate(workspaceId, options))
       );
     },
     async lookup(workspaceId, key) {
@@ -152,6 +182,7 @@ export function createInboxRestrictedAdmission({
         sessionId,
         key,
         storage: storage(runtime),
+        caseId: op.caseId,
         request: digest(op.caseId, op.decisionId, op.head, op.prNumber),
       });
       const existing = load(runtime, key);
@@ -162,13 +193,14 @@ export function createInboxRestrictedAdmission({
         );
         return proof(existing);
       }
-      const guard = () => {
+      check(!supportsCreate || supportsCreate(workspaceId));
+      const guard = (options?: { reserved?: boolean }) => {
         check(
           current(workspaceId) === runtime &&
             storage(runtime) === claim.storage,
         );
         runtime.generationGuard?.assertOpen();
-        assertCurrent();
+        (assertCurrent as (options?: { reserved?: boolean }) => void)(options);
       };
       check(
         registry.resolveLiveSessionOwner(sessionId).kind === 'not_found' &&
@@ -183,14 +215,31 @@ export function createInboxRestrictedAdmission({
       writeFileSync(path, JSON.stringify(claim), options);
       syncDirectory(dir);
       const sourceId = randomUUID();
-      guard();
-      const created = await createThread({
-        runtime,
-        sessionId,
-        sourceType: 'inbox-agent',
-        sourceId,
-        assertCurrent: guard,
-      });
+      let created: Awaited<ReturnType<typeof createThread>>;
+      try {
+        guard();
+      } catch (error) {
+        unlinkSync(path);
+        syncDirectory(dir);
+        throw isRestrictedNotDeliveredError(error)
+          ? error
+          : new RestrictedNotDeliveredError(error);
+      }
+      try {
+        created = await createThread({
+          runtime,
+          sessionId,
+          sourceType: 'inbox-agent',
+          sourceId,
+          assertCurrent: () => guard({ reserved: true }),
+        });
+      } catch (error) {
+        if (isRestrictedNotDeliveredError(error)) {
+          unlinkSync(path);
+          syncDirectory(dir);
+        }
+        throw error;
+      }
       check(created.sessionId === sessionId && created.attached === false);
       const metadata = await runWithWorkspaceRuntimeStorage(runtime, () =>
         createWorkspaceRuntimeSessionService(
