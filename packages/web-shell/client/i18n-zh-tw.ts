@@ -3268,8 +3268,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrMergeBlocked': '受合併規則阻擋',
   'sidebar.sessionPrApproved': '已核准',
   'sidebar.sessionPrApprovedCount': (v) => `已核准（${v?.count ?? 0}）`,
-  'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.count ?? 0} 人`,
+  'sidebar.sessionPrMore': (v) => `另有 ${v?.count ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `需要修改（${v?.count ?? 0}）`,
   'sidebar.sessionPrReviewRequired': '待審核',
   'sidebar.sessionPrNewComment': '有新留言',
   'sidebar.sessionPrNewCommentAt': (v) => `有新留言 · ${v?.time ?? ''}`,
@@ -7308,6 +7310,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.serve.maxSessions': '最大併發會話數',
   'settings.description.serve.maxSessions':
     '單個工作區同時存活的會話數上限；超出的新會話請求返回 503，接入已有會話不受影響。設為 0 表示不限制。僅在使用者、系統、系統預設作用域生效；傳入 qwen serve --max-sessions 時以命令列參數為準。修改後需要重啟 daemon。',
+  'settings.label.serve.sessionPrWatch.actions': 'PR 動作提示詞範本',
+  'settings.description.serve.sessionPrWatch.actions':
+    '依 PR 事件與角色自訂提示詞範本；同時用於自動投遞與輸入框上方 PR 建議條，修改後立即生效。僅在使用者作用域生效。',
   'settings.label.experimental.cron': '啟用 Cron/Loop 工具',
   'settings.description.experimental.cron':
     '啟用會話內 cron/loop 工具。啟用後，模型可以用 cron_create、cron_list 和 cron_delete 建立週期性提示。也可透過 QWEN_CODE_DISABLE_CRON=1 環境變數禁用。',
