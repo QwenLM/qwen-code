@@ -429,6 +429,7 @@ describe('unified Cmd+K command palette', () => {
     )!;
     await act(async () => settingsTab.click());
     expect(settingsTab.getAttribute('aria-selected')).toBe('true');
+    expect(getInput()).toBe(document.activeElement);
     // Session progress bar & workspace scope switcher are hidden in settings tab.
     expect(
       portal.querySelector(
@@ -456,6 +457,7 @@ describe('unified Cmd+K command palette', () => {
       '[data-palette-filter="commands"]',
     )!;
     await act(async () => commandsTab.click());
+    expect(getInput()).toBe(document.activeElement);
     await typeQuery('Repo B');
     const switchWs = portal.querySelector<HTMLElement>(
       '[data-palette-item-id="action:switch-workspace:/repo-b"]',
@@ -828,8 +830,11 @@ describe('unified Cmd+K command palette', () => {
       (btn) => btn.textContent?.includes('View all 8'),
     )!;
     expect(viewAll).toBeDefined();
+    viewAll.focus();
+    expect(document.activeElement).toBe(viewAll);
 
     await act(async () => viewAll.click());
+    expect(getInput()).toBe(document.activeElement);
     expect(
       portal
         .querySelector('[data-palette-filter="commands"]')

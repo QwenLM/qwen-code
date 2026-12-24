@@ -12,6 +12,16 @@ import {
 } from '../../utils/dom';
 import { useWebShellPortalRoot } from '../../portalRoot';
 
+const EDITABLE_PALETTE_TARGET_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], .cm-editor';
+
+function isEditablePaletteTarget(target: HTMLElement | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target.closest(EDITABLE_PALETTE_TARGET_SELECTOR)) return true;
+  return isEditableTarget(target) && !target.closest('[data-keyboard-scope]');
+}
+
 function isWebTerminalTarget(event: KeyboardEvent): boolean {
   const target = (event.composedPath()[0] ?? event.target) as Element | null;
   return Boolean(
@@ -58,7 +68,7 @@ export function useCommandPaletteShortcut({
       const target = (event.composedPath()[0] ??
         event.target) as HTMLElement | null;
       if (
-        isEditableTarget(target) &&
+        isEditablePaletteTarget(target) &&
         !target?.closest('[data-web-shell-composer-editor]')
       ) {
         return;

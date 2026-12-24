@@ -122,4 +122,38 @@ describe('useCommandPaletteShortcut guards', () => {
     await press({ ctrlKey: true }, trigger);
     expect(onOpen).toHaveBeenCalledExactlyOnceWith(trigger);
   });
+
+  it('allows Ctrl+K from ordinary buttons and switches in a keyboard scope but not editable controls', async () => {
+    const { onOpen } = await renderHarness({});
+    const scope = document.createElement('div');
+    scope.setAttribute('data-keyboard-scope', '');
+    const category = document.createElement('button');
+    category.textContent = 'UI';
+    const toggle = document.createElement('button');
+    toggle.setAttribute('role', 'switch');
+    const field = document.createElement('input');
+    field.type = 'text';
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    editable.tabIndex = 0;
+    scope.append(category, toggle, field, editable);
+    document.body.append(scope);
+    appended.push(scope);
+
+    category.focus();
+    await press({ ctrlKey: true }, category);
+    expect(onOpen).toHaveBeenLastCalledWith(category);
+
+    toggle.focus();
+    await press({ ctrlKey: true }, toggle);
+    expect(onOpen).toHaveBeenLastCalledWith(toggle);
+
+    field.focus();
+    await press({ ctrlKey: true }, field);
+    expect(onOpen).toHaveBeenCalledTimes(2);
+
+    editable.focus();
+    await press({ ctrlKey: true }, editable);
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
 });

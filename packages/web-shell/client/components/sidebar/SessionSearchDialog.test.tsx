@@ -243,6 +243,78 @@ it('does not restore the trigger when a palette command takes over focus', async
   expect(document.activeElement).not.toBe(trigger);
 });
 
+it('does not restore the trigger after opening a setting target', async () => {
+  const onOpenSettingTarget = vi.fn();
+  const fontSizeSetting = {
+    key: 'ui.fontSize',
+    category: 'UI',
+    type: 'number',
+    label: 'Font size',
+    description: 'Base font size',
+    default: 14,
+    values: { effective: 14 },
+    requiresRestart: false,
+    writableScopes: ['workspace', 'user'],
+  } as unknown as NonNullable<
+    NonNullable<Props['commandPalette']>['workspaceSettings']
+  >[number];
+  await render({
+    commandPalette: {
+      workspaceSettings: [fontSizeSetting],
+      settingsAvailable: true,
+      workspaceSettingsWritable: true,
+      onOpenSettingTarget,
+    },
+  });
+  await type('Font size');
+  const row = portal.querySelector<HTMLElement>(
+    '[data-palette-item-id="setting:ui.fontSize"]',
+  );
+  expect(row).not.toBeNull();
+  await act(async () => row!.click());
+  expect(onOpenSettingTarget).toHaveBeenCalledOnce();
+  expect(props.onClose).toHaveBeenCalledOnce();
+  expect(portal.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+it('returns focus to the search input after keyboard-activating a filter tab', async () => {
+  const onRunCommand = vi.fn();
+  await render({
+    commandPalette: {
+      commands: [
+        { name: 'agents', description: 'List agents', autoSubmit: true },
+        {
+          name: 'theme',
+          description: 'Switch the theme',
+          argumentHint: 'light|dark',
+        },
+      ],
+      onRunCommand,
+    },
+  });
+  await type('/');
+  const tab = portal.querySelector<HTMLButtonElement>(
+    '[data-palette-filter="commands"]',
+  )!;
+  tab.focus();
+  expect(document.activeElement).toBe(tab);
+  await act(async () => tab.click());
+  expect(document.activeElement).toBe(input());
+  await key('ArrowDown');
+  expect(
+    portal
+      .querySelector('[role="option"][aria-selected="true"]')
+      ?.getAttribute('data-palette-item-id'),
+  ).toBe('command:theme');
+  await key('Enter');
+  expect(onRunCommand).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'theme' }),
+    'insert',
+  );
+});
+
 it('carries the markers that keep the mobile drawer from swallowing gestures', async () => {
   await render();
   const panel = portal.querySelector<HTMLElement>('[role="dialog"]')!;
@@ -612,8 +684,11 @@ it('switches the workspace scope and forwards it to the hook', async () => {
     'Current workspace',
   ]);
   expect(buttons[0]!.getAttribute('aria-pressed')).toBe('true');
+  buttons[1]!.focus();
+  expect(document.activeElement).toBe(buttons[1]);
   await act(async () => buttons[1]!.click());
   expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(input());
   expect(vi.mocked(useSessionSearch).mock.lastCall?.[0].scope).toBe('current');
 });
 

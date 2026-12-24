@@ -242,6 +242,9 @@ export function SessionSearchDialog({
   );
   const panelRef = useRef<HTMLDivElement>(null);
   const suppressRestoreFocusRef = useRef(false);
+  const focusSearchInput = useCallback(() => {
+    panelRef.current?.querySelector<HTMLInputElement>('input')?.focus();
+  }, []);
   const id = useId();
   const suppressDaemon = Boolean(managedActive && scope === 'current');
   const includeManaged = scope === 'all' || Boolean(managedActive);
@@ -547,6 +550,9 @@ export function SessionSearchDialog({
       }
       if (item.kind === 'setting') {
         recordUsage(item.id);
+        if (commandPalette?.onOpenSettingTarget) {
+          suppressRestoreFocusRef.current = true;
+        }
         onClose();
         commandPalette?.onOpenSettingTarget?.(item.target);
         return;
@@ -777,6 +783,7 @@ export function SessionSearchDialog({
             onSelectFilter={(next) => {
               setFilter(next);
               resetSelected();
+              focusSearchInput();
             }}
             counts={filterCounts}
             showCounts={Boolean(trimmed)}
@@ -918,6 +925,7 @@ export function SessionSearchDialog({
                         onClick={() => {
                           setFilter(section.viewAllFilter!);
                           resetSelected();
+                          focusSearchInput();
                         }}
                         className="rounded px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
@@ -970,6 +978,7 @@ export function SessionSearchDialog({
                         onClick={() => {
                           setScope(value);
                           resetSelected();
+                          focusSearchInput();
                         }}
                         className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
                           scope === value
