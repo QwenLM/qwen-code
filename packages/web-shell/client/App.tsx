@@ -25326,7 +25326,7 @@ export function App({
           e.preventDefault();
           return;
         }
-        if (e.key === 'y') {
+        if (e.key === 'y' && !hasOpenModalSurface(portalRoot)) {
           e.preventDefault();
           handleRetry();
           return;
@@ -25335,7 +25335,7 @@ export function App({
     };
     window.addEventListener('keydown', onGlobalShortcut, true);
     return () => window.removeEventListener('keydown', onGlobalShortcut, true);
-  }, [interactionBlocked, handleClearScreen, handleRetry, store, t]);
+  }, [interactionBlocked, handleClearScreen, handleRetry, portalRoot]);
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
