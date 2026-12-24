@@ -36,10 +36,6 @@ import type { Config } from '../config/config.js';
 import { parsePriorityField, validateConfig } from './skill-load.js';
 import { validateSymlinkTarget } from './symlinkScope.js';
 import {
-  getTurnSkillActivation,
-  getTurnSkillSnapshot,
-} from './turn-skill-snapshot.js';
-import {
   SkillActivationRegistry,
   splitConditionalSkills,
 } from './skill-activation.js';
@@ -468,14 +464,6 @@ export class SkillManager {
     debugLogger.debug(
       `Loading skill for runtime: ${name}${level ? ` at level: ${level}` : ''}`,
     );
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const pinned = snapshot.skills.find((skill) => skill.name === name);
-      if (pinned) return !level || pinned.level === level ? pinned : null;
-      return !level || level === 'bundled'
-        ? this.loadSkill(name, 'bundled')
-        : null;
-    }
     const skill = await this.loadSkill(name, level);
     if (!skill) {
       debugLogger.debug(`Skill not found for runtime: ${name}`);
@@ -634,11 +622,7 @@ export class SkillManager {
    * their `paths:` globs. The bundled `/autofix-pr` skill is eligible only
    * while this session holds a watch.
    */
-  isSkillActive(
-    skill: SkillConfig,
-    liveOnly?: boolean,
-    callerConfig?: Config,
-  ): boolean {
+  isSkillActive(skill: SkillConfig, callerConfig?: Config): boolean {
     if (isBundledAutofixPr(skill)) {
       return this.hasAutofixPrWatch();
     }
@@ -649,11 +633,7 @@ export class SkillManager {
       return configWithCi.isAutofixCiSessionActive?.() === true;
     }
     if (!skill.paths || skill.paths.length === 0) return true;
-    const registry =
-      (!liveOnly &&
-        getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
-      this.activationRegistry;
-    return registry?.isActivated(skill.name) ?? false;
+    return this.activationRegistry?.isActivated(skill.name) ?? false;
   }
 
   /**
@@ -721,11 +701,7 @@ export class SkillManager {
   async matchAndActivateByPaths(
     filePaths: readonly string[],
   ): Promise<string[]> {
-    const turnRegistry = getTurnSkillActivation(
-      this.config.getProjectRoot(),
-      this,
-    );
-    const registry = turnRegistry ?? this.activationRegistry;
+    const registry = this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
@@ -733,7 +709,7 @@ export class SkillManager {
         newlyAcrossPaths.add(name);
       }
     }
-    if (!turnRegistry && newlyAcrossPaths.size > 0) {
+    if (newlyAcrossPaths.size > 0) {
       await this.notifyChangeListeners();
     }
     return Array.from(newlyAcrossPaths);
