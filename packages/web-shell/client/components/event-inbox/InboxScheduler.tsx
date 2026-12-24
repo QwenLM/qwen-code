@@ -30,14 +30,29 @@ import { useI18n } from '../../i18n';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { groupInboxCases } from './inbox-case-groups';
+import {
+  caseWakeKey,
+  clearCaseWake,
+  clearResolvedCaseWakes,
+  evaluateCaseWake,
+  isCaseAtLeastAsNew,
+  partitionSnoozedCases,
+  setCaseWake,
+  useCaseWakeMap,
+  type CaseWakeContext,
+} from './inbox-case-wake';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseProgress } from './InboxCaseProgress';
+import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
 import { InboxLearningPanel } from './InboxLearningPanel';
 import { InboxManageBar } from './InboxManageBar';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
 import { isNotFound } from './inbox-error-status';
-import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+import {
+  syncInboxDecisionCase,
+  type InboxDecisionSnapshot,
+} from './use-inbox-decision-snapshot';
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -139,12 +154,16 @@ export function InboxScheduler({
   decisions,
   start = 'decisions',
   attention,
+  wakeContext,
+  onRefreshSessions,
   onDetailOpenChange,
   closeDetailRef,
 }: {
   start?: Bucket;
   decisions?: InboxDecisionSnapshot;
   attention?: ReactNode;
+  wakeContext?: CaseWakeContext;
+  onRefreshSessions?: () => void;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -155,6 +174,7 @@ export function InboxScheduler({
 }) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.scheduler.${key}`);
+  const wakeMap = useCaseWakeMap();
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
@@ -234,30 +254,76 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
+  const onSnapshotView =
+    bucket === 'decisions' && filter === 'decisions' && page === undefined;
   const snapshotUnavailable =
-    bucket === 'decisions' &&
-    filter === 'decisions' &&
-    decisions !== undefined &&
-    !decisions.available &&
-    page === undefined;
-  const snapshotFailed = snapshotUnavailable && decisions?.reason === 'failed';
+    onSnapshotView && decisions !== undefined && !decisions.available;
+  const snapshotFailed = onSnapshotView && decisions?.reason === 'failed';
   const snapshotBlocked =
     snapshotUnavailable &&
     decisions?.reason !== undefined &&
     decisions.reason !== 'failed';
   const hasListResult = useSnapshotDecisions || page !== undefined;
-  const groups = useMemo(
-    () =>
-      groupInboxCases(
-        useSnapshotDecisions ? (decisions?.cases ?? []) : (page?.items ?? []),
-      ),
-    [decisions?.cases, page?.items, useSnapshotDecisions],
-  );
+  const wakeItem = useMemo(() => {
+    if (!item) return undefined;
+    let latest = item;
+    const consider = (candidate: DaemonInboxCase) => {
+      if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
+    };
+    if (decisions?.available) {
+      for (const candidate of decisions.cases) consider(candidate);
+    }
+    if (!useSnapshotDecisions) {
+      for (const candidate of page?.items ?? []) consider(candidate);
+    }
+    return latest;
+  }, [
+    decisions?.available,
+    decisions?.cases,
+    item,
+    page?.items,
+    useSnapshotDecisions,
+  ]);
+  const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
+    const raw = useSnapshotDecisions
+      ? (decisions?.cases ?? [])
+      : (page?.items ?? []);
+    if (bucket === 'decisions' && filter === 'decisions') {
+      const partitioned = partitionSnoozedCases(raw, wakeMap, wakeContext);
+      return {
+        groups: groupInboxCases(partitioned.active),
+        allGroups: groupInboxCases(raw),
+        snoozed: partitioned.snoozed,
+        resolvedWakes: partitioned.resolvedWakes,
+      };
+    }
+    const grouped = groupInboxCases(raw);
+    return {
+      groups: grouped,
+      allGroups: grouped,
+      snoozed: [],
+      resolvedWakes: [],
+    };
+  }, [
+    bucket,
+    decisions?.cases,
+    filter,
+    page?.items,
+    useSnapshotDecisions,
+    wakeContext,
+    wakeMap,
+  ]);
+
+  useEffect(() => {
+    if (resolvedWakes.length) {
+      clearResolvedCaseWakes(resolvedWakes);
+    }
+  }, [resolvedWakes]);
   const hasMore = !useSnapshotDecisions && Boolean(page?.nextCursor);
   const selectedGroup = useMemo(
     () =>
       item
-        ? groups.find((group) =>
+        ? allGroups.find((group) =>
             group.items.some(
               (member) =>
                 member.workspaceId === item.workspaceId &&
@@ -265,7 +331,23 @@ export function InboxScheduler({
             ),
           )
         : undefined,
-    [groups, item],
+    [allGroups, item],
+  );
+  const activeWakeEntry = useMemo(() => {
+    if (!wakeItem) return undefined;
+    const key = caseWakeKey(wakeItem.workspaceId, wakeItem.id);
+    const entry = Object.hasOwn(wakeMap, key) ? wakeMap[key] : undefined;
+    if (!entry) return undefined;
+    return evaluateCaseWake(wakeItem, entry, wakeContext).awake
+      ? undefined
+      : entry;
+  }, [wakeContext, wakeItem, wakeMap]);
+  const selectedSessionBusy = Boolean(
+    wakeItem?.sessionId &&
+      wakeContext?.getSessionStatus?.(
+        wakeItem.workspaceId,
+        wakeItem.sessionId,
+      ) === 'busy',
   );
 
   useEffect(() => {
@@ -365,6 +447,7 @@ export function InboxScheduler({
         if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
           const next = await client.getInboxCase(selected.id, signal);
           if (!signal.aborted && activeSelectionRef.current === selection) {
+            syncInboxDecisionCase(client, next.case);
             setStaleDetail(false);
             setDetail(next);
           }
@@ -516,6 +599,7 @@ export function InboxScheduler({
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
       if (!signal.aborted && activeSelectionRef.current === generation) {
+        syncInboxDecisionCase(client, selected.case);
         setStaleDetail(false);
         setDetail(selected);
       }
@@ -552,7 +636,7 @@ export function InboxScheduler({
 
   const caseList = (
     <div className="space-y-2">
-      {groups.length === 0 && hasListResult && (
+      {groups.length === 0 && hasListResult && !snapshotFailed && (
         <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
       )}
       {groups.length === 0 && snapshotFailed && (
@@ -637,6 +721,63 @@ export function InboxScheduler({
           {label('more')}
         </Button>
       )}
+      {snoozed.length > 0 && (
+        <details
+          className="rounded-md border p-2"
+          data-testid="event-inbox-snoozed-cases"
+        >
+          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+            {t('eventInbox.wake.snoozedSection')} · {snoozed.length}
+          </summary>
+          <div className="mt-2 space-y-2">
+            {snoozed.map(({ item: entry, entry: wakeEntry }) => {
+              const active =
+                item !== undefined &&
+                entry.workspaceId === item.workspaceId &&
+                entry.id === item.id;
+              return (
+                <div
+                  key={caseWakeKey(entry.workspaceId, entry.id)}
+                  className={`flex items-start justify-between gap-2 rounded-md border p-2 ${
+                    active ? 'border-primary bg-muted/60' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]"
+                    disabled={busy}
+                    onClick={() => openCase(entry.id)}
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                      <strong>{entry.title}</strong>
+                      {entry.workspaceId && (
+                        <span className="text-xs text-muted-foreground">
+                          · <bdi>{entry.workspaceId}</bdi>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {wakeEntry.condition.kind === 'until'
+                        ? t('eventInbox.wake.activeUntil')
+                        : wakeEntry.condition.kind === 'session_idle'
+                          ? t('eventInbox.wake.activeSessionIdle')
+                          : t('eventInbox.wake.activeCaseUpdated')}
+                    </p>
+                  </button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => clearCaseWake(entry.workspaceId, entry.id)}
+                  >
+                    {t('eventInbox.wake.wakeNow')}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
     </div>
   );
 
@@ -707,6 +848,15 @@ export function InboxScheduler({
           {label('unconfirmed')}
         </p>
       )}
+      <InboxCaseWakePicker
+        item={wakeItem ?? detail.case}
+        entry={activeWakeEntry}
+        sessionBusy={selectedSessionBusy}
+        onSet={(condition) => setCaseWake(wakeItem ?? detail.case, condition)}
+        onClear={() =>
+          clearCaseWake((wakeItem ?? detail.case).workspaceId, detail.case.id)
+        }
+      />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>
   ) : undefined;
@@ -820,6 +970,7 @@ export function InboxScheduler({
               variant="ghost"
               disabled={busy}
               onClick={() => {
+                onRefreshSessions?.();
                 setLearningRefreshToken((n) => n + 1);
                 decisions?.refresh();
                 void run((signal) => load(signal, filter, item));

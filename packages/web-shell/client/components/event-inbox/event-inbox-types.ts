@@ -47,7 +47,7 @@ export type EventInboxKind =
   | 'background_running'
   | 'session_idle_resident';
 
-export type EventInboxTab = 'inbox' | 'all' | 'snoozed' | 'resolved';
+export type EventInboxTab = 'inbox' | 'all' | 'resolved';
 
 export type EventInboxFilter =
   | 'all'
@@ -93,12 +93,6 @@ export interface ResolvedInboxItem {
   item: EventInboxItem;
   resolvedAt: number;
   reason: EventInboxResolutionReason;
-}
-
-export interface SnoozedInboxItem {
-  item: EventInboxItem;
-  snoozeUntil: number;
-  snoozedAt: number;
 }
 
 export interface EventInboxSideSessionHost {

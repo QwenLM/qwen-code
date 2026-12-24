@@ -19,9 +19,7 @@ import type {
   EventInboxSeverity,
   EventInboxTab,
   ResolvedInboxItem,
-  SnoozedInboxItem,
 } from './event-inbox-types';
-import { isEventSnoozed, type EventInboxSnoozeMap } from './event-inbox-snooze';
 
 export const EVENT_INBOX_FILTERS: readonly EventInboxFilter[] = [
   'all',
@@ -73,12 +71,10 @@ export interface EventInboxEngineState {
   previousCards: Record<string, PreviousCardSnapshot>;
   runningSinceByEntity: Record<string, number>;
   liveCompletedByEntity: Record<string, LiveCompletedRecord>;
-  /** All currently active events (including acked and snoozed ones before filtering). */
+  /** All currently active events (including acked ones before filtering). */
   rawActiveById: Record<string, EventInboxItem>;
-  /** Active events visible after fingerprint-aware ack and snooze filtering, sorted. */
+  /** Active events visible after fingerprint-aware ack filtering, sorted. */
   activeItems: EventInboxItem[];
-  /** Active events currently snoozed, sorted soonest wake time first. */
-  snoozedItems: SnoozedInboxItem[];
   /** Bounded history of auto-resolved and acknowledged events (newest first). */
   resolvedItems: ResolvedInboxItem[];
 }
@@ -113,7 +109,6 @@ export function createInitialEventInboxEngineState(): EventInboxEngineState {
     liveCompletedByEntity: {},
     rawActiveById: {},
     activeItems: [],
-    snoozedItems: [],
     resolvedItems: [],
   };
 }
@@ -296,94 +291,11 @@ export interface ReconcileEventInboxInput {
   cards: readonly SessionCard[];
   daemonIssues?: readonly DaemonStatusReportIssue[];
   ackMap: Readonly<EventInboxAckMap>;
-  snoozeMap?: Readonly<EventInboxSnoozeMap>;
   now: number;
   /** False while the initial session catalog fetch is still in flight. */
   cardsLoaded?: boolean;
   /** False while the initial daemon status summary has not arrived yet. */
   issuesLoaded?: boolean;
-}
-
-const EMPTY_SNOOZE_MAP: Readonly<EventInboxSnoozeMap> = {};
-
-function compareSnoozedInboxItems(
-  left: SnoozedInboxItem,
-  right: SnoozedInboxItem,
-): number {
-  if (left.snoozeUntil !== right.snoozeUntil) {
-    return left.snoozeUntil - right.snoozeUntil;
-  }
-  return compareEventInboxItems(left.item, right.item);
-}
-
-function projectEngineItems(
-  rawActiveById: Readonly<Record<string, EventInboxItem>>,
-  baseResolvedItems: readonly ResolvedInboxItem[],
-  ackMap: Readonly<EventInboxAckMap>,
-  snoozeMap: Readonly<EventInboxSnoozeMap>,
-  now: number,
-): Pick<
-  EventInboxEngineState,
-  'activeItems' | 'snoozedItems' | 'resolvedItems'
-> {
-  const byId = new Map<string, ResolvedInboxItem>();
-  const activeItems: EventInboxItem[] = [];
-  const snoozedItems: SnoozedInboxItem[] = [];
-
-  for (const item of Object.values(rawActiveById)) {
-    if (isEventAcked(item, ackMap)) {
-      byId.set(item.id, {
-        item,
-        reason: 'acked',
-        resolvedAt: ackMap[item.id].ackedAt,
-      });
-    } else if (isEventSnoozed(item.id, snoozeMap, now, item.fingerprint)) {
-      const entry = snoozeMap[item.id]!;
-      snoozedItems.push({
-        item,
-        snoozeUntil: entry.snoozeUntil,
-        snoozedAt: entry.snoozedAt,
-      });
-    } else {
-      activeItems.push(item);
-    }
-  }
-
-  for (const entry of baseResolvedItems) {
-    if (
-      !byId.has(entry.item.id) &&
-      !rawActiveById[entry.item.id] &&
-      (entry.reason === 'auto_resolved' || isEventAcked(entry.item, ackMap))
-    ) {
-      byId.set(entry.item.id, entry);
-    }
-  }
-
-  activeItems.sort(compareEventInboxItems);
-  snoozedItems.sort(compareSnoozedInboxItems);
-  const resolvedItems = [...byId.values()]
-    .sort((a, b) => b.resolvedAt - a.resolvedAt)
-    .slice(0, MAX_RESOLVED_EVENTS);
-
-  return { activeItems, snoozedItems, resolvedItems };
-}
-
-export function reprojectEventInboxState(
-  state: EventInboxEngineState,
-  ackMap: Readonly<EventInboxAckMap>,
-  snoozeMap: Readonly<EventInboxSnoozeMap>,
-  now: number,
-): EventInboxEngineState {
-  return {
-    ...state,
-    ...projectEngineItems(
-      state.rawActiveById,
-      state.resolvedItems,
-      ackMap,
-      snoozeMap,
-      now,
-    ),
-  };
 }
 
 export function reconcileEventInbox(
@@ -392,7 +304,6 @@ export function reconcileEventInbox(
     cards,
     daemonIssues = [],
     ackMap,
-    snoozeMap = EMPTY_SNOOZE_MAP,
     now,
     cardsLoaded = true,
     issuesLoaded = true,
@@ -722,13 +633,33 @@ export function reconcileEventInbox(
     }
   }
 
-  const projected = projectEngineItems(
-    nextRawActiveById,
-    [...newlyResolved, ...prev.resolvedItems],
-    ackMap,
-    snoozeMap,
-    now,
-  );
+  // Rehydrate live ignores after reload, using current cards rather than stale snapshots.
+  const byId = new Map<string, ResolvedInboxItem>();
+  for (const item of Object.values(nextRawActiveById)) {
+    if (isEventAcked(item, ackMap)) {
+      byId.set(item.id, {
+        item,
+        reason: 'acked',
+        resolvedAt: ackMap[item.id].ackedAt,
+      });
+    }
+  }
+  for (const entry of [...newlyResolved, ...prev.resolvedItems]) {
+    if (
+      !byId.has(entry.item.id) &&
+      !nextRawActiveById[entry.item.id] &&
+      (entry.reason === 'auto_resolved' || isEventAcked(entry.item, ackMap))
+    ) {
+      byId.set(entry.item.id, entry);
+    }
+  }
+  const resolvedItems = [...byId.values()]
+    .sort((a, b) => b.resolvedAt - a.resolvedAt)
+    .slice(0, MAX_RESOLVED_EVENTS);
+
+  const activeItems = Object.values(nextRawActiveById)
+    .filter((item) => !isEventAcked(item, ackMap))
+    .sort(compareEventInboxItems);
 
   return {
     cardsInitialized: prev.cardsInitialized || cardsLoaded || cards.length > 0,
@@ -738,7 +669,8 @@ export function reconcileEventInbox(
     runningSinceByEntity: nextRunningSince,
     liveCompletedByEntity: nextLiveCompleted,
     rawActiveById: nextRawActiveById,
-    ...projected,
+    activeItems,
+    resolvedItems,
   };
 }
 
@@ -770,9 +702,6 @@ export function applyAckToEngineState(
     nextState: {
       ...state,
       activeItems: state.activeItems.filter((item) => !ackedIds.has(item.id)),
-      snoozedItems: state.snoozedItems.filter(
-        ({ item }) => !ackedIds.has(item.id),
-      ),
       resolvedItems: [
         ...resolvedAdditions,
         ...state.resolvedItems.filter(({ item }) => !ackedIds.has(item.id)),
@@ -886,9 +815,6 @@ export function selectTabItems(
   if (tab === 'all') {
     return state.activeItems;
   }
-  if (tab === 'snoozed') {
-    return state.snoozedItems.map((entry) => entry.item);
-  }
   return state.resolvedItems.map((entry) => entry.item);
 }
 
@@ -902,7 +828,6 @@ export function countEventInboxTabs(
   return {
     inbox,
     all: state.activeItems.length,
-    snoozed: state.snoozedItems.length,
     resolved: state.resolvedItems.length,
   };
 }

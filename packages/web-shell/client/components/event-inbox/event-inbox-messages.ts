@@ -11,6 +11,7 @@ import { schedulerMessages } from './inbox-scheduler-messages.js';
 import { homeMessages } from './inbox-home-messages.js';
 import { decisionMessages } from './inbox-decision-messages.js';
 import { progressMessages } from './inbox-progress-messages.js';
+import { wakeMessages } from './inbox-wake-messages.js';
 
 type MessageEntry =
   | string
@@ -23,6 +24,7 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   ...homeMessages(0),
   ...decisionMessages(0),
   ...progressMessages(0),
+  ...wakeMessages(0),
   'eventInbox.watchOverdue': 'Watch check overdue',
   'eventInbox.watchReadOnly':
     'Read-only: refresh PR watches and check the owner session and workspace access.',
@@ -126,7 +128,6 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'State-transition triage queue with in-place session handling',
   'eventInbox.tab.inbox': 'Inbox',
   'eventInbox.tab.all': 'All activity',
-  'eventInbox.tab.snoozed': 'Snoozed',
   'eventInbox.tab.resolved': 'Resolved',
   'eventInbox.filter.all': 'All',
   'eventInbox.filter.blocking': 'Blocking',
@@ -192,33 +193,6 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.empty.resolvedTitle': 'No resolved events yet',
   'eventInbox.empty.resolvedDescription':
     'Handled approvals, cleared errors, and acknowledged items appear here.',
-  'eventInbox.empty.snoozedTitle': 'No snoozed events',
-  'eventInbox.empty.snoozedDescription':
-    'Snoozed events stay out of your inbox until their reminder time arrives.',
-  'eventInbox.snooze.action': 'Snooze',
-  'eventInbox.snooze.change': 'Change reminder',
-  'eventInbox.snooze.unsnooze': 'Wake now',
-  'eventInbox.snooze.preset.in_1_hour': 'In 1 hour',
-  'eventInbox.snooze.preset.later_today': 'Later today',
-  'eventInbox.snooze.preset.tomorrow_morning': 'Tomorrow 9:00',
-  'eventInbox.snooze.preset.next_monday': 'Next Monday 9:00',
-  'eventInbox.snooze.custom': 'Custom date & time…',
-  'eventInbox.snooze.customLabel': 'Remind at',
-  'eventInbox.snooze.apply': 'Set reminder',
-  'eventInbox.snooze.errorPast': 'Choose a future date and time.',
-  'eventInbox.snooze.errorTooFar': 'Choose a time within the next year.',
-  'eventInbox.snooze.errorInvalid': 'Enter a valid date and time.',
-  'eventInbox.snooze.until': (v) => `Until ${v?.['time'] ?? ''}`,
-  'eventInbox.snooze.remainingSoon': '<1m left',
-  'eventInbox.snooze.remainingMinutes': (v) => `${v?.['count'] ?? 1}m left`,
-  'eventInbox.snooze.remainingHours': (v) => `${v?.['count'] ?? 1}h left`,
-  'eventInbox.snooze.remainingDays': (v) => `${v?.['count'] ?? 1}d left`,
-  'eventInbox.undoToast.ackedSingle': 'Marked done',
-  'eventInbox.undoToast.ackedBatch': (v) => `Marked ${v?.['count'] ?? 0} done`,
-  'eventInbox.undoToast.snoozed': (v) => `Snoozed until ${v?.['time'] ?? ''}`,
-  'eventInbox.undoToast.unsnoozed': 'Moved back to inbox',
-  'eventInbox.undoToast.undoHint': 'Undo (Z)',
-  'eventInbox.undoToast.dismiss': 'Dismiss notice',
   'eventInbox.side.placeholderTitle': 'Select an event to handle in place',
   'eventInbox.side.placeholderDescription':
     'Click any event card on the left to inspect and act on the session here without leaving the inbox.',
@@ -250,6 +224,10 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'Realtime voice sessions open in the main voice workspace.',
   'eventInbox.side.removedWorktreeUnsupported':
     'This session’s worktree was removed on disk.',
+  'eventInbox.undoToast.ackedSingle': 'Marked done',
+  'eventInbox.undoToast.ackedBatch': (v) => `Marked ${v?.['count'] ?? 0} done`,
+  'eventInbox.undoToast.undoHint': 'Undo (Z)',
+  'eventInbox.undoToast.dismiss': 'Dismiss notice',
 };
 export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   ...inboxSettingsMessages.ja,
@@ -258,6 +236,7 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   ...homeMessages(5),
   ...decisionMessages(5),
   ...progressMessages(5),
+  ...wakeMessages(5),
   'eventInbox.watchOverdue': '監視チェックが期限超過',
   'eventInbox.watchReadOnly':
     '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',
@@ -463,34 +442,9 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
     'Realtime 音声セッションはメインの音声ワークスペースで開きます。',
   'eventInbox.side.removedWorktreeUnsupported':
     'このセッションのワークツリーはディスク上から削除されました。',
-  'eventInbox.empty.snoozedTitle': 'スヌーズ中のイベントはありません',
-  'eventInbox.empty.snoozedDescription':
-    'スヌーズしたイベントはリマインダー時刻が来るまで受信トレイから隠れ、その後自動的に戻ります。',
-  'eventInbox.tab.snoozed': 'スヌーズ中',
-  'eventInbox.snooze.action': 'スヌーズ',
-  'eventInbox.snooze.apply': 'リマインダーを設定',
-  'eventInbox.snooze.change': 'リマインダーを変更',
-  'eventInbox.snooze.unsnooze': '今すぐ再表示',
-  'eventInbox.snooze.until': (v) => `再表示: ${v?.['time'] ?? ''}`,
-  'eventInbox.snooze.custom': '日時を指定…',
-  'eventInbox.snooze.customLabel': 'リマインダー日時',
-  'eventInbox.snooze.preset.in_1_hour': '1 時間後',
-  'eventInbox.snooze.preset.later_today': '今日の後半',
-  'eventInbox.snooze.preset.tomorrow_morning': '明日 9:00',
-  'eventInbox.snooze.preset.next_monday': '次の月曜日 9:00',
-  'eventInbox.snooze.remainingSoon': '残り 1 分未満',
-  'eventInbox.snooze.remainingMinutes': (v) => `残り ${v?.['count'] ?? 1} 分`,
-  'eventInbox.snooze.remainingHours': (v) => `残り ${v?.['count'] ?? 1} 時間`,
-  'eventInbox.snooze.remainingDays': (v) => `残り ${v?.['count'] ?? 1} 日`,
-  'eventInbox.snooze.errorPast': '現在より先の日時を選択してください。',
-  'eventInbox.snooze.errorTooFar': '1 年以内の日時を選択してください。',
-  'eventInbox.snooze.errorInvalid': '有効な日時を入力してください。',
   'eventInbox.undoToast.ackedSingle': '完了としてマークしました',
   'eventInbox.undoToast.ackedBatch': (v) =>
     `${v?.['count'] ?? 0} 件を完了としてマークしました`,
-  'eventInbox.undoToast.snoozed': (v) =>
-    `${v?.['time'] ?? ''} までスヌーズしました`,
-  'eventInbox.undoToast.unsnoozed': '受信トレイに戻しました',
   'eventInbox.undoToast.undoHint': '元に戻す (Z)',
   'eventInbox.undoToast.dismiss': '通知を閉じる',
 };
@@ -502,6 +456,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   ...homeMessages(1),
   ...decisionMessages(1),
   ...progressMessages(1),
+  ...wakeMessages(1),
   'eventInbox.watchOverdue': '看守检查已逾期',
   'eventInbox.watchReadOnly':
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
@@ -599,7 +554,6 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.subtitle': '按状态跃迁聚合的待办队列，右侧直接处理会话',
   'eventInbox.tab.inbox': '待处理',
   'eventInbox.tab.all': '全部动态',
-  'eventInbox.tab.snoozed': '已延后',
   'eventInbox.tab.resolved': '已处理',
   'eventInbox.filter.all': '全部',
   'eventInbox.filter.blocking': '阻塞待拍板',
@@ -665,34 +619,6 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.empty.resolvedTitle': '暂无已处理事件',
   'eventInbox.empty.resolvedDescription':
     '自动消解的审批/报错和手工确认的条目会记录在这里。',
-  'eventInbox.empty.snoozedTitle': '暂无已延后事件',
-  'eventInbox.empty.snoozedDescription':
-    '已延后的事件会在提醒时间到达前暂时隐藏，到点后自动回到待处理列表。',
-  'eventInbox.snooze.action': '稍后提醒',
-  'eventInbox.snooze.change': '调整提醒时间',
-  'eventInbox.snooze.unsnooze': '立即唤醒',
-  'eventInbox.snooze.preset.in_1_hour': '1 小时后',
-  'eventInbox.snooze.preset.later_today': '今天稍晚',
-  'eventInbox.snooze.preset.tomorrow_morning': '明早 9:00',
-  'eventInbox.snooze.preset.next_monday': '下周一 9:00',
-  'eventInbox.snooze.custom': '自定义日期时间…',
-  'eventInbox.snooze.customLabel': '提醒时间',
-  'eventInbox.snooze.apply': '确定延后',
-  'eventInbox.snooze.errorPast': '请选择晚于当前的时间。',
-  'eventInbox.snooze.errorTooFar': '请选择一年以内的时间。',
-  'eventInbox.snooze.errorInvalid': '请输入有效的日期和时间。',
-  'eventInbox.snooze.until': (v) => `延后至 ${v?.['time'] ?? ''}`,
-  'eventInbox.snooze.remainingSoon': '不到 1 分钟',
-  'eventInbox.snooze.remainingMinutes': (v) => `剩余 ${v?.['count'] ?? 1} 分钟`,
-  'eventInbox.snooze.remainingHours': (v) => `剩余 ${v?.['count'] ?? 1} 小时`,
-  'eventInbox.snooze.remainingDays': (v) => `剩余 ${v?.['count'] ?? 1} 天`,
-  'eventInbox.undoToast.ackedSingle': '已标记处理',
-  'eventInbox.undoToast.ackedBatch': (v) =>
-    `已标记处理 ${v?.['count'] ?? 0} 项`,
-  'eventInbox.undoToast.snoozed': (v) => `已延后至 ${v?.['time'] ?? ''}`,
-  'eventInbox.undoToast.unsnoozed': '已唤醒并放回待处理',
-  'eventInbox.undoToast.undoHint': '撤销 (Z)',
-  'eventInbox.undoToast.dismiss': '关闭提示',
   'eventInbox.side.placeholderTitle': '选择左侧事件即可在右侧直接处理',
   'eventInbox.side.placeholderDescription':
     '点击左侧任意事件卡，无需跳出收件箱即可直接在右侧审批、对话、停止或归档。',
@@ -724,6 +650,11 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
     '实时语音会话需要在主窗口语音界面中打开。',
   'eventInbox.side.removedWorktreeUnsupported':
     '该会话对应的 worktree 已从磁盘移除。',
+  'eventInbox.undoToast.ackedSingle': '已标记处理',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `已标记处理 ${v?.['count'] ?? 0} 项`,
+  'eventInbox.undoToast.undoHint': '撤销 (Z)',
+  'eventInbox.undoToast.dismiss': '关闭提示',
 };
 
 export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -733,6 +664,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   ...homeMessages(2),
   ...decisionMessages(2),
   ...progressMessages(2),
+  ...wakeMessages(2),
   'eventInbox.watchOverdue': '監看檢查已逾期',
   'eventInbox.watchReadOnly':
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
@@ -831,7 +763,6 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.subtitle': '依狀態變化彙整的待辦佇列，右側直接處理工作階段',
   'eventInbox.tab.inbox': '待處理',
   'eventInbox.tab.all': '全部動態',
-  'eventInbox.tab.snoozed': '已延後',
   'eventInbox.tab.resolved': '已處理',
   'eventInbox.filter.all': '全部',
   'eventInbox.filter.blocking': '阻塞待確認',
@@ -897,34 +828,6 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.empty.resolvedTitle': '尚無已處理事件',
   'eventInbox.empty.resolvedDescription':
     '自動解除的核准與錯誤以及手動確認的項目都會記錄在此處。',
-  'eventInbox.empty.snoozedTitle': '尚無已延後事件',
-  'eventInbox.empty.snoozedDescription':
-    '已延後的事件會在提醒時間到達前暫時隱藏，到時自動回到待處理清單。',
-  'eventInbox.snooze.action': '稍後提醒',
-  'eventInbox.snooze.change': '調整提醒時間',
-  'eventInbox.snooze.unsnooze': '立即喚醒',
-  'eventInbox.snooze.preset.in_1_hour': '1 小時後',
-  'eventInbox.snooze.preset.later_today': '今天稍晚',
-  'eventInbox.snooze.preset.tomorrow_morning': '明早 9:00',
-  'eventInbox.snooze.preset.next_monday': '下週一 9:00',
-  'eventInbox.snooze.custom': '自訂日期時間…',
-  'eventInbox.snooze.customLabel': '提醒時間',
-  'eventInbox.snooze.apply': '確定延後',
-  'eventInbox.snooze.errorPast': '請選擇晚於目前的時間。',
-  'eventInbox.snooze.errorTooFar': '請選擇一年以內的時間。',
-  'eventInbox.snooze.errorInvalid': '請輸入有效的日期與時間。',
-  'eventInbox.snooze.until': (v) => `延後至 ${v?.['time'] ?? ''}`,
-  'eventInbox.snooze.remainingSoon': '不到 1 分鐘',
-  'eventInbox.snooze.remainingMinutes': (v) => `剩餘 ${v?.['count'] ?? 1} 分鐘`,
-  'eventInbox.snooze.remainingHours': (v) => `剩餘 ${v?.['count'] ?? 1} 小時`,
-  'eventInbox.snooze.remainingDays': (v) => `剩餘 ${v?.['count'] ?? 1} 天`,
-  'eventInbox.undoToast.ackedSingle': '已標記處理',
-  'eventInbox.undoToast.ackedBatch': (v) =>
-    `已標記處理 ${v?.['count'] ?? 0} 項`,
-  'eventInbox.undoToast.snoozed': (v) => `已延後至 ${v?.['time'] ?? ''}`,
-  'eventInbox.undoToast.unsnoozed': '已喚醒並放回待處理',
-  'eventInbox.undoToast.undoHint': '復原 (Z)',
-  'eventInbox.undoToast.dismiss': '關閉提示',
   'eventInbox.side.placeholderTitle': '點選左側事件即可於右側直接處理',
   'eventInbox.side.placeholderDescription':
     '點擊左側任意事件卡片，無須離開收件匣即可在右側核准、對話、停止或封存。',
@@ -956,6 +859,11 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '即時語音工作階段需於主視窗語音介面開啟。',
   'eventInbox.side.removedWorktreeUnsupported':
     '此工作階段的 worktree 已從磁碟移除。',
+  'eventInbox.undoToast.ackedSingle': '已標記處理',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `已標記處理 ${v?.['count'] ?? 0} 項`,
+  'eventInbox.undoToast.undoHint': '復原 (Z)',
+  'eventInbox.undoToast.dismiss': '關閉提示',
 };
 
 export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -965,6 +873,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   ...homeMessages(3),
   ...decisionMessages(3),
   ...progressMessages(3),
+  ...wakeMessages(3),
   'eventInbox.watchOverdue': 'Проверка PR просрочена',
   'eventInbox.watchReadOnly':
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
@@ -1069,7 +978,6 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Очередь переходов состояний с обработкой сессии справа',
   'eventInbox.tab.inbox': 'Входящие',
   'eventInbox.tab.all': 'Вся активность',
-  'eventInbox.tab.snoozed': 'Отложенные',
   'eventInbox.tab.resolved': 'Обработанные',
   'eventInbox.filter.all': 'Все',
   'eventInbox.filter.blocking': 'Блокирующие',
@@ -1139,35 +1047,6 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.empty.resolvedTitle': 'Обработанных событий пока нет',
   'eventInbox.empty.resolvedDescription':
     'Закрытые подтверждения, устранённые ошибки и отмеченные события будут показаны здесь.',
-  'eventInbox.empty.snoozedTitle': 'Нет отложенных событий',
-  'eventInbox.empty.snoozedDescription':
-    'Отложенные события скрыты из входящих и вернутся автоматически в заданное время.',
-  'eventInbox.snooze.action': 'Отложить',
-  'eventInbox.snooze.change': 'Изменить время',
-  'eventInbox.snooze.unsnooze': 'Вернуть сейчас',
-  'eventInbox.snooze.preset.in_1_hour': 'Через 1 час',
-  'eventInbox.snooze.preset.later_today': 'Позже сегодня',
-  'eventInbox.snooze.preset.tomorrow_morning': 'Завтра в 9:00',
-  'eventInbox.snooze.preset.next_monday': 'В след. понедельник в 9:00',
-  'eventInbox.snooze.custom': 'Выбрать дату и время…',
-  'eventInbox.snooze.customLabel': 'Напомнить в',
-  'eventInbox.snooze.apply': 'Установить',
-  'eventInbox.snooze.errorPast': 'Выберите дату и время в будущем.',
-  'eventInbox.snooze.errorTooFar': 'Выберите время в пределах ближайшего года.',
-  'eventInbox.snooze.errorInvalid': 'Введите корректные дату и время.',
-  'eventInbox.snooze.until': (v) => `До ${v?.['time'] ?? ''}`,
-  'eventInbox.snooze.remainingSoon': 'менее 1 мин',
-  'eventInbox.snooze.remainingMinutes': (v) =>
-    `осталось ${v?.['count'] ?? 1} мин`,
-  'eventInbox.snooze.remainingHours': (v) => `осталось ${v?.['count'] ?? 1} ч`,
-  'eventInbox.snooze.remainingDays': (v) => `осталось ${v?.['count'] ?? 1} дн.`,
-  'eventInbox.undoToast.ackedSingle': 'Отмечено выполненным',
-  'eventInbox.undoToast.ackedBatch': (v) =>
-    `Отмечено выполненными: ${v?.['count'] ?? 0}`,
-  'eventInbox.undoToast.snoozed': (v) => `Отложено до ${v?.['time'] ?? ''}`,
-  'eventInbox.undoToast.unsnoozed': 'Возвращено во входящие',
-  'eventInbox.undoToast.undoHint': 'Отменить (Z)',
-  'eventInbox.undoToast.dismiss': 'Закрыть уведомление',
   'eventInbox.side.placeholderTitle': 'Выберите событие для обработки справа',
   'eventInbox.side.placeholderDescription':
     'Нажмите на карточку события слева, чтобы сразу работать с сессией справа, не покидая очередь.',
@@ -1201,6 +1080,11 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Голосовые сессии в реальном времени открываются в основном окне.',
   'eventInbox.side.removedWorktreeUnsupported':
     'Рабочее дерево этой сессии удалено с диска.',
+  'eventInbox.undoToast.ackedSingle': 'Отмечено выполненным',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `Отмечено выполненными: ${v?.['count'] ?? 0}`,
+  'eventInbox.undoToast.undoHint': 'Отменить (Z)',
+  'eventInbox.undoToast.dismiss': 'Закрыть уведомление',
 };
 
 export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -1210,6 +1094,7 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   ...homeMessages(4),
   ...decisionMessages(4),
   ...progressMessages(4),
+  ...wakeMessages(4),
   'eventInbox.watchOverdue': 'تأخر فحص المراقبة',
   'eventInbox.watchReadOnly':
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
@@ -1323,7 +1208,6 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'قائمة فرز لتغيّرات الحالة مع معالجة الجلسة مباشرة في اللوحة الجانبية',
   'eventInbox.tab.inbox': 'الوارد',
   'eventInbox.tab.all': 'كل النشاط',
-  'eventInbox.tab.snoozed': 'المؤجَّلة',
   'eventInbox.tab.resolved': 'المُعالَجة',
   'eventInbox.filter.all': 'الكل',
   'eventInbox.filter.blocking': 'حرج',
@@ -1391,34 +1275,6 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.empty.resolvedTitle': 'لا توجد أحداث مُعالَجة بعد',
   'eventInbox.empty.resolvedDescription':
     'ستظهر هنا الموافقات والأخطاء المحلولة والعناصر المُنجَزة.',
-  'eventInbox.empty.snoozedTitle': 'لا توجد أحداث مؤجَّلة',
-  'eventInbox.empty.snoozedDescription':
-    'تبقى الأحداث المؤجَّلة مخفية من الوارد حتى يحين وقت تذكيرها فتعود تلقائياً.',
-  'eventInbox.snooze.action': 'تأجيل',
-  'eventInbox.snooze.change': 'تغيير وقت التذكير',
-  'eventInbox.snooze.unsnooze': 'إيقاظ الآن',
-  'eventInbox.snooze.preset.in_1_hour': 'بعد ساعة',
-  'eventInbox.snooze.preset.later_today': 'لاحقاً اليوم',
-  'eventInbox.snooze.preset.tomorrow_morning': 'غداً 9:00',
-  'eventInbox.snooze.preset.next_monday': 'الاثنين القادم 9:00',
-  'eventInbox.snooze.custom': 'تاريخ ووقت مخصص…',
-  'eventInbox.snooze.customLabel': 'التذكير في',
-  'eventInbox.snooze.apply': 'تأكيد التأجيل',
-  'eventInbox.snooze.errorPast': 'اختر تاريخاً ووقتاً في المستقبل.',
-  'eventInbox.snooze.errorTooFar': 'اختر وقتاً خلال العام القادم.',
-  'eventInbox.snooze.errorInvalid': 'أدخل تاريخاً ووقتاً صالحين.',
-  'eventInbox.snooze.until': (v) => `حتى ${v?.['time'] ?? ''}`,
-  'eventInbox.snooze.remainingSoon': 'أقل من دقيقة',
-  'eventInbox.snooze.remainingMinutes': (v) => `المتبقي ${v?.['count'] ?? 1} د`,
-  'eventInbox.snooze.remainingHours': (v) => `المتبقي ${v?.['count'] ?? 1} س`,
-  'eventInbox.snooze.remainingDays': (v) => `المتبقي ${v?.['count'] ?? 1} يوم`,
-  'eventInbox.undoToast.ackedSingle': 'تم تحديده كمُنجَز',
-  'eventInbox.undoToast.ackedBatch': (v) =>
-    `تم إنجاز ${v?.['count'] ?? 0} عناصر`,
-  'eventInbox.undoToast.snoozed': (v) => `تم التأجيل حتى ${v?.['time'] ?? ''}`,
-  'eventInbox.undoToast.unsnoozed': 'تمت الإعادة إلى الوارد',
-  'eventInbox.undoToast.undoHint': 'تراجع (Z)',
-  'eventInbox.undoToast.dismiss': 'إغلاق التنبيه',
   'eventInbox.side.placeholderTitle': 'اختر حدثاً لمعالجته مباشرة هنا',
   'eventInbox.side.placeholderDescription':
     'اضغط على أي بطاقة حدث لمعاينة الجلسة والتفاعل معها دون مغادرة صندوق الأحداث.',
@@ -1450,4 +1306,9 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'تُفتح جلسات الصوت الفوري في نافذة الصوت الرئيسية.',
   'eventInbox.side.removedWorktreeUnsupported':
     'تمت إزالة شجرة العمل لهذه الجلسة من القرص.',
+  'eventInbox.undoToast.ackedSingle': 'تم تحديده كمُنجَز',
+  'eventInbox.undoToast.ackedBatch': (v) =>
+    `تم إنجاز ${v?.['count'] ?? 0} عناصر`,
+  'eventInbox.undoToast.undoHint': 'تراجع (Z)',
+  'eventInbox.undoToast.dismiss': 'إغلاق التنبيه',
 };
