@@ -5,7 +5,90 @@
  */
 
 import type { Config, ReasoningEffort } from '@qwen-code/qwen-code-core';
+import {
+  getGenericEffortOverride,
+  hasNestedReasoningOverride,
+  resolveReasoningForModel,
+} from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import {
+  getReasoningForDisplay,
+  getReasoningEffortsForConfig,
+} from '../../acp-integration/model-configuration.js';
 import { t } from '../../i18n/index.js';
+
+export function getEffortDisplay(config: Config): {
+  currentEffort?: ReasoningEffort;
+  effortNote?: string;
+  pinned?: boolean;
+} {
+  const generation = config.getContentGeneratorConfig?.();
+  const requested = config.getReasoningEffort?.();
+  const displayed = generation && getReasoningForDisplay(config, generation);
+  const raw =
+    generation &&
+    getGenericEffortOverride(
+      generation,
+      resolveReasoningForModel(config, generation),
+    );
+  const pinned =
+    raw !== undefined && !!generation && hasNestedReasoningOverride(generation);
+  if (displayed === false) {
+    return { effortNote: t('Thinking is off.'), pinned };
+  }
+  const tiers = getReasoningEffortsForConfig(config);
+  const effective = generation ? displayed?.effort : requested;
+  const currentEffort =
+    effective && tiers.includes(effective) ? effective : undefined;
+  if (raw !== undefined) {
+    if (currentEffort)
+      return {
+        currentEffort,
+        pinned,
+        effortNote: t('Current reasoning effort: {{current}}', {
+          current: currentEffort,
+        }),
+      };
+    return {
+      pinned,
+      effortNote:
+        raw === 'custom'
+          ? t('The request uses a custom reasoning override.')
+          : t(
+              'The request uses {{effort}}, which is outside the declared tiers.',
+              { effort: raw },
+            ),
+    };
+  }
+  if (requested && !tiers.includes(requested)) {
+    return {
+      currentEffort,
+      effortNote: currentEffort
+        ? t('{{effort}} is not available for this model — using {{current}}.', {
+            effort: requested,
+            current: currentEffort,
+          })
+        : t(
+            '{{effort}} is not available for this model — using the model/provider default.',
+            { effort: requested },
+          ),
+    };
+  }
+  if (
+    !requested &&
+    currentEffort &&
+    ![generation?.extra_body, generation?.samplingParams].some(
+      (source) => source?.['reasoning'] || source?.['reasoning_effort'],
+    )
+  ) {
+    return {
+      currentEffort,
+      effortNote: t('Using the model default ({{effort}}).', {
+        effort: currentEffort,
+      }),
+    };
+  }
+  return { currentEffort };
+}
 
 export function formatEffortChangeMessage(
   config: Config,
