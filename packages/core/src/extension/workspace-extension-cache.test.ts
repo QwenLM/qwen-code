@@ -710,7 +710,13 @@ describe('workspace extension cache review regressions', () => {
       JSON.stringify({
         $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
         mcpServers: {
-          demo: { type: 'stdio', command: './releases/current/run' },
+          demo: {
+            type: 'stdio',
+            command: './releases/current/run',
+            args: null,
+            env: null,
+            cwd: null,
+          },
         },
       }),
     );
@@ -761,6 +767,67 @@ describe('workspace extension cache review regressions', () => {
     const fresh = manager();
     await fresh.refreshCache();
     expect(firstHook(fresh)).toBeDefined();
+  });
+
+  it('caches stdio MCP servers with explicit null args, env, and cwd', async () => {
+    const pluginRoot = writePortablePlugin('mcp-null-defaults', 'v1');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'mcp.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/mcp.schema.json',
+        mcpServers: {
+          demo: {
+            type: 'stdio',
+            command: 'node',
+            args: null,
+            env: null,
+            cwd: null,
+          },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.getLoadedExtensions()[0]?.mcpServers?.['demo']).toBeDefined();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+    const warm = manager();
+    expect(warm.hydrateFromCacheSnapshot(snapshot!)).toBe(true);
+    expect(warm.getLoadedExtensions()[0]?.mcpServers?.['demo']).toBeDefined();
+  });
+
+  it('rejects a snapshot when a valid portable hook becomes escaping via a hard-linked retarget', async () => {
+    const pluginRoot = writePortablePlugin('hook-valid-to-escape', 'v1');
+    const outside = path.join(root, 'outside-bin');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'run'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    });
+    const releases = path.join(pluginRoot, 'releases');
+    fs.mkdirSync(path.join(releases, 'v1'), { recursive: true });
+    fs.linkSync(path.join(outside, 'run'), path.join(releases, 'v1', 'run'));
+    fs.symlinkSync('v1', path.join(releases, 'current'), 'dir');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: {
+          SessionStart: [{ command: './releases/current/run', args: ['v1'] }],
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(firstHook(cold)).toBeDefined();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    fs.unlinkSync(path.join(releases, 'current'));
+    fs.symlinkSync(outside, path.join(releases, 'current'), 'dir');
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+    const fresh = manager();
+    await fresh.refreshCache();
+    expect(firstHook(fresh)).toBeUndefined();
   });
 
   it('caches snapshots for permanently non-normalizable absolute hook commands', async () => {

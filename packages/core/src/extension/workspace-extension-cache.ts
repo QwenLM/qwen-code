@@ -595,6 +595,7 @@ function portableMcpResolutionMatches(
     const rawArgs = (rawDeclaration as { args?: unknown }).args;
     if (
       rawArgs !== undefined &&
+      rawArgs !== null &&
       (!Array.isArray(rawArgs) ||
         rawArgs.some((arg) => typeof arg !== 'string'))
     ) {
@@ -603,8 +604,8 @@ function portableMcpResolutionMatches(
     const rawEnv = (rawDeclaration as { env?: unknown }).env;
     if (
       rawEnv !== undefined &&
-      (rawEnv === null ||
-        typeof rawEnv !== 'object' ||
+      rawEnv !== null &&
+      (typeof rawEnv !== 'object' ||
         Array.isArray(rawEnv) ||
         Object.values(rawEnv as Record<string, unknown>).some(
           (value) => typeof value !== 'string',
@@ -612,7 +613,7 @@ function portableMcpResolutionMatches(
     ) {
       continue;
     }
-    if (cwd !== undefined && typeof cwd !== 'string') continue;
+    if (cwd !== undefined && cwd !== null && typeof cwd !== 'string') continue;
     let resolvedCommand: string;
     try {
       resolvedCommand = normalizeCommand(command, rootReal);
@@ -1163,7 +1164,8 @@ export function hydrateExtensionManagerFromCacheSnapshot(
         extension.path,
         extension.config.mcpServers,
       ) ||
-        !portablePluginDataMatches(extension, target.storeDir))
+        !portablePluginDataMatches(extension, target.storeDir) ||
+        !watchPortableHookExecutables(extension.path, new Map()))
     ) {
       return false;
     }
