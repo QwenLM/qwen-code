@@ -643,6 +643,8 @@ export class McpClient {
   private transport: Transport | undefined;
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
   private isDisconnecting = false;
+  private statusMuted = false;
+  private transportStatusListener?: (status: MCPServerStatus) => void;
   /**
    * captures the most recent error
    * delivered to the SDK Client's `onerror` callback. The pool entry's
@@ -786,7 +788,19 @@ export class McpClient {
     // decorate a fresh configuration error with an old crash's stderr tail.
     let attemptTransport: Transport | undefined;
     try {
-      attemptTransport = await this.createTransport();
+      const created = await this.createTransport();
+      // Creating a transport can take time (an OAuth token refresh). A
+      // disconnect in that window found no transport to close, so the
+      // transport must not be started now: nobody would close it later.
+      if (this.isDisconnecting || attempt !== this.connectAttempts) {
+        try {
+          await created.close();
+        } catch {
+          /* best effort */
+        }
+        throw new Error('Connection closed');
+      }
+      attemptTransport = created;
       this.transport = attemptTransport;
 
       this.client.onerror = (error) => {
@@ -982,6 +996,13 @@ export class McpClient {
         discoveryStartedAt: opts?.discoveryStartedAt,
       },
     );
+    // The owner disconnected this client while it was listing: what the
+    // session holds for this server name is no longer this client's to set.
+    if (this.isDisconnecting) {
+      throw new Error(
+        `MCP server '${this.serverName}' was disconnected during discovery.`,
+      );
+    }
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
     }
@@ -1300,7 +1321,28 @@ export class McpClient {
    * name, which an agent definition can shadow.
    */
   private get publishesMcpStatus(): boolean {
-    return !this.toolRegistry.mcpStatusIsolated;
+    return !this.statusMuted && !this.toolRegistry.mcpStatusIsolated;
+  }
+
+  /**
+   * Stop, or resume, publishing into the process-global status map. Used by
+   * an owner whose client is not in use: what the map says about the server
+   * name is for the connections in use to decide.
+   */
+  muteStatus(muted: boolean): void {
+    this.statusMuted = muted;
+  }
+
+  /** Observe this client's transport status even when its shared status is muted. */
+  onTransportStatusChange(
+    listener: (status: MCPServerStatus) => void,
+  ): () => void {
+    this.transportStatusListener = listener;
+    return () => {
+      if (this.transportStatusListener === listener) {
+        this.transportStatusListener = undefined;
+      }
+    };
   }
 
   private updateStatus(status: MCPServerStatus): void {
@@ -1310,10 +1352,11 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting || !this.publishesMcpStatus) {
-      return;
+    if (this.isDisconnecting) return;
+    this.transportStatusListener?.(status);
+    if (this.publishesMcpStatus) {
+      updateMCPServerStatus(this.serverName, status);
     }
-    updateMCPServerStatus(this.serverName, status);
   }
 
   /**
