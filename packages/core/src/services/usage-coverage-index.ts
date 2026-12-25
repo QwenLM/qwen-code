@@ -234,42 +234,6 @@ function foldProjectedRecord(
   return { addedKey, windowDelta: 1 - removed };
 }
 
-function mergeCoverageDelta(
-  target: CoverageBySession,
-  delta: CoverageBySession,
-): { addedKeys: number; windowDelta: number } {
-  let addedKeys = 0;
-  let windowDelta = 0;
-  for (const [sessionId, deltaProjects] of delta) {
-    for (const [project, deltaEntry] of deltaProjects) {
-      if (deltaEntry.legacy) {
-        const folded = foldProjectedRecord(target, {
-          sessionId,
-          project,
-          legacy: true,
-          startTime: 0,
-          timestamp: 0,
-        });
-        addedKeys += folded.addedKey;
-        windowDelta += folded.windowDelta;
-      } else {
-        for (const w of deltaEntry.windows) {
-          const folded = foldProjectedRecord(target, {
-            sessionId,
-            project,
-            legacy: false,
-            startTime: w.startTime,
-            timestamp: w.timestamp,
-          });
-          addedKeys += folded.addedKey;
-          windowDelta += folded.windowDelta;
-        }
-      }
-    }
-  }
-  return { addedKeys, windowDelta };
-}
-
 function isCoveredByIndex(
   entry: Pick<
     CoverageIndexCacheEntry,
@@ -513,15 +477,19 @@ function appendCarrySlice(
 function finalizeRangeScan(
   state: RangeScanState,
   key: string,
+  onTrailing?: (projected: ProjectedCoverageRecord) => boolean,
 ): RangeScanOutcome {
   const trailingRecords: ProjectedCoverageRecord[] = [];
   if (state.carry.length > 0) {
     parseLineToProjected(state.carry.toString('utf8'), key, (projected) => {
-      if (!state.oversized) {
-        trailingRecords.push(projected);
-        if (trailingRecords.length > maxCachedCoverageKeys) {
-          state.oversized = true;
-        }
+      if (state.oversized) return;
+      if (onTrailing && !onTrailing(projected)) {
+        state.oversized = true;
+        return;
+      }
+      trailingRecords.push(projected);
+      if (trailingRecords.length > maxCachedCoverageKeys) {
+        state.oversized = true;
       }
     });
     if (state.oversized) {
@@ -539,8 +507,10 @@ function scanRangeSync(options: {
   initialHeadAnchor?: Buffer;
   initialTailAnchor?: Buffer;
   onCommitted: (projected: ProjectedCoverageRecord) => boolean;
+  onTrailing?: (projected: ProjectedCoverageRecord) => boolean;
 }): RangeScanOutcome {
-  const { fd, key, startByte, endByteInclusive, onCommitted } = options;
+  const { fd, key, startByte, endByteInclusive, onCommitted, onTrailing } =
+    options;
   const state = createRangeScanState(
     startByte,
     options.initialHeadAnchor,
@@ -572,7 +542,7 @@ function scanRangeSync(options: {
     state.carry = appendCarrySlice(state.carry, chunk, lineStart);
   }
 
-  return finalizeRangeScan(state, key);
+  return finalizeRangeScan(state, key, onTrailing);
 }
 
 async function scanRangeAsync(options: {
@@ -583,8 +553,10 @@ async function scanRangeAsync(options: {
   initialHeadAnchor?: Buffer;
   initialTailAnchor?: Buffer;
   onCommitted: (projected: ProjectedCoverageRecord) => boolean;
+  onTrailing?: (projected: ProjectedCoverageRecord) => boolean;
 }): Promise<RangeScanOutcome> {
-  const { handle, key, startByte, endByteInclusive, onCommitted } = options;
+  const { handle, key, startByte, endByteInclusive, onCommitted, onTrailing } =
+    options;
   const state = createRangeScanState(
     startByte,
     options.initialHeadAnchor,
@@ -621,7 +593,7 @@ async function scanRangeAsync(options: {
     state.carry = appendCarrySlice(state.carry, chunk, lineStart);
   }
 
-  return finalizeRangeScan(state, key);
+  return finalizeRangeScan(state, key, onTrailing);
 }
 
 function lineCoversTarget(
@@ -795,42 +767,88 @@ function isSameFileGrowth(
   );
 }
 
-function createDeltaCollector(cached: CoverageIndexCacheEntry) {
-  const deltaBySession: CoverageBySession = new Map();
-  // Lazily seeded working copies of touched cached entries let the scan track
-  // the exact merged window count (including covered/dominating appends) so it
-  // can abort as soon as the combined budget is exceeded.
-  const workingBySession: CoverageBySession = new Map();
-  let deltaNewKeys = 0;
-  let workingWindowDelta = 0;
-  return {
-    deltaBySession,
-    onCommitted: (projected: ProjectedCoverageRecord): boolean => {
-      let workingProjects = workingBySession.get(projected.sessionId);
-      if (!workingProjects || !workingProjects.has(projected.project)) {
-        const cachedEntry = cached.committedBySession
-          .get(projected.sessionId)
-          ?.get(projected.project);
-        if (cachedEntry) {
-          if (!workingProjects) {
-            workingProjects = new Map();
-            workingBySession.set(projected.sessionId, workingProjects);
-          }
-          workingProjects.set(projected.project, {
-            legacy: cachedEntry.legacy,
-            windows: cachedEntry.windows.slice(),
-          });
+function createTrailingBudget(options: {
+  getBaseEntry: (
+    sessionId: string,
+    project: string | null | undefined,
+  ) => CoverageEntry | undefined;
+  getBaseKeyCount: () => number;
+  getBaseWindowCount: () => number;
+}): (projected: ProjectedCoverageRecord) => boolean {
+  const trailingBySession: CoverageBySession = new Map();
+  let addedKeys = 0;
+  let windowDelta = 0;
+  return (projected) => {
+    let projects = trailingBySession.get(projected.sessionId);
+    if (!projects || !projects.has(projected.project)) {
+      const baseEntry = options.getBaseEntry(
+        projected.sessionId,
+        projected.project,
+      );
+      if (baseEntry) {
+        if (!projects) {
+          projects = new Map();
+          trailingBySession.set(projected.sessionId, projects);
         }
+        projects.set(projected.project, {
+          legacy: baseEntry.legacy,
+          windows: baseEntry.windows.slice(),
+        });
       }
-      const workingFold = foldProjectedRecord(workingBySession, projected);
-      if (workingFold.addedKey === 1) deltaNewKeys++;
-      workingWindowDelta += workingFold.windowDelta;
-      foldProjectedRecord(deltaBySession, projected);
+    }
+    const folded = foldProjectedRecord(trailingBySession, projected);
+    if (folded.addedKey === 1) addedKeys++;
+    // Trailing records are stored separately from the committed index, so a
+    // trailing legacy/dominating record cannot release the committed windows
+    // that stay resident until the line is completed and rescanned.
+    windowDelta = Math.max(0, windowDelta + folded.windowDelta);
+    return (
+      options.getBaseKeyCount() + addedKeys <= maxCachedCoverageKeys &&
+      options.getBaseWindowCount() + windowDelta <= maxCachedCoverageWindows
+    );
+  };
+}
+
+function createWorkingCoverageCollector(cached: CoverageIndexCacheEntry) {
+  const workingBySession: CoverageBySession = new Map();
+  const counts = { addedKeys: 0, windowDelta: 0 };
+  const ensureWorkingEntry = (
+    sessionId: string,
+    project: string | null | undefined,
+  ): void => {
+    let projects = workingBySession.get(sessionId);
+    if (projects?.has(project)) return;
+    const cachedEntry = cached.committedBySession.get(sessionId)?.get(project);
+    if (!cachedEntry) return;
+    if (!projects) {
+      projects = new Map();
+      workingBySession.set(sessionId, projects);
+    }
+    projects.set(project, {
+      legacy: cachedEntry.legacy,
+      windows: cachedEntry.windows.slice(),
+    });
+  };
+  return {
+    workingBySession,
+    counts,
+    onCommitted: (projected: ProjectedCoverageRecord): boolean => {
+      ensureWorkingEntry(projected.sessionId, projected.project);
+      const folded = foldProjectedRecord(workingBySession, projected);
+      counts.addedKeys += folded.addedKey;
+      counts.windowDelta += folded.windowDelta;
       return (
-        cached.keyCount + deltaNewKeys <= maxCachedCoverageKeys &&
-        cached.windowCount + workingWindowDelta <= maxCachedCoverageWindows
+        cached.keyCount + counts.addedKeys <= maxCachedCoverageKeys &&
+        cached.windowCount + counts.windowDelta <= maxCachedCoverageWindows
       );
     },
+    onTrailing: createTrailingBudget({
+      getBaseEntry: (sessionId, project) =>
+        workingBySession.get(sessionId)?.get(project) ??
+        cached.committedBySession.get(sessionId)?.get(project),
+      getBaseKeyCount: () => cached.keyCount + counts.addedKeys,
+      getBaseWindowCount: () => cached.windowCount + counts.windowDelta,
+    }),
   };
 }
 
@@ -839,18 +857,30 @@ function applyIncrementalOutcome(
   cached: CoverageIndexCacheEntry,
   before: fs.BigIntStats,
   outcome: RangeScanOutcome,
-  deltaBySession: CoverageBySession,
+  workingBySession: CoverageBySession,
+  counts: { addedKeys: number; windowDelta: number },
 ): boolean {
-  const merged = mergeCoverageDelta(cached.committedBySession, deltaBySession);
-  cached.keyCount += merged.addedKeys;
-  cached.windowCount += merged.windowDelta;
+  const nextKeyCount = cached.keyCount + counts.addedKeys;
+  const nextWindowCount = cached.windowCount + counts.windowDelta;
   if (
-    cached.keyCount > maxCachedCoverageKeys ||
-    cached.windowCount > maxCachedCoverageWindows
+    nextKeyCount > maxCachedCoverageKeys ||
+    nextWindowCount > maxCachedCoverageWindows
   ) {
     coverageCache.delete(key);
     return false;
   }
+  for (const [sessionId, projects] of workingBySession) {
+    let targetProjects = cached.committedBySession.get(sessionId);
+    if (!targetProjects) {
+      targetProjects = new Map();
+      cached.committedBySession.set(sessionId, targetProjects);
+    }
+    for (const [project, entry] of projects) {
+      targetProjects.set(project, entry);
+    }
+  }
+  cached.keyCount = nextKeyCount;
+  cached.windowCount = nextWindowCount;
   cached.size = before.size;
   cached.mtimeNs = before.mtimeNs;
   cached.ctimeNs = before.ctimeNs;
@@ -927,7 +957,8 @@ function refreshCoverageSync(
         cached.tailAnchorBytes,
       )
     ) {
-      const { deltaBySession, onCommitted } = createDeltaCollector(cached);
+      const { workingBySession, counts, onCommitted, onTrailing } =
+        createWorkingCoverageCollector(cached);
       const outcome = scanRangeSync({
         fd,
         key,
@@ -936,6 +967,7 @@ function refreshCoverageSync(
         initialHeadAnchor: cached.headAnchorBytes,
         initialTailAnchor: cached.tailAnchorBytes,
         onCommitted,
+        onTrailing,
       });
       if (outcome.oversized) {
         coverageCache.delete(key);
@@ -954,7 +986,14 @@ function refreshCoverageSync(
         );
       if (stable || grewSameFile) {
         if (
-          !applyIncrementalOutcome(key, cached, before, outcome, deltaBySession)
+          !applyIncrementalOutcome(
+            key,
+            cached,
+            before,
+            outcome,
+            workingBySession,
+            counts,
+          )
         ) {
           return { kind: 'oversized' };
         }
@@ -968,6 +1007,12 @@ function refreshCoverageSync(
     const committedBySession: CoverageBySession = new Map();
     let keyCount = 0;
     let windowCount = 0;
+    const onTrailing = createTrailingBudget({
+      getBaseEntry: (sessionId, project) =>
+        committedBySession.get(sessionId)?.get(project),
+      getBaseKeyCount: () => keyCount,
+      getBaseWindowCount: () => windowCount,
+    });
     const outcome = scanRangeSync({
       fd,
       key,
@@ -982,6 +1027,7 @@ function refreshCoverageSync(
           windowCount <= maxCachedCoverageWindows
         );
       },
+      onTrailing,
     });
     if (outcome.oversized) {
       coverageCache.delete(key);
@@ -1071,7 +1117,8 @@ async function refreshCoverageAsync(
           cached.tailAnchorBytes,
         )
       ) {
-        const { deltaBySession, onCommitted } = createDeltaCollector(cached);
+        const { workingBySession, counts, onCommitted, onTrailing } =
+          createWorkingCoverageCollector(cached);
         const outcome = await scanRangeAsync({
           handle,
           key,
@@ -1080,6 +1127,7 @@ async function refreshCoverageAsync(
           initialHeadAnchor: cached.headAnchorBytes,
           initialTailAnchor: cached.tailAnchorBytes,
           onCommitted,
+          onTrailing,
         });
         if (outcome.oversized) {
           if (coverageCache.get(key) === cached) {
@@ -1114,7 +1162,8 @@ async function refreshCoverageAsync(
               cached,
               before,
               outcome,
-              deltaBySession,
+              workingBySession,
+              counts,
             )
           ) {
             return { kind: 'oversized' };
@@ -1135,6 +1184,12 @@ async function refreshCoverageAsync(
     const committedBySession: CoverageBySession = new Map();
     let keyCount = 0;
     let windowCount = 0;
+    const onTrailing = createTrailingBudget({
+      getBaseEntry: (sessionId, project) =>
+        committedBySession.get(sessionId)?.get(project),
+      getBaseKeyCount: () => keyCount,
+      getBaseWindowCount: () => windowCount,
+    });
     const outcome = await scanRangeAsync({
       handle,
       key,
@@ -1149,6 +1204,7 @@ async function refreshCoverageAsync(
           windowCount <= maxCachedCoverageWindows
         );
       },
+      onTrailing,
     });
     if (outcome.oversized) {
       coverageCache.delete(key);

@@ -1013,6 +1013,142 @@ describe('usage salvage incremental coverage index', () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
+  it('counts committed and newline-less trailing keys against one maxKeys budget', async () => {
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    const committed = makeRecord({
+      sessionId: 'tail-budget-committed',
+      runScoped: true,
+    });
+    const trailing = makeRecord({
+      sessionId: 'tail-budget-trailing',
+      runScoped: true,
+    });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(committed)}\n${JSON.stringify(trailing)}`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, trailing)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 0,
+      streamingFallbackScans: 1,
+    });
+
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 1 });
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, committed),
+    ).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Incremental path: a warmed two-key ledger plus a new trailing key.
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 2 });
+    const second = makeRecord({
+      sessionId: 'tail-budget-second',
+      runScoped: true,
+    });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(committed)}\n${JSON.stringify(second)}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, committed)).toBe(
+      true,
+    );
+    const third = makeRecord({
+      sessionId: 'tail-budget-third',
+      runScoped: true,
+    });
+    fs.appendFileSync(usageFile, JSON.stringify(third), 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, committed)).toBe(
+      true,
+    );
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('does not let a trailing legacy record release committed window budget', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 1 });
+    const committed = makeRecord({
+      sessionId: 'tail-legacy-budget',
+      project: '/p',
+      startTime: base,
+      timestamp: base + 1000,
+      runScoped: true,
+    });
+    const trailingLegacy = makeRecord({
+      sessionId: 'tail-legacy-budget',
+      project: '/p',
+    });
+    const trailingWindow = makeRecord({
+      sessionId: 'tail-legacy-budget-other',
+      project: '/p',
+      startTime: base,
+      timestamp: base + 1000,
+      runScoped: true,
+    });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(committed)}\n${JSON.stringify(trailingLegacy)}${JSON.stringify(trailingWindow)}`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, committed)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 0,
+      streamingFallbackScans: 1,
+    });
+  });
+
+  it('bounds newline-less trailing windows by the merged per-key cap', async () => {
+    setUsageCoverageIndexLimitsForTesting({
+      maxKeys: 10_000,
+      maxWindows: 20_000,
+    });
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const records = Array.from({ length: 4097 }, (_, i) =>
+      makeRecord({
+        sessionId: 'tail-window-cap',
+        project: '/p',
+        startTime: base + i * 2000,
+        timestamp: base + i * 2000 + 500,
+        runScoped: true,
+      }),
+    );
+    await writeFile(
+      usageFile,
+      records.map((r) => JSON.stringify(r)).join(''),
+      'utf8',
+    );
+    expect(
+      isTranscriptCoveredInUsageHistorySync(usageFile, records[4096]!),
+    ).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 0,
+      streamingFallbackScans: 1,
+    });
+
+    resetUsageCoverageIndexCacheForTesting();
+    setUsageCoverageIndexLimitsForTesting({
+      maxKeys: 10_000,
+      maxWindows: 20_000,
+    });
+    expect(
+      await isTranscriptCoveredInUsageHistoryAsync(usageFile, records[4096]!),
+    ).toBe(true);
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
   it('streams oversized fallback across chunk boundaries and newline-less tails', async () => {
     const other = makeRecord({ sessionId: 'stream-other', runScoped: true });
     const otherLine = `${JSON.stringify(other)}\n`;
@@ -1266,6 +1402,49 @@ describe('usage salvage incremental coverage index', () => {
       getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
     ).toBeGreaterThanOrEqual(1);
     expect(bytesRead).toBeLessThanOrEqual(2 * 262_144 + 1024);
+  });
+
+  it('keeps an incrementally covered legacy key warm across thousands of appended windows', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 5, maxWindows: 100 });
+    const legacy = makeRecord({
+      sessionId: 'sess-append-covered',
+      project: '/p',
+    });
+    const target = makeRecord({
+      sessionId: 'sess-append-target',
+      project: '/p',
+      startTime: base,
+      timestamp: base + 1000,
+      runScoped: true,
+    });
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(legacy)}\n${JSON.stringify(target)}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, target)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const appended = Array.from({ length: 5000 }, (_, i) =>
+      JSON.stringify(
+        makeRecord({
+          sessionId: 'sess-append-covered',
+          project: '/p',
+          startTime: base + 2000 + i * 2000,
+          timestamp: base + 2500 + i * 2000,
+          runScoped: true,
+        }),
+      ),
+    ).join('\n');
+    fs.appendFileSync(usageFile, `${appended}\n`, 'utf8');
+
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, target)).toBe(true);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 1,
+      streamingFallbackScans: 0,
+    });
   });
 
   it('keeps a warm index at the window cap when an append adds no retained windows', async () => {
