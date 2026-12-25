@@ -133,8 +133,8 @@ describe('PrReviewGuideSection CSS', () => {
     for (const [className, token] of rules) {
       const match = css.match(new RegExp(`\\.${className}\\s*\\{[^}]*\\}`));
       expect(match, `${className} rule`).not.toBeNull();
-      expect(match![0], `${className} color token`).toContain(
-        `color: var(${token},`,
+      expect(match![0], `${className} color token`).toMatch(
+        new RegExp(`color:\\s*var\\(${token}\\s*[,)]`),
       );
     }
   });
