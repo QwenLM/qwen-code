@@ -31,6 +31,7 @@ const CI_META_READ_PREFIXES = [
   'packages/managed-agent-server/',
   'packages/sdk-java/',
   'integration-tests/terminal-capture/',
+  'integration-tests/concurrent-runner/',
 ];
 
 const CI_META_READ_EXACT = new Set([

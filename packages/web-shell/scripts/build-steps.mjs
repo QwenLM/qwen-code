@@ -56,7 +56,9 @@ async function main() {
   rmSync(distDir, { recursive: true, force: true });
 
   try {
-    await Promise.all([
+    // `allSettled`, not `all`: every child must exit before the `finally`
+    // removes the staging dirs the survivors are still writing into.
+    const results = await Promise.allSettled([
       runProcess('npx', ['vite', 'build'], {
         ...process.env,
         WEB_SHELL_EMPTY_OUT_DIR: '0',
@@ -82,6 +84,8 @@ async function main() {
       ),
       runProcess('npx', ['tsc', '-p', 'tsconfig.lib.json']),
     ]);
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
 
     for (const dir of [libTmpDir, transcriptTmpDir]) {
       if (existsSync(dir)) {

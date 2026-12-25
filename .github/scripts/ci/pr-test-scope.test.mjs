@@ -138,6 +138,7 @@ describe('classifyPrTestScope', () => {
       'packages/web-shell/client/sw.js',
       'packages/serve/src/support/commands/autofix-pr/fix.ts',
       'packages/cli/src/commands/review/run.ts',
+      'integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.js',
     ]) {
       const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
       assert.equal(scope.run_ci_meta_tests, true, file);
