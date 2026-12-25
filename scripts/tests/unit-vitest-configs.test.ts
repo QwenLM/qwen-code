@@ -5,7 +5,7 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, matchesGlob, resolve } from 'node:path';
+import { join, matchesGlob, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
@@ -886,7 +886,9 @@ describe('serve built-workspace alias fast path', () => {
       if (typeof entry.find === 'string') {
         if (entry.find === specifier) return entry.replacement;
       } else if (entry.find.test(specifier)) {
-        return specifier.replace(entry.find, entry.replacement);
+        // Regex entries concatenate `${ROOT}/$1`, which mixes `\` and `/` on
+        // win32 while every expectation below is a resolve() value.
+        return normalize(specifier.replace(entry.find, entry.replacement));
       }
     }
     return undefined;
