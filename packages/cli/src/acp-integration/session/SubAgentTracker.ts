@@ -197,7 +197,9 @@ export class SubAgentTracker {
     const stopNestedApprovals = this.ctx.config
       .getBackgroundTaskRegistry()
       .onInlineApproval((event, entry) => {
-        if (this.isAncestorOf(entry)) void onApproval(event);
+        if (this.isAncestorOf(entry)) {
+          void onApproval(event, entry.abortController.signal);
+        }
       });
 
     return [
@@ -349,10 +351,15 @@ export class SubAgentTracker {
    * Creates a handler for tool approval request events.
    */
   private createApprovalHandler(
-    abortSignal: AbortSignal,
-  ): (...args: unknown[]) => Promise<void> {
-    return async (...args: unknown[]) => {
-      const event = args[0] as AgentApprovalRequestEvent;
+    parentSignal: AbortSignal,
+  ): (
+    event: AgentApprovalRequestEvent,
+    agentSignal?: AbortSignal,
+  ) => Promise<void> {
+    return async (event, agentSignal) => {
+      const abortSignal = agentSignal
+        ? AbortSignal.any([parentSignal, agentSignal])
+        : parentSignal;
       if (abortSignal.aborted) return;
 
       const state = this.toolStates.get(this.toolKey(event));
@@ -455,15 +462,17 @@ export class SubAgentTracker {
             fullConfirmationDetails,
           ));
         }
-        // Respond to subagent with the outcome
+        // A stopped descendant's runtime has already retired its approval.
+        if (agentSignal?.aborted) return;
         await event.respond(outcome, { answers });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&
-          !abortSignal.aborted
+          !parentSignal.aborted
         ) {
           this.onPermissionCancel?.();
         }
       } catch (error) {
+        if (agentSignal?.aborted) return;
         // If permission request fails, cancel the tool call
         debugLogger.error(
           `Permission request failed for subagent tool ${event.name}:`,
@@ -472,7 +481,7 @@ export class SubAgentTracker {
         // Fail closed: if the client cannot answer a nested permission
         // request, stop the parent turn instead of letting later tools run
         // without the required user input.
-        if (!abortSignal.aborted) {
+        if (!parentSignal.aborted) {
           this.onPermissionCancel?.();
         }
         try {
