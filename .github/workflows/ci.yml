@@ -2604,7 +2604,7 @@ jobs:
         run: |-
           changed_files=''
           if [[ "${LINT_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "${LINT_BASE_SHA}^{commit}" 2>/dev/null; then
-            changed_files="$(git diff --name-only "${LINT_BASE_SHA}...HEAD" 2>/dev/null || true)"
+            changed_files="$(git diff --name-only --no-renames "${LINT_BASE_SHA}...HEAD" 2>/dev/null || true)"
           fi
           if [ -n "${changed_files}" ]; then
             mapfile -t suites < <(printf '%s\n' "${changed_files}" | node .github/scripts/ci/select-scripts-tests.mjs --ci-meta-for-files)

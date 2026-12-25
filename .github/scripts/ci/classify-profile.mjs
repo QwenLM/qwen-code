@@ -51,9 +51,20 @@ export const SATELLITE_ONLY_ROOTS = [
   'deploy/',
 ];
 
+// Satellite paths directly verified by full-only lint checks in ci.yml
+// (`scripts/check-desktop-isolation.js` verifies Gradle wrapper SHA-256).
+const SATELLITE_FILES_CHECKED_BY_FULL_LINT = [
+  'packages/mobile-shell/gradle/wrapper/',
+];
+
 export function isSatelliteOnlyFile(file) {
   const normalized = file.replace(/\\/g, '/');
-  return SATELLITE_ONLY_ROOTS.some((root) => normalized.startsWith(root));
+  return (
+    SATELLITE_ONLY_ROOTS.some((root) => normalized.startsWith(root)) &&
+    !SATELLITE_FILES_CHECKED_BY_FULL_LINT.some((root) =>
+      normalized.startsWith(root),
+    )
+  );
 }
 
 // packages/qwen and the Harness packages it builds on are leaves of the

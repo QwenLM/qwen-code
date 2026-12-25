@@ -40,10 +40,13 @@ PR changes a single package or a few unit tests:
   GitHub API calls) and fails closed on empty, malformed, or 300-entry
   truncated listings.
   - `run_ci_meta_tests`: `false` only when every non-doc change is under
-    `packages/`, `integrations/`, or `integration-tests/`, touches no
-    `package.json` or `qwen-extension.json`, and touches none of the explicit
-    product files read by CI/workflow meta-tests (including
-    `integration-tests/concurrent-runner/`, Java roots, and satellite trees).
+    `packages/` or `integrations/`, touches no `package.json` or
+    `qwen-extension.json`, and touches none of the explicit product files read
+    by CI/workflow meta-tests (including `integration-tests/**`,
+    `packages/web-shell/playwright*.config.ts`,
+    `packages/web-shell/client/e2e/visuals/`,
+    `packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts`, Java
+    roots, and satellite trees).
   - `affected_workspaces` & `extra_tests`: For changes confined to workspace
     source trees (`<dir>/src/`, `packages/web-shell/client/`, plus non-`src/`
     workspace test/conformance/E2E trees `packages/sdk-typescript/test/`,
@@ -66,12 +69,15 @@ PR changes a single package or a few unit tests:
     satellite files are ignored when scoping TypeScript workspaces on mixed PRs
     (while keeping `run_ci_meta_tests: true`).
   - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
-    handle `integration-tests/**`-only PRs (`skip_unit_tests: true`, keeping
-    `test_build` + `integration_no_ak` + `typecheck:integration`) and
+    handle `integration-tests/**`-only PRs (`skip_unit_tests: true`,
+    `run_ci_meta_tests: true`, keeping `test_build` + `integration_no_ak` +
+    `typecheck:integration` + `scripts/tests` + `HELPER_TESTS`) and
     `packages/web-shell/client/e2e/**` (+ `playwright*.config.ts`)-only PRs
     (`skip_unit_tests: true`, `skip_no_ak_integration: true`, keeping
     `test_build` + `web_shell_e2e_smoke`, plus `mockDaemon-fixture.test.ts` via
-    `extra_tests` when `playwright.config.ts` or `global-setup.ts` changes).
+    `extra_tests` when `playwright.config.ts` or `global-setup.ts` changes, and
+    `run_ci_meta_tests: true` for `playwright*.config.ts`, `client/e2e/visuals/`,
+    and `sessionListDensityFixture.ts`).
     `skip_no_ak_integration` is also `true` for pure unit-test-only PRs or
     scoped closures that do not touch any package exercised by the no-AK
     integration suite.
@@ -83,13 +89,15 @@ PR changes a single package or a few unit tests:
     scripts and product-read scripts), non-`dist` CI-meta `scripts/tests`,
     `CI_META_READ_MARKDOWN` (the 30 verified Markdown files read only by
     `scripts/tests` / `.github/scripts`), and audited non-workspace satellite
-    trees (`packages/sdk-python/`, `packages/mobile-shell/`,
+    trees (`packages/sdk-python/`, `packages/mobile-shell/` excluding
+    `gradle/wrapper/` which `check-desktop-isolation.js` verifies,
     `packages/desktop/`, `packages/live-host/`, `packages/cua-driver/python/`,
     `docs-site/`, `deploy/`). `ci_meta_only` skips `test_build`, unit shards,
     `integration_no_ak`, and `web_shell_e2e_smoke`, while running
     ESLint/Prettier/actionlint/shellcheck/yamllint, full `HELPER_TESTS`, and
     the referencing `scripts/tests` suites (`select-scripts-tests.mjs
-    --ci-meta-for-files`) inside `lint_and_static`.
+    --ci-meta-for-files`, fed by `git diff --name-only --no-renames`) inside
+    `lint_and_static`.
   - Removes the verified path-string false-positive READMEs from
     `TEST_READ_MARKDOWN` and upgrades `classify-profile.test.mjs` to enforce
     fs-reading test coverage across every profile boundary.

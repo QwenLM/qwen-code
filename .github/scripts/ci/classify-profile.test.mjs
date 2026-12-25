@@ -616,9 +616,22 @@ test('keeps core CI, dist-requiring tests, and product-read .github files full',
     'scripts/tests/bench-transcript-index.test.js',
     'scripts/tests/acp-serve-boundary-guard.test.js',
     'scripts/build.js',
+    'packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar',
+    'packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar.sha256',
   ]) {
     assert.equal(classifyChangedFiles([file]), 'full', file);
   }
+  assert.equal(
+    classifyChangedFiles([
+      {
+        filename: 'packages/mobile-shell/tmp.jar',
+        previous_filename:
+          'packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar',
+        status: 'renamed',
+      },
+    ]),
+    'full',
+  );
   // Mixing ci_meta_only with java_only or harness_only fails closed to full.
   assert.equal(
     classifyChangedFiles([

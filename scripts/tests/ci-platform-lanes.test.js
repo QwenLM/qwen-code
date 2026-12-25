@@ -1853,6 +1853,9 @@ ${run}`;
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'ci_meta_only' }}",
     );
     expect(ciMetaSuites.run).toContain(
+      'git diff --name-only --no-renames "${LINT_BASE_SHA}...HEAD"',
+    );
+    expect(ciMetaSuites.run).toContain(
       'node .github/scripts/ci/select-scripts-tests.mjs --ci-meta-for-files',
     );
     expect(ciMetaSuites.run).toContain(

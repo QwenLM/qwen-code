@@ -257,6 +257,18 @@ describe('classifyPrTestScope', () => {
     );
     assert.equal(mixedOpenApi.run_ci_meta_tests, true);
     assert.deepEqual(mixedOpenApi.affected_workspaces, []);
+
+    // Touching a full-lint-checked satellite file (Gradle wrapper integrity)
+    // fails closed instead of being ignored.
+    const mixedGradleWrapper = classifyPrTestScope(
+      [
+        mod('packages/serve/src/routes/sessions.ts'),
+        mod('packages/mobile-shell/gradle/wrapper/gradle-wrapper.jar'),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(mixedGradleWrapper.run_ci_meta_tests, true);
+    assert.deepEqual(mixedGradleWrapper.affected_workspaces, []);
   });
 
   it('recognizes non-src workspace test/conformance/e2e dirs (#22418)', () => {
@@ -309,27 +321,29 @@ describe('classifyPrTestScope', () => {
   });
 
   it('skips workspace unit tests for integration-tests/**-only PRs', () => {
-    const intOnly = classifyPrTestScope(
-      [mod('integration-tests/cli/qwen-serve-routes.test.ts')],
-      REPO_ROOT,
-    );
-    assert.deepEqual(intOnly, {
-      run_ci_meta_tests: false,
-      affected_workspaces: [],
-      extra_tests: [],
-      skip_unit_tests: true,
-      skip_no_ak_integration: false,
-      unit_test_only: false,
-    });
-
-    // CI-meta-referenced integration-tests keep run_ci_meta_tests: true.
-    const terminalCapture = classifyPrTestScope(
-      [mod('integration-tests/terminal-capture/capture.test.ts')],
-      REPO_ROOT,
-    );
-    assert.equal(terminalCapture.run_ci_meta_tests, true);
-    assert.equal(terminalCapture.skip_unit_tests, true);
-    assert.equal(terminalCapture.skip_no_ak_integration, false);
+    // All integration-tests/** edits keep run_ci_meta_tests: true so
+    // scripts/tests (budget/asset/workflow suites) and HELPER_TESTS still run
+    // while all workspace unit suites are skipped.
+    for (const file of [
+      'integration-tests/cli/qwen-serve-routes.test.ts',
+      'integration-tests/vitest.config.ts',
+      'integration-tests/document-export-budget.ts',
+      'integration-tests/terminal-capture/capture.test.ts',
+    ]) {
+      const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
+      assert.deepEqual(
+        scope,
+        {
+          run_ci_meta_tests: true,
+          affected_workspaces: [],
+          extra_tests: [],
+          skip_unit_tests: true,
+          skip_no_ak_integration: false,
+          unit_test_only: false,
+        },
+        file,
+      );
+    }
   });
 
   it('skips unit tests and no-AK for web-shell E2E-only PRs', () => {
@@ -346,7 +360,8 @@ describe('classifyPrTestScope', () => {
       unit_test_only: false,
     });
 
-    // Editing playwright.config.ts or global-setup.ts also runs mockDaemon-fixture.test.ts.
+    // Editing playwright.config.ts keeps CI meta-tests enabled and runs
+    // mockDaemon-fixture.test.ts.
     const configEdit = classifyPrTestScope(
       [
         mod('packages/web-shell/playwright.config.ts'),
@@ -355,13 +370,35 @@ describe('classifyPrTestScope', () => {
       REPO_ROOT,
     );
     assert.deepEqual(configEdit, {
-      run_ci_meta_tests: false,
+      run_ci_meta_tests: true,
       affected_workspaces: [],
       extra_tests: ['packages/web-shell:client/mockDaemon-fixture.test.ts'],
       skip_unit_tests: true,
       skip_no_ak_integration: true,
       unit_test_only: false,
     });
+
+    // Playwright visuals config, visuals specs, and density fixture are read by
+    // live scripts/tests and HELPER_TESTS suites, so run_ci_meta_tests is true.
+    for (const file of [
+      'packages/web-shell/playwright.visuals.config.ts',
+      'packages/web-shell/client/e2e/visuals/screenshots.spec.ts',
+      'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+    ]) {
+      const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
+      assert.deepEqual(
+        scope,
+        {
+          run_ci_meta_tests: true,
+          affected_workspaces: [],
+          extra_tests: [],
+          skip_unit_tests: true,
+          skip_no_ak_integration: true,
+          unit_test_only: false,
+        },
+        file,
+      );
+    }
 
     // Mixing serve production changes + a web-shell E2E spec keeps serve scoped.
     const servePlusE2e = classifyPrTestScope(

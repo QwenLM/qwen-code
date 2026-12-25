@@ -35,8 +35,8 @@ const CI_META_READ_PREFIXES = [
   'integrations/test-failure-explorer/scripts/',
   'packages/managed-agent-server/',
   'packages/sdk-java/',
-  'integration-tests/terminal-capture/',
-  'integration-tests/concurrent-runner/',
+  'integration-tests/',
+  'packages/web-shell/client/e2e/visuals/',
   ...SATELLITE_ONLY_ROOTS,
 ];
 
@@ -44,6 +44,9 @@ const CI_META_READ_EXACT = new Set([
   'packages/web-shell/client/styles/globals.css',
   'packages/web-shell/client/pwa-registration.ts',
   'packages/web-shell/client/sw.js',
+  'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+  'packages/web-shell/playwright.config.ts',
+  'packages/web-shell/playwright.visuals.config.ts',
   'packages/cli/src/commands/review/lib/prebuild.ts',
   'packages/cli/src/commands/review/lib/sandbox-trust.ts',
   'packages/cli/src/commands/review/lib/sandboxed-exec.ts',
