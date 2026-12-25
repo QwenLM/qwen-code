@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { useSessionTree } from './useSessionTree';
@@ -332,6 +332,80 @@ describe('sidebar child session preview', () => {
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');
+  });
+
+  it('scrolls a focused disclosure button back into view after toggling', () => {
+    const scrollIntoView = vi.fn();
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'scrollIntoView',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      value: scrollIntoView,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      writeSessionTreeExpanded('ws-1', new Set(['parent']));
+      render(sessions);
+      const button = disclosure();
+      act(() => button.focus());
+      expect(document.activeElement).toBe(button);
+      act(() => button.click());
+      expect(childrenShown()).toHaveLength(6);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      scrollIntoView.mockClear();
+      act(() => button.click());
+      expect(childrenShown()).toHaveLength(5);
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'scrollIntoView',
+          descriptor,
+        );
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown })
+          .scrollIntoView;
+      }
+    }
+  });
+
+  it('preserves a focused child row inside a shadow root', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowContainer = document.createElement('div');
+    shadow.appendChild(shadowContainer);
+    const shadowRoot = createRoot(shadowContainer);
+    try {
+      writeSessionTreeExpanded('ws-1', new Set(['parent']));
+      act(() => shadowRoot.render(treeView(sessions)));
+      const focused = shadowContainer.querySelector<HTMLElement>(
+        '[data-row="child-4"]',
+      )!;
+      act(() => focused.focus());
+      expect(shadow.activeElement).toBe(focused);
+      expect(document.activeElement).not.toBe(focused);
+
+      const updated = sessions.map((session) =>
+        session.sessionId === 'child-5'
+          ? { ...session, hasActivePrompt: true }
+          : session,
+      );
+      act(() => shadowRoot.render(treeView(updated)));
+      expect(shadow.activeElement).toBe(focused);
+      const shown = [
+        ...shadowContainer.querySelectorAll<HTMLElement>('[data-depth="1"]'),
+      ].map((row) => row.dataset.row);
+      expect(shown).toHaveLength(5);
+      expect(shown).toContain('child-4');
+      expect(shown).toContain('child-5');
+    } finally {
+      act(() => shadowRoot.unmount());
+      host.remove();
+    }
   });
 
   it('resets full disclosure before a synchronous reopen of the family', () => {

@@ -6393,6 +6393,43 @@ export function WebShellSidebar({
       !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
     [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
+  // The Pinned section is not rendered in Live or Channels; a host check
+  // that ignored that would let an off-screen Pinned row disable the reveal
+  // guard for a row that is actually truncated.
+  const pinnedSectionVisible = useMemo(
+    () =>
+      !liveView &&
+      selectedSessionSource !== 'channel' &&
+      pinnedSessions.length > 0,
+    [liveView, pinnedSessions, selectedSessionSource],
+  );
+  // When the Pinned section hosts the editor, the row is already mounted
+  // there and a catalog's copy is `renameFormDisabled`; expanding that
+  // catalog would only add rows nobody is editing. Shared with the
+  // WorkspaceSection prop below so both reveal paths use one rule.
+  const pinnedSectionHostsEditing = useMemo(
+    () =>
+      pinnedSectionVisible &&
+      editingSessionIdentity !== null &&
+      pinnedExpanded &&
+      pinnedSessions.some(
+        (session) => getIdentityForSession(session) === editingSessionIdentity,
+      ),
+    [
+      editingSessionIdentity,
+      getIdentityForSession,
+      pinnedExpanded,
+      pinnedSectionVisible,
+      pinnedSessions,
+    ],
+  );
+  const editingSessionIdForPrimaryTree =
+    pinnedSectionHostsEditing ||
+    editingRecent ||
+    (editingSession !== null &&
+      editingSession.workspaceCwd !== primaryWorkspaceCwd)
+      ? undefined
+      : editingSession?.sessionId;
   const workingFold = useSidebarWorkingFold({
     primaryWorkspaceExpansionId,
     filteredSessions,
@@ -6417,7 +6454,7 @@ export function WebShellSidebar({
     sessions: sourceScopedSessions,
     connection,
     primaryWorkspaceCwd,
-    editingSessionId: editingSession?.sessionId,
+    editingSessionId: editingSessionIdForPrimaryTree,
     isTouchActions,
     isSessionUnread,
   });
@@ -8083,36 +8120,6 @@ export function WebShellSidebar({
     ],
   );
 
-  // The Pinned section is not rendered in Live or Channels; a host check
-  // that ignored that would let an off-screen Pinned row disable the reveal
-  // guard for a row that is actually truncated.
-  const pinnedSectionVisible = useMemo(
-    () =>
-      !liveView &&
-      selectedSessionSource !== 'channel' &&
-      pinnedSessions.length > 0,
-    [liveView, pinnedSessions, selectedSessionSource],
-  );
-  // When the Pinned section hosts the editor, the row is already mounted
-  // there and a catalog's copy is `renameFormDisabled`; expanding that
-  // catalog would only add rows nobody is editing. Shared with the
-  // WorkspaceSection prop below so both reveal paths use one rule.
-  const pinnedSectionHostsEditing = useMemo(
-    () =>
-      pinnedSectionVisible &&
-      editingSessionIdentity !== null &&
-      pinnedExpanded &&
-      pinnedSessions.some(
-        (session) => getIdentityForSession(session) === editingSessionIdentity,
-      ),
-    [
-      editingSessionIdentity,
-      getIdentityForSession,
-      pinnedExpanded,
-      pinnedSectionVisible,
-      pinnedSessions,
-    ],
-  );
   const editingSessionIdForSections =
     pinnedSectionHostsEditing || editingRecent
       ? undefined
@@ -8153,7 +8160,10 @@ export function WebShellSidebar({
           rows: treeRows,
           baseRootLimit: projectSessionVisibleCount,
           activeSessionId: primaryActiveSessionId,
-          focusedSessionId: sessionTree.focusedChildSessionId,
+          focusedSessionId:
+            sessionTree.focusedChildSessionId ??
+            sessionTree.focusedDisclosureParentId ??
+            undefined,
           canLimit: true,
           isEditingSession: isEditingRow,
         });
@@ -8236,7 +8246,10 @@ export function WebShellSidebar({
           primaryGroupVisibleCounts.get(sectionId) ??
           SIDEBAR_SESSION_PREVIEW_LIMIT,
         activeSessionId: primaryActiveSessionId,
-        focusedSessionId: sessionTree.focusedChildSessionId,
+        focusedSessionId:
+          sessionTree.focusedChildSessionId ??
+          sessionTree.focusedDisclosureParentId ??
+          undefined,
         canLimit: true,
         isEditingSession: isEditingRow,
       });

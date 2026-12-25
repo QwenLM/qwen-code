@@ -21,6 +21,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { RunningRingIcon } from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 import {
@@ -207,20 +208,33 @@ function SessionChildDisclosure({
   disclosure,
   onToggle,
   onUnmount,
+  onFocus,
+  onBlur,
 }: {
   disclosure: NonNullable<SessionTreeRow['disclosure']>;
   onToggle: (parentId: string) => void;
   onUnmount: (parentId: string) => void;
+  onFocus: (parentId: string, element: HTMLElement) => void;
+  onBlur: (parentId: string) => void;
 }) {
   const { t } = useI18n();
   const { hidden, parentId, status, count } = disclosure;
+  const buttonRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => () => onUnmount(parentId), [onUnmount, parentId]);
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    if (!button || getShadowAwareActiveElement(button) !== button) return;
+    button.scrollIntoView?.({ block: 'nearest' });
+  }, [hidden]);
   return (
     <button
+      ref={buttonRef}
       type="button"
       className={styles.showAllSessions}
       data-web-shell-child-preview=""
       aria-expanded={!hidden}
+      onFocus={(event) => onFocus(parentId, event.currentTarget)}
+      onBlur={() => onBlur(parentId)}
       onClick={() => onToggle(parentId)}
     >
       {hidden
@@ -918,6 +932,8 @@ export function renderSessionTreeRows(
           disclosure={row.disclosure}
           onToggle={sessionTree.toggleAll}
           onUnmount={sessionTree.clearShowAll}
+          onFocus={sessionTree.focusDisclosure}
+          onBlur={sessionTree.blurDisclosure}
         />,
       );
   }

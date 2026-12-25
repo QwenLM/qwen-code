@@ -1089,7 +1089,7 @@ export function WorkspaceSection({
     searchActive,
     {
       activeSessionId,
-      editingSessionId,
+      editingSessionId: editingSessionIdForWorkspace,
       isTouchActions,
       isSessionUnread,
       stackPageSessions,
@@ -1206,7 +1206,10 @@ export function WorkspaceSection({
     rows: directTreeRows,
     baseRootLimit: visibleSessionCount,
     activeSessionId,
-    focusedSessionId: sessionTree.focusedChildSessionId,
+    focusedSessionId:
+      sessionTree.focusedChildSessionId ??
+      sessionTree.focusedDisclosureParentId ??
+      undefined,
     canLimit: limitSessions && !searchActive,
     isEditingSession: isEditingSessionRow,
   });
@@ -1305,7 +1308,10 @@ export function WorkspaceSection({
       baseRootLimit:
         groupVisibleCounts.get(groupKey) ?? SIDEBAR_SESSION_PREVIEW_LIMIT,
       activeSessionId,
-      focusedSessionId: sessionTree.focusedChildSessionId,
+      focusedSessionId:
+        sessionTree.focusedChildSessionId ??
+        sessionTree.focusedDisclosureParentId ??
+        undefined,
       canLimit: limitSessions && !searchActive,
       isEditingSession: isEditingSessionRow,
     });

@@ -319,6 +319,98 @@ describe('WorkspaceSection session tree enhancements', () => {
     expect(section?.textContent).toContain('Show 1 more');
   });
 
+  it('keeps a focused disclosure and its parent root during catalog refresh', async () => {
+    const stamp = (day: number) =>
+      `2026-01-${String(day).padStart(2, '0')}T00:00:00.000Z`;
+    const rootRow = (sessionId: string, day: number) =>
+      ({
+        sessionId,
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: sessionId,
+        sourceType: 'default',
+        updatedAt: stamp(day),
+      }) as DaemonSessionSummary;
+    const baseSessions = [
+      rootRow('r-0', 25),
+      rootRow('r-1', 24),
+      rootRow('r-2', 23),
+      rootRow('r-3', 22),
+      rootRow('parent', 21),
+      rootRow('r-5', 20),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ...rootRow(`child-${i}`, 19 - i),
+        parentSessionId: 'parent',
+      })),
+    ];
+    let currentSessions = baseSessions;
+    const list = vi.fn(async () => ({
+      sessions: [...currentSessions],
+      hasMore: false,
+      total: currentSessions.length,
+    }));
+    const handle = {
+      listWorkspaceSessionsPage: list,
+      listSessionGroups: vi.fn().mockResolvedValue({
+        groups: [],
+        colorOptions: ['red'],
+      }),
+    };
+    const client = {
+      listWorkspaceSessionsPage: list,
+      workspaceByCwd: vi.fn(() => handle),
+    } as unknown as DaemonClient;
+    const query = {
+      routeKind: 'qualified' as const,
+      workspaceCwd: secondaryWorkspace.cwd,
+      options: {
+        pageSize: 1000,
+        archiveState: 'active' as const,
+        sourceType: 'default',
+      },
+    };
+    writeSessionTreeExpanded(secondaryWorkspace.id, new Set(['parent']));
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={client}
+            reloadToken={0}
+            expanded
+            sourceType="default"
+            renderSession={makeTreeRow}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-child-preview]',
+    )!;
+    expect(button).not.toBeNull();
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+
+    currentSessions = [rootRow('r-new', 30), ...baseSessions];
+    await act(async () => {
+      await getSessionCatalogStore(client).refresh(query);
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-session-id="parent"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-web-shell-child-preview]')).toBe(
+      button,
+    );
+    expect(document.activeElement).toBe(button);
+
+    act(() => button.blur());
+    await flush();
+    expect(container.querySelector('[data-session-id="parent"]')).toBeNull();
+    getSessionCatalogStore(client).dispose();
+  });
+
   it('keeps a parent root in preview while a child under it has keyboard focus', async () => {
     const stamp = (day: number) =>
       `2026-01-${String(day).padStart(2, '0')}T00:00:00.000Z`;
@@ -498,6 +590,61 @@ describe('WorkspaceSection session tree enhancements', () => {
         .querySelector('[data-session-id="sec-child"]')
         ?.getAttribute('data-tree-depth'),
     ).toBe('1');
+  });
+
+  it('does not reveal an editing child pinned from another workspace', async () => {
+    writeSessionTreeExpanded(secondaryWorkspace.id, new Set(['parent']));
+    const stamp = (day: number) =>
+      `2026-01-${String(day).padStart(2, '0')}T00:00:00.000Z`;
+    const sessions = [
+      {
+        sessionId: 'parent',
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: 'Parent',
+        sourceType: 'default',
+        updatedAt: stamp(25),
+      },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        sessionId: `child-${i}`,
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName: `Editing child ${i}`,
+        parentSessionId: 'parent',
+        sourceType: 'default',
+        updatedAt: stamp(24 - i),
+      })),
+    ] as DaemonSessionSummary[];
+    const renderSection = (
+      editingSessionId: string,
+      editingSessionWorkspaceCwd: string,
+    ) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WorkspaceSection
+              workspace={secondaryWorkspace}
+              client={makeClient(sessions)}
+              reloadToken={0}
+              expanded
+              sourceType="default"
+              editingSessionId={editingSessionId}
+              editingSessionWorkspaceCwd={editingSessionWorkspaceCwd}
+              renderSession={makeTreeRow}
+              onError={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    renderSection('child-5', '/other/workspace');
+    await flush();
+    expect(container.querySelector('[data-session-id="child-5"]')).toBeNull();
+    expect(container.textContent).toContain('Show 1 more');
+
+    renderSection('child-5', secondaryWorkspace.cwd);
+    await flush();
+    expect(
+      container.querySelector('[data-session-id="child-5"]'),
+    ).not.toBeNull();
   });
 
   it('measures editingSessionId reveal in root space when an expanded root pushes the edited row index past 5', async () => {

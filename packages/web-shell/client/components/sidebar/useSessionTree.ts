@@ -22,18 +22,19 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import { deriveSessionStacks } from './session-stack';
 
 function isFocusedElement(element: HTMLElement): boolean {
-  return (
-    element.isConnected &&
-    typeof document !== 'undefined' &&
-    element.contains(document.activeElement)
-  );
+  const active = getShadowAwareActiveElement(element);
+  return element.isConnected && active !== null && element.contains(active);
 }
 
 export interface SessionTreeControllers {
   focusedChildSessionId: string | null;
+  focusedDisclosureParentId: string | null;
+  focusDisclosure: (parentId: string, element: HTMLElement) => void;
+  blurDisclosure: (parentId: string) => void;
   toggleAll: (parentId: string) => void;
   clearShowAll: (parentId: string) => void;
   /** Rows for one surface (a flat list or one group section). */
@@ -88,6 +89,10 @@ export function useSessionTree(
     sessionId: string;
     element: HTMLElement;
   } | null>(null);
+  const focusedDisclosureRef = useRef<{
+    parentId: string;
+    element: HTMLElement;
+  } | null>(null);
   const [, invalidateFocusedRow] = useReducer(
     (version: number) => version + 1,
     0,
@@ -107,6 +112,25 @@ export function useSessionTree(
     (sessionId: string) => {
       if (focusedChildRowRef.current?.sessionId !== sessionId) return;
       focusedChildRowRef.current = null;
+      invalidateFocusedRow();
+    },
+    [invalidateFocusedRow],
+  );
+  const focusDisclosure = useCallback(
+    (parentId: string, element: HTMLElement) => {
+      const current = focusedDisclosureRef.current;
+      if (current?.parentId === parentId && current.element === element) {
+        return;
+      }
+      focusedDisclosureRef.current = { parentId, element };
+      invalidateFocusedRow();
+    },
+    [invalidateFocusedRow],
+  );
+  const blurDisclosure = useCallback(
+    (parentId: string) => {
+      if (focusedDisclosureRef.current?.parentId !== parentId) return;
+      focusedDisclosureRef.current = null;
       invalidateFocusedRow();
     },
     [invalidateFocusedRow],
@@ -154,6 +178,7 @@ export function useSessionTree(
     setExpandedParentIds(readSessionTreeExpanded(storageId));
     setShowAllParentIds(new Set());
     focusedChildRowRef.current = null;
+    focusedDisclosureRef.current = null;
   }, [storageId]);
 
   useEffect(() => {
@@ -309,11 +334,24 @@ export function useSessionTree(
     focusedRow && isFocusedElement(focusedRow.element)
       ? focusedRow.sessionId
       : null;
+  const focusedDisclosure = focusedDisclosureRef.current;
+  const focusedDisclosureParentId =
+    focusedDisclosure && isFocusedElement(focusedDisclosure.element)
+      ? focusedDisclosure.parentId
+      : null;
   useLayoutEffect(() => {
-    const current = focusedChildRowRef.current;
-    if (!current || isFocusedElement(current.element)) return;
-    focusedChildRowRef.current = null;
-    invalidateFocusedRow();
+    let changed = false;
+    const currentChild = focusedChildRowRef.current;
+    if (currentChild && !isFocusedElement(currentChild.element)) {
+      focusedChildRowRef.current = null;
+      changed = true;
+    }
+    const currentDisclosure = focusedDisclosureRef.current;
+    if (currentDisclosure && !isFocusedElement(currentDisclosure.element)) {
+      focusedDisclosureRef.current = null;
+      changed = true;
+    }
+    if (changed) invalidateFocusedRow();
   });
 
   // One derivation for the whole page, shared by every group section: a chain
@@ -378,11 +416,23 @@ export function useSessionTree(
   return useMemo(
     () => ({
       focusedChildSessionId,
+      focusedDisclosureParentId,
+      focusDisclosure,
+      blurDisclosure,
       buildRows,
       renderOptions,
       toggleAll,
       clearShowAll,
     }),
-    [buildRows, clearShowAll, focusedChildSessionId, renderOptions, toggleAll],
+    [
+      blurDisclosure,
+      buildRows,
+      clearShowAll,
+      focusDisclosure,
+      focusedChildSessionId,
+      focusedDisclosureParentId,
+      renderOptions,
+      toggleAll,
+    ],
   );
 }

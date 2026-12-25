@@ -8,9 +8,9 @@ Root pagination does not bound child rows. Opening one child can push other root
 
 ## Design
 
-- `sessionTree.ts` selects five children (three for touch) before rendering and bulk selection. Reserve active, editing and keyboard-focused rows, then prefer approval, input, errors, live work and unread results. A focused row stays visible until focus leaves, and its parent root stays in the root preview so an outer slice cannot drop it. Break ties by list order and preserve relative order including PR stacks to minimize movement.
-- `useSessionTree.ts` keeps full disclosure per parent in memory only. Closing a parent, including an implicit collapse, resets it. Search bypasses the limit; the existing persisted parent preference remains independent.
-- `SessionTreeControls.tsx`, `WorkspaceSection.tsx` and `WebShellSidebar.tsx` share a separate disclosure button after the last child. For families with more than one child, show the leading status count against the loaded total in the collapsed badge; summarize hidden work at the button. A single child keeps its count badge. Counts are local to the loaded group, not server totals.
+- `sessionTree.ts` selects five children (three for touch) before rendering and bulk selection. Reserve active, editing and keyboard-focused rows, then prefer approval, input, errors, live work and unread results. A focused row or disclosure button stays visible until focus leaves, and its parent root stays in the root preview so an outer slice cannot drop it. Focus checks resolve the active element from its own Document or ShadowRoot. Break ties by list order and preserve relative order including PR stacks to minimize movement.
+- `useSessionTree.ts` keeps full disclosure per parent in memory only. Closing a parent, including an implicit collapse, resets it. Search bypasses the limit; the existing persisted parent preference remains independent. Editing row pins are scoped to the workspace and surface that hosts the rename editor.
+- `SessionTreeControls.tsx`, `WorkspaceSection.tsx` and `WebShellSidebar.tsx` share a separate disclosure button after the last child. For families with more than one child, show the leading status count against the loaded total in the collapsed badge; summarize hidden work at the button. A single child keeps its count badge. Counts are local to the loaded group, not server totals. A focused disclosure button scrolls back into view after toggling.
 
 ## Acceptance
 
