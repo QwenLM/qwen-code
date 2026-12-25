@@ -177,7 +177,10 @@ import {
   type SessionGitIntent,
 } from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
-import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
+import {
+  type CollapsedComposerVoiceBridge,
+  useCollapsedDictation,
+} from './composer/CollapsedComposerBar';
 import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
@@ -4697,6 +4700,12 @@ export const ChatEditor = memo(
         {sessionControls}
       </div>
     );
+    const dictation = useCollapsedDictation(
+      core,
+      voiceBridge,
+      collapsedVoice,
+      currentMode === 'default' && !planMode && !workflowMode?.requested,
+    );
     const primaryInput = (
       <>
         <div
@@ -4849,14 +4858,11 @@ export const ChatEditor = memo(
                   voiceTarget={voiceTarget}
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
+                  composerScopeKey={composerScopeKey}
                   sessionKey={sessionId}
-                  onCollapsedVoiceSend={core.submitText}
-                  onCollapsedVoiceSendTranscript={
-                    voiceBridge.onSendCollapsedVoiceTranscript
-                  }
+                  {...dictation}
                   submitBlocked={core.submitBlocked}
                   submitLoading={submitLoading}
-                  onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
             {showMobileStopButton && (

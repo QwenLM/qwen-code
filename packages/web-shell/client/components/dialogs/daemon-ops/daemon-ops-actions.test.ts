@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonStatusReport } from '@qwen-code/sdk/daemon';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ReleaseRunningSessionError,
@@ -11,6 +12,29 @@ import {
   releaseDiagnosticsSession,
   restartWorkspaceChannels,
 } from './daemon-ops-actions';
+
+function statusWithSession(
+  session: {
+    sessionId: string;
+    workspaceCwd: string;
+    hasActivePrompt?: boolean;
+    pendingPromptCount?: number;
+    hasRunningBackgroundTasks?: boolean;
+  } | null,
+  extraSessions: Array<{
+    sessionId: string;
+    workspaceCwd: string;
+    hasActivePrompt?: boolean;
+    pendingPromptCount?: number;
+    hasRunningBackgroundTasks?: boolean;
+  }> = [],
+): DaemonStatusReport {
+  return {
+    full: {
+      sessions: session ? [session, ...extraSessions] : extraSessions,
+    },
+  } as unknown as DaemonStatusReport;
+}
 
 describe('daemon-ops-actions', () => {
   it('cancels an active session turn with cancelReason=user', async () => {
@@ -28,9 +52,20 @@ describe('daemon-ops-actions', () => {
   it('releases an idle session and invalidates only its owning workspace catalog', async () => {
     const closeSession = vi.fn(async () => undefined);
     const invalidateWorkspace = vi.fn();
+    const daemonStatus = vi.fn(async () =>
+      statusWithSession({
+        sessionId: 'sess-idle',
+        workspaceCwd: '/work/secondary',
+        hasActivePrompt: false,
+        pendingPromptCount: 0,
+      }),
+    );
+    const capabilities = vi.fn(async () => ({
+      sessionCloseRequireIdle: true,
+    }));
 
     await releaseDiagnosticsSession(
-      { closeSession },
+      { closeSession, daemonStatus, capabilities },
       {
         sessionId: 'sess-idle',
         workspaceCwd: '/work/secondary',
@@ -40,10 +75,143 @@ describe('daemon-ops-actions', () => {
       { invalidateWorkspace },
     );
 
+    expect(capabilities).toHaveBeenCalledBefore(daemonStatus);
+    expect(daemonStatus).toHaveBeenCalledWith('full', {
+      includeMetrics: false,
+    });
     expect(closeSession).toHaveBeenCalledTimes(1);
-    expect(closeSession).toHaveBeenCalledWith('sess-idle');
+    expect(closeSession).toHaveBeenCalledWith('sess-idle', undefined, {
+      requireIdle: true,
+    });
     expect(invalidateWorkspace).toHaveBeenCalledTimes(1);
     expect(invalidateWorkspace).toHaveBeenCalledWith('/work/secondary');
+  });
+
+  it.each([
+    [
+      'fresh background work',
+      () =>
+        statusWithSession({
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/secondary',
+          hasRunningBackgroundTasks: true,
+        }),
+    ],
+    [
+      'a fresh active prompt',
+      () =>
+        statusWithSession({
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/secondary',
+          hasActivePrompt: true,
+        }),
+    ],
+    [
+      'a workspace mismatch',
+      () =>
+        statusWithSession({
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/other',
+        }),
+    ],
+    [
+      'a missing session',
+      () =>
+        statusWithSession({
+          sessionId: 'sess-other',
+          workspaceCwd: '/work/secondary',
+        }),
+    ],
+    [
+      'a duplicate session id',
+      () =>
+        statusWithSession(
+          { sessionId: 'sess-idle', workspaceCwd: '/work/secondary' },
+          [{ sessionId: 'sess-idle', workspaceCwd: '/work/secondary' }],
+        ),
+    ],
+  ])('refuses stale release on %s', async (_name, freshStatus) => {
+    const closeSession = vi.fn(async () => undefined);
+    const invalidateWorkspace = vi.fn();
+    await expect(
+      releaseDiagnosticsSession(
+        {
+          closeSession,
+          capabilities: vi.fn(async () => ({
+            sessionCloseRequireIdle: true,
+          })),
+          daemonStatus: vi.fn(async () => freshStatus()),
+        },
+        {
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/secondary',
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        },
+        { invalidateWorkspace },
+      ),
+    ).rejects.toBeInstanceOf(ReleaseRunningSessionError);
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(invalidateWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('refuses release when the fresh status refresh fails', async () => {
+    const closeSession = vi.fn(async () => undefined);
+    await expect(
+      releaseDiagnosticsSession(
+        {
+          closeSession,
+          capabilities: vi.fn(async () => ({
+            sessionCloseRequireIdle: true,
+          })),
+          daemonStatus: vi.fn(async () => {
+            throw new Error('offline');
+          }),
+        },
+        {
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/secondary',
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        },
+      ),
+    ).rejects.toBeInstanceOf(ReleaseRunningSessionError);
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['missing method', undefined],
+    ['missing capability', vi.fn(async () => ({}))],
+    [
+      'false capability',
+      vi.fn(async () => ({ sessionCloseRequireIdle: false })),
+    ],
+    [
+      'failed capability read',
+      vi.fn(async () => {
+        throw new Error('offline');
+      }),
+    ],
+  ])('refuses release with %s', async (_name, capabilities) => {
+    const closeSession = vi.fn(async () => undefined);
+    const daemonStatus = vi.fn(async () =>
+      statusWithSession({
+        sessionId: 'sess-idle',
+        workspaceCwd: '/work/secondary',
+      }),
+    );
+    await expect(
+      releaseDiagnosticsSession(
+        { closeSession, daemonStatus, capabilities },
+        {
+          sessionId: 'sess-idle',
+          workspaceCwd: '/work/secondary',
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        },
+      ),
+    ).rejects.toBeInstanceOf(ReleaseRunningSessionError);
+    expect(closeSession).not.toHaveBeenCalled();
   });
 
   it('refuses to release a session with an active or queued prompt', async () => {
