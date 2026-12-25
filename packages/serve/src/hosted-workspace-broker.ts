@@ -145,12 +145,28 @@ export class HostedWorkspaceBrokerTransportError extends Error {
   }
 }
 
-function isBrokerTransportFailure(
+export function isBrokerTransportFailure(
   cause: unknown,
 ): cause is TypeError | DOMException {
   return (
     cause instanceof TypeError ||
     (cause instanceof DOMException && cause.name === 'TimeoutError')
+  );
+}
+
+/**
+ * Whether a request ended without an answer about the Worker: the connection
+ * broke, no reply came in time, a proxy replied instead of the Broker, or the
+ * Broker or its call to the Worker failed. The request may still have reached
+ * the Worker, so only one that is safe to repeat may be sent again.
+ */
+export function isBrokerOutage(cause: unknown): boolean {
+  return (
+    isBrokerTransportFailure(cause) ||
+    cause instanceof SyntaxError ||
+    (cause instanceof HostedWorkspaceBrokerRejection &&
+      cause.status >= 500 &&
+      !isBrokerContention(cause))
   );
 }
 
@@ -998,8 +1014,6 @@ export class HostedWorkspaceBroker {
   > {
     const path = `/executions/${encodeURIComponent(id)}`;
     let response: Record<string, unknown> | undefined;
-    let cancellationSent = false;
-    let reconciledUnknown = false;
     if (!signal.aborted) {
       try {
         response = await this.request(
@@ -1027,6 +1041,30 @@ export class HostedWorkspaceBroker {
         // A lost start reply is not permission to start another invocation.
       }
     }
+    return this.observe(
+      id,
+      signal,
+      observationMs,
+      waitForUnknown,
+      reconcileUnknownOnce,
+      response,
+    );
+  }
+
+  /** Waits for the result of an execution without ever starting it. */
+  async observe(
+    id: string,
+    signal: AbortSignal,
+    observationMs = 120_000,
+    waitForUnknown = false,
+    reconcileUnknownOnce = false,
+    response?: Record<string, unknown>,
+  ): Promise<
+    ManagedToolResultPayload & { capture?: ToolResultCapture | null }
+  > {
+    const path = `/executions/${encodeURIComponent(id)}`;
+    let cancellationSent = false;
+    let reconciledUnknown = false;
     const end = Date.now() + observationMs;
     while (Date.now() < end) {
       const cancelling = signal.aborted && !cancellationSent;

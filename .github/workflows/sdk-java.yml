@@ -1396,7 +1396,7 @@ jobs:
     name: 'Hosted process fault gates (${{ matrix.shard }}) / MySQL 8.4 / Java 21'
     if: "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    # The step ceilings today (229 + 20 + 50 + 20 = 319 — the FG8 letters
+    # The step ceilings today (232 + 20 + 50 + 20 = 322 — the FG8 letters
     # grew the shared failsafe fork to 3600 s, FG9 slice 3 to 3990 s, the
     # FG10b–f workflow relay letters to 4484 s, the FG12a MCP reply-loss
     # letter to 4499 s, the FG12c restart matrix to 4548 s, the FG13c Hook
@@ -1487,17 +1487,21 @@ jobs:
     # the boot-lease fault gates add 592 s (2x their measured 295.6 s),
     # moving the fork to 12874 s and Verify to 226 minutes; the FG11f slice 2
     # publisher-death arms add 240 s (2x their measured 119.7 s), moving the
-    # fork to 13114 s and Verify to 229 minutes;
+    # fork to 13114 s and Verify to 229 minutes; HostedWorkspaceFileEditingIT
+    # adds 60 s, moving the fork to 13174 s and Verify to 230 minutes; the
+    # FG12c/d idle/pre-drained Spring-restart and post-drained Harness-kill
+    # cells add 109 s (2x their measured 54.0 s), moving the fork to 13283 s
+    # and Verify to 232 minutes;
     # the Broker fault gates use 20,
     # and admission plus O4 keep per-fork ceilings) plus a 33-minute
     # allowance for the uncapped setup steps (Checkout.. cgroup delegation,
     # the report checks), which took under 10 minutes on every nightly from
-    # 10-14 to 10-30: 319 + 33. A Verify that timed out used to skip
+    # 10-14 to 10-30: 322 + 33. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
     # allowance leaves time for slow setup and CLI install retries.
     # The failover arms run in hosted-failover-e2e.
-    timeout-minutes: 352
+    timeout-minutes: 355
     strategy:
       fail-fast: false
       matrix:
@@ -1729,10 +1733,10 @@ jobs:
         # fork leaves no per-test failure lines, so the main-CI failure
         # analyzer can only file an undiagnosable per-commit issue (#13503).
         # hosted-process-ci.test.js pins this ordering; the fork budget is
-        # 13114 s, so the step wraps to fork + 600 s plus margin (229 min,
-        # 26 s left before the step must move), including provisional
+        # 13283 s, so the step wraps to fork + 600 s plus margin (232 min,
+        # 37 s left before the step must move), including provisional
         # reservations for the pool fixture and Action parking slice cases.
-        timeout-minutes: 229
+        timeout-minutes: 232
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           HOSTED_SELECTOR: '${{ steps.hosted_selector.outputs.selector }}'

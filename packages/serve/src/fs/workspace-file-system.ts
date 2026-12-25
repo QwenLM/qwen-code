@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
@@ -407,6 +408,7 @@ export interface WriteTextAtomicOptions extends WriteTextFileOptions {
   mode: AtomicWriteMode;
   expectedHash?: ContentHash;
   lineEnding?: 'crlf' | 'lf';
+  assertFileScope?: (resolved?: string) => void;
 }
 
 export interface WriteTextAtomicOutcome {
@@ -550,6 +552,7 @@ export interface WorkspaceFileSystem {
 export interface WorkspaceFileSystemFactory {
   readonly sshWorkspace?: import('@qwen-code/qwen-code-core/services/ssh-workspace.js').SshWorkspace;
   forRequest(ctx: RequestContext): WorkspaceFileSystem;
+  forFileScope?(cwd: string): WorkspaceFileSystemFactory;
   assertCanWrite(): void;
   /** Optional so existing custom factories remain workspace-only by default. */
   writeSameHostToolText?(
@@ -639,10 +642,14 @@ export function createWorkspaceFileSystemFactory(
   const pathLocks = deps.pathLocks ?? new PathMutexRegistry();
   const newFileMode: NewFileModePolicy = deps.newFileMode ?? 'owner';
 
-  const forRequest = (ctx: RequestContext): WorkspaceFileSystem =>
+  const forRequest = (
+    ctx: RequestContext,
+    root?: WorkspaceRoot,
+  ): WorkspaceFileSystem =>
     new WorkspaceFileSystemImpl({
-      primaryWorkspace,
-      workspaces: getWorkspaces(),
+      primaryWorkspace: root?.path ?? primaryWorkspace,
+      workspaces: root ? [root] : getWorkspaces(),
+      scoped: Boolean(root),
       trusted: deps.trusted,
       audit,
       ctx,
@@ -658,6 +665,26 @@ export function createWorkspaceFileSystemFactory(
       assertTrustedForIntent(deps.trusted, 'write');
     },
     forRequest,
+    forFileScope(cwd) {
+      const root = {
+        path: cwd,
+        ignore:
+          deps.ignore ??
+          loadIgnoreRules({
+            projectRoot: cwd,
+            useGitignore: true,
+            useQwenignore: true,
+            ...(deps.customIgnoreFiles !== undefined
+              ? { customIgnoreFiles: deps.customIgnoreFiles }
+              : {}),
+            ignoreDirs: [],
+          }),
+      };
+      return {
+        assertCanWrite: this.assertCanWrite,
+        forRequest: (ctx) => forRequest(ctx, root),
+      };
+    },
     async writeSameHostToolText(ctx, request) {
       try {
         deps.generationGuard?.assertOpen();
@@ -850,6 +877,7 @@ interface WorkspaceRoot {
 
 interface ImplDeps {
   primaryWorkspace: string;
+  scoped: boolean;
   workspaces: readonly WorkspaceRoot[];
   trusted: boolean;
   audit: AuditPublisher;
@@ -923,6 +951,21 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         this.deps.workspaces.map((workspace) => workspace.path),
         intent,
       );
+      if (
+        this.deps.scoped &&
+        (path.isAbsolute(input) ||
+          input.split(/[\\/]/).includes('..') ||
+          resolved !== path.resolve(this.deps.primaryWorkspace, input) ||
+          path
+            .relative(this.deps.primaryWorkspace, resolved)
+            .split(path.sep)
+            .some((part) => /^(\.git|\.qwen-session)$/i.test(part)))
+      ) {
+        throw new FsError(
+          'path_outside_workspace',
+          'Expected a relative path without symlinks or checkout metadata',
+        );
+      }
       this.deps.generationGuard?.assertOpen();
       return resolved;
     } catch (err) {
@@ -1149,6 +1192,14 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         // `resolve()` separately. Treating each child as
         // implicitly-resolved here would be a brand-cast bypass.
         const childAbs = path.join(p as string, d.name);
+        if (
+          this.deps.scoped &&
+          path
+            .relative(this.deps.primaryWorkspace, childAbs)
+            .split(path.sep)
+            .some((part) => /^(\.git|\.qwen-session)$/i.test(part))
+        )
+          continue;
         const kind = kindFromStatLike(d);
         const verdict = this.ignoreVerdict(
           childAbs as ResolvedPath,
@@ -1489,23 +1540,43 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         p as string,
         async () => {
           const existingMeta =
-            opts.mode === 'replace'
+            opts.mode === 'replace' && !this.deps.scoped
               ? await readExistingTextMeta(p, opts.expectedHash)
               : undefined;
           if (opts.mode === 'create') {
             await assertCreateTargetAbsent(p as string);
           }
+          const assertGenerationOpen = () => {
+            this.deps.generationGuard?.assertOpen();
+            opts.assertFileScope?.(p);
+          };
           this.deps.generationGuard?.assertOpen();
-          const meta = mergeWriteMeta(existingMeta, opts);
-          const result = await atomicWriteTextResolvedFile({
+          opts.assertFileScope?.();
+          const meta: ReadMeta = this.deps.scoped
+            ? {
+                encoding: 'utf-8',
+                bom: content.startsWith('\uFEFF'),
+                lineEnding: detectLineEnding(content),
+              }
+            : mergeWriteMeta(existingMeta, opts);
+          const input = {
             target: p,
             content,
             mode: opts.mode,
             expectedHash: opts.expectedHash,
             meta,
             newFileModeBits: resolveNewFileModeBits(this.deps.newFileMode),
-            assertGenerationOpen: () => this.deps.generationGuard?.assertOpen(),
-          });
+            assertGenerationOpen,
+          };
+          // The editor supplies the entire UTF-8 document including BOM and
+          // mixed endings. Even an explicit LF hint normalizes .bat files.
+          const result = this.deps.scoped
+            ? await atomicPublishResolvedFile({
+                ...input,
+                buf: Buffer.from(content),
+                scopedTextLimit: MAX_READ_BYTES,
+              })
+            : await atomicWriteTextResolvedFile(input);
           const verdict = this.ignoreVerdict(p, 'file');
           if (verdict.ignored) meta.matchedIgnore = verdict.category;
           meta.sizeBytes = result.sizeBytes;
@@ -2738,16 +2809,17 @@ async function readLargeTextWindowFromResolvedFile(
 async function readStableRegularFileBuffer(
   p: string,
   pre: Awaited<ReturnType<typeof fsp.lstat>>,
+  maxBytes: number = MAX_READ_BYTES,
 ): Promise<Buffer> {
   const fh = await fsp.open(p, 'r');
   let opened: Awaited<ReturnType<typeof fh.stat>> | undefined;
   try {
     opened = await fh.stat();
     assertSameFile(pre, opened, p, 'read');
-    if (opened.size > MAX_READ_BYTES) {
+    if (opened.size > maxBytes) {
       throw new FsError(
         'file_too_large',
-        `file of ${opened.size} bytes exceeds read cap of ${MAX_READ_BYTES} bytes`,
+        `file of ${opened.size} bytes exceeds read cap of ${maxBytes} bytes`,
         {
           hint: 'use a finite line limit for large UTF-8 text, or readBytes for explicit byte-windowed access',
         },
@@ -3001,6 +3073,7 @@ async function atomicPublishResolvedFile(input: {
    * default (`OWNER_ONLY_NEW_FILE_MODE`).
    */
   newFileModeBits?: number;
+  scopedTextLimit?: number;
   assertGenerationOpen?: () => void;
 }): Promise<AtomicWriteTextOutcome> {
   const target = input.target;
@@ -3053,6 +3126,7 @@ async function atomicPublishResolvedFile(input: {
       target,
       mode: input.mode,
       expectedHash: input.expectedHash,
+      scopedTextLimit: input.scopedTextLimit,
     });
     // Existing targets preserve their on-disk mode; NEW targets get the
     // caller's policy bits (umask-following `0o666 & ~umask` under the
@@ -3146,6 +3220,7 @@ async function assertAtomicTargetPrecondition(input: {
   target: string;
   mode: WriteMode;
   expectedHash?: ContentHash;
+  scopedTextLimit?: number;
 }): Promise<{ mode?: number }> {
   if (input.mode === 'create') {
     await assertCreateTargetAbsent(input.target);
@@ -3201,6 +3276,47 @@ async function assertAtomicTargetPrecondition(input: {
       'parse_error',
       `path is not a regular file: ${input.target}`,
     );
+  }
+  if (input.scopedTextLimit !== undefined) {
+    if (pre.size > input.scopedTextLimit) {
+      throw new FsError(
+        'hash_mismatch',
+        `target file of ${pre.size} bytes exceeds editable text cap of ${input.scopedTextLimit} bytes`,
+        { hint: 're-read the file and retry with the latest hash' },
+      );
+    }
+    let raw: Buffer;
+    try {
+      raw = await readStableRegularFileBuffer(
+        input.target,
+        pre,
+        input.scopedTextLimit,
+      );
+    } catch (err) {
+      if (err instanceof FsError && err.kind === 'file_too_large') {
+        throw new FsError(
+          'hash_mismatch',
+          `target file exceeds editable text cap of ${input.scopedTextLimit} bytes`,
+          { hint: 're-read the file and retry with the latest hash' },
+        );
+      }
+      throw err;
+    }
+    const actual = hashBuffer(raw);
+    if (actual !== input.expectedHash) {
+      throw new FsError(
+        'hash_mismatch',
+        `expected ${input.expectedHash}, found ${actual}`,
+        { hint: 're-read the file and retry with the latest hash' },
+      );
+    }
+    if (!isUtf8(raw) || raw.includes(0)) {
+      throw new FsError(
+        'binary_file',
+        `path is not editable UTF-8 text: ${input.target}`,
+      );
+    }
+    return { mode: pre.mode & 0o7777 };
   }
   const actual = await hashRegularFileAtPath(input.target, pre);
   if (actual !== input.expectedHash) {
