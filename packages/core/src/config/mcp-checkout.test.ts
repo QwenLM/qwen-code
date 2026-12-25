@@ -42,6 +42,12 @@ describe('MCP checkout classification', () => {
       }),
     ).toBe(false);
     expect(mcpConfigNeedsCheckout({ type: 'sdk' })).toBe(false);
+    expect(
+      mcpConfigNeedsCheckout({
+        httpUrl: 'https://example.invalid/mcp',
+        __qwenRuntimeMcpIfAbsent: true,
+      } as never),
+    ).toBe(false);
   });
 
   it('conservatively checks mixed or malformed remote configs', () => {

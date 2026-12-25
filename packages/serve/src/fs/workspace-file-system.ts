@@ -1006,6 +1006,9 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
       const workspaces = this.deps.workspaces.map(
         (workspace) => workspace.path,
       );
+      if (workspaces.some(workspaceMayContainLazyWorktree)) {
+        await this.materializeLazyInput(input);
+      }
       let resolved: ResolvedPath;
       try {
         resolved = await resolveWithinWorkspace(input, workspaces, intent);

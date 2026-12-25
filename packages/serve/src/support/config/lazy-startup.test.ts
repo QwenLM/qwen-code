@@ -50,12 +50,20 @@ describe('extension checkout dependencies', () => {
         status: 'unknown',
         reason: 'the extension store changed while it was read',
       })
+      .mockResolvedValueOnce({
+        status: 'unknown',
+        reason: 'the extension store is locked',
+      })
+      .mockResolvedValueOnce({
+        status: 'unknown',
+        reason: 'the extension enablement projection needs reconciliation',
+      })
       .mockResolvedValueOnce({ status: 'empty' });
     try {
       expect(
         await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
       ).toBe(false);
-      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy).toHaveBeenCalledTimes(4);
     } finally {
       spy.mockRestore();
     }

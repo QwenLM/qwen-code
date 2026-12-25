@@ -271,5 +271,23 @@ describe.runIf(process.platform === 'linux')(
         'original',
       );
     });
+
+    it('materializes through a missing deferred directory alias for write intent', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await fsp.symlink(
+        path.join(h.worktreeRel, 'src'),
+        path.join(h.workspace, 'alias-src'),
+      );
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.resolve('alias-src/thing.ts', 'write')).toBe(
+        path.join(h.worktree, 'src/thing.ts'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+    });
   },
 );

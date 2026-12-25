@@ -38,7 +38,8 @@ export function mcpConfigNeedsCheckout(
   const endpoint = server.httpUrl ?? server.url;
   if (
     Object.entries(server).some(
-      ([key, value]) => value !== undefined && !REMOTE_FIELDS.has(key),
+      ([key, value]) =>
+        value !== undefined && !key.startsWith('__') && !REMOTE_FIELDS.has(key),
     ) ||
     (server.httpUrl !== undefined && server.url !== undefined)
   ) {

@@ -24,7 +24,9 @@ function isTransientExtensionStoreUnknown(reason: string): boolean {
     reason === 'the extension store could not be read (ENOENT)' ||
     reason === 'the extension store could not be read (ENOTDIR)' ||
     reason === 'extension enablement exists without a store state' ||
-    reason === 'the extension store state was replaced incompletely'
+    reason === 'the extension store state was replaced incompletely' ||
+    reason === 'the extension store is locked' ||
+    reason === 'the extension enablement projection needs reconciliation'
   );
 }
 

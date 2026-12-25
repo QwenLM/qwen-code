@@ -4488,7 +4488,8 @@ export class Config {
       await materializeLazyWorktreeForMcpIfNeeded(
         this.getWorkingDir(),
         this.getMcpServers(),
-        BUNDLED_GENERATED_UI_SERVER,
+        this.bundledGeneratedUiActive,
+        Boolean(this.getMcpServerCommand()),
       );
     }
     recordStartupEvent('config_initialize_tool_registry_start');
@@ -9708,6 +9709,14 @@ export class Config {
     // admission gates (allowed/excluded/pending), so the diff is unaffected by
     // the gating setters the hot-reload caller applied just before this — no
     // pre-gating snapshot needed. Re-added names self-heal.
+    if (this.initialized) {
+      await materializeLazyWorktreeForMcpIfNeeded(
+        this.getWorkingDir(),
+        { ...(this.getMcpServers() ?? {}), ...(servers ?? {}) },
+        this.bundledGeneratedUiActive,
+        Boolean(this.getMcpServerCommand()),
+      );
+    }
     const prevConfigured = new Set(Object.keys(this.getMergedMcpServers()));
     this.setMcpServers(servers);
     const nextConfigured = new Set(Object.keys(this.getMergedMcpServers()));
@@ -9718,13 +9727,6 @@ export class Config {
       if (!nextConfigured.has(name)) {
         this.recentlyRemovedMcpServers.add(name);
       }
-    }
-    if (this.initialized) {
-      await materializeLazyWorktreeForMcpIfNeeded(
-        this.getWorkingDir(),
-        this.getMcpServers(),
-        BUNDLED_GENERATED_UI_SERVER,
-      );
     }
     await this.refreshMcpServers();
   }

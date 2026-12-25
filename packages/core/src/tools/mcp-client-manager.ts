@@ -3461,6 +3461,8 @@ export class McpClientManager {
     const viaPool = this.pooled !== undefined && !isSdkMcpServerConfig(config);
     const pool = this.pool;
     const budget = pool?.getBudget();
+    let reservedPoolBudgetSlot = false;
+    let reservedStandaloneSlot = false;
     if (pool && budget) {
       if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
         // Over the budget in warn mode: a soft refusal, nothing is spawned.
@@ -3470,8 +3472,12 @@ export class McpClientManager {
           reason: 'budget_warning_only',
         };
       }
-      if (!viaPool && pool.holdBudgetSlot(name, this) === 'refused') {
-        throw new McpBudgetWouldExceedError(name);
+      if (!viaPool) {
+        const held = pool.holdBudgetSlot(name, this);
+        if (held === 'refused') {
+          throw new McpBudgetWouldExceedError(name);
+        }
+        reservedPoolBudgetSlot = held === 'reserved';
       }
     } else if (this.budgetMode !== 'off') {
       // Standalone mode: use manager-level budget
@@ -3492,6 +3498,7 @@ export class McpClientManager {
           reason: 'budget_warning_only',
         };
       }
+      reservedStandaloneSlot = reservation === 'reserved';
     }
 
     const needsCheckout =
@@ -3500,10 +3507,19 @@ export class McpClientManager {
     if (needsCheckout) {
       const workingDir = this.cliConfig.getWorkingDir?.();
       if (workingDir && isLazyWorktreeSync(workingDir)) {
-        const { materializeLazyWorktree } = await import(
-          '../services/lazy-worktree.js'
-        );
-        await materializeLazyWorktree(workingDir);
+        try {
+          const { materializeLazyWorktree } = await import(
+            '../services/lazy-worktree.js'
+          );
+          await materializeLazyWorktree(workingDir);
+        } catch (error) {
+          if (reservedPoolBudgetSlot) {
+            pool?.getBudget()?.drop(name, this);
+          } else if (reservedStandaloneSlot) {
+            this.releaseSlotName(name);
+          }
+          throw error;
+        }
       }
     }
 

@@ -19,7 +19,10 @@ vi.mock('../services/lazy-worktree.js', () => ({
   materializeLazyWorktree: materializeLazyWorktreeMock,
 }));
 
-async function createLazyManager() {
+async function createLazyManager(budgetConfig?: {
+  clientBudget: number;
+  budgetMode: 'enforce' | 'warn';
+}) {
   const root = await fsp.mkdtemp(path.join(tmpdir(), 'qwen-mcp-lazy-'));
   const worktree = path.join(root, '.qwen', 'worktrees', 'lazy');
   await fsp.mkdir(worktree, { recursive: true });
@@ -74,7 +77,7 @@ async function createLazyManager() {
   const manager = new McpClientManager(
     config,
     { removeMcpToolsByServer: vi.fn() } as unknown as ToolRegistry,
-    { pool },
+    budgetConfig ? { budgetConfig } : { pool },
   );
   return { root, worktree, manager, acquire, order };
 }
@@ -126,6 +129,30 @@ describe('McpClientManager lazy worktree materialization', () => {
         ),
       ).rejects.toThrow('checkout failed');
       expect(fixture.acquire).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the reserved budget slot when lazy materialization fails in standalone mode', async () => {
+    const fixture = await createLazyManager({
+      clientBudget: 1,
+      budgetMode: 'enforce',
+    });
+    try {
+      materializeLazyWorktreeMock.mockRejectedValueOnce(
+        new Error('checkout failed'),
+      );
+      await expect(
+        fixture.manager.addRuntimeMcpServer(
+          'srv',
+          { command: 'echo' },
+          'client-1',
+        ),
+      ).rejects.toThrow('checkout failed');
+      expect(fixture.manager.getMcpClientAccounting().reservedSlots).toEqual(
+        [],
+      );
     } finally {
       await fsp.rm(fixture.root, { recursive: true, force: true });
     }
