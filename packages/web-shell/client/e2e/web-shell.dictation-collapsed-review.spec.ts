@@ -141,7 +141,7 @@ async function openSession(page: Page, baseURL: string | undefined) {
 }
 
 for (const streaming of [true, false]) {
-  test(`collapsed ${streaming ? 'streaming' : 'batch'} dictation preserves a selected draft until explicit submit @smoke`, async ({
+  test(`collapsed ${streaming ? 'streaming' : 'batch'} dictation preserves a selected draft until explicit submit`, async ({
     page,
     baseURL,
   }) => {
@@ -179,7 +179,7 @@ test('a draft arriving during recording removes direct send @smoke', async ({
   await expectEditing(combined);
 });
 
-test('a selected file tag alone requires editing before send @smoke', async ({
+test('a selected file tag alone requires editing before send', async ({
   page,
   baseURL,
 }) => {
@@ -216,7 +216,7 @@ test('a selected file tag alone requires editing before send @smoke', async ({
   await expect(tag).toContainText('notes.md');
 });
 
-test('a command prefix in a stopped final requires review without Send @smoke', async ({
+test('a command prefix in a stopped final requires review without Send', async ({
   page,
   baseURL,
 }) => {
@@ -230,7 +230,7 @@ test('a command prefix in a stopped final requires review without Send @smoke', 
 });
 
 for (const stage of ['finalization', 'review']) {
-  test(`a session switch during collapsed ${stage} isolates the transcript @smoke`, async ({
+  test(`a session switch during collapsed ${stage} isolates the transcript`, async ({
     page,
     baseURL,
   }) => {
@@ -285,7 +285,7 @@ test('expanding after Stop preserves the selection made before final', async ({
   expect(submissions).toEqual([]);
 });
 
-test('a draft arriving during collapsed review leaves Edit and Discard but no Send @smoke', async ({
+test('a draft arriving during collapsed review leaves Edit and Discard but no Send', async ({
   page,
   baseURL,
 }) => {
@@ -303,7 +303,7 @@ test('a draft arriving during collapsed review leaves Edit and Discard but no Se
   await expectEditing(combined);
 });
 
-test('an empty shell draft cannot send or queue collapsed dictation @smoke', async ({
+test('an empty shell draft cannot send or queue collapsed dictation', async ({
   page,
   baseURL,
 }) => {
@@ -322,7 +322,7 @@ test('an empty shell draft cannot send or queue collapsed dictation @smoke', asy
   await expect(editor).toHaveAttribute('placeholder', 'Enter terminal command');
 });
 
-test('an image alone prevents collapsed dictation from sending unseen attachments @smoke', async ({
+test('an image alone prevents collapsed dictation from sending unseen attachments', async ({
   page,
   baseURL,
 }) => {
@@ -356,7 +356,7 @@ test('an image alone prevents collapsed dictation from sending unseen attachment
   await expect(image).toBeVisible();
 });
 
-test('an empty ordinary draft keeps direct send and submits the final transcript @smoke', async ({
+test('an empty ordinary draft keeps direct send and submits the final transcript', async ({
   page,
   baseURL,
 }) => {
@@ -371,7 +371,7 @@ test('an empty ordinary draft keeps direct send and submits the final transcript
   await expect(editor).toBeHidden();
 });
 
-test('an empty ordinary draft can discard then send a batch transcript in place @smoke', async ({
+test('an empty ordinary draft can discard then send a batch transcript in place', async ({
   page,
   baseURL,
 }) => {
@@ -392,7 +392,7 @@ test('an empty ordinary draft can discard then send a batch transcript in place 
   await expectSent(spoken);
 });
 
-test('a command prefix in the final transcript requires review after direct Send @smoke', async ({
+test('a command prefix in the final transcript requires review after direct Send', async ({
   page,
   baseURL,
 }) => {
@@ -406,7 +406,7 @@ test('a command prefix in the final transcript requires review after direct Send
   await expectEditing('!pwd');
 });
 
-test('a leading-whitespace command final requires review after direct Send @smoke', async ({
+test('a leading-whitespace command final requires review after direct Send', async ({
   page,
   baseURL,
 }) => {
@@ -420,7 +420,7 @@ test('a leading-whitespace command final requires review after direct Send @smok
   await expectEditing('!pwd');
 });
 
-test('a hidden draft arriving during direct Send is retained for review @smoke', async ({
+test('a hidden draft arriving during direct Send is retained for review', async ({
   page,
   baseURL,
 }) => {
@@ -433,7 +433,7 @@ test('a hidden draft arriving during direct Send is retained for review @smoke',
   await expectEditing(combined);
 });
 
-test('a command preview hides direct Send during recording @smoke', async ({
+test('a command preview hides direct Send during recording', async ({
   page,
   baseURL,
 }) => {

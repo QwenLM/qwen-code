@@ -274,7 +274,7 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
   expect(scenario.errors).toEqual([]);
 });
 
-test('refresh tracks the original cancel operation until cancellation is confirmed @smoke', async ({
+test('refresh tracks the original cancel operation until cancellation is confirmed', async ({
   page,
 }) => {
   const scenario = await installRecovery(page, true);

@@ -1353,6 +1353,7 @@ export {
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
@@ -1416,19 +1417,35 @@ export {
   type DaemonWorkspacePrSelectorOptions,
 } from './workspace-pr-decision.js';
 export {
+  DAEMON_GITHUB_PR_REACTION_CONTENTS,
   isDaemonGitHubPrDiscussionResponse,
   isDaemonWorkspacePrCreateCommentResult,
+  isDaemonWorkspacePrReactionResult,
+  isDaemonWorkspacePrReviewThreadReplyResult,
+  isDaemonWorkspacePrReviewThreadResolutionResult,
   type DaemonGitHubPrDiscussion,
   type DaemonGitHubPrDiscussionComment,
   type DaemonGitHubPrDiscussionResponse,
+  type DaemonGitHubPrReactionContent,
+  type DaemonGitHubPrReactionGroup,
   type DaemonGitHubPrReviewThread,
   type DaemonGitHubPrReviewThreadComment,
   type DaemonWorkspacePrCreateCommentRequest,
   type DaemonWorkspacePrCreateCommentResult,
+  type DaemonWorkspacePrReactionAction,
+  type DaemonWorkspacePrReactionRequest,
+  type DaemonWorkspacePrReactionResult,
+  type DaemonWorkspacePrReviewThreadReplyRequest,
+  type DaemonWorkspacePrReviewThreadReplyResult,
+  type DaemonWorkspacePrReviewThreadResolutionRequest,
+  type DaemonWorkspacePrReviewThreadResolutionResult,
 } from './workspace-pr-discussion-types.js';
 export {
   createWorkspaceGitHubPrComment,
   fetchWorkspaceGitHubPrDiscussion,
+  replyToWorkspaceGitHubPrReviewThread,
+  setWorkspaceGitHubPrReaction,
+  setWorkspaceGitHubPrReviewThreadResolution,
   type DaemonWorkspacePrDiscussionOptions,
 } from './workspace-pr-discussion.js';
 export {
