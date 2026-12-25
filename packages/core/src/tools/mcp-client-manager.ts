@@ -1951,8 +1951,22 @@ export class McpClientManager {
     // until its teardown finishes, and must not acquire for it again.
     this.pooled?.close();
 
-    const disconnectionPromises = Array.from(this.clients.entries()).map(
-      async ([name, client]) => {
+    // The clients leave the map before the first await: a request of theirs
+    // that is still connecting sees at once that the name is not its own any
+    // more, instead of connecting a client that nothing will ever close.
+    const stopping = Array.from(this.clients.entries());
+    this.clients.clear();
+    this.connectedConfigKeys.clear();
+    this.consecutiveFailures.clear();
+    this.isReconnecting.clear();
+    this.serverDiscoveryPromises.clear();
+    this.discoveryTimerStarts.clear();
+    const budget = this.pool?.getBudget();
+    for (const name of budget?.getReservedSlots() ?? []) {
+      budget?.drop(name, this);
+    }
+    await Promise.all(
+      stopping.map(async ([name, client]) => {
         try {
           client.clearOAuthState?.();
           await client.disconnect();
@@ -1961,20 +1975,8 @@ export class McpClientManager {
             `Error stopping client '${name}': ${redactMcpServerError(name, getErrorMessage(error))}`,
           );
         }
-      },
+      }),
     );
-
-    await Promise.all(disconnectionPromises);
-    this.clients.clear();
-    const budget = this.pool?.getBudget();
-    for (const name of budget?.getReservedSlots() ?? []) {
-      budget?.drop(name, this);
-    }
-    this.connectedConfigKeys.clear();
-    this.consecutiveFailures.clear();
-    this.isReconnecting.clear();
-    this.serverDiscoveryPromises.clear();
-    this.discoveryTimerStarts.clear();
     // clean shutdown releases ALL budget slots. A subsequent
     // `discoverAllMcpTools*` (e.g. the `discoverAllMcpTools` call in
     // its own body line 90, which awaits `this.stop()` first) starts

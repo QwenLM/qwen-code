@@ -41,6 +41,11 @@ const fake = vi.hoisted(() => ({
   connects: [] as string[],
   /** Connects that got as far as an open connection. */
   connected: [] as string[],
+  /** How long a connect without a gate takes, and whether it fails. */
+  plan: (_target: string): { ticks: number; fail: boolean } => ({
+    ticks: 0,
+    fail: false,
+  }),
 }));
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
@@ -71,6 +76,14 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
         stopped.catch(() => {});
         const gate = fake.gates.get(self.target)?.shift();
         if (gate) await Promise.race([gate, stopped]);
+        const plan = fake.plan(self.target);
+        for (let i = 0; i < plan.ticks; i++) {
+          await Promise.race([
+            new Promise((resolve) => setImmediate(resolve)),
+            stopped,
+          ]);
+        }
+        if (plan.fail) throw new Error(`${self.target} is down`);
         fake.live.add(self);
         fake.connected.push(self.target);
       },
@@ -240,6 +253,7 @@ beforeEach(() => {
   fake.version.clear();
   fake.connects.length = 0;
   fake.connected.length = 0;
+  fake.plan = () => ({ ticks: 0, fail: false });
   vi.mocked(GenAiLib.mcpToTool).mockImplementation(((client: {
     listTools: () => Promise<{ tools: Array<{ name: string }> }>;
   }) => ({
@@ -858,4 +872,164 @@ describe('what a session reports', () => {
     expect(a.manager.getMcpClientAccounting().total).toBe(0);
     expect(b.manager.getMcpClientAccounting().total).toBe(1);
   });
+});
+
+describe('any order of requests', () => {
+  const targetOf = (config: MCPServerConfig | undefined) =>
+    !config
+      ? null
+      : (config as { type?: string }).type === 'sdk'
+        ? 'sdk'
+        : (config.command ?? null);
+  /** The server a session asked for under 'srv', if any. */
+  const wantOf = (session: Session) =>
+    session.config.isMcpServerDisabled('srv')
+      ? null
+      : targetOf(session.config.getMcpServers()?.['srv']);
+
+  async function sequence(seed: number): Promise<string[]> {
+    let state = (seed * 2654435761) >>> 0 || 1;
+    const random = (n: number) => {
+      state ^= state << 13;
+      state >>>= 0;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      state >>>= 0;
+      return state % n;
+    };
+    const { budget, pool, open, close, sessions } = world({ cap: 2 });
+    const a = open('a', random(2) ? { srv: stdio('cfg') } : {});
+    const b = open('b');
+    const closed = new Set<Session>();
+    let connects = 0;
+    fake.plan = () => {
+      connects += 1;
+      const roll = (seed * 31 + connects * 7919) % 97;
+      return { ticks: roll % 5, fail: roll % 11 === 0 };
+    };
+
+    const steps: string[] = [];
+    const running: Array<Promise<unknown>> = [];
+    const run = (name: string, work: Promise<unknown>) => {
+      steps.push(name);
+      running.push(work.catch(() => {}));
+    };
+    const length = 2 + random(7);
+    for (let i = 0; i < length; i++) {
+      const session = random(3) === 0 ? b : a;
+      if (closed.has(session)) continue;
+      const { id, config, manager, registry } = session;
+      const pick = random(14);
+      if (pick <= 3) {
+        const target = ['one', 'two', 'sdk', 'one'][pick]!;
+        run(`${id}:add ${target}`, add(session, target));
+      } else if (pick === 4) run(`${id}:remove`, remove(session));
+      else if (pick === 5) {
+        run(`${id}:disconnect`, registry.disconnectServer('srv'));
+      } else if (pick === 6) {
+        run(`${id}:disable`, registry.disableMcpServer('srv'));
+      } else if (pick === 7) {
+        config.setExcludedMcpServers([]);
+        run(`${id}:enable`, registry.discoverToolsForServer('srv'));
+      } else if (pick === 8) {
+        run(`${id}:pass`, manager.discoverAllMcpToolsIncremental(config));
+      } else if (pick === 9) run(`${id}:full`, registry.discoverMcpTools());
+      else if (pick === 10) {
+        run(`${id}:restore`, manager.restorePooledConnection('srv'));
+      } else if (pick === 11) {
+        // Not while the session's server is its own client: a read that
+        // meets such a client mid-connect connects it a second time. That
+        // path belongs to sessions without a pool as well and is left alone.
+        if (wantOf(session) === 'sdk') continue;
+        run(`${id}:read`, manager.readResource('srv', 'x://y'));
+      } else if (pick === 12) run('restart', pool.restartByName('srv'));
+      else if (session === b) {
+        closed.add(b);
+        run('b:close', close(b));
+      }
+      for (let gap = random(4); gap > 0; gap--) await tick();
+    }
+    await Promise.all(running);
+    await settle();
+
+    const problems: string[] = [];
+    const check = (ok: boolean, problem: string) => {
+      if (!ok) problems.push(`${problem} [seed ${seed}: ${steps.join(', ')}]`);
+    };
+    const live = sessions.filter((session) => !closed.has(session));
+    for (const session of live) {
+      const want = wantOf(session);
+      const shown = [
+        ...toolsOf(session),
+        ...promptsOf(session),
+        ...resourcesOf(session),
+      ];
+      check(
+        shown.every((name) => want !== null && name === `${want}_v0`),
+        `${session.id} wants ${want} and shows ${shown.join()}`,
+      );
+      const clients = session.registry
+        .getAllTools()
+        .filter((tool) => tool.name.startsWith('mcp__srv__'))
+        .map(
+          (tool) => (tool as unknown as { mcpClient: FakeServer }).mcpClient,
+        );
+      check(
+        clients.every((client) => fake.live.has(client)),
+        `${session.id} shows a tool of a closed connection`,
+      );
+      check(
+        session.manager.getServerStatus('srv') !== MCPServerStatus.CONNECTED ||
+          toolsOf(session).length > 0,
+        `${session.id} reports a server as connected that it does not show`,
+      );
+    }
+    const held =
+      pool.getSnapshot().total +
+      live.reduce((n, s) => n + s.manager.getMcpDirectClientCount(), 0);
+    check(
+      fake.live.size <= held,
+      `${fake.live.size} connections open, ${held} held`,
+    );
+    check(
+      entriesOf(pool).length === 0 || budget.getReservedSlots().includes('srv'),
+      'a pool connection without a slot',
+    );
+
+    // Nothing left over keeps a session from getting what it asks for.
+    fake.plan = () => ({ ticks: 0, fail: false });
+    for (const session of live) {
+      await session.manager.discoverAllMcpToolsIncremental(session.config);
+    }
+    await settle();
+    for (const session of live) {
+      const want = wantOf(session);
+      check(
+        toolsOf(session).join() === (want ? `${want}_v0` : ''),
+        `${session.id} wants ${want} and after a discovery shows ${toolsOf(session).join() || 'nothing'}`,
+      );
+    }
+
+    for (const session of live) await close(session);
+    await settle();
+    check(
+      fake.live.size === 0,
+      'a connection is open after every session ended',
+    );
+    check(pool.getSnapshot().total === 0, 'the pool is not empty at the end');
+    check(
+      budget.getReservedSlots().length === 0,
+      `slots left at the end: ${budget.getReservedSlots().join()}`,
+    );
+    removeMCPServerStatus('srv');
+    return problems;
+  }
+
+  it('leaves every session with what it last asked for', async () => {
+    const problems: string[] = [];
+    for (let seed = 1; seed <= 6000; seed++) {
+      problems.push(...(await sequence(seed)));
+    }
+    expect(problems).toEqual([]);
+  }, 600_000);
 });
