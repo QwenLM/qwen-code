@@ -38,6 +38,10 @@ abstract class WorkspaceFileStoreFixture {
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
     }
 
+    StorageIdentityReader identities() {
+        return path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "1", "2", "2026-10-15T00:00:00.123456789Z");
+    }
+
     @BeforeEach
     void setUp() throws Exception {
         var source = source();
@@ -49,8 +53,7 @@ abstract class WorkspaceFileStoreFixture {
         properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
         var manager = new DataSourceTransactionManager(source);
         registry = new JdbcManagedWorkspaceRegistry(jdbc);
-        guard = new WorkspaceStorageGuard(jdbc, manager, properties,
-                path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "1", "2", "2026-10-15T00:00:00.123456789Z"));
+        guard = new WorkspaceStorageGuard(jdbc, manager, properties, identities());
         var mapper = new ObjectMapper();
         workspace = new WorkspaceCreationStore(jdbc, manager, guard, registry, properties, mapper, Clock.systemUTC())
                 .create("tenant", "actor", "Files", "create").workspaceId();

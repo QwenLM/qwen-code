@@ -12,7 +12,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const width of [1360, 390]) {
-  test(`Event Inbox PR targets the event binding and embedded session at ${width}px @smoke`, async ({
+  test(`Event Inbox PR targets the event binding and embedded session at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });

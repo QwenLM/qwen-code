@@ -7,7 +7,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const theme of ['light', 'dark']) {
-  test(`@smoke context details stay readable and keyboard accessible in ${theme}`, async ({
+  test(`context details stay readable and keyboard accessible in ${theme}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 900 });

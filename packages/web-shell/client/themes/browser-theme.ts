@@ -73,6 +73,7 @@ export function readAppearance(): Appearance {
       light: resolvePreset('light', raw?.light),
       dark: resolvePreset('dark', raw?.dark),
       overrides,
+      ...(raw?.showMobileBrandName === false && { showMobileBrandName: false }),
     };
   } catch {
     return {};

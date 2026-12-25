@@ -21,7 +21,15 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import supertest from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from 'vitest';
+import { LocalManagedSessionAuthority } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 const FILE_PROFILE = 'hosted-workspace-files/1';
@@ -37,6 +45,7 @@ describe('step hand-over of a running Turn', () => {
   let executing: () => void;
   let finished: Promise<void>;
   let continued: ReturnType<typeof vi.fn>;
+  let beforeBoundary: (() => void) | undefined;
 
   const nextStep = () => {
     atTools = new Promise((resolve) => (executing = resolve));
@@ -50,6 +59,7 @@ describe('step hand-over of a running Turn', () => {
     mockApprovalTurn();
     nextStep();
     continued = vi.fn();
+    beforeBoundary = undefined;
     vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockImplementation(
       async () => {
         executing();
@@ -78,6 +88,7 @@ describe('step hand-over of a running Turn', () => {
         'test-model',
         signal,
       );
+      beforeBoundary?.();
       await input.stepBoundary!();
       signal.throwIfAborted();
       continued();
@@ -225,6 +236,30 @@ describe('step hand-over of a running Turn', () => {
       expect(state.ownershipTransitions).not.toContain('ingest:handed_over');
     },
   );
+
+  it('keeps the Turn when the Store read of the hand-over fails', async () => {
+    const server = await app(true, 'pod-a');
+    const clientId = await startTurn(server);
+    await drain(server);
+    let read: MockInstance | undefined;
+    beforeBoundary = () => {
+      read = vi
+        .spyOn(
+          LocalManagedSessionAuthority.prototype,
+          'harnessRunAuthorization',
+        )
+        .mockRejectedValueOnce(new Error('store unavailable'));
+    };
+
+    toolsDone();
+    await vi.waitFor(() => expect(continued).toHaveBeenCalledOnce(), {
+      timeout: 5000,
+    });
+
+    expect(read).toHaveBeenCalled();
+    await expectReleased(server, clientId);
+    expect(state.ownershipTransitions).not.toContain('ingest:handed_over');
+  });
 
   it('cancels a Turn instead of handing it over', async () => {
     const server = await app(true, 'pod-a');

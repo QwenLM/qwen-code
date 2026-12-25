@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,6 +45,7 @@ class HarnessCoordinatorPullHeldTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private final AgentStateStore store = mock(AgentStateStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final RuntimeWarmer warmer = mock(RuntimeWarmer.class);
     private final TurnRecord claimed = turn("ACCEPTED", null, null, "previous-owner", null);
     private HarnessCoordinator coordinator;
 
@@ -60,7 +62,7 @@ class HarnessCoordinatorPullHeldTest {
         when(harness.submit(eq("tenant"), eq("session"), eq("prompt"), eq(INPUT), eq(DIGEST), eq("turn"), any()))
                 .thenReturn(new Admission(4, "epoch-1"));
         when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot-1");
-        coordinator = new HarnessCoordinator(store, harness, mock(RuntimeWarmer.class),
+        coordinator = new HarnessCoordinator(store, harness, warmer,
                 CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), new ManagedAgentProperties());
     }
 
@@ -163,6 +165,7 @@ class HarnessCoordinatorPullHeldTest {
                 eq("epoch-1"), eq(7L), anyLong());
         verify(store, never()).recordRecoveryAdmission(anyString(), anyString(), anyString(), anyString(), any(),
                 any(), anyString(), anyLong());
+        verify(warmer, never()).warm(anyString());
     }
 
     @Test
@@ -286,7 +289,11 @@ class HarnessCoordinatorPullHeldTest {
                 .thenReturn(turn);
         when(store.findTurn("tenant", "session", "turn")).thenReturn(turn);
         when(store.requireSession("tenant", "session")).thenReturn(new SessionRecord("tenant", "session",
-                "qwen-code", null, "ACTIVE", "boot-1", "epoch-1", 7, 0, 0, 0, null, 1));
+                "qwen-code", null, null, "ACTIVE", "boot-1", "epoch-1", 7, 0, 0, 0, 0, null, 1,
+                new ContextBinding("tenant", "workspace", 1, "storage", ".", "config", 1),
+                "yolo", "hosted-workspace-files/1"));
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(warmer.isEnabled()).thenReturn(true);
     }
 
     private void reloads() {
