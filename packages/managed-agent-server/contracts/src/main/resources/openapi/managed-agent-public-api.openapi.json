@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.164.0",
+    "version": "1.167.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -43,19 +43,26 @@
           {
             "name": "Acp-Connection-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Acp-Session-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["jsonrpc"] }
+              "schema": {
+                "type": "object",
+                "required": ["jsonrpc"]
+              }
             }
           }
         },
@@ -63,10 +70,18 @@
           "200": {
             "description": "ACP v1 initialization result.",
             "headers": {
-              "Acp-Connection-Id": { "schema": { "type": "string" } }
+              "Acp-Connection-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              }
             },
             "content": {
-              "application/json": { "schema": { "type": "object" } }
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
             }
           },
           "202": {
@@ -75,22 +90,30 @@
           "400": {
             "description": "Invalid JSON-RPC envelope, missing Acp-Connection-Id, unknown method, or invalid parameters."
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "description": "The ACP connection or bound Session was not found."
           },
           "409": {
             "description": "A prompt or control request is already in progress."
           },
-          "410": { "description": "The bound Session stream is closed." },
+          "410": {
+            "description": "The bound Session stream is closed."
+          },
           "413": {
             "description": "The ACP message exceeds the 10 MiB body limit."
           },
           "429": {
             "description": "The ACP connection has reached its Session limit."
           },
-          "501": { "description": "JSON-RPC batch arrays are not supported." },
+          "501": {
+            "description": "JSON-RPC batch arrays are not supported."
+          },
           "503": {
             "description": "ACP connection capacity reached (includes Retry-After)."
           }
@@ -106,31 +129,51 @@
             "name": "Acp-Connection-Id",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Acp-Session-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Last-Event-ID",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "ACP message stream.",
             "content": {
-              "text/event-stream": { "schema": { "type": "string" } }
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "description": "Concurrent stream attachment conflict." },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Concurrent stream attachment conflict."
+          },
           "410": {
             "description": "The requested Last-Event-ID is outside the replay buffer."
           }
@@ -146,15 +189,27 @@
             "name": "Acp-Connection-Id",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "202": { "description": "Connection released." },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "202": {
+            "description": "Connection released."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
@@ -1796,13 +1851,27 @@
               }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
         }
       }
     },
@@ -6335,7 +6404,7 @@
         "tags": ["Public Sessions"],
         "operationId": "recheckSessionRecovery",
         "x-qwen-implementation-status": "implemented",
-        "description": "Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement.",
+        "description": "Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. For a Turn with hosted_harness_recovery_blocked, a recheck brings the next automatic one forward, which may continue that Turn. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement.",
         "responses": {
           "202": {
             "description": "Current recovery evidence; recheck admission is not settlement.",
@@ -6375,117 +6444,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RecoveryRecheckRequest"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/agents/sessions/{sessionId}/recovery/confirm-reattach": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/SessionId"
-        }
-      ],
-      "post": {
-        "tags": ["Public Sessions"],
-        "operationId": "confirmExternalSessionReattach",
-        "x-qwen-implementation-status": "implemented",
-        "description": "Owner-confirmed loss declaration for a private external-workspace Session whose remote host restarted or disappeared. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions, records durable loss/stop evidence and a ma_operation audit row, and retires the slot for reattach without replaying unsettled executions.",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfirmExternalReattachRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "External binding loss declared or replayed idempotently.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ExternalReattachResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
-          }
-        }
-      }
-    },
-    "/v1/agents/sessions/{sessionId}/runtime/retry": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/SessionId"
-        }
-      ],
-      "post": {
-        "tags": ["Public Sessions"],
-        "operationId": "retryInitialWorkspaceRuntime",
-        "x-qwen-implementation-status": "implemented",
-        "description": "A Workspace operator can request re-attestation of the existing shared external Workspace Worker on an active Session before its first Runtime lease. The request has no body and creates no Turn or replacement Worker.",
-        "responses": {
-          "204": {
-            "description": "The existing Worker is ready, based on the binding snapshot or this attempt's attestation of the original Worker."
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "description": "The Session or its original Worker was ineligible for retry, or the provider or Worker rejected its saved identity.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The Worker is not ready, another retry is running, storage is under maintenance, or the request timed out. The caller can retry later.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
               }
             }
           }
@@ -6548,7 +6506,7 @@
         "tags": ["WebShell"],
         "operationId": "recheckWebShellSessionRecovery",
         "x-qwen-implementation-status": "implemented",
-        "description": "Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement.",
+        "description": "Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. For a Turn with hosted_harness_recovery_blocked, a recheck brings the next automatic one forward, which may continue that Turn. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement.",
         "responses": {
           "202": {
             "description": "Current recovery evidence; recheck admission is not settlement.",
@@ -6590,57 +6548,6 @@
                 "$ref": "#/components/schemas/WebShellRecoveryRecheckRequest"
               }
             }
-          }
-        }
-      }
-    },
-    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
-      "post": {
-        "tags": ["WebShell"],
-        "operationId": "confirmWebShellExternalSessionReattach",
-        "x-qwen-implementation-status": "implemented",
-        "description": "WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellConfirmExternalReattachRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "External binding loss declared or replayed idempotently.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ExternalReattachResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       }
@@ -9430,7 +9337,10 @@
             "name": "include_children",
             "in": "query",
             "required": false,
-            "schema": { "type": "boolean", "default": false }
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ]
       }
@@ -9484,108 +9394,6 @@
                 "$ref": "#/components/schemas/WebShellDiagnosticStatsRequest"
               }
             }
-          }
-        }
-      }
-    },
-    "/v1/agents/model-health": {
-      "get": {
-        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
-        "x-qwen-implementation-status": "implemented",
-        "tags": ["Public Sessions"],
-        "operationId": "getManagedModelHealth",
-        "parameters": [
-          {
-            "name": "workspace_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Cross-session model health snapshot aggregated across visible sessions.",
-            "headers": {
-              "Cache-Control": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "private, no-store"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          }
-        }
-      }
-    },
-    "/api/agent/web-shell/v1/model-health/query": {
-      "post": {
-        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
-        "x-qwen-implementation-status": "implemented",
-        "tags": ["WebShell"],
-        "operationId": "queryManagedModelHealth",
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebShellModelHealthQueryRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Cross-session model health snapshot aggregated across visible sessions.",
-            "headers": {
-              "Cache-Control": {
-                "schema": {
-                  "type": "string"
-                },
-                "description": "private, no-store"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -9863,7 +9671,10 @@
             "name": "include_children",
             "in": "query",
             "required": false,
-            "schema": { "type": "boolean", "default": false }
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ]
       }
@@ -12220,6 +12031,588 @@
           }
         }
       }
+    },
+    "/api/agent/web-shell/v1/status/summary": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusSummary",
+        "description": "Tenant-scoped Service Status summary for the caller authorized workspaces.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusSummaryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusSummaryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/sessions/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusSessions",
+        "description": "Tenant-scoped Session status query with owner-only and workspace access filtering.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusSessionsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusSessionsQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/incidents/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusIncidents",
+        "description": "Tenant-scoped status incident query.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusIncidentsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusIncidentsQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/channel-deliveries/retry": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "retryManagedStatusChannelDeliveries",
+        "description": "Tenant-scoped bounded channel delivery retry with idempotency receipts.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusChannelRetryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusChannelRetryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/usage/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusUsage",
+        "description": "Tenant-scoped hourly usage rollup query with honest cache coverage.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusUsageQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusUsageQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/performance/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusPerformance",
+        "description": "Tenant-scoped performance and recovery SLO query.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusPerformanceQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusPerformanceQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/model-health": {
+      "get": {
+        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
+        "x-qwen-implementation-status": "implemented",
+        "tags": ["Public Sessions"],
+        "operationId": "getManagedModelHealth",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cross-session model health snapshot aggregated across visible sessions.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/model-health/query": {
+      "post": {
+        "description": "Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call.",
+        "x-qwen-implementation-status": "implemented",
+        "tags": ["WebShell"],
+        "operationId": "queryManagedModelHealth",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellModelHealthQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Cross-session model health snapshot aggregated across visible sessions.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedModelHealthSnapshot"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/runtime/retry": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "retryInitialWorkspaceRuntime",
+        "x-qwen-implementation-status": "implemented",
+        "description": "A Workspace operator can request re-attestation of the existing shared external Workspace Worker on an active Session before its first Runtime lease. The request has no body and creates no Turn or replacement Worker.",
+        "responses": {
+          "204": {
+            "description": "The existing Worker is ready, based on the binding snapshot or this attempt's attestation of the original Worker."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The Session or its original Worker was ineligible for retry, or the provider or Worker rejected its saved identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The Worker is not ready, another retry is running, storage is under maintenance, or the request timed out. The caller can retry later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/recovery/confirm-reattach": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "confirmExternalSessionReattach",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Owner-confirmed loss declaration for a private external-workspace Session whose remote host restarted or disappeared. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions, records durable loss/stop evidence and a ma_operation audit row, and retires the slot for reattach without replaying unsettled executions.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmExternalReattachRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "External binding loss declared or replayed idempotently.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalReattachResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "confirmWebShellExternalSessionReattach",
+        "x-qwen-implementation-status": "implemented",
+        "description": "WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellConfirmExternalReattachRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "External binding loss declared or replayed idempotently.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExternalReattachResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -13893,7 +14286,11 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
-          "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
         }
       },
       "UserShellCommandResult": {
@@ -13910,14 +14307,32 @@
           "aborted"
         ],
         "properties": {
-          "sessionId": { "type": "string" },
-          "executionId": { "type": "string" },
-          "command": { "type": "string" },
-          "output": { "type": "string", "maxLength": 8192 },
-          "exitCode": { "type": "integer", "format": "int32" },
-          "truncated": { "type": "boolean" },
-          "timedOut": { "type": "boolean" },
-          "aborted": { "type": "boolean" }
+          "sessionId": {
+            "type": "string"
+          },
+          "executionId": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "exitCode": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "aborted": {
+            "type": "boolean"
+          }
         }
       },
       "WebShellTerminalTicketRequest": {
@@ -14229,7 +14644,7 @@
           },
           "status": {
             "type": "string",
-            "description": "recovery_blocked with hosted_harness_recovery_blocked means the Harness stopped without a safely settled Turn. The input remains active internally. Execution redispatch is parked, while bounded read-only observation of the original Harness journal may settle a later terminal result. Policy changes and lifecycle close wait for settlement; explicit cancellation remains available."
+            "description": "recovery_blocked with hosted_harness_recovery_blocked means the Harness stopped without a safely settled Turn. The input remains active internally. Every recheck asks the Harness that holds the Session, or a new one if there is none, for new evidence. The Harness may then continue or settle the Turn. Policy changes and lifecycle close wait for settlement; explicit cancellation remains available."
           },
           "submittedAt": {
             "type": "integer",
@@ -14540,10 +14955,24 @@
         "additionalProperties": false,
         "required": ["key", "count", "totalMs", "maxMs"],
         "properties": {
-          "key": { "type": "string" },
-          "count": { "type": "integer", "format": "int64", "minimum": 0 },
-          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 }
+          "key": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
         }
       },
       "WebShellComponentTimingGroup": {
@@ -14561,10 +14990,26 @@
               "event_dispatch"
             ]
           },
-          "count": { "type": "integer", "format": "int64", "minimum": 0 },
-          "errorCount": { "type": "integer", "format": "int64", "minimum": 0 },
-          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errorCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "totalMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "maxMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "phases": {
             "type": "array",
             "items": {
@@ -14588,7 +15033,9 @@
           "phasesMs"
         ],
         "properties": {
-          "spanName": { "type": "string" },
+          "spanName": {
+            "type": "string"
+          },
           "groupId": {
             "type": "string",
             "enum": [
@@ -14599,12 +15046,27 @@
               "event_dispatch"
             ]
           },
-          "route": { "type": ["string", "null"] },
-          "startedAt": { "type": "integer", "format": "int64" },
-          "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "outcome": { "type": "string" },
-          "traceId": { "type": ["string", "null"] },
-          "turnId": { "type": ["string", "null"] },
+          "route": {
+            "type": ["string", "null"]
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "durationMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": ["string", "null"]
+          },
+          "turnId": {
+            "type": ["string", "null"]
+          },
           "phasesMs": {
             "type": "object",
             "additionalProperties": {
@@ -14627,12 +15089,26 @@
           "traceUrl"
         ],
         "properties": {
-          "turnId": { "type": "string" },
-          "status": { "type": "string" },
-          "createdAt": { "type": "integer", "format": "int64" },
-          "completedAt": { "type": ["integer", "null"], "format": "int64" },
-          "traceId": { "type": ["string", "null"] },
-          "traceUrl": { "type": ["string", "null"] }
+          "turnId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "traceId": {
+            "type": ["string", "null"]
+          },
+          "traceUrl": {
+            "type": ["string", "null"]
+          }
         }
       },
       "WebShellSessionComponentTimings": {
@@ -14651,16 +15127,32 @@
           "recentTurns"
         ],
         "properties": {
-          "schemaVersion": { "type": "integer", "const": 1 },
-          "sessionId": { "type": "string" },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessionId": {
+            "type": "string"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "not_recorded", "disabled"]
           },
-          "scope": { "type": "string", "const": "process_memory" },
-          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
-          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
-          "truncated": { "type": "boolean" },
+          "scope": {
+            "type": "string",
+            "const": "process_memory"
+          },
+          "capturedSince": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "updatedAt": {
+            "type": ["integer", "null"],
+            "format": "int64"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
           "groups": {
             "type": "array",
             "maxItems": 5,
@@ -14689,18 +15181,38 @@
         "additionalProperties": false,
         "required": ["id", "kind", "startMs", "endMs", "inferred"],
         "properties": {
-          "id": { "type": "string" },
+          "id": {
+            "type": "string"
+          },
           "kind": {
             "type": "string",
             "enum": ["model", "tool", "agent", "wait"]
           },
-          "category": { "type": "string" },
-          "label": { "type": "string" },
-          "agentId": { "type": "string" },
-          "turnId": { "type": "string" },
-          "startMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "endMs": { "type": "integer", "format": "int64", "minimum": 0 },
-          "inferred": { "type": "boolean" }
+          "category": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "turnId": {
+            "type": "string"
+          },
+          "startMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "endMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "inferred": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedTurnTimelineTurnSummary": {
@@ -14717,9 +15229,17 @@
           "workMs"
         ],
         "properties": {
-          "turnId": { "type": "string" },
-          "status": { "type": "string" },
-          "createdAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "turnId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
           "completedAt": {
             "type": ["integer", "null"],
             "format": "int64",
@@ -14762,17 +15282,26 @@
           "turns"
         ],
         "properties": {
-          "schemaVersion": { "type": "integer", "const": 1 },
-          "sessionId": { "type": "string" },
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessionId": {
+            "type": "string"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded"]
           },
           "coverageReasons": {
             "type": "array",
-            "items": { "type": "string" }
+            "items": {
+              "type": "string"
+            }
           },
-          "truncated": { "type": "boolean" },
+          "truncated": {
+            "type": "boolean"
+          },
           "spans": {
             "type": "array",
             "maxItems": 200,
@@ -15744,7 +16273,10 @@
               "parent_child_run_id"
             ],
             "properties": {
-              "parent_session_id": { "type": "string", "format": "uuid" },
+              "parent_session_id": {
+                "type": "string",
+                "format": "uuid"
+              },
               "parent_turn_id": {
                 "type": "string",
                 "minLength": 1,
@@ -21759,77 +22291,6 @@
           }
         }
       },
-      "ConfirmExternalReattachRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "reason": {
-            "type": "string",
-            "maxLength": 256
-          }
-        }
-      },
-      "WebShellConfirmExternalReattachRequest": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["sessionId", "idempotencyKey"],
-        "properties": {
-          "sessionId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "idempotencyKey": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 256
-          },
-          "requestId": {
-            "type": "string",
-            "maxLength": 128
-          }
-        }
-      },
-      "ExternalReattachResult": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "operationId",
-          "sessionId",
-          "workspaceId",
-          "clearedBindingIds",
-          "state",
-          "replayed"
-        ],
-        "properties": {
-          "operationId": {
-            "type": "string"
-          },
-          "sessionId": {
-            "type": "string"
-          },
-          "workspaceId": {
-            "type": "string"
-          },
-          "clearedBindingIds": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "state": {
-            "type": "string",
-            "enum": ["reattached", "already_clear"]
-          },
-          "replayed": {
-            "type": "boolean"
-          }
-        }
-      },
       "WebShellLifecycleOperation": {
         "type": "object",
         "required": ["operationId", "type", "status"],
@@ -22382,8 +22843,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "operationId": { "type": "string", "maxLength": 128 },
-          "state": { "type": "string", "enum": ["pending", "settled"] },
+          "operationId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "state": {
+            "type": "string",
+            "enum": ["pending", "settled"]
+          },
           "reference": {
             "$ref": "#/components/schemas/ManagedExtensionSourceReference"
           },
@@ -24040,12 +24507,33 @@
           "latencyMs"
         ],
         "properties": {
-          "id": { "type": "string" },
-          "taskId": { "type": "string" },
-          "sessionId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
-          "name": { "type": "string" },
-          "type": { "type": "string", "enum": ["child_agent", "workflow"] },
-          "depth": { "type": "integer", "minimum": 1 },
+          "id": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["child_agent", "workflow"]
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
@@ -24077,16 +24565,28 @@
           "truncated"
         ],
         "properties": {
-          "scope": { "type": "string", "const": "subtree" },
+          "scope": {
+            "type": "string",
+            "const": "subtree"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "coverageReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "statistics": {
             "anyOf": [
-              { "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot" },
-              { "type": "null" }
+              {
+                "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "sources": {
@@ -24100,8 +24600,13 @@
             "minimum": 0,
             "maximum": 64
           },
-          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
-          "truncated": { "type": "boolean" }
+          "childSessionsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticStats": {
@@ -24761,7 +25266,10 @@
         "additionalProperties": false,
         "required": ["sessionId"],
         "properties": {
-          "sessionId": { "type": "string", "format": "uuid" },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "includeChildren": {
             "type": ["boolean", "null"],
             "default": false,
@@ -25495,8 +26003,12 @@
           "timingComplete"
         ],
         "properties": {
-          "key": { "type": "string" },
-          "name": { "type": "string" },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
           "count": {
             "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           },
@@ -25518,7 +26030,9 @@
           "overlapMs": {
             "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           },
-          "timingComplete": { "type": "boolean" }
+          "timingComplete": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticActivityRollup": {
@@ -25540,12 +26054,20 @@
           "truncated"
         ],
         "properties": {
-          "scope": { "type": "string", "const": "subtree" },
+          "scope": {
+            "type": "string",
+            "const": "subtree"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "coverageReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "tools": {
             "type": "array",
             "maxItems": 64,
@@ -25579,8 +26101,13 @@
             "minimum": 0,
             "maximum": 64
           },
-          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
-          "truncated": { "type": "boolean" }
+          "childSessionsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticActivityStats": {
@@ -27744,6 +28271,1537 @@
           }
         }
       },
+      "ManagedStatusSummaryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusSessionsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "string",
+            "enum": ["all", "approval", "recovery", "retry", "queued"]
+          },
+          "state": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "ManagedStatusIncidentsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "ManagedStatusChannelRetryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["channelId", "idempotencyKey"],
+        "properties": {
+          "channelId": {
+            "type": "string"
+          },
+          "deliveryId": {
+            "type": "string"
+          },
+          "deliveryIds": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            }
+          },
+          "idempotencyKey": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusUsageQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "sourceKind": {
+            "type": "string"
+          },
+          "modelKey": {
+            "type": "string"
+          },
+          "heatmapDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 366
+          }
+        }
+      },
+      "ManagedStatusPerformanceQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "sourceKind": {
+            "type": "string"
+          },
+          "modelKey": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusSummaryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenantId",
+          "actorId",
+          "generatedAt",
+          "controlPlane",
+          "quota",
+          "attention",
+          "sessions",
+          "workspaces",
+          "channels",
+          "automations",
+          "clientFiles"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "controlPlane": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "serverVersion", "contractGeneration"],
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "serverVersion": {
+                "type": "string"
+              },
+              "contractGeneration": {
+                "type": ["integer", "null"]
+              }
+            }
+          },
+          "quota": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "activeSessions",
+              "concurrentTurns",
+              "workspaces",
+              "storageBytes"
+            ],
+            "properties": {
+              "activeSessions": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "concurrentTurns": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "workspaces": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "storageBytes": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "attention": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pendingApprovals",
+              "queuedMessages",
+              "recoveryBlocked",
+              "failedDeliveries",
+              "failedSchedules"
+            ],
+            "properties": {
+              "pendingApprovals": {
+                "type": "integer"
+              },
+              "queuedMessages": {
+                "type": "integer"
+              },
+              "recoveryBlocked": {
+                "type": "integer"
+              },
+              "failedDeliveries": {
+                "type": "integer"
+              },
+              "failedSchedules": {
+                "type": "integer"
+              }
+            }
+          },
+          "sessions": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "total",
+              "active",
+              "runningTurns",
+              "idle",
+              "attentionRequired"
+            ],
+            "properties": {
+              "total": {
+                "type": "integer"
+              },
+              "active": {
+                "type": "integer"
+              },
+              "runningTurns": {
+                "type": "integer"
+              },
+              "idle": {
+                "type": "integer"
+              },
+              "attentionRequired": {
+                "type": "integer"
+              }
+            }
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "workspaceId",
+                "displayName",
+                "role",
+                "storageKind",
+                "storageState",
+                "runtimeState",
+                "activeSessions",
+                "runningTurns",
+                "queuedMessages",
+                "pendingApprovals",
+                "failedDeliveries",
+                "failedSchedules"
+              ],
+              "properties": {
+                "workspaceId": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "storageKind": {
+                  "type": "string"
+                },
+                "storageState": {
+                  "type": "string"
+                },
+                "runtimeState": {
+                  "type": "string"
+                },
+                "activeSessions": {
+                  "type": "integer"
+                },
+                "runningTurns": {
+                  "type": "integer"
+                },
+                "queuedMessages": {
+                  "type": "integer"
+                },
+                "pendingApprovals": {
+                  "type": "integer"
+                },
+                "failedDeliveries": {
+                  "type": "integer"
+                },
+                "failedSchedules": {
+                  "type": "integer"
+                },
+                "lastActiveAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                },
+                "lastHealthAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                },
+                "recoverySessionId": {
+                  "type": "string"
+                },
+                "recoveryTurnId": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "channelId",
+                "platform",
+                "workspaceId",
+                "state",
+                "pendingDeliveries",
+                "failedDeliveries",
+                "updatedAt"
+              ],
+              "properties": {
+                "channelId": {
+                  "type": "string"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "pendingDeliveries": {
+                  "type": "integer"
+                },
+                "failedDeliveries": {
+                  "type": "integer"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "automations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "scheduleId",
+                "workspaceId",
+                "sessionId",
+                "state",
+                "enabled",
+                "blocked",
+                "lastOutcome",
+                "recentFailures",
+                "updatedAt"
+              ],
+              "properties": {
+                "scheduleId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": ["string", "null"]
+                },
+                "state": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "blocked": {
+                  "type": "boolean"
+                },
+                "lastOutcome": {
+                  "type": ["string", "null"]
+                },
+                "recentFailures": {
+                  "type": "integer"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "clientFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sessionId",
+                "workspaceId",
+                "connected",
+                "expiresAt"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "connected": {
+                  "type": "boolean"
+                },
+                "expiresAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ManagedStatusSessionsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "hasMore"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sessionId",
+                "workspaceId",
+                "role",
+                "status",
+                "retryCount",
+                "queuedMessages",
+                "queuePaused",
+                "pendingApprovals",
+                "recoveryBlocked",
+                "ownerOnly",
+                "ownedByCaller",
+                "updatedAt"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "activeTurnId": {
+                  "type": "string"
+                },
+                "activeTurnStatus": {
+                  "type": "string"
+                },
+                "retryCount": {
+                  "type": "integer"
+                },
+                "queuedMessages": {
+                  "type": "integer"
+                },
+                "queuePaused": {
+                  "type": "boolean"
+                },
+                "pendingApprovals": {
+                  "type": "integer"
+                },
+                "recoveryBlocked": {
+                  "type": "boolean"
+                },
+                "ownerOnly": {
+                  "type": "boolean"
+                },
+                "ownedByCaller": {
+                  "type": "boolean"
+                },
+                "lastActiveAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ManagedStatusIncidentsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "hasMore"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "incidentId",
+                "kind",
+                "severity",
+                "state",
+                "summaryCode",
+                "retryable",
+                "occurredAt"
+              ],
+              "properties": {
+                "incidentId": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "resourceId": {
+                  "type": "string"
+                },
+                "channelId": {
+                  "type": "string"
+                },
+                "deliveryId": {
+                  "type": "string"
+                },
+                "scheduleId": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "summaryCode": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "occurredAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ManagedStatusChannelRetryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["channelId", "acceptedCount", "skippedCount", "replayed"],
+        "properties": {
+          "channelId": {
+            "type": "string"
+          },
+          "deliveryId": {
+            "type": "string"
+          },
+          "resentDeliveryId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "acceptedCount": {
+            "type": "integer"
+          },
+          "skippedCount": {
+            "type": "integer"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ManagedStatusUsageQueryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "range",
+          "fromMs",
+          "toMs",
+          "utcOffsetMinutes",
+          "workspaceScope",
+          "authorizedWorkspaceCount",
+          "totals",
+          "models",
+          "bySource",
+          "byWorkspace",
+          "hourlySeries",
+          "dailySeries",
+          "heatmap"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "workspaceScope": {
+            "type": "string"
+          },
+          "authorizedWorkspaceCount": {
+            "type": "integer"
+          },
+          "totals": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requestsTotal",
+              "requestsSuccess",
+              "requestsError",
+              "promptTokens",
+              "outputTokens",
+              "totalTokens",
+              "cachedTokens",
+              "cacheKnownPromptTokens",
+              "unknownCachePromptTokens",
+              "cacheKnownRequests",
+              "cacheHitUnknown",
+              "cacheHitRate"
+            ],
+            "properties": {
+              "requestsTotal": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsSuccess": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsError": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "promptTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "outputTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "totalTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cachedTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheKnownPromptTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "unknownCachePromptTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheKnownRequests": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheHitUnknown": {
+                "type": "boolean"
+              },
+              "cacheHitRate": {
+                "type": ["number", "null"]
+              }
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "modelKey",
+                "modelDisplayName",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate",
+                "tokenShare"
+              ],
+              "properties": {
+                "modelKey": {
+                  "type": "string"
+                },
+                "modelDisplayName": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                },
+                "tokenShare": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "bySource": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sourceKind",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "sourceKind": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "byWorkspace": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "workspaceId",
+                "displayName",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "workspaceId": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "hourlySeries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucketHourMs",
+                "requestsTotal",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "bucketHourMs": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "dailySeries": {
+            "$ref": "#/components/schemas/ManagedStatusUsageDailySeries"
+          },
+          "heatmap": {
+            "$ref": "#/components/schemas/ManagedStatusUsageDailySeries"
+          }
+        }
+      },
+      "ManagedStatusUsageDailySeries": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/ManagedStatusUsageDailyPoint"
+        }
+      },
+      "ManagedStatusUsageDailyPoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "date",
+          "requestsTotal",
+          "requestsError",
+          "promptTokens",
+          "outputTokens",
+          "totalTokens",
+          "cachedTokens",
+          "cacheKnownPromptTokens",
+          "unknownCachePromptTokens",
+          "cacheKnownRequests",
+          "cacheHitUnknown",
+          "cacheHitRate"
+        ],
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "requestsTotal": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "requestsError": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "promptTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "totalTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cachedTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheKnownPromptTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "unknownCachePromptTokens": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheKnownRequests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheHitUnknown": {
+            "type": "boolean"
+          },
+          "cacheHitRate": {
+            "type": ["number", "null"]
+          }
+        }
+      },
+      "ManagedStatusPerformanceQueryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "range",
+          "fromMs",
+          "toMs",
+          "utcOffsetMinutes",
+          "workspaceScope",
+          "authorizedWorkspaceCount",
+          "summary",
+          "failures",
+          "queueAndProvision",
+          "asyncWorkloads",
+          "models",
+          "hourlySeries"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "workspaceScope": {
+            "type": "string"
+          },
+          "authorizedWorkspaceCount": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requestsTotal",
+              "requestsSuccess",
+              "requestsError",
+              "avgTtftMs",
+              "avgGenerationMs",
+              "effectiveOutputTokensPerSec",
+              "errorRate",
+              "retryRate",
+              "backoffRetries",
+              "cacheHitUnknown",
+              "cacheHitRate"
+            ],
+            "properties": {
+              "requestsTotal": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsSuccess": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsError": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "avgTtftMs": {
+                "type": ["number", "null"]
+              },
+              "avgGenerationMs": {
+                "type": ["number", "null"]
+              },
+              "effectiveOutputTokensPerSec": {
+                "type": ["number", "null"]
+              },
+              "errorRate": {
+                "type": ["number", "null"]
+              },
+              "retryRate": {
+                "type": ["number", "null"]
+              },
+              "backoffRetries": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheHitUnknown": {
+                "type": "boolean"
+              },
+              "cacheHitRate": {
+                "type": ["number", "null"]
+              }
+            }
+          },
+          "failures": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rateLimit429",
+              "provider5xx",
+              "timeout",
+              "other",
+              "backoffRetries"
+            ],
+            "properties": {
+              "rateLimit429": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "provider5xx": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "timeout": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "other": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "backoffRetries": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "queueAndProvision": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "avgRuntimeProvisionMs",
+              "runtimeProvisionSamples",
+              "avgClaimWaitMs",
+              "claimWaitSamples"
+            ],
+            "properties": {
+              "avgRuntimeProvisionMs": {
+                "type": ["number", "null"]
+              },
+              "runtimeProvisionSamples": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "avgClaimWaitMs": {
+                "type": ["number", "null"]
+              },
+              "claimWaitSamples": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "asyncWorkloads": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "activeSideQueries",
+              "activeWorktrees",
+              "activeOutputCaptures"
+            ],
+            "properties": {
+              "activeSideQueries": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "activeWorktrees": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "activeOutputCaptures": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "modelKey",
+                "modelDisplayName",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "avgTtftMs",
+                "avgGenerationMs",
+                "effectiveOutputTokensPerSec",
+                "errorRate",
+                "retryRate",
+                "backoffRetries",
+                "failures",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "modelKey": {
+                  "type": "string"
+                },
+                "modelDisplayName": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "avgTtftMs": {
+                  "type": ["number", "null"]
+                },
+                "avgGenerationMs": {
+                  "type": ["number", "null"]
+                },
+                "effectiveOutputTokensPerSec": {
+                  "type": ["number", "null"]
+                },
+                "errorRate": {
+                  "type": ["number", "null"]
+                },
+                "retryRate": {
+                  "type": ["number", "null"]
+                },
+                "backoffRetries": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "failures": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "rateLimit429",
+                    "provider5xx",
+                    "timeout",
+                    "other",
+                    "backoffRetries"
+                  ],
+                  "properties": {
+                    "rateLimit429": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "provider5xx": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "timeout": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "other": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "backoffRetries": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "hourlySeries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucketHourMs",
+                "requestsTotal",
+                "requestsError",
+                "avgTtftMs",
+                "avgGenerationMs",
+                "effectiveOutputTokensPerSec",
+                "errorRate",
+                "retryRate",
+                "backoffRetries",
+                "avgRuntimeProvisionMs",
+                "avgClaimWaitMs"
+              ],
+              "properties": {
+                "bucketHourMs": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "avgTtftMs": {
+                  "type": ["number", "null"]
+                },
+                "avgGenerationMs": {
+                  "type": ["number", "null"]
+                },
+                "effectiveOutputTokensPerSec": {
+                  "type": ["number", "null"]
+                },
+                "errorRate": {
+                  "type": ["number", "null"]
+                },
+                "retryRate": {
+                  "type": ["number", "null"]
+                },
+                "backoffRetries": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "avgRuntimeProvisionMs": {
+                  "type": ["number", "null"]
+                },
+                "avgClaimWaitMs": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          }
+        }
+      },
       "WebShellModelHealthQueryRequest": {
         "type": "object",
         "additionalProperties": false,
@@ -27985,6 +30043,77 @@
             "items": {
               "$ref": "#/components/schemas/ManagedModelRouteHealth"
             }
+          }
+        }
+      },
+      "ConfirmExternalReattachRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "WebShellConfirmExternalReattachRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "idempotencyKey"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "requestId": {
+            "type": "string",
+            "maxLength": 128
+          }
+        }
+      },
+      "ExternalReattachResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "operationId",
+          "sessionId",
+          "workspaceId",
+          "clearedBindingIds",
+          "state",
+          "replayed"
+        ],
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "clearedBindingIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": ["reattached", "already_clear"]
+          },
+          "replayed": {
+            "type": "boolean"
           }
         }
       }

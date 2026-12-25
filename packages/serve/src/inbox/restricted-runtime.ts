@@ -35,10 +35,14 @@ import {
   type RestrictedThreadConnection,
 } from './restricted-thread.js';
 import { RestrictedNotDeliveredError } from './restricted-delivery.js';
-import type { createInboxRestrictedTurns } from './restricted-turn.js';
+import type {
+  createInboxRestrictedTurns,
+  RestrictedTurnCeiling,
+} from './restricted-turn.js';
 
 const DEFAULT_MAX_CONCURRENT_THREADS = 4;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+const MAX_RETRY_RETENTION_MS = 10 * 60_000;
 const JS_ENTRY_PATTERN = /\.(?:[cm]?js)$/i;
 const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
 const UNRESOLVED_ENV_PLACEHOLDER_PATTERN = /\$(?:\w+|\{[^}]+\})/;
@@ -364,6 +368,7 @@ interface TrackedThread {
   modelKey: string;
   handle: RestrictedThreadConnection;
   idleTimer?: ReturnType<typeof setTimeout>;
+  retainedUntil?: number;
   closing?: Promise<void>;
 }
 
@@ -507,15 +512,20 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
   function armIdleTimer(entry: TrackedThread): void {
     clearIdleTimer(entry);
     if (idleTimeoutMs <= 0) return;
+    const remaining = entry.retainedUntil
+      ? entry.retainedUntil - Date.now()
+      : 0;
+    const delay = Math.max(idleTimeoutMs, remaining);
+    if (delay <= 0) return;
     entry.idleTimer = setTimeout(() => {
       entry.idleTimer = undefined;
       if (live.get(entry.sessionId) !== entry) return;
-      if (entry.handle.isBusy()) {
+      if (entry.handle.isBusy() || (entry.retainedUntil ?? 0) > Date.now()) {
         armIdleTimer(entry);
         return;
       }
       void closeThread(entry.sessionId);
-    }, idleTimeoutMs);
+    }, delay);
     entry.idleTimer.unref();
   }
 
@@ -708,11 +718,129 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     }
   }
 
+  type RestrictedTurnInput = Parameters<
+    ReturnType<typeof createInboxRestrictedTurns>['run']
+  >[0];
+
+  async function runTurnWithCeiling(
+    input: RestrictedTurnInput,
+    expectedCeiling: RestrictedTurnCeiling,
+    text: string,
+    assertCurrent: () => void,
+  ) {
+    check(turns && !sealed && !isClosing());
+    check(input.ceiling === undefined || input.ceiling === expectedCeiling);
+    const entry = live.get(input.sessionId);
+    const owner = registry.resolveLiveSessionOwner(input.sessionId);
+    check(
+      entry &&
+        entry.workspaceId === input.workspaceId &&
+        owner.kind === 'found' &&
+        owner.runtime === entry.runtime &&
+        isEntryStillAuthorized(entry) &&
+        !entry.handle.isClosed() &&
+        !entry.handle.isBusy(),
+    );
+    delete entry.retainedUntil;
+    clearIdleTimer(entry);
+    try {
+      return await entry.handle.run((client) =>
+        turns.run(
+          { ...input, ceiling: expectedCeiling },
+          text,
+          entry.runtime,
+          client,
+          () => {
+            const currentOwner = registry.resolveLiveSessionOwner(
+              input.sessionId,
+            );
+            check(
+              !sealed &&
+                !isClosing() &&
+                !entry.handle.isClosed() &&
+                currentOwner.kind === 'found' &&
+                currentOwner.runtime === entry.runtime &&
+                isEntryStillAuthorized(entry),
+            );
+            assertCurrent();
+          },
+        ),
+      );
+    } finally {
+      if (live.get(entry.sessionId) === entry && !entry.handle.isClosed()) {
+        armIdleTimer(entry);
+      }
+    }
+  }
+
   return {
     canCreate(workspaceId: string, options?: { reserved?: boolean }): boolean {
       if (!options?.reserved && activeCount() >= maxConcurrentThreads)
         return false;
       return resolveAuthorizedContext(workspaceId) !== undefined;
+    },
+    retainLiveSession(sessionId: string): boolean {
+      if (sealed || isClosing() || !turns || !sessionId || idleTimeoutMs <= 0) {
+        return false;
+      }
+      const entry = live.get(sessionId);
+      if (!entry || entry.handle.isClosed() || !isEntryStillAuthorized(entry)) {
+        return false;
+      }
+      const owner = registry.resolveLiveSessionOwner(sessionId);
+      if (owner.kind !== 'found' || owner.runtime !== entry.runtime) {
+        return false;
+      }
+      const windowMs = Math.min(idleTimeoutMs * 2, MAX_RETRY_RETENTION_MS);
+      entry.retainedUntil = Math.max(
+        entry.retainedUntil ?? 0,
+        Date.now() + windowMs,
+      );
+      if (!entry.handle.isBusy()) armIdleTimer(entry);
+      return true;
+    },
+    canRunReadOnly(workspaceId: string, sessionId: string): boolean {
+      if (sealed || isClosing() || !turns || !sessionId) return false;
+      const entry = live.get(sessionId);
+      if (
+        !entry ||
+        entry.workspaceId !== workspaceId ||
+        entry.handle.isClosed() ||
+        entry.handle.isBusy() ||
+        !isEntryStillAuthorized(entry)
+      ) {
+        return false;
+      }
+      const owner = registry.resolveLiveSessionOwner(sessionId);
+      return owner.kind === 'found' && owner.runtime === entry.runtime;
+    },
+    lookupReadOnlyTurn(workspaceId: string, key: string) {
+      const row = turns?.completedTurn(workspaceId, key);
+      if (
+        !row ||
+        row.action !== 'dispatch_playbook' ||
+        row.ceiling !== 'read-only-workspace' ||
+        row.terminal !== 'completed' ||
+        !row.turnId ||
+        !row.promptId ||
+        row.promptId === row.turnId
+      ) {
+        return undefined;
+      }
+      return row;
+    },
+    lookupReadOnlyFailure(workspaceId: string, key: string) {
+      const row = turns?.failedTurn(workspaceId, key);
+      if (
+        !row ||
+        row.action !== 'dispatch_playbook' ||
+        row.ceiling !== 'read-only-workspace' ||
+        !row.promptId ||
+        (row.turnId && row.promptId === row.turnId)
+      ) {
+        return undefined;
+      }
+      return row;
     },
     async createThread(request: {
       runtime: WorkspaceRuntime;
@@ -756,34 +884,24 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
         assertCurrent: request.assertCurrent,
       });
     },
-    async runToolFreeTurn(
-      input: Parameters<
-        ReturnType<typeof createInboxRestrictedTurns>['run']
-      >[0],
+    runToolFreeTurn(
+      input: Omit<RestrictedTurnInput, 'ceiling'>,
       text: string,
       assertCurrent: () => void,
     ) {
-      check(turns);
-      const entry = live.get(input.sessionId);
-      check(
-        entry &&
-          entry.workspaceId === input.workspaceId &&
-          isEntryStillAuthorized(entry) &&
-          !entry.handle.isClosed(),
+      return runTurnWithCeiling(input, 'deny-all-tools', text, assertCurrent);
+    },
+    runReadOnlyTurn(
+      input: Omit<RestrictedTurnInput, 'ceiling'>,
+      text: string,
+      assertCurrent: () => void,
+    ) {
+      return runTurnWithCeiling(
+        input,
+        'read-only-workspace',
+        text,
+        assertCurrent,
       );
-      clearIdleTimer(entry);
-      try {
-        return await entry.handle.run((client) =>
-          turns.run(input, text, entry.runtime, client, () => {
-            check(isEntryStillAuthorized(entry));
-            assertCurrent();
-          }),
-        );
-      } finally {
-        if (live.get(entry.sessionId) === entry && !entry.handle.isClosed()) {
-          armIdleTimer(entry);
-        }
-      }
     },
     reconcileAuthorization,
     closeWorkspace,

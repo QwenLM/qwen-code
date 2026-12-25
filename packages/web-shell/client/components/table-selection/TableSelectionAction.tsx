@@ -7,6 +7,8 @@
 import {
   createContext,
   useContext,
+  useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
   type RefObject,
@@ -21,6 +23,7 @@ import { Button } from '../ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { selectionMessages } from './messages';
 import {
+  isChartEligible,
   selectionRevision,
   selectionTag,
   type TableSelection,
@@ -35,6 +38,11 @@ export interface TableComposer {
   enabled: boolean;
   isCurrent: () => boolean;
   reveal?: (focus: () => void) => void;
+  analysis?: {
+    Panel: typeof import('../table-analysis/TableAnalysisPanel').TableAnalysisPanel;
+    destination: HTMLElement | 'drawer' | 'preview';
+    dismiss: { current: (() => void) | undefined };
+  };
 }
 
 const TableComposerContext = createContext<TableComposer | undefined>(
@@ -64,9 +72,20 @@ export function TableComposerProvider({
   );
 }
 
-export function useTableSelectionScope() {
+function useTableSelectionScope() {
   const scope = useContext(TableScopeContext);
   return useTranscriptRenderMode() === 'interactive' ? scope : undefined;
+}
+
+export function useTableSelectionReset(reset: () => void) {
+  const scope = useTableSelectionScope();
+  const previous = useRef(scope);
+  useLayoutEffect(() => {
+    if (previous.current === scope) return;
+    previous.current = scope;
+    reset();
+  }, [scope, reset]);
+  return scope;
 }
 
 export function TableSelectionAction({
@@ -151,35 +170,34 @@ export function TableSelectionAction({
       ) : (
         button
       )}
-      {selection.source !== 'XLSX' &&
-        (selection.filtered ||
-          (selection.rowCount > 1 && selection.columns.length > 1)) && (
-          <TableChartAction
-            key={JSON.stringify([
-              scope,
-              selection.source,
-              file?.path ?? selection.path,
-              file?.version ?? selection.version,
-              inlineMessageRow ?? selection.messageRow,
-              selection.filtered,
-              selection.previewTruncated,
-              selection.search,
-              selection.sort,
-              selection.filters,
-              selection.rowCount,
-              selection.columns,
-              selection.dataRevision ??
-                selectionRevision([
-                  selection.sourceRow,
-                  selection.heading,
-                  selection.value,
-                ]),
-            ])}
-            resolveSelection={resolveSelection}
-            isCurrent={target.isCurrent}
-            onAdd={add}
-          />
-        )}
+      {selection.source !== 'XLSX' && isChartEligible(selection) && (
+        <TableChartAction
+          key={JSON.stringify([
+            scope,
+            selection.source,
+            file?.path ?? selection.path,
+            file?.version ?? selection.version,
+            inlineMessageRow ?? selection.messageRow,
+            selection.filtered,
+            selection.previewTruncated,
+            selection.search,
+            selection.sort,
+            selection.filters,
+            selection.rowCount,
+            selection.columns,
+            selection.dataRevision ??
+              selectionRevision([
+                selection.sourceRow,
+                selection.heading,
+                selection.value,
+              ]),
+          ])}
+          analysis={onAdded ? undefined : target.analysis}
+          resolveSelection={resolveSelection}
+          isCurrent={target.isCurrent}
+          onAdd={add}
+        />
+      )}
       {blocked && (
         <span role="status" className="text-xs text-muted-foreground">
           {messages.blocked}

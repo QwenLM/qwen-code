@@ -85,6 +85,7 @@ import type {
   WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import { MAX_SUB_SESSION_PROMPT_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
+import { sessionSourceSessionsEnabled } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   SubSessionLaunchRefusal,
   type SubSessionLauncher,
@@ -5832,14 +5833,24 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        res
-          .status(200)
-          .json(
-            await runtime.bridge.getSessionSources(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-            ),
-          );
+        const result = await runtime.bridge.getSessionSources(
+          sessionId,
+          clientId !== undefined ? { clientId } : undefined,
+        );
+        // Older clients reject the entire list on an unknown locator.
+        const includeSessions =
+          req.query['includeSessions'] === 'true' &&
+          sessionSourceSessionsEnabled();
+        res.status(200).json(
+          includeSessions
+            ? result
+            : {
+                revision: result.revision,
+                sources: result.sources.filter(
+                  (source) => source.locator.type !== 'session',
+                ),
+              },
+        );
       },
     ),
   );
@@ -5859,9 +5870,21 @@ export function registerSessionRoutes(
           });
           return;
         }
+        const input = req.body as SessionSourceInput;
+        if (
+          input?.locator?.type === 'session' &&
+          (input.locator.scope !== 'external' ||
+            !sessionSourceSessionsEnabled())
+        ) {
+          res.status(400).json({
+            code: 'invalid_source',
+            error: 'Unsupported session source',
+          });
+          return;
+        }
         const result = await runtime.bridge.upsertSessionSource(
           sessionId,
-          req.body as SessionSourceInput,
+          input,
           { clientId },
         );
         res.status(200).json(result);
@@ -7667,6 +7690,18 @@ export function registerSessionRoutes(
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
     const clientId = parseClientIdHeader(req, res);
     if (clientId === null) return;
+    const rawRequireIdle = req.query['requireIdle'];
+    let requireIdle = false;
+    if (rawRequireIdle !== undefined) {
+      if (rawRequireIdle !== 'true' && rawRequireIdle !== 'false') {
+        res.status(400).json({
+          error: '`requireIdle` must be true or false',
+          code: 'invalid_request',
+        });
+        return;
+      }
+      requireIdle = rawRequireIdle === 'true';
+    }
     try {
       const owner = await resolveOwnerSessionRuntime(
         sessionId,
@@ -7686,7 +7721,10 @@ export function registerSessionRoutes(
               runtime.bridge.closeSession(
                 sessionId,
                 clientId !== undefined ? { clientId } : undefined,
-                { cancelReason: 'user' },
+                {
+                  cancelReason: 'user',
+                  ...(requireIdle ? { requireIdle } : {}),
+                },
               ),
             ),
           { sessionIds: [sessionId] },

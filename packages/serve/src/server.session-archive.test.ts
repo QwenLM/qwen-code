@@ -22,6 +22,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   InvalidClientIdError,
+  SessionBusyError,
   SessionNotFoundError,
 } from './acp-session-bridge.js';
 
@@ -40,6 +41,35 @@ describe('createServeApp', () => {
       expect(bridge.closeCalls[0]?.closeOpts).toEqual({ cancelReason: 'user' });
     });
 
+    it('forwards requireIdle=true to bridge.closeSession', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .delete('/session/session-A?requireIdle=true')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send();
+      expect(res.status).toBe(204);
+      expect(bridge.closeCalls[0]?.closeOpts).toEqual({
+        cancelReason: 'user',
+        requireIdle: true,
+      });
+    });
+
+    it('returns 409 session_busy when requireIdle rejects busy work', async () => {
+      const bridge = fakeBridge({
+        closeImpl: async (sessionId) => {
+          throw new SessionBusyError(sessionId);
+        },
+      });
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .delete('/session/session-A?requireIdle=true')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send();
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('session_busy');
+    });
+
     it('passes client identity context', async () => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });
@@ -52,6 +82,22 @@ describe('createServeApp', () => {
       expect(bridge.closeCalls[0]?.context).toEqual({
         clientId: 'client-1',
       });
+    });
+
+    it.each([
+      'requireIdle=true&requireIdle=true',
+      'requireIdle=yes',
+      'requireIdle=',
+    ])('rejects malformed requireIdle (%s) without closing', async (query) => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      const res = await request(app)
+        .delete(`/session/session-A?${query}`)
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send();
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid_request');
+      expect(bridge.closeCalls).toEqual([]);
     });
 
     it('404 on unknown session', async () => {

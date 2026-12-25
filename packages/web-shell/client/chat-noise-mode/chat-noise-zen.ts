@@ -5,6 +5,10 @@
  */
 
 import { isTurnStartMessage } from '../components/artifacts/attach-turn-outputs';
+import {
+  hasAssistantChartBlock,
+  type ChartLanguageRegistry,
+} from '../components/messages/MarkdownChartRenderer';
 import type { DisplayItem } from '../components/MessageList';
 import {
   filterParallelAgentsItem,
@@ -175,10 +179,12 @@ function filterZenItem(
     retainAssistant,
     pendingApprovalCallId,
     revealedTargets,
+    chartRegistry,
   }: {
     retainAssistant: boolean;
     pendingApprovalCallId?: string | null;
     revealedTargets?: readonly NoiseRevealTarget[];
+    chartRegistry?: ChartLanguageRegistry | null;
   },
 ): DisplayItem[] {
   if (item.type === 'parallel_agents') {
@@ -215,6 +221,7 @@ function filterZenItem(
       if (
         retainAssistant ||
         isAgentDirectReply(item) ||
+        hasAssistantChartBlock(message.content, chartRegistry) ||
         isDisplayItemRevealed(item, revealedTargets)
       ) {
         return [item];
@@ -249,6 +256,7 @@ export function applyZenMode(
     fallbackLiveStartedAt,
     pendingApprovalCallId,
     revealedTargets,
+    chartRegistry,
   } = options;
 
   const userIdxs: number[] = [];
@@ -267,6 +275,7 @@ export function applyZenMode(
         retainAssistant: true,
         pendingApprovalCallId,
         revealedTargets,
+        chartRegistry,
       }),
     );
   }
@@ -300,6 +309,7 @@ export function applyZenMode(
           retainAssistant: retained.has(i),
           pendingApprovalCallId,
           revealedTargets,
+          chartRegistry,
         }),
       );
     }

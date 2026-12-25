@@ -73,6 +73,11 @@ import {
   notifyAssistantFeedback,
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
+import {
+  hasAssistantChartBlock,
+  resolveAssistantChartRegistry,
+  type ChartLanguageRegistry,
+} from './messages/MarkdownChartRenderer';
 import { MessageItem } from './MessageItem';
 import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
@@ -587,6 +592,7 @@ export interface ApplyTurnCollapseOptions {
    * turn or the screen is cleared; an explicit user toggle always wins.
    */
   paginatedExpanded?: ReadonlySet<string>;
+  chartRegistry?: ChartLanguageRegistry | null;
   /** Master switch; when false the items pass through untouched. */
   enabled: boolean;
 }
@@ -755,7 +761,11 @@ function isTurnFromSession(data: unknown): boolean {
  * content and other system/shell/insight rows (errors, cancellations, command
  * output) are kept visible even when the turn is collapsed.
  */
-function isHideableStep(item: DisplayItem, isFinalAnswer: boolean): boolean {
+function isHideableStep(
+  item: DisplayItem,
+  isFinalAnswer: boolean,
+  charts?: ChartLanguageRegistry | null,
+): boolean {
   if (item.type === 'parallel_agents') return true;
   if (item.type !== 'message') return false;
   switch (item.message.role) {
@@ -764,7 +774,7 @@ function isHideableStep(item: DisplayItem, isFinalAnswer: boolean): boolean {
     case 'plan':
       return true;
     case 'assistant':
-      // An agent's reply is its own message, kept like a user row.
+      if (hasAssistantChartBlock(item.message.content, charts)) return false;
       return !isFinalAnswer && !isAgentReply(item);
     case 'thinking':
       return true;
@@ -1920,6 +1930,7 @@ export function applyTurnCollapse(
     pendingApprovalCallId,
     includeSubagentToolUsageInMetrics = true,
     paginatedExpanded,
+    chartRegistry,
     enabled,
   }: ApplyTurnCollapseOptions,
 ): DisplayItem[] {
@@ -2032,7 +2043,7 @@ export function applyTurnCollapse(
     let hasTurnError = false;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
-      const isStep = isHideableStep(item, isAnswerAt(i));
+      const isStep = isHideableStep(item, isAnswerAt(i), chartRegistry);
       if (isStep) {
         hiddenCount++;
       }
@@ -2219,7 +2230,8 @@ export function applyTurnCollapse(
         });
         continue;
       }
-      if (!isHideableStep(item, isAnswerAt(i))) result.push(item);
+      if (!isHideableStep(item, isAnswerAt(i), chartRegistry))
+        result.push(item);
     }
   }
 
@@ -2383,6 +2395,7 @@ function isFoldableBackgroundRoundSegment(
   start: number,
   end: number,
   pendingApprovalCallId: string | null,
+  charts?: ChartLanguageRegistry | null,
 ): boolean {
   const head = items[start];
   if (!head || head.type !== 'message' || head.message.role !== 'system') {
@@ -2402,6 +2415,7 @@ function isFoldableBackgroundRoundSegment(
         break;
       case 'assistant':
         if (msg.isStreaming || isAgentReply(item)) return false;
+        if (hasAssistantChartBlock(msg.content, charts)) return false;
         break;
       case 'system': {
         if (msg.variant === 'error') return false;
@@ -2451,6 +2465,7 @@ function isFoldableBackgroundRoundSegment(
 export interface BackgroundRoundCollapseOptions {
   overrides?: ReadonlyMap<string, boolean>;
   pendingApprovalCallId?: string | null;
+  chartRegistry?: ChartLanguageRegistry | null;
   enabled?: boolean;
 }
 
@@ -2471,6 +2486,7 @@ export function applyBackgroundRoundCollapse(
   const {
     overrides = new Map<string, boolean>(),
     pendingApprovalCallId = null,
+    chartRegistry,
     enabled = true,
   } = options;
   if (!enabled || items.length < MIN_FOLDED_BACKGROUND_ROUNDS) return items;
@@ -2525,6 +2541,7 @@ export function applyBackgroundRoundCollapse(
           i,
           segEnd,
           pendingApprovalCallId,
+          chartRegistry,
         ),
       });
       i = segEnd - 1;
@@ -4419,10 +4436,15 @@ export const MessageList = memo(
     // `visibleItems` is what actually renders.
     const {
       collapseCompletedTurns,
+      markdown,
       sourceReferences,
       assistantFeedback,
       overscan = 15,
     } = useWebShellCustomization();
+    const chartRegistry = resolveAssistantChartRegistry(
+      markdown,
+      transcriptRenderMode === 'document',
+    );
     // `sourceSessionId` is the transcript's own session, which is what a mark
     // belongs to.
     const {
@@ -4570,6 +4592,7 @@ export const MessageList = memo(
       isResponding,
       activeTurnStartedAt,
       pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+      chartRegistry,
     });
     const chatNoiseRef = useRef(chatNoise);
     useLayoutEffect(() => {
@@ -4787,6 +4810,7 @@ export const MessageList = memo(
         unmatchedCompletionGraceExpired,
         orderedSummaryGraceExpired,
         collapseEnabled,
+        chartRegistry,
         hideFirstUserMessage,
         firstTurnMetrics,
         includeSubagentToolUsageInMetrics,
@@ -4857,6 +4881,7 @@ export const MessageList = memo(
         paginatedExpanded: historicalTurns
           ? historicalTurns.expanded
           : paginatedExpandedTurns,
+        chartRegistry,
         enabled: collapseEnabled,
       });
       const collapsedItems = historicalTurns
@@ -4903,6 +4928,7 @@ export const MessageList = memo(
       const bgOpts = {
         overrides: backgroundRoundOverrides,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+        chartRegistry,
         enabled: collapseEnabled,
       };
       const pinnedItems = applyBackgroundRoundCollapse(
@@ -4968,6 +4994,7 @@ export const MessageList = memo(
       unmatchedCompletionGraceExpired,
       orderedSummaryGraceExpired,
       collapseEnabled,
+      chartRegistry,
       historicalTurns,
       hideFirstUserMessage,
       firstTurnMetrics,

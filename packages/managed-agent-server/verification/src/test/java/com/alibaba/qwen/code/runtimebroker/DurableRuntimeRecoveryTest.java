@@ -175,6 +175,64 @@ class DurableRuntimeRecoveryTest {
     }
 
     @Test
+    void closingWhileARecoveryWaitsToRetryFreesItsClaim() throws Exception {
+        DurableProvisioner unavailable = new DurableProvisioner();
+        unavailable.outcome = RuntimeObservation.Outcome.UNKNOWN;
+        Fixture fixture = closeDuringRecovery(unavailable, 3);
+        assertNull(fixture.bindings.findActive(request(unavailable)).getOperationOwner());
+
+        DurableProvisioner recovered = new DurableProvisioner();
+        try (RuntimeBrokerService service = service(recovered, new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-three")) {
+            service.warm("harness").toCompletableFuture().get(2, TimeUnit.SECONDS);
+            assertEquals(0, recovered.ensures.get());
+        }
+    }
+
+    @Test
+    void closingDuringLostCleanupKeepsItsClaim() throws Exception {
+        DurableProvisioner lost = new DurableProvisioner();
+        lost.notFoundOnce = true;
+        lost.reconcileDelayMillis = 60_000;
+        // The second observation belongs to the cleanup, which may stop the Worker next.
+        Fixture fixture = closeDuringRecovery(lost, 2);
+        RuntimeBindingRecord binding = fixture.bindings.findActive(request(lost));
+        assertEquals(RuntimeBindingRecord.State.LOST, binding.getState());
+        assertEquals("broker-two", binding.getOperationOwner());
+    }
+
+    @Test
+    void closingDuringProvisioningKeepsItsClaim() throws Exception {
+        Fixture fixture = new Fixture();
+        DurableProvisioner starting = new DurableProvisioner();
+        starting.ensureGate = new CompletableFuture<>();
+        try (RuntimeBrokerService service = service(starting, new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-one")) {
+            service.warm("harness");
+            await(() -> starting.ensures.get() > 0, Duration.ofSeconds(2));
+        }
+        assertEquals("broker-one", fixture.bindings.findActive(request(starting)).getOperationOwner());
+    }
+
+    /** Closes "broker-two" after its recovery of a READY binding observed the Worker that often. */
+    private static Fixture closeDuringRecovery(DurableProvisioner recovering, int observations) throws Exception {
+        Fixture fixture = new Fixture();
+        try (RuntimeBrokerService service = service(new DurableProvisioner(), new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-one")) {
+            service.warm("harness").toCompletableFuture().get(2, TimeUnit.SECONDS);
+        }
+        try (RuntimeBrokerService service = new RuntimeBrokerService(
+                ignored -> CompletableFuture.completedFuture(SCOPE), recovering, new TestTransport(),
+                fixture.bindings, fixture.sessions, fixture.executions, "broker-two",
+                Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            service.warm("harness");
+            await(() -> recovering.reconciliations.get() >= observations, Duration.ofSeconds(5));
+            assertEquals("broker-two", fixture.bindings.findActive(request(recovering)).getOperationOwner());
+        }
+        return fixture;
+    }
+
+    @Test
     void anInFlightReconcileIsBoundedByTheOperationDeadline()
             throws Exception {
         Fixture fixture = new Fixture();
