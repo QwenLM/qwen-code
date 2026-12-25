@@ -10,6 +10,7 @@ import { makeFakeConfig } from '../test-utils/config.js';
 import { drain, modelChunk, streamOf } from '../test-utils/model-fixtures.js';
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
 import { LlmChat } from './llm-chat.js';
+import { GetContextRemainingTool } from '../tools/get-context-remaining.js';
 
 describe('LlmChat context usage snapshot', () => {
   afterEach(() => {
@@ -79,6 +80,25 @@ describe('LlmChat context usage snapshot', () => {
       countsMatchRequestRoute: true,
       autoCompactionAvailable: false,
     });
+    // The tool reads that flag from the real chat: on this route it reports
+    // the window and usage and withholds the level and the advice.
+    vi.spyOn(config, 'getLlmClient').mockReturnValue({
+      getChat: () => chat,
+    } as unknown as ReturnType<Config['getLlmClient']>);
+    const toolText = (
+      await new GetContextRemainingTool(config).buildAndExecute(
+        {} as never,
+        new AbortController().signal,
+      )
+    ).llmContent as string;
+    expect(toolText).toContain('Context window: 32768 tokens');
+    expect(toolText).toMatch(
+      /Remaining window headroom: \d+ tokens \(against the window\)$/m,
+    );
+    expect(toolText).toContain('none on this model route');
+    expect(toolText).not.toMatch(/Auto-compaction level: \d/);
+    expect(toolText).not.toContain('until auto-compaction');
+    expect(toolText).not.toContain('Auto-compaction fires when');
 
     // A later keyed read for another route moves the counters to that
     // route's. The read stays pure — it moves nothing itself — and the
