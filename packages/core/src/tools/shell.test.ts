@@ -6557,8 +6557,19 @@ describe('ShellTool', () => {
         'asks for backtick env-prefix substitution inside a bash wrapper',
         `FOO=\`whoami\` bash -c 'ls -la'`,
       ],
+      ['asks for a command after a bash wrapper', "bash -c 'ls' && touch x"],
+      ['asks for a command on a line after it', "bash -c 'ls'\ntouch x"],
+      ['asks for output written by a bash wrapper', "bash -c 'ls' > x"],
+      ['asks for a variable before a bash wrapper', "PATH=. bash -c 'ls'"],
+      ['asks for a shell from the workspace', "./bash -c 'ls'"],
+      ['asks for a script that writes', "bash -c 'ls && touch x'"],
     ])('%s', async (_title, command) => {
       expect(await build(command).getDefaultPermission()).toBe('ask');
+    });
+
+    it('allows a plain bash wrapper around read-only commands', async () => {
+      const invocation = build("bash -c 'ls src | head -5'");
+      expect(await invocation.getDefaultPermission()).toBe('allow');
     });
 
     it('asks for a read-only command only when its directory is outside the workspace', async () => {
