@@ -2616,7 +2616,7 @@ export function startSessionPrRefreshTimer(deps: {
       forRuntime = new Map();
       inFlightRefreshes.set(runtime, forRuntime);
     }
-    const key = `${sessionId}\0${prNumber}`;
+    const key = `${automatic ? 'automatic' : 'manual'}\0${sessionId}\0${prNumber}`;
     const existing = forRuntime.get(key);
     if (existing) return existing;
     const target = forRuntime;

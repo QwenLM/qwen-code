@@ -102,6 +102,44 @@ describe('pr-suggestion-runtime', () => {
     expect(result?.status).toBe('conflicting');
   });
 
+  it('uses the daemon-resolved effectiveFetchUrl for url.insteadOf aliases', async () => {
+    const getGitConflictPreflight = vi.fn().mockResolvedValueOnce({
+      status: 'conflicting',
+      baseRef: 'main-alias/main',
+      conflictedFiles: ['a.ts'],
+    });
+    const clientRef = {
+      current: {
+        workspaceByCwd: vi.fn(() => ({
+          getGitConflictPreflight,
+          workspaceGitRemotes: vi.fn(async () => ({
+            available: true,
+            remotes: [
+              {
+                name: 'main-alias',
+                fetchUrl: 'work:QwenLM/qwen-code.git',
+                effectiveFetchUrl: 'https://github.com/QwenLM/qwen-code.git',
+              },
+            ],
+          })),
+        })),
+      } satisfies WorkspaceConflictPreflightCapableClient,
+    };
+    const fetcher = createWorkspaceConflictPreflightFetcher(clientRef);
+    const result = await fetcher({
+      workspaceCwd: '/repo/qwen-code',
+      sessionId: 'sess-1',
+      prNumber: 21894,
+      prUrl: 'https://github.com/QwenLM/qwen-code/pull/21894',
+      baseRef: 'main',
+    });
+    expect(getGitConflictPreflight).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      baseRef: 'refs/remotes/main-alias/main',
+    });
+    expect(result?.status).toBe('conflicting');
+  });
+
   it('omits local hints when no Git remote matches the PR base repository', async () => {
     const getGitConflictPreflight = vi.fn();
     const clientRef = {

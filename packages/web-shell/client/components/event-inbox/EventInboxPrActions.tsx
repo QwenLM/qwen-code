@@ -13,6 +13,7 @@ import {
   useSession,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import { useI18n } from '../../i18n';
 import {
   findWatchForPr,
@@ -121,7 +122,7 @@ export function EventInboxPrActions({
   item: EventInboxItem;
   narrow: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { connection, actions, promptStatus } = useSession();
   const workspace = useWorkspace();
   const watch = useAutofixPrOptional();
@@ -288,11 +289,28 @@ export function EventInboxPrActions({
   const signalLabel = summary
     ? formatPrSignalLabel(summary.kind, t, summary.count)
     : '';
+  const conflictPrompt = buildPrConflictResolutionPrompt(
+    {
+      number: pr.number,
+      url: pr.url,
+      headRefName: pr.headRefName,
+      baseRefName: pr.baseRefName,
+    },
+    language,
+  );
   const prompt = canFixAttention
-    ? t('eventInbox.fixPrompt', { pr: pr.url, name: signalLabel })
+    ? summary?.kind === 'conflict'
+      ? conflictPrompt
+      : t('eventInbox.fixPrompt', { pr: pr.url, name: signalLabel })
     : undefined;
   const playbookPrompt = canFixAttention
-    ? buildInboxPrPlaybookPrompt(playbookId, { prUrl: pr.url, signalLabel }, t)
+    ? playbookId === 'fix_conflicts'
+      ? conflictPrompt
+      : buildInboxPrPlaybookPrompt(
+          playbookId,
+          { prUrl: pr.url, signalLabel },
+          t,
+        )
     : undefined;
   const send = async () => {
     if (!prompt || sending.current || !fresh()) return;

@@ -17,7 +17,6 @@ import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
 import {
   buildConflictPromptDetails,
-  buildWorkspaceConflictPreflightPath,
   probePrConflictPreflight,
   usePrSuggestions,
   type PrConflictPreflightData,
@@ -58,19 +57,7 @@ function makeConflictingSession(
 }
 
 describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
-  it('builds safe workspace conflict-preflight route paths and fails open on probe errors or timeouts', async () => {
-    expect(
-      buildWorkspaceConflictPreflightPath('/repo/my app', {
-        sessionId: 'sess-1',
-        baseRef: 'main',
-      }),
-    ).toBe(
-      '/workspaces/%2Frepo%2Fmy%20app/git/conflict-preflight?sessionId=sess-1&baseRef=main',
-    );
-    expect(buildWorkspaceConflictPreflightPath('ws-1')).toBe(
-      '/workspaces/ws-1/git/conflict-preflight',
-    );
-
+  it('fails open on probe errors or timeouts', async () => {
     const request = {
       workspaceCwd: '/repo',
       sessionId: 'sess-1',
@@ -287,6 +274,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
               conflictPreflight: {
                 status: 'unavailable',
                 reason: 'shallow_unrelated_histories',
+                headSha: 'a'.repeat(40),
                 isShallow: true,
                 partialCloneFilter: 'blob:none',
               },
@@ -309,6 +297,9 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
 
       // Fail-open when async probe rejects: bar still works with branch refs + guardrails.
       fill.mockClear();
+      const failingProbe = vi.fn(async () => {
+        throw new Error('offline');
+      });
       await act(async () => {
         root.render(
           <Probe
@@ -317,13 +308,16 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
               fill,
               submit: vi.fn(() => true),
               clear: vi.fn(),
-              preflightConflict: async () => {
-                throw new Error('offline');
-              },
+              preflightConflict: failingProbe,
             }}
           />,
         );
         await Promise.resolve();
+      });
+      expect(failingProbe).toHaveBeenCalledOnce();
+      expect(failingProbe.mock.calls[0]?.[0]).toMatchObject({
+        prNumber: 21894,
+        baseRef: 'main',
       });
       act(() =>
         host

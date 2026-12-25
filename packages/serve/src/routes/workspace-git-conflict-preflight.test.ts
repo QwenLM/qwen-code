@@ -37,7 +37,12 @@ function git(cwd: string, ...args: string[]): string {
     cwd,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      PATH: process.env['PATH'],
+      HOME: process.env['HOME'],
+      SystemRoot: process.env['SystemRoot'],
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_CONFIG_SYSTEM: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
       GIT_AUTHOR_NAME: 'Test Author',
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test Author',
@@ -331,6 +336,71 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
         truncated: false,
       });
 
+      const validSidecar = JSON.stringify({
+        slug: 'wt-conflict',
+        worktreePath: canonicalWt,
+        worktreeBranch: 'feat/wt',
+        originalCwd: canonicalRepo,
+        workspaceCwd: canonicalRepo,
+        originalBranch: 'main',
+        originalHeadCommit: 'a'.repeat(40),
+      });
+      const writeSidecar = (content: string) =>
+        fs.writeFileSync(sidecarPath, content);
+
+      writeSidecar(
+        JSON.stringify({
+          ...JSON.parse(validSidecar),
+          workspaceCwd: primaryDir,
+        }),
+      );
+      expect(
+        (
+          await request(app).get(
+            `/workspaces/ws-wt/git/conflict-preflight?sessionId=${sessionId}&baseRef=main`,
+          )
+        ).status,
+      ).toBe(400);
+
+      writeSidecar(
+        JSON.stringify({
+          ...JSON.parse(validSidecar),
+          worktreePath: canonicalRepo,
+        }),
+      );
+      expect(
+        (
+          await request(app).get(
+            `/workspaces/ws-wt/git/conflict-preflight?sessionId=${sessionId}&baseRef=main`,
+          )
+        ).status,
+      ).toBe(400);
+
+      fs.rmSync(sidecarPath);
+      expect(
+        (
+          await request(app).get(
+            `/workspaces/ws-wt/git/conflict-preflight?sessionId=${sessionId}&baseRef=main`,
+          )
+        ).status,
+      ).toBe(400);
+
+      writeSidecar(validSidecar);
+      const sidecarHardlink = `${sidecarPath}.published`;
+      fs.linkSync(sidecarPath, sidecarHardlink);
+      const markerPath = path.join(canonicalWt, WORKTREE_SESSION_FILE);
+      const markerHardlink = path.join(
+        canonicalWt,
+        `${WORKTREE_SESSION_FILE}.tmp`,
+      );
+      fs.linkSync(markerPath, markerHardlink);
+      const linkedRes = await request(app).get(
+        `/workspaces/ws-wt/git/conflict-preflight?sessionId=${sessionId}&baseRef=main`,
+      );
+      expect(linkedRes.status).toBe(200);
+      fs.rmSync(sidecarHardlink);
+      fs.rmSync(markerHardlink);
+
       // Tampering with marker owner must fail closed instead of falling back to workspace root.
       fs.writeFileSync(
         path.join(canonicalWt, WORKTREE_SESSION_FILE),
@@ -437,14 +507,20 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
 
   it('rejects a sidecar pointing outside the managed worktree root instead of falling back', async () => {
     const { repo } = initConflictRepo();
-    const outsideDir = mkTempDir('preflight-outside-');
+    const outsideParent = mkTempDir('preflight-outside-');
     const canonicalRepo = fs.realpathSync(repo);
+    const outsideDir = path.join(outsideParent, 'wt-escape');
+    git(canonicalRepo, 'worktree', 'add', '-b', 'feat/escape', outsideDir);
     const sessionId = '22222222-2222-4222-8222-222222222222';
     const qwenHome = mkTempDir('preflight-qwen-home-esc-');
     const origHome = process.env['QWEN_HOME'];
     process.env['QWEN_HOME'] = qwenHome;
 
     try {
+      fs.writeFileSync(
+        path.join(outsideDir, WORKTREE_SESSION_FILE),
+        `${sessionId}\n`,
+      );
       const rt = makeRuntime('ws-esc', canonicalRepo, {
         trusted: true,
         primary: true,
@@ -458,7 +534,7 @@ describe('GET /workspaces/:workspace/git/conflict-preflight', () => {
         sidecarPath,
         JSON.stringify({
           slug: 'escape',
-          worktreePath: outsideDir,
+          worktreePath: fs.realpathSync(outsideDir),
           worktreeBranch: 'feat/escape',
           originalCwd: canonicalRepo,
           workspaceCwd: canonicalRepo,

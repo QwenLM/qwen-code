@@ -116,15 +116,30 @@ export function parseMergeTreeConflictedFiles(
   stdout: string,
   maxFiles = DEFAULT_MAX_FILES,
 ): { files: string[]; total: number; truncated: boolean } {
+  return parseMergeTreeSegments(
+    stdout.split('\0'),
+    maxFiles,
+    (entry) => entry,
+    (entry) => entry === '',
+  );
+}
+
+function parseMergeTreeSegments<T>(
+  segments: readonly T[],
+  maxFiles: number,
+  decode: (entry: T) => string | undefined,
+  isEmpty: (entry: T) => boolean,
+): { files: string[]; total: number; truncated: boolean } {
   const limit = normalizeMaxFiles(maxFiles);
-  const segments = stdout.split('\0');
   const unique = new Set<string>();
   // Segment 0 is the merged tree OID; conflict paths follow until the
   // empty-record separator before any informational messages.
   for (let i = 1; i < segments.length; i++) {
     const entry = segments[i]!;
-    if (entry === '') break;
-    unique.add(entry);
+    if (isEmpty(entry)) break;
+    const decoded = decode(entry);
+    if (decoded === undefined) throw new Error('non-UTF-8 conflict path');
+    unique.add(decoded);
   }
   const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return {
@@ -132,6 +147,36 @@ export function parseMergeTreeConflictedFiles(
     total: sorted.length,
     truncated: sorted.length > limit,
   };
+}
+
+function decodeMergeTreeConflictedFiles(
+  stdout: Buffer,
+  maxFiles: number,
+): { files: string[]; total: number; truncated: boolean } | undefined {
+  const segments: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < stdout.length; i += 1) {
+    if (stdout[i] === 0) {
+      segments.push(stdout.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < stdout.length) segments.push(stdout.subarray(start));
+  try {
+    return parseMergeTreeSegments(
+      segments,
+      maxFiles,
+      (segment) => {
+        const decoded = segment.toString('utf8');
+        return Buffer.from(decoded, 'utf8').equals(segment)
+          ? decoded
+          : undefined;
+      },
+      (segment) => segment.length === 0,
+    );
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -263,6 +308,86 @@ async function runGit(
         code: err.code,
         stdout: typeof err.stdout === 'string' ? err.stdout : '',
         stderr: typeof err.stderr === 'string' ? err.stderr : '',
+      };
+    }
+    return {
+      kind: 'spawn_error',
+      stderr: typeof err.message === 'string' ? err.message : String(error),
+    };
+  }
+}
+
+type GitRawExecOutcome =
+  | { kind: 'ok'; stdout: Buffer; stderr: Buffer }
+  | { kind: 'exit'; code: number; stdout: Buffer; stderr: Buffer }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
+  | { kind: 'spawn_error'; stderr: string };
+
+async function runGitRaw(
+  { cwd, env }: GitContext,
+  args: readonly string[],
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<GitRawExecOutcome> {
+  if (signal?.aborted) {
+    return { kind: 'aborted' };
+  }
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    return { kind: 'timeout' };
+  }
+  try {
+    const { stdout, stderr } = (await execFileAsync(
+      'git',
+      ['--no-optional-locks', ...NO_EXEC_CONFIG, ...args],
+      {
+        cwd,
+        encoding: 'buffer',
+        maxBuffer: GIT_MAX_BUFFER,
+        timeout: remainingMs,
+        signal,
+        env,
+        windowsHide: true,
+      },
+    )) as unknown as { stdout: Buffer; stderr: Buffer };
+    return { kind: 'ok', stdout, stderr };
+  } catch (error) {
+    const err = error as {
+      code?: unknown;
+      name?: unknown;
+      killed?: unknown;
+      signal?: unknown;
+      stdout?: unknown;
+      stderr?: unknown;
+      message?: unknown;
+    };
+    if (
+      signal?.aborted ||
+      err.code === 'ABORT_ERR' ||
+      err.name === 'AbortError'
+    ) {
+      return { kind: 'aborted' };
+    }
+    if (
+      err.code === 'ETIMEDOUT' ||
+      (err.killed === true &&
+        (err.signal === 'SIGTERM' || err.signal === 'SIGKILL'))
+    ) {
+      return { kind: 'timeout' };
+    }
+    const toBuffer = (value: unknown): Buffer =>
+      Buffer.isBuffer(value)
+        ? value
+        : typeof value === 'string'
+          ? Buffer.from(value)
+          : Buffer.alloc(0);
+    if (typeof err.code === 'number') {
+      return {
+        kind: 'exit',
+        code: err.code,
+        stdout: toBuffer(err.stdout),
+        stderr: toBuffer(err.stderr),
       };
     }
     return {
@@ -609,7 +734,9 @@ async function readPartialCloneFilter(
   deadlineMs: number,
   signal?: AbortSignal,
 ): Promise<
-  { kind: 'ok'; value?: string } | { kind: 'timeout' } | { kind: 'aborted' }
+  | { kind: 'ok'; value?: string; isPartialClone: boolean }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
 > {
   const remotes =
     remoteName &&
@@ -617,6 +744,7 @@ async function readPartialCloneFilter(
     SAFE_REMOTE_NAME_RE.test(remoteName)
       ? [remoteName, 'origin']
       : ['origin'];
+  let isPartialClone = false;
   for (const remote of remotes) {
     const res = await runGit(
       context,
@@ -629,10 +757,56 @@ async function readPartialCloneFilter(
     }
     if (res.kind === 'ok') {
       const value = res.stdout.trim();
-      if (value) return { kind: 'ok', value };
+      if (value) return { kind: 'ok', value, isPartialClone: true };
+    }
+    const promisor = await runGit(
+      context,
+      ['config', '--bool', '--get', `remote.${remote}.promisor`],
+      deadlineMs,
+      signal,
+    );
+    if (promisor.kind === 'timeout' || promisor.kind === 'aborted') {
+      return promisor;
+    }
+    if (promisor.kind === 'ok' && promisor.stdout.trim() === 'true') {
+      isPartialClone = true;
     }
   }
-  return { kind: 'ok', value: undefined };
+  const extension = await runGit(
+    context,
+    ['config', '--get', 'extensions.partialclone'],
+    deadlineMs,
+    signal,
+  );
+  if (extension.kind === 'timeout' || extension.kind === 'aborted') {
+    return extension;
+  }
+  if (extension.kind === 'ok' && extension.stdout.trim()) {
+    isPartialClone = true;
+  }
+  return { kind: 'ok', value: undefined, isPartialClone };
+}
+
+async function supportsNoLazyFetch(
+  context: GitContext,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<
+  { kind: 'ok'; supported: boolean } | { kind: 'timeout' } | { kind: 'aborted' }
+> {
+  const versionRes = await runGit(context, ['--version'], deadlineMs, signal);
+  if (versionRes.kind === 'timeout' || versionRes.kind === 'aborted') {
+    return versionRes;
+  }
+  if (versionRes.kind !== 'ok') return { kind: 'ok', supported: false };
+  const match = /^git version (\d+)\.(\d+)/.exec(versionRes.stdout.trim());
+  if (!match) return { kind: 'ok', supported: false };
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  return {
+    kind: 'ok',
+    supported: major > 2 || (major === 2 && minor >= 45),
+  };
 }
 
 function unavailable(
@@ -683,15 +857,24 @@ export async function preflightMergeConflicts(
     return unavailable(headRes.kind, { isShallow: false });
   }
   if (headRes.kind !== 'ok') {
-    const isNotRepo = /not a git repository/i.test(headRes.stderr);
-    return unavailable(
-      isNotRepo
-        ? 'not_a_git_repo'
-        : headRes.kind === 'spawn_error'
-          ? 'error'
-          : 'no_head',
-      { isShallow: false },
+    if (headRes.kind !== 'exit') {
+      return unavailable('error', { isShallow: false });
+    }
+    if (/not a git repository/i.test(headRes.stderr)) {
+      return unavailable('not_a_git_repo', { isShallow: false });
+    }
+    const symbolicHead = await runGit(
+      context,
+      ['symbolic-ref', '--quiet', 'HEAD'],
+      deadlineMs,
+      signal,
     );
+    if (symbolicHead.kind === 'timeout' || symbolicHead.kind === 'aborted') {
+      return unavailable(symbolicHead.kind, { isShallow: false });
+    }
+    return unavailable(symbolicHead.kind === 'ok' ? 'no_head' : 'error', {
+      isShallow: false,
+    });
   }
   const headSha = headRes.stdout.trim();
   if (!isValidGitSha(headSha)) {
@@ -779,6 +962,16 @@ export async function preflightMergeConflicts(
     baseSha,
   };
 
+  if (filterRes.isPartialClone) {
+    const support = await supportsNoLazyFetch(context, deadlineMs, signal);
+    if (support.kind === 'timeout' || support.kind === 'aborted') {
+      return unavailable(support.kind, resolvedMeta);
+    }
+    if (!support.supported) {
+      return unavailable('git_too_old', resolvedMeta);
+    }
+  }
+
   const mergeBaseRes = await runGit(
     context,
     ['merge-base', baseSha, headSha],
@@ -840,7 +1033,7 @@ export async function preflightMergeConflicts(
       aheadCount,
     });
   }
-  const mergeTreeRes = await runGit(
+  const mergeTreeRes = await runGitRaw(
     { ...context, env: mergeSafety.env },
     [
       'merge-tree',
@@ -875,7 +1068,17 @@ export async function preflightMergeConflicts(
     };
   }
   if (mergeTreeRes.kind === 'exit' && mergeTreeRes.code === 1) {
-    const parsed = parseMergeTreeConflictedFiles(mergeTreeRes.stdout, maxFiles);
+    const parsed = decodeMergeTreeConflictedFiles(
+      mergeTreeRes.stdout,
+      maxFiles,
+    );
+    if (!parsed) {
+      return unavailable('error', {
+        ...resolvedMeta,
+        behindCount,
+        aheadCount,
+      });
+    }
     return {
       ...resolvedMeta,
       status: 'conflicting',
@@ -892,7 +1095,9 @@ export async function preflightMergeConflicts(
 
   const reason = classifyMergeTreeFailure(
     mergeTreeRes.kind === 'exit' ? mergeTreeRes.code : undefined,
-    mergeTreeRes.stderr,
+    mergeTreeRes.kind === 'spawn_error'
+      ? mergeTreeRes.stderr
+      : mergeTreeRes.stderr.toString('utf8'),
     isShallow,
   );
   return unavailable(reason, {

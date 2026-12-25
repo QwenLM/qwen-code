@@ -46,7 +46,7 @@ function makeConflictSession(
         },
       },
     ],
-  } as unknown as DaemonSessionSummary;
+  };
 }
 
 function Harness({
@@ -102,7 +102,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: 'sess-conflict-int',
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -129,7 +130,10 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(barFixButton).not.toBeNull();
     expect(barFixButton!.textContent).toBe('Fix conflicts');
     fireEvent.click(barFixButton!);
-    expect(fill).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(fill).toHaveBeenCalledTimes(1);
+    });
     const filledPrompt = String(fill.mock.calls[0]?.[0]);
     expect(filledPrompt).toContain('解决冲突并推送');
     expect(filledPrompt).toContain('feat/web-shell-unified-changes-panel');
@@ -174,6 +178,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       clear: vi.fn(),
       conflictPreflight: {
         status: 'conflicting',
+        headSha: '91c4e2b156ed',
         behindCount: 12,
         conflictedFiles: ['a.ts'],
         totalConflictedFiles: 1,
@@ -277,6 +282,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           conflictPreflight: {
             status: 'unavailable',
             reason: 'shallow_unrelated_histories',
+            headSha: '91c4e2b156ed',
             isShallow: true,
             partialCloneFilter: 'blob:none',
           },
@@ -293,8 +299,11 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(barFixButton).not.toBeNull();
     fireEvent.click(barFixButton!);
     const prompt = String(fill.mock.calls[0]?.[0]);
-    expect(prompt).toContain('--allow-unrelated-histories');
-    expect(prompt).toContain('--deepen');
+    expect(prompt).toContain('git fetch --no-filter --deepen=1000');
+    expect(prompt).toContain(
+      '严禁使用 `git merge --allow-unrelated-histories`',
+    );
+    expect(prompt).not.toContain('git merge --allow-unrelated-histories 并');
   });
 
   it('aborts delayed dispatch if active session switches while precompress is in flight', async () => {
@@ -315,7 +324,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: 'sess-conflict-int',
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -391,7 +401,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: 'sess-conflict-int',
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -460,7 +471,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId,
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -542,7 +554,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: 'sess-conflict-int',
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -617,7 +630,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: session.sessionId,
         workspaceCwd: session.workspaceCwd,
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession: () => compact,
       },
@@ -700,7 +714,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: 'sess-conflict-int',
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -777,7 +792,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           sessionId: 'sess-conflict-int',
           workspaceCwd: '/repo/qwen-code',
           tokenCount: 329_118,
-          contextWindow: 400_000,
+          modelSwitchedSinceLastTurn: true,
+          contextWindow: 1_000_000,
           cooldownStore: new Map(),
           compactSession,
         },
@@ -852,9 +868,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
 
       rerender(
         <Harness
-          session={makeConflictSession(
-            new Date(Date.parse(observedAt) + 60_000).toISOString(),
-          )}
+          session={makeConflictSession(new Date(Date.now()).toISOString())}
           language="en"
           options={buildOptions()}
         />,
@@ -864,6 +878,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         await Promise.resolve();
       });
       expect(submit).toHaveBeenCalledTimes(5);
+      expect(screen.getByTestId('bar').querySelector('button')).not.toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -908,7 +923,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           sessionId: 'sess-conflict-int',
           workspaceCwd: '/repo/qwen-code',
           tokenCount: 329_118,
-          contextWindow: 400_000,
+          modelSwitchedSinceLastTurn: true,
+          contextWindow: 1_000_000,
           cooldownStore: new Map(),
           compactSession,
         },
@@ -1028,7 +1044,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           sessionId: 'sess-conflict-int',
           workspaceCwd: '/repo/qwen-code',
           tokenCount: 329_118,
-          contextWindow: 400_000,
+          modelSwitchedSinceLastTurn: true,
+          contextWindow: 1_000_000,
           cooldownStore: new Map(),
           compactSession,
         },
@@ -1143,7 +1160,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         sessionId: 'sess-conflict-int',
         workspaceCwd: '/repo/qwen-code',
         tokenCount: 329_118,
-        contextWindow: 400_000,
+        modelSwitchedSinceLastTurn: true,
+        contextWindow: 1_000_000,
         cooldownStore: new Map(),
         compactSession,
       },
@@ -1184,6 +1202,19 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       screen.getByTestId('details').querySelectorAll('button').length,
     ).toBeGreaterThan(0);
     expect(submit).not.toHaveBeenCalled();
+    rerender(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={options}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('Resolving…')).toBeNull();
+      expect(
+        screen.getByTestId('details').querySelectorAll('button').length,
+      ).toBeGreaterThan(0);
+    });
   });
 
   it('does not retry a deferred pending dispatch and settles when commit arrives', async () => {
@@ -1218,7 +1249,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
             sessionId: 'sess-conflict-int',
             workspaceCwd: '/repo/qwen-code',
             tokenCount: 329_118,
-            contextWindow: 400_000,
+            modelSwitchedSinceLastTurn: true,
+            contextWindow: 1_000_000,
             cooldownStore: new Map(),
             compactSession,
           },
@@ -1282,7 +1314,8 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
             sessionId: 'sess-conflict-int',
             workspaceCwd: '/repo/qwen-code',
             tokenCount: 329_118,
-            contextWindow: 400_000,
+            modelSwitchedSinceLastTurn: true,
+            contextWindow: 1_000_000,
             cooldownStore: new Map(),
             compactSession,
           },

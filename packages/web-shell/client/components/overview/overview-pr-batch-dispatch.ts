@@ -44,7 +44,7 @@ export const OVERVIEW_PR_BATCH_TEMPLATES: readonly OverviewPrBatchTemplate[] = [
   {
     id: 'conflict',
     prompt:
-      '拉取最新 origin/main 并解决当前 PR 的合并冲突，完成构建与受影响测试验证后推送更新',
+      '先确认当前 PR 的目标仓库、基线分支及对应 Git remote，不要假设 origin/main；拉取最新基线与当前分支并解决全部合并冲突。浅克隆缺少共同祖先时，按需同时加深基线和源分支历史，严禁使用 git merge --allow-unrelated-histories；用 git diff --name-only --diff-filter=U 核对未解冲突，完成构建与受影响测试验证后推送更新并回读 mergeable 状态，不要自动合并 PR。',
   },
   {
     id: 'ci_and_verify',

@@ -111,7 +111,7 @@ describe('buildPrConflictResolutionPrompt', () => {
       partialCloneFilter: 'blob:none',
     });
     expect(shallowFork).toContain(
-      'git fetch upstream --no-filter --deepen=1000',
+      'git fetch --no-filter --deepen=1000 upstream main',
     );
     expect(shallowFork).toContain('git merge-base upstream/main HEAD');
 

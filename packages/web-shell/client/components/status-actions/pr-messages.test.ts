@@ -61,7 +61,8 @@ function collectConflictEntries(
     [
       'conflict.shallowRecovery',
       conflict.shallowRecovery({
-        baseRefToken: 'origin/main',
+        fetchCommand: 'git fetch --no-filter --deepen=1000 origin main',
+        mergeBaseRef: 'origin/main',
         partialCloneFilter: 'blob:none',
       }),
     ],
@@ -319,7 +320,7 @@ describe('pr-messages i18n catalog', () => {
       },
     );
     expect(forkShallow).toContain(
-      'git fetch upstream --no-filter --deepen=1000',
+      'git fetch --no-filter --deepen=1000 upstream main',
     );
     expect(forkShallow).toContain(
       'git merge-base refs/remotes/upstream/main HEAD',
@@ -363,6 +364,46 @@ describe('pr-messages i18n catalog', () => {
     expect(minimal).toContain('git diff --name-only --diff-filter=U');
     expect(minimal).not.toContain('--deepen');
     expect(minimal).not.toContain('--allow-unrelated-histories');
+  });
+
+  it('renders the truncated-only marker in every locale and prefers extra-file counts', () => {
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const text = prMessages[language];
+      const truncatedPrompt = prPrompt(
+        text,
+        'conflict',
+        'https://github.com/o/r/pull/9',
+        undefined,
+        undefined,
+        {
+          conflictedFiles: ['a.ts'],
+          conflictedFilesTotal: 1,
+          conflictedFilesTruncated: true,
+        },
+      );
+      expect(truncatedPrompt).toContain(
+        text.conflict.preflightFiles(['a.ts'], 0, true),
+      );
+
+      const many = Array.from({ length: 30 }, (_, i) => `f-${i}.ts`);
+      const extraPrompt = prPrompt(
+        text,
+        'conflict',
+        'https://github.com/o/r/pull/9',
+        undefined,
+        undefined,
+        {
+          conflictedFiles: many,
+          conflictedFilesTotal: 40,
+          conflictedFilesTruncated: true,
+        },
+      );
+      expect(extraPrompt).toContain(
+        text.conflict.preflightFiles(many, 10, true),
+      );
+      expect(extraPrompt).not.toContain('(truncated)');
+      expect(extraPrompt).not.toContain('（已截断）');
+    }
   });
 
   it('keeps every zh-TW message free of Simplified-only glyphs', () => {

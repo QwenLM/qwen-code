@@ -714,7 +714,7 @@ export function PrSuggestionBar({
           </span>
           <span
             data-web-shell-pr-suggestion-conflict-summary=""
-            className="min-w-0 truncate tabular-nums text-muted-foreground/85"
+            className="min-w-0 truncate tabular-nums text-muted-foreground"
           >
             {formattedConflictSummary}
           </span>

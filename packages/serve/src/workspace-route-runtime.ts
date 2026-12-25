@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   assertWorktreeRootContainment,
   parseWorktreeRoot,
@@ -23,7 +24,10 @@ import {
 } from './acp-session-bridge.js';
 import { parseCallerSuppliedSessionId } from './support/config/session-id.js';
 import type { SendBridgeError } from './server/error-response.js';
-import { tryReadRuntimeWorktreeRoot } from './server/worktree-root.js';
+import {
+  readRuntimeWorktreeRootForRoute,
+  tryReadRuntimeWorktreeRoot,
+} from './server/worktree-root.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
 import type {
   WorkspaceEntry,
@@ -824,17 +828,147 @@ async function readBoundedRegularFile(
   }
 }
 
-async function markerIsOwnedBy(
-  markerPath: string,
-  sessionId: string,
-): Promise<boolean> {
+async function resolveGitOwnershipPath(
+  runtime: WorkspaceRuntime,
+  cwd: string,
+  flag: '--show-toplevel' | '--git-common-dir' | '--absolute-git-dir',
+): Promise<string | null> {
   try {
-    return (
-      (await readBoundedRegularFile(markerPath, 256))?.trim() === sessionId
+    const { stdout } = await execFileAsync(
+      'git',
+      ['--no-optional-locks', ...NO_EXEC_CONFIG, 'rev-parse', flag],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: gitEnv(runtime.env?.effectiveEnv),
+        windowsHide: true,
+      },
     );
+    const trimmed = stdout.trim();
+    if (!trimmed) return null;
+    const resolved =
+      flag === '--absolute-git-dir' ? trimmed : path.resolve(cwd, trimmed);
+    return await fsPromises.realpath(resolved).catch(() => null);
+  } catch {
+    return null;
+  }
+}
+
+export async function verifyOwnedManagedWorktree(
+  runtime: WorkspaceRuntime,
+  canonicalWorkspace: string,
+  sessionId: string,
+  candidateWorktreeReal: string,
+): Promise<boolean> {
+  let parsedWorktreeRoot;
+  try {
+    parsedWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
   } catch {
     return false;
   }
+  const repoTop = await resolveGitOwnershipPath(
+    runtime,
+    canonicalWorkspace,
+    '--show-toplevel',
+  );
+  if (repoTop === null) return false;
+
+  const allowedManagedRoots: string[] = [];
+  const candidateRoots = [
+    {
+      root: repoTop,
+      managed: path.join(repoTop, ...parsedWorktreeRoot.segments),
+    },
+    ...(canonicalWorkspace !== repoTop
+      ? [
+          {
+            root: canonicalWorkspace,
+            managed: path.join(
+              canonicalWorkspace,
+              ...parsedWorktreeRoot.segments,
+            ),
+          },
+        ]
+      : []),
+  ];
+  for (const { root, managed } of candidateRoots) {
+    const contained = await assertWorktreeRootContainment(
+      root,
+      managed,
+      parsedWorktreeRoot,
+      path.join(root, '.git'),
+    ).then(
+      () => true,
+      () => false,
+    );
+    if (contained) {
+      const canonicalManaged = await fsPromises
+        .realpath(managed)
+        .catch(() => path.resolve(managed));
+      allowedManagedRoots.push(canonicalManaged);
+    }
+  }
+  if (!allowedManagedRoots.includes(path.dirname(candidateWorktreeReal))) {
+    return false;
+  }
+
+  const [workspaceCommonDir, candidateCommonDir, candidateGitDir] =
+    await Promise.all([
+      resolveGitOwnershipPath(runtime, canonicalWorkspace, '--git-common-dir'),
+      resolveGitOwnershipPath(
+        runtime,
+        candidateWorktreeReal,
+        '--git-common-dir',
+      ),
+      resolveGitOwnershipPath(
+        runtime,
+        candidateWorktreeReal,
+        '--absolute-git-dir',
+      ),
+    ]);
+  if (
+    workspaceCommonDir === null ||
+    candidateCommonDir === null ||
+    candidateGitDir === null ||
+    candidateCommonDir !== workspaceCommonDir
+  ) {
+    return false;
+  }
+
+  const markerOwner = await readBoundedRegularFile(
+    path.join(candidateWorktreeReal, WORKTREE_SESSION_FILE),
+    256,
+    { allowHardLinks: true },
+  );
+  if (markerOwner?.trim() !== sessionId) {
+    return false;
+  }
+
+  const metadataRoot = await fsPromises
+    .realpath(path.join(workspaceCommonDir, 'worktrees'))
+    .catch(() => null);
+  if (metadataRoot === null || path.dirname(candidateGitDir) !== metadataRoot) {
+    return false;
+  }
+  const backpointer = await readBoundedRegularFile(
+    path.join(candidateGitDir, 'gitdir'),
+    4096,
+  );
+  if (!backpointer?.trim()) return false;
+  const [actualGitFile, expectedGitFile] = await Promise.all([
+    fsPromises
+      .realpath(path.resolve(candidateGitDir, backpointer.trim()))
+      .catch(() => null),
+    fsPromises
+      .realpath(path.join(candidateWorktreeReal, '.git'))
+      .catch(() => null),
+  ]);
+  return (
+    actualGitFile !== null &&
+    expectedGitFile !== null &&
+    actualGitFile === expectedGitFile
+  );
 }
 
 async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {
@@ -1016,28 +1150,16 @@ export async function resolveSessionManagedGitCwd(
     ) {
       return null;
     }
-    const markerPath = path.join(worktreeRoot, WORKTREE_SESSION_FILE);
-    if (!(await markerIsOwnedBy(markerPath, sessionId))) {
+    if (
+      !(await verifyOwnedManagedWorktree(
+        runtime,
+        workspace,
+        sessionId,
+        worktreeRoot,
+      ))
+    ) {
       return null;
     }
-    const requestedGitDir = await resolveAbsoluteGitDir(requested);
-    if (requestedGitDir === null) return null;
-    const metadataRoot = await fsPromises.realpath(
-      path.join(workspaceCommonDir, 'worktrees'),
-    );
-    if (path.dirname(requestedGitDir) !== metadataRoot) return null;
-    const backpointer = await readBoundedRegularFile(
-      path.join(requestedGitDir, 'gitdir'),
-      4096,
-    );
-    if (backpointer === null) return null;
-    const actualGitFile = await fsPromises.realpath(
-      path.resolve(requestedGitDir, backpointer.trim()),
-    );
-    const expectedGitFile = await fsPromises.realpath(
-      path.join(worktreeRoot, '.git'),
-    );
-    if (actualGitFile !== expectedGitFile) return null;
     return requested;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;

@@ -4,27 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
-import * as path from 'node:path';
-import { promisify } from 'node:util';
 import type { Application } from 'express';
-import { readWorktreeSessionMarker } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   isSafeGitBaseRef,
   preflightMergeConflicts,
 } from '@qwen-code/qwen-code-core/utils/git-conflict-preflight.js';
-import {
-  NO_EXEC_CONFIG,
-  readFirstLineNoFollow,
-} from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import { assertWorktreeRootContainment } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SendBridgeError } from '../server/error-response.js';
-import { readRuntimeWorktreeRootForRoute } from '../server/worktree-root.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -32,143 +21,12 @@ import type {
 import {
   resolveTrustedRuntime,
   sendGenerationClosedError,
+  verifyOwnedManagedWorktree,
 } from '../workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 
-const execFileAsync = promisify(execFile);
 const ROUTE_LABEL = 'GET /workspaces/:workspace/git/conflict-preflight';
-
-async function gitRevParseRealpath(
-  runtime: WorkspaceRuntime,
-  cwd: string,
-  flag: '--show-toplevel' | '--git-common-dir' | '--absolute-git-dir',
-): Promise<string | null> {
-  try {
-    const { stdout } = await execFileAsync(
-      'git',
-      ['--no-optional-locks', ...NO_EXEC_CONFIG, 'rev-parse', flag],
-      {
-        cwd,
-        encoding: 'utf8',
-        timeout: 15_000,
-        env: gitEnv(runtime.env?.effectiveEnv),
-        windowsHide: true,
-      },
-    );
-    const trimmed = stdout.trim();
-    if (!trimmed) return null;
-    const resolved =
-      flag === '--absolute-git-dir' ? trimmed : path.resolve(cwd, trimmed);
-    return await fsPromises.realpath(resolved).catch(() => null);
-  } catch {
-    return null;
-  }
-}
-
-async function verifyOwnedManagedWorktree(
-  canonicalWorkspace: string,
-  runtime: WorkspaceRuntime,
-  sessionId: string,
-  candidateWorktreeReal: string,
-): Promise<boolean> {
-  let parsedWorktreeRoot;
-  try {
-    parsedWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
-  } catch {
-    return false;
-  }
-  const repoTop = await gitRevParseRealpath(
-    runtime,
-    canonicalWorkspace,
-    '--show-toplevel',
-  );
-  if (repoTop === null) return false;
-
-  const allowedManagedRoots: string[] = [];
-  const candidateRoots = [
-    {
-      root: repoTop,
-      managed: path.join(repoTop, ...parsedWorktreeRoot.segments),
-    },
-    ...(canonicalWorkspace !== repoTop
-      ? [
-          {
-            root: canonicalWorkspace,
-            managed: path.join(
-              canonicalWorkspace,
-              ...parsedWorktreeRoot.segments,
-            ),
-          },
-        ]
-      : []),
-  ];
-  for (const { root, managed } of candidateRoots) {
-    const contained = await assertWorktreeRootContainment(
-      root,
-      managed,
-      parsedWorktreeRoot,
-      path.join(root, '.git'),
-    ).then(
-      () => true,
-      () => false,
-    );
-    if (contained) {
-      const canonicalManaged = await fsPromises
-        .realpath(managed)
-        .catch(() => path.resolve(managed));
-      allowedManagedRoots.push(canonicalManaged);
-    }
-  }
-  const parentDir = path.dirname(candidateWorktreeReal);
-  if (!allowedManagedRoots.includes(parentDir)) {
-    return false;
-  }
-
-  const [workspaceCommonDir, candidateCommonDir, candidateGitDir] =
-    await Promise.all([
-      gitRevParseRealpath(runtime, canonicalWorkspace, '--git-common-dir'),
-      gitRevParseRealpath(runtime, candidateWorktreeReal, '--git-common-dir'),
-      gitRevParseRealpath(runtime, candidateWorktreeReal, '--absolute-git-dir'),
-    ]);
-  if (
-    workspaceCommonDir === null ||
-    candidateCommonDir === null ||
-    candidateGitDir === null ||
-    candidateCommonDir !== workspaceCommonDir
-  ) {
-    return false;
-  }
-
-  const markerOwner = await readWorktreeSessionMarker(candidateWorktreeReal);
-  if (markerOwner !== sessionId) {
-    return false;
-  }
-
-  const metadataRoot = await fsPromises
-    .realpath(path.join(workspaceCommonDir, 'worktrees'))
-    .catch(() => null);
-  if (metadataRoot === null || path.dirname(candidateGitDir) !== metadataRoot) {
-    return false;
-  }
-  const backpointer = await readFirstLineNoFollow(
-    path.join(candidateGitDir, 'gitdir'),
-  );
-  if (!backpointer?.trim()) return false;
-  const [actualGitFile, expectedGitFile] = await Promise.all([
-    fsPromises
-      .realpath(path.resolve(candidateGitDir, backpointer.trim()))
-      .catch(() => null),
-    fsPromises
-      .realpath(path.join(candidateWorktreeReal, '.git'))
-      .catch(() => null),
-  ]);
-  return (
-    actualGitFile !== null &&
-    expectedGitFile !== null &&
-    actualGitFile === expectedGitFile
-  );
-}
 
 async function resolveSessionConflictPreflightCwd(
   runtime: WorkspaceRuntime,
@@ -202,13 +60,22 @@ async function resolveSessionConflictPreflightCwd(
     : await service.getSessionLocation(sessionId);
   if (location === 'conflict' || location === 'archived') return { ok: false };
   const sidecarPath = service.getWorktreeSessionPath(sessionId);
-  const sidecarResult = await readWorktreeSessionStrict(sidecarPath);
-  if (sidecarResult.state === 'invalid') {
+  let sidecarInvalid = false;
+  let sidecar;
+  try {
+    sidecar = await readWorktreeSession(sidecarPath, {
+      onInvalid: () => {
+        sidecarInvalid = true;
+      },
+    });
+  } catch {
+    return { ok: false };
+  }
+  if (sidecarInvalid) {
     return { ok: false };
   }
 
-  if (sidecarResult.state === 'valid') {
-    const sidecar = sidecarResult.session;
+  if (sidecar) {
     if (sidecar.supersededBy || sidecar.worktreeRemoved) {
       return { ok: false };
     }
@@ -235,8 +102,8 @@ async function resolveSessionConflictPreflightCwd(
       }
     }
     const owned = await verifyOwnedManagedWorktree(
-      canonicalWorkspace,
       runtime,
+      canonicalWorkspace,
       sessionId,
       sidecarWorktreeReal,
     );

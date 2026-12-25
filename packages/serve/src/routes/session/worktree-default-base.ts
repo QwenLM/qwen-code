@@ -33,8 +33,6 @@ export interface WorktreeBaseFreshness {
 
 export interface InspectWorktreeBaseFreshnessOptions {
   headCommit?: string;
-  staleBehindThreshold?: number;
-  timeoutMs?: number;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -44,7 +42,6 @@ export interface ResolveDefaultWorktreeBaseArgs {
   currentBranch?: string;
   explicitBaseRef?: string;
   explicitBranch?: string;
-  timeoutMs?: number;
   env?: Readonly<NodeJS.ProcessEnv>;
   daemonLog?: Pick<DaemonLogger, 'info' | 'warn'>;
 }
@@ -58,7 +55,6 @@ export interface ResolveDefaultWorktreeBaseResult {
 }
 
 interface GitRunOptions {
-  timeoutMs?: number;
   env?: Readonly<NodeJS.ProcessEnv>;
 }
 
@@ -84,7 +80,7 @@ async function runGit(
       {
         cwd,
         env: { ...gitEnv(options.env), GIT_NO_LAZY_FETCH: '1' },
-        timeout: options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS,
+        timeout: DEFAULT_GIT_TIMEOUT_MS,
         maxBuffer: GIT_MAX_BUFFER,
         encoding: 'utf8',
         windowsHide: true,
@@ -239,7 +235,13 @@ function logDiagnostic(
   args: ResolveDefaultWorktreeBaseArgs,
   result: ResolveDefaultWorktreeBaseResult,
 ): void {
-  if (!daemonLog || args.explicitBaseRef !== undefined) return;
+  if (
+    !daemonLog ||
+    args.explicitBaseRef !== undefined ||
+    args.explicitBranch !== undefined
+  ) {
+    return;
+  }
   const { freshness } = result;
   if (result.upgradedToRemoteBase) {
     daemonLog.info('upgraded default worktree base to remote default branch', {
@@ -287,15 +289,52 @@ function logDiagnostic(
   }
 }
 
+async function hasUnsafePartialCloneLazyFetch(
+  workspaceCwd: string,
+  gitOpts: GitRunOptions,
+): Promise<boolean> {
+  const version = await runGit(workspaceCwd, ['--version'], gitOpts);
+  if (!version.ok) return false;
+  const match = /^git version (\d+)\.(\d+)/.exec(version.stdout.trim());
+  if (match) {
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    if (major > 2 || (major === 2 && minor >= 45)) return false;
+  }
+  const extension = await runGit(
+    workspaceCwd,
+    ['config', '--get', 'extensions.partialclone'],
+    gitOpts,
+  );
+  if (extension.ok && extension.stdout.trim()) return true;
+  const filters = await runGit(
+    workspaceCwd,
+    ['config', '--get-regexp', '^remote\\..*\\.partialclonefilter$'],
+    gitOpts,
+  );
+  if (filters.ok && filters.stdout.trim()) return true;
+  const promisors = await runGit(
+    workspaceCwd,
+    ['config', '--bool', '--get-regexp', '^remote\\..*\\.promisor$'],
+    gitOpts,
+  );
+  return promisors.ok && /(?:^|\s)true(?:\s|$)/m.test(promisors.stdout);
+}
+
 export async function inspectWorktreeBaseFreshness(
   workspaceCwd: string,
   options: InspectWorktreeBaseFreshnessOptions = {},
 ): Promise<WorktreeBaseFreshness> {
-  const gitOpts: GitRunOptions = {
-    timeoutMs: options.timeoutMs,
-    env: options.env,
-  };
+  const gitOpts: GitRunOptions = { env: options.env };
   const suppliedHead = options.headCommit?.trim();
+  if (await hasUnsafePartialCloneLazyFetch(workspaceCwd, gitOpts)) {
+    return {
+      ...(suppliedHead ? { headCommit: suppliedHead } : {}),
+      isShallow: false,
+      unrelatedHistories: false,
+      stale: false,
+    };
+  }
   const [resolvedHead, shallowRes, remoteInfo] = await Promise.all([
     suppliedHead
       ? Promise.resolve(suppliedHead)
@@ -395,12 +434,6 @@ export async function inspectWorktreeBaseFreshness(
     };
   }
 
-  const threshold =
-    options.staleBehindThreshold !== undefined &&
-    options.staleBehindThreshold >= 1
-      ? options.staleBehindThreshold
-      : 1;
-
   return {
     headCommit: resolvedHead,
     ...remoteInfo,
@@ -408,20 +441,29 @@ export async function inspectWorktreeBaseFreshness(
     aheadCount,
     isShallow,
     unrelatedHistories: false,
-    stale: behindCount >= threshold,
+    stale: behindCount >= 1,
   };
 }
 
 export async function resolveDefaultWorktreeBase(
   args: ResolveDefaultWorktreeBaseArgs,
 ): Promise<ResolveDefaultWorktreeBaseResult> {
-  const gitOpts: GitRunOptions = {
-    timeoutMs: args.timeoutMs,
-    env: args.env,
-  };
+  const gitOpts: GitRunOptions = { env: args.env };
+  if (args.explicitBaseRef !== undefined || args.explicitBranch !== undefined) {
+    return {
+      baseCommit: args.headCommit,
+      baseBranch: args.currentBranch,
+      upgradedToRemoteBase: false,
+      carryDirtyState: args.explicitBaseRef === undefined,
+      freshness: {
+        isShallow: false,
+        unrelatedHistories: false,
+        stale: false,
+      },
+    };
+  }
   const freshness = await inspectWorktreeBaseFreshness(args.workspaceCwd, {
     headCommit: args.headCommit,
-    timeoutMs: args.timeoutMs,
     env: args.env,
   });
 
@@ -430,7 +472,7 @@ export async function resolveDefaultWorktreeBase(
       baseCommit: args.headCommit,
       baseBranch: args.currentBranch,
       upgradedToRemoteBase: false,
-      carryDirtyState: args.explicitBaseRef === undefined,
+      carryDirtyState: true,
       freshness,
     };
     logDiagnostic(args.daemonLog, args, result);
@@ -438,8 +480,6 @@ export async function resolveDefaultWorktreeBase(
   };
 
   if (
-    args.explicitBaseRef !== undefined ||
-    args.explicitBranch !== undefined ||
     !COMMIT_SHA_RE.test(args.headCommit) ||
     !freshness.remoteDefaultCommit ||
     !freshness.remoteDefaultBranch ||

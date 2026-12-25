@@ -38,7 +38,8 @@ export interface PrConflictMessages {
     truncated: boolean,
   ) => string;
   shallowRecovery: (params: {
-    baseRefToken: string;
+    fetchCommand: string;
+    mergeBaseRef: string;
     partialCloneFilter?: string;
   }) => string;
   verifyBaseRef: (baseBranch?: string) => string;
@@ -128,23 +129,67 @@ export interface PrMessages {
   };
 }
 
-function shallowFetchRemotePrefix(baseRefToken: string): string {
-  const token = baseRefToken.trim();
-  if (!token || token.startsWith('<')) return '';
-  let withoutRemoteRefs = token;
-  if (token.startsWith('refs/remotes/')) {
-    withoutRemoteRefs = token.slice('refs/remotes/'.length);
-  } else if (token.startsWith('refs/')) {
-    return '';
+function shellSafeRefToken(token: string): string | undefined {
+  const trimmed = token.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('<') ||
+    trimmed.startsWith('-') ||
+    !/^[A-Za-z0-9._/-]+$/.test(trimmed)
+  ) {
+    return undefined;
   }
-  if (!withoutRemoteRefs || withoutRemoteRefs.startsWith('origin/')) return '';
-  const slash = withoutRemoteRefs.indexOf('/');
-  if (slash <= 0) return '';
-  const remote = withoutRemoteRefs.slice(0, slash);
-  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) || remote.includes('..')) {
-    return '';
+  return trimmed;
+}
+
+function parseRemoteBranch(
+  baseRefToken: string,
+): { remote: string; branch: string } | undefined {
+  const token = shellSafeRefToken(baseRefToken);
+  if (!token) return undefined;
+  let rest = token;
+  if (rest.startsWith('refs/remotes/')) {
+    rest = rest.slice('refs/remotes/'.length);
+  } else if (rest.startsWith('refs/')) {
+    return undefined;
   }
-  return `${remote} `;
+  const slash = rest.indexOf('/');
+  if (slash <= 0) return undefined;
+  const remote = rest.slice(0, slash);
+  const branch = rest.slice(slash + 1);
+  if (
+    !branch ||
+    !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) ||
+    remote.includes('..')
+  ) {
+    return undefined;
+  }
+  return { remote, branch };
+}
+
+function buildShallowFetchCommand(
+  baseRefToken: string,
+  headRefName: string | undefined,
+  hasPartialCloneFilter: boolean,
+): { fetchCommand: string; mergeBaseRef: string } {
+  const mergeBaseRef = shellSafeRefToken(baseRefToken) ?? '<base-ref>';
+  const parsed = parseRemoteBranch(baseRefToken);
+  const headToken = headRefName ? shellSafeRefToken(headRefName) : undefined;
+  const flags = hasPartialCloneFilter
+    ? '--no-filter --deepen=1000'
+    : '--deepen=1000';
+  if (parsed) {
+    const headArg = headToken ? ` ${headToken}` : '';
+    return {
+      fetchCommand: `git fetch ${flags} ${parsed.remote} ${parsed.branch}${headArg}`,
+      mergeBaseRef,
+    };
+  }
+  const headArg = headToken ?? '<head-branch>';
+  return {
+    fetchCommand: `git fetch ${flags} <remote> <base-branch> ${headArg}`,
+    mergeBaseRef,
+  };
 }
 
 export const prMessages: Record<WebShellLanguage, PrMessages> = {
@@ -187,7 +232,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     handoff:
       'Inspect why the PR watch needs human intervention or stopped fixing, resolve the remaining blockers on the current head, and complete the fix.',
     conflict: {
-      defaultBaseRef: 'the base branch',
+      defaultBaseRef: 'base branch',
       branchContext: ({ headRef, baseRef, behindCount }) => {
         const parts: string[] = [];
         if (headRef) parts.push(`head: ${headRef}`);
@@ -210,15 +255,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
               : '';
         return `Preflight conflicted files (local snapshot, re-verify during merge): ${files.join(', ')}${suffix}.`;
       },
-      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
-        const fetchFlags = partialCloneFilter
-          ? '--no-filter --deepen=1000'
-          : '--deepen=1000';
-        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
+      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
         const filterNote = partialCloneFilter
           ? ` (partial clone filter: ${partialCloneFilter})`
           : '';
-        return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`git fetch ${fetchRemote}${fetchFlags}\` (repeat or increase depth as needed until \`git merge-base ${baseRefToken} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
+        return `Shallow clone detected without a common ancestor${filterNote}: deepen history safely with \`${fetchCommand}\` (repeat or increase depth as needed until \`git merge-base ${mergeBaseRef} HEAD\` succeeds) before merging. Never use \`git merge --allow-unrelated-histories\`.`;
       },
       verifyBaseRef: (baseBranch) =>
         `Verify the PR's base repository and matching Git remote${baseBranch ? ` (base branch: ${baseBranch})` : ''} before fetching or merging.`,
@@ -372,15 +413,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
               : '';
         return `本地预检冲突文件清单（合并时请以实际冲突为准）：${files.join(', ')}${suffix}。`;
       },
-      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
-        const fetchFlags = partialCloneFilter
-          ? '--no-filter --deepen=1000'
-          : '--deepen=1000';
-        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
+      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
         const filterNote = partialCloneFilter
           ? `（部分克隆过滤：${partialCloneFilter}）`
           : '';
-        return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`git fetch ${fetchRemote}${fetchFlags}\`（按需加大深度直至 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
+        return `检测到浅克隆缺少共同祖先${filterNote}：合并前请先执行 \`${fetchCommand}\`（按需加大深度直至 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。严禁使用 \`git merge --allow-unrelated-histories\`。`;
       },
       verifyBaseRef: (baseBranch) =>
         `拉取或合并前，请先确认 PR 的目标仓库、对应的 Git remote${baseBranch ? `（基线分支：${baseBranch}）` : ''}。`,
@@ -521,15 +558,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
               : '';
         return `本機預檢衝突檔案清單（合併時請以實際衝突為準）：${files.join(', ')}${suffix}。`;
       },
-      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
-        const fetchFlags = partialCloneFilter
-          ? '--no-filter --deepen=1000'
-          : '--deepen=1000';
-        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
+      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
         const filterNote = partialCloneFilter
           ? `（部分複製篩選：${partialCloneFilter}）`
           : '';
-        return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`git fetch ${fetchRemote}${fetchFlags}\`（按需加深直到 \`git merge-base ${baseRefToken} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
+        return `偵測到淺層複製缺少共同祖先${filterNote}：合併前請先執行 \`${fetchCommand}\`（按需加深直到 \`git merge-base ${mergeBaseRef} HEAD\` 接通共同祖先）。嚴禁使用 \`git merge --allow-unrelated-histories\`。`;
       },
       verifyBaseRef: (baseBranch) =>
         `抓取或合併前，請先確認 PR 的目標倉庫、對應的 Git remote${baseBranch ? `（基準分支：${baseBranch}）` : ''}。`,
@@ -672,15 +705,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
               : '';
         return `Предварительный список конфликтных файлов (перепроверь при слиянии): ${files.join(', ')}${suffix}.`;
       },
-      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
-        const fetchFlags = partialCloneFilter
-          ? '--no-filter --deepen=1000'
-          : '--deepen=1000';
-        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
+      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
         const filterNote = partialCloneFilter
           ? ` (фильтр partial clone: ${partialCloneFilter})`
           : '';
-        return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`git fetch ${fetchRemote}${fetchFlags}\` (при необходимости повтори, пока \`git merge-base ${baseRefToken} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
+        return `Обнаружен shallow clone без общего предка${filterNote}: перед слиянием углуби историю командой \`${fetchCommand}\` (при необходимости повтори, пока \`git merge-base ${mergeBaseRef} HEAD\` не сработает). Никогда не используй \`git merge --allow-unrelated-histories\`.`;
       },
       verifyBaseRef: (baseBranch) =>
         `Перед получением или слиянием проверьте целевой репозиторий PR и соответствующий Git remote${baseBranch ? ` (базовая ветка: ${baseBranch})` : ''}.`,
@@ -828,15 +857,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
               : '';
         return `الملفات المتعارضة من الفحص المسبق (أعد التحقق أثناء الدمج): ${files.join(', ')}${suffix}.`;
       },
-      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
-        const fetchFlags = partialCloneFilter
-          ? '--no-filter --deepen=1000'
-          : '--deepen=1000';
-        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
+      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
         const filterNote = partialCloneFilter
           ? ` (مرشّح النسخ الجزئي: ${partialCloneFilter})`
           : '';
-        return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`git fetch ${fetchRemote}${fetchFlags}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${baseRefToken} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
+        return `تم اكتشاف نسخ سطحي بلا سلف مشترك${filterNote}: وسّع السجل بأمان عبر \`${fetchCommand}\` (كرر أو زد العمق حتى ينجح \`git merge-base ${mergeBaseRef} HEAD\`) قبل الدمج. يُمنع استخدام \`git merge --allow-unrelated-histories\`.`;
       },
       verifyBaseRef: (baseBranch) =>
         `قبل الجلب أو الدمج، تحقق من مستودع الهدف لطلب السحب و Git remote المطابق${baseBranch ? ` (الفرع الأساسي: ${baseBranch})` : ''}.`,
@@ -981,15 +1006,11 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
               : '';
         return `ローカル事前チェックで検出された競合ファイル（マージ時は実際の競合を優先）: ${files.join(', ')}${suffix}。`;
       },
-      shallowRecovery: ({ baseRefToken, partialCloneFilter }) => {
-        const fetchFlags = partialCloneFilter
-          ? '--no-filter --deepen=1000'
-          : '--deepen=1000';
-        const fetchRemote = shallowFetchRemotePrefix(baseRefToken);
+      shallowRecovery: ({ fetchCommand, mergeBaseRef, partialCloneFilter }) => {
         const filterNote = partialCloneFilter
           ? `（部分クローンフィルター: ${partialCloneFilter}）`
           : '';
-        return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`git fetch ${fetchRemote}${fetchFlags}\` で安全に履歴を深くしてください（\`git merge-base ${baseRefToken} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
+        return `共通の祖先がない浅いクローンを検出${filterNote}: マージ前に \`${fetchCommand}\` で安全に履歴を深くしてください（\`git merge-base ${mergeBaseRef} HEAD\` が成功するまで必要に応じて深度を増やす）。\`git merge --allow-unrelated-histories\` は絶対に使用しないでください。`;
       },
       verifyBaseRef: (baseBranch) =>
         `フェッチやマージの前に、PR の対象リポジトリと対応する Git remote${baseBranch ? `（ベースブランチ: ${baseBranch}）` : ''}を確認してください。`,
@@ -1166,9 +1187,15 @@ function formatConflictGuidance(
     lines.push(text.conflict.preflightFiles(shownFiles, extraCount, truncated));
   }
   if (details?.shallowUnrelatedHistories === true) {
+    const { fetchCommand, mergeBaseRef } = buildShallowFetchCommand(
+      baseRefToken,
+      headRef,
+      Boolean(partialCloneFilter),
+    );
     lines.push(
       text.conflict.shallowRecovery({
-        baseRefToken,
+        fetchCommand,
+        mergeBaseRef,
         partialCloneFilter,
       }),
     );

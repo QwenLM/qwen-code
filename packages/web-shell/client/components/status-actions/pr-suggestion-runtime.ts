@@ -57,6 +57,7 @@ interface WorkspaceConflictPreflightClient {
     readonly remotes?: readonly {
       readonly name?: string;
       readonly fetchUrl?: string;
+      readonly effectiveFetchUrl?: string;
     }[];
   }>;
 }
@@ -172,7 +173,10 @@ async function buildBaseRefCandidates(
   const candidates: string[] = [];
   for (const remote of remoteResult.remotes ?? []) {
     const name = remote?.name?.trim();
-    const fetchUrl = remote?.fetchUrl;
+    const fetchUrl =
+      typeof remote?.effectiveFetchUrl === 'string'
+        ? remote.effectiveFetchUrl
+        : remote?.fetchUrl;
     if (!name || typeof fetchUrl !== 'string') continue;
     const remoteRepository = parseRemoteRepository(fetchUrl);
     if (

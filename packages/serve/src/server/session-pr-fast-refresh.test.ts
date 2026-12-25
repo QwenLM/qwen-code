@@ -571,6 +571,62 @@ describe('createSessionPrFastRefreshScheduler', () => {
     scheduler3.dispose();
   });
 
+  it('keeps in-flight keys distinct for separate runtime instances sharing a cwd', async () => {
+    vi.useFakeTimers();
+    let releaseA!: (result: RefreshBoundSessionPrResult) => void;
+    const refreshBoundPr = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<RefreshBoundSessionPrResult>((resolve) => {
+            releaseA = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(
+        okPr(42, { mergeable: 'mergeable', headSha: 'h' }),
+      );
+    const runtimeA = makeRuntime('/repo/shared-runtime');
+    const runtimeB = makeRuntime('/repo/shared-runtime');
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+
+    scheduler.scheduleOnBind(runtimeA, 'sess-1', 42);
+    await vi.advanceTimersByTimeAsync(DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+    scheduler.scheduleOnBind(runtimeB, 'sess-1', 42);
+    await vi.advanceTimersByTimeAsync(DEFAULT_PR_BIND_FAST_REFRESH_DELAY_MS);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(2);
+    expect(refreshBoundPr).toHaveBeenLastCalledWith(runtimeB, 'sess-1', 42);
+    releaseA(okPr(42, { mergeable: 'mergeable', headSha: 'h' }));
+    scheduler.dispose();
+  });
+
+  it('wires observeRefreshResult and runtime-scoped unknown/resolved handlers', async () => {
+    vi.useFakeTimers();
+    const runtime = makeRuntime('/repo/handlers');
+    const refreshBoundPr = vi.fn(async () =>
+      okPr(42, { mergeable: 'unknown', headSha: 'head-1' }),
+    );
+    const scheduler = createSessionPrFastRefreshScheduler({ refreshBoundPr });
+
+    scheduler.unknownHandlerFor(runtime)('sess-1', 42, 'head-1');
+    await vi.advanceTimersByTimeAsync(
+      DEFAULT_PR_UNKNOWN_MERGEABLE_BACKOFF_MS[0],
+    );
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+
+    scheduler.observeRefreshResult(
+      runtime,
+      'sess-1',
+      43,
+      okPr(43, { mergeable: 'unknown', headSha: 'head-43' }),
+    );
+    scheduler.resolvedHandlerFor(runtime)('sess-1', 43);
+    scheduler.observeResolvedMergeable(runtime, 'sess-1', 42);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(refreshBoundPr).toHaveBeenCalledTimes(1);
+    scheduler.dispose();
+  });
+
   it('clears all pending timers and ignores subsequent schedules after dispose()', async () => {
     vi.useFakeTimers();
     const clearTimeoutSpy = vi.fn((handle: ReturnType<typeof setTimeout>) =>

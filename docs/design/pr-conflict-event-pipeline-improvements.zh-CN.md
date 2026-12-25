@@ -23,7 +23,7 @@
 - **C1（Worktree 默认基线新鲜度）**：在满足严格安全不变量时将干净的默认分支 worktree 自动升级至本地远端跟踪默认分支（`origin/HEAD` → `origin/main` → `origin/master`），并保持 standby 池基线同步，绝不丢弃任何本地未提交改动或未推送提交。
 - **C2（统一冲突提示词与浅克隆感知预检）**：提供零 GitHub API 的 `git merge-tree` 预检并显式识别 `shallow_unrelated_histories` 与 `partialCloneFilter`；通过 workspace 作用域只读路由 `GET /workspaces/:workspace/git/conflict-preflight` 暴露；统一 Inbox、Central Driver 与 Web Shell `PrSuggestions` 的冲突提示词并注入执行护栏。
 - **C3（PR 绑定快速首刷与 `unknown` 短退避复查）**：在绑定新 PR 后触发防抖单点首刷，并对 `mergeable === 'unknown'` 的 open PR 执行有界短退避重试（`20s → 60s`，单 head 最多 2 次），不缩短全局 5 分钟轮询周期。
-- **C4（手动 PR 动作前 fail-open 预压缩）**：在 `PrSuggestions` 直接修复提交前复用 fail-open 预压缩（常规阈值 `0.65`、跨模型切换冷缓存阈值 `0.35`、5 分钟会话冷却、30s 超时），并在 SDK 补齐 `compactSession` 类型化封装。
+- **C4（手动 PR 动作前 fail-open 预压缩）**：在 `PrSuggestions` 手动修复派发（直接发送与胶囊条填入）前复用 fail-open 预压缩（常规阈值 `0.65`、跨模型切换冷缓存阈值 `0.30`、5 分钟会话冷却、30s 超时），并在 SDK 补齐 `compactSession` 类型化封装。
 - **C5（输出语言对齐与冲突条摘要/乐观态）**：将 UI 展示语言与发给模型的 prompt 语言解耦（`resolvePrPromptLanguage`），在 `PrSuggestionBar` 单行紧凑展示冲突摘要（`2 文件 · 落后 404` / `浅克隆`），并提供随 `observedAt` 前进或冲突消失自动复位的乐观处理态。
 
 ### 非目标
@@ -48,11 +48,11 @@
 
 ### C2：浅克隆感知预检与统一冲突提示词
 
-- **Core 预检（`packages/core/src/utils/git-conflict-preflight.ts`）** 通过 `isSafeGitBaseRef` 校验引用后，执行 `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>`。默认最多列出 30 个文件，并返回 `behindCount`、`aheadCount`、`isShallow` 和 `partialCloneFilter`。`GIT_NO_LAZY_FETCH=1` 禁止按需下载 blob。缺少 promisor 对象时返回 `unavailable` 和 `missing_objects`，浅克隆缺少共同祖先时返回 `shallow_unrelated_histories`。
+- **Core 预检（`packages/core/src/utils/git-conflict-preflight.ts`）** 通过 `isSafeGitBaseRef` 校验引用后，执行 `git merge-tree --write-tree --name-only --no-messages -z <baseSha> <headSha>`。默认最多列出 30 个文件，并返回 `behindCount`、`aheadCount`、`isShallow` 和 `partialCloneFilter`。`GIT_NO_LAZY_FETCH=1` 在 Git >= 2.45 上禁止按需下载 blob；旧版 Git 的部分/promisor 克隆会在读取对象前 fail-closed 返回 `git_too_old`。缺少 promisor 对象时返回 `unavailable` 和 `missing_objects`，浅克隆缺少共同祖先时返回 `shallow_unrelated_histories`。`merge-tree` 路径按原始 stdout 严格 UTF-8 解析，非法路径字节 fail-closed。
 - 预检通过 `GIT_CONFIG_COUNT/KEY_n/VALUE_n` 将 `merge.*.driver` 和 `merge.default` 覆盖为 `false`，包括空名称及含 `=` 的名称。预检保留 `merge.renormalize`，使 Git 仍可执行内置的文本和换行符归一化。它清空自定义的 `filter.*.clean`、`smudge` 和 `process` 命令，并仅在本次调用中将相应过滤器设为必需。如果 Git 需要被禁用的过滤器，直接合并原始内容可能漏报或误报冲突。此时预检返回 `unavailable` 和 `filter_unavailable`。无关过滤器不影响预检。
 - **共享提示词生成器（`packages/core/src/utils/pr-conflict-prompt.ts`）**：零 Node 依赖的 6 语言（`en` / `zh-CN` / `zh-TW` / `ru` / `ar` / `ja`）结构化模板，注入分支名、落后提交数、有界冲突文件清单、安全浅克隆 deepen 恢复步骤（**明令禁止 `--allow-unrelated-histories`**）、`git diff --name-only --diff-filter=U` 护栏、删除/重命名符号新增引用复核、受影响范围验证、推后回读 `mergeable` 与禁止自动合并。被 `inbox/plan.ts`、`autofix-central-driver.ts` 复用，并在 `packages/web-shell/client/components/status-actions/pr-messages.ts` 中保持无 Node 依赖的同语义镜像。
-- **Daemon 只读路由（`packages/serve/src/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时执行受控 worktree 完整归属校验（containment + `git-common-dir` + strict sidecar + marker + `gitdir` 反向指针），失败 fail-closed 返回 `400 invalid_session_worktree`。
-- **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。fetcher 按 PR 目标仓库匹配 Git remote 并探测 `refs/remotes/<remote>/<base>`；两端提示词只使用已解析 remote 的基线 ref，无法识别时不假设 `origin/<base>`，而是要求模型先核实 PR 目标仓库与基线。已知 PR 头提交时，检出提交必须匹配；不匹配或文件列表损坏时保留原始 PR 提示和操作，但不展示本地推测信息。预检结果按观察时间失效，旧基线摘要不会跨新观察保留；首次失败后采用有界指数退避（最多 3 次，2s、4s）重试，且预检目标跟随实际可见（未被忽略）的胶囊条 PR。remote 匹配忽略显式 SSH 端口，非 `origin` 浅克隆 deepen 提示显式指定 remote（`git fetch <remote> --deepen=1000`）。
+- **Daemon 只读路由（`packages/serve/src/routes/workspace-git-conflict-preflight.ts`）**：`GET /workspaces/:workspace/git/conflict-preflight`（`selected-runtime` 归属，严格校验 workspace 信任与 generation，绝不回落 primary runtime）。传 `sessionId` 时通过共享归属校验函数验证受控 worktree（containment + `git-common-dir` + marker + `gitdir` 反向指针，允许硬链接发布的 sidecar/marker 窗口），失败 fail-closed 返回 `400 invalid_session_worktree`。
+- **SDK 与 Web Shell 贯通**：在 `WorkspaceDaemonClient` 暴露 `getGitConflictPreflight`（`packages/sdk-typescript/src/daemon/git-conflict-preflight.ts`），经 `pr-suggestion-runtime.ts`（`createWorkspaceConflictPreflightFetcher`）在 `App.tsx` 接入 `usePrSuggestions`（fail-open）。fetcher 按 PR 目标仓库匹配 Git remote 并探测 `refs/remotes/<remote>/<base>`；两端提示词只使用已解析 remote 的基线 ref，无法识别时不假设 `origin/<base>`，而是要求模型先核实 PR 目标仓库与基线。已知 PR 头提交时，检出提交必须匹配；不匹配或文件列表损坏时保留原始 PR 提示和操作，但不展示本地推测信息。预检结果按观察时间失效，旧基线摘要不会跨新观察保留；首次失败后采用有界指数退避（最多 3 次，2s、4s）重试，且预检目标跟随实际可见（未被忽略）的胶囊条 PR。remote 匹配忽略显式 SSH 端口，浅克隆 deepen 提示显式指定 remote 及基线与源分支 refspec（如 `git fetch --deepen=1000 <remote> <base> <head>`），确保单分支克隆也会加深基线历史；进度命令只插值经 shell 安全校验的 ref token。
 
 ### C3：PR 绑定快速首刷与 `unknown` 短退避复查（`packages/serve/src/server/session-pr-fast-refresh.ts`）
 
@@ -62,8 +62,8 @@
 
 ### C4：手动 PR 动作前 fail-open 预压缩（`packages/web-shell/client/utils/pr-action-precompress.ts`）
 
-- `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.35`）时触发，遵守 5 分钟同会话冷却与空闲检查。
-- `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）。
+- `shouldPrecompressBeforePrAction` 将阈值约束在 `[0.2, 0.95]`，在 `contextUsageRatio >= 0.65`（或跨模型切换后 `>= 0.30`；1M 窗口下 329K 会话约 0.33 也会触发）时触发，遵守 5 分钟同会话冷却与空闲检查。
+- `runPrActionPrecompress` 内置 30s 超时与严格 fail-open（超时、异常、中止或客户端不支持均不阻断后续 PR 修复派发）；已中止信号不会启动压缩。
 - 鉴于 `POST /session/:id/compact` 仅用于离线 `.jsonl` 转录无损压缩（在线会话返回 `409`），在线上下文压缩默认走 `client.prompt('/compress')`，同时在 SDK 补齐类型化 `compactSession`（`packages/sdk-typescript/src/daemon/session-compact.ts`）。
 - `App.tsx` 通过 `buildPrSuggestionPrecompressInput` 将预压缩接入 `PrSuggestions` 的直接提交路径。`/compress` 运行时禁用同一会话中的其他 PR 操作，并设置 `suppressInputHistory: true`。切换会话或移除压缩配置会中止压缩。轮询显示忙碌或会话摘要暂时不可用时，系统等待恢复后再处理。
 - 每次发送或重试前，Web Shell 都会检查最新绑定，确认 PR 仍处于打开状态，且仓库、源提交和基线分支均未变化。解决冲突的请求还要求冲突仍然存在。若目标变化，编辑器会显示尚未发送的提示词，用户可编辑后手动填入输入框，系统不会自动发送。同一冲突提交仅刷新观察时间时，仍然只发送一次。
@@ -71,7 +71,7 @@
 
 ### C5：Prompt 输出语言对齐与冲突条摘要/乐观态
 
-- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）读取有效 `general.outputLanguage` / `language` 配置（支持 `"中文"`、`"Chinese"`、`"zh-CN"`、`"zh-TW"`、`"English"`、`"ru"`、`"ar"`、`"日本語"`、`"Japanese"`、`"ja"`，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令与模板编辑器默认草稿按输出语言生成。
+- `resolvePrPromptLanguage`（`pr-prompt-language.ts`）从 workspace 设置读取有效 `general.outputLanguage`（以 Core `OUTPUT_LANGUAGE_TABLE` 为单一来源，支持 `.UTF-8` / `@euro` 等本地化后缀及简繁脚本，跳过 `"auto"`）并在未配置时回退 UI `language`；`StatusTail` 将 `promptLanguage` 透传至 `usePrSuggestions`，保持 UI 标签按界面语言展示而模型指令与模板编辑器默认草稿按输出语言生成。
 - `PrSuggestionBar` 新增可选单行紧凑 `conflictSummary`（`tabular-nums`、`truncate`，零新增纵向占屏）与 `resolvingConflict` 乐观处理态，由 `usePrConflictOptimisticState` 管理（5 分钟 TTL，随 `observedAt` 前进或冲突消失自动复位；预压缩完成后的延迟派发按最新匹配的 `observedAt` 重新锚定）。
 
 ## 约束与风险
@@ -90,5 +90,5 @@
    - 干净新建默认 worktree 相对 `origin/main` 落后数：`0`（原 `404`）。
    - PR 绑定到冲突事件出现延迟：`≤ 30–60s`（原 `9m 37s`）。
    - 触发冲突修复到读取首个冲突文件前置耗时：`≤ 1–2` 轮（原 `8` 轮 / `3m 28s`）。
-   - 长会话手动 PR 修复上下文：超阈值（`0.65` / 切模型 `0.35`）自动 fail-open 预压缩。
+   - 长会话手动 PR 修复上下文：超阈值（`0.65` / 切模型 `0.30`）自动 fail-open 预压缩。
    - 输出语言一致性：英文 UI + 中文输出配置下，冲突 prompt 稳定输出中文结构化指令。

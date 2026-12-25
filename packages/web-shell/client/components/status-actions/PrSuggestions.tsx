@@ -172,18 +172,6 @@ export interface PrSuggestionOptions {
   preflightConflict?: PrConflictPreflightFetcher;
 }
 
-export function buildWorkspaceConflictPreflightPath(
-  workspaceSelector: string,
-  query?: { readonly sessionId?: string; readonly baseRef?: string },
-): string {
-  const base = `/workspaces/${encodeURIComponent(workspaceSelector)}/git/conflict-preflight`;
-  const params = new URLSearchParams();
-  if (query?.sessionId) params.set('sessionId', query.sessionId);
-  if (query?.baseRef) params.set('baseRef', query.baseRef);
-  const qs = params.toString();
-  return qs ? `${base}?${qs}` : base;
-}
-
 function isValidConflictPreflightData(
   value: PrConflictPreflightData | null | undefined,
   headSha?: string,
@@ -495,7 +483,8 @@ interface ComputePrSuggestionsParams {
   precompressRunsRef: MutableRefObject<Map<string, AbortController>>;
   precompressBusyKeys: ReadonlySet<string>;
   setPrecompressBusyKey: (targetKey: string, busy: boolean) => void;
-  queuePendingDispatch: (dispatch: PendingPrDispatch) => void;
+  pendingDispatchQueued: boolean;
+  queuePendingDispatch: (dispatch: PendingPrDispatch) => boolean;
   mountedRef: MutableRefObject<boolean>;
 }
 
@@ -518,6 +507,7 @@ function computePrSuggestions({
   precompressRunsRef,
   precompressBusyKeys,
   setPrecompressBusyKey,
+  pendingDispatchQueued,
   queuePendingDispatch,
   mountedRef,
 }: ComputePrSuggestionsParams): PrSuggestionComputation {
@@ -533,6 +523,42 @@ function computePrSuggestions({
   const precompressBusy =
     precompressTargetKey !== undefined &&
     precompressBusyKeys.has(precompressTargetKey);
+  const actionBusy =
+    options.preparing || precompressBusy || pendingDispatchQueued;
+  const startPrecompress = (
+    input: RunPrActionPrecompressInput,
+    onFinished: () => void,
+  ): boolean => {
+    const targetKey = `${input.sessionId}\u0000${input.workspaceCwd ?? ''}`;
+    const runs = precompressRunsRef.current;
+    if (runs.has(targetKey) || input.signal?.aborted) return false;
+    const controller = new AbortController();
+    const externalSignal = input.signal;
+    const onExternalAbort = () => controller.abort(externalSignal?.reason);
+    externalSignal?.addEventListener('abort', onExternalAbort, {
+      once: true,
+    });
+    runs.set(targetKey, controller);
+    setPrecompressBusyKey(targetKey, true);
+    void runPrActionPrecompress({
+      ...input,
+      signal: controller.signal,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+        if (runs.get(targetKey) === controller) {
+          runs.delete(targetKey);
+        }
+        if (mountedRef.current) {
+          setPrecompressBusyKey(targetKey, false);
+        }
+        if (!controller.signal.aborted && mountedRef.current) {
+          onFinished();
+        }
+      });
+    return true;
+  };
   let barResult: PrSuggestionBarResult | undefined;
   let detailsResult: ReactNode | undefined;
   let barDetailsResult: ReactNode | undefined;
@@ -692,12 +718,18 @@ function computePrSuggestions({
       baseRefName ?? '',
       observedAt ?? '',
     ]);
-    const staticPreflight = lookupStaticPreflight(
+    const staticPreflightCandidate = lookupStaticPreflight(
       options.conflictPreflight,
       pr.url,
       target.url,
       prKey,
     );
+    const staticPreflight = isValidConflictPreflightData(
+      staticPreflightCandidate,
+      headSha,
+    )
+      ? staticPreflightCandidate
+      : undefined;
     const resolvedPreflight =
       staticPreflight ?? preflightByKey.get(preflightScopeKey);
     if (
@@ -797,11 +829,12 @@ function computePrSuggestions({
       const renderDetails = () => (
         <FollowupSuggestions
           key={owner + key}
-          disabled={options.preparing || precompressBusy}
+          disabled={actionBusy}
           suggestions={detailActions}
           icon={GitPullRequestIcon}
           showSendControls
           onSelect={(label, edited) => {
+            if (pendingDispatchQueued) return false;
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
             const prompt = edited ?? action.prompt;
@@ -823,50 +856,19 @@ function computePrSuggestions({
               clear();
             };
             if (options.precompress && isFixSubmitKind(action.kind)) {
-              const precompressInput = options.precompress;
-              const targetKey = `${precompressInput.sessionId}\u0000${precompressInput.workspaceCwd ?? ''}`;
-              const runs = precompressRunsRef.current;
-              if (runs.has(targetKey)) return false;
-              const controller = new AbortController();
-              const externalSignal = precompressInput.signal;
-              const onExternalAbort = () =>
-                controller.abort(externalSignal?.reason);
-              if (externalSignal) {
-                if (externalSignal.aborted) return false;
-                externalSignal.addEventListener('abort', onExternalAbort, {
-                  once: true,
+              return startPrecompress(options.precompress, () => {
+                queuePendingDispatch({
+                  sessionId: session.sessionId,
+                  workspaceCwd: session.workspaceCwd,
+                  prompt,
+                  commit,
+                  prNumber: target.number,
+                  prUrl: target.url,
+                  headSha,
+                  baseRefName,
+                  requiresConflict: conflictSubmit,
                 });
-              }
-              runs.set(targetKey, controller);
-              setPrecompressBusyKey(targetKey, true);
-              void runPrActionPrecompress({
-                ...precompressInput,
-                signal: controller.signal,
-              })
-                .catch(() => undefined)
-                .finally(() => {
-                  externalSignal?.removeEventListener('abort', onExternalAbort);
-                  if (runs.get(targetKey) === controller) {
-                    runs.delete(targetKey);
-                  }
-                  if (mountedRef.current) {
-                    setPrecompressBusyKey(targetKey, false);
-                  }
-                  if (!controller.signal.aborted && mountedRef.current) {
-                    queuePendingDispatch({
-                      sessionId: session.sessionId,
-                      workspaceCwd: session.workspaceCwd,
-                      prompt,
-                      commit,
-                      prNumber: target.number,
-                      prUrl: target.url,
-                      headSha,
-                      baseRefName,
-                      requiresConflict: conflictSubmit,
-                    });
-                  }
-                });
-              return true;
+              });
             }
             return submit(prompt, commit) !== false;
           }}
@@ -1014,7 +1016,7 @@ function computePrSuggestions({
             prNumber={target.number}
             reasonSummary={reasonSummary}
             stale={stale}
-            disabled={options.preparing || precompressBusy}
+            disabled={actionBusy}
             text={text}
             promptText={promptText}
             language={language}
@@ -1024,6 +1026,7 @@ function computePrSuggestions({
             individualActions={individualActions}
             directActions={directActions}
             onFill={(action) => {
+              if (pendingDispatchQueued) return false;
               const record: PrSuggestionFillRecord = {
                 owner,
                 key,
@@ -1033,9 +1036,20 @@ function computePrSuggestions({
                 workspaceCwd: session.workspaceCwd,
                 prUrl: target.url,
               };
-              return options.fillRecord
-                ? options.fillRecord(record)
-                : options.fill(action.prompt);
+              const fill = () =>
+                options.fillRecord
+                  ? options.fillRecord(record)
+                  : options.fill(action.prompt);
+              if (
+                !readOnly &&
+                options.precompress &&
+                isFixSubmitKind(action.kind)
+              ) {
+                return startPrecompress(options.precompress, () => {
+                  fill();
+                });
+              }
+              return fill();
             }}
             onFallbackInspect={onInspect}
             onRefresh={onRefresh}
@@ -1106,6 +1120,7 @@ export function usePrSuggestions(
   const [precompressBusyKeys, setPrecompressBusyKeys] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const [pendingDispatchQueued, setPendingDispatchQueued] = useState(false);
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
   const attemptedPreflightKeysRef = useRef<Set<string>>(new Set());
   const preflightRetryAttemptsRef = useRef<Map<string, number>>(new Map());
@@ -1155,6 +1170,7 @@ export function usePrSuggestions(
       : undefined,
   );
   const clearPendingDispatch = useCallback(() => {
+    const wasPending = pendingDispatchRef.current !== undefined;
     pendingDispatchRef.current = undefined;
     pendingDispatchAttemptsRef.current = 0;
     pendingAttemptedVersionRef.current = -1;
@@ -1164,8 +1180,12 @@ export function usePrSuggestions(
       clearTimeout(pendingRetryTimerRef.current);
       pendingRetryTimerRef.current = undefined;
     }
+    if (wasPending && mountedRef.current) {
+      setPendingDispatchQueued(false);
+    }
   }, []);
   const queuePendingDispatch = useCallback((dispatch: PendingPrDispatch) => {
+    if (pendingDispatchRef.current) return false;
     if (pendingRetryTimerRef.current !== undefined) {
       clearTimeout(pendingRetryTimerRef.current);
       pendingRetryTimerRef.current = undefined;
@@ -1174,7 +1194,9 @@ export function usePrSuggestions(
     pendingObservationKeyRef.current = null;
     pendingWasBlockedRef.current = false;
     pendingDispatchRef.current = dispatch;
+    setPendingDispatchQueued(true);
     setPendingDispatchVersion((version) => version + 1);
+    return true;
   }, []);
   const setPrecompressBusyKey = useCallback(
     (targetKey: string, busy: boolean) => {
@@ -1416,6 +1438,7 @@ export function usePrSuggestions(
           precompressRunsRef,
           precompressBusyKeys,
           setPrecompressBusyKey,
+          pendingDispatchQueued,
           queuePendingDispatch,
           mountedRef,
         })

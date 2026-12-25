@@ -17,9 +17,9 @@ import {
   getLastPrActionPrecompressAt,
   recordPrActionPrecompressAt,
   resolveDaemonPrActionCompactSession,
+  DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS,
   runPrActionPrecompress,
   shouldPrecompressBeforePrAction,
-  type PrActionPrecompressPhase,
 } from './pr-action-precompress';
 
 afterEach(() => {
@@ -46,7 +46,7 @@ describe('pr-action-precompress', () => {
     expect(computeContextUsageRatio(undefined, 128_000)).toBeUndefined();
   });
 
-  it('triggers on regular long context (>= 0.65) and cold-cache model switch (>= 0.35)', () => {
+  it('triggers on regular long context (>= 0.65) and cold-cache model switch (>= 0.30)', () => {
     expect(
       shouldPrecompressBeforePrAction({
         contextUsageRatio: DEFAULT_PR_ACTION_PRECOMPRESS_RATIO,
@@ -71,7 +71,7 @@ describe('pr-action-precompress', () => {
       effectiveThreshold: 0.65,
     });
 
-    // At 0.35 with model switch -> trigger cold-cache protection
+    // At 0.30 with model switch -> trigger cold-cache protection
     expect(
       shouldPrecompressBeforePrAction({
         contextUsageRatio: DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO,
@@ -80,21 +80,33 @@ describe('pr-action-precompress', () => {
     ).toEqual({
       shouldCompress: true,
       reason: 'model_switch_cold_cache',
-      contextUsageRatio: 0.35,
-      effectiveThreshold: 0.35,
+      contextUsageRatio: 0.3,
+      effectiveThreshold: 0.3,
     });
 
-    // Below 0.35 even with model switch -> skip
+    // The incident's 329K-token session on a 1M-token model triggers after a switch
     expect(
       shouldPrecompressBeforePrAction({
-        contextUsageRatio: 0.34,
+        tokenCount: 329_118,
+        contextWindow: 1_000_000,
+        modelSwitchedSinceLastTurn: true,
+      }),
+    ).toMatchObject({
+      shouldCompress: true,
+      reason: 'model_switch_cold_cache',
+    });
+
+    // Below 0.30 even with model switch -> skip
+    expect(
+      shouldPrecompressBeforePrAction({
+        contextUsageRatio: 0.29,
         modelSwitchedSinceLastTurn: true,
       }),
     ).toEqual({
       shouldCompress: false,
       reason: 'below_threshold',
-      contextUsageRatio: 0.34,
-      effectiveThreshold: 0.35,
+      contextUsageRatio: 0.29,
+      effectiveThreshold: 0.3,
     });
 
     // Supports deriving ratio from tokenCount / contextWindow
@@ -109,14 +121,7 @@ describe('pr-action-precompress', () => {
     });
   });
 
-  it('skips when disabled, session is busy, context usage is missing, or inside cooldown window', () => {
-    expect(
-      shouldPrecompressBeforePrAction({
-        enabled: false,
-        contextUsageRatio: 0.9,
-      }),
-    ).toEqual({ shouldCompress: false, reason: 'disabled' });
-
+  it('skips when session is busy, context usage is missing, or inside cooldown window', () => {
     expect(
       shouldPrecompressBeforePrAction({
         sessionIdle: false,
@@ -178,9 +183,8 @@ describe('pr-action-precompress', () => {
     ).toMatchObject({ shouldCompress: true });
   });
 
-  it('runs compactSession on trigger, records cooldown, and transitions loading phases', async () => {
+  it('runs compactSession on trigger and records cooldown', async () => {
     const store = new Map<string, number>();
-    const phases: PrActionPrecompressPhase[] = [];
     const compactSession = vi.fn(async () => undefined);
 
     const first = await runPrActionPrecompress({
@@ -190,7 +194,6 @@ describe('pr-action-precompress', () => {
       cooldownStore: store,
       nowMs: 2_000_000,
       compactSession,
-      onPhaseChange: (phase) => phases.push(phase),
     });
 
     expect(first.status).toBe('compressed');
@@ -201,7 +204,6 @@ describe('pr-action-precompress', () => {
       reason: 'context_ratio',
       contextUsageRatio: 0.72,
     });
-    expect(phases).toEqual(['compressing', 'idle']);
     expect(getLastPrActionPrecompressAt('sess-a', '/work/repo', store)).toBe(
       2_000_000,
     );
@@ -238,7 +240,6 @@ describe('pr-action-precompress', () => {
     ).toBeUndefined();
 
     // Error thrown by compactSession
-    const phases: PrActionPrecompressPhase[] = [];
     const errored = await runPrActionPrecompress({
       sessionId: 'sess-e',
       contextUsageRatio: 0.8,
@@ -247,14 +248,12 @@ describe('pr-action-precompress', () => {
       compactSession: async () => {
         throw new Error('409 session_busy');
       },
-      onPhaseChange: (phase) => phases.push(phase),
     });
     expect(errored).toMatchObject({
       status: 'failed_open',
       reason: 'error',
       error: '409 session_busy',
     });
-    expect(phases).toEqual(['compressing', 'idle']);
     expect(
       getLastPrActionPrecompressAt('sess-e', undefined, store),
     ).toBeUndefined();
@@ -275,13 +274,32 @@ describe('pr-action-precompress', () => {
       reason: 'aborted',
     });
 
+    // A signal that is already aborted must not start compression or record cooldown.
+    const compactNever = vi.fn(async () => undefined);
+    const preAborted = await runPrActionPrecompress({
+      sessionId: 'sess-pre-aborted',
+      contextUsageRatio: 0.8,
+      signal: AbortSignal.abort(),
+      cooldownStore: store,
+      nowMs: 4_000_000,
+      compactSession: compactNever,
+    });
+    expect(preAborted).toMatchObject({
+      status: 'failed_open',
+      reason: 'aborted',
+      elapsedMs: 0,
+    });
+    expect(compactNever).not.toHaveBeenCalled();
+    expect(
+      getLastPrActionPrecompressAt('sess-pre-aborted', undefined, store),
+    ).toBeUndefined();
+
     // Timeout aborts internal signal and fails open cleanly
     vi.useFakeTimers();
     let receivedSignal: AbortSignal | undefined;
     const timeoutPending = runPrActionPrecompress({
       sessionId: 'sess-t',
       contextUsageRatio: 0.8,
-      timeoutMs: 1_500,
       cooldownStore: store,
       compactSession: async ({ signal }) => {
         receivedSignal = signal;
@@ -292,7 +310,7 @@ describe('pr-action-precompress', () => {
         });
       },
     });
-    await vi.advanceTimersByTimeAsync(1_500);
+    await vi.advanceTimersByTimeAsync(DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS);
     const timedOut = await timeoutPending;
     expect(receivedSignal?.aborted).toBe(true);
     expect(timedOut).toMatchObject({

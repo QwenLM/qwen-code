@@ -43,7 +43,6 @@ export interface SessionPrFastRefreshDeps {
   bindDelayMs?: number;
   unknownBackoffMs?: readonly number[];
   maxTrackedKeys?: number;
-  now?: () => number;
   setTimeout?: (fn: () => void, ms: number) => TimerHandle;
   clearTimeout?: (handle: TimerHandle) => void;
 }
@@ -108,15 +107,6 @@ export function notifyUnknownMergeableStates(
   for (const extra of extraForeignStates) check(extra.number, extra.entry);
 }
 
-function makePrKey(
-  runtime: WorkspaceRuntime,
-  sessionId: string,
-  prNumber: number,
-): string {
-  const workspaceKey = runtime.workspaceCwd || runtime.workspaceId;
-  return `${workspaceKey}\0${sessionId}\0${prNumber}`;
-}
-
 export function createSessionPrFastRefreshScheduler(
   deps: SessionPrFastRefreshDeps,
 ): SessionPrFastRefreshScheduler {
@@ -137,7 +127,22 @@ export function createSessionPrFastRefreshScheduler(
   const pendingTimers = new Map<string, TimerHandle>();
   const inFlight = new Map<string, { rebound: boolean }>();
   const unknownAttempts = new Map<string, number>();
+  const runtimeIds = new WeakMap<WorkspaceRuntime, number>();
+  let nextRuntimeId = 1;
   let disposed = false;
+
+  const makePrKey = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    prNumber: number,
+  ): string => {
+    let runtimeId = runtimeIds.get(runtime);
+    if (runtimeId === undefined) {
+      runtimeId = nextRuntimeId++;
+      runtimeIds.set(runtime, runtimeId);
+    }
+    return `${runtimeId}\0${sessionId}\0${prNumber}`;
+  };
 
   const scheduleTimer = (fn: () => void, ms: number): TimerHandle =>
     deps.setTimeout ? deps.setTimeout(fn, ms) : globalThis.setTimeout(fn, ms);

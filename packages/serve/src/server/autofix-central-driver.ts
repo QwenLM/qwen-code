@@ -5,6 +5,10 @@
  */
 
 import { createHash } from 'node:crypto';
+import {
+  preflightMergeConflicts,
+  type GitConflictPreflightResult,
+} from '@qwen-code/qwen-code-core/utils/git-conflict-preflight.js';
 import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import type {
   WorkspaceRegistry,
@@ -339,11 +343,19 @@ function hasActionableReviewDelta(
   return false;
 }
 
-export function formatAutofixCentralPrompt(event: AutofixCentralEvent): string {
+export function formatAutofixCentralPrompt(
+  event: AutofixCentralEvent,
+  preflight?: GitConflictPreflightResult,
+): string {
   if (event.reason === 'audit_findings' && event.auditFindingsPrompt) {
     return event.auditFindingsPrompt;
   }
   if (event.reason === 'merge_conflict') {
+    const resolvedBase = preflight?.baseRef;
+    const resolvedBaseIsRemote =
+      resolvedBase !== undefined &&
+      (resolvedBase.startsWith('origin/') ||
+        resolvedBase.startsWith('refs/remotes/'));
     const header = [
       `[Daemon Central PR Watch] Actionable update detected for ${event.prKey} (${event.prUrl}).`,
       `Reason: ${event.reason}`,
@@ -354,8 +366,26 @@ export function formatAutofixCentralPrompt(event: AutofixCentralEvent): string {
         {
           number: event.prNumber,
           url: event.prUrl,
-          headRefName: event.headRefName,
-          baseRefName: event.baseRefName,
+          headRefName: preflight?.headRef ?? event.headRefName,
+          baseRefName: resolvedBase ?? event.baseRefName,
+          ...(resolvedBaseIsRemote ? { baseRefResolved: true } : {}),
+          ...(preflight && 'behindCount' in preflight
+            ? { behindCount: preflight.behindCount }
+            : {}),
+          ...(preflight?.partialCloneFilter
+            ? { partialCloneFilter: preflight.partialCloneFilter }
+            : {}),
+          ...(preflight?.status === 'conflicting'
+            ? {
+                conflictedFiles: preflight.conflictedFiles,
+                conflictedFilesTotal: preflight.totalConflictedFiles,
+                conflictedFilesTruncated: preflight.truncated,
+              }
+            : {}),
+          ...(preflight?.status === 'unavailable' &&
+          preflight.reason === 'shallow_unrelated_histories'
+            ? { shallowUnrelatedHistories: true }
+            : {}),
         },
         'en',
       ),
@@ -1439,11 +1469,20 @@ export class AutofixCentralDriver {
           return;
         }
       }
+      let conflictPreflight: GitConflictPreflightResult | undefined;
+      if (event.reason === 'merge_conflict') {
+        conflictPreflight = await preflightMergeConflicts(
+          event.worktreePath ?? event.workspaceCwd,
+          { baseRef: event.baseRefName, timeoutMs: 5_000 },
+        ).catch(() => undefined);
+        runtime.generationGuard?.assertOpen();
+        assertCurrent();
+      }
       const delivery = await this.deps.deliverPrompt({
         runtime,
         assertCurrent,
         sessionId: event.sessionId,
-        promptText: formatAutofixCentralPrompt(event),
+        promptText: formatAutofixCentralPrompt(event, conflictPreflight),
         idempotencyKey: buildIdempotencyKey(dedupeKey),
         prUrl: event.prUrl,
       });

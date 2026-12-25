@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isRtlLanguage, type WebShellLanguage } from '../../i18n-language';
+import { OUTPUT_LANGUAGE_TABLE } from '@qwen-code/qwen-code-core/utils/output-language-table.js';
+import type { WebShellLanguage } from '../../i18n-language';
 
 export interface PromptLanguageSettingEntry {
   readonly key: string;
@@ -15,15 +16,10 @@ export interface PromptLanguageSettingEntry {
 
 export interface PromptLanguageSettingsRecord {
   readonly settings?: readonly PromptLanguageSettingEntry[];
-  readonly general?: {
-    readonly outputLanguage?: unknown;
-  };
-  readonly language?: unknown;
 }
 
 export type PromptLanguageSettingsInput =
   | PromptLanguageSettingsRecord
-  | readonly PromptLanguageSettingEntry[]
   | null
   | undefined;
 
@@ -33,7 +29,15 @@ export interface ResolvePrPromptLanguageOptions {
 }
 
 const OUTPUT_LANGUAGE_KEY = 'general.outputLanguage';
-const LEGACY_LANGUAGE_KEY = 'language';
+
+const PROMPT_LANGUAGE_BY_CODE: Record<string, WebShellLanguage> = {
+  en: 'en',
+  'zh-TW': 'zh-TW',
+  zh: 'zh-CN',
+  ru: 'ru',
+  ar: 'ar',
+  ja: 'ja',
+};
 
 function asExplicitLanguage(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -42,32 +46,17 @@ function asExplicitLanguage(raw: unknown): string | undefined {
   return trimmed;
 }
 
-function findSettingEffective(
-  entries: readonly PromptLanguageSettingEntry[] | undefined,
-  key: string,
-): unknown {
-  return entries?.find((entry) => entry.key === key)?.values?.effective;
-}
-
-function isSettingEntryList(
-  value: PromptLanguageSettingsRecord | readonly PromptLanguageSettingEntry[],
-): value is readonly PromptLanguageSettingEntry[] {
-  return Array.isArray(value);
-}
-
 function extractConfiguredOutputLanguage(
   settings: PromptLanguageSettingsInput,
 ): string | undefined {
-  if (!settings) return undefined;
-  const entries = isSettingEntryList(settings) ? settings : settings.settings;
-  const record = isSettingEntryList(settings) ? undefined : settings;
-
-  return (
-    asExplicitLanguage(findSettingEffective(entries, OUTPUT_LANGUAGE_KEY)) ??
-    asExplicitLanguage(record?.general?.outputLanguage) ??
-    asExplicitLanguage(findSettingEffective(entries, LEGACY_LANGUAGE_KEY)) ??
-    asExplicitLanguage(record?.language)
+  return asExplicitLanguage(
+    settings?.settings?.find((entry) => entry.key === OUTPUT_LANGUAGE_KEY)
+      ?.values?.effective,
   );
+}
+
+function normalizeToken(value: string): string {
+  return value.toLowerCase().replace(/_/g, '-').replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -80,76 +69,52 @@ export function normalizePromptLanguageValue(
 ): WebShellLanguage | undefined {
   const explicit = asExplicitLanguage(value);
   if (!explicit) return undefined;
-  const normalized = explicit
-    .toLowerCase()
-    .replace(/_/g, '-')
-    .replace(/\s+/g, ' ');
+  const normalized = normalizeToken(explicit);
+  const locale = (normalized.split(/[.@]/)[0] ?? '').trim();
 
-  if (normalized === 'zh-hant' || normalized.startsWith('zh-hant-')) {
-    return 'zh-TW';
-  }
-  if (normalized === 'zh-hans' || normalized.startsWith('zh-hans-')) {
-    return 'zh-CN';
-  }
   if (
-    normalized === 'zh-tw' ||
-    normalized.startsWith('zh-tw-') ||
-    normalized === 'zh-hk' ||
-    normalized.startsWith('zh-hk-') ||
-    normalized === 'zh-mo' ||
-    normalized.startsWith('zh-mo-') ||
-    normalized === 'traditional chinese' ||
-    normalized === '繁體中文' ||
-    normalized === '繁体中文'
-  ) {
-    return 'zh-TW';
-  }
-  if (
-    normalized === 'zh' ||
-    normalized === 'zh-cn' ||
-    normalized.startsWith('zh-cn-') ||
-    normalized === 'zh-sg' ||
-    normalized.startsWith('zh-sg-') ||
-    normalized === 'chinese' ||
-    normalized === 'simplified chinese' ||
-    normalized === '中文' ||
-    normalized === '简体中文' ||
-    normalized === '簡體中文'
+    [
+      'simplified chinese',
+      'chinese (simplified)',
+      '简体中文',
+      '簡體中文',
+      '中文 (chinese)',
+    ].includes(normalized) ||
+    /^zh-(?:hans|cn|sg|my)(?:-|$)/.test(locale) ||
+    locale === 'zh'
   ) {
     return 'zh-CN';
   }
   if (
-    normalized === 'en' ||
-    normalized.startsWith('en-') ||
-    normalized === 'english'
+    ['traditional chinese', 'chinese (traditional)', '繁体中文'].includes(
+      normalized,
+    ) ||
+    /^zh-(?:hant|tw|hk|mo)(?:-|$)/.test(locale)
   ) {
-    return 'en';
+    return 'zh-TW';
   }
-  if (
-    normalized === 'ru' ||
-    normalized.startsWith('ru-') ||
-    normalized === 'russian' ||
-    normalized === 'русский'
-  ) {
-    return 'ru';
+
+  let best: { length: number; language: WebShellLanguage } | undefined;
+  for (const entry of OUTPUT_LANGUAGE_TABLE) {
+    const language = PROMPT_LANGUAGE_BY_CODE[entry.code];
+    if (!language) continue;
+    const localeTokens = [entry.id, entry.code].map(normalizeToken);
+    for (const token of localeTokens) {
+      if (
+        (locale === token || locale.startsWith(`${token}-`)) &&
+        (!best || token.length > best.length)
+      ) {
+        best = { length: token.length, language };
+      }
+    }
+    const nameTokens = [entry.fullName, entry.nativeName].filter(
+      (name): name is string => Boolean(name),
+    );
+    if (nameTokens.some((name) => normalized === normalizeToken(name))) {
+      return language;
+    }
   }
-  if (
-    isRtlLanguage(normalized) ||
-    normalized === 'arabic' ||
-    normalized === 'العربية' ||
-    normalized === 'عربي'
-  ) {
-    return 'ar';
-  }
-  if (
-    normalized === 'ja' ||
-    normalized.startsWith('ja-') ||
-    normalized === 'japanese' ||
-    normalized === '日本語'
-  ) {
-    return 'ja';
-  }
-  return undefined;
+  return best?.language;
 }
 
 /**

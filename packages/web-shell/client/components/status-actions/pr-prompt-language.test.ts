@@ -8,6 +8,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { statusMessages } from './messages';
 import {
@@ -35,6 +36,11 @@ describe('normalizePromptLanguageValue', () => {
       'zh-Hans-CN',
       'zh-Hans-TW',
       'zh-SG',
+      'zh-CN.UTF-8',
+      'zh_CN.UTF-8',
+      'zh_CN@euro',
+      'Chinese (Simplified)',
+      '中文 (Chinese)',
     ]) {
       expect(normalizePromptLanguageValue(value)).toBe('zh-CN');
     }
@@ -52,22 +58,52 @@ describe('normalizePromptLanguageValue', () => {
       'zh-Hant-CN',
       'zh-HK',
       'zh-MO',
+      'zh-TW.UTF-8',
+      'Chinese (Traditional)',
     ]) {
       expect(normalizePromptLanguageValue(value)).toBe('zh-TW');
     }
   });
 
   it('maps English, Russian, Arabic, and Japanese designations and locale tags', () => {
-    for (const value of ['English', 'english', 'en', 'en-US', 'en_GB']) {
+    for (const value of [
+      'English',
+      'english',
+      'en',
+      'en-US',
+      'en_GB',
+      'en-US.UTF-8',
+    ]) {
       expect(normalizePromptLanguageValue(value)).toBe('en');
     }
-    for (const value of ['Русский', 'Russian', 'ru', 'ru-RU', 'ru_UA']) {
+    for (const value of [
+      'Русский',
+      'Russian',
+      'ru',
+      'ru-RU',
+      'ru_UA',
+      'ru_RU.UTF-8',
+    ]) {
       expect(normalizePromptLanguageValue(value)).toBe('ru');
     }
-    for (const value of ['العربية', 'عربي', 'Arabic', 'ar', 'ar-SA', 'ar_EG']) {
+    for (const value of [
+      'العربية',
+      'Arabic',
+      'ar',
+      'ar-SA',
+      'ar_EG',
+      'ar_SA.UTF-8',
+    ]) {
       expect(normalizePromptLanguageValue(value)).toBe('ar');
     }
-    for (const value of ['日本語', 'Japanese', 'ja', 'ja-JP', 'ja_JP']) {
+    for (const value of [
+      '日本語',
+      'Japanese',
+      'ja',
+      'ja-JP',
+      'ja_JP',
+      'ja_JP.UTF-8',
+    ]) {
       expect(normalizePromptLanguageValue(value)).toBe('ja');
     }
   });
@@ -107,18 +143,30 @@ describe('resolvePrPromptLanguage', () => {
     expect(
       resolvePrPromptLanguage({
         uiLanguage: 'zh-CN',
-        settings: [
-          { key: 'general.outputLanguage', values: { effective: 'English' } },
-        ],
+        settings: {
+          settings: [
+            {
+              key: 'general.outputLanguage',
+              values: { effective: 'English' },
+            },
+          ],
+        },
       }),
     ).toBe('en');
   });
 
-  it('supports legacy top-level language when general.outputLanguage is absent or auto', () => {
+  it('resolves locale suffixes and falls back to uiLanguage for unknown or auto values', () => {
     expect(
       resolvePrPromptLanguage({
         uiLanguage: 'en',
-        settings: { language: '中文' },
+        settings: {
+          settings: [
+            {
+              key: 'general.outputLanguage',
+              values: { effective: 'zh-CN.UTF-8' },
+            },
+          ],
+        },
       }),
     ).toBe('zh-CN');
 
@@ -127,56 +175,22 @@ describe('resolvePrPromptLanguage', () => {
         uiLanguage: 'en',
         settings: {
           settings: [
-            { key: 'general.outputLanguage', values: { effective: 'auto' } },
-            { key: 'language', values: { effective: '繁體中文' } },
+            { key: 'general.outputLanguage', values: { effective: 'French' } },
           ],
-        },
-      }),
-    ).toBe('zh-TW');
-  });
-
-  it('prefers explicit general.outputLanguage over legacy language and falls back safely on unknown values', () => {
-    expect(
-      resolvePrPromptLanguage({
-        uiLanguage: 'en',
-        settings: {
-          general: { outputLanguage: 'Русский' },
-          language: '中文',
-        },
-      }),
-    ).toBe('ru');
-
-    expect(
-      resolvePrPromptLanguage({
-        uiLanguage: 'en',
-        settings: {
-          general: { outputLanguage: 'Japanese' },
-          language: '中文',
-        },
-      }),
-    ).toBe('ja');
-
-    expect(
-      resolvePrPromptLanguage({
-        uiLanguage: 'en',
-        settings: {
-          general: { outputLanguage: 'French' },
-          language: '中文',
         },
       }),
     ).toBe('en');
 
     expect(
       resolvePrPromptLanguage({
-        uiLanguage: 'ar',
+        uiLanguage: 'ru',
         settings: {
           settings: [
-            { key: 'general.language', values: { effective: 'zh-CN' } },
             { key: 'general.outputLanguage', values: { effective: 'auto' } },
           ],
         },
       }),
-    ).toBe('ar');
+    ).toBe('ru');
 
     expect(
       resolvePrPromptLanguage({
@@ -312,6 +326,86 @@ describe('resolvePrPromptLanguage', () => {
       act(() => root.unmount());
       host.remove();
       vi.useRealTimers();
+    }
+  });
+
+  it('feeds resolved output language into PR bar prompts when prOptions omit promptLanguage', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const fill = vi.fn(() => true);
+    const observedAt = new Date().toISOString();
+    const summary: DaemonSessionSummary = {
+      sessionId: 's-pr',
+      workspaceCwd: '/repo',
+      prs: [
+        {
+          number: 21894,
+          url: 'https://github.com/QwenLM/qwen-code/pull/21894',
+          state: 'open',
+          headRefName: 'feat/x',
+          baseRefName: 'main',
+          activity: {
+            observedAt,
+            headSha: 'a'.repeat(40),
+            mergeable: 'conflicting',
+          },
+        },
+      ],
+    };
+    function Probe() {
+      const result = useStatusTail({
+        language: 'en',
+        workspaceCwd: '/repo',
+        connection: { sessionId: 's-pr', workspaceCwd: '/repo' },
+        primary: true,
+        idle: true,
+        showTasks: false,
+        workspaceSettingsState: {
+          status: {
+            settings: [
+              {
+                key: 'general.outputLanguage',
+                values: { effective: '中文' },
+              },
+            ],
+          },
+        },
+        leading: null,
+        sessionKey: 's-pr',
+        blocked: false,
+        empty: false,
+        summary,
+        prOptions: {
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+        },
+        editorRef: { current: { getText: () => '', insertText: vi.fn() } },
+        expand: vi.fn(),
+        onGit: vi.fn(),
+      });
+      return createElement(
+        I18nProvider,
+        { language: 'en' },
+        result.prBar ?? null,
+      );
+    }
+    try {
+      act(() => root.render(createElement(Probe)));
+      const button = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      );
+      expect(button).not.toBeNull();
+      act(() => button!.click());
+      expect(fill).toHaveBeenCalledTimes(1);
+      expect(String(fill.mock.calls[0]?.[0])).toContain(
+        '核实以下 PR 的当前状态和源分支',
+      );
+    } finally {
+      act(() => root.unmount());
+      host.remove();
     }
   });
 });

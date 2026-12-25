@@ -12,7 +12,7 @@
  */
 
 export const DEFAULT_PR_ACTION_PRECOMPRESS_RATIO = 0.65;
-export const DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO = 0.35;
+export const DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO = 0.3;
 export const MIN_PR_ACTION_PRECOMPRESS_RATIO = 0.2;
 export const MAX_PR_ACTION_PRECOMPRESS_RATIO = 0.95;
 export const DEFAULT_PR_ACTION_PRECOMPRESS_COOLDOWN_MS = 5 * 60 * 1000;
@@ -21,7 +21,6 @@ export const DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS = 30_000;
 const MAX_COOLDOWN_STORE_ENTRIES = 200;
 
 export type PrActionPrecompressSkipReason =
-  | 'disabled'
   | 'session_busy'
   | 'missing_context_usage'
   | 'cooldown'
@@ -37,18 +36,9 @@ export type PrActionPrecompressFailureReason =
   | 'aborted'
   | 'error';
 
-export type PrActionPrecompressPhase = 'compressing' | 'idle';
-
 export interface PrActionPrecompressConfig {
-  readonly enabled?: boolean;
   /** Regular long-context threshold; clamped to [0.2, 0.95], default 0.65. */
   readonly threshold?: number;
-  /** Cold-cache threshold after switching models; clamped to [0.2, 0.95], default 0.35. */
-  readonly modelSwitchThreshold?: number;
-  /** Per-session cooldown window in ms; default 5 minutes. */
-  readonly cooldownMs?: number;
-  /** Max wait time before failing open in ms; default 30 seconds. */
-  readonly timeoutMs?: number;
 }
 
 export interface PrActionPrecompressDecisionInput
@@ -103,7 +93,6 @@ export interface RunPrActionPrecompressInput
   extends PrActionPrecompressDecisionInput {
   readonly compactSession?: PrActionCompactSessionFn;
   readonly signal?: AbortSignal;
-  readonly onPhaseChange?: (phase: PrActionPrecompressPhase) => void;
 }
 
 export type PrActionPrecompressResult =
@@ -250,9 +239,6 @@ export function clearPrActionPrecompressCooldown(
 export function shouldPrecompressBeforePrAction(
   input: PrActionPrecompressDecisionInput,
 ): PrActionPrecompressDecision {
-  if (input.enabled === false) {
-    return { shouldCompress: false, reason: 'disabled' };
-  }
   if (input.sessionIdle === false) {
     return { shouldCompress: false, reason: 'session_busy' };
   }
@@ -265,10 +251,7 @@ export function shouldPrecompressBeforePrAction(
     return { shouldCompress: false, reason: 'missing_context_usage' };
   }
 
-  const cooldownMs =
-    input.cooldownMs !== undefined && Number.isFinite(input.cooldownMs)
-      ? Math.max(0, input.cooldownMs)
-      : DEFAULT_PR_ACTION_PRECOMPRESS_COOLDOWN_MS;
+  const cooldownMs = DEFAULT_PR_ACTION_PRECOMPRESS_COOLDOWN_MS;
   const nowMs =
     input.nowMs !== undefined && Number.isFinite(input.nowMs)
       ? input.nowMs
@@ -304,10 +287,7 @@ export function shouldPrecompressBeforePrAction(
     input.threshold,
     DEFAULT_PR_ACTION_PRECOMPRESS_RATIO,
   );
-  const modelSwitchThreshold = clampPrecompressRatio(
-    input.modelSwitchThreshold,
-    DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO,
-  );
+  const modelSwitchThreshold = DEFAULT_PR_ACTION_MODEL_SWITCH_PRECOMPRESS_RATIO;
 
   if (ratio >= threshold) {
     return {
@@ -346,18 +326,6 @@ function errorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   if (typeof err === 'string' && err.trim()) return err.trim();
   return fallback;
-}
-
-function notifyPhase(
-  onPhaseChange: ((phase: PrActionPrecompressPhase) => void) | undefined,
-  phase: PrActionPrecompressPhase,
-): void {
-  if (!onPhaseChange) return;
-  try {
-    onPhaseChange(phase);
-  } catch {
-    // UI phase callbacks must never break fail-open pre-compression.
-  }
 }
 
 /**
@@ -399,12 +367,7 @@ export async function runPrActionPrecompress(
     };
   }
 
-  const timeoutMs =
-    input.timeoutMs !== undefined &&
-    Number.isFinite(input.timeoutMs) &&
-    input.timeoutMs > 0
-      ? input.timeoutMs
-      : DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS;
+  const timeoutMs = DEFAULT_PR_ACTION_PRECOMPRESS_TIMEOUT_MS;
 
   const startedAt = Date.now();
   const controller = new AbortController();
@@ -452,7 +415,6 @@ export async function runPrActionPrecompress(
     racePromises.push(externalAbortPromise);
   }
 
-  notifyPhase(input.onPhaseChange, 'compressing');
   try {
     await Promise.race(racePromises);
     const completedAtMs =
@@ -490,7 +452,6 @@ export async function runPrActionPrecompress(
     if (input.signal && onExternalAbort) {
       input.signal.removeEventListener('abort', onExternalAbort);
     }
-    notifyPhase(input.onPhaseChange, 'idle');
   }
 }
 
