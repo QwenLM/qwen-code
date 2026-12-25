@@ -214,13 +214,17 @@ export async function createRuntimeFixture(
       isBusy: () => rec.busy,
       isClosed: () => rec.closed,
       run: async (operation) => {
-        rec.busy = true;
+        if (rec.closed || rec.busy) throw new Error('Restricted thread busy');
+        let entered = false;
         try {
           return await operation({
             extMethod: async (
               _method: string,
               params: Record<string, unknown>,
             ) => {
+              if (entered) throw new Error('Restricted thread busy');
+              entered = true;
+              rec.busy = true;
               const promptId = String(params['promptId']);
               const turnId = `turn-${sessionId.slice(0, 8)}`;
               const transcriptPath = runWithWorkspaceRuntimeStorage(

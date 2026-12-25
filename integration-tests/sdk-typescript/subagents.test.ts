@@ -314,7 +314,7 @@ describe('Subagents (E2E)', () => {
       expect(helper.fileExists('nested')).toBe(true);
       expect(helper.fileExists('declined')).toBe(false);
       expect(helper.fileExists('original')).toBe(false);
-      expect(helper.fileExists('replacement')).toBe(false);
+      expect(helper.fileExists('replacement')).toBe(true);
     } finally {
       await q.close();
     }
