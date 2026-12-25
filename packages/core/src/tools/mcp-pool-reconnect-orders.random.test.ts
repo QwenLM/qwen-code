@@ -150,9 +150,7 @@ async function sequence(seed: number): Promise<string[]> {
       const lost = random(2) ? open : open.slice(0, 1);
       const error = random(2) === 0;
       for (const connection of lost) {
-        // An error on a connection that is still listing may be a request
-        // that is repeated; only its end tells that the connection is lost.
-        if (error && connection.listed?.size === 3) connection.drop?.(false);
+        if (error) connection.drop?.(false);
         else connection.hangUp?.();
       }
       run(`${error ? 'drop' : 'hang up'} ${lost.length} of ${target}`);

@@ -222,11 +222,12 @@ function fakeClient() {
     end(true);
     close();
   };
-  // The end of a process closes its transport as well. Only an idle one can
-  // end quietly, for clients that do not look at that.
+  // The end of a process closes its transport as well, unless it is to be
+  // quiet. An end during the listing always does: a listing that fails without
+  // it leaves the server connected with what the other listings returned.
   self.drop = (quiet) => {
     end(quiet);
-    if (process && (!quiet || self.listed?.size !== 3)) close();
+    if (self.listed?.size !== 3 || (process && !quiet)) close();
   };
   const listTools = self['listTools'] as () => Promise<unknown>;
   self['listTools'] = async () => {
