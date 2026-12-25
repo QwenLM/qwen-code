@@ -851,7 +851,10 @@ export function usePrSuggestions(
             ? sessionCacheRef.current.get(sessionId)
             : undefined;
       if (!targetSession) return;
-      if (target.prUrl && target.prHeadSha) {
+      // A legacy fill without a captured head must not sync against the live
+      // head; only ack/cancel with the head recorded at fill time.
+      if (!target.prHeadSha) return;
+      if (target.prUrl) {
         syncEventInboxForPr(targetSession, target.prUrl, target.prHeadSha);
         return;
       }
@@ -864,7 +867,7 @@ export function usePrSuggestions(
           syncEventInboxForPr(
             targetSession,
             candidate.target.url,
-            target.prHeadSha ?? candidate.attention.headSha,
+            target.prHeadSha,
           );
           return;
         }

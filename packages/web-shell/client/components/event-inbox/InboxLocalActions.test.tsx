@@ -294,3 +294,36 @@ it('restores A alone via rollbackAck after an unrelated B write while protecting
   expect(readInboxAckMap()[itemA!.id]?.ackedAt).toBe(previousAt + 100);
   expect(result.current.ackMap[itemA!.id]?.ackedAt).toBe(previousAt + 100);
 });
+
+it('mark preserves unrelated acks already written to the shared store', () => {
+  const { result } = renderHook(useInboxLocalActions);
+  act(() => {
+    result.current.setEngineState((prev) =>
+      reconcileEventInbox(prev, {
+        cards: [card('sess-a')],
+        ackMap: result.current.ackMap,
+        now: 10,
+      }),
+    );
+  });
+  const [itemA] = result.current.engineState.activeItems;
+  const externalId = '/tmp/inbox\0other\0pr_attention';
+  const external = {
+    fingerprint: 'pr:github.com/o/r#7:failingCi:1',
+    ackedAt: Date.now(),
+  };
+  // Another tab wrote an unrelated ack straight to storage (no in-memory sync).
+  act(() => {
+    window.localStorage.setItem(
+      ACK_STORAGE_KEY,
+      JSON.stringify({ [externalId]: external }),
+    );
+  });
+  let patch: EventInboxAckMap = {};
+  act(() => {
+    patch = result.current.mark([itemA!]);
+  });
+  expect(Object.keys(patch)).toEqual([itemA!.id]);
+  expect(readInboxAckMap()[externalId]).toEqual(external);
+  expect(readInboxAckMap()[itemA!.id]?.fingerprint).toBe(itemA!.fingerprint);
+});

@@ -342,4 +342,68 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       stage.cleanup();
     }
   });
+
+  it('does not sync a legacy fill that lacks a captured head', async () => {
+    const pr = makePr(123, PR_A_URL, HEAD_A);
+    const cases = [
+      {
+        id: 'case-123',
+        workspaceId: 'ws-1',
+        correlationKey: JSON.stringify([
+          'ws-1',
+          'pr',
+          'github.com/owner/repo',
+          123,
+        ]),
+        revision: 1,
+        state: 'pending',
+      },
+    ];
+    const { client, decideInboxCase } = createInboxClient(cases);
+    const tracker = createPrSuggestionFillTracker();
+    let draft = '';
+    const editor = {
+      getText: () => draft,
+      insertText: (chunk: string) => {
+        draft += chunk;
+      },
+      isShellMode: () => false,
+      focus: () => undefined,
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const legacyPrompt = `Fix CI & push\nCheck ${PR_A_URL}\nCommit and push after verification.`;
+    const legacy = {
+      owner: JSON.stringify(['/repo', 's1', PR_A_URL]),
+      key: 'ci:legacy',
+      kind: 'ci',
+      prompt: legacyPrompt,
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+      prUrl: PR_A_URL,
+    } as Parameters<PrSuggestionFillTracker['fill']>[1];
+    const stage = mountStage();
+    const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
+    try {
+      expect(tracker.fill(editor, legacy)).toBe(true);
+      draft = legacyPrompt;
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr)}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+        />,
+      );
+      const commit = tracker.prepareSubmit(draft, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      });
+      await act(async () => commit?.());
+      expect(decideInboxCase).not.toHaveBeenCalled();
+      expect(readInboxAckMap()[inboxId]).toBeUndefined();
+    } finally {
+      stage.cleanup();
+    }
+  });
 });

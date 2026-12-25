@@ -255,6 +255,12 @@ function prFillReferenceInfo(text: string): {
   return { numbers, repos };
 }
 
+function mentionsPrUrl(text: string, url: string): boolean {
+  const escaped = url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Boundary-anchor so /pull/123 is not mistaken for a mention of /pull/1234.
+  return new RegExp(`${escaped}(?!\\d)`).test(text);
+}
+
 export function isDerivedFromPrSuggestionFill(
   submittedText: string,
   record: PrSuggestionFillRecord,
@@ -276,7 +282,7 @@ export function isDerivedFromPrSuggestionFill(
     const otherRepo =
       recordRepo !== undefined && repos.some((repo) => repo !== recordRepo);
     const mentionsRecord =
-      submittedText.includes(record.prUrl) ||
+      mentionsPrUrl(submittedText, record.prUrl) ||
       (numbers.includes(recordNumber) && !otherRepo);
     const mentionsOther = otherRepo || numbers.some((n) => n !== recordNumber);
     // The draft is about a different PR only when it references another PR
@@ -290,7 +296,7 @@ export function isDerivedFromPrSuggestionFill(
     .filter(Boolean);
   if (
     record.prUrl &&
-    submittedText.includes(record.prUrl) &&
+    mentionsPrUrl(submittedText, record.prUrl) &&
     promptLines.some((line) => submittedText.includes(line))
   ) {
     return true;

@@ -350,6 +350,22 @@ describe('isDerivedFromPrSuggestionFill', () => {
         fixCiRecord,
       ),
     ).toBe(false);
+    // A PR number that extends the filled number as a prefix must not match.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(
+          PR_URL,
+          'https://github.com/org/repo/pull/424',
+        ),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, 'pull/424'),
+        fixCiRecord,
+      ),
+    ).toBe(false);
   });
 
   it('does not freeze on a large slash-free paste', () => {
