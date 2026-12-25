@@ -128,6 +128,10 @@ spec:
               value: 'true'
             - name: QWEN_MANAGED_AGENT_WAKE_DISPATCH_ENABLED
               value: 'true'
+            - name: QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED
+              value: {{ .Values.server.actionParking | quote }}
+            - name: QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED
+              value: {{ .Values.server.actionParking | quote }}
             {{- if $eventTransportEnabled }}
             - name: QWEN_MANAGED_AGENT_EVENT_TRANSPORT_ENABLED
               value: 'true'

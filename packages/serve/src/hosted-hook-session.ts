@@ -62,6 +62,7 @@ import type {
   ManagedHookResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
@@ -257,13 +258,10 @@ const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
 /**
- * How long a Turn repeats a Hook control that the Broker refuses over a held
- * claim. A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s,
- * the next recovery may take four times as long, and the last attempt needs its
- * own 30 s. The dispatch grant below outlives all of it. A Turn also waits this
- * long, counted from the last answer, for a Hook that nobody answers for.
+ * How long a Turn repeats a refused Hook control. It also waits this long,
+ * counted from the last answer, for a Hook that nobody answers for.
  */
-const HOOK_CLAIM_WAIT_MS = 180_000;
+const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
