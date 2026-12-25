@@ -302,11 +302,8 @@ import {
   type SessionExecutionEngine,
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
-import {
-  expandHomeDir,
-  isSubpath,
-} from '@qwen-code/qwen-code-core/utils/paths.js';
-import { findLazyWorktreeRoot } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
+import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { materializeLazyCdTarget } from './acp-agent-lazy-cd.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -13777,16 +13774,10 @@ class QwenAgent implements Agent {
         } catch (error) {
           if (
             (error as NodeJS.ErrnoException).code === 'ENOENT' &&
-            conversationDirectoryExpectation === undefined
+            conversationDirectoryExpectation === undefined &&
+            (await materializeLazyCdTarget(config.getTargetDir(), targetPath))
           ) {
-            const lazyRoot = findLazyWorktreeRoot(config.getTargetDir());
-            if (lazyRoot && isSubpath(lazyRoot, targetPath)) {
-              const { materializeLazyWorktree } = await import(
-                '@qwen-code/qwen-code-core/services/lazy-worktree.js'
-              );
-              await materializeLazyWorktree(lazyRoot);
-              stats = await fs.stat(targetPath).catch(() => undefined);
-            }
+            stats = await fs.stat(targetPath).catch(() => undefined);
           }
           if (!stats) {
             if (conversationDirectoryExpectation !== undefined) {
