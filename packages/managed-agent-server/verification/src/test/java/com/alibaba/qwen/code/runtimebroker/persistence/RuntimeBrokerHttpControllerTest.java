@@ -1253,6 +1253,27 @@ public class RuntimeBrokerHttpControllerTest {
     }
 
     @Test
+    void namesTheOwnerOfAnExecutionOnlyToItsHarnessSession() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
+            String id = fixture.service.createExecution("harness", "runtime", "key", reference())
+                    .toCompletableFuture().join().getExecutionCallId();
+            String path = "/harness-sessions/harness/executions/" + id + "?requestId=owner&harnessSessionId=harness";
+            var owner = fixture.get(path);
+            assertEquals(200, owner.statusCode(), owner.body());
+            assertEquals(Map.of("protocolVersion", 1, "harnessSessionId", "harness", "executionCallId", id,
+                    "runtimeSessionId", "runtime"), JSON.parseObject(owner.body()));
+            for (String foreign : List.of(path.replace(id, "missing"),
+                    path.replace("/harness/", "/other/").replace("=harness", "=other"))) {
+                var refused = fixture.get(foreign);
+                assertEquals(404, refused.statusCode(), refused.body());
+                assertTrue(refused.body().contains("runtime_execution_not_found"));
+            }
+            assertEquals(400, fixture.get(path.replace("=harness", "=other")).statusCode());
+        }
+    }
+
+    @Test
     void v2PassiveStatusDoesNotContactAnUnavailableWorker() throws Exception {
         try (Fixture fixture = new Fixture()) {
             fixture.service.acquire("harness", "runtime", "bootstrap").toCompletableFuture().join();
@@ -2508,6 +2529,11 @@ public class RuntimeBrokerHttpControllerTest {
 
         private URI uri(String path) {
             return server.getBaseUri().resolve(RuntimeBrokerHttpControllerTestFixture.ROUTE_PREFIX + path);
+        }
+
+        private HttpResponse<String> get(String path) throws Exception {
+            return client.send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer secret").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
         }
 
         private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {
