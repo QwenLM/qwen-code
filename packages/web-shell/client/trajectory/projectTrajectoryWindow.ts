@@ -107,13 +107,10 @@ export function projectTrajectoryWindow(
       event.type === 'session_update' && isRecord(event.data)
         ? getSessionUpdatePayload(event.data)
         : undefined;
-    // Backward pages can replay independently. Count starts before the
-    // reducer coalesces identical IDs, never counting result updates.
+    // Keep the recorded ID even if a later result omits the start metadata.
     if (update?.['sessionUpdate'] === 'tool_call') {
       const display = update['toolCallId'];
       if (typeof display === 'string') {
-        if (starts.has(display)) ambiguousCalls.add(display);
-        starts.add(display);
         const meta = update['_meta'];
         const transcript = isRecord(meta) ? meta['qwenTranscript'] : undefined;
         const raw = isRecord(transcript) ? transcript['rawCallId'] : undefined;
@@ -181,6 +178,17 @@ export function projectTrajectoryWindow(
     try {
       for (const uiEvent of normalizeDaemonEvent(event)) {
         if (!keepForTranscript(event, uiEvent)) continue;
+        // Backward pages replay independently. Once a result creates a block,
+        // a later start with the same ID cannot establish its launch turn.
+        if (uiEvent.type === 'tool.update' && !uiEvent.nameOnly) {
+          const id = uiEvent.toolCallId;
+          if (update?.['sessionUpdate'] === 'tool_call') {
+            if (starts.has(id)) ambiguousCalls.add(id);
+            starts.add(id);
+          } else if (!starts.has(id)) {
+            ambiguousCalls.add(id);
+          }
+        }
         if (
           uiEvent.type === 'assistant.usage' &&
           uiEvent.parentToolCallId === undefined

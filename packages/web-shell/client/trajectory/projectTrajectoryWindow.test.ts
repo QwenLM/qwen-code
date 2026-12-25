@@ -445,6 +445,66 @@ describe('Workflow origins', () => {
     expect(layout.workflowOrigins.size).toBe(0);
   });
 
+  it('does not let a later start claim a result-created block across pages', () => {
+    const result = workflow('batch-east', {
+      sessionUpdate: 'tool_call_update',
+      rawOutput: { output: 'earlier result' },
+    });
+    const trajectory = replay([
+      ...first.slice(0, 2),
+      result,
+      ...second.slice(0, 2),
+      workflow('batch-east', { status: 'in_progress' }),
+      text('user_message_chunk', 'third', 'three'),
+      child,
+      read,
+    ]);
+    expect(trajectory.rows[2]).toMatchObject({
+      turnIndex: 1,
+      block: { rawOutput: { output: 'earlier result' } },
+    });
+    const layout = buildTrajectoryLayout(trajectory);
+    expect(layout.workflowOrigins.size).toBe(0);
+    expect([...layout.unresolvedParents]).toEqual(['req:child', 'tool:read']);
+  });
+
+  it('allows a name-only lifecycle frame before a start and its result', () => {
+    const name = sessionUpdate({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'batch-east',
+      _meta: {
+        toolLifecycle: {
+          v: 1,
+          kind: 'tool',
+          phase: 'started',
+          executionStatus: 'running',
+          startedAt: 1,
+          executionId: 'exec',
+          sessionId: 's',
+          callId: 'batch-east',
+          toolName: 'workflow',
+        },
+      },
+    });
+    const trajectory = replay([
+      ...first.slice(0, 2),
+      name,
+      workflow('batch-east', { toolName: undefined, status: 'in_progress' }),
+      sessionUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'batch-east',
+        status: 'completed',
+      }),
+      ...second,
+    ]);
+    const layout = buildTrajectoryLayout(trajectory);
+    expect([...layout.workflowOrigins.keys()]).toEqual([
+      'req:child',
+      'tool:read',
+    ]);
+    expect(layout.unresolvedParents.size).toBe(0);
+  });
+
   it('does not infer an origin from a result whose start left the window', () => {
     const result = workflow('batch-east', {
       sessionUpdate: 'tool_call_update',
