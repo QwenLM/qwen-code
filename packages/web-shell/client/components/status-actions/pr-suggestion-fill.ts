@@ -330,8 +330,9 @@ export function isDerivedFromPrSuggestionFill(
         mentionsOther || bareNumbers.some((n) => n !== recordNumber);
     }
     // Replacing the target line inside the inserted suggestion with a
-    // different PR number retargets the prompt. Align prompt lines to find the
-    // suggestion offset so pre-existing composer draft lines do not shift it.
+    // different PR number retargets the prompt. Align the contiguous prompt
+    // block by positional score so pre-existing draft lines neither shift the
+    // offset nor supply candidate lines themselves.
     const recordLines = record.prompt
       .split('\n')
       .map((line) => line.trim())
@@ -378,58 +379,68 @@ export function isDerivedFromPrSuggestionFill(
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
-    const offsetCounts = new Map<number, number>();
-    recordLines.forEach((promptLine, i) => {
-      const subIdx = subLines.indexOf(promptLine);
-      if (subIdx >= 0) {
-        const off = subIdx - i;
-        offsetCounts.set(off, (offsetCounts.get(off) ?? 0) + 1);
-      }
-    });
     let delta = 0;
-    let bestCount = 0;
-    for (const [off, count] of offsetCounts) {
-      if (count > bestCount) {
-        bestCount = count;
-        delta = off;
+    let bestScore = -1;
+    for (let start = 0; start < subLines.length; start++) {
+      let score = 0;
+      for (let i = 0; i < recordLines.length; i++) {
+        if (
+          start + i < subLines.length &&
+          subLines[start + i] === recordLines[i]
+        )
+          score++;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        delta = start;
       }
     }
-    const candidates = new Set<string>();
-    if (
-      targetIdx >= 0 &&
-      targetIdx + delta >= 0 &&
-      subLines[targetIdx + delta]
-    ) {
-      candidates.add(subLines[targetIdx + delta]);
+    const alignedTargetLine =
+      targetIdx >= 0 ? subLines[targetIdx + delta] : undefined;
+    const candidates: Array<{ line: string; aligned: boolean }> = [];
+    if (alignedTargetLine) {
+      candidates.push({ line: alignedTargetLine, aligned: true });
     }
-    if (targetIdx >= 0 && subLines[targetIdx]) {
-      candidates.add(subLines[targetIdx]);
-    }
-    for (const line of subLines) {
+    const windowStart = Math.max(0, delta);
+    const windowEnd = Math.min(subLines.length, delta + recordLines.length);
+    for (let w = windowStart; w < windowEnd; w++) {
+      const line = subLines[w]!;
       for (const prefix of prefixes) {
-        if (line.includes(prefix)) candidates.add(line);
-      }
-    }
-    for (const line of candidates) {
-      if (mentionsPrUrl(line, record.prUrl!)) continue;
-      let num: number | undefined;
-      for (const prefix of prefixes) {
-        const pos = line.indexOf(prefix);
-        if (pos < 0) continue;
-        const m = /^\s*#?\s*(\d+)/.exec(line.slice(pos + prefix.length));
-        if (m) {
-          num = Number(m[1]);
+        if (line.includes(prefix)) {
+          candidates.push({ line, aligned: false });
           break;
         }
       }
-      if (num === undefined) {
-        const first = /#(\d+)|\bpull\/(\d+)/.exec(line);
-        if (first) num = Number(first[1] ?? first[2]);
+    }
+    if (explicitIds.length === 0) {
+      let candidateMatch = false;
+      let candidateMismatch = false;
+      for (const { line, aligned } of candidates) {
+        if (mentionsPrUrl(line, record.prUrl!)) continue;
+        let num: number | undefined;
+        for (const prefix of prefixes) {
+          const pos = line.indexOf(prefix);
+          if (pos < 0) continue;
+          const m = /^\s*#?\s*(\d+)/.exec(line.slice(pos + prefix.length));
+          if (m) {
+            num = Number(m[1]);
+            break;
+          }
+        }
+        if (num === undefined) {
+          if (aligned) {
+            const nums = line.match(/\d+/g);
+            if (nums?.length) num = Number(nums[nums.length - 1]);
+          } else {
+            const first = /#(\d+)|\bpull\/(\d+)/.exec(line);
+            if (first) num = Number(first[1] ?? first[2]);
+          }
+        }
+        if (num === recordNumber) candidateMatch = true;
+        else if (num !== undefined) candidateMismatch = true;
       }
-      if (num !== undefined && num !== recordNumber) {
-        mentionsOther = true;
-        break;
-      }
+      if (candidateMismatch) mentionsOther = true;
+      if (candidateMatch && !mentionsOther) mentionsRecord = true;
     }
     // The draft is about a different PR only when it references another PR
     // without still referencing the filled one (intact prompt or kept URL).

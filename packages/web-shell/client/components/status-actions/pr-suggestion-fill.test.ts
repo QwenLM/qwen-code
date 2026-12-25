@@ -481,6 +481,53 @@ describe('isDerivedFromPrSuggestionFill', () => {
     ).toBe(true);
   });
 
+  it('handles duplicate draft lines, bare target lines, and draft issue numbers', () => {
+    const url = fixCiRecord.prUrl!;
+    const ciRecord = {
+      ...fixCiRecord,
+      prompt: `Fix CI & push\n${url}\nPush changes after verification passes.`,
+    };
+    // Duplicate line equal to prompt line 0 must not skew the suggestion offset.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        'Fix CI & push\n#999\nPush changes after verification passes.',
+        ciRecord,
+      ),
+    ).toBe(false);
+    // Whole target line replaced by bare number or prose ending in a number.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        ciRecord.prompt
+          .split('\n')
+          .map((l) => (l.includes(url) ? '999' : l))
+          .join('\n'),
+        ciRecord,
+      ),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        ciRecord.prompt
+          .split('\n')
+          .map((l) => (l.includes(url) ? 'Run gh pr checkout 999' : l))
+          .join('\n'),
+        ciRecord,
+      ),
+    ).toBe(false);
+    // Bare %pr% template below a draft mentioning issue #123 stays un-vetoed.
+    const barePr = {
+      ...ciRecord,
+      prUrl: 'https://github.com/org/repo/pull/200',
+      prompt:
+        'Run gh pr checkout 200\nResolve all conflicts\nPush after verification',
+    };
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `See issue #123 for background.\n${barePr.prompt}`,
+        barePr,
+      ),
+    ).toBe(true);
+  });
+
   it('does not freeze on a large slash-free paste', () => {
     const started = performance.now();
     expect(
