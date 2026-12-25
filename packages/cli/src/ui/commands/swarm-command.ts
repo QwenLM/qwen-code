@@ -82,17 +82,11 @@ function formatStatusSummary(
   title: string,
   swarmId: string,
   head: number,
-  members: readonly Array<
+  members: ReadonlyArray<
     Pick<
       SwarmMemberStatusEntry,
-      | 'name'
-      | 'role'
-      | 'state'
-      | 'model'
-      | 'workspaceMode'
-      | 'awaitingApproval'
-      | 'postsCount'
-    > & { unread?: number }
+      'name' | 'role' | 'state' | 'model' | 'workspaceMode' | 'postsCount'
+    > & { awaitingApproval?: boolean; unread?: number }
   >,
   persistedOnly = false,
 ): string {
@@ -117,11 +111,14 @@ function formatStatusSummary(
 }
 
 function formatSnapshotStatus(snapshot: SwarmSnapshotResponse): string {
-  if (snapshot.state === 'not_found' || !snapshot.swarm) {
+  if (snapshot.state === 'not_found') {
     return 'No active Swarm in this session. Start one with `/swarm <goal>`.';
   }
   if (snapshot.unchanged) {
     return `Swarm (${snapshot.swarmId}) — head #${snapshot.head}`;
+  }
+  if (!snapshot.swarm) {
+    return 'No active Swarm in this session. Start one with `/swarm <goal>`.';
   }
   return formatStatusSummary(
     snapshot.swarm.title || snapshot.swarm.swarmId,
