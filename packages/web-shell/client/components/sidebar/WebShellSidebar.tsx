@@ -7778,6 +7778,20 @@ export function WebShellSidebar({
               openRow();
             }
           }}
+          onFocus={tree?.onRowFocus ? () => tree.onRowFocus?.() : undefined}
+          onBlur={
+            tree?.onRowBlur
+              ? (event) => {
+                  const next = event.relatedTarget;
+                  if (
+                    !(next instanceof Node) ||
+                    !event.currentTarget.contains(next)
+                  ) {
+                    tree.onRowBlur?.();
+                  }
+                }
+              : undefined
+          }
           status={
             liveStarting ? (
               <LoaderCircleIcon

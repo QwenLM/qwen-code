@@ -37,6 +37,7 @@ export interface SessionTreeOptions {
   showAllParentIds?: ReadonlySet<string>;
   activeSessionId?: string;
   editingSessionId?: string;
+  focusedChildSessionId?: string | null;
   expandedParentIds?: ReadonlySet<string>;
   /**
    * Parent ids rendered expanded regardless of the stored toggle. A search or
@@ -82,6 +83,8 @@ export interface SessionTreeRenderOptions {
   childStatusCount?: number;
   stack?: SessionStackInfo;
   onToggle: () => void;
+  onRowFocus?: () => void;
+  onRowBlur?: () => void;
 }
 
 function childStatusOf(
@@ -118,8 +121,13 @@ function previewChildren(
   ordered: readonly DaemonSessionSummary[],
   options: SessionTreeOptions,
 ) {
-  const { childLimit, activeSessionId, editingSessionId, isSessionUnread } =
-    options;
+  const {
+    childLimit,
+    activeSessionId,
+    editingSessionId,
+    focusedChildSessionId,
+    isSessionUnread,
+  } = options;
   if (!childLimit || ordered.length <= childLimit) return { visible: ordered };
   if (options.showAllParentIds?.has(parentId)) {
     return {
@@ -130,7 +138,8 @@ function previewChildren(
   const ranked = ordered.map((child) => {
     const pinned =
       child.sessionId === activeSessionId ||
-      child.sessionId === editingSessionId;
+      child.sessionId === editingSessionId ||
+      child.sessionId === focusedChildSessionId;
     const status = childStatusOf(child, isSessionUnread);
     return {
       child,

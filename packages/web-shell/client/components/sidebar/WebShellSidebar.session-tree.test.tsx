@@ -300,6 +300,54 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(loadSession).not.toHaveBeenCalled();
   });
 
+  it('keeps a focused child mounted when a background update changes preview membership', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const children = () =>
+      container.querySelectorAll('[data-session-tree-depth="1"]');
+    const labels = Array.from({ length: 6 }, (_, i) => `Task ${i}`);
+    const focusedLabel = labels.filter((label) => rowOf(label)).at(-1)!;
+    const hiddenLabel = labels.find((label) => !rowOf(label))!;
+    const focused = rowOf(focusedLabel)!;
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    const hiddenId = active.sessions.find(
+      (session) => session.displayName === hiddenLabel,
+    )!.sessionId;
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === hiddenId
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(children()).toHaveLength(5);
+    expect(rowOf(focusedLabel)).toBeDefined();
+    expect(rowOf(hiddenLabel)).toBeDefined();
+    expect(document.activeElement).toBe(focused);
+
+    act(() => focused.blur());
+    renderSidebar();
+    await flushSidebar();
+    expect(children()).toHaveLength(5);
+    expect(rowOf(focusedLabel)).toBeUndefined();
+  });
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
