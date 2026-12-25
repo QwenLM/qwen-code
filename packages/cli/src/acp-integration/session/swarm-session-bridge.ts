@@ -44,20 +44,24 @@ export interface SwarmWakeQueueEntry {
   swarmWake?: SwarmWakeNotificationMeta;
 }
 
+export interface SwarmSessionEventMap {
+  swarm_updated: SwarmUpdateEvent;
+  swarm_approval_request: SwarmApprovalRequestEvent;
+  swarm_coordinator_wake: SwarmCoordinatorWakeEvent;
+}
+
+export type SwarmSessionEventName = keyof SwarmSessionEventMap;
+
 export interface SwarmManagerEventSource {
   getSwarmId(): string;
-  on?(
-    event: string,
-    listener: (...args: never[]) => void,
-  ): (() => void) | unknown;
-  off?(event: string, listener: (...args: never[]) => void): unknown;
-  events?: {
-    on?(
-      event: string,
-      listener: (...args: never[]) => void,
-    ): (() => void) | unknown;
-    off?(event: string, listener: (...args: never[]) => void): unknown;
-  };
+  on<K extends SwarmSessionEventName>(
+    event: K,
+    listener: (payload: SwarmSessionEventMap[K]) => void,
+  ): (() => void) | void;
+  off?<K extends SwarmSessionEventName>(
+    event: K,
+    listener: (payload: SwarmSessionEventMap[K]) => void,
+  ): void;
   onCoordinatorWake?(
     cb: (event: SwarmCoordinatorWakeEvent) => void,
   ): () => void;
@@ -338,32 +342,18 @@ export async function routeSwarmApprovalRequest(
   }
 }
 
-function subscribeManagerEvent<T>(
+function subscribeManagerEvent<K extends SwarmSessionEventName>(
   manager: SwarmManagerEventSource,
-  eventName: string,
-  handler: (payload: T) => void,
+  eventName: K,
+  handler: (payload: SwarmSessionEventMap[K]) => void,
 ): () => void {
-  const listener = handler as unknown as (...args: never[]) => void;
-  if (typeof manager.on === 'function') {
-    const maybeUnsub = manager.on(eventName, listener);
-    if (typeof maybeUnsub === 'function') {
-      return maybeUnsub as () => void;
-    }
-    return () => {
-      manager.off?.(eventName, listener);
-      manager.events?.off?.(eventName, listener);
-    };
+  const maybeUnsub = manager.on(eventName, handler);
+  if (typeof maybeUnsub === 'function') {
+    return maybeUnsub;
   }
-  if (typeof manager.events?.on === 'function') {
-    const maybeUnsub = manager.events.on(eventName, listener);
-    if (typeof maybeUnsub === 'function') {
-      return maybeUnsub as () => void;
-    }
-    return () => {
-      manager.events?.off?.(eventName, listener);
-    };
-  }
-  return () => {};
+  return () => {
+    manager.off?.(eventName, handler);
+  };
 }
 
 export interface BindSwarmManagerHandlers {
@@ -389,7 +379,7 @@ export function bindSwarmManagerToSession(
   manager: SwarmManagerEventSource,
   handlers: BindSwarmManagerHandlers,
 ): () => void {
-  const unsubUpdate = subscribeManagerEvent<SwarmUpdateEvent>(
+  const unsubUpdate = subscribeManagerEvent(
     manager,
     'swarm_updated',
     (event) => {
@@ -403,7 +393,7 @@ export function bindSwarmManagerToSession(
     },
   );
 
-  const unsubApproval = subscribeManagerEvent<SwarmApprovalRequestEvent>(
+  const unsubApproval = subscribeManagerEvent(
     manager,
     'swarm_approval_request',
     (event) => {
@@ -419,7 +409,7 @@ export function bindSwarmManagerToSession(
       handlers.onCoordinatorWake(event);
     });
   } else {
-    unsubWake = subscribeManagerEvent<SwarmCoordinatorWakeEvent>(
+    unsubWake = subscribeManagerEvent(
       manager,
       'swarm_coordinator_wake',
       (event) => {

@@ -2319,7 +2319,7 @@ export class Session implements SessionContext {
   readonly #noticeGate = new InterimNoticeGate();
   private readonly workflowApprovalAbortController = new AbortController();
   private swarmApprovalAbortController = new AbortController();
-  private unsubscribeSwarmManagerChange?: () => void;
+  private swarmManagerChangeListener?: (manager: SwarmManager | null) => void;
   private unbindSwarmManagerEvents?: () => void;
   private boundSwarmManager: SwarmManager | null = null;
   private readonly inflightSwarmWakes = new Map<
@@ -2595,11 +2595,10 @@ export class Session implements SessionContext {
         this.#requestWorkflowApproval(entry, approval, rawArgs, signal),
       );
     this.#bindSwarmManager(this.config.getSwarmManager?.() ?? null);
-    this.unsubscribeSwarmManagerChange = this.config.onSwarmManagerChange?.(
-      (manager) => {
-        this.#bindSwarmManager(manager);
-      },
-    );
+    this.swarmManagerChangeListener = (manager) => {
+      this.#bindSwarmManager(manager);
+    };
+    this.config.onSwarmManagerChange?.(this.swarmManagerChangeListener);
   }
 
   #bindGoalRuntime(): void {
@@ -5083,8 +5082,10 @@ export class Session implements SessionContext {
       .getWorkflowRunRegistry?.()
       .setApprovalRequestCallback(undefined);
     this.workflowApprovalAbortController.abort(SESSION_DISPOSE_ABORT_REASON);
-    this.unsubscribeSwarmManagerChange?.();
-    this.unsubscribeSwarmManagerChange = undefined;
+    if (this.swarmManagerChangeListener) {
+      this.config.onSwarmManagerChange?.(null, this.swarmManagerChangeListener);
+      this.swarmManagerChangeListener = undefined;
+    }
     this.unbindSwarmManagerEvents?.();
     this.unbindSwarmManagerEvents = undefined;
     this.boundSwarmManager = null;

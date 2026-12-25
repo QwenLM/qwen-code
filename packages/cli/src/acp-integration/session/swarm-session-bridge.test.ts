@@ -196,22 +196,61 @@ describe('swarm-session-bridge', () => {
     expect(respondFail).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel);
   });
 
-  it('binds swarm_updated, swarm_approval_request, and coordinator wake and unbinds cleanly', () => {
-    const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  it('binds swarm_updated, swarm_approval_request, and coordinator wake and unbinds cleanly via off()', () => {
+    type FullSwarmEventMap = {
+      swarm_updated: {
+        swarmId: string;
+        sessionId: string;
+        head: number;
+        revision: number;
+        reason:
+          | 'board'
+          | 'member'
+          | 'plan'
+          | 'title'
+          | 'approval'
+          | 'lifecycle';
+        ts: number;
+      };
+      swarm_approval_request: Parameters<
+        Parameters<typeof bindSwarmManagerToSession>[1]['onApprovalRequest']
+      >[0];
+      swarm_coordinator_wake: {
+        swarmId: string;
+        sessionId: string;
+        latestSeq: number;
+        unreadCount: number;
+        fromAgents: string[];
+        reason: 'mention' | 'all' | 'board' | 'stall';
+        summary: string;
+        ts: number;
+      };
+      swarm_board_message: { seq: number };
+    };
+    const listeners = new Map<string, Set<(payload: unknown) => void>>();
     const wakeListeners = new Set<(event: unknown) => void>();
-    const manager: SwarmManagerEventSource = {
+    const concreteManager = {
       getSwarmId: () => 'sw-1',
-      on: (event, fn) => {
+      on<E extends keyof FullSwarmEventMap>(
+        event: E,
+        fn: (payload: FullSwarmEventMap[E]) => void,
+      ): void {
         const set = listeners.get(event) ?? new Set();
-        set.add(fn as (...args: unknown[]) => void);
+        set.add(fn as (payload: unknown) => void);
         listeners.set(event, set);
-        return () => set.delete(fn as (...args: unknown[]) => void);
       },
-      onCoordinatorWake: (cb) => {
-        wakeListeners.add(cb as (event: unknown) => void);
-        return () => wakeListeners.delete(cb as (event: unknown) => void);
+      off<E extends keyof FullSwarmEventMap>(
+        event: E,
+        fn: (payload: FullSwarmEventMap[E]) => void,
+      ): void {
+        listeners.get(event)?.delete(fn as (payload: unknown) => void);
+      },
+      onCoordinatorWake: (cb: (event: unknown) => void) => {
+        wakeListeners.add(cb);
+        return () => wakeListeners.delete(cb);
       },
     };
+    const manager: SwarmManagerEventSource = concreteManager;
 
     const extNotification = vi.fn().mockResolvedValue(undefined);
     const onApprovalRequest = vi.fn();
