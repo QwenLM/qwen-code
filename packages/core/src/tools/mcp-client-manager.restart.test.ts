@@ -269,6 +269,53 @@ describe('McpClientManager automatic reconnect', () => {
     },
   );
 
+  it.each(['restore', 'discovery'])(
+    'releases a cancelled %s before a new runtime add can publish tools',
+    async (phase) => {
+      const gate = {
+        ...onlySrv,
+        assertGeneratedUiServerNotReplaced: vi.fn(),
+        getSettingsMcpServers: () => ({}),
+        addRuntimeMcpServer: vi.fn(),
+        removeRuntimeMcpServer: () => true,
+      };
+      const { manager, config, acquire, conn, reconnectLater, server } =
+        phase === 'restore' ? await lost(gate, http) : setup(gate);
+      acquire.mockClear();
+      let finish!: (value: typeof conn) => void;
+      acquire.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+      const pending =
+        phase === 'restore'
+          ? reconnectLater.mock.calls[0][3]()
+          : manager.discoverAllMcpTools(config);
+      await vi.waitFor(() => expect(acquire).toHaveBeenCalledOnce());
+      if (phase === 'restore')
+        await manager.removeRuntimeMcpServer('srv', 'client');
+      else await manager.disconnectServer('srv');
+
+      const replacement =
+        phase === 'restore'
+          ? ({ httpUrl: 'http://127.0.0.1:2/mcp' } as MCPServerConfig)
+          : server;
+      const next = {
+        ...conn,
+        transportId: connectionIdOf('srv', replacement),
+        release: vi.fn(),
+      };
+      acquire.mockResolvedValueOnce(next);
+      const add = manager.addRuntimeMcpServer('srv', replacement, 'client');
+      finish(conn);
+      await Promise.all([pending, add]);
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(conn.release.mock.invocationCallOrder[0]).toBeLessThan(
+        acquire.mock.invocationCallOrder[1],
+      );
+      expect(manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+      await manager.disconnectServer('srv');
+      expect(next.release).toHaveBeenCalledOnce();
+    },
+  );
+
   it('does not resume a waiting runtime add after stop', async () => {
     const { manager, acquire, conn, reconnectLater } = await lost({}, http);
     let finish!: (value: typeof conn) => void;

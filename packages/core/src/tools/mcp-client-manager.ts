@@ -607,6 +607,7 @@ export class McpClientManager {
    */
   private discoveryInFlight?: Promise<void>;
   private readonly disconnectedDuringDiscovery = new Set<string>();
+  private readonly discoveryAcquires = new Map<string, Promise<unknown>>();
   private readonly poolRestores = new Map<string, Promise<void>>();
   private readonly cancelledRestores = new WeakSet<Promise<void>>();
   private poolRestoresEnabled = true;
@@ -1978,7 +1979,8 @@ export class McpClientManager {
             return;
           }
           try {
-            const conn = await this.pool!.acquire(
+            if (this.disconnectedDuringDiscovery.has(name)) return;
+            const acquiring = this.pool!.acquire(
               name,
               config,
               sessionId,
@@ -1986,6 +1988,8 @@ export class McpClientManager {
               promptRegistry,
               resourceRegistry,
             );
+            this.discoveryAcquires.set(name, acquiring);
+            const conn = await acquiring;
             // skip
             // the set if shutdown already passed its 5s grace cap and
             // released pool connections. A late-resolving pool.acquire
@@ -2045,6 +2049,8 @@ export class McpClientManager {
                 `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
               );
             }
+          } finally {
+            this.discoveryAcquires.delete(name);
           }
         },
       );
@@ -2308,9 +2314,18 @@ export class McpClientManager {
 
   private cancelPoolRestore(name: string): void {
     const task = this.poolRestores.get(name);
-    if (task) {
-      this.cancelledRestores.add(task);
-      this.poolRestores.delete(name);
+    const discovery = this.disconnectedDuringDiscovery.has(name)
+      ? this.discoveryAcquires.get(name)
+      : undefined;
+    if (task) this.cancelledRestores.add(task);
+    if (task || discovery) {
+      // Invalidate the old restore, but keep later adds waiting until its
+      // release can no longer tear down the new session view by name.
+      const cleanup = Promise.allSettled([task, discovery]).then(() => {
+        if (this.poolRestores.get(name) === cleanup)
+          this.poolRestores.delete(name);
+      });
+      this.poolRestores.set(name, cleanup);
     }
     this.pool?.cancelReconnects(this, name);
   }
