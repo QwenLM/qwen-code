@@ -1364,6 +1364,34 @@ export class HostedWorkspaceBroker {
     };
   }
 
+  /** The Runtime Session that runs an execution of this Harness Session, or
+   * undefined when the Broker cannot name it (an older one has no such route). */
+  async executionOwner(id: string): Promise<string | undefined> {
+    let response: Record<string, unknown>;
+    try {
+      response = await this.request(
+        `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/executions/${encodeURIComponent(id)}`,
+        undefined,
+        true,
+      );
+    } catch (cause) {
+      if (
+        cause instanceof HostedWorkspaceBrokerRejection &&
+        cause.status === 404
+      )
+        return undefined;
+      throw cause;
+    }
+    const owner = response['runtimeSessionId'];
+    if (
+      response['executionCallId'] !== id ||
+      typeof owner !== 'string' ||
+      hostedRuntimeSessionId(owner) !== owner
+    )
+      throw new Error('Runtime execution owner is invalid.');
+    return owner;
+  }
+
   async readSettledShellResult(
     id: string,
   ): Promise<
