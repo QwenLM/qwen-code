@@ -388,7 +388,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
       if (!resolved) return;
       const { task } = resolved;
       const sessionId = task.sessionId ?? null;
-      await runWithScheduledTaskTarget(target, () =>
+      const deleted = await runWithScheduledTaskTarget(target, () =>
         deleteScheduledTaskWebhookRecord(
           target.workspaceCwd,
           task.id,
@@ -396,7 +396,7 @@ export function registerScheduledTaskWebhookManagementRoutes(
           { assertCanCommit: target.assertGenerationOpen },
         ),
       );
-      res.status(200).json({ deleted: true, id: task.id });
+      res.status(200).json({ deleted, id: task.id });
     }),
   );
 

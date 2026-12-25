@@ -184,4 +184,52 @@ describe('scheduled task webhook cleanup races', () => {
     expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
   });
+
+  it('recovers upsert from a transient config ENOENT and preserves siblings', async () => {
+    await seedOwner('a', 'sess-a');
+    await seedOwner('b', 'sess-b');
+    let injected = false;
+    readHook.intercept = (filePath) => {
+      if (!injected && filePath === configPath) {
+        injected = true;
+        return enoent();
+      }
+      return null;
+    };
+    await upsertScheduledTaskWebhookRecord(workspace, {
+      taskId: 'c',
+      sessionId: 'sess-c',
+      enabled: true,
+      authMode: 'bearer',
+    });
+    readHook.intercept = null;
+    expect(injected).toBe(true);
+    expect(
+      (await loadScheduledTaskWebhooks(workspace))
+        .map((record) => record.taskId)
+        .sort(),
+    ).toEqual(['a', 'b', 'c']);
+  });
+
+  it('returns false without pruning deliveries when delete hits config ENOENT', async () => {
+    await seedOwner('a', 'sess-a');
+    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
+    let injected = false;
+    readHook.intercept = (filePath) => {
+      if (!injected && filePath === configPath) {
+        injected = true;
+        return enoent();
+      }
+      return null;
+    };
+    const removed = await deleteScheduledTaskWebhookRecord(
+      workspace,
+      'a',
+      'sess-a',
+    );
+    readHook.intercept = null;
+    expect(injected).toBe(true);
+    expect(removed).toBe(false);
+    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+  });
 });
