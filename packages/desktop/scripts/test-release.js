@@ -1744,7 +1744,14 @@ function testRuntimeTargetMappings() {
     );
     return index;
   };
-  const firstRefusal = positionOf('QWEN_DESKTOP_OFFLINE', 'the offline flag');
+  // The unnamed-cache gate by a marker that exists nowhere else in the file.
+  // The flag's name also appears in comments and in the PTY gate's message,
+  // so a marker made of it resolves to whichever comes first — and lets a
+  // gate moved below the build stage pass.
+  const firstRefusal = positionOf(
+    '!process.env.QWEN_DESKTOP_NODE_CACHE_DIR',
+    'the offline cache precondition',
+  );
   const buildStage = positionOf('if (!skipBuild)', 'the build stage');
   const stagingRootCreation = positionOf(
     "mkdtempSync(path.join(runtimeDir, '.prepare-'))",

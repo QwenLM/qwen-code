@@ -221,6 +221,10 @@ export function testOfflineRuntimePreparation(fixture) {
     path.join(cacheDir, 'SHASUMS256.txt'),
     'utf8',
   );
+  const cachedArchiveHashBefore = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(cachedArchivePath))
+    .digest('hex');
   const npmLogBeforeHit = fs.readFileSync(npmLog, 'utf8');
   const offlineHit = spawnSync(process.execPath, [testScript], offlineArgs());
   assert.equal(offlineHit.status, 0, offlineHit.stderr);
@@ -246,6 +250,16 @@ export function testOfflineRuntimePreparation(fixture) {
     fs.existsSync(cachedArchivePath),
     true,
     'an offline cache hit must leave the cached archive in place',
+  );
+  // …and byte-for-byte: a hit that wrote back to or truncated the archive
+  // would still leave a file in place.
+  assert.equal(
+    crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(cachedArchivePath))
+      .digest('hex'),
+    cachedArchiveHashBefore,
+    'an offline cache hit must leave the cached archive byte-for-byte untouched',
   );
   // Only what this run appended: the log is append-only, and an earlier arm
   // already wrote a line that would satisfy a whole-log search.
@@ -505,19 +519,26 @@ export function testOfflineRuntimePreparation(fixture) {
   // read. (File modes are honoured only where this runs: not on Windows, not
   // as root.)
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    // Without QWEN_DESKTOP_SKIP_BUILD, and against the gate's own wording: a
+    // run that failed only later, on a raw read inside the Node stage, would
+    // still say EACCES — after having paid for the build first.
+    const npmLogBeforeUnreadable = fs.readFileSync(npmLog, 'utf8');
     fs.chmodSync(cachedArchivePath, 0o000);
     try {
       const offlineUnreadable = spawnSync(
         process.execPath,
         [testScript],
-        offlineArgs(),
+        offlineFullBuildArgs(),
       );
       assert.equal(offlineUnreadable.status, 1, offlineUnreadable.stderr);
-      assert.match(offlineUnreadable.stderr, /EACCES/);
-      assert.doesNotMatch(
+      assert.match(
         offlineUnreadable.stderr,
-        /failed checksum validation/,
-        'an unreadable archive must not be reported as a checksum mismatch',
+        /cache entry .*\.tar\.gz cannot be inspected: EACCES/,
+      );
+      assert.equal(
+        fs.readFileSync(npmLog, 'utf8'),
+        npmLogBeforeUnreadable,
+        'an unreadable archive must be refused before the build stage reaches npm',
       );
     } finally {
       fs.chmodSync(cachedArchivePath, 0o644);
@@ -555,6 +576,10 @@ export function testOfflineRuntimePreparation(fixture) {
       fs.chmodSync(cacheDir, 0o700);
     }
   }
+  // A cache "directory" that is a regular file. POSIX reports the traversal
+  // as ENOTDIR; Windows reports ENOENT for the same case (the repo records
+  // the divergence in packages/serve/src/fs/paths.ts), which the gate rightly
+  // reports as missing. So the strict wording is pinned per platform.
   const cacheAsFile = path.join(directory, 'cache-is-a-file');
   fs.writeFileSync(cacheAsFile, 'not a directory');
   const cacheAsFileEnv = { ...offlineArgs().env };
@@ -564,15 +589,22 @@ export function testOfflineRuntimePreparation(fixture) {
     env: cacheAsFileEnv,
   });
   assert.equal(offlineCacheAsFile.status, 1, offlineCacheAsFile.stderr);
-  assert.match(
-    offlineCacheAsFile.stderr,
-    /cache entry .*SHASUMS256\.txt cannot be inspected: (ENOTDIR|ENOENT)/,
-  );
-  assert.doesNotMatch(
-    offlineCacheAsFile.stderr,
-    /is missing/,
-    'a cache path through a regular file must not be reported as missing',
-  );
+  if (process.platform === 'win32') {
+    assert.match(
+      offlineCacheAsFile.stderr,
+      /QWEN_DESKTOP_OFFLINE=1 and .*SHASUMS256\.txt is missing\./,
+    );
+  } else {
+    assert.match(
+      offlineCacheAsFile.stderr,
+      /cache entry .*SHASUMS256\.txt cannot be inspected: ENOTDIR/,
+    );
+    assert.doesNotMatch(
+      offlineCacheAsFile.stderr,
+      /is missing/,
+      'a cache path through a regular file must not be reported as missing',
+    );
+  }
   // Present is not usable: a directory, or a mode-000 file, where the
   // checksum list or the archive belongs is refused in the gate's own words
   // — not by a raw EISDIR/EACCES from a read further down. (Modes only where
@@ -1311,6 +1343,61 @@ export function testOfflineRuntimePreparation(fixture) {
     false,
     'a networked install must not use the staged tarballs',
   );
+
+  // The list is validated offline only: a networked run that inherits a
+  // stale or invalid list is not refused for it — it builds exactly as if
+  // the variable were unset (README: the list applies "with
+  // QWEN_DESKTOP_OFFLINE=1").
+  const npmLogBeforeBadList = fs.readFileSync(npmLog, 'utf8');
+  const networkedWithBadList = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...env,
+      QWEN_DESKTOP_PTY_TARBALLS: [
+        `--prefix=${stagedTarballs[0]}`,
+        tarballElsewhere,
+      ].join(path.delimiter),
+    },
+  });
+  assert.equal(networkedWithBadList.status, 0, networkedWithBadList.stderr);
+  const networkedWithBadListCalls = fs
+    .readFileSync(npmLog, 'utf8')
+    .slice(npmLogBeforeBadList.length)
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(networkedWithBadListCalls.length, 1);
+  assert.deepEqual(
+    networkedWithBadListCalls[0].filter((arg) => arg.startsWith('@lydell/')),
+    ['@lydell/node-pty@0.0.0-test', '@lydell/node-pty-darwin-x64@0.0.0-test'],
+  );
+  assert.equal(networkedWithBadListCalls[0].includes('--offline'), false);
+
+  // The switch is the literal '1': '0' and 'true' leave a run networked. A
+  // truthiness test would send a user who turns the flag off with
+  // QWEN_DESKTOP_OFFLINE=0 into offline mode — demanding a named cache and a
+  // tarball list, and refusing the build. Without a named cache and without
+  // tarballs, every one of the four checks would refuse such a run; the
+  // default cache lives in this run's private temp directory.
+  for (const flag of ['0', 'true']) {
+    fs.rmSync(fetchLog, { force: true });
+    const flagOffEnv = { ...env, QWEN_DESKTOP_OFFLINE: flag };
+    delete flagOffEnv.QWEN_DESKTOP_NODE_CACHE_DIR;
+    const networkedFlagOff = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: flagOffEnv,
+    });
+    assert.equal(
+      networkedFlagOff.status,
+      0,
+      `${flag}: ${networkedFlagOff.stderr}`,
+    );
+    assert.equal(
+      fs.existsSync(fetchLog),
+      true,
+      `${flag}: a run with the switch off fetches from the registry`,
+    );
+  }
 
   // A read-only prepared cache stays usable: a networked run warns instead
   // of failing when it cannot refresh the cache, and a corrupt cached
