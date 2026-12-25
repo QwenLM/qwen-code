@@ -17,6 +17,7 @@ export const RU_PART6: Record<
   'tasks.failed': 'Ошибка',
   'tasks.cancelled': 'Остановлено',
   'tasks.paused': 'На паузе',
+  'tasks.starting': 'Запуск',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Монитор',
   'tasks.kind.mcpEvents': 'События MCP',
