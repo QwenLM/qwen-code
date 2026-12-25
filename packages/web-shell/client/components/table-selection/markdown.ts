@@ -98,7 +98,9 @@ export function markdownSelection(
   const filtered = !bounds;
   const rowCount = bounds ? bounds.maxRow - start + 1 : rows.length;
   const chartEligible =
-    columns.length > 0 && (filtered || (rowCount > 1 && columns.length > 1));
+    rowCount > 0 &&
+    columns.length > 0 &&
+    (filtered || (rowCount > 1 && columns.length > 1));
   return {
     source: 'Markdown',
     filtered,

@@ -463,6 +463,31 @@ describe('table selection snapshot', () => {
     expect(east.rowCount).toBe(west.rowCount);
     expect(east.filters).toEqual(west.filters);
     expect(west.dataRevision).not.toBe(east.dataRevision);
+    const emptyRow = row('East', '8');
+    let emptyReads = 0;
+    Object.defineProperty(emptyRow.cells[0], 'text', {
+      get: () => {
+        emptyReads += 1;
+        return 'East';
+      },
+    });
+    const emptyTable = {
+      rows: [emptyRow],
+      columnCount: 2,
+      headers: row('City', 'Sales').cells,
+    };
+    const empty = markdownSelection(
+      emptyTable,
+      [],
+      [0, 1],
+      null,
+      'keep',
+      {},
+      null,
+    )!;
+    expect(empty.rowCount).toBe(0);
+    expect(empty.dataRevision).toBeUndefined();
+    expect(emptyReads).toBe(0);
   });
 
   it('limits reads before serialization, clips text and separates sample omissions from preview truncation', () => {
