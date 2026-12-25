@@ -1718,35 +1718,67 @@ export async function processSingleFileContent(
 
         let pageBudget = options.codeModeTextBudget;
         let pageBudgetReached = false;
+        let rawLineIncomplete = false;
+        let rawPaginationUnavailable = false;
         if (Number.isFinite(configCharLimit) || pageBudget !== undefined) {
           const formattedLines: string[] = [];
           let currentLength = 0;
 
-          for (const line of selectedLines) {
+          for (let index = 0; index < selectedLines.length; index++) {
+            const line = selectedLines[index];
             const sep = linesIncluded > 0 ? 1 : 0; // newline separator
             const projectedLength = currentLength + line.length + sep;
+            let remainingAfterRaw = pageBudget;
             if (pageBudget !== undefined) {
-              // The quotes count the two characters of each escaped newline.
-              pageBudget -= JSON.stringify(rawLines[linesIncluded]).length;
-              if (linesIncluded > 0 && projectedLength > pageBudget) {
-                pageBudgetReached = true;
-                break;
+              // JSON escapes newlines as two characters.
+              const rawCost =
+                JSON.stringify(rawLines[index]).length +
+                (linesIncluded > 0 ? 2 : 0);
+              if (linesIncluded === 0 && rawCost > pageBudget) {
+                // Keep the pre-Code-Mode read useful when one raw line cannot
+                // fit even without its display copy.
+                rawPaginationUnavailable = true;
+                pageBudget = undefined;
+                remainingAfterRaw = undefined;
+              } else {
+                remainingAfterRaw = pageBudget - rawCost;
+                if (
+                  remainingAfterRaw < 0 ||
+                  (linesIncluded > 0 && projectedLength > remainingAfterRaw)
+                ) {
+                  pageBudgetReached = true;
+                  break;
+                }
               }
             }
             linesIncluded++;
 
-            if (projectedLength <= configCharLimit) {
+            if (
+              projectedLength <= configCharLimit &&
+              (remainingAfterRaw === undefined ||
+                projectedLength <= remainingAfterRaw)
+            ) {
               formattedLines.push(line);
               currentLength = projectedLength;
+              pageBudget = remainingAfterRaw;
             } else {
-              // Truncate the current line to fit
+              // Display clipping does not make the complete raw line partial.
               const remaining = Math.max(
-                configCharLimit - currentLength - sep,
-                10,
+                Math.min(
+                  configCharLimit,
+                  remainingAfterRaw ?? Number.POSITIVE_INFINITY,
+                ) -
+                  currentLength -
+                  sep,
+                0,
               );
+              const marker = '... [truncated]';
               formattedLines.push(
-                line.substring(0, remaining) + '... [truncated]',
+                remaining >= marker.length
+                  ? line.substring(0, remaining - marker.length) + marker
+                  : marker.slice(0, remaining),
               );
+              pageBudget = remainingAfterRaw;
               contentLengthTruncated = true;
               break;
             }
@@ -1774,11 +1806,16 @@ export async function processSingleFileContent(
             llmContent = prefix + separator + marker;
           }
           contentLengthTruncated = true;
+          rawLineIncomplete = pageBudget !== undefined;
         }
 
         const actualEndLine = startLine + linesIncluded;
-        // If the last line was clipped, a continuation must reread that line.
-        const nextLineOffset = contentLengthTruncated
+        // Code Mode can still return a display-clipped line in rawText. Other
+        // reads retain the original behavior of rereading that line.
+        const rewindLastLine =
+          rawLineIncomplete ||
+          (pageBudget === undefined && contentLengthTruncated);
+        const nextLineOffset = rewindLastLine
           ? actualEndLine - 1
           : actualEndLine;
         const contentRangeTruncated =
@@ -1809,16 +1846,17 @@ export async function processSingleFileContent(
           originalLineCount,
           originalLineCountExact,
           ...codeModeFields(() => ({
-            rawText:
-              contentLengthTruncated || pageBudgetReached
-                ? rawLines.slice(0, nextLineOffset - startLine).join('\n')
-                : content,
-            ...(contentLengthTruncated && { lastLineIncomplete: true }),
+            ...(!rawPaginationUnavailable && {
+              rawText: rawLines
+                .slice(0, Math.max(nextLineOffset - startLine, 0))
+                .join('\n'),
+              ...(rawLineIncomplete && { lastLineIncomplete: true }),
+            }),
           })),
           linesShown: [startLine + 1, actualEndLine],
           ...(nextLineOffset > startLine &&
             (pageBudgetReached ||
-              contentLengthTruncated ||
+              rewindLastLine ||
               !originalLineCountExact ||
               nextLineOffset < originalLineCount) && { nextLineOffset }),
           stats,

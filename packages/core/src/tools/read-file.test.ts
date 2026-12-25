@@ -1419,22 +1419,20 @@ describe('ReadFileTool', () => {
       );
       expect(result.codeModeData).toMatchObject({
         fields: {
-          rawText: 'Short line',
-          lastLineIncomplete: true,
+          rawText: `Short line\n${longLine}`,
           startLine: 1,
           endLine: 2,
-          nextOffset: 1,
+          nextOffset: 2,
         },
       });
       const next = await runWithToolCallSource({ kind: 'code_mode' }, () =>
-        read({ file_path: filePath, offset: 1 }),
+        read({ file_path: filePath, offset: 2 }),
       );
       expect(next.codeModeData).toEqual({
         fields: {
-          rawText: '',
-          lastLineIncomplete: true,
-          startLine: 2,
-          endLine: 2,
+          rawText: 'Another short line',
+          startLine: 3,
+          endLine: 3,
           totalLines: 3,
           totalLinesExact: true,
           truncated: true,

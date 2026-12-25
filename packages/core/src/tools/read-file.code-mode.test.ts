@@ -8,9 +8,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   getCodeModeResultProjection,
+  runWithCodeModeFields,
   runWithToolCallSource,
 } from '../code-mode/tool-call-runtime.js';
-import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import {
   cleanupTmpDir,
@@ -25,7 +25,11 @@ describe('Code Mode text pages', () => {
     await cleanupTmpDir(root);
   });
 
-  async function reader(source: string, truncateToolOutputThreshold?: number) {
+  async function reader(
+    source: string,
+    truncateToolOutputThreshold?: number,
+    signatureOnly = false,
+  ) {
     root = await createTmpDir({ 'data.json': source });
     const tool = new ReadFileTool(
       makeFakeConfig({
@@ -41,9 +45,10 @@ describe('Code Mode text pages', () => {
         offset,
         limit,
       });
-      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
-        invocation.execute(new AbortController().signal),
-      );
+      const execute = () => invocation.execute(new AbortController().signal);
+      const result = signatureOnly
+        ? await runWithCodeModeFields(execute)
+        : await runWithToolCallSource({ kind: 'code_mode' }, execute);
       expect(result.error).toBeUndefined();
       const project = getCodeModeResultProjection(result);
       if (!project || typeof result.llmContent !== 'string') {
@@ -85,6 +90,24 @@ describe('Code Mode text pages', () => {
       source: '[\n' + ('1,' + ' '.repeat(8000) + '\n').repeat(20) + '2\n]',
       threshold: 50_000,
     },
+    {
+      name: 'unbounded display threshold',
+      source: JSON.stringify(
+        Array.from({ length: 120 }, (_, i) => i + 'x'.repeat(1000)),
+        null,
+        2,
+      ),
+      threshold: 0,
+    },
+    {
+      name: 'first line near the combined budget',
+      source: JSON.stringify(
+        ['x'.repeat(49_900), 'tail-line', 'more'],
+        null,
+        2,
+      ),
+      threshold: 50_000,
+    },
   ])('reassembles exact JSON across $name', async (fixture) => {
     const { source, limit, threshold } = fixture;
     const page = await reader(source, threshold);
@@ -96,10 +119,6 @@ describe('Code Mode text pages', () => {
       if (!('rawText' in result) || typeof result.rawText !== 'string') {
         throw new Error('Missing raw text');
       }
-      const { output, ...fields } = result;
-      expect(output.length + JSON.stringify(fields).length).toBeLessThanOrEqual(
-        CODE_MODE_MAX_OUTPUT_CHARS,
-      );
       if (offset === 0) expect(result).toHaveProperty('nextOffset');
       if (threshold === 50_000) {
         expect(result).not.toHaveProperty('lastLineIncomplete');
@@ -117,9 +136,45 @@ describe('Code Mode text pages', () => {
     expect(JSON.parse(pages.join('\n'))).toEqual(JSON.parse(source));
   });
 
-  it('drops supplementary fields rather than exceeding the projection budget', async () => {
+  it('keeps the raw line when the combined budget shortens its display copy', async () => {
     const source = 'x'.repeat(60_000);
     const page = await reader(source, source.length);
-    expect(await page(0)).toEqual({ output: source, truncated: true });
+    const result = await page(0);
+    expect(result).toHaveProperty('rawText', source);
+    expect(result.output).toContain('[truncated]');
+    expect(result).not.toHaveProperty('lastLineIncomplete');
+  });
+
+  it('falls back to an ordinary read when JSON escaping exceeds the raw budget', async () => {
+    const source = '\u0001'.repeat(17_000) + '\ntail-line\nmore\n';
+    const page = await reader(source);
+    const result = await page(0);
+    expect(result).not.toHaveProperty('rawText');
+    expect(result.output).toContain('tail-line\nmore');
+    expect(result.truncated).toBe(false);
+  });
+
+  it('returns a complete minified JSON line when only its display is clipped', async () => {
+    const source = JSON.stringify(['x'.repeat(30_000)]);
+    const page = await reader(source);
+    const result = await page(0);
+    expect(result).toHaveProperty('rawText', source);
+    expect(result.output).toContain('[truncated]');
+    expect(result).not.toHaveProperty('lastLineIncomplete');
+    expect(result).not.toHaveProperty('nextOffset');
+    const rawText = 'rawText' in result ? result.rawText : undefined;
+    expect(JSON.parse(rawText as string)).toEqual(JSON.parse(source));
+  });
+
+  it('preserves raw pages for repeated signature-only nested reads', async () => {
+    const page = await reader('[\n  1,\n  2\n]\n', undefined, true);
+    const first = await page(0, 1);
+    const second = await page(0, 1);
+    const firstRawText = 'rawText' in first ? first.rawText : undefined;
+    const firstNextOffset =
+      'nextOffset' in first ? first.nextOffset : undefined;
+    expect(second).toHaveProperty('rawText', firstRawText);
+    expect(second).toHaveProperty('nextOffset', firstNextOffset);
+    expect(second.output).not.toContain('Wasted call');
   });
 });

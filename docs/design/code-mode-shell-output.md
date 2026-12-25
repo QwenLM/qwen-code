@@ -33,9 +33,11 @@ Public MCP tool results expose the server's `structuredContent` alongside the ex
 
 ## Reading text pages
 
-In Code Mode and the persistent REPL, `read_file` keeps display headers and truncation markers in `output`. The optional `rawText` field contains complete lines with their original whitespace. A page may end early to fit both the display text and JSON-encoded `rawText` in the result budget. Start at offset zero, follow `nextOffset` until it is absent, and join the pages with `\n`, including empty strings. A page that starts after the first line still has `truncated: true` even at the end of the file.
+In Code Mode and the persistent REPL, `read_file` keeps display headers and truncation markers in `output`. The optional `rawText` field contains complete lines with their original whitespace. A page may end early to fit both the display text and JSON-encoded `rawText` in the result budget. The display copy can be clipped independently when a complete raw line still fits. Start at offset zero, follow `nextOffset` until it is absent, and join the pages with `\n`, including empty strings. A page that starts after the first line still has `truncated: true` even at the end of the file.
 
-If `lastLineIncomplete` is true, `rawText` excludes the clipped line so the next page can read it in full. If that flag is set without a continuation, a line cannot fit on a page. Stop without parsing if this happens or if any page lacks `rawText`.
+If `lastLineIncomplete` is true, `rawText` excludes the clipped line so the next page can read it in full. If that flag is set without a continuation, a line cannot fit on a page. Stop without parsing if this happens or if any page lacks `rawText`. When JSON encoding alone makes a line larger than the raw-page budget, `rawText` is omitted and the read falls back to the ordinary display pagination contract.
+
+Line offsets resolve by scanning from the beginning of the file, so following them across many pages can repeatedly read earlier content. Use the full-file reconstruction example only for modest files or a few pages; it is not a byte-cursor API.
 
 ## Tool coverage
 

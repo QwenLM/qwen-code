@@ -18,7 +18,6 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import {
   codeModeFields,
-  getCurrentToolCallSource,
   wantsCodeModeFields,
 } from '../utils/tool-call-source.js';
 import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
@@ -225,7 +224,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     // per-read freshness `<system-reminder>` that must be re-emitted
     // on every read.
     const cacheEnabled = !this.config.getFileReadCacheDisabled();
-    const nestedRead = getCurrentToolCallSource()?.kind === 'code_mode';
+    const nestedRead = wantsCodeModeFields();
     const useFastPath = cacheEnabled && !isAutoMem && !nestedRead;
     const cache = this.config.getFileReadCache();
     // A request-level "full" Read asks for the whole file: no offset,
@@ -811,7 +810,7 @@ export class ReadFileTool extends BaseDeclarativeTool<
           },
           offset: {
             description:
-              "Optional: For text files, the 0-based line number to start reading from. Requires 'limit' to be set. Use for paginating through large files. Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
+              "Optional: For text files, the 0-based line number to start reading from. If 'limit' is omitted, the configured default line limit applies. Use for paginating through large files. Omit or set to null for Jupyter notebooks (.ipynb); null is treated as omitted.",
             type: ['integer', 'null'],
           },
           limit: {
