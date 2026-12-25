@@ -37,7 +37,10 @@ started nothing. The Hosted Harness therefore repeats the same request within
 its 30-second request budget, as it already does for `tenant_guard_contended`.
 This covers a Hook dispatch and the status reads of a running Hook (#22295). If
 the claim is still held when the budget runs out, the caller gets the refusal.
-A lost reply is still ambiguous and is never answered by a second dispatch.
+Cancelling a Hook ends the repeats of its dispatch, and a dispatch refused until
+then is recorded as cancelled and never started. A request already in flight is
+still awaited, because it may have started the Hook. A lost reply is still
+ambiguous and is never answered by a second dispatch.
 
 ## Verification
 
@@ -47,7 +50,8 @@ polling, and release across replicas. Check that file work uses the original
 Worker with one execution receipt and that foreign, released, or unverified
 Sessions cannot reach it. Hold a recovery claim while a Hook arrives on the
 same replica and on another one: neither reaches the Worker, and each runs once
-when it is repeated after the recovery. In the Hangzhou acceptance run, verify
+when it is repeated after the recovery. Cancel a Hook between two repeats: it
+never reaches the Worker. In the Hangzhou acceptance run, verify
 exact file bytes, the original Turn's terminal event, and Session cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes

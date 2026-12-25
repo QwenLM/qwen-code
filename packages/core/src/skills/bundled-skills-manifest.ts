@@ -43,6 +43,7 @@ export interface BundledSkillManifestEntry {
   name: string;
   description: string;
   allowedTools?: string[];
+  mcpServers?: string[];
   model?: string;
   hooks?: SkillHooksSettings;
   userInvocable?: boolean;
@@ -220,6 +221,10 @@ function parseManifestEntry(raw: unknown): BundledSkillManifestEntry | null {
     return null;
   }
 
+  if (raw['mcpServers'] !== undefined && !isStringArray(raw['mcpServers'])) {
+    return null;
+  }
+
   let model: string | undefined;
   if (raw['model'] !== undefined) {
     try {
@@ -280,6 +285,9 @@ function parseManifestEntry(raw: unknown): BundledSkillManifestEntry | null {
     description,
     ...(raw['allowedTools'] !== undefined
       ? { allowedTools: raw['allowedTools'] }
+      : {}),
+    ...(raw['mcpServers'] !== undefined
+      ? { mcpServers: raw['mcpServers'] }
       : {}),
     ...(model !== undefined ? { model } : {}),
     ...(raw['hooks'] !== undefined ? { hooks: raw['hooks'] } : {}),
@@ -473,6 +481,7 @@ export function materializeBundledSkillFromManifest(
     name: entry.name,
     description: entry.description,
     allowedTools: entry.allowedTools ? [...entry.allowedTools] : undefined,
+    mcpServers: entry.mcpServers ? [...entry.mcpServers] : undefined,
     hooks: entry.hooks ? structuredClone(entry.hooks) : undefined,
     skillRoot,
     argumentHint: entry.argumentHint,
