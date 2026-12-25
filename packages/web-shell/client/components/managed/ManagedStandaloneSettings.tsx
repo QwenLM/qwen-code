@@ -27,7 +27,10 @@ import {
 import { SettingsRow } from '../messages/settings/SettingsRow';
 import { Badge } from '../ui/badge';
 import { FieldGroup } from '../ui/field';
-import { ManagedModelPreferences } from './ManagedModelPreferences';
+import {
+  ManagedModelPreferences,
+  matchesManagedDefaults,
+} from './ManagedModelPreferences';
 import { ManagedSettingsDraftContext } from './managed-settings-draft';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 
@@ -74,10 +77,24 @@ export default function ManagedStandaloneSettings({
   }));
   const matches = (key: LocalSettingKey) =>
     matchesLocalSettingQuery(key, query, t);
+  const showsManagedDefaults = (nextSearch: string) =>
+    Boolean(provider.modelPreferences) &&
+    (Boolean(nextSearch.trim()) || category === 'Model') &&
+    matchesManagedDefaults(nextSearch, t);
   return (
     <>
       <div className="flex border-b px-4 pb-3">
-        <SettingsSearch searchQuery={search} onSearchQueryChange={setSearch} />
+        <SettingsSearch
+          searchQuery={search}
+          onSearchQueryChange={(next) => {
+            const action = () => setSearch(next);
+            if (draft && !showsManagedDefaults(next)) {
+              draft.guardNavigation(action);
+            } else {
+              action();
+            }
+          }}
+        />
       </div>
       <div className="grid min-h-0 flex-1 grid-cols-[12rem_minmax(0,1fr)] max-md:grid-cols-1 max-md:grid-rows-[auto_minmax(0,1fr)]">
         <SettingsNavigation

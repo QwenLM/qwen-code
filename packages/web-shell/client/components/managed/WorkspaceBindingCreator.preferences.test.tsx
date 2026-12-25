@@ -772,4 +772,70 @@ describe('Managed creation defaults', () => {
       workspaceId: 'one',
     });
   });
+
+  it('shows and retries session-options failures when approval-mode selection is unavailable', async () => {
+    const getSessionOptions = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        approvalMode: 'default',
+        availableApprovalModes: ['default'],
+        modelSelectionSupported: true,
+        reasoningEffortSupported: true,
+      });
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions,
+      },
+    };
+    query.mockResolvedValueOnce({ models, user, workspace });
+    await render('one', true, host);
+    await flush();
+    expect(alertText()).toContain('Could not load available models.');
+    expect(alertText()).toContain('offline');
+    await reloadModels();
+    expect(alertText()).toBe('');
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      ...workspace,
+      workspaceId: 'one',
+    });
+  });
+
+  it('applies workspace defaults when approval options lack supported modes', async () => {
+    const getSessionOptions = vi.fn().mockResolvedValue({
+      approvalMode: 'default',
+      availableApprovalModes: [],
+      modelSelectionSupported: true,
+      reasoningEffortSupported: true,
+    });
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions,
+      },
+    };
+    query.mockResolvedValueOnce({ models, user, workspace });
+    await render('one', true, host);
+    await flush();
+    expect(alertText()).toBe('');
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      ...workspace,
+      workspaceId: 'one',
+    });
+  });
 });

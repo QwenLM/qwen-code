@@ -354,6 +354,8 @@ export function WorkspaceBindingCreator({
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
   const [optionsRevision, setOptionsRevision] = useState(0);
+  const loadSessionOptions =
+    supportsApprovalModeSelection || Boolean(provider.modelPreferences);
   const [planMode, setPlanMode] = useState(false);
   const skillsSourceRef = useRef(creationSkills);
   skillsSourceRef.current = creationSkills;
@@ -699,7 +701,7 @@ export function WorkspaceBindingCreator({
 
   useEffect(() => {
     const abort = new AbortController();
-    if (!supportsApprovalModeSelection && !provider.modelPreferences) {
+    if (!loadSessionOptions) {
       setSessionOptions(undefined);
       setOptionsError(undefined);
       setOptionsLoading(false);
@@ -742,7 +744,11 @@ export function WorkspaceBindingCreator({
         if (abort.signal.aborted) return;
         setSessionOptions(undefined);
         setOptionsError(
-          `${t('managed.approvalOptionsLoadFailed')} ${message(failure)}`,
+          `${t(
+            supportsApprovalModeSelection
+              ? 'managed.approvalOptionsLoadFailed'
+              : 'managed.model.optionsError',
+          )} ${message(failure)}`,
         );
       } finally {
         if (!abort.signal.aborted) setOptionsLoading(false);
@@ -754,7 +760,7 @@ export function WorkspaceBindingCreator({
     clientId,
     agentId,
     supportsApprovalModeSelection,
-    provider.modelPreferences,
+    loadSessionOptions,
     optionsRevision,
     t,
   ]);
@@ -1542,10 +1548,16 @@ export function WorkspaceBindingCreator({
         </p>
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
-      {supportsApprovalModeSelection && optionsLoading && !pending && (
-        <p role="status">{t('managed.approvalOptionsLoading')}</p>
+      {loadSessionOptions && optionsLoading && !pending && (
+        <p role="status">
+          {t(
+            supportsApprovalModeSelection
+              ? 'managed.approvalOptionsLoading'
+              : 'managed.model.loading',
+          )}
+        </p>
       )}
-      {supportsApprovalModeSelection && optionsError && !pending && (
+      {loadSessionOptions && optionsError && !pending && (
         <div className="flex items-center gap-2 text-sm">
           <p role="alert" className="text-destructive">
             {optionsError}
@@ -1555,7 +1567,11 @@ export function WorkspaceBindingCreator({
             disabled={!interactive || optionsLoading}
             onClick={() => setOptionsRevision((value) => value + 1)}
           >
-            {t('managed.refresh')}
+            {t(
+              supportsApprovalModeSelection
+                ? 'managed.refresh'
+                : 'managed.model.reload',
+            )}
           </Button>
         </div>
       )}

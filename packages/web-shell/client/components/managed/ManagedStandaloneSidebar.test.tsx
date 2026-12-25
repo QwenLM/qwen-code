@@ -238,7 +238,8 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
     )!;
   await openSettings();
   let dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
-  await act(async () => modelCategory(dialog).click());
+  const searchInput = dialog.querySelector<HTMLInputElement>('input')!;
+  await typeInto(searchInput, 'model');
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   expect(
     dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
@@ -262,6 +263,20 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
   );
   expect(
     dialog.querySelector('[data-unsaved-indicator="managed-model-category"]'),
+  ).not.toBeNull();
+  await typeInto(searchInput, '');
+  const searchAlert = document.querySelector<HTMLElement>(
+    '[role="alertdialog"]',
+  )!;
+  expect(searchAlert.textContent).toContain('Unsaved model default changes');
+  await act(async () =>
+    Array.from(searchAlert.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Continue editing')!
+      .click(),
+  );
+  expect(searchInput.value).toBe('model');
+  expect(
+    dialog.querySelector('[aria-label="New session model"]'),
   ).not.toBeNull();
   const uiCategory = Array.from(
     dialog.querySelectorAll<HTMLButtonElement>('nav button'),
@@ -316,6 +331,80 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
   expect(
     dialog.querySelector('[aria-label="New session model"]')?.textContent,
   ).toContain('Managed Model');
+});
+
+it('closes the discard prompt and applies the queued action when an in-flight save clears the draft', async () => {
+  const originalFetch = globalThis.fetch;
+  const update = Promise.withResolvers<Response>();
+  const updateStarted = Promise.withResolvers<void>();
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url.endsWith('/model-preferences/update')) {
+      updateStarted.resolve();
+      return update.promise;
+    }
+    return originalFetch(url, init);
+  });
+  await boot();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')!
+      .click(),
+  );
+  await act(async () => {
+    host
+      .querySelector<HTMLButtonElement>('aside button[aria-label="Settings"]')!
+      .click();
+    await import('./ManagedStandaloneSettings');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+  const modelTab = Array.from(
+    dialog.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((button) => button.textContent?.includes('Model'))!;
+  await act(async () => modelTab.click());
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  const modelSelect = dialog.querySelector<HTMLButtonElement>(
+    '[role="combobox"][aria-label="New session model"]',
+  )!;
+  await act(async () =>
+    modelSelect.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  const option = Array.from(
+    document.querySelectorAll<HTMLElement>('[role="option"]'),
+  ).find((element) => element.textContent === 'Other Model')!;
+  await act(async () =>
+    option.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  );
+  await act(async () => {
+    Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent === 'Save')!
+      .click();
+    await updateStarted.promise;
+  });
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+  await act(async () => {
+    update.resolve(
+      Response.json({
+        models: [
+          { modelId: 'managed-model', label: 'Managed Model' },
+          { modelId: 'other-model', label: 'Other Model' },
+        ],
+        user: { modelId: 'other-model' },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
 
 it('groups gateway sessions, keeps the draft mounted and queries archives only on demand', async () => {

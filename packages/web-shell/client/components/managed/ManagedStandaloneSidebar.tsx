@@ -180,6 +180,14 @@ export function ManagedStandaloneSidebar({
     }),
     [settingsDirty, setSettingsDraftDirty, guardSettingsNavigation],
   );
+  useEffect(() => {
+    if (settingsDirty) return;
+    const action = pendingSettingsAction.current;
+    if (!action) return;
+    pendingSettingsAction.current = null;
+    setSettingsDiscardOpen(false);
+    action();
+  }, [settingsDirty]);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
