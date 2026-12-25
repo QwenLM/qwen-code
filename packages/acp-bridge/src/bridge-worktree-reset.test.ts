@@ -538,7 +538,7 @@ describe('worktree reset session transfer', () => {
         error: null;
         aborted: boolean;
         pid: number;
-        executionMethod: string;
+        executionMethod: 'none';
       }) => void;
       const result = new Promise<Parameters<typeof resolveResult>[0]>(
         (resolve) => {
