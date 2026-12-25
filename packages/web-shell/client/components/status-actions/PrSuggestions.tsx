@@ -853,7 +853,7 @@ export function usePrSuggestions(
     return fillTracker.subscribeHandled((target) => {
       const { owner, key, kind } = target;
       markHandled(owner, key, kind);
-      if (kind === 'analyze') return;
+      if (kind === 'analyze' || kind === 'comment') return;
       // Match the submitted session, PR and head captured at fill time rather
       // than volatile suggestion keys that change when the bar hides.
       const current = syncContextRef.current;

@@ -334,16 +334,35 @@ describe('isDerivedFromPrSuggestionFill', () => {
         ),
       ).toBe(false);
     }
-    // Bare #N is ambiguous with issue numbers / job names and must not veto a
-    // draft that otherwise matches the fill's boilerplate lines.
-    for (const issueish of ['#42', '#99', 'Fixes issue #45', 'build (#2)']) {
+    // Replacing the PR target line itself with a different PR reference (#999
+    // or repo/pull/999) must not match the original PR.
+    for (const targetRetarget of ['#99', 'repo/pull/999', '/pull/99']) {
       expect(
         isDerivedFromPrSuggestionFill(
-          fixCiRecord.prompt.replaceAll(PR_URL, issueish),
+          fixCiRecord.prompt.replaceAll(PR_URL, targetRetarget),
           fixCiRecord,
         ),
-      ).toBe(true);
+      ).toBe(false);
     }
+    // Same-number target and incidental issue / job-name mentions do not veto.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, '#42'),
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `${fixCiRecord.prompt}\nFixes issue #45 (job #2)`,
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Fix CI & push\nCheck CI status\nbuild (#2) + Fixes issue #45\nCommit and push necessary changes to that branch only after verification passes.`,
+        fixCiRecord,
+      ),
+    ).toBe(true);
     // Appending another PR to an intact prompt still handles the filled PR.
     expect(
       isDerivedFromPrSuggestionFill(

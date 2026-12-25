@@ -675,4 +675,65 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       stage.cleanup();
     }
   });
+
+  it('keeps read-only comment suggestions local-only at admission', async () => {
+    const pr = makePr(123, PR_A_URL, HEAD_A);
+    const cases = [
+      {
+        id: 'case-123',
+        workspaceId: 'ws-1',
+        correlationKey: JSON.stringify([
+          'ws-1',
+          'pr',
+          'github.com/owner/repo',
+          123,
+        ]),
+        revision: 1,
+        state: 'pending',
+      },
+    ];
+    const { client, decideInboxCase } = createInboxClient(cases);
+    const tracker = createPrSuggestionFillTracker();
+    const commentRecord = {
+      owner: JSON.stringify(['/repo', 's1', PR_A_URL]),
+      key: 'comment-key',
+      kind: 'comment',
+      prompt: `Analyze new comments on ${PR_A_URL}\nRead only: make no local or remote changes.`,
+      sessionId: 's1',
+      workspaceCwd: '/repo',
+      prUrl: PR_A_URL,
+      prHeadSha: HEAD_A,
+    } as Parameters<PrSuggestionFillTracker['fill']>[1];
+    const editor = {
+      getText: () => '',
+      insertText: vi.fn(),
+      isShellMode: () => false,
+      focus: () => undefined,
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    const stage = mountStage();
+    const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
+    try {
+      expect(tracker.fill(editor, commentRecord)).toBe(true);
+      stage.render(
+        <HookHarness
+          session={makeSession('s1', pr)}
+          watch={readyWatch()}
+          tracker={tracker}
+          editor={editor}
+          client={client}
+          portalRoot={stage.portalRoot}
+        />,
+      );
+      const commit = tracker.prepareSubmit(commentRecord.prompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      });
+      expect(commit).toBeDefined();
+      await act(async () => commit!());
+      expect(readInboxAckMap()[inboxId]).toBeUndefined();
+      expect(decideInboxCase).not.toHaveBeenCalled();
+    } finally {
+      stage.cleanup();
+    }
+  });
 });

@@ -246,44 +246,39 @@ function prFillExplicitIds(text: string): string[] {
   return ids;
 }
 
-function prFillRepoShorthands(
-  text: string,
-): Array<{ repo: string; number: number }> {
-  const out: Array<{ repo: string; number: number }> = [];
+function prFillShorthandInfo(text: string): {
+  repoRefs: Array<{ repo: string; number: number }>;
+  bareNumbers: number[];
+} {
+  const repoRefs: Array<{ repo: string; number: number }> = [];
+  const coveredPull = new Set<number>();
   for (const m of text.matchAll(
     /([\w.-]{1,255})\/([\w.-]{1,255})\/pull\/(\d+)/g,
   )) {
-    out.push({
+    repoRefs.push({
       repo: `${m[1]}/${m[2]}`.toLowerCase(),
       number: Number(m[3]),
     });
+    coveredPull.add(m.index + m[1].length + m[2].length + 2);
   }
   for (const m of text.matchAll(/([\w.-]{1,255})\/([\w.-]{1,255})#(\d+)/g)) {
-    out.push({
+    repoRefs.push({
       repo: `${m[1]}/${m[2]}`.toLowerCase(),
       number: Number(m[3]),
     });
   }
-  return out;
-}
-
-function prFillBareNumbers(text: string): number[] {
-  const nums: number[] = [];
+  const bareNumbers: number[] = [];
   for (const m of text.matchAll(/\bpull\/(\d+)/g)) {
-    if (
-      m.index >= 2 &&
-      text[m.index - 1] === '/' &&
-      !/\s/.test(text[m.index - 2])
-    )
-      continue;
-    nums.push(Number(m[1]));
+    // Skip only when a repo-qualified parser above handled this exact pull/N.
+    if (coveredPull.has(m.index)) continue;
+    bareNumbers.push(Number(m[1]));
   }
   const otherRe =
     /\b(?:pulls|merge_requests)\/(\d+)|\bPR\s*#?(\d+)|\bPR-(\d+)|\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi;
   for (const m of text.matchAll(otherRe)) {
-    nums.push(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
+    bareNumbers.push(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
   }
-  return nums;
+  return { repoRefs, bareNumbers };
 }
 
 function mentionsPrUrl(text: string, url: string): boolean {
@@ -320,18 +315,40 @@ export function isDerivedFromPrSuggestionFill(
       mentionsOther = explicitIds.some((id) => id !== recordId);
     } else {
       // Repo-qualified shorthands compare repo and number; bare shorthands
-      // compare number only. Plain #N stays issue-like and is not a PR ref.
+      // compare number only. Plain #N is only vetoed in the PR target position.
       const recordOwnerRepo = recordBase.split('/').slice(-2).join('/');
-      for (const ref of prFillRepoShorthands(submittedText)) {
+      const { repoRefs, bareNumbers } = prFillShorthandInfo(submittedText);
+      for (const ref of repoRefs) {
         if (ref.repo === recordOwnerRepo && ref.number === recordNumber) {
           mentionsRecord = true;
         } else {
           mentionsOther = true;
         }
       }
-      const bare = prFillBareNumbers(submittedText);
-      mentionsRecord = mentionsRecord || bare.includes(recordNumber);
-      mentionsOther = mentionsOther || bare.some((n) => n !== recordNumber);
+      mentionsRecord = mentionsRecord || bareNumbers.includes(recordNumber);
+      mentionsOther =
+        mentionsOther || bareNumbers.some((n) => n !== recordNumber);
+    }
+    // Replacing the PR target line itself with a different #N retargets the
+    // prompt, unlike an incidental "fixes issue #N" elsewhere in the text.
+    const targetLine = record.prompt
+      .split('\n')
+      .find((line) => line.includes(record.prUrl!));
+    const targetPrefix = targetLine
+      ? targetLine.slice(0, targetLine.indexOf(record.prUrl!)).trim()
+      : '';
+    if (targetPrefix) {
+      for (const line of submittedText.split('\n')) {
+        if (!line.includes(targetPrefix) || mentionsPrUrl(line, record.prUrl!))
+          continue;
+        for (const m of line.matchAll(/#(\d+)|\bpull\/(\d+)/g)) {
+          if (Number(m[1] ?? m[2]) !== recordNumber) {
+            mentionsOther = true;
+            mentionsRecord = false;
+            break;
+          }
+        }
+      }
     }
     // The draft is about a different PR only when it references another PR
     // without still referencing the filled one (intact prompt or kept URL).
