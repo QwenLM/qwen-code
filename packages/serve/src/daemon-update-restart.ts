@@ -44,17 +44,21 @@ function resolveRestartWorkspaceArgs(options: {
   getStartupWorkspaces?: () => readonly string[] | undefined;
   validateWorkspace?: (rawWorkspace: string) => string;
   logWarning: (message: string) => void;
-}): string[] {
+}): RestartWorkspaceResolution {
   const liveStartupWorkspaces = options.getStartupWorkspaces?.();
   const candidates =
     liveStartupWorkspaces !== undefined && liveStartupWorkspaces.length > 0
       ? [...liveStartupWorkspaces]
       : [...options.argvWorkspaces];
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) {
+    return { workspaces: [], emitWorkspaces: false };
+  }
 
   if (!options.validateWorkspace) {
-    if (!options.hasWorkspaceFlag) return [];
-    return candidates.flatMap((workspace) => ['--workspace', workspace]);
+    return {
+      workspaces: candidates,
+      emitWorkspaces: options.hasWorkspaceFlag,
+    };
   }
 
   // Primary workspace failure must abort before `close()` so the live daemon
@@ -77,7 +81,7 @@ function resolveRestartWorkspaceArgs(options: {
       }
       throw error;
     }
-    const conflict = findWorkspaceConflict([...surviving, canonical]);
+    const conflict = findWorkspaceConflictWithExisting(surviving, canonical);
     if (conflict) {
       const detail =
         conflict.kind === 'duplicate'
@@ -91,10 +95,73 @@ function resolveRestartWorkspaceArgs(options: {
     surviving.push(canonical);
   }
 
-  if (!options.hasWorkspaceFlag && surviving.length === 1) {
-    return [];
+  return {
+    workspaces: surviving,
+    emitWorkspaces: options.hasWorkspaceFlag || surviving.length > 1,
+  };
+}
+
+function findWorkspaceConflictWithExisting(
+  existing: readonly string[],
+  candidate: string,
+): ReturnType<typeof findWorkspaceConflict> {
+  for (const workspace of existing) {
+    const conflict = findWorkspaceConflict([workspace, candidate]);
+    if (conflict) return conflict;
   }
-  return surviving.flatMap((workspace) => ['--workspace', workspace]);
+  return undefined;
+}
+
+function formatWorkspaceArgs(resolution: RestartWorkspaceResolution): string[] {
+  return resolution.emitWorkspaces
+    ? resolution.workspaces.flatMap((workspace) => ['--workspace', workspace])
+    : [];
+}
+
+function reconcileRestartWorkspacesAfterClose(
+  resolution: RestartWorkspaceResolution,
+  options: {
+    getStartupWorkspaces?: () => readonly string[] | undefined;
+    validateWorkspace?: (rawWorkspace: string) => string;
+  },
+): RestartWorkspaceResolution {
+  if (
+    resolution.workspaces.length <= 1 ||
+    !options.getStartupWorkspaces ||
+    !options.validateWorkspace
+  ) {
+    return resolution;
+  }
+  let liveAfterClose: readonly string[] | undefined;
+  try {
+    liveAfterClose = options.getStartupWorkspaces();
+  } catch {
+    return resolution;
+  }
+  if (!liveAfterClose || liveAfterClose.length === 0) return resolution;
+  const liveWorkspaces = new Set<string>();
+  for (const workspace of liveAfterClose) {
+    try {
+      liveWorkspaces.add(options.validateWorkspace(workspace));
+    } catch {
+      // The workspace disappeared while the daemon was closing.
+    }
+  }
+  if (liveWorkspaces.size === 0) return resolution;
+  const [primary, ...secondaries] = resolution.workspaces;
+  const retained = secondaries.filter((workspace) =>
+    liveWorkspaces.has(workspace),
+  );
+  if (retained.length === secondaries.length) return resolution;
+  return {
+    workspaces: [primary!, ...retained],
+    emitWorkspaces: resolution.emitWorkspaces,
+  };
+}
+
+interface RestartWorkspaceResolution {
+  workspaces: string[];
+  emitWorkspaces: boolean;
 }
 
 function formatCloseError(error: unknown): string {
@@ -309,14 +376,13 @@ export function createDaemonUpdateRestarter(options: {
       hasWorkspaceFlag = true;
       if (arg.includes('=')) {
         argvWorkspaces.push(arg.slice('--workspace='.length));
-      } else {
-        // yargs configures `--workspace` as `array: true` without `nargs: 1`,
-        // so `--workspace /a /b --port 4170` consumes consecutive non-flag
-        // tokens into the workspace array; strip them so no stray positional
-        // args survive rewrite.
-        while (index + 1 < argv.length && !argv[index + 1]!.startsWith('-')) {
-          argvWorkspaces.push(argv[++index]!);
-        }
+      }
+      // yargs configures `--workspace` as `array: true` without `nargs: 1`,
+      // so both `--workspace /a /b` and `--workspace=/a /b` consume
+      // consecutive non-flag tokens into the workspace array; strip them so
+      // no stray positional args survive rewrite.
+      while (index + 1 < argv.length && !argv[index + 1]!.startsWith('-')) {
+        argvWorkspaces.push(argv[++index]!);
       }
       continue;
     }
@@ -359,7 +425,7 @@ export function createDaemonUpdateRestarter(options: {
         throw new Error('Updated launcher did not report a valid version');
       }
     }
-    const workspaceArgs = manageWorkspaces
+    const resolvedWorkspaces: RestartWorkspaceResolution = manageWorkspaces
       ? resolveRestartWorkspaceArgs({
           argvWorkspaces,
           hasWorkspaceFlag,
@@ -367,14 +433,20 @@ export function createDaemonUpdateRestarter(options: {
           validateWorkspace: options.validateWorkspace,
           logWarning,
         })
-      : [];
+      : { workspaces: [], emitWorkspaces: false };
+    await options.close();
+    const workspaceArgs = formatWorkspaceArgs(
+      reconcileRestartWorkspacesAfterClose(resolvedWorkspaces, {
+        getStartupWorkspaces: options.getStartupWorkspaces,
+        validateWorkspace: options.validateWorkspace,
+      }),
+    );
     const cliArgs = [
       ...args,
       ...workspaceArgs,
       '--port',
       String(options.getPort()),
     ];
-    await options.close();
     // Reap any remaining tracked `gh`/`git` subprocesses before replacing the
     // process image: execve() keeps this PID while resetting libuv's handle
     // table, so any child left alive across execve() becomes permanent <defunct>.

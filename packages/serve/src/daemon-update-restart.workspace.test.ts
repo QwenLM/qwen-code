@@ -16,7 +16,10 @@ import {
 import os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import yargs from 'yargs';
 import { startupWorkspaceCwds } from './daemon-discovery.js';
+import { serveCommand } from './support/commands/serve.js';
+import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 import type { WorkspaceEntry } from './workspace-registry.js';
 
 const capturedRestarter = vi.hoisted(() => ({
@@ -100,6 +103,23 @@ function extractWorkspaceArgs(argv: readonly string[]): string[] {
     }
   }
   return values;
+}
+
+function parseServeArgv(argv: readonly string[]): unknown {
+  let captured: unknown;
+  yargs([])
+    .exitProcess(false)
+    .fail(false)
+    .locale('en')
+    .strict()
+    .command({
+      ...serveCommand,
+      handler: (parsed) => {
+        captured = parsed;
+      },
+    })
+    .parseSync([...argv]);
+  return captured;
 }
 
 describe('startupWorkspaceCwds', () => {
@@ -352,10 +372,12 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
       const dupLink = path.join(tmpDir, 'dup-link');
       const nestedLink = path.join(tmpDir, 'nested-link');
       const validSec = path.join(tmpDir, 'valid-sec');
+      const secDupLink = path.join(tmpDir, 'sec-dup-link');
       await mkdir(primaryChild, { recursive: true });
       await mkdir(validSec);
       await symlink(primary, dupLink);
       await symlink(primaryChild, nestedLink);
+      await symlink(validSec, secDupLink);
 
       const warnings: string[] = [];
       const close = vi.fn(async () => {});
@@ -370,6 +392,8 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
           nestedLink,
           '--workspace',
           validSec,
+          '--workspace',
+          secDupLink,
         ],
         env: {},
         getPort: () => 4170,
@@ -387,11 +411,92 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
         fs.realpathSync.native(primary),
         fs.realpathSync.native(validSec),
       ]);
-      expect(warnings).toHaveLength(2);
+      expect(warnings).toHaveLength(3);
       expect(warnings[0]).toContain('conflicting secondary');
       expect(warnings[1]).toContain('conflicting secondary');
+      expect(warnings[2]).toContain('conflicting secondary');
+      expect(warnings[2]).toContain(fs.realpathSync.native(validSec));
     },
   );
+
+  it('strips yargs greedy values after --workspace=value and rewrites parseable serve args', async () => {
+    const primary = path.join(tmpDir, 'primary');
+    const secondary = path.join(tmpDir, 'secondary');
+    await mkdir(primary);
+    await mkdir(secondary);
+    const close = vi.fn(async () => {});
+    let live = [primary, secondary];
+    const restart = createDaemonUpdateRestarter({
+      argv: [
+        'serve',
+        `--workspace=${primary}`,
+        secondary,
+        '--hostname',
+        '127.0.0.1',
+        '--port',
+        '4170',
+      ],
+      env: {},
+      getPort: () => 4170,
+      getStartupWorkspaces: () => live,
+      validateWorkspace: validateAndCanonicalizeWorkspaceInput,
+      close,
+    });
+
+    await restart!(launcher);
+    const [, firstExecArgs] = execve.mock.calls[0] as [string, string[]];
+    const firstCliArgs = firstExecArgs.slice(
+      firstExecArgs.indexOf(launcher) + 1,
+    );
+    expect(parseServeArgv(firstCliArgs)).toMatchObject({
+      workspace: [
+        fs.realpathSync.native(primary),
+        fs.realpathSync.native(secondary),
+      ],
+      hostname: '127.0.0.1',
+      port: 4170,
+    });
+
+    execve.mockClear();
+    live = [primary];
+    await restart!(launcher);
+    const [, secondExecArgs] = execve.mock.calls[0] as [string, string[]];
+    expect(secondExecArgs).not.toContain(secondary);
+    const secondCliArgs = secondExecArgs.slice(
+      secondExecArgs.indexOf(launcher) + 1,
+    );
+    expect(parseServeArgv(secondCliArgs)).toMatchObject({
+      workspace: [fs.realpathSync.native(primary)],
+      hostname: '127.0.0.1',
+      port: 4170,
+    });
+  });
+
+  it('drops a startup secondary removed while close() settles an in-flight deletion', async () => {
+    const primary = path.join(tmpDir, 'primary');
+    const secondary = path.join(tmpDir, 'secondary');
+    await mkdir(primary);
+    await mkdir(secondary);
+    let live = [primary, secondary];
+    const close = vi.fn(async () => {
+      live = [primary];
+    });
+    const restart = createDaemonUpdateRestarter({
+      argv: ['serve', '--workspace', primary, '--workspace', secondary],
+      env: {},
+      getPort: () => 4170,
+      getStartupWorkspaces: () => live,
+      validateWorkspace: validateAndCanonicalizeWorkspaceInput,
+      close,
+    });
+
+    await restart!(launcher);
+
+    const [, execArgs] = execve.mock.calls[0] as [string, string[]];
+    expect(extractWorkspaceArgs(execArgs)).toEqual([
+      fs.realpathSync.native(primary),
+    ]);
+  });
 
   it('aborts before close() when the primary workspace no longer exists', async () => {
     const primary = path.join(tmpDir, 'missing-primary');
@@ -761,6 +866,88 @@ describe.skipIf(process.platform === 'win32')(
       expect(execve).not.toHaveBeenCalled();
       expect(handle.server.listening).toBe(true);
       expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+    });
+
+    it('excludes a secondary workspace whose DELETE completes while restart close() is draining', async () => {
+      const primary = path.join(tmpDir, 'primary');
+      const secondary = path.join(tmpDir, 'secondary');
+      const qwenHome = path.join(tmpDir, 'qwen-home');
+      await mkdir(primary);
+      await mkdir(secondary);
+      await mkdir(qwenHome);
+      const canonicalPrimary = fs.realpathSync.native(primary);
+      const canonicalSecondary = fs.realpathSync.native(secondary);
+
+      const store = new WorkspaceRegistrationStore(canonicalPrimary, qwenHome);
+      let releaseRemove: (() => void) | undefined;
+      let markRemoveEntered!: () => void;
+      const removeEntered = new Promise<void>((resolve) => {
+        markRemoveEntered = resolve;
+      });
+      const originalRemoveByIds = store.removeByIds.bind(store);
+      vi.spyOn(store, 'removeByIds').mockImplementation(async (ids) => {
+        markRemoveEntered();
+        await new Promise<void>((resolve) => {
+          releaseRemove = resolve;
+        });
+        return originalRemoveByIds(ids);
+      });
+
+      handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: [primary, secondary],
+          serveWebShell: false,
+        },
+        {
+          preheatBridge: false,
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+          workspaceRegistrationStore: store,
+          updateRestartArgv: [
+            'serve',
+            '--workspace',
+            primary,
+            '--workspace',
+            secondary,
+            '--port',
+            '0',
+          ],
+        },
+      );
+      await handle.runtimeReady;
+
+      const deletePromise = fetch(
+        `${handle.url}/workspaces/${encodeURIComponent(canonicalSecondary)}`,
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        },
+      );
+      await removeEntered;
+
+      expect(capturedRestarter.fn).toBeTypeOf('function');
+      const restartPromise = capturedRestarter.fn!(launcher);
+      const deadline = Date.now() + 10_000;
+      while (handle.server.listening && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(handle.server.listening).toBe(false);
+
+      releaseRemove?.();
+      const deleteRes = await deletePromise;
+      expect(deleteRes.status).toBe(200);
+      expect((await deleteRes.json()) as { removed?: boolean }).toMatchObject({
+        removed: true,
+      });
+
+      await restartPromise;
+      handle = undefined;
+      expect(execve).toHaveBeenCalledTimes(1);
+      const [, execArgs] = execve.mock.calls[0] as [string, string[]];
+      expect(extractWorkspaceArgs(execArgs)).toEqual([canonicalPrimary]);
     });
   },
 );
