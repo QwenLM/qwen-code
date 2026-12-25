@@ -329,6 +329,7 @@ describe('createServeApp', () => {
           feature === 'workspace_artifact_library' ||
           feature === 'workspace_artifact_library_stream' ||
           feature === 'session_sources' ||
+          feature === 'session_source_sessions' ||
           feature === 'generated_ui_state'
         ) {
           expect(
