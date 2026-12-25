@@ -124,6 +124,33 @@ describe('ModelProviderManager main selection', () => {
     );
   });
 
+  it.each([[128000, 128000], [192000, 256000]])(
+    '平台模型的请求窗口 %s 仍按声明档位解析为 %s',
+    async (contextWindow, expected) => {
+      const { manager } = setup();
+      manager.setSelectionPolicy(async () => ({
+        config: { context: { contextWindow } },
+      }));
+      const request = { sessionId: 'platform-context-test', turnIndex: 0 };
+      const main = await manager.select({ purpose: 'main', request });
+      const compact = await manager.select({
+        purpose: 'compact',
+        parentSelection: main,
+        request,
+      });
+      for (const selected of [main, compact]) {
+        expect(selected.config.context?.contextWindow).toBe(expected);
+      }
+    },
+  );
+
+  it('平台模型拒绝写入非声明档位的窗口偏好', () => {
+    const { manager, anchor } = setup();
+    expect(() =>
+      manager.setModelConfig(anchor, { context: { contextWindow: 192000 } }),
+    ).toThrow('does not support context window');
+  });
+
   it('原样透传请求级 workdirs，不写入选模结果或会话锚点', async () => {
     const { manager, anchor, primary } = setup();
     const workdirs = Object.freeze(['/repo-a', '/repo-b']);
@@ -247,7 +274,7 @@ describe('ModelProviderManager main selection', () => {
     const { manager } = setup();
     expect((await manager.select({ purpose: 'main' })).config).toEqual({
       reasoning: { effort: 'medium' },
-      context: { contextWindow: 256000 },
+      context: { contextWindow: 256000, maxOutputTokens: 32000 },
     });
     expect(manager.getModelConfig(model('auto'))).toBeUndefined();
   });

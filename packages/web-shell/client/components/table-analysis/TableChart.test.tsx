@@ -1,0 +1,1442 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
+import { InteractionBlockContext } from '../../interactionBlockContext';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
+import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
+import { useTableAnalysis } from '../../hooks/use-table-analysis';
+import { TableAnalysisPanel } from './TableAnalysisPanel';
+import {
+  MarkdownSourceContext,
+  TableComposerProvider,
+  TableSelectionAction,
+} from '../table-selection/TableSelectionAction';
+import type { TableSelection } from '../table-selection/selection';
+import { chartMessages } from './messages';
+import { TableChart } from './TableChart';
+import { createTableChartHarness } from '../../test/tableChartHarness';
+
+const h = createTableChartHarness();
+const { draft, selection } = h;
+const {
+  trigger,
+  dialog,
+  marks,
+  render,
+  open,
+  pressEscape,
+  expectFocus,
+  choose,
+} = h;
+
+beforeEach(() => h.setup());
+afterEach(() => h.cleanup());
+
+describe('analysis panel', () => {
+  const { panel, move } = h;
+
+  it('keeps the original viewer without an eligible destination', async () => {
+    await render();
+    await open();
+    expect(move()).toBeNull();
+    expect(
+      h.portal.querySelector('[data-web-shell-column-profile-toggle]'),
+    ).toBeNull();
+    expect(marks()).toHaveLength(4);
+  });
+
+  it('only exposes eligible destinations and retires the previous chart on takeover', async () => {
+    function Host({ enabled = true, occupied = false, fullscreen = false }) {
+      const { chat, preview } = useTableAnalysis({
+        enabled,
+        dock: occupied ? null : h.portal,
+        drawer: occupied,
+        fullscreen,
+      });
+      return (
+        <TableComposerProvider value={{ ...h.target, analysis: chat }}>
+          <span data-preview-eligible={!!preview} />
+          <TableSelectionAction selection={selection} />
+          <TableSelectionAction selection={selection} />
+        </TableComposerProvider>
+      );
+    }
+    for (const props of [
+      { enabled: false },
+      { occupied: true },
+      { occupied: true, fullscreen: true },
+    ]) {
+      await render(<Host {...props} />);
+      await open();
+      expect(move()).toBeNull();
+      expect(
+        h.host
+          .querySelector('[data-preview-eligible]')!
+          .getAttribute('data-preview-eligible'),
+      ).toBe(String(!!props.occupied && !props.fullscreen));
+      await render(null);
+    }
+    await render(<Host />);
+    await open();
+    await act(async () => move()!.click());
+    expect(panel()).not.toBeNull();
+    const triggers = h.host.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-table-chart-trigger]',
+    );
+    await act(async () => triggers[1]!.click());
+    expect(panel()).toBeNull();
+    await act(async () => move()!.click());
+    expect(
+      h.portal.querySelectorAll('[data-web-shell-analysis-panel]'),
+    ).toHaveLength(1);
+    await act(async () =>
+      panel()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-analysis-close]')!
+        .click(),
+    );
+    expect(document.activeElement).toBe(triggers[1]);
+  });
+
+  it.each(['sample', 'owner', 'hidden', 'scope', 'destination', 'unmount'])(
+    'discards the portaled point on %s and never resurrects it',
+    async (mode) => {
+      const analysis = {
+        Panel: TableAnalysisPanel,
+        destination: h.portal,
+        dismiss: { current: undefined },
+      };
+      let current = true;
+      h.target.isCurrent = () => current;
+      h.target.analysis = analysis;
+      await render();
+      await open();
+      act(() =>
+        dialog()!
+          .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="0"]')!
+          .click(),
+      );
+      await act(async () => move()!.click());
+      const add = panel()!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-chart-point-add]',
+      )!;
+      expect(add).toBeTruthy();
+      expect(analysis.dismiss.current).toBeTypeOf('function');
+      if (mode === 'owner') {
+        current = false;
+        await render();
+        current = true;
+      } else if (mode === 'hidden') {
+        await act(async () => {
+          h.host.hidden = true;
+          add.click();
+        });
+        h.host.hidden = false;
+      } else if (mode === 'unmount') await render(null);
+      else if (mode === 'sample') {
+        const input = document.createElement('input');
+        h.portal.append(input);
+        input.focus();
+        await render(
+          <TableSelectionAction
+            selection={{ ...selection, value: () => '99' }}
+          />,
+        );
+        expect(document.activeElement).toBe(input);
+      } else {
+        h.target =
+          mode === 'scope'
+            ? { ...h.target, scope: 'another/session' }
+            : { ...h.target, analysis: undefined };
+        await render();
+      }
+      expect(panel()).toBeNull();
+      expect(analysis.dismiss.current).toBeUndefined();
+      h.target = { ...h.target, scope: 'workspace/session', analysis };
+      await render();
+      expect(panel()).toBeNull();
+      expect(dialog()).toBeNull();
+      expect(draft).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('chart point', () => {
+  const point = (index: number) =>
+    dialog()!.querySelector<HTMLButtonElement>(
+      `[data-web-shell-chart-point="${index}"]`,
+    )!;
+  const details = () =>
+    dialog()!.querySelector('[data-web-shell-chart-point-details]');
+  const add = () =>
+    dialog()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-chart-point-add]',
+    );
+  const clickMark = (index: number) =>
+    act(() => {
+      dialog()!
+        .querySelector(`svg [data-selection-index="${index}"]`)!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+
+  it('projects exactly two columns from a sorted, filtered zero without rereading or disclosing other fields', async () => {
+    const value = vi.fn(selection.value);
+    const sample = {
+      ...selection,
+      value,
+      filtered: true,
+      search: 'East',
+      filters: ['C: in 1 values'],
+      version: 'v2',
+      sort: 'E asc',
+      previewTruncated: true,
+    };
+    await render(<TableSelectionAction selection={sample} />);
+    await open();
+    expect(details()).toBeNull();
+    expect(add()).toBeNull();
+    expect([
+      ...h.host.querySelectorAll('[data-web-shell-table-chart-trigger]'),
+      ...h.portal.querySelectorAll('[data-web-shell-table-chart-trigger]'),
+    ]).toHaveLength(1);
+    clickMark(2);
+    expect(point(2).getAttribute('aria-pressed')).toBe('true');
+    expect(details()!.textContent).toContain('C2');
+    expect(details()!.textContent).toContain('A2');
+    expect(
+      Array.from(details()!.querySelectorAll('dd'), (el) => el.textContent),
+    ).toEqual(['East', '0', '1']);
+    expect(draft).not.toHaveBeenCalled();
+    await act(async () => add()!.click());
+    expect(draft).toHaveBeenCalledOnce();
+    const [[tag], opts] = draft.mock.calls[0]!;
+    expect(opts).toEqual({ placement: 'top' });
+    expect(tag.kind).toBe('table-selection');
+    expect(tag.value).toContain('C2, A2');
+    expect(tag.serialized).not.toContain('Delta');
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))),
+    ).toMatchObject({
+      scope: 'filtered',
+      source: 'CSV',
+      path: 'orders.csv',
+      version: 'v2',
+      previewTruncated: true,
+      search: 'East',
+      filters: ['C: in 1 values'],
+      sort: 'E asc',
+      rowCount: 1,
+      columnCount: 2,
+      columns: [
+        { column: 'C', name: 'Team' },
+        { column: 'A', name: 'Value' },
+      ],
+      rows: [{ row: 2, values: ['East', '0'] }],
+    });
+    expect(value).toHaveBeenCalledTimes(12);
+    expect(dialog()).toBeNull();
+  });
+
+  it('skips gaps with arrow keys, separates focus from selection, and clears on either axis change', async () => {
+    await render();
+    await open();
+    clickMark(1);
+    const [dimension, measure] = dialog()!.querySelectorAll('select');
+    choose(measure!, '4');
+    expect(details()).toBeNull();
+    expect(point(1).disabled).toBe(true);
+    expect(point(0).tabIndex).toBe(0);
+    expect(
+      dialog()!.querySelectorAll('[data-web-shell-chart-point][tabindex="0"]'),
+    ).toHaveLength(1);
+    act(() => point(1).click());
+    expect(details()).toBeNull();
+    act(() => {
+      point(0).focus();
+      point(0).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(point(2));
+    expect(details()).toBeNull();
+    act(() => point(2).click());
+    expect(details()!.querySelector('[role=status]')!.textContent).toContain(
+      'E2',
+    );
+    choose(dimension!, '0');
+    expect(details()).toBeNull();
+    expect(draft).not.toHaveBeenCalled();
+    clickMark(2);
+    expect(details()!.querySelector('[role=status]')!.textContent).toMatch(
+      /A2.*E2/,
+    );
+    await act(async () => add()!.click());
+    const [[tag]] = draft.mock.calls[0]!;
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))),
+    ).toMatchObject({
+      address: 'A2, E2',
+      columns: [
+        { column: 'A', name: 'Value' },
+        { column: 'E', name: 'Delta' },
+      ],
+      rows: [{ row: 2, values: ['0', '1'] }],
+    });
+    expect(tag.serialized).not.toContain('Team');
+  });
+
+  it('tabs to the first valid point after a leading gap and clamps arrow keys and modifiers', async () => {
+    const leading = {
+      ...selection,
+      columns: [2, 0],
+      value: (i: number, c: number) =>
+        c === 2 ? 'East' : ['', '3', '4', '5'][i]!,
+    };
+    await render(<TableSelectionAction selection={leading} />);
+    await open();
+    expect(point(0).disabled).toBe(true);
+    expect(point(1).tabIndex).toBe(0);
+    expect(point(2).tabIndex).toBe(-1);
+    expect(point(3).tabIndex).toBe(-1);
+    expect(add()).toBeNull();
+    const press = (button: HTMLButtonElement, key: string, modifier?: string) =>
+      act(() => {
+        button.focus();
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            bubbles: true,
+            cancelable: true,
+            ...(modifier ? { [modifier]: true } : {}),
+          }),
+        );
+      });
+    press(point(1), 'ArrowRight');
+    expect(document.activeElement).toBe(point(2));
+    press(point(2), 'End');
+    expect(document.activeElement).toBe(point(3));
+    press(point(3), 'ArrowRight');
+    expect(document.activeElement).toBe(point(3));
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+      press(point(2), 'ArrowRight', modifier);
+      expect(document.activeElement).toBe(point(2));
+    }
+    press(point(2), 'Home');
+    expect(document.activeElement).toBe(point(1));
+    press(point(1), 'ArrowLeft');
+    expect(document.activeElement).toBe(point(1));
+    expect(details()).toBeNull();
+  });
+
+  it('keeps equivalent samples but invalidates same-size replacements and never resurrects an old point', async () => {
+    await render();
+    await open();
+    clickMark(1);
+    await render(<TableSelectionAction selection={{ ...selection }} />);
+    expect(details()!.textContent).toContain('A6');
+    for (const change of [
+      { sourceRow: () => 99 },
+      { heading: () => 'Changed' },
+      { value: () => '5' },
+    ]) {
+      await render(
+        <TableSelectionAction selection={{ ...selection, ...change }} />,
+      );
+      expect(dialog()).toBeNull();
+      await render();
+      await open();
+      expect(add()).toBeNull();
+      clickMark(1);
+    }
+    h.target = { ...h.target, scope: 'another' };
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    expect(add()).toBeNull();
+  });
+
+  it('drops the old point when only the preview truncation flag changes', async () => {
+    await render();
+    await open();
+    clickMark(2);
+    await render(
+      <TableSelectionAction
+        selection={{ ...selection, previewTruncated: true }}
+      />,
+    );
+    expect(dialog()).toBeNull();
+    await open();
+    expect(add()).toBeNull();
+    expect(dialog()!.textContent).toContain('File preview truncated');
+  });
+
+  it('distinguishes an empty dimension from a literal dash without substituting the draft value', async () => {
+    await render(
+      <TableSelectionAction
+        selection={{
+          ...selection,
+          value: (_, c) => (c === 2 ? '' : c === 0 ? '5' : '—'),
+        }}
+      />,
+    );
+    await open();
+    clickMark(0);
+    expect(details()!.querySelector('[role=status]')!.textContent).toContain(
+      '(blank)',
+    );
+    expect(
+      Array.from(details()!.querySelectorAll('dd'), (cell) => cell.textContent),
+    ).toEqual(['(blank)', '5', '—']);
+    await act(async () => add()!.click());
+    const [[tag]] = draft.mock.calls[0]!;
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))).rows,
+    ).toEqual([{ row: 7, values: ['', '5'] }]);
+  });
+
+  it('passes the original editor guard through drawer close', async () => {
+    const reveal = vi.fn();
+    h.target.reveal = reveal;
+    await render(
+      <TableSelectionAction selection={selection} onAdded={vi.fn()} />,
+    );
+    await open();
+    clickMark(0);
+    await act(async () => add()!.click());
+    await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
+    const [focus] = reveal.mock.calls[0]!;
+    const original = h.target.editor.current!;
+    focus();
+    expect(original.focus).toHaveBeenCalledOnce();
+    h.target.editor.current = { ...original, focus: vi.fn() };
+    focus();
+    expect(original.focus).toHaveBeenCalledOnce();
+    expect(h.target.editor.current.focus).not.toHaveBeenCalled();
+  });
+
+  it.each(['editor', 'owner', 'visibility'])(
+    'cancels delayed handoff on %s loss while closing',
+    async (lost) => {
+      const reveal = vi.fn(),
+        onAdded = vi.fn();
+      let current = true;
+      h.target.isCurrent = () => current;
+      h.target.reveal = reveal;
+      await render(
+        <TableSelectionAction selection={selection} onAdded={onAdded} />,
+      );
+      await open();
+      clickMark(1);
+      const closed = vi.fn();
+      dialog()!.addEventListener('focusScope.autoFocusOnUnmount', closed);
+      act(() => add()!.click());
+      expect(draft).toHaveBeenCalledOnce();
+      expect(closed).not.toHaveBeenCalled();
+      if (lost === 'editor') h.target.editor.current = null;
+      if (lost === 'owner') current = false;
+      if (lost === 'visibility') h.host.hidden = true;
+      await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+      expect(reveal).not.toHaveBeenCalled();
+      expect(onAdded).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not add twice while the chart is closing', async () => {
+    await render();
+    await open();
+    clickMark(0);
+    const button = add()!;
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(draft).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the original message and escaped raw text, handing focus back only after close', async () => {
+    const onAdded = vi.fn();
+    const raw = '!@team <b>`$';
+    await render(
+      <div data-message-row-key="row-7">
+        <TableSelectionAction
+          selection={{
+            ...selection,
+            source: 'Markdown',
+            value: (i, c) => (c === 2 ? raw : selection.value(i, c)),
+          }}
+          onAdded={onAdded}
+        />
+      </div>,
+    );
+    await open();
+    clickMark(1);
+    expect(details()!.querySelector('b')).toBeNull();
+    await act(async () => {
+      add()!.click();
+    });
+    const [[tag]] = draft.mock.calls[0]!;
+    expect(tag.serialized).not.toMatch(/[@<>`!$]/);
+    expect(
+      JSON.parse(tag.serialized.slice(tag.serialized.indexOf('{'))),
+    ).toMatchObject({
+      messageRow: 'row-7',
+      rowBasis: 'original body, 1-based',
+      rows: [{ row: 6, values: [raw, '-2'] }],
+    });
+    await vi.waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+    expect(dialog()).toBeNull();
+    const editor = h.target.editor.current!;
+    h.target.editor.current = null;
+    onAdded.mock.calls[0]![0]();
+    expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it.each([' /clear', ' !pwd', 'shell', 'missing', 'stale', 'hidden'])(
+    'rejects %s at activation',
+    async (mode) => {
+      let current = true;
+      h.target.isCurrent = () => current;
+      await render();
+      await open();
+      clickMark(0);
+      const editor = h.target.editor.current!;
+      editor.isShellMode = () => mode === 'shell';
+      editor.getText = () => mode;
+      if (mode === 'missing') h.target.editor.current = null;
+      current = mode !== 'stale';
+      await act(async () => {
+        if (mode === 'hidden') h.host.hidden = true;
+        add()!.click();
+      });
+      expect(draft).not.toHaveBeenCalled();
+      expect(editor.focus).not.toHaveBeenCalled();
+      if (current && !h.host.hidden)
+        expect(details()!.textContent).toContain('Switch to a message draft');
+    },
+  );
+
+  it('does not invent a dimension for a single-column filter or inspect beyond 20 columns', async () => {
+    await render(
+      <TableSelectionAction
+        selection={{ ...selection, filtered: true, columns: [0] }}
+      />,
+    );
+    await open();
+    clickMark(2);
+    expect(details()!.textContent).toContain('A2');
+    expect(add()).toBeNull();
+    await render(
+      <TableSelectionAction
+        selection={{
+          ...selection,
+          columns: Array.from({ length: 21 }, (_, i) => i),
+          value: (_, c) => (c === 20 ? 'private' : '1'),
+        }}
+      />,
+    );
+    await open();
+    clickMark(0);
+    expect(details()!.querySelectorAll('dd')).toHaveLength(20);
+    expect(details()!.textContent).not.toContain('private');
+  });
+
+  it('rejects a chart point after its shadow host is detached', async () => {
+    const outer = document.createElement('div');
+    document.body.append(outer);
+    outer.attachShadow({ mode: 'open' }).append(h.host);
+    try {
+      await render();
+      await open();
+      clickMark(1);
+      await act(async () => {
+        outer.remove();
+        add()!.click();
+      });
+      expect(draft).not.toHaveBeenCalled();
+      expect(dialog()).not.toBeNull();
+      expect(details()!.textContent).toContain(
+        'This point is no longer available to add.',
+      );
+    } finally {
+      outer.remove();
+    }
+  });
+
+  it('checks a shadow host synchronously before the portaled action can escape a hidden pane', async () => {
+    const outer = document.createElement('div');
+    document.body.append(outer);
+    outer.attachShadow({ mode: 'open' }).append(h.host);
+    try {
+      await render();
+      await open();
+      clickMark(1);
+      await act(async () => {
+        outer.setAttribute('inert', '');
+        add()!.click();
+      });
+      expect(draft).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+    } finally {
+      outer.remove();
+    }
+  });
+});
+
+describe('table chart', () => {
+  it('reads only on demand, keeps duplicate labels and uses a real zero baseline', async () => {
+    const value = vi.fn(selection.value);
+    await render(<TableSelectionAction selection={{ ...selection, value }} />);
+    expect(value).not.toHaveBeenCalled();
+    expect(trigger()!.getAttribute('aria-label')).toBe('Chart');
+    expect(trigger()!.querySelector('span')?.textContent).toBe('Chart');
+    await open();
+    expect(marks()).toEqual([
+      ['0', '7'],
+      ['1', '6'],
+      ['2', '2'],
+      ['3', '4'],
+    ]);
+    expect(dialog()!.querySelectorAll('bdi[title="East"]')).toHaveLength(4);
+    const baseline = dialog()!.querySelector('svg line[x2="100%"]')!;
+    expect(baseline.getAttribute('y1')).toBe('50%');
+    expect(baseline.getAttribute('y2')).toBe('50%');
+    const bars = [...dialog()!.querySelectorAll('rect')];
+    expect(
+      bars.map((b) => [b.getAttribute('y'), b.getAttribute('height')]),
+    ).toEqual([
+      ['27.5%', '22.5%'],
+      ['50%', '45%'],
+      ['50%', '0%'],
+      ['5%', '45%'],
+    ]);
+    const [dimension, measure] = dialog()!.querySelectorAll('select');
+    expect([...dimension!.options].map((o) => o.text)).toEqual([
+      'C · Team',
+      'E · Delta',
+    ]);
+    expect(measure!.value).toBe('0');
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('button[aria-pressed=false]')!
+        .click(),
+    );
+    choose(measure!, '4');
+    choose(dimension!, '0');
+    expect(marks()).toEqual([
+      ['0', '7'],
+      ['2', '2'],
+      ['3', '4'],
+    ]);
+    expect(dialog()!.querySelectorAll('svg circle')).toHaveLength(3);
+    expect(dialog()!.querySelectorAll('svg line[x1]')).toHaveLength(1);
+    expect(dialog()!.textContent).toContain('Missing or invalid: 1 / 4');
+    expect(dialog()!.querySelector('bdi[title="-2"]')).not.toBeNull();
+    expect(value).toHaveBeenCalledTimes(12);
+    expect(draft).not.toHaveBeenCalled();
+  });
+
+  it('inspects a directly rendered chart without offering an unwired add action', async () => {
+    await render(<TableChart selection={selection} />);
+    const mark = h.host.querySelector('svg [data-selection-index="1"]')!;
+    act(() => {
+      mark.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(
+      h.host.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    expect(h.host.querySelector('[data-web-shell-chart-point-add]')).toBeNull();
+  });
+
+  it('invalidates a direct chart point when a same-size sample changes', async () => {
+    await render(<TableChart selection={selection} />);
+    act(() => {
+      h.host
+        .querySelector('svg [data-selection-index="1"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(
+      h.host.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          sourceRow: (i) => [70, 60, 20, 40][i]!,
+        }}
+      />,
+    );
+    expect(
+      h.host.querySelector('[data-web-shell-chart-point-details]'),
+    ).toBeNull();
+  });
+
+  it('uses a zero baseline for all-positive values', async () => {
+    await render(
+      <TableChart
+        selection={{
+          source: 'CSV',
+          path: 'positive.csv',
+          columns: [0, 1],
+          rowCount: 2,
+          heading: (c) => ['Label', 'Amount'][c]!,
+          sourceRow: (i) => i + 2,
+          value: (i, c) => (c === 0 ? ['A', 'B'][i]! : ['2', '4'][i]!),
+        }}
+      />,
+    );
+    expect(
+      h.host.querySelector('svg line[x2="100%"]')!.getAttribute('y1'),
+    ).toBe('95%');
+    const bars = [...h.host.querySelectorAll('rect')];
+    expect(
+      bars.map((b) => [b.getAttribute('y'), b.getAttribute('height')]),
+    ).toEqual([
+      ['50%', '45%'],
+      ['5%', '90%'],
+    ]);
+  });
+
+  it('draws all-negative bars down from zero at the top', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          columns: [2, 0],
+          rowCount: 2,
+          value: (i, c) => (c === 0 ? String(-1 - i) : 'East'),
+        }}
+      />,
+    );
+    const baseline = h.host.querySelector('svg line[x2="100%"]')!;
+    expect(baseline.getAttribute('y1')).toBe('5%');
+    expect(baseline.getAttribute('y2')).toBe('5%');
+    expect(
+      [...h.host.querySelectorAll('rect')].map((bar) => [
+        bar.getAttribute('y'),
+        bar.getAttribute('height'),
+      ]),
+    ).toEqual([
+      ['5%', '45%'],
+      ['5%', '90%'],
+    ]);
+  });
+
+  it('discloses column-only omissions even when no rows are omitted', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          rowCount: 2,
+          columns: Array.from({ length: 23 }, (_, i) => i),
+          heading: (c) => `H${c}`,
+          value: (i, c) => String(c + i + 1),
+        }}
+      />,
+    );
+    expect(h.host.textContent).toContain('First 2 × 20');
+    expect(h.host.textContent).toContain('Omitted: 0 rows, 3 columns');
+  });
+
+  it('defaults to the numeric column with the most valid values', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          columns: [0, 1],
+          rowCount: 2,
+          heading: (c) => ['Partial', 'Complete'][c]!,
+          sourceRow: (i) => i + 1,
+          value: (i, c) =>
+            c === 0 ? (i === 0 ? '1' : 'missing') : String(i + 2),
+        }}
+      />,
+    );
+    const [, measure] = h.host.querySelectorAll('select');
+    expect(measure!.value).toBe('1');
+    expect(h.host.querySelectorAll('svg [data-selection-index]')).toHaveLength(
+      2,
+    );
+  });
+
+  it('discloses both caps and preview truncation even without a numeric column', async () => {
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          previewTruncated: true,
+          filtered: true,
+          rowCount: 123,
+          columns: Array.from({ length: 23 }, (_, i) => i),
+          sourceRow: (i) => i + 2,
+          heading: () => '',
+          value: (i, c) => (i >= 100 || c >= 20 ? '7' : '007'),
+        }}
+      />,
+    );
+    for (const text of [
+      'Filtered rows 123 × 23',
+      'First 100 × 20',
+      '23 rows, 3 columns',
+      'File preview truncated',
+      'No usable numbers',
+    ])
+      expect(h.host.textContent).toContain(text);
+    expect(h.host.querySelector('svg')).toBeNull();
+  });
+
+  it('uses text for untrusted inputs and renders zero without a non-finite coordinate', async () => {
+    const unsafe = '<img src=x onerror=alert(1)>';
+    await render(
+      <TableChart
+        selection={{
+          ...selection,
+          path: unsafe,
+          heading: () => unsafe,
+          value: (_, c) => (c === 0 ? '0' : unsafe),
+        }}
+      />,
+    );
+    expect(h.host.textContent).toContain(unsafe);
+    expect(h.host.querySelector('img,script')).toBeNull();
+    expect(h.host.querySelector('svg')!.outerHTML).not.toMatch(/NaN|Infinity/);
+    expect(h.host.querySelectorAll('rect[height="0%"]')).toHaveLength(4);
+    for (const locale of WEB_SHELL_LANGUAGES)
+      expect(Object.keys(chartMessages[locale])).toEqual(
+        Object.keys(chartMessages.en),
+      );
+  });
+
+  it('requires a multi-row and multi-column selection or nonempty filter, never XLSX or static renders', async () => {
+    for (const s of [
+      undefined,
+      { ...selection, rowCount: 1 },
+      { ...selection, columns: [0] },
+      { ...selection, filtered: true, rowCount: 0 },
+      { ...selection, source: 'XLSX' as const },
+    ]) {
+      await render(<TableSelectionAction selection={s} />);
+      expect(trigger()).toBeNull();
+    }
+    for (const mode of ['document', 'readonly'] as const) {
+      await render(
+        <TranscriptRenderModeProvider value={mode}>
+          <TableSelectionAction selection={selection} />
+        </TranscriptRenderModeProvider>,
+      );
+      expect(trigger()).toBeNull();
+    }
+    await render(
+      <TableSelectionAction
+        selection={{ ...selection, filtered: true, rowCount: 1, columns: [0] }}
+      />,
+    );
+    await open();
+    expect(marks()).toEqual([['0', '7']]);
+  });
+
+  it('rejects stale clicks and drops a portal on owner, selection or visibility loss', async () => {
+    let current = false;
+    h.target.isCurrent = () => current;
+    await render();
+    act(() => trigger()!.click());
+    expect(dialog()).toBeNull();
+    current = true;
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    current = false;
+    await render();
+    expect(dialog()).toBeNull();
+    current = true;
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    h.target = { ...h.target, scope: 'other' };
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    await render(<TableSelectionAction />);
+    expect(dialog()).toBeNull();
+    await render();
+    await open();
+    await act(async () => {
+      h.host.hidden = true;
+    });
+    expect(dialog()).toBeNull();
+    act(() => trigger()!.click());
+    expect(dialog()).toBeNull();
+    h.host.hidden = false;
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    await act(async () => {
+      h.host.dataset.paneHidden = '';
+    });
+    expect(dialog()).toBeNull();
+    delete h.host.dataset.paneHidden;
+    await open();
+    await act(async () => {
+      h.host.setAttribute('inert', '');
+    });
+    expect(dialog()).toBeNull();
+    h.host.removeAttribute('inert');
+    await render();
+    expect(dialog()).toBeNull();
+    await open();
+    await act(async () => {
+      h.host.style.display = 'none';
+    });
+    expect(dialog()).toBeNull();
+    h.host.style.display = '';
+    await open();
+    h.target = { ...h.target, enabled: false };
+    await render();
+    expect(dialog()).toBeNull();
+  });
+
+  it.each([false, true])(
+    'keeps a Markdown selection through a portaled control click and Escape (dock: %s)',
+    async (dock) => {
+      if (dock)
+        h.target.analysis = {
+          Panel: TableAnalysisPanel,
+          destination: h.portal,
+          dismiss: { current: undefined },
+        };
+      await render(
+        <MarkdownSourceContext.Provider
+          value={{ path: 'sales.md', version: 'v2' }}
+        >
+          <EnhancedMarkdownTable>
+            <thead>
+              <tr>
+                <th>Team</th>
+                <th>Sales</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>East</td>
+                <td>2</td>
+              </tr>
+              <tr>
+                <td>East</td>
+                <td>1</td>
+              </tr>
+            </tbody>
+          </EnhancedMarkdownTable>
+        </MarkdownSourceContext.Provider>,
+      );
+      expect(trigger()).toBeNull();
+      const grid = h.host.querySelector('[aria-description]')!;
+      for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
+        act(() => {
+          grid.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key,
+              shiftKey: key !== 'Enter',
+              bubbles: true,
+            }),
+          );
+        });
+      await open();
+      expect(dialog()!.textContent).toContain('sales.md');
+      act(() => {
+        dialog()!
+          .querySelector('select')!
+          .dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, composed: true }),
+          );
+      });
+      expect(marks()).toHaveLength(2);
+      if (dock) {
+        await act(async () =>
+          dialog()!
+            .querySelector<HTMLButtonElement>('[data-web-shell-analysis-open]')!
+            .click(),
+        );
+        act(() => {
+          document.body.dispatchEvent(
+            new MouseEvent('mousedown', { bubbles: true, composed: true }),
+          );
+        });
+        expect(marks()).toHaveLength(2);
+      }
+      await act(async () => {
+        (dock
+          ? h.portal.querySelector('[data-web-shell-analysis-close]')!
+          : document
+        ).dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(dialog()).toBeNull();
+      expect(trigger()).not.toBeNull();
+      await expectFocus(trigger());
+      expect(draft).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps fullscreen open and restores chart trigger focus on Escape', async () => {
+    await render(
+      <MarkdownSourceContext.Provider
+        value={{ path: 'sales.md', version: 'v2' }}
+      >
+        <EnhancedMarkdownTable>
+          <thead>
+            <tr>
+              <th>Team</th>
+              <th>Sales</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>East</td>
+              <td>2</td>
+            </tr>
+            <tr>
+              <td>East</td>
+              <td>1</td>
+            </tr>
+          </tbody>
+        </EnhancedMarkdownTable>
+      </MarkdownSourceContext.Provider>,
+    );
+    act(() =>
+      h.host
+        .querySelector<HTMLButtonElement>('button[aria-label="Fullscreen"]')!
+        .click(),
+    );
+    expect(h.portal.querySelector('[role="dialog"]')).not.toBeNull();
+    const grid = h.portal.querySelector<HTMLElement>('[aria-description]')!;
+    for (const key of ['Enter', 'ArrowDown', 'ArrowRight']) {
+      act(() => {
+        grid.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            shiftKey: key !== 'Enter',
+            bubbles: true,
+          }),
+        );
+      });
+    }
+    const fullscreenTrigger = h.portal.querySelector<HTMLButtonElement>(
+      '[data-web-shell-table-chart-trigger]',
+    )!;
+    expect(fullscreenTrigger).not.toBeNull();
+    act(() => {
+      fullscreenTrigger.focus();
+      fullscreenTrigger.click();
+    });
+    expect(
+      h.portal.querySelector('[data-web-shell-table-chart-dialog]'),
+    ).not.toBeNull();
+    expect(h.portal.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+    await pressEscape();
+    expect(
+      h.portal.querySelector('[data-web-shell-table-chart-dialog]'),
+    ).toBeNull();
+    expect(
+      h.portal.querySelector('button[aria-label="Exit fullscreen"]'),
+    ).not.toBeNull();
+    await expectFocus(fullscreenTrigger);
+  });
+
+  it('registers and releases the interaction blocker while the chart is open', async () => {
+    const release = vi.fn();
+    const register = vi.fn(() => release);
+    await render(
+      <InteractionBlockContext.Provider value={register}>
+        <TableSelectionAction selection={selection} />
+      </InteractionBlockContext.Provider>,
+    );
+    expect(register).not.toHaveBeenCalled();
+    await open();
+    expect(register).toHaveBeenCalledTimes(1);
+    await pressEscape();
+    expect(dialog()).toBeNull();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('samples once on open and keeps its observer across parent rerenders', async () => {
+    const value = vi.fn(selection.value);
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    const content = () => (
+      <TableSelectionAction selection={{ ...selection, value }} />
+    );
+    const rerender = async () => {
+      h.target = { ...h.target, isCurrent: () => true };
+      await render(content());
+    };
+    await rerender();
+    expect(value).not.toHaveBeenCalled();
+    await open();
+    const sampled = value.mock.calls.length;
+    const observed = observe.mock.calls.length;
+    expect(sampled).toBeGreaterThan(0);
+    await rerender();
+    await rerender();
+    expect(dialog()).not.toBeNull();
+    expect(value).toHaveBeenCalledTimes(sampled);
+    expect(observe).toHaveBeenCalledTimes(observed);
+  });
+
+  it('wraps Tab focus inside a shadow-root portal', async () => {
+    const shadowHost = document.createElement('div');
+    document.body.append(shadowHost);
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const shadowPortal = document.createElement('div');
+    shadowRoot.append(shadowPortal);
+    const originalPortal = h.portal;
+    h.portal = shadowPortal;
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
+      function (this: HTMLElement) {
+        if (
+          this.style.display === 'none' ||
+          !this.matches('a[href], button, input, select, textarea, [tabindex]')
+        )
+          return [] as unknown as DOMRectList;
+        return [
+          {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            top: 0,
+            right: 1,
+            bottom: 1,
+            left: 0,
+            toJSON: () => ({}),
+          },
+        ] as unknown as DOMRectList;
+      },
+    );
+    try {
+      await render(
+        <TableSelectionAction selection={selection} />,
+        shadowPortal,
+      );
+      await open();
+      const panel = dialog()!;
+      expect(panel.getRootNode()).toBe(shadowRoot);
+      const tabbables = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'a[href], button, input, select, textarea, [tabindex]',
+        ),
+      ).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled'));
+      const first = tabbables[0]!;
+      const last = tabbables[tabbables.length - 1]!;
+      expect(first).not.toBe(last);
+      const hidden = document.createElement('button');
+      hidden.style.display = 'none';
+      const disabled = document.createElement('button');
+      disabled.disabled = true;
+      const skipped = document.createElement('button');
+      skipped.tabIndex = -1;
+      panel.prepend(hidden, disabled, skipped);
+      act(() => last.focus());
+      expect(shadowRoot.activeElement).toBe(last);
+      const forward = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        last.dispatchEvent(forward);
+      });
+      expect(forward.defaultPrevented).toBe(true);
+      expect(shadowRoot.activeElement).toBe(first);
+      const backward = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        first.dispatchEvent(backward);
+      });
+      expect(backward.defaultPrevented).toBe(true);
+      expect(shadowRoot.activeElement).toBe(last);
+    } finally {
+      h.portal = originalPortal;
+      shadowHost.remove();
+    }
+  });
+
+  it('closes when checkVisibility reports the trigger hidden', async () => {
+    await render();
+    const button = trigger()!;
+    let visible = true;
+    Object.defineProperty(button, 'checkVisibility', {
+      configurable: true,
+      value: () => visible,
+    });
+    await open();
+    visible = false;
+    await act(async () => {
+      h.host.style.opacity = '0.9';
+    });
+    expect(dialog()).toBeNull();
+  });
+
+  it('drops a range if an in-place preview update removes its anchor', async () => {
+    const preview = (data: string) => (
+      <DelimitedTablePreview workspacePath="sales.csv" previewContent={data} />
+    );
+    await render(preview('City,Sales\nEast,8\nWest,3'));
+    act(() =>
+      h.host
+        .querySelector<HTMLElement>('tr[data-index="1"] td[data-col="1"]')!
+        .click(),
+    );
+    act(() => {
+      h.host
+        .querySelector('tr[data-index="0"] td[data-col="0"]')!
+        .dispatchEvent(
+          new MouseEvent('click', { bubbles: true, shiftKey: true }),
+        );
+    });
+    await open();
+    expect(marks()).toHaveLength(2);
+    await render(preview('City,Sales\nEast,8'));
+    expect(dialog()).toBeNull();
+    expect(trigger()).toBeNull();
+  });
+
+  it('drops a range if an in-place preview update removes its column anchor', async () => {
+    const preview = (data: string) => (
+      <DelimitedTablePreview workspacePath="sales.csv" previewContent={data} />
+    );
+    await render(preview('City,Sales,Extra\nEast,8,3\nWest,3,4'));
+    act(() =>
+      h.host
+        .querySelector<HTMLElement>('tr[data-index="1"] td[data-col="2"]')!
+        .click(),
+    );
+    act(() => {
+      h.host
+        .querySelector('tr[data-index="0"] td[data-col="1"]')!
+        .dispatchEvent(
+          new MouseEvent('click', { bubbles: true, shiftKey: true }),
+        );
+    });
+    await open();
+    expect(marks()).toHaveLength(2);
+    await render(preview('City,Sales\nEast,8\nWest,3'));
+    expect(dialog()).toBeNull();
+    expect(trigger()).toBeNull();
+  });
+
+  it('closes an open filtered chart when in-place preview content changes shape-preservingly', async () => {
+    const preview = (data: string) => (
+      <DelimitedTablePreview workspacePath="sales.tsv" previewContent={data} />
+    );
+    await render(
+      preview('City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'),
+    );
+    const input = h.host.querySelector('input')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'ok');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await open();
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="0"]')!
+        .click(),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      preview('City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      preview('City\tSales\tFlag\nEast\t9\tok\nNorth\t1\tprivate\nWest\t4\tok'),
+    );
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-add]'),
+    ).toBeNull();
+  });
+
+  it('closes an open Markdown chart when rows change shape-preservingly', async () => {
+    const markdown = (values: [string, string][]) => (
+      <MarkdownSourceContext.Provider
+        value={{ path: 'sales.md', version: 'v2' }}
+      >
+        <EnhancedMarkdownTable>
+          <thead>
+            <tr>
+              <th>Team</th>
+              <th>Sales</th>
+            </tr>
+          </thead>
+          <tbody>
+            {values.map(([team, sales], i) => (
+              <tr key={i}>
+                <td>{team}</td>
+                <td>{sales}</td>
+              </tr>
+            ))}
+          </tbody>
+        </EnhancedMarkdownTable>
+      </MarkdownSourceContext.Provider>
+    );
+    await render(
+      markdown([
+        ['East', '8'],
+        ['West', '3'],
+      ]),
+    );
+    const grid = h.host.querySelector('[aria-description]')!;
+    for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
+      act(() => {
+        grid.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            shiftKey: key !== 'Enter',
+            bubbles: true,
+          }),
+        );
+      });
+    await open();
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('[data-web-shell-chart-point="0"]')!
+        .click(),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      markdown([
+        ['East', '8'],
+        ['West', '3'],
+      ]),
+    );
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-details]'),
+    ).not.toBeNull();
+    await render(
+      markdown([
+        ['East', '9'],
+        ['West', '4'],
+      ]),
+    );
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(
+      dialog()!.querySelector('[data-web-shell-chart-point-add]'),
+    ).toBeNull();
+  });
+
+  it('plots sorted filtered TSV records and closes on filter invalidation', async () => {
+    await render(
+      <DelimitedTablePreview
+        workspacePath="sales.tsv"
+        previewContent={
+          'City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'
+        }
+      />,
+    );
+    act(() =>
+      h.host
+        .querySelector<HTMLButtonElement>('[aria-label="Sort by Sales"]')!
+        .click(),
+    );
+    expect(trigger()).toBeNull();
+    const search = (text: string) => {
+      const input = h.host.querySelector('input')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, text);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    search('ok');
+    await open();
+    expect(dialog()!.textContent).toContain('TSV sales.tsv');
+    expect(marks()).toEqual([
+      ['0', '4'],
+      ['1', '2'],
+    ]);
+    act(() =>
+      dialog()!
+        .querySelector<HTMLButtonElement>('button[aria-pressed=false]')!
+        .click(),
+    );
+    expect(dialog()!.querySelectorAll('svg circle')).toHaveLength(2);
+    search('East');
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(
+      dialog()!.querySelector<HTMLButtonElement>('button[aria-pressed=true]')!
+        .textContent,
+    ).toBe('Bar');
+    expect(marks()).toEqual([['0', '2']]);
+    search('West');
+    expect(dialog()).toBeNull();
+    expect(trigger()).not.toBeNull();
+    await open();
+    expect(marks()).toEqual([['0', '4']]);
+    await pressEscape();
+    search('missing');
+    expect(dialog()).toBeNull();
+    expect(trigger()).toBeNull();
+  });
+
+  it('remounts when a non-empty filter, sort, filter list, columns or row count changes', async () => {
+    const base: TableSelection = {
+      ...selection,
+      filtered: true,
+      search: 'East',
+    };
+    const content = (patch: Partial<TableSelection>) => (
+      <TableSelectionAction selection={{ ...base, ...patch }} />
+    );
+    await render(content({}));
+    await open();
+    for (const patch of [
+      { search: 'West' },
+      { search: 'West', sort: 'A asc' },
+      { search: 'West', sort: 'A asc', filters: ['A: X'] },
+      {
+        search: 'West',
+        sort: 'A asc',
+        filters: ['A: X'],
+        columns: [0, 1],
+      },
+      {
+        search: 'West',
+        sort: 'A asc',
+        filters: ['A: X'],
+        columns: [0, 1],
+        rowCount: 3,
+      },
+    ] satisfies Partial<TableSelection>[]) {
+      await render(content(patch));
+      expect(dialog()).toBeNull();
+      expect(trigger()).not.toBeNull();
+      await open();
+    }
+  });
+});

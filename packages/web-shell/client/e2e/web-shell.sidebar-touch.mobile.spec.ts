@@ -273,7 +273,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const wsActions = sidebar.locator('[data-workspace-actions]').first();
   await expect(wsActions).toBeVisible();
   const wsNewSession = wsActions.getByRole('button', {
-    name: 'New session',
+    name: 'New session: touch-sidebar-workspace',
     exact: true,
   });
   await expect(wsNewSession).toBeVisible();

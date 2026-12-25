@@ -494,6 +494,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/working-fold-messages.ts',
+      './client/components/sidebar/working-fold-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/background-status-messages.ts',
       './client/components/background-status-messages.transcript-stub.ts',
     ],
@@ -520,6 +524,18 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/typography/font-scale-messages.ts',
       './client/typography/font-scale-messages.transcript-stub.ts',
+    ],
+    [
+      './client/chat-noise-mode/chat-noise-mode-messages.ts',
+      './client/chat-noise-mode/chat-noise-mode-messages.transcript-stub.ts',
+    ],
+    [
+      './client/chat-noise-mode/use-chat-noise-mode-filter.ts',
+      './client/chat-noise-mode/use-chat-noise-mode-filter.transcript-stub.ts',
+    ],
+    [
+      './client/components/HistoryScrollSnapshot.tsx',
+      './client/components/HistoryScrollSnapshot.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/workspace-hooks-messages.ts',
@@ -612,6 +628,22 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/tasks/task-observability-messages.ts',
       './client/components/tasks/task-observability-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/workflow/goal-stages-messages.ts',
+      './client/components/workflow/goal-stages-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/team-messages.ts',
+      './client/components/team/team-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/team/TeamOpenActions.tsx',
+      './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/new-session-policy-messages.ts',
+      './client/components/new-session-policy-messages.transcript-stub.ts',
     ],
     [
       './client/components/tasks/ShellTaskDetail.tsx',

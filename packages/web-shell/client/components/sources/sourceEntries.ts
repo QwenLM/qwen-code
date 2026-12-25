@@ -23,6 +23,7 @@ export function sourceTitle(entry: WebShellSource): string {
 export function sourceLocation(entry: WebShellSource): string {
   if (entry.type === 'attachment') return entry.attachment.attachmentId;
   const locator = entry.source.locator;
+  if (locator.type === 'session') return locator.sessionId;
   return locator.type === 'url'
     ? locator.url
     : locator.type === 'workspace_file'

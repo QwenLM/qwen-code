@@ -44,6 +44,12 @@ export default defineConfig({
       testIgnore: ['**/visuals/**', '**/*.mobile.spec.ts'],
     },
     {
+      name: 'webkit',
+      grep: /@smoke/,
+      use: { ...devices['Desktop Safari'] },
+      testMatch: '**/managed-tool-content.shadow.spec.ts',
+    },
+    {
       name: 'mobile-webkit',
       grep: /@smoke/,
       use: { ...devices['iPhone 13'] },

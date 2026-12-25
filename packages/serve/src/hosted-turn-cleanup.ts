@@ -108,12 +108,12 @@ export async function oweHostedTurnCleanup(
     broker.runtimeSessionId,
   );
   const existing = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
+    .eventOutline(session.authority.committedSequence)
+    .filter((event) => event.kind === 'hosted.cleanup')
     .findLast(
       (event) =>
-        event.kind === 'hosted.cleanup' &&
-        (event.payload['cleanupId'] === cleanupId ||
-          event.payload['cleanupId'] === originalId),
+        event.payload['cleanupId'] === cleanupId ||
+        event.payload['cleanupId'] === originalId,
     );
   if (existing) {
     if (existing.payload['state'] !== 'owed')
@@ -162,11 +162,10 @@ export async function confirmReplacedHostedTurnOwner(
     broker.runtimeSessionId,
   );
   const existing = session.authority
-    .eventsInSequenceRange(1, session.authority.committedSequence)
-    .findLast(
-      (event) =>
-        event.kind === 'hosted.cleanup' &&
-        [originalId, cleanupId].includes(event.payload['cleanupId'] as string),
+    .eventOutline(session.authority.committedSequence)
+    .filter((event) => event.kind === 'hosted.cleanup')
+    .findLast((event) =>
+      [originalId, cleanupId].includes(event.payload['cleanupId'] as string),
     );
   if (existing?.payload['state'] !== 'owed') return false;
   const descriptor = await readDescriptor(
@@ -231,8 +230,7 @@ async function readDescriptor(
 
 export function hasHostedCleanupDebt(session: ManagedSession): boolean {
   const states = new Map<string, unknown>();
-  for (const event of session.authority.eventsInSequenceRange(
-    1,
+  for (const event of session.authority.eventOutline(
     session.authority.committedSequence,
   ))
     if (event.kind === 'hosted.cleanup')
@@ -248,7 +246,7 @@ export async function hasHostedCleanupDebtExcluding(
   const snapshotSequence = authority.committedSequence;
   const latest = new Map(
     authority
-      .eventsInSequenceRange(1, snapshotSequence)
+      .eventOutline(snapshotSequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );
@@ -368,7 +366,7 @@ export async function backgroundSuspensionCertificate(
   if (held === 0) return false;
   const latest = new Map(
     authority
-      .eventsInSequenceRange(1, sequence)
+      .eventOutline(sequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );
@@ -390,7 +388,7 @@ export async function hasBlockingHostedCleanupDebt(
   const sequence = session.authority.committedSequence;
   const latest = new Map(
     session.authority
-      .eventsInSequenceRange(1, sequence)
+      .eventOutline(sequence)
       .filter((event) => event.kind === 'hosted.cleanup')
       .map((event) => [event.payload['cleanupId'], event]),
   );
@@ -420,11 +418,13 @@ export async function reconcileHostedTurnCleanup(
   drain = false,
   excludedPromptId?: string,
 ): Promise<HostedCleanupResult> {
-  const events = session.authority.eventsInSequenceRange(
-    1,
+  const events = session.authority.eventOutline(
     session.authority.committedSequence,
   );
-  const latest = new Map<string, (typeof events)[number]>();
+  const latest = new Map<
+    string,
+    (typeof events)[number] & { kind: 'hosted.cleanup' }
+  >();
   const states = new Map<string, 'owed' | 'confirmed'>();
   const held = new Map<string, HostedCleanupHold>();
   for (const event of events)

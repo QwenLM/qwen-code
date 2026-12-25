@@ -3533,6 +3533,21 @@ describe('loadCliConfig', () => {
     );
   });
 
+  it('keeps Goal Stages disabled by default and propagates opt-in', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig({}, argv);
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({ goalStagesEnabled: false }),
+    );
+
+    await loadCliConfig({ experimental: { goalStages: true } }, argv);
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({ goalStagesEnabled: true }),
+    );
+  });
+
   it('propagates the model availability tracking opt-in and opt-out', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -6957,6 +6972,7 @@ describe('loadCliConfig with includeDirectories', () => {
       experimental: {
         cron: true,
         sessionWorkflow: true,
+        goalStages: true,
         artifact: true,
       },
       omni: { enabled: true },
@@ -6990,6 +7006,7 @@ describe('loadCliConfig with includeDirectories', () => {
         overrideExtensions: [],
         workflowsEnabled: false,
         sessionWorkflowEnabled: false,
+        goalStagesEnabled: false,
         fileCheckpointingEnabled: false,
         cronEnabled: false,
         artifactEnabled: false,
