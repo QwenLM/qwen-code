@@ -5,7 +5,7 @@
  */
 
 import type React from 'react';
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from 'ink-testing-library';
 import { Text } from 'ink';
@@ -16,7 +16,10 @@ import {
   type UIActions,
 } from '../contexts/UIActionsContext.js';
 import { AppContext } from '../contexts/AppContext.js';
-import { OverflowProvider } from '../contexts/OverflowContext.js';
+import {
+  OverflowProvider,
+  useOverflowActions,
+} from '../contexts/OverflowContext.js';
 import { ThoughtExpandedProvider } from '../contexts/ThoughtExpandedContext.js';
 import { ToolCallStatus, StreamingState } from '../types.js';
 import { ToolDetailsExpandedProvider } from '../contexts/ToolDetailsExpandedContext.js';
@@ -378,10 +381,24 @@ vi.mock('./ShowMoreLines.js', async () => {
   const { useOverflowState } = await vi.importActual<
     typeof import('../contexts/OverflowContext.js')
   >('../contexts/OverflowContext.js');
+  const { useUIState } = await vi.importActual<
+    typeof import('../contexts/UIStateContext.js')
+  >('../contexts/UIStateContext.js');
+  const useShowMoreLines = (constrainHeight: boolean) => {
+    const overflow = useOverflowState();
+    const { streamingState } = useUIState();
+    return Boolean(
+      overflow?.overflowingIds.size &&
+        constrainHeight &&
+        (streamingState === StreamingState.Idle ||
+          streamingState === StreamingState.WaitingForConfirmation),
+    );
+  };
   return {
-    useShowMoreLines: (constrained: boolean) => constrained,
-    ShowMoreLines: () => {
+    useShowMoreLines,
+    ShowMoreLines: ({ constrainHeight }: { constrainHeight: boolean }) => {
       const overflow = useOverflowState();
+      if (!useShowMoreLines(constrainHeight)) return null;
       // Non-overlapping markers so a `toContain('SHOW_MORE')` substring
       // assertion can't accidentally match the disconnected case.
       return (
@@ -567,18 +584,20 @@ const createUIActions = (): UIActions =>
     refreshStatic: vi.fn(),
   }) as unknown as UIActions;
 
+const mainContentTree = (uiState: UIState) => (
+  <AppContext.Provider value={{ version: '1.2.3', startupWarnings: [] }}>
+    <UIActionsContext.Provider value={createUIActions()}>
+      <UIStateContext.Provider value={uiState}>
+        <OverflowProvider>
+          <MainContent />
+        </OverflowProvider>
+      </UIStateContext.Provider>
+    </UIActionsContext.Provider>
+  </AppContext.Provider>
+);
+
 const renderMainContent = (uiState: UIState) =>
-  render(
-    <AppContext.Provider value={{ version: '1.2.3', startupWarnings: [] }}>
-      <UIActionsContext.Provider value={createUIActions()}>
-        <UIStateContext.Provider value={uiState}>
-          <OverflowProvider>
-            <MainContent />
-          </OverflowProvider>
-        </UIStateContext.Provider>
-      </UIActionsContext.Provider>
-    </AppContext.Provider>,
-  );
+  render(mainContentTree(uiState));
 
 describe('<MainContent />', () => {
   it.each([false, true])(
@@ -1644,17 +1663,39 @@ describe('<MainContent />', () => {
       ).toBe(false);
     });
 
-    it('keeps ShowMoreLines reachable in VP mode (regression of OverflowProvider misplacement)', () => {
+    it('keeps the full viewport height when no content overflows', () => {
       const { lastFrame } = renderMainContent(
         createUIState({
           useTerminalBuffer: true,
           constrainHeight: true,
           availableTerminalHeight: 8,
-          // Build pending content tall enough that ShowMoreLines would announce
-          // hidden lines if it sees the overflow context. We don't assert the
-          // hidden-line count here (depends on OverflowContext internals); the
-          // smoke check is that <ShowMoreLines> mounts at all, which the
-          // previous OverflowProvider-misplacement bug suppressed.
+          streamingState: StreamingState.Idle,
+        }),
+      );
+
+      expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+        containerHeight: 8,
+        renderWindowHeight: 8,
+      });
+      expect(lastFrame()).not.toContain('SHOW_MORE');
+    });
+
+    it('reserves the hint row only when the viewport can fit it', async () => {
+      function ReportOverflow() {
+        const overflowActions = useOverflowActions();
+        useEffect(() => {
+          overflowActions?.addOverflowingId('viewport-test');
+        }, [overflowActions]);
+        return null;
+      }
+
+      scrollableListPropsSpy.mockImplementation(() => <ReportOverflow />);
+      const viewportState = (availableTerminalHeight: number) =>
+        createUIState({
+          useTerminalBuffer: true,
+          constrainHeight: true,
+          availableTerminalHeight,
+          streamingState: StreamingState.Idle,
           pendingHistoryItems: [
             {
               type: 'gemini',
@@ -1663,17 +1704,41 @@ describe('<MainContent />', () => {
               ),
             },
           ],
-        }),
-      );
+        });
 
-      // SHOW_MORE = live overflow context; OVERFLOW_DISCONNECTED = mounted
-      // but the OverflowProvider does not wrap it (the previous bug).
-      expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-        containerHeight: 7,
-        renderWindowHeight: 8,
-      });
-      expect(lastFrame()).toContain('SHOW_MORE');
-      expect(lastFrame()).not.toContain('OVERFLOW_DISCONNECTED');
+      try {
+        const { lastFrame, rerender } = renderMainContent(viewportState(8));
+
+        await vi.waitFor(() => {
+          expect(lastFrame()).toContain('SHOW_MORE');
+        });
+        // SHOW_MORE = live overflow context; OVERFLOW_DISCONNECTED = mounted
+        // but the OverflowProvider does not wrap it (the previous bug).
+        expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+          containerHeight: 7,
+          renderWindowHeight: 8,
+        });
+        expect(lastFrame()).not.toContain('OVERFLOW_DISCONNECTED');
+
+        rerender(mainContentTree(viewportState(1)));
+        await act(async () => {});
+        expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+          containerHeight: 1,
+          renderWindowHeight: 1,
+        });
+        expect(lastFrame()).not.toContain('SHOW_MORE');
+
+        rerender(mainContentTree(viewportState(2)));
+        await vi.waitFor(() => {
+          expect(lastFrame()).toContain('SHOW_MORE');
+        });
+        expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
+          containerHeight: 1,
+          renderWindowHeight: 2,
+        });
+      } finally {
+        scrollableListPropsSpy.mockReset();
+      }
     });
 
     it('threads source-copy index offsets into renderItem for static history', () => {
