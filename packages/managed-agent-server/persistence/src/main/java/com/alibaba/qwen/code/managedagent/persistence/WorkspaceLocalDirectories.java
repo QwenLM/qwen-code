@@ -59,10 +59,13 @@ final class WorkspaceLocalDirectories {
                 root = ancestor.getParent();
             }
         }
-        if (root == null || root.getParent() == null || !Files.isWritable(root)) {
+        if (root == null || root.getParent() == null) {
             throw invalid();
         }
         if (isPublic(root, true)) {
+            if (!Files.isWritable(root)) {
+                throw invalid();
+            }
             return root;
         }
         if (inWorktree || !Files.isWritable(project)) {
