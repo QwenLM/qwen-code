@@ -150,21 +150,34 @@ const INERT_WORKSPACE_ROOT_DOCS = new Set([
 // cannot reliably prove complete test coverage (e.g., readdirSync loaders).
 const GENERIC_ASSET_BASENAMES = new Set([
   'skill.md',
+  'qwen.md',
+  'claude.md',
+  'gemini.md',
   'index.json',
   'schema.json',
   'config.json',
   'settings.json',
   'manifest.json',
   'package.json',
+  'tsconfig.json',
+  'vitest.config.ts',
+  'vitest.config.js',
+  'vitest.config.mts',
+  'vitest.config.mjs',
   'en.json',
   'zh.json',
   'zh-cn.json',
   'readme.md',
   'agents.md',
+  'index.html',
+  'styles.css',
+  'globals.css',
 ]);
 
+const DIR_ENUM_SKIP_PARENTS = new Set(['.', 'src', 'client', 'test', 'tests']);
+
 const RUNTIME_ASSET_SCAN_CALL_RE =
-  /\b(?:readFileSync|readFile|createReadStream|existsSync|statSync|accessSync|openSync|loadFile|join|resolve|URL)\b/;
+  /\b(?:readFileSync|readFile|createReadStream|existsSync|statSync|accessSync|openSync|loadFile)\b|\bnew\s+URL\s*\(/;
 
 const DIR_ENUM_CALL_RE = /\b(?:readdirSync|readdir|opendir|globSync|glob)\b/;
 
@@ -506,16 +519,38 @@ function findMatchingToken(tokens, startIdx, openVal, closeVal) {
 function skipOptionalTypeArgs(tokens, idx) {
   if (idx >= tokens.length) return idx;
   if (tokens[idx].type !== 'PUNCT' || tokens[idx].value !== '<') return idx;
-  let depth = 0;
+  let angleDepth = 0;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
   for (let k = idx; k < tokens.length; k += 1) {
     const tok = tokens[k];
-    if (tok.type === 'PUNCT' && tok.value === '<') {
-      depth += 1;
-    } else if (tok.type === 'PUNCT' && tok.value === '>') {
-      depth -= 1;
-      if (depth === 0) return k + 1;
-    } else if (tok.type === 'PUNCT' && tok.value === ';') {
-      return idx;
+    if (tok.type !== 'PUNCT') continue;
+    const v = tok.value;
+    if (v === '{') {
+      braceDepth += 1;
+    } else if (v === '}') {
+      if (braceDepth === 0) return idx;
+      braceDepth -= 1;
+    } else if (v === '(') {
+      parenDepth += 1;
+    } else if (v === ')') {
+      if (parenDepth === 0) return idx;
+      parenDepth -= 1;
+    } else if (v === '[') {
+      bracketDepth += 1;
+    } else if (v === ']') {
+      if (bracketDepth === 0) return idx;
+      bracketDepth -= 1;
+    } else if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      if (v === '<') {
+        angleDepth += 1;
+      } else if (v === '>') {
+        angleDepth -= 1;
+        if (angleDepth === 0) return k + 1;
+      } else if (v === ';') {
+        return idx;
+      }
     }
   }
   return idx;
@@ -1605,8 +1640,8 @@ function isWorkspaceSharedConfigPath(filePath, wsDir) {
   const sub = filePath.slice(wsDir.length + 1);
   if (!sub) return true;
   if (sub === 'package.json' || sub.endsWith('/package.json')) return true;
-  if (/^tsconfig(\.[^/]+)?\.json$/.test(sub)) return true;
-  if (/^vite(\.[^/]+)?\.config\.[cm]?[jt]s$/.test(sub)) return true;
+  if (/(^|\/)tsconfig(\.[^/]+)?\.json$/.test(sub)) return true;
+  if (/(^|\/)vite(\.[^/]+)?\.config\.[cm]?[jt]s$/.test(sub)) return true;
   if (wsDir === 'packages/web-shell') {
     if (
       /^(pierre-build|theme-build|exceljs-build|static-compression-build)\.[cm]?[jt]s$/.test(
@@ -1624,8 +1659,8 @@ function isWorkspaceTestRunnerConfigPath(filePath, wsDir, graph) {
   if (graph.setupFileOwner.get(filePath) === wsDir) return true;
   if (isWorkspaceSetupFile(filePath, wsDir)) return true;
   const sub = filePath.slice(wsDir.length + 1);
-  if (/^vitest(\.[^/]+)?\.config\.[cm]?[jt]s$/.test(sub)) return true;
-  if (/^playwright(\.[^/]+)?\.config\.[cm]?[jt]s$/.test(sub)) return true;
+  if (/(^|\/)vitest(\.[^/]+)?\.config\.[cm]?[jt]s$/.test(sub)) return true;
+  if (/(^|\/)playwright(\.[^/]+)?\.config\.[cm]?[jt]s$/.test(sub)) return true;
   return false;
 }
 
@@ -1656,33 +1691,54 @@ function scanAssetContentReferences(assetPath, ownerWs, graph) {
     return { mappedFiles: [], generic: true, dirEnumerated: false };
   }
 
-  const parentDirName = basename(posix.dirname(assetPath));
+  const assetDir = posix.dirname(assetPath);
+  const parentDirName = basename(assetDir);
   const wsRel =
     ownerWs && assetPath.startsWith(`${ownerWs}/`)
       ? assetPath.slice(ownerWs.length + 1)
       : assetPath;
-  const parentAndBase =
-    parentDirName && parentDirName !== '.' ? `${parentDirName}/${base}` : base;
+  const wsNamedRel = ownerWs ? `${basename(ownerWs)}/${wsRel}` : assetPath;
+  const hasSpecificParentDir =
+    Boolean(parentDirName) &&
+    !DIR_ENUM_SKIP_PARENTS.has(parentDirName.toLowerCase());
+  const parentAndBase = hasSpecificParentDir
+    ? `${parentDirName}/${base}`
+    : null;
 
   const mappedFiles = [];
   let dirEnumerated = false;
 
-  const candidates = [assetPath, wsRel, parentAndBase, base];
-  const candidateRegexes = candidates.map(
-    (cand) =>
-      new RegExp(
-        `['"\`](?:[^'"\`\\n]*\\/)?${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[?#][^'"\`\\n]*)?['"\`]`,
-      ),
-  );
-  const dirLiteralRe =
-    parentDirName &&
-    parentDirName !== '.' &&
-    parentDirName !== 'src' &&
-    parentDirName !== 'client'
-      ? new RegExp(
-          `['"\`](?:[^'"\`\\n]*\\/)?${parentDirName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`,
-        )
-      : null;
+  const toLiteralRegex = (cand) =>
+    new RegExp(
+      `['"\`](?:[^'"\`\\n]*\\/)?${cand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[?#][^'"\`\\n]*)?['"\`]`,
+    );
+
+  // Within the owning workspace: require parentDir/base, wsRel, or assetPath
+  // (bare `base` is only accepted from files in the exact same directory).
+  const sameWsQualified = [assetPath, wsNamedRel, wsRel];
+  if (parentAndBase) sameWsQualified.push(parentAndBase);
+  const sameWsRegexes = [...new Set(sameWsQualified)].map(toLiteralRegex);
+  const sameDirBaseRegex = toLiteralRegex(base);
+
+  // Across workspaces: require workspace-qualified path (`packages/<ws>/...`
+  // or `<ws>/...`) so an unrelated same-named file in another workspace cannot
+  // suppress fail-closed for `ownerWs`. For external paths (`ownerWs === null`),
+  // also allow the tail under `contracts/` or `parentDir/base`.
+  const crossWsQualified = [assetPath, wsNamedRel];
+  if (!ownerWs) {
+    const contractsIdx = assetPath.indexOf('contracts/');
+    if (contractsIdx !== -1) {
+      crossWsQualified.push(assetPath.slice(contractsIdx));
+    }
+    if (parentAndBase) crossWsQualified.push(parentAndBase);
+  }
+  const crossWsRegexes = [...new Set(crossWsQualified)].map(toLiteralRegex);
+
+  const dirLiteralRe = hasSpecificParentDir
+    ? new RegExp(
+        `['"\`](?:[^'"\`\\n]*\\/)?${parentDirName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"\`]`,
+      )
+    : null;
 
   const targetWorkspaces = ownerWs ? new Set([ownerWs]) : null;
   if (targetWorkspaces && ownerWs) {
@@ -1706,11 +1762,11 @@ function scanAssetContentReferences(assetPath, ownerWs, graph) {
       continue;
     }
 
-    // Check if the owning workspace enumerates the asset's parent directory.
+    // Check if the owning workspace (or any indexed workspace for external
+    // contracts) enumerates the asset's parent directory via readdir/glob.
     if (
       dirLiteralRe &&
-      ownerWs &&
-      codeOwner === ownerWs &&
+      (!ownerWs || codeOwner === ownerWs) &&
       source.includes(parentDirName) &&
       DIR_ENUM_CALL_RE.test(source) &&
       dirLiteralRe.test(source)
@@ -1722,8 +1778,16 @@ function scanAssetContentReferences(assetPath, ownerWs, graph) {
     if (!source.includes(base)) continue;
     if (!RUNTIME_ASSET_SCAN_CALL_RE.test(source)) continue;
 
-    // Require the asset name to appear inside a quoted/template path literal.
-    if (candidateRegexes.some((re) => re.test(source))) {
+    let matched = false;
+    if (ownerWs && codeOwner === ownerWs) {
+      const sameDir = posix.dirname(codeFile) === assetDir;
+      matched =
+        sameWsRegexes.some((re) => re.test(source)) ||
+        (sameDir && sameDirBaseRegex.test(source));
+    } else {
+      matched = crossWsRegexes.some((re) => re.test(source));
+    }
+    if (matched) {
       mappedFiles.push(codeFile);
     }
   }
@@ -2047,7 +2111,7 @@ export function selectAffectedTests(
     if (filePath.startsWith('packages/managed-agent-server/contracts/')) {
       if (scanAssetReferences) {
         const scan = scanAssetContentReferences(filePath, null, graph);
-        if (!scan.generic && scan.mappedFiles.length > 0) {
+        if (!scan.generic && !scan.dirEnumerated && scan.mappedFiles.length > 0) {
           reverseTraverse(scan.mappedFiles, filePath);
           continue;
         }

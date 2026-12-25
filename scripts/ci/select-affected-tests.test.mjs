@@ -189,6 +189,8 @@ describe('parseValueImports', () => {
       vi.mock('./vitest-mock.js', () => ({}));
       vi.doMock('./vitest-domock.js', () => ({}));
       const actual = await vi.importActual<typeof import('./vitest-actual-type.js')>('./vitest-actual.js');
+      const objActual = await vi.importActual<{ foo: () => void; bar: string }>('./vitest-actual-obj-type.js');
+      const nestedActual = await vi.importActual<Record<string, { fn: () => Promise<number>; ok: boolean }>>('./vitest-actual-nested-type.js');
       vi.mock(import('./vitest-mock-import.js'));
       const cssUrl = new URL('./styles.module.css', import.meta.url);
     `;
@@ -218,6 +220,8 @@ describe('parseValueImports', () => {
       './vitest-mock.js',
       './vitest-domock.js',
       './vitest-actual.js',
+      './vitest-actual-obj-type.js',
+      './vitest-actual-nested-type.js',
       './vitest-mock-import.js',
       './styles.module.css',
     ]) {
@@ -501,6 +505,103 @@ describe('selectAffectedTests', () => {
         );
         assert.equal(readmeRes.mode, 'scoped');
         assert.equal(readmeRes.stats.selectedTests, 0);
+      },
+    );
+  });
+
+  it('fails closed on nested workspace tsconfig/vitest configs', () => {
+    withFixture(
+      createBaseMonorepo({
+        'packages/acp-protocol/package.json': {
+          name: '@qwen-code/acp-protocol',
+          exports: { './*': './dist/*' },
+        },
+        'packages/acp-protocol/conformance/tsconfig.json': '{}',
+        'packages/acp-protocol/conformance/vitest.config.ts':
+          'export default {};\n',
+        'packages/acp-protocol/conformance/basic.test.ts':
+          'export const ok = true;\n',
+        'packages/serve/src/tsconfig-mention.test.ts':
+          "import { readFileSync } from 'node:fs';\nvoid readFileSync('tsconfig.json');\n",
+      }),
+      (root) => {
+        const nestedTsconfig = selectAffectedTests(
+          ['packages/acp-protocol/conformance/tsconfig.json'],
+          root,
+        );
+        assert.equal(
+          nestedTsconfig.workspaces['packages/acp-protocol'].mode,
+          'full-workspace',
+        );
+        assert.equal(
+          nestedTsconfig.workspaces['packages/acp-protocol'].selectedCount,
+          1,
+        );
+        assert.equal(nestedTsconfig.workspaces['packages/serve'].selectedCount, 0);
+
+        const nestedVitest = selectAffectedTests(
+          ['packages/acp-protocol/conformance/vitest.config.ts'],
+          root,
+        );
+        assert.equal(
+          nestedVitest.workspaces['packages/acp-protocol'].mode,
+          'full-workspace',
+        );
+      },
+    );
+  });
+
+  it('prevents fail-open in scanAssetContentReferences on generic names, Array.join/Promise.resolve, cross-workspace basenames, and contracts readdirSync', () => {
+    withFixture(
+      createBaseMonorepo({
+        'packages/cli/src/examples/starter/QWEN.md': '# Starter\n',
+        'packages/cli/src/examples/starter/custom-note.md': '# Note\n',
+        'packages/cli/src/false-reader.test.ts': [
+          "const label = ['a', 'b'].join(',');",
+          "const p = Promise.resolve('starter/custom-note.md');",
+          "const q = Promise.resolve('QWEN.md');",
+          'void label; void p; void q;',
+          '',
+        ].join('\n'),
+        'packages/serve/src/other-note-reader.test.ts': [
+          "import { readFileSync } from 'node:fs';",
+          "void readFileSync('starter/custom-note.md', 'utf8');",
+          '',
+        ].join('\n'),
+        'packages/managed-agent-server/contracts/openapi/events.json':
+          '{"v":1}\n',
+        'packages/serve/src/contracts-loader.test.ts': [
+          "import { readdirSync, readFileSync } from 'node:fs';",
+          "void readdirSync('openapi');",
+          "void readFileSync('openapi/events.json', 'utf8');",
+          '',
+        ].join('\n'),
+      }),
+      (root) => {
+        // Generic QWEN.md must fail closed for owning workspace
+        const qwenMd = selectAffectedTests(
+          ['packages/cli/src/examples/starter/QWEN.md'],
+          root,
+        );
+        assert.equal(qwenMd.workspaces['packages/cli'].mode, 'full-workspace');
+
+        // Array.join/Promise.resolve in cli and an unrelated reader in serve must
+        // NOT suppress fail-closed for packages/cli's unmapped custom-note.md
+        const customNote = selectAffectedTests(
+          ['packages/cli/src/examples/starter/custom-note.md'],
+          root,
+        );
+        assert.equal(
+          customNote.workspaces['packages/cli'].mode,
+          'full-workspace',
+        );
+
+        // Directory-enumerated managed-agent-server contract must fail closed globally
+        const contractRes = selectAffectedTests(
+          ['packages/managed-agent-server/contracts/openapi/events.json'],
+          root,
+        );
+        assert.equal(contractRes.mode, 'full');
       },
     );
   });

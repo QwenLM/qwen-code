@@ -179,12 +179,12 @@ Key empirical observations:
 - **Pure-Node verification** (no `node_modules` required):
   - `node --check scripts/ci/select-affected-tests.mjs`
   - `node --check scripts/ci/select-affected-tests.test.mjs`
-  - `node --test scripts/ci/select-affected-tests.test.mjs` (15 tests covering value imports, `import type` stripping, mixed `{ type A, B }`, re-export chains, `vi.mock`/`vi.importActual`, `@qwen-code/qwen-code-core/*` subpaths, `@/` aliases, direct test edits, shared helper edits, deleted test/source handling, `vitest.config.ts`/setup/transitive-setup/`__mocks__` fail-closed, unmapped `.json`/`.md` and `readdirSync` fail-closed, content-referenced asset selection, `packages/core` direct/transitive SCC fail-closed, `--max-ratio` fallback, empty/malformed/truncated fail-closed, and CLI `--files`/stdin/`--base` modes).
+  - `node --test scripts/ci/select-affected-tests.test.mjs` (17 tests covering value imports, `import type` stripping, mixed `{ type A, B }`, re-export chains, `vi.mock`/`vi.importActual` including object/nested generic type arguments, `@qwen-code/qwen-code-core/*` subpaths, `@/` aliases, direct test edits, shared helper edits, deleted test/source handling, root and nested `vitest.config.ts`/`tsconfig.json`/setup/transitive-setup/`__mocks__` fail-closed, unmapped `.json`/`.md` (`SKILL.md`, `QWEN.md`), cross-workspace basename non-suppression, `readdirSync` (including `contracts/`) fail-closed, content-referenced asset selection, `packages/core` direct/transitive SCC fail-closed, `--max-ratio` fallback, empty/malformed/truncated fail-closed, and CLI `--files`/stdin/`--base` modes).
 - **Acceptance criteria**:
   - Zero external dependencies (Node 22 built-ins only).
   - Deterministic JSON output matching the documented schema.
   - Zero modifications to existing files in this standalone PR.
-  - All 15 pure-Node tests pass (`15/15`, ~750 ms).
+  - All 17 pure-Node tests pass (`17/17`, ~960 ms).
 
 ## Follow-Up Integration Roadmap
 

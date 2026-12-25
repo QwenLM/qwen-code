@@ -179,12 +179,12 @@ echo '[{"status":"modified","filename":"packages/serve/src/hosted-hook-session.t
 - **纯 Node 离线验证**（无需 `node_modules`）：
   - `node --check scripts/ci/select-affected-tests.mjs`
   - `node --check scripts/ci/select-affected-tests.test.mjs`
-  - `node --test scripts/ci/select-affected-tests.test.mjs`（共 15 项测试，覆盖值导入、`import type` 剥离、混合 `{ type A, B }`、再导出链、`vi.mock`/`vi.importActual`、`@qwen-code/qwen-code-core/*` 子路径、`@/` 别名、直接修改测试文件、共享测试辅助模块、删除测试/源码文件、`vitest.config.ts`/Setup/传递 Setup/`__mocks__` 故障闭环、未映射 `.json`/`.md` 与 `readdirSync` 故障闭环、显式内容引用资源筛选、`packages/core` 直接与传递 SCC 故障闭环、`--max-ratio` 回退、空/非法/截断输入故障闭环，以及 `--files`/stdin/`--base` CLI 端到端行为）。
+  - `node --test scripts/ci/select-affected-tests.test.mjs`（共 17 项测试，覆盖值导入、`import type` 剥离、混合 `{ type A, B }`、再导出链、`vi.mock`/`vi.importActual` 含对象与嵌套泛型类型参数、`@qwen-code/qwen-code-core/*` 子路径、`@/` 别名、直接修改测试文件、共享测试辅助模块、删除测试/源码文件、根级与嵌套 `vitest.config.ts`/`tsconfig.json`/Setup/传递 Setup/`__mocks__` 故障闭环、未映射 `.json`/`.md`（`SKILL.md`、`QWEN.md`）、跨工作区裸文件名不误压制、`readdirSync`（含 `contracts/`）故障闭环、显式内容引用资源筛选、`packages/core` 直接与传递 SCC 故障闭环、`--max-ratio` 回退、空/非法/截断输入故障闭环，以及 `--files`/stdin/`--base` CLI 端到端行为）。
 - **验收标准**：
   - 零外部依赖（仅使用 Node 22 内置模块）。
   - 输出与契约一致的确定性 JSON。
   - 本独立 PR 不修改任何已有仓库文件。
-  - 全部 15 项纯 Node 单元测试通过（`15/15`，约 750 ms）。
+  - 全部 17 项纯 Node 单元测试通过（`17/17`，约 960 ms）。
 
 ## 后续接入路线图
 
