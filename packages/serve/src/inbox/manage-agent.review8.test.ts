@@ -98,6 +98,124 @@ describe('createInboxManageAgent - eighth review regressions', () => {
     ]);
   });
 
+  it('preserves the only private-session playbook during edits and mining', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    const settings = h.state.settings;
+    settings.session = {
+      ...settings.session,
+      strategy: 'new_per_case',
+      allowCreate: true,
+      useWorktree: false,
+    };
+    const policy = makePolicy({
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      allowedActions: ['create_session', 'dispatch_playbook'],
+      allowedPlaybooks: ['diagnose_pr_readonly', 'maintain_pr'],
+    });
+    settings.policies = [policy];
+    const dropDiagnosis = { ...policy, allowedPlaybooks: ['maintain_pr'] };
+    await expect(
+      h.propose({
+        kind: 'proposal',
+        operation: 'upsert_policy',
+        summary: 'Drop diagnosis',
+        payload: { policy: dropDiagnosis },
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    for (let i = 0; i < 4; i++) {
+      appendEpisode(h, `rejected-${i}`, {
+        sessionOwnership: 'agent_private',
+        policyIds: [policy.id],
+        proposedAction: 'dispatch_playbook',
+        proposedPlaybook: 'diagnose_pr_readonly',
+        humanAction: 'reject',
+        outcome: 'readonly_diagnosis_ready',
+      });
+    }
+    const [proposal] = (
+      await h.proposalService.mine({ workspaceIds: ['ws-a'] })
+    ).created;
+    expect(proposal?.draftPolicy?.allowedPlaybooks).toContain(
+      'diagnose_pr_readonly',
+    );
+    expect(() =>
+      h.proposalService.decide(proposal!.id, {
+        settingsRevision: h.state.revision,
+        choice: 'accept',
+        expectedReplayId: proposal!.replaySummary.id,
+        editedPolicy: dropDiagnosis,
+      }),
+    ).toThrow(/not effective/);
+  });
+
+  it.each(['worktree', 'model override'])(
+    'checks diagnosis settings on creation and rollback with %s',
+    async (limit) => {
+      const h = createApplyHarness();
+      h.episodeStore.clear('ws-a');
+      const settings = h.state.settings;
+      const policy = makePolicy({
+        eventKinds: ['pr_attention'],
+        prSignals: ['failingCi'],
+        instructions: '',
+        allowedActions: ['dispatch_playbook'],
+        allowedPlaybooks: ['diagnose_pr_readonly'],
+      });
+      settings.policies = [];
+      const restrict = () => {
+        const live = h.state.settings;
+        live.session = { ...live.session, useWorktree: limit === 'worktree' };
+        if (limit === 'model override')
+          live.executionModelServiceId = 'model-1';
+        h.state.revision++;
+      };
+      restrict();
+      await expect(
+        h.propose({
+          kind: 'proposal',
+          operation: 'upsert_policy',
+          summary: 'Only diagnose',
+          payload: { policy },
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      settings.policies = [policy];
+      settings.session.useWorktree = false;
+      delete settings.executionModelServiceId;
+      for (let i = 0; i < 4; i++) {
+        appendEpisode(h, `defer-${i}`, {
+          sessionOwnership: 'agent_private',
+          policyIds: [policy.id],
+          humanAction: 'defer',
+        });
+      }
+      const [proposal] = (
+        await h.proposalService.mine({ workspaceIds: ['ws-a'] })
+      ).created;
+      expect(proposal?.kind).toBe('update_policy');
+      const payload = { proposalId: proposal!.id };
+      h.apply(
+        await h.propose({
+          kind: 'proposal',
+          operation: 'apply_proposal',
+          summary: 'Add defer',
+          payload,
+        }),
+      );
+      restrict();
+      await expect(
+        h.propose({
+          kind: 'proposal',
+          operation: 'rollback_policy',
+          summary: 'Restore diagnosis only',
+          payload,
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(h.state.settings.policies[0]?.allowedActions).toContain('defer');
+    },
+  );
+
   it('keeps preview and confirmation aligned for archive-only edits', async () => {
     const setup = () => {
       const h = createApplyHarness();

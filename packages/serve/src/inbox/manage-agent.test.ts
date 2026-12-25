@@ -549,6 +549,10 @@ describe('createInboxManageAgent - manage phase', () => {
 
   it('only allows registered read-only dispatch and rejects empty dispatch', async () => {
     const h = createHarness();
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      useWorktree: false,
+    };
     for (const allowedPlaybooks of [[], ['diagnose_pr_readonly']]) {
       h.setReply({
         kind: 'proposal',

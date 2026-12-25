@@ -245,6 +245,10 @@ describe('registerInboxAgentManageRoutes', () => {
     onTestFinished,
   }) => {
     const h = await startServer(onTestFinished);
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      useWorktree: false,
+    };
     const learning = createInboxLearningClient(
       new DaemonClient({ baseUrl: h.baseUrl, token: 'primary-secret' }),
     );

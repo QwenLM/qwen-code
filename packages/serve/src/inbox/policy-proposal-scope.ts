@@ -189,10 +189,14 @@ function broadensAccess(
   );
 }
 
-// pr_ready_to_merge is otherwise always-human, but the archive_review path
-// (verified agent-created session + all-green) auto-executes archive_session /
-// complete_case on it. Removing a ready guard from the policy intersection can
-// therefore unlock that execution, which the escalation gate must catch.
+// Only verified archive reviews can plan actions for pr_ready_to_merge.
+const READY_REVIEW_ACTIONS = [
+  'archive_session',
+  'complete_case',
+  'defer',
+  'escalate_human',
+];
+
 function readyArchiveBroadens(
   before: EffectiveAccess,
   after: EffectiveAccess,
@@ -200,16 +204,12 @@ function readyArchiveBroadens(
 ): boolean {
   if (settings.session.archive !== 'on_completion') return false;
   if (after.conflicted || after.mode <= modeRank('off')) return false;
-  const archiveAvailable =
-    after.actions.has('archive_session') || after.actions.has('complete_case');
-  if (!archiveAvailable) return false;
-  return (
-    (after.actions.has('archive_session') &&
-      !before.actions.has('archive_session')) ||
-    (after.actions.has('complete_case') &&
-      !before.actions.has('complete_case')) ||
-    after.mode > before.mode ||
-    (before.conflicted && !after.conflicted)
+  return READY_REVIEW_ACTIONS.some(
+    (action) =>
+      after.actions.has(action) &&
+      (before.conflicted ||
+        after.mode > before.mode ||
+        !before.actions.has(action)),
   );
 }
 
@@ -628,6 +628,7 @@ type SessionContext =
   | 'passive'
   | 'create'
   | 'reuse'
+  | 'readonly'
   | 'resume';
 
 function accessContexts(
@@ -638,6 +639,15 @@ function accessContexts(
 ): Set<SessionContext> {
   const contexts = new Set<SessionContext>();
   if (item.conflicted || item.mode <= modeRank('off')) return contexts;
+  if (scope.eventKind === 'pr_ready_to_merge') {
+    if (settings.session.archive !== 'on_completion') return contexts;
+    for (const action of READY_REVIEW_ACTIONS) {
+      if (!item.actions.has(action)) continue;
+      if (action !== 'archive_session') contexts.add('general');
+      contexts.add('archive');
+    }
+    return contexts;
+  }
   if (!refreshActionable(scope)) {
     for (const action of item.actions) {
       if (
@@ -686,6 +696,7 @@ function accessContexts(
       case 'escalate_human':
         contexts.add('create');
         contexts.add('reuse');
+        contexts.add('readonly');
         contexts.add('resume');
         break;
       case 'create_session':
@@ -693,6 +704,9 @@ function accessContexts(
         break;
       case 'dispatch_playbook':
         contexts.add('reuse');
+        // Restricted private sessions cannot substitute a maintenance playbook.
+        if (item.playbooks.has(INBOX_REPLAY_READONLY_PLAYBOOK_ID))
+          contexts.add('readonly');
         break;
       default:
         break;

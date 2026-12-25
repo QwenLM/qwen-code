@@ -595,6 +595,14 @@ export function assertDraftPolicyNoEscalation(
   const retainedActions = new Set(retained?.allowedActions ?? []);
   const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
   const draftInactive = !d.enabled || d.mode === 'off';
+  deny(
+    requireDefaultRuntime &&
+      !draftInactive &&
+      d.allowedActions.includes('dispatch_playbook') &&
+      d.allowedPlaybooks.includes(INBOX_REPLAY_READONLY_PLAYBOOK_ID) &&
+      (cur.session.useWorktree || cur.executionModelServiceId !== undefined),
+    'Read-only diagnosis is unavailable with the current session settings',
+  );
   for (const a of d.allowedActions) {
     const settingsDependent = a === 'create_session' || a === 'archive_session';
     const createStrategyAllowed =

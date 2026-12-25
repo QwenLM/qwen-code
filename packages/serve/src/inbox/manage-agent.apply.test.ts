@@ -22,6 +22,10 @@ afterEach(cleanupApplyHarnessDirs);
 describe('createInboxManageAgent - apply phase', () => {
   it('applies all 7 operations (including editedPolicy guard) via CAS settings, experienceStore, and proposalService', async () => {
     const h = createApplyHarness();
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      useWorktree: false,
+    };
 
     // 1. patch_mode
     const pMode = await h.propose({

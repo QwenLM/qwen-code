@@ -375,7 +375,7 @@ it('blocks disabling a ready guard that unlocks archive_review execution', () =>
   // Mode upgrade: a ready observe guard blocking automatic archive execution.
   const observeGuard = ready({
     id: 'p_observe',
-    allowedActions: ['defer', 'archive_session'],
+    allowedActions: auto.allowedActions,
     mode: 'observe',
   });
   expect(
@@ -386,6 +386,38 @@ it('blocks disabling a ready guard that unlocks archive_review execution', () =>
       true,
     ),
   ).toBe(true);
+  const archiveOnly = ready({ allowedActions: ['archive_session'] });
+  for (const action of ['defer', 'escalate_human'] as const) {
+    const other = ready({
+      id: 'other',
+      allowedActions: ['archive_session', action],
+    });
+    const overlap = { ...cur, policies: [archiveOnly, other] };
+    expect(hasDisableEscalation(overlap, 'ws', archiveOnly, true)).toBe(true);
+    expect(
+      hasEffectiveAccessEscalation(
+        'tighten_policy',
+        overlap,
+        'ws',
+        archiveOnly,
+        { ...archiveOnly, enabled: false },
+        true,
+      ),
+    ).toBe(true);
+  }
+  const active = ready({
+    allowedActions: ['complete_case', 'archive_session'],
+  });
+  const canTighten = (draft: InboxAgentPolicy) =>
+    candidatePolicyActionsAreEffective(
+      'tighten_policy',
+      { ...cur, policies: [active] },
+      'ws',
+      draft,
+      active,
+    );
+  expect(canTighten(archiveOnly)).toBe(false);
+  expect(canTighten(ready({ allowedActions: ['complete_case'] }))).toBe(true);
   // Conflict resolution: a conflicting ready guard blocking archive execution.
   const conflictGuard = ready({
     id: 'p_conflict',
