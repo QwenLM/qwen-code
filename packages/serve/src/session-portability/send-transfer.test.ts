@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import {
+  appendFile,
   lstat,
   mkdir,
   mkdtemp,
@@ -57,6 +58,7 @@ import {
   history,
   workspace,
 } from '../__tests__/portable-session-fixture.js';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
 import {
   createDaemonLinkGrant,
   createDaemonLinkGrantAuthenticator,
@@ -74,6 +76,7 @@ import { operationsDir } from './import-session.js';
 import { readBundle } from './input.js';
 import { moveRecoveryBundlePath } from './move-cleanup.js';
 import { registerTransferReceiver } from './receive-transfer.js';
+import { registerPortableSessionRoutes } from './routes.js';
 import {
   getTransferStatus,
   sendTransfer,
@@ -125,6 +128,7 @@ async function setup(
     | 'after-commit'
     | 'replace-storage'
     | 'replace-link'
+    | 'remove-link'
     | 'failed-receipt'
     | 'partial-receipt',
 ) {
@@ -172,8 +176,9 @@ async function setup(
   });
   app.post(url + '/check', async (_req, _res, next) => {
     traffic.checks++;
-    if (disconnect === 'replace-link') {
+    if (disconnect === 'remove-link' || disconnect === 'replace-link')
       await removeDaemonLink(sessionTransferLinksPath(), linkName);
+    if (disconnect === 'replace-link') {
       await addDaemonLink(sessionTransferLinksPath(), {
         name: linkName,
         url: 'http://127.0.0.1:' + port,
@@ -508,6 +513,17 @@ describe('session transfer sender', () => {
     expect(traffic.uploads).toBe(0);
   });
 
+  it('still waits when a previously confirmed copy loses its configured link', async () => {
+    const { input, send, queryAfterRestart, checkSource, traffic } =
+      await setup();
+    expect((await send()).status).toBe('confirmed');
+    await removeDaemonLink(sessionTransferLinksPath(), input.linkName);
+    expect((await queryAfterRestart()).status).toBe('awaiting_confirmation');
+    expect((await send()).status).toBe('awaiting_confirmation');
+    await checkSource();
+    expect(traffic.uploads).toBe(1);
+  });
+
   it('stops confirming after the destination file is edited', async () => {
     const { send, queryAfterRestart, destination, checkSource } = await setup();
     expect((await send()).status).toBe('confirmed');
@@ -520,7 +536,11 @@ describe('session transfer sender', () => {
 
 async function setupMove(
   includeArtifacts: boolean,
-  disconnect?: 'after-commit' | 'before-upload' | 'replace-storage',
+  disconnect?:
+    | 'after-commit'
+    | 'before-upload'
+    | 'replace-storage'
+    | 'remove-link',
 ) {
   const fixture = await setup(includeArtifacts, disconnect);
   const { deps, input } = fixture;
@@ -560,6 +580,84 @@ async function setupMove(
 }
 
 describe('cross-daemon moves', () => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])(
+    'moves a live idle session after flushing (includeArtifacts=%s, replyQueued=%s)',
+    async (includeArtifacts, replyQueued) => {
+      const { move, source, transcript, targetHistory, destination, traffic } =
+        await setupMove(includeArtifacts);
+      const summary = {
+        sessionId,
+        workspaceCwd: source.workspaceCwd,
+        createdAt: '2026-12-21T01:00:00.000Z',
+        clientCount: 1,
+        activeWorkState: 'idle' as const,
+        hasActivePrompt: false,
+        pendingPromptCount: 0,
+        hasRunningBackgroundTasks: false,
+      };
+      let live = true;
+      vi.spyOn(source.bridge, 'getSessionSummary').mockImplementation((id) => {
+        if (!live || id !== sessionId) throw new SessionNotFoundError(id);
+        return summary;
+      });
+      vi.spyOn(source.bridge, 'closeSession').mockImplementation(async () => {
+        live = false;
+      });
+      const event = JSON.parse(
+        registeredHistory(source.workspaceCwd).trimEnd().split('\n').at(-1)!,
+      );
+      source.bridge.getCommittedSessionArtifacts = async () => [
+        event.systemPayload.changes[0].artifact,
+      ];
+      let queuedHistory = '';
+      if (replyQueued) {
+        const [user, ...pending] = registeredHistory(source.workspaceCwd).split(
+          '\n',
+        );
+        await writeFile(transcript, user + '\n');
+        queuedHistory = pending.join('\n');
+      }
+      const resultText = 'Result queued by the completed turn';
+      const flush = vi.fn(async () => {
+        await appendFile(
+          transcript,
+          queuedHistory +
+            JSON.stringify({
+              type: 'system',
+              subtype: 'turn_result',
+              sessionId,
+              uuid: 'turn-result',
+              parentUuid: 'assistant',
+              cwd: source.workspaceCwd,
+              timestamp: summary.createdAt,
+              version: 'test',
+              systemPayload: {
+                promptId: sessionId + '########1',
+                state: 'completed',
+                stopReason: 'end_turn',
+                endedAt: Date.parse(summary.createdAt),
+                resultText,
+              },
+            }) +
+            '\n',
+        );
+      });
+      source.bridge.flushSessionTranscript = flush;
+
+      expect((await move().expect(200)).body.status).toBe('completed');
+      expect(flush).toHaveBeenCalledExactlyOnceWith(sessionId);
+      expect(traffic.uploads).toBe(1);
+      expect(await readFile(targetHistory, 'utf8')).toContain(resultText);
+      expect(existsSync(transcript)).toBe(false);
+      expect(existsSync(destination)).toBe(includeArtifacts);
+    },
+  );
+
   it('refuses to move to a legacy receiver before uploading but can still copy', async () => {
     const {
       move,
@@ -961,33 +1059,49 @@ describe('cross-daemon moves', () => {
     },
   );
 
+  async function savedMove(
+    phase: 'staged' | 'committed',
+    parkTranscript = true,
+  ) {
+    const fixture = await setupMove(false, 'after-commit');
+    const { move, status, transcript, recoveryFile } = fixture;
+    const original = await readFile(transcript);
+    expect((await move().expect(200)).body.status).toBe(
+      'awaiting_confirmation',
+    );
+    expect((await status().expect(200)).body.status).toBe('cleanup_pending');
+
+    const base = path.basename(recoveryFile, '.recovery.zip');
+    const journal = path.join(path.dirname(recoveryFile), base + '.json');
+    const parked = path.join(
+      path.dirname(transcript),
+      '.transfer-' + base + '.jsonl',
+    );
+    const saved: TransferRecord = JSON.parse(await readFile(journal, 'utf8'));
+    const info = await lstat(transcript, { bigint: true });
+    saved.move!.phase = phase;
+    saved.move!.recoveryIdentity = [info.dev, info.ino, info.birthtimeNs].join(
+      ':',
+    );
+    if (parkTranscript) await rename(transcript, parked);
+    else if (phase === 'committed') await rm(transcript);
+    await writeFile(journal, JSON.stringify(saved));
+    return { ...fixture, original, journal, parked };
+  }
+
   it.each(['before the retry', 'during the retry'] as const)(
     'restores the parked source if the receiver changes %s after a committed move',
     async (when) => {
-      const { move, status, transcript, recoveryFile, targetHistory, traffic } =
-        await setupMove(false, 'after-commit');
-      const original = await readFile(transcript);
-      expect((await move().expect(200)).body.status).toBe(
-        'awaiting_confirmation',
-      );
-      expect((await status().expect(200)).body.status).toBe('cleanup_pending');
-
-      const base = path.basename(recoveryFile, '.recovery.zip');
-      const journal = path.join(path.dirname(recoveryFile), base + '.json');
-      const parked = path.join(
-        path.dirname(transcript),
-        '.transfer-' + base + '.jsonl',
-      );
-      const saved: TransferRecord = JSON.parse(await readFile(journal, 'utf8'));
-      const info = await lstat(transcript, { bigint: true });
-      saved.move!.phase = 'committed';
-      saved.move!.recoveryIdentity = [
-        info.dev,
-        info.ino,
-        info.birthtimeNs,
-      ].join(':');
-      await rename(transcript, parked);
-      await writeFile(journal, JSON.stringify(saved));
+      const {
+        move,
+        status,
+        transcript,
+        original,
+        journal,
+        parked,
+        targetHistory,
+        traffic,
+      } = await savedMove('committed');
       await writeFile(targetHistory, 'changed destination');
 
       const firstConfirmation = vi.spyOn(transferClient, 'confirm');
@@ -1018,6 +1132,179 @@ describe('cross-daemon moves', () => {
       expect(traffic.uploads).toBe(1);
     },
   );
+
+  it.each([
+    ['removed', 'before', 'committed', true],
+    ['rotated', 'before', 'committed', true],
+    ['removed', 'during', 'committed', true],
+    ['rotated', 'during', 'committed', true],
+    ['removed', 'before', 'staged', true],
+    ['removed', 'before', 'staged', false],
+    ['removed', 'before', 'committed', false],
+  ] as const)(
+    'handles a link %s %s confirmation of a %s move (parked=%s)',
+    async (change, when, phase, hasParked) => {
+      const { input, move, status, transcript, original, parked, traffic } =
+        await savedMove(phase, hasParked);
+      const changeLink = async () => {
+        const { name, url } = transferClient.configuredLink(input.linkName);
+        expect(await removeDaemonLink(sessionTransferLinksPath(), name)).toBe(
+          true,
+        );
+        if (change === 'rotated')
+          await addDaemonLink(sessionTransferLinksPath(), {
+            name,
+            url,
+            secret: randomUUID(),
+          });
+      };
+      const confirm = transferClient.confirm;
+      const confirmations = vi.spyOn(transferClient, 'confirm');
+      try {
+        if (when === 'before') {
+          await changeLink();
+          expect((await status().expect(200)).body.status).toBe(
+            'target_changed',
+          );
+          if (hasParked) {
+            expect(existsSync(transcript)).toBe(false);
+            expect(await readFile(parked)).toEqual(original);
+          }
+          expect(confirmations).not.toHaveBeenCalled();
+        } else {
+          confirmations
+            .mockImplementationOnce(confirm)
+            .mockImplementationOnce(async (...args) => {
+              const receipt = await confirm(...args);
+              expect(receipt).toBe('confirmed');
+              await changeLink();
+              return receipt;
+            });
+        }
+        expect((await move().expect(200)).body.status).toBe('target_changed');
+        expect((await move().expect(200)).body.status).toBe('target_changed');
+        expect((await status().expect(200)).body.status).toBe('target_changed');
+      } finally {
+        confirmations.mockRestore();
+      }
+      if (hasParked || phase === 'staged')
+        expect(await readFile(transcript)).toEqual(original);
+      else expect(existsSync(transcript)).toBe(false);
+      expect(existsSync(parked)).toBe(false);
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it('returns 404 for a new move to an unknown link', async () => {
+    const { move, checkSource, traffic } = await setupMove(false);
+    expect((await move({ linkName: 'missing' }).expect(404)).body.code).toBe(
+      'unknown_target',
+    );
+    await checkSource();
+    expect(traffic).toEqual({ uploads: 0, checks: 0 });
+  });
+
+  it('stops before uploading when a move link is removed during preflight', async () => {
+    const { move, checkSource, traffic } = await setupMove(
+      false,
+      'remove-link',
+    );
+    expect((await move().expect(409)).body.code).toBe('target_changed');
+    await checkSource();
+    expect(traffic).toEqual({ uploads: 0, checks: 1 });
+  });
+
+  it.each(['title', 'bookmark'] as const)(
+    'restores a committed transcript while preserving a changed %s',
+    async (kind) => {
+      const { move, transcript, original, parked, traffic } =
+        await savedMove('committed');
+      const sidecar =
+        kind === 'title'
+          ? sessionTitleSidecarPath(path.dirname(transcript), sessionId)
+          : sessionBookmarksSidecarPathForTranscript(transcript);
+      if (kind === 'title')
+        writeSessionTitleSidecar(sidecar, 'New name', 'manual');
+      else addSessionBookmark(sidecar, sessionId + '########1');
+      const changed = await readFile(sidecar);
+
+      for (let retry = 0; retry < 2; retry++) {
+        expect((await move().expect(200)).body.status).toBe('source_changed');
+        expect(await readFile(transcript)).toEqual(original);
+        expect(await readFile(sidecar)).toEqual(changed);
+        expect(existsSync(parked)).toBe(false);
+      }
+      expect(traffic.uploads).toBe(1);
+    },
+  );
+
+  it('restores a committed transcript previously marked source_changed', async () => {
+    const { move, status, transcript, original, journal, parked, traffic } =
+      await savedMove('committed');
+    const saved: TransferRecord = JSON.parse(await readFile(journal, 'utf8'));
+    await writeFile(
+      journal,
+      JSON.stringify({ ...saved, status: 'source_changed' }),
+    );
+
+    expect((await status().expect(200)).body.status).toBe('source_changed');
+    expect(existsSync(transcript)).toBe(false);
+    expect(await readFile(parked)).toEqual(original);
+
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    expect(await readFile(transcript)).toEqual(original);
+    expect(existsSync(parked)).toBe(false);
+    expect(traffic.uploads).toBe(1);
+  });
+
+  it('retries recovery after a same-ID replacement is removed', async () => {
+    const {
+      app,
+      base,
+      strict,
+      deps,
+      input,
+      source,
+      move,
+      transcript,
+      original,
+      parked,
+      traffic,
+    } = await savedMove('committed');
+    registerPortableSessionRoutes(app, deps, strict);
+    const replacement = 'Newly imported session';
+    const response = await request(app)
+      .post(base + '/session-imports')
+      .set('Idempotency-Key', randomUUID())
+      .field(
+        'options',
+        JSON.stringify({
+          workspaceGeneration: input.sourceGeneration,
+          idPolicy: 'preserve',
+          includeArtifacts: false,
+        }),
+      )
+      .attach(
+        'file',
+        Buffer.from(history(sessionId, source.workspaceCwd, replacement)),
+        sessionId + '.jsonl',
+      )
+      .expect(200);
+    expect(response.body).toMatchObject({ status: 'succeeded', sessionId });
+    const imported = await readFile(transcript, 'utf8');
+    expect(imported).toContain(replacement);
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    expect(await readFile(transcript, 'utf8')).toBe(imported);
+    expect(await readFile(parked)).toEqual(original);
+
+    const service = createWorkspaceRuntimeSessionService(source);
+    expect(await service.removeSession(sessionId)).toBe(true);
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    expect(await readFile(transcript)).toEqual(original);
+    expect(existsSync(parked)).toBe(false);
+    expect((await move().expect(200)).body.status).toBe('source_changed');
+    expect(traffic.uploads).toBe(1);
+  });
 
   it('restores a parked transcript when restart recovery appears during confirmation', async () => {
     const { move, source, transcript, traffic } = await setupMove(false);

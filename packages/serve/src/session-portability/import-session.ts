@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import {
   link,
@@ -428,6 +429,7 @@ async function publish(
   jsonl: string,
   stage: string,
   lease: SessionWriterLease,
+  assertRollbackCurrent: () => void,
   bookmarks?: readonly PersistedSessionBookmark[],
 ) {
   const { runtime } = ctx;
@@ -475,10 +477,29 @@ async function publish(
     await lease.assertOwnedAndUnchanged();
     ctx.assertCurrent();
     if (stagedBookmarks) {
+      check(
+        !lstatSync(file, { throwIfNoEntry: false }),
+        'session_conflict',
+        'The session or file is already in use.',
+        409,
+      );
       await link(stagedBookmarks, bookmarkFile);
       ctx.assertCurrent();
     }
-    await link(temp, file);
+    try {
+      await link(temp, file);
+    } catch (error) {
+      const candidate = record.candidate;
+      if (
+        (error as NodeJS.ErrnoException).code === 'EEXIST' &&
+        candidate?.bookmark
+      ) {
+        assertRollbackCurrent();
+        lease.assertCleanupOwned();
+        rollbackPublishedBookmarks(file, candidate.bookmark, candidate);
+      }
+      throw error;
+    }
     try {
       await verifyImport(ctx, record);
     } catch (error) {
@@ -716,6 +737,7 @@ export async function importSession(
                 jsonl,
                 stage,
                 lease,
+                ctx.assertCurrent,
                 bundle.manifest?.bookmarks,
               );
               record.state.status = 'succeeded';

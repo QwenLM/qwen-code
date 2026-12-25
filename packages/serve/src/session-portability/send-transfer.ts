@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, lstatSync } from 'node:fs';
 import { link, open, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -30,12 +30,13 @@ import {
 import {
   assertIndependent,
   assertMovable,
+  assertMoveLinkVersion,
   finishMove,
   linkVersion,
   moveRecoveryBundlePath,
   type MoveSource,
 } from './move-cleanup.js';
-import { fileVersion } from './export-files.js';
+import { fileVersion, fileVersionFromStat } from './export-files.js';
 import { fileDigest, operationKey, withStaging } from './input.js';
 import { portableContext, type PortabilityDeps } from './routes.js';
 import {
@@ -94,16 +95,17 @@ async function prepare(
     createWorkspaceRuntimeSessionService(runtime).getSessionTranscriptPath(
       sessionId,
     );
-  const version = move && fileVersion(transcript);
+  const original = move
+    ? lstatSync(transcript, { bigint: true, throwIfNoEntry: false })
+    : undefined;
   const directory = move && directoryIdentity(runtime);
   if (move) {
     check(
-      version && directory,
+      fileVersionFromStat(original) && directory,
       'source_changed',
       'Could not verify source storage.',
       409,
     );
-    await assertMovable(ctx, sessionId, transcript);
   }
   const {
     stream,
@@ -112,6 +114,7 @@ async function prepare(
     sourceVersion,
     bookmarkVersion,
     titleVersion,
+    transcriptStat,
     assertUnchanged,
   } = await prepareSessionBundle(
     ctx,
@@ -119,6 +122,7 @@ async function prepare(
     includeArtifacts ? stage : undefined,
     new Date(exportedAt),
     move,
+    move ? () => assertMovable(ctx, sessionId, transcript) : undefined,
   );
   await pipeline(
     stream,
@@ -129,8 +133,13 @@ async function prepare(
   await assertUnchanged();
   let source: MoveSource | undefined;
   if (move) {
+    const version = fileVersionFromStat(transcriptStat);
     check(
       directory &&
+        original &&
+        original.dev === transcriptStat.dev &&
+        original.ino === transcriptStat.ino &&
+        original.birthtimeNs === transcriptStat.birthtimeNs &&
         version &&
         directory === directoryIdentity(runtime) &&
         version === fileVersion(transcript) &&
@@ -206,12 +215,16 @@ async function query(
     return record;
   let status: Status | 'missing';
   try {
-    status =
-      record.move && record.move.link !== linkVersion(record.item.linkName)
-        ? 'target_changed'
-        : await confirm(record.item, record.move ? 'move' : 'copy');
+    const { item, move } = record;
+    if (move) assertMoveLinkVersion(item.linkName, move.link);
+    status = await confirm(item, move ? 'move' : 'copy');
+    if (move) assertMoveLinkVersion(item.linkName, move.link);
   } catch (error) {
-    if (error instanceof PortabilityError && error.code === 'target_changed')
+    if (
+      error instanceof PortabilityError &&
+      (error.code === 'target_changed' ||
+        (record.move && error.code === 'unknown_target'))
+    )
       status = 'target_changed';
     else return { ...record, status: 'awaiting_confirmation' as const };
   }
@@ -337,13 +350,7 @@ export async function sendTransfer(
         409,
       );
       item.targetIdentity = targetIdentity;
-      if (record.move)
-        check(
-          record.move.link === linkVersion(item.linkName),
-          'target_changed',
-          'Transfer link changed.',
-          409,
-        );
+      if (record.move) assertMoveLinkVersion(item.linkName, record.move.link);
       await recordOperation(journal, record);
       // The target can disappear while a successful receipt is in transit.
       if (record.move) await keepRecoveryBundle(file, journal, item.digest);

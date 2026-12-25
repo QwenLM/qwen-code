@@ -113,15 +113,20 @@ export interface BookmarkIdentity {
 export function rollbackPublishedBookmarks(
   transcript: string,
   expected: BookmarkIdentity,
+  unpublishedTranscript?: Pick<BookmarkIdentity, 'dev' | 'ino'>,
 ) {
   if (!bookmarksMatchVersion(transcript, expected.version)) return;
   const file = sessionBookmarksSidecarPathForTranscript(transcript);
   const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info?.isFile() || info.dev !== expected.dev || info.ino !== expected.ino)
+    return;
+  const current = lstatSync(transcript, { throwIfNoEntry: false });
   if (
-    info?.isFile() &&
-    info.dev === expected.dev &&
-    info.ino === expected.ino &&
-    !lstatSync(transcript, { throwIfNoEntry: false })
+    current &&
+    (!unpublishedTranscript ||
+      (current.dev === unpublishedTranscript.dev &&
+        current.ino === unpublishedTranscript.ino))
   )
-    unlinkSync(file);
+    return;
+  unlinkSync(file);
 }

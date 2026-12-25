@@ -5,11 +5,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
 import {
   link,
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   realpath,
   rm,
   writeFile,
@@ -105,7 +107,7 @@ async function setup(hasBookmark = true) {
   const operationId = randomUUID();
   const targetContext = { runtime: target, assertCurrent: () => {} };
   const deps = dependencies(target);
-  const send = () =>
+  const send = (linked = true) =>
     withStaging(root, async (stage) => {
       const file = path.join(stage, 'incoming');
       await writeFile(file, data);
@@ -115,7 +117,7 @@ async function setup(hasBookmark = true) {
         digest: sha(data),
         operationId,
         stage,
-        transfer,
+        ...(linked && { transfer }),
         options: {
           workspaceGeneration: target.generationGuard.id!,
           includeArtifacts: false,
@@ -217,6 +219,55 @@ it('preserves conflicting destination bookmarks and allows retry after removal',
   expect((await send()).state.status).toBe('succeeded');
   expect(readSessionBookmarksSidecar(targetBookmark)).toEqual([bookmark]);
 });
+
+it.each(['direct import', 'linked transfer'])(
+  'keeps an existing empty destination free of imported bookmarks on %s',
+  async (entryPoint) => {
+    const { send, targetBookmark, targetTranscript } = await setup();
+    const linked = entryPoint === 'linked transfer';
+    await mkdir(path.dirname(targetTranscript), { recursive: true });
+    await writeFile(targetTranscript, '');
+
+    await expect(send(linked)).rejects.toThrow();
+    expect(await readFile(targetTranscript, 'utf8')).toBe('');
+    await expect(lstat(targetBookmark)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await rm(targetTranscript);
+    expect((await send(linked)).state.status).toBe('succeeded');
+    expect(readSessionBookmarksSidecar(targetBookmark)).toEqual([bookmark]);
+  },
+);
+
+it.each(['direct import', 'linked transfer'])(
+  'rolls back the new bookmark when transcript publication loses a race on %s',
+  async (entryPoint) => {
+    const { send, targetBookmark, targetContext, targetTranscript } =
+      await setup();
+    const linked = entryPoint === 'linked transfer';
+    const otherHistory = history(
+      sessionId,
+      targetContext.runtime.workspaceCwd,
+      'Unrelated destination history',
+    );
+    let collided = false;
+    targetContext.assertCurrent = () => {
+      if (collided || !existsSync(targetBookmark)) return;
+      writeFileSync(targetTranscript, otherHistory, { flag: 'wx' });
+      collided = true;
+    };
+
+    await expect(send(linked)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(collided).toBe(true);
+    expect(await readFile(targetTranscript, 'utf8')).toBe(otherHistory);
+    await expect(lstat(targetBookmark)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await rm(targetTranscript);
+    expect((await send(linked)).state.status).toBe('succeeded');
+    expect(readSessionBookmarksSidecar(targetBookmark)).toEqual([bookmark]);
+  },
+);
 
 it('rolls back only its own published bookmark after an interrupted import', async () => {
   const {

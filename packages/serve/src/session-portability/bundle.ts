@@ -139,6 +139,7 @@ export async function prepareSessionBundle(
   stage?: string,
   transferTime?: Date,
   move = false,
+  assertMoveReady?: () => Promise<void>,
 ) {
   const { runtime, assertCurrent, policy } = ctx;
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -196,13 +197,15 @@ export async function prepareSessionBundle(
   const path = service.getSessionTranscriptPath(sessionId);
   const bookmarks = move ? readPortableBookmarks(path) : undefined;
   const title = move ? readMoveTitle(path) : undefined;
-  const before = await lstat(path);
+  const before = await lstat(path, { bigint: true });
   check(
-    before.isFile() && before.size <= bundleLimits.maxSessionHistoryBytes,
+    before.isFile() &&
+      before.size <= BigInt(bundleLimits.maxSessionHistoryBytes),
     'session_history_too_large',
     'Session history is too large.',
     413,
   );
+  await assertMoveReady?.();
   const text = new TextDecoder('utf-8', { fatal: true }).decode(
     await readFile(path),
   );
@@ -303,13 +306,14 @@ export async function prepareSessionBundle(
       if (current) assertIdle();
       else if (transferTime) await assertNoWriter();
     }
-    const after = await lstat(path);
+    const after = await lstat(path, { bigint: true });
     check(
       before.dev === after.dev &&
         before.ino === after.ino &&
+        before.birthtimeNs === after.birthtimeNs &&
         before.size === after.size &&
-        before.ctimeMs === after.ctimeMs &&
-        before.mtimeMs === after.mtimeMs,
+        before.ctimeNs === after.ctimeNs &&
+        before.mtimeNs === after.mtimeNs,
       'session_changed',
       'Session changed while exporting.',
       409,
@@ -363,6 +367,7 @@ export async function prepareSessionBundle(
     artifacts,
     origins: files.map((file) => file.origin),
     assertUnchanged,
+    transcriptStat: before,
     sourceVersion: transferTime ? sha(text) : undefined,
     bookmarkVersion: bookmarks?.version,
     titleVersion: title?.version,

@@ -24,10 +24,12 @@ import { isPortableArtifactPath } from './artifact-path.js';
 
 type History = ReturnType<typeof preparePortableSession>;
 export function fileVersion(file: string) {
-  return versionOf(lstatSync(file, { bigint: true, throwIfNoEntry: false }));
+  return fileVersionFromStat(
+    lstatSync(file, { bigint: true, throwIfNoEntry: false }),
+  );
 }
 
-function versionOf(stat?: BigIntStats) {
+export function fileVersionFromStat(stat?: BigIntStats) {
   if (!stat?.isFile() || !stat.ino || stat.birthtimeNs <= 0n) return undefined;
   return [
     stat.dev,
@@ -175,7 +177,7 @@ async function stageWorkspaceFile(
         artifactId: artifact.id,
         file: resolved,
         digest,
-        version: versionOf(before),
+        version: fileVersionFromStat(before),
         source: 'retained' as const,
         reason: 'ownership_unverified',
       },
@@ -239,7 +241,7 @@ async function stageFile(
     const file = await realpath(original).catch(() => undefined);
     if (!file) return 'missing';
     const version = await lstat(file, { bigint: true })
-      .then(versionOf)
+      .then(fileVersionFromStat)
       .catch(() => undefined);
     const directoryVersion = await lstat(path.dirname(file), { bigint: true })
       .then(snapshotDirectoryVersion)

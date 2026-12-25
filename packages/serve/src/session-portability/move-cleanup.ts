@@ -65,6 +65,32 @@ export function linkVersion(name: string) {
   return sha(JSON.stringify([url, createdAt, secret]));
 }
 
+export function assertMoveLinkVersion(name: string, expected: string) {
+  let current: string | undefined;
+  try {
+    current = linkVersion(name);
+  } catch (error) {
+    if (!(error instanceof PortabilityError && error.code === 'unknown_target'))
+      throw error;
+  }
+  check(
+    current !== undefined && current === expected,
+    'target_changed',
+    'Transfer link changed.',
+    409,
+  );
+}
+
+function moveConflictStatus(error: unknown) {
+  if (error instanceof SessionTranscriptChangedError) return 'source_changed';
+  if (error instanceof PortabilityError) {
+    if (error.code === 'source_changed') return 'source_changed';
+    if (error.code === 'target_changed' || error.code === 'unknown_target')
+      return 'target_changed';
+  }
+  return undefined;
+}
+
 function unchanged(same: unknown): asserts same {
   check(
     same,
@@ -224,12 +250,7 @@ export async function finishMove(
   };
   const assertAccess = () => {
     assertSourceWorkspace();
-    check(
-      linkVersion(linkName) === move.link,
-      'target_changed',
-      'Transfer link changed.',
-      409,
-    );
+    assertMoveLinkVersion(linkName, move.link);
   };
   const metadataUnchanged = (allowMissing = false) =>
     (moveTitleMatches(transcript, move.titleVersion) ||
@@ -565,7 +586,9 @@ export async function finishMove(
   try {
     if (
       move.phase === 'staged' ||
-      (record.status === 'target_changed' && hasParkedCommit())
+      ((record.status === 'target_changed' ||
+        record.status === 'source_changed') &&
+        hasParkedCommit())
     ) {
       await restoreOnRetry();
     }
@@ -586,31 +609,17 @@ export async function finishMove(
         ),
       );
     } catch (error) {
-      if (
-        error instanceof PortabilityError &&
-        error.code === 'target_changed' &&
-        hasParkedCommit()
-      ) {
-        record.status = 'target_changed';
-        await save();
-        await restoreOnRetry();
-        return record;
-      }
-      throw error;
+      const status = moveConflictStatus(error);
+      if (!status || !hasParkedCommit()) throw error;
+      record.status = status;
+      await save();
+      await restoreOnRetry();
     }
   } catch (error) {
     if (error instanceof SessionTransferPrBindingsError)
       rethrowPrBindingsError(error);
-    if (
-      error instanceof SessionTranscriptChangedError ||
-      (error instanceof PortabilityError && error.code === 'source_changed')
-    )
-      record.status = 'source_changed';
-    else if (
-      error instanceof PortabilityError &&
-      error.code === 'target_changed'
-    )
-      record.status = 'target_changed';
+    const status = moveConflictStatus(error);
+    if (status) record.status = status;
     else if (error instanceof PortabilityError && error.status >= 500)
       return { ...record, status: 'awaiting_confirmation' as const };
     else if (
