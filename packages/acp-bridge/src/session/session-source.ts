@@ -3,12 +3,11 @@ export interface SessionSourceMetadata {
   sourceId?: string;
 }
 
+export { DAEMON_OWNED_STANDALONE_CREATION_KEY } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 export { SESSION_SOURCE_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 export const SESSION_SOURCE_TYPE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 export const MAX_SESSION_SOURCE_ID_LENGTH = 256;
 export const STANDALONE_SESSION_SOURCE_TYPE = 'standalone';
-export const DAEMON_OWNED_STANDALONE_CREATION_KEY =
-  'daemonOwnedStandaloneCreation';
 
 export function isReservedStandaloneSessionSourceType(
   sourceType: unknown,

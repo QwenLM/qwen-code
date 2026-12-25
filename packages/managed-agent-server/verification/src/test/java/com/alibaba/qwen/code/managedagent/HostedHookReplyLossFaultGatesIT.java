@@ -167,10 +167,11 @@ class HostedHookReplyLossFaultGatesIT {
     }
 
     private void boot(String timeoutMs, String holdMs, String signalMode) throws Exception {
-        boot(timeoutMs, holdMs, signalMode, null);
+        boot(timeoutMs, holdMs, signalMode, null, "PreToolUse");
     }
 
-    private void boot(String timeoutMs, String holdMs, String signalMode, String httpUrl) throws Exception {
+    private void boot(String timeoutMs, String holdMs, String signalMode, String httpUrl, String eventName)
+            throws Exception {
         assertThat(System.getProperty("mysql.url")).as("Hook fault gates require disposable MySQL 8.4")
                 .startsWith("jdbc:mysql:");
         node = System.getProperty("node.executable");
@@ -199,7 +200,7 @@ class HostedHookReplyLossFaultGatesIT {
                         quote(node) + " " + quote(program.toString()) + " hook " + quote(evidence.toString())
                                 + " " + quote(holdMs) + " " + quote(signalMode), "timeout", Integer.parseInt(timeoutMs))
                 : Map.of("type", "http", "url", httpUrl, "timeout", Integer.parseInt(timeoutMs));
-        Map<String, Object> hook = new java.util.LinkedHashMap<>(Map.of("hookId", "pre", "eventName", "PreToolUse",
+        Map<String, Object> hook = new java.util.LinkedHashMap<>(Map.of("hookId", "pre", "eventName", eventName,
                 "sequential", false, "failClosed", true, "async", false, "config", config));
         hook.put("onceKey", null);
         json.writeValue(temporary.resolve("hooks.json").toFile(), Map.of("version", 1, "catalogs", List.of(
@@ -364,6 +365,35 @@ class HostedHookReplyLossFaultGatesIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    // Nothing but the coordinator's own recheck asks for the outcome here, and
+    // the Harness that reported the block stays the only one.
+    @Test
+    @Timeout(300)
+    void aTurnBlockedByALostHookStatusContinuesInTheSameHarnessOnMySql() throws Exception {
+        boot("60000", "1000", "hook-solo", null, "PostToolUse");
+        proxy.arm(HostedSessionRelayForwardingProxy.Rule.drop(
+                (method, path, body) -> path.contains("/control") && body.contains("\"kind\":\"hook-status\""),
+                "hook-status-reply"));
+        JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
+        String session = createSession(definition.path("id").asText(), "initial");
+        String turn = submit(session, "FG13_STATUS_LOSS");
+        waitFor(() -> assertThat(turnColumn(turn, "error_code")).isEqualTo("hosted_harness_recovery_blocked"));
+        assertThat(modelRequests).hasSize(1);
+
+        waitFor(() -> assertThat(turnColumn(turn, "status")).isEqualTo("COMPLETED"));
+
+        assertThat(turnColumn(turn, "error_code")).isNull();
+        assertThat(events("hook.call")).as("physical calls").hasSize(1);
+        assertThat(modelRequests).hasSize(2);
+        assertThat(harness.isAlive()).isTrue();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private String turnColumn(String turn, String column) {
+        return jdbc.queryForObject("SELECT " + column + " FROM ma_turn WHERE tenant_id = ? AND turn_id = ?",
+                String.class, tenant, turn);
+    }
+
     @Test
     @Timeout(300)
     void fg13aCatalogReplyLossRegistersThePinnedCatalogOnceOnMySql()
@@ -424,7 +454,7 @@ class HostedHookReplyLossFaultGatesIT {
     @Timeout(300)
     void fg13aHttpReplyLossStaysUnknownAndIsNeverResentOnMySql() throws Exception {
         String url = startHookEndpoint();
-        boot("60000", "1000", "hook-solo", url);
+        boot("60000", "1000", "hook-solo", url, "PreToolUse");
         JsonNode definition = api("POST", "/v1/agents", definition(), "definition", 202);
         String session = createSession(definition.path("id").asText(), "initial");
         submit(session, "FG13_HTTP_LOSS");
@@ -933,17 +963,7 @@ class HostedHookReplyLossFaultGatesIT {
     }
 
     private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private JsonNode api(String method, String path, Object body, String key, int... expected) throws Exception {

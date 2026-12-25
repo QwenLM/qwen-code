@@ -255,6 +255,13 @@ function hookExecutionResult(
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
+/**
+ * How long a Turn repeats a Hook control that the Broker refuses over a held
+ * claim. A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s,
+ * the next recovery may take four times as long, and the last attempt needs its
+ * own 30 s. The dispatch grant below outlives all of it.
+ */
+const HOOK_CLAIM_WAIT_MS = 180_000;
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -1997,24 +2004,32 @@ export class HostedHookSession {
             };
           }
           try {
-            response = await broker!.hookControl(operation, executionSignal);
+            response = await broker!.hookControl(
+              operation,
+              HOOK_CLAIM_WAIT_MS,
+              executionSignal,
+            );
           } catch (cause) {
-            if (executionSignal.aborted && isBrokerContention(cause))
+            const refused = isBrokerContention(cause);
+            if (refused && executionSignal.aborted)
               return cancelBeforeDispatch();
-            response = await this.lookup(record);
+            // The Worker cannot know a Hook that was refused to the last.
+            response = refused
+              ? { operationId: id, state: 'outcome_unknown' }
+              : await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
           }
         }
-      } else response = await this.lookup(record);
+      } else response = await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
       if (response.state === 'running') admit!();
       const deadline = Date.now() + 660_000;
       let cancelled = false;
       while (response.state === 'running' && Date.now() < deadline) {
         if (executionSignal.aborted && !cancelled) {
           cancelled = true;
-          response = await this.lookup(record, true);
+          response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
         }
         await delay(100);
-        response = await this.lookup(record);
+        response = await this.lookup(record, false, HOOK_CLAIM_WAIT_MS);
       }
       if (executionUnavailable(response)) {
         await this.commit('hook_execution', id, {
@@ -2173,6 +2188,7 @@ export class HostedHookSession {
   private async lookup(
     record: HookExecution,
     cancel = false,
+    budgetMs?: number,
   ): Promise<ManagedHookOperationView> {
     // Only a Prompt Hook has no Runtime. It ran inside the Harness that wrote
     // this record; once another one owns the Session, its result can never be
@@ -2205,7 +2221,7 @@ export class HostedHookSession {
     };
     try {
       try {
-        return await broker.hookControl(operation);
+        return await broker.hookControl(operation, budgetMs);
       } catch (cause) {
         if (
           !(cause instanceof HostedWorkspaceBrokerRejection) ||
@@ -2213,7 +2229,7 @@ export class HostedHookSession {
         )
           throw cause;
         broker = await this.executionBroker(record, true);
-        return await broker.hookControl(operation);
+        return await broker.hookControl(operation, budgetMs);
       }
     } catch {
       return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
