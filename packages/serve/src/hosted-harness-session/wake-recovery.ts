@@ -49,6 +49,7 @@ import {
   type HostedWorkspaceBrokerOptions,
   HostedWorkspaceBrokerRejection,
 } from '../hosted-workspace-broker.js';
+import { sessionReloadStableOwnerIds } from './runtime-ownership.js';
 import type { HostedSession } from './session-state.js';
 
 /**
@@ -437,7 +438,7 @@ export async function settleCrashedWakeTurnAftermath(params: {
             }
           } catch (cause) {
             // A decline is deterministic evidence read from the journal
-            // (a shell under a hooks/MCP definition, a mismatched own
+            // (a shell whose owner the Broker cannot name, a mismatched own
             // runtime route): retrying never changes it. Settle the
             // cancelled tool results and proceed to the consume anyway —
             // otherwise this Session wedges in an endless retry where a
@@ -506,7 +507,11 @@ export async function settleCrashedWakeTurnAftermath(params: {
                 throw cause;
               }
             }
-            await broker.release();
+            // The Hooks or MCP servers of this load use a stable owner again.
+            if (
+              !sessionReloadStableOwnerIds(session).has(broker.runtimeSessionId)
+            )
+              await broker.release();
           } catch (cause) {
             // A wake turn that started a background run leaves that Runtime
             // held by design, so the routine release refuses

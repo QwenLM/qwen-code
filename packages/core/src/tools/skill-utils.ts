@@ -6,17 +6,16 @@
 
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
+import {
+  MCP_SERVER_COMMAND_NAME,
+  type McpServerUnavailableReason,
+} from '../config/mcp-server-config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import {
   skillRestrictionNames,
   type SkillConfig,
   type SkillLevel,
 } from '../skills/types.js';
-import {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-} from '../skills/turn-skill-snapshot.js';
 import type { ToolRegistry } from './tool-registry.js';
 import { registerSkillHooks } from '../hooks/registerSkillHooks.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
@@ -70,11 +69,10 @@ export function skillModelInvocationBlock(
   config: Config,
   skillManager: SkillManager,
   skill: SkillConfig,
-  liveOnly?: boolean,
 ): 'disabled' | 'inactive' | 'hidden' | undefined {
-  if (!config.isSkillEnabled(getSkillSource(skill))) return 'disabled';
+  if (!config.isSkillEnabled(skill)) return 'disabled';
   if (skill.disableModelInvocation) return 'hidden';
-  if (!skillManager.isSkillActive(skill, liveOnly)) return 'inactive';
+  if (!skillManager.isSkillActive(skill)) return 'inactive';
   return undefined;
 }
 
@@ -102,6 +100,140 @@ export function buildSkillLlmContent(
     );
   }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
+}
+
+/**
+ * Per-reason guidance for a dependency that is configured but currently
+ * unusable, phrased to join into one sentence when several reasons apply.
+ */
+const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
+  excluded: 'remove them from mcp.excluded',
+  not_allowed: 'add them to mcp.allowed (or pass --allowed-mcp-server-names)',
+  pending_approval: 'approve them via /mcp',
+  removed: 're-add them to your MCP configuration',
+};
+
+/**
+ * Warning text for a skill's declared `mcp:` dependencies that are not
+ * usable yet, or '' when every dependency is registered and admitted.
+ * Shared by the Skill tool activation and the two user-invoked activation
+ * paths (slash command, bundled skill) so all three warn identically
+ * (#17323 F3).
+ *
+ * Classification order matters: `getMcpServerUnavailableReason` is the
+ * canonical admission classifier (excluded / not_allowed /
+ * pending_approval / removed), while `getMcpServers()` deliberately KEEPS
+ * excluded servers — the UI layer is expected to consult
+ * `isMcpServerDisabled()` — so a membership check against it alone reports
+ * an excluded dependency as usable (#17323 F1). Only names with no
+ * unavailable reason AND no registration are "not configured" (#17323 F2:
+ * an allow-list-blocked server must not be told to edit settings.json).
+ * A name that is configured but absent from what this session loaded is
+ * "not loaded": sandboxed and managed sessions load no MCP servers and
+ * safe mode loads only the caller's own, so `getMcpServers()` is empty or
+ * partial there while the configuration still lists the name.
+ * A name the session's map keeps that `isMcpServerDisabled()` reports is
+ * one the user switched off in its extension's settings: discovery skips
+ * it and no admission gate names it (#17323 R19-1).
+ * Two more facts of discovery are applied here as they are there. The
+ * server `mcp.serverCommand` starts is connected under a fixed name that
+ * neither Config list carries. And no server at all is connected in a
+ * workspace that is not trusted, so a configured name is reported as not
+ * connected there, ahead of any admission reason. And a dependency the
+ * admission classifier does not know, the server `mcp.serverCommand`
+ * starts, is classified the way discovery treats it: `mcp.excluded` names
+ * it as excluded (#17323).
+ */
+export function buildMcpDependencyWarning(
+  config: Config,
+  skill: SkillConfig,
+): string {
+  if (!skill.mcpServers || skill.mcpServers.length === 0) return '';
+  const usable = new Set(Object.keys(config.getMcpServers?.() ?? {}));
+  const configuredByUser = new Set(config.getMcpServerNames?.() ?? []);
+  const configured = new Set(configuredByUser);
+  const serverCommand = config.getMcpServerCommand?.();
+  if (serverCommand) {
+    usable.add(MCP_SERVER_COMMAND_NAME);
+    configured.add(MCP_SERVER_COMMAND_NAME);
+  }
+  // That server is in no Config list, so the admission classifier knows
+  // nothing of it. Discovery still honours `mcp.excluded` for it, so the
+  // reason is read the way discovery reads it.
+  const implicitServerReason = (
+    name: string,
+  ): McpServerUnavailableReason | undefined =>
+    !!serverCommand &&
+    name === MCP_SERVER_COMMAND_NAME &&
+    !configuredByUser.has(name) &&
+    config.isMcpServerDisabled?.(name)
+      ? 'excluded'
+      : undefined;
+  const untrustedWorkspace = config.isTrustedFolder?.() === false;
+  const missing: string[] = [];
+  const notLoaded: string[] = [];
+  const notConnected: string[] = [];
+  const disabled: string[] = [];
+  const unusable: Array<{ name: string; reason: McpServerUnavailableReason }> =
+    [];
+  for (const name of skill.mcpServers) {
+    if (untrustedWorkspace && configured.has(name)) {
+      notConnected.push(name);
+      continue;
+    }
+    const reason =
+      config.getMcpServerUnavailableReason?.(name) ??
+      implicitServerReason(name);
+    if (reason) {
+      unusable.push({ name, reason });
+    } else if (!usable.has(name)) {
+      (configured.has(name) ? notLoaded : missing).push(name);
+    } else if (config.isMcpServerDisabled?.(name)) {
+      disabled.push(name);
+    }
+  }
+  let warning = '';
+  if (missing.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are not configured: ` +
+      `${missing.join(', ')}. Add them to settings.json ` +
+      `"mcpServers" (or the equivalent managed config) and restart, or ` +
+      `skill tool calls that need them will fail.`;
+  }
+  if (notConnected.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not connected in this session: ${notConnected.join(', ')}. No ` +
+      `MCP server is connected in a workspace that is not trusted — trust ` +
+      `the workspace and restart; until then, skill tool calls that need ` +
+      `them will fail.`;
+  }
+  if (notLoaded.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not loaded in this session: ${notLoaded.join(', ')}. They are ` +
+      `already in your MCP configuration — sandboxed and managed sessions ` +
+      `load no MCP servers, and safe mode loads only the servers passed ` +
+      `with --mcp-config — so skill tool calls that need them will fail.`;
+  }
+  if (disabled.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are disabled: ` +
+      `${disabled.join(', ')}. They are already in your MCP configuration — ` +
+      `re-enable them in /mcp or the extension's settings, or skill tool ` +
+      `calls that need them will fail.`;
+  }
+  if (unusable.length > 0) {
+    const guidance = [
+      ...new Set(unusable.map((u) => UNAVAILABLE_GUIDANCE[u.reason])),
+    ].join(' / ');
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but currently unusable: ${unusable.map((u) => u.name).join(', ')}. ` +
+      `To use them, ${guidance}; until then, skill tool calls that need ` +
+      `them will fail.`;
+  }
+  return warning;
 }
 
 /**
@@ -196,12 +328,7 @@ export function clearCollectedSkillEntriesCache(
 export async function collectAvailableSkillEntries(
   skillManager: SkillManager,
   config: Config,
-  options?: { liveOnly?: boolean },
 ): Promise<CollectedAvailableSkills> {
-  const snapshot = options?.liveOnly ? undefined : getTurnSkillSnapshot();
-  if (snapshot) {
-    return collectAvailableSkillEntriesUncached(skillManager, config, snapshot);
-  }
   const cached = collectCache.get(skillManager);
   if (cached && Date.now() - cached.ts < COLLECT_CACHE_TTL_MS) {
     return cached.promise;
@@ -227,27 +354,15 @@ export async function collectAvailableSkillEntries(
 async function collectAvailableSkillEntriesUncached(
   skillManager: SkillManager,
   config: Config,
-  snapshot?: TurnSkillSnapshot,
 ): Promise<CollectedAvailableSkills> {
   // Include a skill only when the model could invoke it right now (see
   // `skillModelInvocationBlock`). Keeps the listing small in large monorepos
   // where most conditional skills are not yet relevant.
-  const allSkills = snapshot
-    ? [
-        ...snapshot.skills,
-        ...(await skillManager.listSkills({ level: 'bundled' })).filter(
-          (skill) =>
-            !snapshot.skills.some((pinned) => pinned.name === skill.name),
-        ),
-      ]
-    : await skillManager.listSkills();
-  const isEnabled = (skill: SkillConfig) =>
-    config.isSkillEnabled(getSkillSource(skill));
+  const allSkills = await skillManager.listSkills();
+  const isEnabled = (skill: SkillConfig) => config.isSkillEnabled(skill);
 
   const availableSkills = allSkills.filter(
-    (s) =>
-      skillModelInvocationBlock(config, skillManager, s, !snapshot) ===
-      undefined,
+    (s) => skillModelInvocationBlock(config, skillManager, s) === undefined,
   );
   const hiddenSkillNames = new Set(
     allSkills.filter((s) => s.disableModelInvocation).map((s) => s.name),
@@ -268,7 +383,7 @@ async function collectAvailableSkillEntriesUncached(
           !s.disableModelInvocation &&
           s.paths &&
           s.paths.length > 0 &&
-          !skillManager.isSkillActive(s, !snapshot) &&
+          !skillManager.isSkillActive(s) &&
           isEnabled(s),
       )
       .map((s) => s.name),
@@ -759,14 +874,6 @@ export async function applySkillSideEffects(
       );
     }
     return;
-  }
-  if (
-    'sourceFilePath' in skill &&
-    (skill.allowedTools?.length || Object.keys(skill.hooks ?? {}).length)
-  ) {
-    throw new Error(
-      `turn_skill_session_effects_unavailable: "${skill.name}" requires session-scoped hooks or allow rules and cannot run in this pinned turn`,
-    );
   }
   applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
     trustGated: skill.level === 'project',
