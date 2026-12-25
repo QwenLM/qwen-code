@@ -106,7 +106,7 @@ async function idleHusky(root: string) {
   return true;
 }
 
-interface LazyPlan {
+export interface LazyPlan {
   deferred: string[];
   huskyRoot?: string;
 }

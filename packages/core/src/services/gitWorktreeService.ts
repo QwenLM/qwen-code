@@ -27,12 +27,8 @@ import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
 import { GitRepoLayout } from './git-repo-layout.js';
-import {
-  planLazyCheckout,
-  initializeLazyCheckout,
-  materializeLazyWorktree,
-  matchesLazyIndex,
-} from './lazy-worktree.js';
+import { materializeLazyWorktree, matchesLazyIndex } from './lazy-worktree.js';
+import { prepareLazyWorktreeCreation } from './git-worktree-lazy-creation.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -4127,31 +4123,22 @@ export class GitWorktreeService {
       customExcludeRuleAdded = await this.ensureWorktreesGitignored(slug);
       signal?.throwIfAborted();
 
-      const plan =
-        options?.lazy &&
-        detached &&
-        this.userWorktreeRoot.isDefault &&
-        !options.symlinkDirectories?.length &&
-        !options.dirtyStateSource
-          ? await planLazyCheckout(this.sourceRepoPath, base)
-          : undefined;
-      const lazy = typeof plan === 'object' ? plan : undefined;
+      const lazyCheckout = await prepareLazyWorktreeCreation({
+        requested: Boolean(options?.lazy),
+        detached,
+        defaultRoot: this.userWorktreeRoot.isDefault,
+        symlinkDirectoryCount: options?.symlinkDirectories?.length ?? 0,
+        hasDirtyStateSource: Boolean(options?.dirtyStateSource),
+        sourceRepoPath: this.sourceRepoPath,
+        base,
+      });
       signal?.throwIfAborted();
       gitAddStarted = true;
       await git.raw(
-        detached
-          ? [
-              'worktree',
-              'add',
-              '--detach',
-              ...(lazy ? ['--no-checkout'] : []),
-              worktreePath,
-              base,
-            ]
-          : ['worktree', 'add', '-b', branchName, worktreePath, base],
+        lazyCheckout.worktreeAddArgs(worktreePath, base, branchName),
       );
       checkoutCreatedByThisCall = true;
-      if (lazy) await initializeLazyCheckout(worktreePath, base, lazy);
+      await lazyCheckout.initializeCheckout(worktreePath, base);
 
       // Configure core.hooksPath so commits inside the worktree run the
       // main repo's hooks (the new worktree's .git directory has no hooks
@@ -4182,7 +4169,7 @@ export class GitWorktreeService {
 
       let carriedPaths: string[] | undefined;
       let carriedEntries: CarriedEntry[] | undefined;
-      if (!lazy && options?.carryDirtyState === true) {
+      if (!lazyCheckout.lazy && options?.carryDirtyState === true) {
         const carryOutcome = await this.carryDirtyStateToWorktree(
           worktreePath,
           {
@@ -4218,13 +4205,7 @@ export class GitWorktreeService {
         carriedPaths,
         carriedEntries,
         ...(options?.lazy
-          ? {
-              checkoutDecision: lazy
-                ? lazy.huskyRoot
-                  ? 'deferred:idle-husky'
-                  : 'deferred:eligible'
-                : `eager:${plan ?? 'unsupported-options'}`,
-            }
+          ? { checkoutDecision: lazyCheckout.decisionCode() }
           : {}),
       };
     } catch (error) {

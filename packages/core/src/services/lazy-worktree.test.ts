@@ -73,6 +73,27 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     },
   );
 
+  it('reports deferred and eager creation decisions', async () => {
+    const service = new GitWorktreeService(root);
+    const deferred = await service.createUserWorktree('deferred', base, {
+      detached: true,
+      lazy: true,
+    });
+    expect(deferred.checkoutDecision).toBe('deferred:eligible');
+    const explicit = await service.createUserWorktree('explicit', base, {
+      detached: true,
+    });
+    expect(explicit.checkoutDecision).toBeUndefined();
+    expect((await fs.readdir(explicit.worktree!.path)).includes('src')).toBe(
+      true,
+    );
+    const named = await service.createUserWorktree('named', base, {
+      lazy: true,
+    });
+    expect(named.checkoutDecision).toBe('eager:unsupported-options');
+    expect((await fs.readdir(named.worktree!.path)).includes('src')).toBe(true);
+  });
+
   async function interrupt(
     stage: 'partial' | 'checkout' | 'index' | 'committed',
   ) {
