@@ -9,6 +9,7 @@ import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
@@ -80,6 +81,8 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { PrDiscussionTimeline } from './PrDiscussionTimeline';
+import { PrReviewGuideSection } from './PrReviewGuideSection';
+import type { PrPanelSection } from './pr-link';
 import {
   PrPanelChangesSection,
   PrPanelChecksDetails,
@@ -116,7 +119,7 @@ import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrPanelView.module.css';
 
-export type PrPanelSection = 'summary' | 'changes';
+export type { PrPanelSection };
 
 export interface PrPanelMetadata {
   title: string;
@@ -493,6 +496,10 @@ export function PrPanelView({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const guideSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
+    ) === true;
   const viewedFilesSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
@@ -502,6 +509,9 @@ export function PrPanelView({
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
     ) === true;
+
+  const [guideMounted, setGuideMounted] = useState(initialSection === 'guide');
+  const [guideRefreshSeq, setGuideRefreshSeq] = useState(0);
 
   const [tickNow, setTickNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -1195,7 +1205,12 @@ export function PrPanelView({
 
   useEffect(() => {
     setActiveSection(initialSection);
+    setGuideMounted(initialSection === 'guide');
   }, [initialSection, navigationSeq, prNumber, workspaceCwd]);
+
+  useEffect(() => {
+    if (activeSection === 'guide') setGuideMounted(true);
+  }, [activeSection]);
 
   useEffect(() => {
     if (initialFragment?.trim()) setActiveSection('summary');
@@ -1770,6 +1785,9 @@ export function PrPanelView({
     setPendingServerDiffRefresh(true);
     void loadDecision(true);
     void loadDiscussion(true);
+    if (activeSection === 'guide') {
+      setGuideRefreshSeq((n) => n + 1);
+    }
     // Resolving a known mismatch must revalidate files even on Summary: when
     // the branch returns to the same decision head, neither release condition
     // can otherwise become true and submission would stay blocked forever.
@@ -2176,6 +2194,11 @@ export function PrPanelView({
     });
   }, []);
 
+  const handleOpenGuideFile = useCallback((filePath: string) => {
+    setFileFilterQuery(filePath);
+    setActiveSection('changes');
+  }, []);
+
   return (
     <div className={styles.panel} data-testid="pr-panel-view">
       <div className={styles.toolbar} data-testid="pr-panel-toolbar">
@@ -2193,6 +2216,16 @@ export function PrPanelView({
             onClick={() => setActiveSection('summary')}
           >
             {t('prPanel.tabs.summary')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'guide'}
+            className={`${styles.segmentBtn} ${activeSection === 'guide' ? styles.segmentBtnActive : ''}`}
+            data-testid="pr-panel-tab-guide"
+            onClick={() => setActiveSection('guide')}
+          >
+            {t('prPanel.tabs.guide')}
           </button>
           <button
             type="button"
@@ -2847,6 +2880,21 @@ export function PrPanelView({
                 : undefined
             }
             hidden={activeSection !== 'summary'}
+          />
+        )}
+
+        {guideMounted && (
+          <PrReviewGuideSection
+            workspaceCwd={workspaceCwd}
+            prNumber={prNumber}
+            prUrl={effectivePrUrl}
+            repo={repo}
+            currentHeadSha={decision?.headSha}
+            supported={guideSupported}
+            hidden={activeSection !== 'guide'}
+            refreshSeq={guideRefreshSeq}
+            onOpenFileDiff={handleOpenGuideFile}
+            onAddToChatText={onAddToChatText}
           />
         )}
 

@@ -27,6 +27,7 @@ import {
   createWorkspacePrFileDiffCache,
   registerWorkspaceGitHubPrFileDiffRoutes,
 } from './workspace-github-pr-file-diff.js';
+import { registerWorkspaceGitHubPrReviewGuideRoutes } from './workspace-github-pr-review-guide.js';
 import {
   createPrNodeIdCache,
   registerWorkspaceGitHubPrViewedRoutes,
@@ -325,5 +326,11 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     onPrViewedMutated: (workspaceCwd, prNumber) => {
       invalidatePrFiles(workspaceCwd, prNumber);
     },
+  });
+
+  registerWorkspaceGitHubPrReviewGuideRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
   });
 }
