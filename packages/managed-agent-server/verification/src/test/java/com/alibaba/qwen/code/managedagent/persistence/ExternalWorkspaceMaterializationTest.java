@@ -1095,6 +1095,17 @@ class ExternalWorkspaceMaterializationTest {
                     api.create(new TenantContext("tenant", "owner"), "shell", request));
             assertThat(response.getStatusCode().value()).isEqualTo(202);
             assertThat(sessions.requireSession("tenant", response.getBody().id()).toolProfile()).isEqualTo(WorkspaceToolProfiles.SHELL);
+            assertThat(context.getBean(ManagedAgentService.class)
+                    .getWebShellSessionMetadata("tenant", "owner", response.getBody().id())
+                    .workspace().filesSupported()).isFalse();
+            String storageId = jdbc.queryForObject(
+                    "SELECT storage_id FROM ma_workspace WHERE tenant_id = 'tenant' AND workspace_id = 'ephemeral-workspace'",
+                    String.class);
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'CSI' WHERE tenant_id = 'tenant' AND storage_id = ?",
+                    storageId);
+            assertThat(context.getBean(ManagedAgentService.class)
+                    .getWebShellSessionMetadata("tenant", "owner", response.getBody().id())
+                    .workspace().filesSupported()).isFalse();
             verify(packages).defaultSkillPins("tenant", "owner", "ephemeral-workspace", "shell");
         }
     }

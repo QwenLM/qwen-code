@@ -3213,7 +3213,7 @@
 }
 
 .editorShell[data-web-shell-composer-variant='default']
-  .modelToolBtn
+  :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn)
   .toolBtnText,
 .editorShell[data-web-shell-composer-variant='default']
   :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact {
@@ -3919,7 +3919,7 @@
 .editorShell[data-web-shell-mobile-composer]
   .dropdownWrapper:not(.dropdownWrapperCompact),
 .editorShell[data-web-shell-mobile-composer]
-  .modelToolBtn:not(.toolBtnCompact) {
+  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;

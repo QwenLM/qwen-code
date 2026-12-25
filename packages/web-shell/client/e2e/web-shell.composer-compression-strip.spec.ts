@@ -231,7 +231,7 @@ test('@smoke keeps high usage free of banners, reuses StreamingStatus while comp
   await expect(strip).toHaveCount(0);
 });
 
-test('@smoke routes typed /compress through the instrumented compression surface', async ({
+test('routes typed /compress through the instrumented compression surface', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -278,7 +278,7 @@ test('@smoke routes typed /compress through the instrumented compression surface
   );
 });
 
-test('@smoke returns keyboard focus to the composer after compression cancel', async ({
+test('returns keyboard focus to the composer after compression cancel', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -310,7 +310,7 @@ test.describe('mobile simple composer compression', () => {
   delete (pixel7 as { defaultBrowserType?: string }).defaultBrowserType;
   test.use(pixel7);
 
-  test('@smoke exposes the high-watermark ring in-place, reuses streaming status while compressing, and shows a compact result line', async ({
+  test('exposes the high-watermark ring in-place, reuses streaming status while compressing, and shows a compact result line', async ({
     page,
   }, testInfo) => {
     const session = await prepareContextCompression(

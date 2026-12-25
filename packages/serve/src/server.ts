@@ -1864,8 +1864,8 @@ export function createServeApp(
         }),
       queryWorkspaceStatus: (method, idle, params) =>
         bridge.queryWorkspaceStatus(method, idle, params),
-      invokeWorkspaceCommand: (method, params, invokeOpts) =>
-        bridge.invokeWorkspaceCommand(method, params, invokeOpts),
+      invokeWorkspaceCommand: (method, ...args) =>
+        bridge.invokeWorkspaceCommand(method, ...args),
       preheatAcpChild: () => bridge.preheat(),
       refreshExtensionsForAllSessions: (sessionIds) =>
         sessionIds === undefined
@@ -3377,6 +3377,7 @@ export function createServeApp(
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     hostedHarness,
+    executionSandboxEnabled: sandboxed,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,

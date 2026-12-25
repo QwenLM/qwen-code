@@ -120,7 +120,7 @@ final class AgentSessionCommands {
                     "The Session does not accept new Turns.");
         }
         JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenantId, sessionId);
-        ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
+        sessionPolicies.requireConfigurationOpenForTurn(tenantId, sessionId);
         if (sessionPolicies.hasActiveTurn(tenantId, sessionId)) {
             throw new ManagedAgentException(409, "turn_active",
                     "The Session already has an active Turn.");
