@@ -395,7 +395,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_file_write: {
     standing: 'managed',
-    evidence: 'tool:write_file,tool:edit',
+    evidence: 'surface:WORKSPACE_FILES_SAVE,tool:write_file,tool:edit',
   },
   workspace_file_upload: {
     standing: 'managed',
