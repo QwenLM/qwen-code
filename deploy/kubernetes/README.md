@@ -260,6 +260,16 @@ independently via `server.replicas` and `harness.replicas`.
   Without it, one open approval holds a stopping Pod for the whole shutdown time.
   The measurements for turning it on by default are tracked in
   [#20037](https://github.com/QwenLM/qwen-code/issues/20037).
+- **Turn time limits**: `server.approvalTimeoutSeconds` (1 to 86400) sets
+  `QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT`, how long an approval or a question waits
+  for the user before it expires. `server.turnDeadlineSeconds` (1 to 2147483)
+  sets `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE`, how long a Turn may take in
+  all. Both are empty by default, which keeps the server defaults of 10 minutes
+  and 30 minutes. The time a Turn waits for the user counts towards its deadline,
+  so set the deadline well above the approval timeout. A longer deadline also
+  means that a Turn whose model stream stalls can run for longer unless somebody
+  cancels it. A Session keeps the approval timeout it was created with; the
+  deadline applies to each new Turn.
 - **Internal CA rotation**: server Pods hot-reload `tls.crt`/`tls.key` in place
   via Spring Boot's SSL bundle file watcher (`reload-on-update=true`). Because
   Node.js reads `NODE_EXTRA_CA_CERTS` at process start, rotating the internal CA
