@@ -84,6 +84,7 @@ import {
   type HostedRuntimeOwnership,
   liftRecoveryBlock,
   releaseIsSatisfied,
+  sessionReloadStableOwnerIds,
 } from './runtime-ownership.js';
 import {
   describeManagedError,
@@ -1497,7 +1498,11 @@ export function registerHostedTakeoverRoutes({
         const handedBack =
           releaseBroker === undefined ||
           (session.mcp &&
-            releaseBroker.runtimeSessionId !== hostedRuntimeSessionId(promptId))
+            releaseBroker.runtimeSessionId !==
+              hostedRuntimeSessionId(promptId)) ||
+          sessionReloadStableOwnerIds(session).has(
+            releaseBroker.runtimeSessionId,
+          )
             ? false
             : await releaseBroker.release().then(
                 () => true,
