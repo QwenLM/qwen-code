@@ -127,7 +127,8 @@ async function sequence(seed: number): Promise<string[]> {
     toolsOf(session).join() ===
     (wantOf(session) ? `${wantOf(session)}_v0` : '');
   const until = async (condition: () => boolean) => {
-    for (let i = 0; i < 300 && !condition(); i++) await settle();
+    const deadline = performance.now() + 5_000;
+    while (!condition() && performance.now() < deadline) await settle();
     return condition();
   };
   /** Whether attempts to connect come to an end. */
