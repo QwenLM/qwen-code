@@ -33,6 +33,7 @@ import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_RU } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_RU } from './components/dialogs/daemon-cleanup-messages.js';
@@ -117,6 +118,7 @@ export const RU: Messages = {
     ? {}
     : BACKGROUND_STATUS_MESSAGES_RU),
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
+  ...WORKING_FOLD_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
   ...DAEMON_CLEANUP_MESSAGES_RU,

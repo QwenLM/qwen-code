@@ -498,6 +498,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/working-fold-messages.ts',
+      './client/components/sidebar/working-fold-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/background-status-messages.ts',
       './client/components/background-status-messages.transcript-stub.ts',
     ],
