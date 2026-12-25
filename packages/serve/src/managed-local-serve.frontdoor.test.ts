@@ -1563,6 +1563,60 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
+  it('does not warn about unsupported management when the gateway is disabled', async () => {
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-off-')),
+    );
+    await mkdir(path.join(directory, 'logs'));
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
+        'stale-management-secret',
+    });
+    const release = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValue({
+      state: sampleState(),
+      directory,
+      release,
+    });
+    installServeSpawnMocks();
+    stubGatewayAwareFetch();
+    mocks.startWeb.mockResolvedValue({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close,
+    });
+    try {
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      expect(
+        mocks.startWeb.mock.calls[0]![1].managedLocalWeb.workerManagement,
+      ).toBeUndefined();
+      const warning = vi
+        .mocked(writeStderrLine)
+        .mock.calls.map(([message]) => message)
+        .join('');
+      expect(warning).not.toContain(
+        'same-origin Worker management is disabled',
+      );
+      expect(warning).not.toContain('stale-management-secret');
+      await handle.close();
+      expect(close).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   const spawnCases = ['official', 'custom', 'no-token'];
   it.each(spawnCases)('wires %s spawn worker-gateway', async (scenario) => {
     vi.stubEnv('NODE_OPTIONS', '--trace-warnings');

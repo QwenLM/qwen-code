@@ -1428,13 +1428,14 @@ export async function runManagedLocalServe(
         state.brokerToken,
     );
     const managementTokenRequested =
-      Boolean(management?.managementToken) ||
-      Boolean(
-        (
-          process.env['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN'] ??
-          ''
-        ).trim(),
-      );
+      workerGatewayConfig.mode !== 'disabled' &&
+      (Boolean(management?.managementToken) ||
+        Boolean(
+          (
+            process.env['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN'] ??
+            ''
+          ).trim(),
+        ));
     if (managementTokenRequested && !managementSupported) {
       writeStderrLine(
         'qwen serve --managed: same-origin Worker management is disabled because the configured Gateway is unsupported for same-origin management.',
