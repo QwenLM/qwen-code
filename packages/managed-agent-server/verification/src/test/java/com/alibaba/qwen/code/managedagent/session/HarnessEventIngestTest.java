@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessMutationUnknownFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -965,6 +966,31 @@ class HarnessEventIngestTest {
         assertThat(ingest(new IngestEventsRequest("ws", SUCCESSOR, 2, "epoch_2", turn.turnId(), turn.promptId(), 0,
                 1, List.of(complete(1)), null)).terminal()).isTrue();
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void aBlockedTurnThatItsOwnHarnessContinuesLosesTheOldBlock() {
+        block();
+        HarnessRuntimeRecovery recovery = mock(HarnessRuntimeRecovery.class);
+        when(recovery.isContinuationReady()).thenReturn(true);
+        when(recovery.getCheckpointId()).thenReturn("checkpoint");
+        when(recovery.getActivationId()).thenReturn("activation");
+        HarnessConnector harness = holder();
+        when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(null, null, WRITER);
+        // The same boot claims the Session again, so neither the epoch nor the cursor moves.
+        when(harness.recoverManagedRuntime(TENANT, sessionId, false)).thenThrow(new HarnessClaimWait(0))
+                .thenReturn(new Attachment(WRITER, recovery, 0L, EPOCH));
+        when(harness.continueManagedRuntime(TENANT, sessionId, turn.promptId(), "checkpoint", "activation"))
+                .thenReturn(new Admission(0, EPOCH));
+
+        sweep(harness, 2, 61_000);
+
+        TurnRecord continued = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(continued.dispatchOwner()).isEqualTo(OWNER);
+        assertThat(continued.errorCode()).isNull();
+        assertThat(continued.errorMessage()).isNull();
+        assertThat(continued.consecutiveFailures()).isZero();
+        assertThat(continued.budgetExemptFailures()).isZero();
     }
 
     private void block() {
