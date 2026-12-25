@@ -65,15 +65,17 @@ Compiler options that matter:
 
 A Bun plugin gives some compiled kernel modules other contents. Nothing is written to the repository. The build fails if a piece of text to replace does not occur exactly once, or if a replaced module does not end up in the executable, so an upstream sync cannot silently undo a change.
 
-| Module                                      | Change                                    | Why                                                                                    |
-| ------------------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------- |
-| Generated native module and asset manifests | Filled in                                 | They are empty stubs in the repository                                                 |
-| Generated version, in core and cli          | The version given to the build            | It is fixed to `1.0.0-rc.0`                                                            |
-| Code mode runtime                           | Path of the worker                        | It names the path in the upstream build                                                |
-| `runCli`, import of the PDF process         | Resolved to the compiled file             | The path only holds in the sources                                                     |
-| PDF feature gate                            | PDFium is on by default                   | Poppler cannot be assumed. `tools.pdfWasmEnabled` and `QWEN_ENABLE_PDF_WASM` still win |
-| Guard for MCP servers                       | `--eval` becomes `--internal-stdio-guard` | The executable has no `--eval`, so servers outlived a killed CLI                       |
-| PTY process                                 | Replaced by an adapter for `Bun.Terminal` | See below                                                                              |
+| Module                                      | Change                                                                                 | Why                                                                                                    |
+| ------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Generated native module and asset manifests | Filled in                                                                              | They are empty stubs in the repository                                                                 |
+| Generated version, in core and cli          | The version given to the build                                                         | It is fixed to `1.0.0-rc.0`                                                                            |
+| Code mode runtime                           | Path of the worker                                                                     | It names the path in the upstream build                                                                |
+| `runCli`, import of the PDF process         | Resolved to the compiled file                                                          | The path only holds in the sources                                                                     |
+| PDF feature gate                            | PDFium is on by default                                                                | Poppler cannot be assumed. `tools.pdfWasmEnabled` and `QWEN_ENABLE_PDF_WASM` still win                 |
+| Guard for MCP servers                       | `--eval` becomes `--internal-stdio-guard`                                              | The executable has no `--eval`, so servers outlived a killed CLI                                       |
+| Bootstrap of the native modules             | The key covers file contents; native packages are only looked up in the unpacked files | A rebuild of one version kept using old files, and a project could supply a package that fails to load |
+| Lookup of ripgrep                           | Only the unpacked directory that the bootstrap checked                                 | It also ran one from a directory of another user or from the project                                   |
+| PTY process                                 | Replaced by an adapter for `Bun.Terminal`                                              | See below                                                                                              |
 
 The harness packages have `tsconfig` paths that lead to their sources, while other imports lead to `dist`. With both in one executable, singletons of the kernel exist twice. The plugin sends every import to `dist`, and the build fails when a harness source file is loaded.
 
@@ -102,6 +104,7 @@ Under Bun, the kernel runs node-pty in a system `node`, because node-pty deliver
 ## Known limits
 
 - The first start of a version writes the native modules to the temporary directory. If that directory does not allow execution, images, the clipboard and the embedded ripgrep do not work.
+- On a Linux X11 desktop, `/copy` needs `xsel` to be installed. On Node, a copy that comes with a dependency is used; it is not embedded.
 - `fn.toString()` returns `[native code]`, because function sources are left out to save space.
 - The executable contains the absolute paths of the machine that built it. Released files must come from CI.
 - It does not update itself, because no release address is configured. Part 3 decides on this.

@@ -4,12 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseBuildArgs, resolveTarget } from '../build-qwen-aot.ts';
 import {
   collectAssets,
+  digestNatives,
   isHarnessSource,
   patchOnce,
 } from '../lib/qwen-aot-compile.ts';
@@ -65,6 +73,22 @@ describe('qwen-aot-compile', () => {
     expect(patchOnce('a b c', 'b', '$&')).toBe('a $& c');
     expect(() => patchOnce('a c', 'b', 'x')).toThrow('exactly one');
     expect(() => patchOnce('b b', 'b', 'x')).toThrow('exactly one');
+  });
+
+  it('gives native files with other contents another digest', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-aot-test-'));
+    try {
+      const source = path.join(dir, 'rg');
+      const digest = (contents: string) => {
+        writeFileSync(source, contents);
+        return digestNatives(new Map([['rg', { source, mode: 0o755 }]]));
+      };
+      const first = digest('a');
+      expect(digest('b')).not.toBe(first);
+      expect(digest('a')).toBe(first);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('tells harness sources from what may be bundled', () => {

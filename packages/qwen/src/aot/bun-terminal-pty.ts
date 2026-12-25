@@ -7,7 +7,6 @@
 import os from 'node:os';
 import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as sleep } from 'node:timers/promises';
-// eslint-disable-next-line import/no-internal-modules -- the module this one replaces
 import type * as Kernel from '@qwen-code/core/dist/src/services/terminal/terminalPtyProcess.js';
 
 // Used only by the single-file executable, whose build puts this module in
@@ -63,6 +62,10 @@ export const spawnTerminalPtyProcess: typeof Kernel.spawnTerminalPtyProcess =
     const onExit = new Set<
       (event: { exitCode: number; signal: number }) => void
     >();
+    // The caller subscribes some time after the spawn; what happens until then
+    // is kept for its first handler.
+    let early = '';
+    let exitEvent: { exitCode: number; signal: number } | undefined;
     const decoder = new StringDecoder('utf8');
     let drained!: () => void;
     const drain = new Promise<void>((resolve) => (drained = resolve));
@@ -76,6 +79,7 @@ export const spawnTerminalPtyProcess: typeof Kernel.spawnTerminalPtyProcess =
         rows: options.rows,
         data(_terminal, data) {
           const text = decoder.write(Buffer.from(data));
+          if (onData.size === 0) early += text;
           for (const handler of onData) handler(text);
         },
         exit: () => drained(),
@@ -87,11 +91,11 @@ export const spawnTerminalPtyProcess: typeof Kernel.spawnTerminalPtyProcess =
       exited = true;
       await Promise.race([drain, sleep(DRAIN_MS)]);
       child.terminal.close();
-      const event = {
+      exitEvent = {
         exitCode: child.exitCode ?? 0,
         signal: child.signalCode ? os.constants.signals[child.signalCode] : 0,
       };
-      for (const handler of onExit) handler(event);
+      for (const handler of onExit) handler(exitEvent);
     });
 
     const subscribe = <T>(handlers: Set<T>, handler: T) => {
@@ -110,10 +114,23 @@ export const spawnTerminalPtyProcess: typeof Kernel.spawnTerminalPtyProcess =
       },
       async kill(signal = 'SIGHUP') {
         if (exited) return;
-        process.kill(child.pid, signal as NodeJS.Signals);
+        try {
+          process.kill(child.pid, signal as NodeJS.Signals);
+        } catch {
+          // Not ours to signal, for example sudo; closing its terminal is.
+        }
         await Promise.race([child.exited, sleep(KILL_MS)]);
+        if (!exited) child.terminal.close();
       },
-      onData: (handler) => subscribe(onData, handler),
-      onExit: (handler) => subscribe(onExit, handler),
+      onData(handler) {
+        const text = early;
+        early = '';
+        if (text) handler(text);
+        return subscribe(onData, handler);
+      },
+      onExit(handler) {
+        if (exitEvent) handler(exitEvent);
+        return subscribe(onExit, handler);
+      },
     };
   };

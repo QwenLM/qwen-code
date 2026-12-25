@@ -8,7 +8,6 @@
 // The import order matters: zod settings first, then the native modules are
 // unpacked, and only then does anything that may use either load.
 import './zod-jitless.js';
-// eslint-disable-next-line import/no-internal-modules -- the package root loads all of Core
 import '@qwen-code/core/dist/src/bootstrap/bunNativesBootstrap.js';
 import { createRequire } from 'node:module';
 

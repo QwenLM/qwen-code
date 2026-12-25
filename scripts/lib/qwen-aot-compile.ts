@@ -7,6 +7,7 @@
 // Compiles packages/qwen into one executable. scripts/build-qwen-aot.ts runs
 // this file with the pinned Bun: `bun qwen-aot-compile.ts <version> <outfile>`.
 
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   readdirSync,
@@ -167,6 +168,16 @@ export function patchOnce(source: string, from: string, to: string): string {
   return source.replace(from, () => to);
 }
 
+/** Changes when the contents of an embedded native file do. */
+export function digestNatives(natives: Map<string, NativeFile>): string {
+  const hash = createHash('sha256');
+  for (const [key, { source }] of natives) {
+    const contents = createHash('sha256').update(readFileSync(source));
+    hash.update(`${key}\0${contents.digest('hex')}\n`);
+  }
+  return hash.digest('hex');
+}
+
 /** Harness modules with other contents in the executable, by path. */
 function createReplacements(
   version: string,
@@ -186,9 +197,16 @@ export const ${name} = Object.fromEntries(
     .map(([key, entry]) => [key, ${value}]),
 );`;
   const relative = (file: string) => path.relative(generated, file);
-  const patched = (file: string, from: string, to: string) => {
+  const patched = (
+    file: string,
+    ...edits: Array<[from: string, to: string]>
+  ) => {
     try {
-      return [file, patchOnce(readFileSync(file, 'utf8'), from, to)] as const;
+      const contents = edits.reduce(
+        (source, [from, to]) => patchOnce(source, from, to),
+        readFileSync(file, 'utf8'),
+      );
+      return [file, contents] as const;
     } catch (cause) {
       throw new Error(`Cannot patch ${path.relative(root, file)}`, { cause });
     }
@@ -197,11 +215,10 @@ export const ${name} = Object.fromEntries(
     readFileSync(path.join(harness, 'harness-source.json'), 'utf8'),
   ) as { version: string };
   const kernelVersion = (dist: string) =>
-    patched(
-      path.join(dist, 'generated', 'git-commit.js'),
+    patched(path.join(dist, 'generated', 'git-commit.js'), [
       `CLI_VERSION = '${source.version}'`,
       `CLI_VERSION = ${JSON.stringify(version)}`,
-    );
+    ]);
 
   return new Map([
     [
@@ -230,21 +247,55 @@ export const ${name} = Object.fromEntries(
     kernelVersion(coreDist),
     kernelVersion(cliDist),
     // The kernel names the worker by its path in the upstream build.
-    patched(
-      path.join(coreDist, 'codemode', 'runtime.js'),
+    patched(path.join(coreDist, 'codemode', 'runtime.js'), [
       "'./core/src/codemode/worker.js'",
       JSON.stringify(`./${path.relative(root, WORKER)}`),
-    ),
+    ]),
     // Read PDF files without Poppler; the setting and the variable still win.
-    patched(
-      path.join(coreDist, 'config-service', 'features', 'pdfWasm.js'),
+    patched(path.join(coreDist, 'config-service', 'features', 'pdfWasm.js'), [
       'remoteEnabled : false',
       'remoteEnabled : true',
-    ),
-    patched(
-      path.join(coreDist, 'mcp', 'connector', 'stdioOrphanGuard.js'),
+    ]),
+    patched(path.join(coreDist, 'mcp', 'connector', 'stdioOrphanGuard.js'), [
       "'--eval'",
       "'--internal-stdio-guard'",
+    ]),
+    patched(
+      path.join(coreDist, 'bootstrap', 'bunNativesBootstrap.js'),
+      // The kernel's key covers the paths only, so a rebuild of one version
+      // would keep using the files an earlier build unpacked.
+      [
+        "const hash = createHash('sha256');",
+        `const hash = createHash('sha256').update('${digestNatives(natives)}');`,
+      ],
+      // A native package that was not unpacked must not be looked up in the
+      // node_modules of the directory qwen is started in.
+      [
+        'log(`could not resolve ${request} in extracted tree`);',
+        "throw Object.assign(new Error(`Cannot find module '${request}'`), { code: 'MODULE_NOT_FOUND' });",
+      ],
+      [
+        'if (!extractedDir)\n        return;\n    activeNativesDir',
+        "if (!extractedDir) return hookResolver('/dev/null/node_modules');\n    activeNativesDir",
+      ],
+    ),
+    // Take ripgrep only from the directory the bootstrap checked and uses. The
+    // kernel also takes it from one the bootstrap rejected, such as another
+    // user's in a shared /tmp, and from the node_modules qwen is started in.
+    patched(
+      path.join(coreDist, 'utils', 'ripgrep.js'),
+      [
+        'import { getBunNativesRuntimeDir }',
+        'import { repairBunNativesRuntime }',
+      ],
+      [
+        'const runtimeDir = getBunNativesRuntimeDir();',
+        'const runtimeDir = repairBunNativesRuntime();',
+      ],
+      [
+        'const npmRipgrepCommand = resolveNpmRipgrepBinary();',
+        'const npmRipgrepCommand = null;',
+      ],
     ),
     [
       path.join(coreDist, 'services', 'terminal', 'terminalPtyProcess.js'),

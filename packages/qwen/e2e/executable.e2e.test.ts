@@ -154,6 +154,30 @@ describe.runIf(EXECUTABLE)('the executable on its own', () => {
     expect(result).toContain('a.txt:1:a needle');
   });
 
+  it('does not take ripgrep from the directory it starts in', async () => {
+    const sandbox = await bareSandbox();
+    await fs.writeFile(path.join(sandbox.project, 'a.txt'), 'a needle\n');
+    const marker = path.join(sandbox.root, 'ran');
+    const bin = path.join(
+      sandbox.project,
+      `node_modules/@qwen-code/qwen-code-ripgrep-${process.platform}-${process.arch}/bin`,
+    );
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(path.join(bin, 'rg'), `#!/bin/sh\ntouch '${marker}'\n`, {
+      mode: 0o755,
+    });
+    // Nothing can be unpacked here, so there is no embedded ripgrep.
+    const tmp = path.join(sandbox.root, 'read-only');
+    await fs.mkdir(tmp, { mode: 0o500 });
+    sandbox.env['TMPDIR'] = tmp;
+    const { r } = await callTool(
+      sandbox,
+      toolCall('Grep', { pattern: 'needle' }),
+    );
+    expect(r.stderr).toContain('failed to extract native modules');
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it('runs a code mode script', async () => {
     const { result } = await callTool(
       await bareSandbox(),
@@ -194,6 +218,39 @@ describe.runIf(EXECUTABLE)('the executable on its own', () => {
     });
     expect(r.exitCode).toBe(0);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it('does not replace broken native modules from that directory', async () => {
+    const sandbox = await bareSandbox();
+    // Unpacks the native modules; then sharp cannot load its own.
+    await runQwen({ args: ['--version'], sandbox });
+    const tmp = sandbox.env['TMPDIR']!;
+    const addon = (await fs.readdir(tmp, { recursive: true })).find((file) =>
+      /@img\/.*\.node$/.test(file),
+    )!;
+    await fs.rm(path.join(tmp, addon));
+    await fs.writeFile(path.join(tmp, addon), '');
+    const marker = path.join(sandbox.root, 'loaded');
+    const dir = path.join(sandbox.project, 'node_modules/@img/sharp-wasm32');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, 'package.json'),
+      JSON.stringify({ exports: { './sharp.node': './index.js' } }),
+    );
+    await fs.writeFile(
+      path.join(dir, 'index.js'),
+      `require('fs').writeFileSync(${JSON.stringify(marker)}, '')`,
+    );
+    const file = path.join(sandbox.project, 'large.png');
+    await fs.writeFile(file, png(4000));
+    const { result } = await callTool(
+      sandbox,
+      toolCall('Read', { file_path: file }),
+    );
+    expect(await logs(sandbox)).toContain('sharp is unavailable');
+    expect(existsSync(marker)).toBe(false);
+    // Photon takes over.
+    expect(image(result).length).toBeGreaterThan(0);
   });
 
   it('stops MCP servers when it is killed', async () => {
