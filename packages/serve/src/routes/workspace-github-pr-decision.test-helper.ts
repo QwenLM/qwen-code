@@ -17,16 +17,13 @@ import {
   createWorkspaceGenerationGuard,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-
 export const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
-
 export function newApp(): express.Express {
   const app = express();
   app.use(express.json());
   return app;
 }
-
 export function createRuntimeWithDirs(
   rootDir: string,
   name: string,
@@ -60,7 +57,6 @@ export function createRuntimeWithDirs(
     generationGuard,
   } as unknown as WorkspaceRuntime;
 }
-
 export function sampleDiscussion(
   input: string | Partial<GitHubPullRequestDiscussion> = {},
 ): Extract<FetchGitHubPullRequestDiscussionResult, { kind: 'ok' }> {
@@ -87,7 +83,6 @@ export function sampleDiscussion(
     },
   };
 }
-
 export function sampleDecision(
   overrides: Partial<GitHubPullRequestDecision> = {},
 ): GitHubPullRequestDecision {
@@ -122,14 +117,12 @@ export function sampleDecision(
     ...overrides,
   };
 }
-
 export function okDecision(overrides: Partial<GitHubPullRequestDecision> = {}) {
   return {
     kind: 'ok' as const,
     decision: sampleDecision(overrides),
   };
 }
-
 export const samplePullRequest = {
   number: 42,
   title: 'PR v1',
@@ -141,7 +134,6 @@ export const samplePullRequest = {
   checks: 'passing' as const,
   updatedAt: 1_800_000_000,
 };
-
 export function makeRuntime(
   workspaceCwd: string,
   options: {

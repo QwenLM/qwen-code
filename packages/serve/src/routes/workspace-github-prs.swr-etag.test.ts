@@ -62,6 +62,18 @@ const makeFilesResult = (
     headSha: headSha.repeat(40),
   },
 });
+const withPrUrl = (name: string, sha: string) => {
+  const base = makeFilesResult(sha);
+  return {
+    ...base,
+    files: {
+      ...base.files,
+      prUrl: `https://github.com/org/${name}/pull/42`,
+    },
+  };
+};
+const configFor = (name: string) =>
+  `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
 const unavailableViewedFiles = vi.fn().mockResolvedValue({
   kind: 'error' as const,
   reason: 'failed' as const,
@@ -697,29 +709,17 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
   });
   it('discards mid-request inferred files and list results across remote switches', async () => {
     await withTempDir('pr-mid-switch-', async (dir) => {
-      const cfg = (name: string) =>
-        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
       const prIn = (name: string) => ({
         ...PR_V1,
         url: `https://github.com/org/${name}/pull/42`,
       });
-      const withUrl = (name: string, sha: string) => {
-        const base = makeFilesResult(sha);
-        return {
-          ...base,
-          files: {
-            ...base.files,
-            prUrl: `https://github.com/org/${name}/pull/42`,
-          },
-        };
-      };
-      writeGitConfig(dir, cfg('a'));
+      writeGitConfig(dir, configFor('a'));
       fetchFilesMock
         .mockImplementationOnce(async () => {
-          writeGitConfig(dir, cfg('b'));
-          return withUrl('b', '1');
+          writeGitConfig(dir, configFor('b'));
+          return withPrUrl('b', '1');
         })
-        .mockResolvedValueOnce(withUrl('a', '2'));
+        .mockResolvedValueOnce(withPrUrl('a', '2'));
       const { app } = mount(dir, { fetchViewedFiles: unavailableViewedFiles });
       const midSwitchFiles = await getFiles(app);
       expect(midSwitchFiles.status).toBe(409);
@@ -729,10 +729,10 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(explicit.body.headSha).toBe('2'.repeat(40));
       expect(fetchFilesMock).toHaveBeenCalledTimes(2);
       fetchFilesMock.mockReset();
-      writeGitConfig(dir, cfg('a'));
+      writeGitConfig(dir, configFor('a'));
       fetchPrsMock
         .mockImplementationOnce(async () => {
-          writeGitConfig(dir, cfg('b'));
+          writeGitConfig(dir, configFor('b'));
           return { kind: 'ok' as const, pullRequests: [prIn('a')] };
         })
         .mockResolvedValueOnce({
@@ -748,12 +748,12 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         '/workspaces/primary/github/prs',
       );
       expect(midSwitch.status).toBe(502);
-      writeGitConfig(dir, cfg('a'));
+      writeGitConfig(dir, configFor('a'));
       const first = await request(listApp).get(
         '/workspaces/primary/github/prs',
       );
       expect(first.body.pullRequests[0].url).toContain('/org/a/');
-      writeGitConfig(dir, cfg('b'));
+      writeGitConfig(dir, configFor('b'));
       const second = await getPrs(listApp).set(
         'If-None-Match',
         first.headers['etag']!,
@@ -835,24 +835,12 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
   });
   it('discards a files result after its viewed enrichment observes a remote switch', async () => {
     await withTempDir('pr-files-viewed-switch-', async (dir) => {
-      const cfg = (name: string) =>
-        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
-      writeGitConfig(dir, cfg('a'));
-      const withUrl = (name: string, sha: string) => {
-        const base = makeFilesResult(sha);
-        return {
-          ...base,
-          files: {
-            ...base.files,
-            prUrl: `https://github.com/org/${name}/pull/42`,
-          },
-        };
-      };
+      writeGitConfig(dir, configFor('a'));
       fetchFilesMock
-        .mockResolvedValueOnce(withUrl('a', '1'))
-        .mockResolvedValueOnce(withUrl('b', '2'));
+        .mockResolvedValueOnce(withPrUrl('a', '1'))
+        .mockResolvedValueOnce(withPrUrl('b', '2'));
       const fetchViewedFiles = vi.fn(async () => {
-        writeGitConfig(dir, cfg('b'));
+        writeGitConfig(dir, configFor('b'));
         return viewedSnapshot({
           prNodeId: 'PR_A',
           url: 'https://github.com/org/a/pull/42',

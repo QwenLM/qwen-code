@@ -295,7 +295,6 @@ describe('PrPanelView', () => {
       'Ship it!',
     );
   });
-
   it('keeps the discussion comment draft when decision canonicalises URL casing', async () => {
     let resolveDecision!: (
       value: ReturnType<typeof makeSampleDecisionResponse>,
@@ -317,7 +316,6 @@ describe('PrPanelView', () => {
     await flush();
     const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
     act(() => setControlValue(input, 'draft survives canonical URL casing'));
-
     await act(async () => {
       resolveDecision(
         makeSampleDecisionResponse(
@@ -332,7 +330,6 @@ describe('PrPanelView', () => {
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('draft survives canonical URL casing');
   });
-
   it('keeps the draft and blocks submit until the decision target is confirmed', async () => {
     let resolveDecision!: (value: unknown) => void;
     workspaceJsonRequest.mockReturnValueOnce(
@@ -382,7 +379,6 @@ describe('PrPanelView', () => {
     await clickId('pr-discussion-composer-submit');
     expect(createComment).toHaveBeenCalledWith('comment before decision');
   });
-
   it('forwards draftStore keyed by stable PR identity across remounts', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -401,14 +397,12 @@ describe('PrPanelView', () => {
     act(() => setControlValue(input, 'persisted draft'));
     act(() => root.unmount());
     container.remove();
-
     mount(props);
     await flush();
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('persisted draft');
   });
-
   it('keeps drafts isolated between workspaces for the same PR number', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -427,14 +421,12 @@ describe('PrPanelView', () => {
     act(() => setControlValue(input, 'draft from workspace A'));
     act(() => root.unmount());
     container.remove();
-
     mount({ ...props, workspaceCwd: '/repo-b' });
     await flush();
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('');
   });
-
   it('keeps drafts isolated between repositories in the same workspace for the same PR number', async () => {
     const urlA = 'https://github.com/OrgA/RepoA/pull/108';
     const urlB = 'https://github.com/OrgB/RepoB/pull/108';
@@ -460,7 +452,6 @@ describe('PrPanelView', () => {
     act(() => setControlValue(input, 'Repo A draft'));
     act(() => root.unmount());
     container.remove();
-
     mount({ ...baseProps, repo: 'OrgB/RepoB', prUrl: urlB });
     await flush();
     expect(
@@ -468,14 +459,12 @@ describe('PrPanelView', () => {
     ).toBe('');
     act(() => root.unmount());
     container.remove();
-
     mount({ ...baseProps, repo: 'OrgA/RepoA', prUrl: urlA });
     await flush();
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('Repo A draft');
   });
-
   it('delivers a reply result to the remounted panel after a layout switch', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi.fn().mockResolvedValue(
@@ -532,7 +521,6 @@ describe('PrPanelView', () => {
     ).toBe(true);
     act(() => root.unmount());
     container.remove();
-
     mount(props);
     await flush();
     const inputAfter = byId<HTMLTextAreaElement>(
@@ -560,7 +548,6 @@ describe('PrPanelView', () => {
     expect(container.textContent).toContain('reply across layout');
     expect(fetchDiscussion).toHaveBeenCalledTimes(2);
   });
-
   it('delivers a comment result to the remounted panel after a layout switch', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -588,7 +575,6 @@ describe('PrPanelView', () => {
     expect(createComment).toHaveBeenCalledTimes(1);
     act(() => root.unmount());
     container.remove();
-
     mount(props);
     await flush();
     expect(
@@ -610,7 +596,6 @@ describe('PrPanelView', () => {
     expect(container.textContent).toContain('comment across layout');
     expect(fetchDiscussion).toHaveBeenCalledTimes(2);
   });
-
   it('delivers reply failure feedback to the remounted panel after a layout switch', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi.fn().mockResolvedValue(
@@ -663,7 +648,6 @@ describe('PrPanelView', () => {
     await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
     act(() => root.unmount());
     container.remove();
-
     mount(props);
     await flush();
     await act(async () => {
@@ -680,7 +664,6 @@ describe('PrPanelView', () => {
     expect(inputAfter?.value).toBe('reply kept after failure');
     expect(inputAfter?.disabled).toBe(false);
   });
-
   it('delivers thread resolution pending state and result to the remounted panel', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi.fn().mockResolvedValue(
@@ -728,7 +711,6 @@ describe('PrPanelView', () => {
     await act(async () => byId('pr-review-thread-resolve-rt-1')!.click());
     act(() => root.unmount());
     container.remove();
-
     mount(props);
     await flush();
     const pendingResolve = byId<HTMLButtonElement>(
@@ -753,7 +735,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-review-thread-resolve-rt-1')).toBeNull();
     expect(byId('pr-review-thread-unresolve-rt-1')).not.toBeNull();
   });
-
   it('delivers reaction pending state, results, and failure feedback to the remounted panel', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const discussionResponse = () =>
@@ -805,7 +786,6 @@ describe('PrPanelView', () => {
     await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
     act(() => root.unmount());
     container.remove();
-
     mount(props);
     await flush();
     const pendingPill = byId<HTMLButtonElement>(
@@ -832,7 +812,6 @@ describe('PrPanelView', () => {
     )!;
     expect(updatedPill.textContent).toContain('2');
     expect(updatedPill.getAttribute('aria-pressed')).toBe('true');
-
     // A failed reaction after another layout switch surfaces its error.
     await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
     act(() => root.unmount());
@@ -851,7 +830,6 @@ describe('PrPanelView', () => {
       byId<HTMLButtonElement>('pr-reaction-pill-IC_NEW-THUMBS_UP')?.disabled,
     ).toBe(false);
   });
-
   it('keeps the discussion in time order after loading older comments', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -900,11 +878,9 @@ describe('PrPanelView', () => {
           commentsBeforeCursor: undefined,
         }),
       );
-
     mount({ discussionSupported: true, fetchDiscussion });
     await flush();
     await clickId('pr-discussion-load-older');
-
     const renderedIds = Array.from(
       container.querySelectorAll('[data-testid^="pr-discussion-comment-"]'),
     ).map((el) => el.getAttribute('data-testid'));
@@ -914,7 +890,6 @@ describe('PrPanelView', () => {
       'pr-discussion-comment-IC_NEW',
     ]);
   });
-
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     let resolveOlderPage!: (

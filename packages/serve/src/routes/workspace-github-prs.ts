@@ -1015,6 +1015,9 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     let observedTarget:
       | Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo' | 'number'>
       | undefined;
+    const unresolvedScope =
+      repo === undefined && repoScope?.startsWith('unresolved:') === true;
+    let preReadUrl: string | undefined;
     const repositoryChangedResult: FetchGitHubPullRequestFilesResult = {
       kind: 'failed',
       message: REPOSITORY_CHANGED_MESSAGE,
@@ -1025,15 +1028,25 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       actualUrl: string | undefined,
     ): Promise<boolean> => {
       if (repo !== undefined) return false;
-      if (repoScope?.startsWith('unresolved:') === true) {
-        if (actualUrl === undefined || !canCommit()) return false;
+      if (unresolvedScope) {
+        if (
+          !canCommit() ||
+          (actualUrl === undefined && preReadUrl === undefined)
+        ) {
+          return false;
+        }
         try {
           const resolved = await resolvePullRequestUrl(cwd, number, {
             ...(env !== undefined ? { env } : {}),
           });
+          if (resolved.kind !== 'ok') {
+            return resolved.reason === 'not_found';
+          }
           return (
-            resolved.kind === 'ok' &&
-            !sameGitHubPrUrlTarget(actualUrl, resolved.url, number)
+            (actualUrl !== undefined &&
+              !sameGitHubPrUrlTarget(actualUrl, resolved.url, number)) ||
+            (preReadUrl !== undefined &&
+              !sameGitHubPrUrlTarget(preReadUrl, resolved.url, number))
           );
         } catch {
           return false;
@@ -1048,6 +1061,16 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     try {
       rawPromise = (async () => {
         const startedAt = Date.now();
+        if (unresolvedScope && canCommit()) {
+          try {
+            const resolved = await resolvePullRequestUrl(cwd, number, {
+              ...(env !== undefined ? { env } : {}),
+            });
+            if (resolved.kind === 'ok') preReadUrl = resolved.url;
+          } catch {
+            preReadUrl = undefined;
+          }
+        }
         const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
         if (base.kind !== 'ok') {
           return {

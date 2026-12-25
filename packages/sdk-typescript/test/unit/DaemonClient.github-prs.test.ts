@@ -261,7 +261,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     let step = 0;
     const fetchImpl: typeof fetch = async (_input, init) => {
       step += 1;
-      if (step === 1) {
+      if (step === 1 || step === 3) {
         return jsonResponse({
           v: 1,
           workspaceCwd: '/repo',
@@ -271,7 +271,9 @@ describe('workspaceGitHubPullRequests query serialization', () => {
           additions: 0,
           deletions: 0,
           headSha: 'a'.repeat(40),
-          prNodeId: 'PR_A',
+          ...(step === 1
+            ? { prNodeId: 'PR_A' }
+            : { viewedStateStatus: 'unavailable' }),
         });
       }
       bodies.push(JSON.parse(String(init?.body ?? '{}')));
@@ -290,16 +292,19 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       fetch: fetchImpl,
     });
     const ws = client.workspaceByCwd('/repo');
-    await ws.workspaceGitHubPullRequestFiles(42);
-    await ws.workspaceGitHubSetPullRequestFileViewed(42, {
-      path: 'src/a.ts',
-      viewed: true,
-    });
+    const viewed = { path: 'src/a.ts', viewed: true };
+    const submit = async () => {
+      await ws.workspaceGitHubPullRequestFiles(42);
+      await ws.workspaceGitHubSetPullRequestFileViewed(42, viewed);
+    };
+    await submit();
     expect(bodies[0]).toMatchObject({
       path: 'src/a.ts',
       viewed: true,
       expectedPrNodeId: 'PR_A',
     });
+    await submit();
+    expect(bodies[1]).not.toHaveProperty('expectedPrNodeId');
   });
   it('isolates legacy node IDs per workspace handle, directory and repo selection', async () => {
     const bodies: Array<Record<string, unknown>> = [];
