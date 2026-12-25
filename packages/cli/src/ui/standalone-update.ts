@@ -12,12 +12,16 @@ import { Readable, Transform } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import type { Stats } from 'node:fs';
-import type { Response as UndiciResponse } from 'undici';
+import type { Dispatcher, Response as UndiciResponse } from 'undici';
 import * as tar from 'tar';
 import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  normalizeProxyUrl,
+  readProxyEnv,
+} from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import {
   hasStandaloneArchiveLayout,
   standaloneRuntimePaths,
@@ -165,6 +169,57 @@ function resolveUpdateBaseUrl(aot: boolean): string | undefined {
   return url.href.replace(/\/+$/, '');
 }
 
+let cachedProxyDispatcher:
+  | { key: string; ctor: unknown; dispatcher: Dispatcher }
+  | undefined;
+
+function getProxyDispatcher(
+  undici: Awaited<ReturnType<typeof loadUndici>>,
+): Dispatcher | undefined {
+  const httpProxy = normalizeProxyUrl(
+    readProxyEnv(process.env, 'http_proxy', 'HTTP_PROXY'),
+  );
+  const httpsProxy =
+    normalizeProxyUrl(
+      readProxyEnv(process.env, 'https_proxy', 'HTTPS_PROXY'),
+    ) ?? httpProxy;
+  if (!httpProxy && !httpsProxy) {
+    return undefined;
+  }
+  if (typeof undici.EnvHttpProxyAgent !== 'function') {
+    return undefined;
+  }
+  const noProxy = process.env['no_proxy'] ?? process.env['NO_PROXY'];
+  const key = JSON.stringify([
+    httpProxy ?? '',
+    httpsProxy ?? '',
+    noProxy ?? '',
+  ]);
+  if (
+    cachedProxyDispatcher?.key === key &&
+    cachedProxyDispatcher.ctor === undici.EnvHttpProxyAgent
+  ) {
+    return cachedProxyDispatcher.dispatcher;
+  }
+  const previous = cachedProxyDispatcher?.dispatcher;
+  const dispatcher = new undici.EnvHttpProxyAgent({
+    ...(httpProxy ? { httpProxy } : {}),
+    ...(httpsProxy ? { httpsProxy } : {}),
+    ...(noProxy !== undefined ? { noProxy } : {}),
+    headersTimeout: 0,
+    bodyTimeout: 0,
+  });
+  cachedProxyDispatcher = {
+    key,
+    ctor: undici.EnvHttpProxyAgent,
+    dispatcher,
+  };
+  if (previous && typeof previous.close === 'function') {
+    void previous.close().catch(() => {});
+  }
+  return dispatcher;
+}
+
 async function tryFetch(
   url: string,
   timeoutMs = FETCH_TIMEOUT_MS,
@@ -175,9 +230,11 @@ async function tryFetch(
   try {
     // Lazy-load undici so it stays out of the eager startup closure
     // (issue #7264).
-    const { fetch } = await loadUndici();
-    const res = await fetch(url, {
+    const undici = await loadUndici();
+    const dispatcher = getProxyDispatcher(undici);
+    const res = await undici.fetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
+      ...(dispatcher ? { dispatcher } : {}),
     });
     if (res.ok) return { response: res };
     await res.body?.cancel().catch(() => {});
