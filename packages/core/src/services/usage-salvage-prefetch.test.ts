@@ -612,10 +612,10 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     expect(toolsAndFilesCoverRun(covering, salvage)).toBe(true);
   });
 
-  it('prefers a valid-ID summary on equal windows/counts and avoids dashboard ledger double-count', async () => {
+  it('prefers valid IDs for equal end times and counts even when start times differ', async () => {
     const project = '/salvage/same-count';
     const sessionId = 'sess-same-count';
-    const end = Date.parse('2026-07-01T00:00:10.000Z');
+    const end = Date.now() - 60_000;
     const base = makeUsageRecord({
       sessionId,
       project,
@@ -630,6 +630,11 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       successfulRequestExecutionIds: ['request-Y'],
     };
     const noIds: UsageSummaryRecord = { ...base };
+    const earlierNoIds = {
+      ...base,
+      startTime: base.startTime - 1,
+      durationMs: base.durationMs + 1,
+    };
     const mismatchedIds: UsageSummaryRecord = {
       ...base,
       requestExecutionIds: ['request-Y'],
@@ -669,6 +674,8 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     for (const pair of [
       [noIds, withIds],
       [withIds, noIds],
+      [earlierNoIds, withIds],
+      [withIds, earlierNoIds],
     ]) {
       expect(dedupBySessionId(pair)).toEqual([withIds]);
       fs.writeFileSync(
@@ -682,6 +689,9 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       expect(loaded[0]?.requestExecutionIds).toEqual(['request-Y']);
       expect(loaded[0]?.successfulRequestExecutionIds).toEqual(['request-Y']);
       const sources = await loadUsageDashboardSources([tmpHome]);
+      expect(
+        sources.ledgerDaily.get(localDate)?.get('qwen-max')?.totalTokens,
+      ).toBe(777);
       const dashboard = buildUsageDashboard(
         sources.records,
         { range: 'all' },
@@ -690,6 +700,42 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       );
       expect(dashboard.summary.totalTokens).toBe(777);
     }
+  });
+
+  it('keeps an independent response when the fuller tied rebuild lacks a run edit', () => {
+    const run = makeUsageRecord({
+      runScoped: true,
+      startTime: 0,
+      timestamp: 4_000,
+      models: tokensModel(5_000),
+      requestExecutionIds: ['X'],
+      tools: {
+        totalCalls: 1,
+        totalSuccess: 1,
+        totalFail: 0,
+        byName: { edit: { count: 1, success: 1, fail: 0 } },
+      },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    const short = makeUsageRecord({
+      transcriptRebuild: true,
+      startTime: 5_000,
+      timestamp: 10_000,
+      models: tokensModel(777),
+      requestExecutionIds: ['Y'],
+    });
+    const full = makeUsageRecord({
+      transcriptRebuild: true,
+      startTime: 0,
+      timestamp: 10_000,
+      models: tokensModel(5_777, 2),
+      requestExecutionIds: ['X', 'Y'],
+    });
+
+    expect(dedupBySessionId([short, full, run])).toEqual([short, run]);
+    expect(dedupBySessionId([run, full, short])).toEqual([short, run]);
+    const older = { ...short, timestamp: 9_999, durationMs: 4_999 };
+    expect(dedupBySessionId([older, full, run])).toEqual([run]);
   });
 
   it('does not stream an oversized ledger twice when legacy prefetch misses', async () => {

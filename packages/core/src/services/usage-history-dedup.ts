@@ -141,11 +141,7 @@ export function preferEqualTimestampRecord(
     const currentCounters = usageCountersCover(current, candidate);
     if (candidateCounters && !currentCounters) return true;
     if (currentCounters && !candidateCounters) return false;
-    if (
-      candidate.startTime === current.startTime &&
-      candidateCounters &&
-      currentCounters
-    ) {
+    if (candidateCounters && currentCounters) {
       const candidateIdentity = hasValidExecutionIdentity(candidate);
       const currentIdentity = hasValidExecutionIdentity(current);
       if (candidateIdentity !== currentIdentity) return candidateIdentity;

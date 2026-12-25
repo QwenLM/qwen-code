@@ -3587,6 +3587,46 @@ function withCoveredRunSkills(
   };
 }
 
+function matchSnapshotToRuns(
+  snapshot: UsageSummaryRecord,
+  runs: UsageSummaryRecord[],
+) {
+  const compatibleRuns: UsageSummaryRecord[] = [];
+  const coveredRuns: UsageSummaryRecord[] = [];
+  for (const run of runs) {
+    if (run.requestExecutionIds && snapshot.requestExecutionIds) {
+      if (rebuildCoversRun(snapshot, run)) {
+        coveredRuns.push(run);
+      } else if (requestIdsOverlap(snapshot, run) === false) {
+        compatibleRuns.push(run);
+      } else if (
+        requestIdsPartiallyOverlap(snapshot, run) &&
+        snapshot.requestExecutionIds.length > run.requestExecutionIds.length &&
+        rebuildCoversRun(snapshot, run, true)
+      ) {
+        coveredRuns.push(run);
+      } else {
+        return undefined;
+      }
+    } else if (
+      run.timestamp === snapshot.timestamp &&
+      run.startTime === snapshot.startTime
+    ) {
+      return undefined;
+    } else if (
+      run.timestamp <= snapshot.startTime ||
+      snapshot.timestamp <= run.startTime
+    ) {
+      compatibleRuns.push(run);
+    } else if (rebuildCoversRun(snapshot, run)) {
+      coveredRuns.push(run);
+    } else {
+      return undefined;
+    }
+  }
+  return { snapshot, compatibleRuns, coveredRuns };
+}
+
 export function dedupBySessionId(
   records: UsageSummaryRecord[],
 ): UsageSummaryRecord[] {
@@ -3675,7 +3715,7 @@ export function dedupBySessionId(
           identifiedConsumptionKey(record) !== undefined,
       ),
     ];
-    const latestRebuild = coveringSnapshots.length
+    const preferred = coveringSnapshots.length
       ? coveringSnapshots.reduce((latest, record) =>
           record.timestamp > latest.timestamp ||
           (record.timestamp === latest.timestamp &&
@@ -3684,49 +3724,24 @@ export function dedupBySessionId(
             : latest,
         )
       : undefined;
-    if (latestRebuild) {
-      const compatibleRuns: UsageSummaryRecord[] = [];
-      const coveredRuns: UsageSummaryRecord[] = [];
-      let canKeepRebuild = true;
-      for (const run of kept) {
-        if (run.requestExecutionIds && latestRebuild.requestExecutionIds) {
-          if (rebuildCoversRun(latestRebuild, run)) {
-            coveredRuns.push(run);
-          } else if (requestIdsOverlap(latestRebuild, run) === false) {
-            compatibleRuns.push(run);
-          } else if (
-            requestIdsPartiallyOverlap(latestRebuild, run) &&
-            (latestRebuild.requestExecutionIds?.length ?? 0) >
-              (run.requestExecutionIds?.length ?? 0) &&
-            rebuildCoversRun(latestRebuild, run, true)
+    if (preferred) {
+      let match = matchSnapshotToRuns(preferred, kept);
+      // A fuller replay can overlap a run without its tools. A tied
+      // snapshot may still account for the independent requests.
+      if (!match && preferred.transcriptRebuild) {
+        for (const candidate of rebuilt) {
+          if (
+            candidate === preferred ||
+            candidate.timestamp !== preferred.timestamp ||
+            (match && !preferEqualTimestampRecord(candidate, match.snapshot))
           ) {
-            coveredRuns.push(run);
-          } else {
-            canKeepRebuild = false;
-            break;
+            continue;
           }
-          continue;
-        }
-        if (
-          run.timestamp === latestRebuild.timestamp &&
-          run.startTime === latestRebuild.startTime
-        ) {
-          canKeepRebuild = false;
-          break;
-        }
-        if (
-          run.timestamp <= latestRebuild.startTime ||
-          latestRebuild.timestamp <= run.startTime
-        ) {
-          compatibleRuns.push(run);
-        } else if (!rebuildCoversRun(latestRebuild, run)) {
-          canKeepRebuild = false;
-          break;
-        } else {
-          coveredRuns.push(run);
+          match = matchSnapshotToRuns(candidate, kept) ?? match;
         }
       }
-      if (canKeepRebuild) {
+      if (match) {
+        const { snapshot: latestRebuild, coveredRuns } = match;
         if (coveredRuns.length === 0) {
           out.push(latestRebuild);
         } else {
@@ -3760,18 +3775,16 @@ export function dedupBySessionId(
           }
           out.push({ ...latestRebuild, skills });
         }
+        out.push(...match.compatibleRuns);
+      } else {
+        if (
+          preferred.runScoped !== true &&
+          preferred.transcriptRebuild !== true
+        ) {
+          out.push(preferred);
+        }
+        out.push(...kept);
       }
-      out.push(
-        ...(canKeepRebuild
-          ? compatibleRuns
-          : [
-              ...(latestRebuild.runScoped !== true &&
-              latestRebuild.transcriptRebuild !== true
-                ? [latestRebuild]
-                : []),
-              ...kept,
-            ]),
-      );
     } else {
       out.push(...kept);
     }
