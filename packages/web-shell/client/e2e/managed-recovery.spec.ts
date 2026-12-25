@@ -1,16 +1,61 @@
-import { expect, test, type Page } from './utils/test';
+import { expect, test, type Page, type Route } from './utils/test';
 import type {
   JavaAgentEvent,
   JavaAgentSession,
 } from '../components/managed/java-managed-agent-client';
+
+function boxesOverlap(
+  left: { x: number; y: number; width: number; height: number },
+  right: { x: number; y: number; width: number; height: number },
+): boolean {
+  return !(
+    left.x + left.width <= right.x ||
+    right.x + right.width <= left.x ||
+    left.y + left.height <= right.y ||
+    right.y + right.height <= left.y
+  );
+}
+
+async function expectTranscriptReadable(page: Page): Promise<void> {
+  const metrics = await page
+    .locator('[class*="chatTranscript"]')
+    .evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const hasVisibleText = [...el.querySelectorAll('*')].some((node) => {
+        const child = node.getBoundingClientRect();
+        return (
+          node.children.length === 0 &&
+          (node.textContent ?? '').trim().length > 0 &&
+          child.width > 0 &&
+          child.height > 0 &&
+          child.top >= rect.top &&
+          child.bottom <= rect.bottom &&
+          child.left >= rect.left &&
+          child.right <= rect.right
+        );
+      });
+      return { height: el.clientHeight, hasVisibleText };
+    });
+  expect(metrics.height).toBeGreaterThanOrEqual(40);
+  expect(metrics.hasVisibleText).toBe(true);
+}
 
 async function installRecovery(
   page: Page,
   running = false,
   options: {
     state?: 'ready' | 'operator_required';
-    language?: 'en' | 'zh-CN';
+    language?: 'en' | 'zh-CN' | 'ru';
     theme?: 'light' | 'dark';
+    reattach?: boolean;
+    sessionCount?: number;
+    rejectSessionEnded?: boolean;
+    onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
+    onRecoveryQuery?: (route: Route) => Promise<boolean> | boolean;
+    onConfirm?: (
+      route: Route,
+      body: Record<string, unknown>,
+    ) => Promise<boolean> | boolean;
   } = {},
 ) {
   const errors: string[] = [];
@@ -70,6 +115,21 @@ async function installRecovery(
       actions: { recheck: false, cancel: false, continueInNewSession: false },
     };
     if (options.state === 'ready') summary.activeTurn!.status = 'completed';
+  }
+  if (options.reattach) {
+    summary.activeTurn!.status = 'completed';
+    summary.recovery = {
+      state: 'ready',
+      reasonCode: 'ready',
+      turnId: 't2',
+      nextTurnAllowed: true,
+      actions: {
+        recheck: false,
+        cancel: false,
+        continueInNewSession: false,
+        confirmReattach: true,
+      },
+    };
   }
   const operation = {
     operationId: 'cancel-original',
@@ -141,9 +201,18 @@ async function installRecovery(
       });
     if (path.endsWith('/runtime-nodes/query'))
       return route.fulfill({ json: { supported: false, data: [] } });
-    if (path.endsWith('/sessions/query'))
-      return route.fulfill({ json: { data: [summary], hasMore: false } });
-    if (path.endsWith('/sessions/get')) return route.fulfill({ json: summary });
+    if (path.endsWith('/sessions/query')) {
+      const data = Array.from({ length: options.sessionCount ?? 1 }, (_, i) =>
+        i === 0
+          ? summary
+          : { ...summary, sessionId: `other-${i}`, title: `Other ${i}` },
+      );
+      return route.fulfill({ json: { data, hasMore: false } });
+    }
+    if (path.endsWith('/sessions/get')) {
+      if (await options.onSummaryGet?.(route)) return;
+      return route.fulfill({ json: summary });
+    }
     if (path.endsWith('/workspaces/query'))
       return route.fulfill({
         json: {
@@ -187,8 +256,49 @@ async function installRecovery(
       });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
-    if (path.endsWith('/session-recovery/query'))
+    if (path.endsWith('/session-recovery/query')) {
+      if (await options.onRecoveryQuery?.(route)) return;
       return route.fulfill({ json: summary.recovery });
+    }
+    if (path.endsWith('/session-recovery/confirm-reattach')) {
+      writes.push({ path, body });
+      if (await options.onConfirm?.(route, body)) return;
+      if (options.rejectSessionEnded) {
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'session_not_active',
+              message: 'Session is not active',
+              request_id: 'req-ended-1',
+            },
+          },
+        });
+      }
+      summary.recovery = {
+        state: 'ready',
+        reasonCode: 'ready',
+        turnId: 't2',
+        nextTurnAllowed: true,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+          confirmReattach: false,
+        },
+      };
+      return route.fulfill({
+        status: 200,
+        json: {
+          operationId: 'reattach-op',
+          sessionId: 'source',
+          workspaceId: 'ws-a',
+          clearedBindingIds: ['binding-1'],
+          state: 'reattached',
+          replayed: false,
+        },
+      });
+    }
     if (path.endsWith('/turns/cancel')) {
       writes.push({ path, body });
       summary.activeTurn!.status = 'cancelling';
@@ -283,7 +393,408 @@ test('recovery evidence controls sending even after Java failure @smoke', async 
   expect(scenario.errors).toEqual([]);
 });
 
-test('refresh tracks the original cancel operation until cancellation is confirmed @smoke', async ({
+test('reattach banner keeps the composer send button reachable on short viewports @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const scenario = await installRecovery(page, false, { reattach: true });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await expect(trigger).toBeVisible();
+  await page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .fill('Message with the recovery banner visible');
+  const submit = page.locator('[data-web-shell-composer-submit]');
+  await expect(submit).toBeEnabled();
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await submit.click({ trial: true });
+  await expect(trigger).toBeInViewport({ ratio: 1 });
+
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect(trigger).toBeVisible();
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  await submit.click({ trial: true });
+  expect(scenario.errors).toEqual([]);
+});
+
+test.describe('reattach on a short touch viewport', () => {
+  test.use({
+    viewport: { width: 568, height: 320 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the touch textarea send button reachable after confirmation success @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, { reattach: true });
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await expect(textarea).toBeVisible();
+    await textarea.fill('Line one\nLine two\nLine three');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    const submitBox = await submit.boundingBox();
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.y).toBeGreaterThanOrEqual(0);
+    expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(320);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+
+    scenario.summary.activeTurn!.status = 'running';
+    scenario.summary.recovery = undefined;
+    await page.evaluate(() => {
+      const setVisibility = (state: string) => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => state,
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+      };
+      setVisibility('hidden');
+      setVisibility('visible');
+    });
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+    const stopBox = await submit.boundingBox();
+    expect(stopBox).not.toBeNull();
+    expect(stopBox!.y + stopBox!.height).toBeLessThanOrEqual(320);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+    expect(
+      scenario.writes.some((write) =>
+        write.path.endsWith('/session-recovery/confirm-reattach'),
+      ),
+    ).toBe(true);
+    expect(scenario.errors).toEqual([]);
+  });
+
+  test('keeps the Russian success notice and five-line draft inside the short viewport @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+      sessionCount: 8,
+    });
+    await page.locator('[data-web-shell-external-reattach-trigger]').click();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    const success = page.locator('[data-web-shell-external-reattach-success]');
+    await expect(success).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toHaveCount(0);
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await textarea.fill('Первая\nВторая\nТретья\nЧетвёртая\nПятая');
+    await expectTranscriptReadable(page);
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    const submitBox = await submit.boundingBox();
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.y).toBeGreaterThanOrEqual(0);
+    expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(320);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 320, height: 480 });
+    await expectTranscriptReadable(page);
+    await expect(submit).toBeEnabled();
+    const narrowBox = await submit.boundingBox();
+    expect(narrowBox).not.toBeNull();
+    expect(narrowBox!.y + narrowBox!.height).toBeLessThanOrEqual(480);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+
+    const closeBox = await success.locator('button').boundingBox();
+    expect(closeBox).not.toBeNull();
+    await page.touchscreen.tap(
+      closeBox!.x + closeBox!.width / 2,
+      closeBox!.y + closeBox!.height / 2,
+    );
+    await expect(success).toHaveCount(0);
+    await expect(page.locator('[data-conversation-search]')).toHaveCount(0);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test.describe('reattach on a portrait touch viewport', () => {
+  test.use({
+    viewport: { width: 375, height: 667 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the touch textarea send button reachable with five lines and recovery feedback @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, { reattach: true });
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(trigger).toBeVisible();
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await textarea.fill('Line one\nLine two\nLine three\nLine four\nLine five');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    const bannerBox = await submit.boundingBox();
+    expect(bannerBox).not.toBeNull();
+    expect(bannerBox!.y).toBeGreaterThanOrEqual(0);
+    expect(bannerBox!.y + bannerBox!.height).toBeLessThanOrEqual(667);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+
+    await trigger.click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toBeVisible();
+    await expect(trigger).toHaveCount(0);
+    const successBox = await submit.boundingBox();
+    expect(successBox).not.toBeNull();
+    expect(successBox!.y).toBeGreaterThanOrEqual(0);
+    expect(successBox!.y + successBox!.height).toBeLessThanOrEqual(667);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test.describe('reattach Russian narrow touch layout', () => {
+  test.use({
+    viewport: { width: 320, height: 568 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the Russian trigger text wrapped and the portrait send button within narrow viewports @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+    });
+    await page.addStyleTag({
+      content: '* { font-family: "DejaVu Sans", sans-serif !important; }',
+    });
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(trigger).toBeVisible();
+    const triggerMetrics = await trigger.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    expect(triggerMetrics.scrollWidth).toBeLessThanOrEqual(
+      triggerMetrics.clientWidth + 1,
+    );
+    const triggerBox = await trigger.boundingBox();
+    expect(triggerBox).not.toBeNull();
+    expect(triggerBox!.x).toBeGreaterThanOrEqual(0);
+    expect(triggerBox!.x + triggerBox!.width).toBeLessThanOrEqual(320);
+
+    await expectTranscriptReadable(page);
+    const banner = page.locator('[data-web-shell-external-reattach-container]');
+    const searchBox = await page
+      .locator('[data-managed-conversation-search-trigger]')
+      .boundingBox();
+    const narrowBannerBox = await banner.boundingBox();
+    expect(searchBox).not.toBeNull();
+    expect(narrowBannerBox).not.toBeNull();
+    expect(boxesOverlap(searchBox!, narrowBannerBox!)).toBe(false);
+    expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    const narrowSubmitBox = await submit.boundingBox();
+    expect(narrowSubmitBox).not.toBeNull();
+    expect(narrowSubmitBox!.y + narrowSubmitBox!.height).toBeLessThanOrEqual(
+      568,
+    );
+    await expect(submit).toBeInViewport({ ratio: 1 });
+
+    await page.setViewportSize({ width: 360, height: 640 });
+    const textarea = page.locator('textarea[data-web-shell-composer-editor]');
+    await textarea.fill('Первая строка\nВторая строка');
+    await expect(submit).toBeEnabled();
+    const bannerBox = await submit.boundingBox();
+    expect(bannerBox).not.toBeNull();
+    expect(bannerBox!.y).toBeGreaterThanOrEqual(0);
+    expect(bannerBox!.y + bannerBox!.height).toBeLessThanOrEqual(640);
+
+    await trigger.click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-success]'),
+    ).toBeVisible();
+    const successBox = await submit.boundingBox();
+    expect(successBox).not.toBeNull();
+    expect(successBox!.y).toBeGreaterThanOrEqual(0);
+    expect(successBox!.y + successBox!.height).toBeLessThanOrEqual(640);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await submit.click({ trial: true });
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test.describe('reattach on a short portrait touch viewport with history', () => {
+  test.use({
+    viewport: { width: 360, height: 600 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps history readable and the search trigger clear of the banner @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, { reattach: true });
+    await expectTranscriptReadable(page);
+    const banner = page.locator('[data-web-shell-external-reattach-container]');
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(banner).toBeVisible();
+    const searchBox = await page
+      .locator('[data-managed-conversation-search-trigger]')
+      .boundingBox();
+    const bannerBox = await banner.boundingBox();
+    const triggerBox = await trigger.boundingBox();
+    expect(searchBox).not.toBeNull();
+    expect(bannerBox).not.toBeNull();
+    expect(triggerBox).not.toBeNull();
+    expect(boxesOverlap(searchBox!, bannerBox!)).toBe(false);
+    expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    const submitBox = await submit.boundingBox();
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(600);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test('unresolved turn conflict blocks sending even when the message queue is available @smoke', async ({
+  page,
+}) => {
+  let pollStartedResolve!: () => void;
+  const pollStarted = new Promise<void>((resolve) => {
+    pollStartedResolve = resolve;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>((resolve) => {
+    releasePoll = resolve;
+  });
+  let summaryGets = 0;
+  let resyncCalls = 0;
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    onSummaryGet: async (route) => {
+      summaryGets += 1;
+      if (summaryGets === 1) return false;
+      if (summaryGets === 2) {
+        pollStartedResolve();
+        await pollGate;
+        await route.fulfill({
+          status: 200,
+          json: {
+            ...scenario.summary,
+            activeTurn: {
+              sessionId: 'source',
+              turnId: 't3',
+              status: 'running',
+              submittedAt: 2,
+            },
+            recovery: undefined,
+          },
+        });
+        return true;
+      }
+      if (summaryGets === 3) return false;
+      resyncCalls += 1;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'unavailable' } },
+      });
+      return true;
+    },
+  });
+  await page.evaluate(() => {
+    const setVisibility = (state: string) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    setVisibility('hidden');
+    setVisibility('visible');
+  });
+  await pollStarted;
+  await page.locator('[data-web-shell-external-reattach-trigger]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-dialog]'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-external-reattach-confirm]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-success]'),
+  ).toBeVisible();
+  releasePoll();
+  await expect.poll(() => resyncCalls).toBeGreaterThan(0);
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const send = page.getByRole('button', {
+    name: 'Send message',
+    exact: true,
+  });
+  await expect(send).toBeDisabled();
+  await expect(editor).toHaveAttribute('contenteditable', 'false');
+  expect(
+    scenario.writes.some((write) => write.path.endsWith('/turns/submit')),
+  ).toBe(false);
+  expect(scenario.errors).toEqual([]);
+});
+
+test('marks the session closed after a 409 session_not_active rejection and cannot reopen @smoke', async ({
+  page,
+}) => {
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    rejectSessionEnded: true,
+  });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await trigger.click();
+  const confirm = page.locator('[data-web-shell-external-reattach-confirm]');
+  await confirm.click();
+  await expect(
+    page.getByText(
+      'This Session is no longer active and cannot be reattached.',
+    ),
+  ).toBeVisible();
+  await expect(confirm).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(
+    page.locator('[data-web-shell-external-reattach-dialog]'),
+  ).toHaveCount(0);
+  await expect(trigger).toHaveCount(0);
+  await expect
+    .poll(
+      () =>
+        scenario.writes.filter((write) =>
+          write.path.endsWith('/session-recovery/confirm-reattach'),
+        ).length,
+    )
+    .toBe(1);
+  expect(scenario.errors).toEqual([]);
+});
+
+test('refresh tracks the original cancel operation until cancellation is confirmed', async ({
   page,
 }) => {
   const scenario = await installRecovery(page, true);
@@ -506,5 +1017,194 @@ test('request failure stays in the message stream on a narrow English screen', a
   await expectNoExtraErrors(page);
   await capture(page, 'request-error-en-light-narrow-reloaded');
   await retryInMessage(page, scenario);
+  expect(scenario.errors).toEqual([]);
+});
+
+test.describe('reattach with stacked session navigation', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('keeps send reachable on a short wide touch screen @smoke', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 720, height: 600 });
+    const scenario = await installRecovery(page, false, { reattach: true });
+    await page.locator('textarea[data-web-shell-composer-editor]').fill('Hi');
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    await expect(submit).toBeEnabled();
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    const box = (await submit.boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect
+      .poll(() => scenario.writes.map(({ path }) => path))
+      .toEqual([expect.stringMatching(/\/turns\/submit$/)]);
+    expect(scenario.errors).toEqual([]);
+  });
+
+  test('keeps search clear of success with multiple sessions and a multiline draft @smoke', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+      sessionCount: 8,
+    });
+    await page.locator('[data-web-shell-external-reattach-trigger]').click();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    const success = page.locator('[data-web-shell-external-reattach-success]');
+    await expect(success).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toHaveCount(0);
+    await page
+      .locator('textarea[data-web-shell-composer-editor]')
+      .fill('1\n2\n3\n4\n5');
+    await expectTranscriptReadable(page);
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toBeInViewport({ ratio: 1 });
+    const box = (await success.locator('button').boundingBox())!;
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(success).toHaveCount(0);
+    await expect(page.locator('[data-conversation-search]')).toHaveCount(0);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test.describe('reattach layout across the compact portrait breakpoint', () => {
+  test.use({
+    viewport: { width: 360, height: 641 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps the success close button clear of search at 360x641 @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+    });
+    await page.addStyleTag({
+      content: '* { font-family: "DejaVu Sans", sans-serif !important; }',
+    });
+    await expectTranscriptReadable(page);
+    await page
+      .locator('textarea[data-web-shell-composer-editor]')
+      .fill('Первая строка\nВторая строка');
+    await page.locator('[data-web-shell-external-reattach-trigger]').click();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toBeVisible();
+    await page.locator('[data-web-shell-external-reattach-confirm]').click();
+    const success = page.locator('[data-web-shell-external-reattach-success]');
+    await expect(success).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-external-reattach-dialog]'),
+    ).toHaveCount(0);
+    await expectTranscriptReadable(page);
+    const closeBox = await success.locator('button').boundingBox();
+    expect(closeBox).not.toBeNull();
+    await page.touchscreen.tap(
+      closeBox!.x + closeBox!.width / 2,
+      closeBox!.y + closeBox!.height / 2,
+    );
+    await expect(success).toHaveCount(0);
+    await expect(page.locator('[data-conversation-search]')).toHaveCount(0);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test.describe('reattach portrait layout at the compact breakpoint boundary', () => {
+  test.use({
+    viewport: { width: 320, height: 650 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps history readable and search clear on both sides of the breakpoint @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, {
+      reattach: true,
+      language: 'ru',
+    });
+    await page.addStyleTag({
+      content: '* { font-family: "DejaVu Sans", sans-serif !important; }',
+    });
+    const banner = page.locator('[data-web-shell-external-reattach-container]');
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    const search = page.locator('[data-managed-conversation-search-trigger]');
+    const assertLayout = async (height: number) => {
+      await expectTranscriptReadable(page);
+      const searchBox = await search.boundingBox();
+      const bannerBox = await banner.boundingBox();
+      const triggerBox = await trigger.boundingBox();
+      expect(searchBox).not.toBeNull();
+      expect(bannerBox).not.toBeNull();
+      expect(triggerBox).not.toBeNull();
+      expect(boxesOverlap(searchBox!, bannerBox!)).toBe(false);
+      expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+      const submitBox = await page
+        .locator('[data-web-shell-composer-submit]')
+        .boundingBox();
+      expect(submitBox).not.toBeNull();
+      expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(height);
+    };
+    await assertLayout(650);
+    await page.setViewportSize({ width: 320, height: 761 });
+    await assertLayout(761);
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test('keeps a refused confirmation entry hidden after the dialog closes when refresh fails @smoke', async ({
+  page,
+}) => {
+  let rejected = false;
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    onConfirm: async (route) => {
+      rejected = true;
+      await route.fulfill({
+        status: 403,
+        json: { error: { code: 'forbidden', message: 'Forbidden' } },
+      });
+      return true;
+    },
+    onSummaryGet: async (route) => {
+      if (!rejected) return false;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'unavailable' } },
+      });
+      return true;
+    },
+    onRecoveryQuery: async (route) => {
+      if (!rejected) return false;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'unavailable' } },
+      });
+      return true;
+    },
+  });
+  const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const dialog = page.locator('[data-web-shell-external-reattach-dialog]');
+  await expect(dialog).toBeVisible();
+  await page.locator('[data-web-shell-external-reattach-confirm]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-error]'),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toHaveCount(0);
+  expect(
+    scenario.writes.filter((write) =>
+      write.path.endsWith('/session-recovery/confirm-reattach'),
+    ),
+  ).toHaveLength(1);
   expect(scenario.errors).toEqual([]);
 });

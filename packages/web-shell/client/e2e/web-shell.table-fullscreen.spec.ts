@@ -129,7 +129,7 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
-  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width @smoke', async ({
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width', async ({
     page,
   }, testInfo) => {
     const symbols = ['✓', '⚠', '☺', '⛹'];
@@ -225,7 +225,7 @@ test.describe('enhanced table fullscreen', () => {
       control: /details for row 2$/,
     },
   ]) {
-    test(`keeps ${action} clickable while a nearby tooltip is open @smoke`, async ({
+    test(`keeps ${action} clickable while a nearby tooltip is open`, async ({
       page,
     }, testInfo) => {
       await openFixture(page, testInfo, {
@@ -244,7 +244,7 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('selects or opens a data cell covered by a tooltip @smoke', async ({
+  test('selects or opens a data cell covered by a tooltip', async ({
     page,
   }, testInfo) => {
     await page.clock.install();
@@ -674,7 +674,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(copyTable).toBeInViewport({ ratio: 1 });
   });
 
-  test('@smoke keeps English numeric selection actions visible in a narrow window', async ({
+  test('keeps English numeric selection actions visible in a narrow window', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, { width: 570, theme: 'light' });
@@ -718,7 +718,7 @@ test.describe('enhanced table fullscreen', () => {
     }
   });
 
-  test('@smoke keeps the English toolbar actions in view without a selection', async ({
+  test('keeps the English toolbar actions in view without a selection', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, { width: 1010, theme: 'light' });
@@ -733,7 +733,7 @@ test.describe('enhanced table fullscreen', () => {
     ).toBe(0);
   });
 
-  test('@smoke compacts the mid-width toolbar only while cells are selected', async ({
+  test('compacts the mid-width toolbar only while cells are selected', async ({
     page,
   }, testInfo) => {
     // The desktop chrome leaves the toolbar container ~500px narrower than
@@ -760,7 +760,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(copyLabel).toBeVisible();
   });
 
-  test('@smoke keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
+  test('keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
     page,
   }, testInfo) => {
     const longScore = '1234567890.123456';
@@ -1460,7 +1460,7 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane @smoke', async ({
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, {
