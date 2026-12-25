@@ -43,6 +43,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
   resolveSlimmingConfig,
+  replaceImagesPricedAboveFlat,
   slimCompactionInput,
 } from '../services/compactionInputSlimming.js';
 import {
@@ -252,6 +253,12 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  * Returns `undefined` when the window is too short for the request to carry
  * an answer, or to share one with reasoning; `budgetOutputTokensForWindow`
  * below decides what to send then.
+ *
+ * `pricedAtFlat` adds back to the room the tokens the kept media is priced
+ * above the flat estimate, which measures the request as the base priced it.
+ * `carryCeiling` emits a limit where the window does not bind as well, for a
+ * request this layer rebuilt: that one must not rely on each wire's own
+ * fallback, because the Responses wire reads no environment ceiling.
  */
 interface SideQueryBudget {
   config: GenerateContentConfig;
@@ -266,6 +273,7 @@ function measureOutputTokensForWindow(
   resolvedContextWindowSize: number | undefined,
   imageTokenEstimate: number,
   tools?: Tool[],
+  options: { pricedAtFlat?: number; carryCeiling?: boolean } = {},
 ): SideQueryBudget | undefined {
   if (requestConfig.maxOutputTokens !== undefined) {
     return { config: requestConfig, contents };
@@ -306,7 +314,8 @@ function measureOutputTokensForWindow(
     (declaredWindow ??
       tokenLimit(model, 'input', {
         baseUrl: contentGeneratorConfig?.baseUrl,
-      })) -
+      })) +
+    (options.pricedAtFlat ?? 0) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
@@ -345,7 +354,10 @@ function measureOutputTokensForWindow(
   // below the room (env 2 000, room 3 000) an auto-ceiling test would emit
   // 3 000 and displace that value, since the ceiling-applying providers read
   // the override only when the request carries no output limit of its own.
-  if (room >= ceiling) return { config: requestConfig, contents };
+  if (room >= ceiling && !options.carryCeiling) {
+    return { config: requestConfig, contents };
+  }
+  const limit = Math.min(room, ceiling);
 
   // Reasoning is paid out of the same budget. The manual Anthropic route clamps
   // `budget_tokens` to `max_tokens - 1` and drops thinking below 1 024, so an
@@ -363,20 +375,20 @@ function measureOutputTokensForWindow(
   const thinking = requestConfig.thinkingConfig;
   if (!thinking || thinking.includeThoughts === false) {
     return {
-      config: { ...requestConfig, maxOutputTokens: room },
+      config: { ...requestConfig, maxOutputTokens: limit },
       contents,
     };
   }
   const thinkingBudget = Math.min(
-    thinking.thinkingBudget ?? room,
-    Math.floor(room / 2),
+    thinking.thinkingBudget ?? limit,
+    Math.floor(limit / 2),
   );
   if (thinkingBudget < 1024) return undefined;
 
   return {
     config: {
       ...requestConfig,
-      maxOutputTokens: room,
+      maxOutputTokens: limit,
       thinkingConfig: { ...thinking, thinkingBudget },
     },
     contents,
@@ -385,15 +397,17 @@ function measureOutputTokensForWindow(
 
 /**
  * `measureOutputTokensForWindow`, with one recourse when the window is too
- * short. A kept image is the one payload whose charge is priced by
- * resolution, so it is the one that can carry a request across the cutoff:
- * the charge for a 4K screenshot is several times the flat estimate, and with
- * it a request that had been capped went out with no limit at all (#17321).
- * The request is then measured again with the image as the placeholder a
- * model without image input would see, and that is what goes out whenever it
- * needs no recourse — an explicit budget, or a window that does not bind. A
- * side query can usually be answered from the text alone. When the window is
- * too short even then, the request goes out as built.
+ * short. An image is the one payload whose charge is priced by resolution, so
+ * it is the one that can carry a request across the cutoff that the flat
+ * estimate let through: the charge for a 4K screenshot is several times that
+ * estimate, and with it a request that had been capped went out with no limit
+ * at all (#17321). The request is then sent with the images priced above the
+ * flat estimate as the placeholders a model without image input would see, and
+ * a limit of its own on every wire. An image priced at the flat estimate is
+ * kept, and so is a request that was too short under that pricing as well:
+ * neither became short here. A side query can usually be answered from the
+ * text alone. When the replacement is too short too, the request goes out as
+ * built.
  */
 function budgetOutputTokensForWindow(
   requestConfig: GenerateContentConfig,
@@ -414,24 +428,34 @@ function budgetOutputTokensForWindow(
     tools,
   );
   if (measured) return measured;
-  const withoutImages = slimCompactionInput(contents, {
-    ...contentGeneratorConfig?.modalities,
-    image: false,
-  }).slimmedHistory;
-  if (withoutImages === contents) {
-    return { config: requestConfig, contents };
-  }
-  return (
-    measureOutputTokensForWindow(
+  const asBuilt: SideQueryBudget = { config: requestConfig, contents };
+  const { history: withoutGrownImages, pricedAboveFlat } =
+    replaceImagesPricedAboveFlat(contents, imageTokenEstimate);
+  if (pricedAboveFlat === 0) return asBuilt;
+  const basePriced = measureOutputTokensForWindow(
+    requestConfig,
+    contents,
+    model,
+    contentGeneratorConfig,
+    resolvedContextWindowSize,
+    imageTokenEstimate,
+    tools,
+    { pricedAtFlat: pricedAboveFlat },
+  );
+  if (basePriced) {
+    const replacement = measureOutputTokensForWindow(
       requestConfig,
-      withoutImages,
+      withoutGrownImages,
       model,
       contentGeneratorConfig,
       resolvedContextWindowSize,
       imageTokenEstimate,
       tools,
-    ) ?? { config: requestConfig, contents }
-  );
+      { carryCeiling: true },
+    );
+    if (replacement) return replacement;
+  }
+  return asBuilt;
 }
 
 /**

@@ -17,10 +17,15 @@ import {
 import type { GenerateContentResponse, Part } from '@google/genai';
 
 import { BaseLlmClient, type GenerateTextOptions } from './baseLlmClient.js';
-import type { ContentGenerator } from './contentGenerator.js';
+import type {
+  ContentGenerator,
+  ContentGeneratorConfig,
+} from './contentGenerator.js';
 import { AuthType } from './contentGenerator.js';
+import { ResponsesPipeline } from './openaiResponsesContentGenerator/responses-pipeline.js';
 import type { Config } from '../config/config.js';
-import { content } from '../test-utils/model-fixtures.js';
+import { content, drain } from '../test-utils/model-fixtures.js';
+import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
 
 vi.mock('../utils/errorReporting.js');
 vi.mock('../utils/errors.js', async (importOriginal) => {
@@ -39,6 +44,20 @@ vi.mock('../utils/retry.js', () => ({
   retryWithBackoff: vi.fn(async (fn) => await fn()),
   isUnattendedMode: vi.fn(() => false),
 }));
+
+// The Responses pipeline calls the `fetch` this module returns rather than
+// the global one, so the wire-level case intercepts it there.
+const { buildRuntimeFetchOptionsMock } = vi.hoisted(() => ({
+  buildRuntimeFetchOptionsMock: vi.fn(),
+}));
+vi.mock('../utils/runtimeFetchOptions.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/runtimeFetchOptions.js')>();
+  return {
+    ...actual,
+    buildRuntimeFetchOptions: buildRuntimeFetchOptionsMock,
+  };
+});
 
 const mockGenerateContent = vi.fn();
 
@@ -275,18 +294,127 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
     expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
   });
 
-  it('sends the placeholder even when the freed room leaves the limit to the wire', async () => {
-    // With an operator ceiling of 2 000 the image-free request needs no
-    // explicit budget: 4 195 of room is above the ceiling, so the wire
-    // applies the operator's value itself. The request still has to be the
-    // image-free one — beside the image that same 2 000 overflows.
+  it('carries the ceiling onto the image-free request when the freed room is above it', async () => {
+    // With an operator ceiling of 2 000 the image-free request has more room
+    // than that: 4 195. A request this layer rebuilt must carry its own
+    // limit, because the Responses wire reads no environment ceiling and the
+    // operator's value would otherwise vanish for this request alone.
     useImageModel();
     vi.stubEnv('QWEN_CODE_MAX_OUTPUT_TOKENS', '2000');
 
     await askWithImage(28_568, fourK);
 
-    expect(sentBudget()).toBeUndefined();
+    expect(sentBudget()).toBe(2_000);
     expect(sentParts().some((part) => part.inlineData)).toBe(false);
+    expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
+  });
+
+  it('carries the operator ceiling onto the Responses wire for the image-free request', async () => {
+    // The Responses serializer reads the configured sampling ceiling and the
+    // per-request limit, and has no environment fallback: 4 195 of room is
+    // above this ceiling of 3 000, so the limit has to travel on the request.
+    useImageModel();
+    vi.stubEnv('QWEN_CODE_MAX_OUTPUT_TOKENS', '3000');
+
+    await askWithImage(28_568, fourK);
+    const sent = mockGenerateContent.mock.calls.at(-1)?.[0];
+
+    // The request the budget built, serialized by the real Responses pipeline.
+    const fetchMock = vi.fn();
+    buildRuntimeFetchOptionsMock.mockReturnValue({ fetch: fetchMock });
+    await preloadRuntimeFetchModule();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'text/event-stream' },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              'event: response.completed\ndata: {"response":{"status":"completed"}}\n\n',
+            ),
+          );
+          controller.close();
+        },
+      }),
+      text: async () => '',
+    });
+    const pipeline = new ResponsesPipeline(
+      {
+        model: 'gpt-5',
+        apiKey: 'test-key',
+        baseUrl: 'https://api.openai.com',
+      } as ContentGeneratorConfig,
+      {
+        getProxy: () => undefined,
+        getSessionId: () => '',
+        getCliVersion: () => '0',
+        getOutboundAllowDynamicHeaderValues: () => false,
+        getFreeform: () => false,
+      } as unknown as Config,
+    );
+    await drain(pipeline.executeStream(sent as never, 'p'));
+
+    const body = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(body.max_output_tokens).toBe(3_000);
+  });
+
+  it('keeps an image whose charge stayed at the flat estimate', async () => {
+    // A 1×1 PNG bills the 1 600 floor, what the base charged for it as well.
+    // 32 768 − 31 000 − 1 600 = 168 is short now as it was then, so nothing
+    // here made the window too short and the image is not this layer's to
+    // remove: the request goes out as built, and a wire that applies the
+    // operator's 500 can still fit it.
+    useImageModel();
+    vi.stubEnv('QWEN_CODE_MAX_OUTPUT_TOKENS', '500');
+
+    await askWithImage(31_000, png(1, 1));
+
+    expect(sentBudget()).toBeUndefined();
+    expect(sentParts().some((part) => part.inlineData)).toBe(true);
+  });
+
+  it('replaces only the image whose charge grew', async () => {
+    // The same text with a 1×1 PNG beside the 4K one: the small image is
+    // priced as the base priced it and stays; only the 4K charge, 2 450 over
+    // the flat estimate, is what took the room below an answer (the base had
+    // 1 000 left).
+    useImageModel();
+    mockGenerateContent.mockResolvedValue(createMockTextResponse('ok'));
+
+    await client.generateText({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'x'.repeat(28_568 * 4) },
+            {
+              inlineData: {
+                mimeType: 'image/png',
+                data: png(1, 1).toString('base64'),
+              },
+            },
+            {
+              inlineData: {
+                mimeType: 'image/png',
+                data: fourK.toString('base64'),
+              },
+            },
+          ],
+        },
+      ],
+      model: 'deepseek-r1',
+      abortSignal: abortController.signal,
+      promptId: 'p',
+    });
+
+    // ceil((28 568 × 4 + 1 600 × 4 + 17) / 4) = 30 173 tokens.
+    expect(sentBudget()).toBe(32_768 - 30_173);
+    expect(sentParts().map((part) => part.inlineData !== undefined)).toEqual([
+      false,
+      true,
+      false,
+    ]);
     expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
   });
 

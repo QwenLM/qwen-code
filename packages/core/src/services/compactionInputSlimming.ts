@@ -619,6 +619,64 @@ export function slimCompactionInput(
   };
 }
 
+/**
+ * `history` with every media part priced above the flat `imageTokenEstimate`
+ * replaced by its placeholder, and how far those parts were priced above it
+ * in total, in tokens. Only a static image whose resolution charge exceeds
+ * the flat estimate is priced above it, so an image the base priced the same
+ * way stays (#17321). Identity-equal when no media part qualifies.
+ */
+export function replaceImagesPricedAboveFlat(
+  history: Content[],
+  imageTokenEstimate: number,
+): { history: Content[]; pricedAboveFlat: number } {
+  let pricedAboveFlat = 0;
+  const stats: SlimStats = {
+    imagesStripped: 0,
+    documentsStripped: 0,
+    textPartsTruncated: 0,
+    thoughtsStripped: 0,
+    thoughtSignaturesStripped: 0,
+    foldedToolCalls: 0,
+  };
+  const replace = (part: Part): Part => {
+    if (part.inlineData || part.fileData) {
+      const above =
+        estimatePartChars(part, imageTokenEstimate, imageTokenEstimate) /
+          TOKEN_TO_CHAR_RATIO -
+        imageTokenEstimate;
+      if (above <= 0) return part;
+      pricedAboveFlat += above;
+      return mediaPlaceholderPart(
+        part.inlineData?.mimeType ?? part.fileData?.mimeType,
+        stats,
+      );
+    }
+    const nested = getFunctionResponseParts(part);
+    if (!nested) return part;
+    const newNested = nested.map(replace);
+    if (newNested.every((inner, index) => inner === nested[index])) return part;
+    return {
+      ...part,
+      functionResponse: {
+        ...part.functionResponse!,
+        parts: newNested,
+      } as Part['functionResponse'],
+    };
+  };
+  let anyChange = false;
+  const replaced = history.map((content) => {
+    if (!content.parts) return content;
+    const newParts = content.parts.map(replace);
+    if (newParts.every((part, index) => part === content.parts![index])) {
+      return content;
+    }
+    anyChange = true;
+    return { ...content, parts: newParts };
+  });
+  return { history: anyChange ? replaced : history, pricedAboveFlat };
+}
+
 function transformPart(
   part: Part,
   stats: SlimStats,
