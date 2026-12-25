@@ -45,6 +45,12 @@ Learning defaults to off. The new routes do not start background scans or change
    - In `planInboxCase`, when `learningEnabled === true` and `experienceEntries` is non-empty, `loadStructuredInboxKnowledge` enforces the shared 8-slot per-project cap (at most 4 experience slots, never displacing static project knowledge) and marks every experience item `untrusted: true, grantsAuthority: false`. When `learningEnabled !== true` or no active experience exists, the existing `loadInboxKnowledge` path runs unchanged.
 4. **Scope & Revocation Reconciliation (`inbox/daemon-agent.ts`)**: `PATCH /daemon/inbox/agent/settings`, proposal `decide`/`rollback`, `/manage/apply`, and runner settings/authorization transitions invoke `reconcileScope()`, marking `pending` or `snoozed` proposals `superseded` when their workspace is revoked or invalidated while avoiding re-entrancy inside `commitSettingsAndProposal`.
 
+### Replay and backfill
+
+Each replay reads persisted settings once and intersects their workspace IDs with the currently trusted local runtimes. Revoking one workspace leaves the others available for replay. Mining and management read all retained episodes for each authorized workspace in one pass per synchronous stage. Mining rechecks the scope and evidence after asynchronous work. The HTTP page limit stays at 100.
+
+For case decisions, the workspace, correlation key, case ID, decision ID and human action identify a choice across live capture and backfill. The live record takes precedence, including when reopening older ledgers. Execution milestones are distinct by outcome and remain available for inspection. When a matching human choice exists, mining, replay and the corpus digest count only the choice. Backfill uses the mode saved on each execution intent. For older intents it uses the case mode only if the decision still owns the case context.
+
 ## Acceptance Criteria Mapping
 
 The backend checks for the [Phase 2 contract](inbox-agent-phase2.md) combine `daemon-agent-learning.test.ts` with `phase2-learning.process.test.ts`. From `packages/serve`, the latter runs the built `dist/cli.js` with an isolated home, a loopback model and a fake `gh`. It exercises all 13 endpoints through `DaemonClient` and `createInboxLearningClient`. Desktop and mobile browser checks are separate.

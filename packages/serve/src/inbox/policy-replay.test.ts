@@ -959,6 +959,9 @@ describe('policy-replay', () => {
     expect(report.falsePositiveCount).toBe(0);
     expect(report.agreementRate).toBe(1);
     expect(report.corpusDigest).toBe(decisionOnly.corpusDigest);
+    expect(computeInboxReplayCorpusDigest([milestone, decision])).toBe(
+      report.corpusDigest,
+    );
     expect(report.samples.map((s) => [s.episodeId, s.verdict])).toEqual([
       ['ep-decision', 'agree'],
     ]);

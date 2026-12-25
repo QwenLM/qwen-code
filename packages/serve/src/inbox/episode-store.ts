@@ -230,7 +230,14 @@ function isUndoCorrelationKey(
 export function computeInboxEpisodeDedupKey(
   episode: Pick<
     InboxEpisode,
-    'source' | 'workspaceId' | 'correlationKey' | 'recordedAt'
+    | 'source'
+    | 'workspaceId'
+    | 'correlationKey'
+    | 'recordedAt'
+    | 'caseId'
+    | 'decisionId'
+    | 'humanAction'
+    | 'outcome'
   >,
 ): string {
   if (isUndoCorrelationKey(episode.workspaceId, episode.correlationKey)) {
@@ -238,6 +245,22 @@ export function computeInboxEpisodeDedupKey(
     return createHash('sha256')
       .update(
         JSON.stringify(['undo', episode.workspaceId, episode.correlationKey]),
+      )
+      .digest('hex');
+  }
+  if (episode.caseId && episode.decisionId) {
+    // The journal and the live recorder timestamp the same choice independently.
+    return createHash('sha256')
+      .update(
+        JSON.stringify([
+          'decision',
+          episode.workspaceId,
+          episode.correlationKey,
+          episode.caseId,
+          episode.decisionId,
+          episode.humanAction,
+          episode.humanAction === 'none' ? episode.outcome : undefined,
+        ]),
       )
       .digest('hex');
   }
@@ -367,16 +390,18 @@ function readExistingSnapshot(file: string): InboxEpisode[] {
       throw new InboxEpisodeError(503, 'Corrupt inbox episode store');
     }
     const seenIds = new Set<string>();
-    const seenDedup = new Set<string>();
+    const byKey = new Map<string, InboxEpisode>();
     for (const ep of parsed.data.episodes) {
       const dedup = computeInboxEpisodeDedupKey(ep);
-      if (seenIds.has(ep.id) || seenDedup.has(dedup)) {
+      const previous = byKey.get(dedup);
+      if (seenIds.has(ep.id) || previous?.source === ep.source) {
         throw new InboxEpisodeError(503, 'Duplicate episode in store');
       }
       seenIds.add(ep.id);
-      seenDedup.add(dedup);
+      // Older ledgers may contain both copies. Keep the original session and policy context.
+      if (!previous || ep.source === 'live') byKey.set(dedup, ep);
     }
-    return parsed.data.episodes;
+    return [...byKey.values()];
   } catch (error) {
     if (error instanceof InboxEpisodeError) throw error;
     throw new InboxEpisodeError(503, 'Corrupt inbox episode store');
@@ -395,7 +420,7 @@ export interface InboxEpisodeListOptions {
   workspaceId?: string;
   eventKind?: InboxAgentEventKind;
   cursor?: string;
-  limit?: number;
+  limit?: number | 'all';
 }
 
 export interface InboxEpisodeListResult {
@@ -528,7 +553,7 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
       rows,
       nowMs,
     );
-    const dedupKeys = new Set(baseRows.map((row) => row.dedupKey));
+    const byKey = new Map(baseRows.map((row) => [row.dedupKey, row]));
     const existingById = new Map(baseRows.map((row) => [row.episode.id, row]));
     const nextRows = [...baseRows];
     const stagedNewIds = new Set<string>();
@@ -549,35 +574,39 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
         throw new InboxEpisodeError(503, 'Inbox episode store is too large');
       }
       const dedupKey = computeInboxEpisodeDedupKey(normalized);
-      const existing = existingById.get(normalized.id);
+      const matching = byKey.get(dedupKey);
+      const existing = existingById.get(normalized.id) ?? matching;
       if (existing) {
-        const canReplace =
+        const enrichUndo =
           replaceIds.has(normalized.id) &&
+          existing.episode.id === normalized.id &&
           normalized.caseId !== undefined &&
           existing.episode.caseId === undefined;
-        if (!canReplace) {
-          skippedDuplicates++;
-          continue;
-        }
-        if (dedupKey !== existing.dedupKey && dedupKeys.has(dedupKey)) {
+        const preferLive =
+          matching === existing &&
+          normalized.source === 'live' &&
+          existing.episode.source === 'backfill' &&
+          normalized.decisionId !== undefined &&
+          normalized.humanAction !== 'undo';
+        if (
+          (!enrichUndo && !preferLive) ||
+          (matching && matching !== existing)
+        ) {
           skippedDuplicates++;
           continue;
         }
         const index = nextRows.indexOf(existing);
         if (index >= 0) nextRows.splice(index, 1);
-        dedupKeys.delete(existing.dedupKey);
-        existingById.delete(normalized.id);
+        byKey.delete(existing.dedupKey);
+        existingById.delete(existing.episode.id);
         replacedExisting = true;
-      } else if (dedupKeys.has(dedupKey)) {
-        skippedDuplicates++;
-        continue;
       }
       const row = {
         seq: seqCursor++,
         dedupKey,
         episode: normalized,
       };
-      dedupKeys.add(dedupKey);
+      byKey.set(dedupKey, row);
       existingById.set(normalized.id, row);
       stagedNewIds.add(normalized.id);
       nextRows.push(row);
@@ -649,9 +678,11 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
         throw new InboxEpisodeError(400, 'Invalid eventKind');
       }
       if (
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > MAX_INBOX_EPISODE_PAGE_LIMIT
+        limit === 'all'
+          ? workspaceId === undefined || cursor !== undefined
+          : !Number.isInteger(limit) ||
+            limit < 1 ||
+            limit > MAX_INBOX_EPISODE_PAGE_LIMIT
       ) {
         throw new InboxEpisodeError(400, 'Invalid limit');
       }
@@ -667,8 +698,9 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
         .filter(
           (ep) =>
             ep.recordedAt >= cutoff &&
-            deps.visible(ep.workspaceId) &&
-            (workspaceId === undefined || ep.workspaceId === workspaceId) &&
+            (workspaceId === undefined
+              ? deps.visible(ep.workspaceId)
+              : ep.workspaceId === workspaceId) &&
             (eventKind === undefined || ep.eventKind === eventKind),
         )
         .sort((a, b) =>
@@ -688,8 +720,8 @@ export function createInboxEpisodeStore(deps: InboxEpisodeStoreDeps) {
                 ep.id < decodedCursor.id),
           )
         : visibleEpisodes;
-      const page = afterCursor.slice(0, limit);
-      const hasMore = afterCursor.length > limit;
+      const page = limit === 'all' ? afterCursor : afterCursor.slice(0, limit);
+      const hasMore = afterCursor.length > page.length;
       return {
         items: page.map((ep) => structuredClone(ep)),
         ...(hasMore && page.length > 0

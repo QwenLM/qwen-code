@@ -162,6 +162,41 @@ describe('episode-store', () => {
     );
     nowMs += 1000;
   });
+  it('keeps the live choice when reopening legacy mixed-source decisions in either order', () => {
+    const file = join(makeTempDir('episodes-legacy-'), 'episodes.json');
+    const now = 1_700_000_000_000;
+    const live = baseEpisode({ id: 'live', sessionOwnership: 'agent_private' });
+    const backfill = baseEpisode({
+      id: 'copy',
+      source: 'backfill',
+      recordedAt: now - 1,
+    });
+    const initial = openStore(file, enabledLearning(), () => now);
+    initial.append(backfill);
+    initial.append(live);
+    expect(initial.list().items).toEqual([live]);
+    for (const episodes of [
+      [live, backfill],
+      [backfill, live],
+    ]) {
+      writeFileSync(file, JSON.stringify({ version: 1, episodes }), {
+        mode: 0o600,
+      });
+      const store = openStore(file, enabledLearning(), () => now);
+      expect(store.list().items).toEqual([live]);
+      expect(store.append(backfill).added).toBe(false);
+      expect(store.append(baseEpisode({ humanAction: 'none' })).added).toBe(
+        true,
+      );
+      expect(
+        store.append(
+          baseEpisode({ humanAction: 'cancel', outcome: 'cancelled' }),
+        ).added,
+      ).toBe(true);
+      expect(openStore(file, enabledLearning(), () => now).size()).toBe(3);
+    }
+  });
+
   it('evicts old entries by retentionDays and FIFO maxEpisodes', () => {
     const dir = makeTempDir('episodes-evict-');
     const file = join(dir, 'episodes.json');

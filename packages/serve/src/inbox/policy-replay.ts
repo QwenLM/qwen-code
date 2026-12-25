@@ -606,7 +606,7 @@ export function collapseInboxOutcomeEpisodes<
 function freezeCorpus(
   episodes: readonly InboxReplayEpisode[],
 ): FrozenEpisode[] {
-  return episodes
+  return collapseInboxOutcomeEpisodes(episodes)
     .map(freezeEpisode)
     .sort(
       (a, b) =>
@@ -638,12 +638,10 @@ export function replayInboxPolicies(
       : undefined;
 
   const frozenEpisodes = freezeCorpus(
-    collapseInboxOutcomeEpisodes(
-      input.episodes.filter(
-        (episode) =>
-          scopedSet.has(episode.workspaceId) &&
-          (cutoffMs === undefined || episode.recordedAt >= cutoffMs),
-      ),
+    input.episodes.filter(
+      (episode) =>
+        scopedSet.has(episode.workspaceId) &&
+        (cutoffMs === undefined || episode.recordedAt >= cutoffMs),
     ),
   );
 

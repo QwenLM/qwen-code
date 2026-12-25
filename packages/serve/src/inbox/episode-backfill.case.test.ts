@@ -3,7 +3,13 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -185,6 +191,110 @@ function counts(
   return { scannedSessions, addedEpisodes, skippedDuplicates };
 }
 describe('episode-backfill case attribution', () => {
+  it('keeps the original diagnosis mode across retries and does not guess for legacy intents', async () => {
+    const fixture = makeFixture('backfill-diagnosis-mode-');
+    const store = fixture.caseStore;
+    const head = 'a'.repeat(40);
+    const evidence = { head, signals: ['failingCi'], threads: [] };
+    const plan = {
+      settingsRevision: 1,
+      reason: 'CI failure',
+      expectedOutcome: 'review',
+    };
+    let item = analyzed(fixture, 504, 'CI failure');
+    item = store.propose(
+      item.id,
+      item.revision,
+      {
+        ...plan,
+        action: 'dispatch_playbook',
+        playbookId: 'diagnose_pr_readonly',
+        targetSessionId: 'sess',
+      },
+      ['p-ci'],
+      'automatic',
+      evidence,
+    );
+    const decisionId = item.decision!.id;
+    const { key } = store.reserve(item.id, item.revision, decisionId, 'sess');
+    item = store.acknowledge(item.id, key, {
+      id: 'receipt',
+      sessionId: 'sess',
+      turnId: 'turn',
+    });
+    item = store.verify(item.id, item.revision);
+    item = store.recordReadOnlyDiagnosis(
+      item.id,
+      item.revision,
+      head,
+      'Diagnosis ready',
+    );
+    item = store.retry(item.id, item.revision);
+    item = store.analyze(item.id, item.revision, head);
+    store.propose(
+      item.id,
+      item.revision,
+      { ...plan, action: 'escalate_human' },
+      ['p-review'],
+      'assist',
+      evidence,
+    );
+    const { items } = await backfillFixture(fixture);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      decisionId,
+      proposedMode: 'automatic',
+      policyIds: ['p-ci'],
+    });
+
+    const rows = JSON.parse(
+      readFileSync(fixture.caseFilePath, 'utf8'),
+    ) as Array<{ intents: Array<{ proposedMode?: string }> }>;
+    delete rows[0]!.intents[0]!.proposedMode;
+    writeFileSync(fixture.caseFilePath, JSON.stringify(rows));
+    rmSync(join(fixture.dir, 'episodes.json'));
+    const legacy = await backfillFixture(fixture);
+    expect(legacy.items[0]?.decisionId).toBe(decisionId);
+    expect(legacy.items[0]?.proposedMode).toBeUndefined();
+  });
+
+  it('does not backfill another copy of a live rejection on the same decision', async () => {
+    const fixture = makeFixture('backfill-live-reject-');
+    const item = propose(fixture, analyzed(fixture, 505, 'PR conflict'), {
+      targetSessionId: 'sess',
+      playbookId: 'resolve_pr_conflict',
+    });
+    const decisionId = item.decision!.id;
+    fixture.caseStore.decide(item.id, {
+      decisionId,
+      revision: item.revision,
+      choice: 'reject',
+    });
+    const store = createInboxEpisodeStore({
+      file: join(fixture.dir, 'episodes.json'),
+      visible: () => true,
+      learning: () => fixture.learning,
+    });
+    const live = store.append({
+      source: 'live',
+      workspaceId: item.workspaceId,
+      correlationKey: item.correlationKey,
+      caseId: item.id,
+      decisionId,
+      eventKind: 'pr_attention',
+      prSignals: ['conflict'],
+      sessionOwnership: 'agent_private',
+      hadActiveWatch: false,
+      humanAction: 'reject',
+      outcome: 'escalated',
+      summary: item.title,
+      recordedAt: Date.now() + 1,
+    });
+    const { result, items } = await backfillFixture(fixture);
+    expect(result).toEqual(counts(0, 0, 1));
+    expect(items).toEqual([live.episode]);
+  });
+
   it('imports redirect feedback after the case store clears the decision', async () => {
     const fixture = makeFixture('backfill-redirect-');
     let item = analyzed(fixture, 503, 'PR conflict');

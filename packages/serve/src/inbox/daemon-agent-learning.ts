@@ -332,7 +332,8 @@ export function createDaemonInboxLearning(
       ...gates,
       now,
       snapshot: () => {
-        const baselineSettings = deps.service.current().settings;
+        // Replay needs no model and can still compare the remaining trusted workspaces.
+        const baselineSettings = readUserInboxAgentSettings();
         const authorized = new Map<string, boolean>();
         const workspaceIds: string[] = [];
         for (const id of new Set(baselineSettings.workspaceIds)) {
@@ -346,13 +347,10 @@ export function createDaemonInboxLearning(
           authorized,
         };
         try {
-          const allowed = new Set(workspaceIds);
           return {
             workspaceIds,
             baselineSettings,
-            episodes: episodeStore
-              .listVisible()
-              .filter((episode) => allowed.has(episode.workspaceId)),
+            episodes: episodeStore.listVisible(),
           };
         } finally {
           replaySnapshotContext = previous;

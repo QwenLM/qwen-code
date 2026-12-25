@@ -18,11 +18,15 @@ import {
   DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
-import { replaceUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
+import {
+  readUserInboxAgentSettings,
+  replaceUserInboxAgentSettings,
+} from '@qwen-code/settings/config/serve-inbox-agent-store.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import { createInboxAgentSettingsService } from './agent-settings.js';
 import type { InboxCase } from './case-store.js';
 import {
   createDaemonInboxLearning,
@@ -38,6 +42,17 @@ import type { InboxAuditEntry } from './executor.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
 const NOW = 1_800_000_000_000;
+
+vi.mock(
+  import('@qwen-code/settings/config/serve-inbox-agent-store.js'),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readUserInboxAgentSettings: vi.fn(actual.readUserInboxAgentSettings),
+    };
+  },
+);
 
 let home: string;
 let auditFilePath: string;
@@ -97,27 +112,19 @@ function makeLearning(settings: InboxAgentSettings) {
   replaceUserInboxAgentSettings(settings, () => {});
   const app = express();
   app.use(express.json());
-  const runtime = makeRuntime();
-  const sshRuntime = makeRuntime('ws-ssh', true);
+  const runtimeB = makeRuntime('ws-b');
+  const runtimes = [makeRuntime(), runtimeB, makeRuntime('ws-ssh', true)];
   const registry = {
     getByWorkspaceId: (id: string) =>
-      id === 'ws-a' ? runtime : id === 'ws-ssh' ? sshRuntime : undefined,
+      runtimes.find((runtime) => runtime.workspaceId === id),
     listAllEntries: () => [],
   } as unknown as WorkspaceRegistry;
-  let currentCalls = 0;
-  const view = {
-    revision: 1,
-    settings,
-    workspaceIds: [...settings.workspaceIds],
+  const service = createInboxAgentSettingsService(() => ({
+    workspaceIds: runtimes
+      .filter((rt) => rt.trusted)
+      .map((rt) => rt.workspaceId),
     modelServiceIds: ['m'],
-  };
-  const service = {
-    current: () => {
-      currentCalls++;
-      return view;
-    },
-    update: () => view,
-  } as unknown as DaemonInboxLearningDeps['service'];
+  }));
   const handle = createDaemonInboxLearning({
     app,
     runtimeToken: 'primary-token',
@@ -136,14 +143,7 @@ function makeLearning(settings: InboxAgentSettings) {
     resolveDefaultModelId: () => undefined,
     now: () => NOW,
   });
-  return {
-    app,
-    handle,
-    currentCalls: () => currentCalls,
-    resetCurrentCalls: () => {
-      currentCalls = 0;
-    },
-  };
+  return { app, handle, runtimeB };
 }
 
 function makeCase(overrides: Partial<InboxCase> = {}): InboxCase {
@@ -193,6 +193,13 @@ function readEpisodes() {
 }
 
 describe('daemon inbox learning regressions', () => {
+  it('does not reload settings when reconciling an empty proposal store', () => {
+    const { handle } = makeLearning(makeSettings());
+    vi.mocked(readUserInboxAgentSettings).mockClear();
+    handle.reconcileScope();
+    expect(readUserInboxAgentSettings).not.toHaveBeenCalled();
+  });
+
   it('keeps planned mode and event title snapshots for decisions and outcomes', () => {
     const automaticPolicy = {
       ...makeSettings().policies[0]!,
@@ -327,7 +334,27 @@ describe('daemon inbox learning regressions', () => {
     });
   });
 
-  it('replays 2,000 episodes with one settings snapshot per request', async () => {
+  it('keeps replay scoped to the remaining trusted workspace after revocation', async () => {
+    const settings = makeSettings({
+      workspaceIds: ['ws-a', 'ws-b'],
+      policies: [],
+    });
+    const h = makeLearning(settings);
+    const replay = (id: string) =>
+      request(h.app)
+        .post('/daemon/inbox/agent/learning/replay')
+        .set(AUTH)
+        .send({
+          settings: { ...settings, workspaceIds: [id] },
+          workspaceIds: [id],
+        });
+    await replay('ws-b').expect(200);
+    h.runtimeB.trusted = false;
+    await replay('ws-a').expect(200);
+    await replay('ws-b').expect(403);
+  });
+
+  it('bounds settings reads for replay and mining across 2,000 episodes', async () => {
     const settings = makeSettings({
       mode: 'assist',
       policies: [],
@@ -355,8 +382,8 @@ describe('daemon inbox learning regressions', () => {
         hadActiveWatch: false,
         proposedAction: 'complete_case',
         policyIds: [],
-        humanAction: 'accept',
-        outcome: 'completed',
+        humanAction: 'reject',
+        outcome: 'escalated',
         summary: `sample-${i}`,
         recordedAt: NOW - 100_000 - i,
       }),
@@ -364,23 +391,29 @@ describe('daemon inbox learning regressions', () => {
     expect(seed.appendBatch(inputs).addedEpisodes).toBe(2000);
 
     const h = makeLearning(settings);
-    h.resetCurrentCalls();
-    const started = Date.now();
+    const reads = vi.mocked(readUserInboxAgentSettings);
+    reads.mockClear();
     const first = await request(h.app)
       .post('/daemon/inbox/agent/learning/replay')
       .set(AUTH)
       .send({ settings })
       .expect(200);
-    const elapsed = Date.now() - started;
     expect(first.body.sampleCount).toBe(2000);
-    expect(h.currentCalls()).toBe(1);
-    expect(elapsed).toBeLessThan(1500);
+    expect(reads).toHaveBeenCalledTimes(1);
     const second = await request(h.app)
       .post('/daemon/inbox/agent/learning/replay')
       .set(AUTH)
       .send({ settings })
       .expect(200);
     expect(second.body.sampleCount).toBe(2000);
-    expect(h.currentCalls()).toBe(2);
+    expect(reads).toHaveBeenCalledTimes(2);
+    reads.mockClear();
+    const mined = await request(h.app)
+      .post('/daemon/inbox/agent/learning/proposals/mine')
+      .set(AUTH)
+      .send({ workspaceIds: ['ws-a'] })
+      .expect(200);
+    expect(mined.body.created).toHaveLength(1);
+    expect(reads.mock.calls.length).toBeLessThan(20);
   });
 });

@@ -26,7 +26,6 @@ import {
 } from './agent-settings.js';
 import {
   InboxEpisodeError,
-  MAX_INBOX_EPISODE_PAGE_LIMIT,
   inboxEpisodeHumanActionSchema,
   type InboxEpisode,
   type InboxEpisodeHumanAction,
@@ -107,7 +106,6 @@ import {
 } from './policy-replay.js';
 const DAY_MS = 86_400_000;
 const MAX_PROPOSAL_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_EPISODE_PAGES = 200;
 const CORRECTION_ACTIONS = new Set<InboxEpisodeHumanAction>([
   'reject',
   'redirect',
@@ -910,24 +908,11 @@ export function createInboxPolicyProposalService(
     }
   }
   function loadEpisodes(workspaceId: string): InboxEpisode[] {
-    const episodes: InboxEpisode[] = [];
-    let cursor: string | undefined;
-    for (let i = 0; i < MAX_EPISODE_PAGES; i++) {
-      let page: ReturnType<Pick<InboxEpisodeStore, 'list'>['list']>;
-      try {
-        page = deps.episodeStore.list({
-          workspaceId,
-          limit: MAX_INBOX_EPISODE_PAGE_LIMIT,
-          ...(cursor !== undefined ? { cursor } : {}),
-        });
-      } catch (error) {
-        mapDependencyError(error);
-      }
-      episodes.push(...page.items);
-      if (!page.nextCursor) break;
-      cursor = page.nextCursor;
+    try {
+      return deps.episodeStore.list({ workspaceId, limit: 'all' }).items;
+    } catch (error) {
+      mapDependencyError(error);
     }
-    return episodes;
   }
   async function resolveRationale(
     draft: CandidateDraft,

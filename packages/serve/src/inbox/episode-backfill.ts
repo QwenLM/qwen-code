@@ -249,6 +249,7 @@ const caseJournalEntrySchema = z.object({
         playbookId: z.string().optional(),
         signals: z.array(z.string()).optional(),
         policyIds: z.array(opaqueId).optional(),
+        proposedMode: z.enum(['assist', 'automatic']).optional(),
         title: z.string().optional(),
         receipt: z.object({ id: opaqueId }).optional(),
       }),
@@ -837,7 +838,7 @@ function scanCaseJournal(
         hadActiveWatch: false,
         ...(proposedAction ? { proposedAction } : {}),
         ...(proposedPlaybook ? { proposedPlaybook } : {}),
-        ...(row.proposedMode ? { proposedMode: row.proposedMode } : {}),
+        proposedMode: intent?.proposedMode ?? row.proposedMode,
         policyIds: row.case.policyIds,
         humanAction,
         outcome: mapFeedbackOutcome(humanAction),
@@ -902,7 +903,9 @@ function scanCaseJournal(
         hadActiveWatch: false,
         proposedAction: 'dispatch_playbook',
         ...(histPlaybook ? { proposedPlaybook: histPlaybook } : {}),
-        ...(row.proposedMode ? { proposedMode: row.proposedMode } : {}),
+        proposedMode:
+          histIntent.proposedMode ??
+          (ownContext ? row.proposedMode : undefined),
         policyIds:
           histIntent.policyIds ?? (ownContext ? row.case.policyIds : []),
         humanAction: 'none',

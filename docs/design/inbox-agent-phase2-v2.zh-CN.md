@@ -45,6 +45,12 @@ S8 使用 `listAllEntries()` 判定目录归属，不用于授权。隐藏工作
    - `planInboxCase` 仅在 `learningEnabled === true` 且传入非空 `experienceEntries` 时调用 `loadStructuredInboxKnowledge`，严格遵守每项目 8 槽共享预算（经验最多 4 槽，永不挤占静态项目规范），且每条经验显式标注 `untrusted: true, grantsAuthority: false`；`learningEnabled !== true` 或没有活跃经验时沿用 `loadInboxKnowledge` 路径。
 4. **范围变更与撤权提案同步（`inbox/daemon-agent.ts`）**：在 `PATCH /daemon/inbox/agent/settings`、提案 `decide`/`rollback` 完成后、`/manage/apply` 完成后，以及调度器设置/授权变化时触发 `reconcileScope()`，立即将失效或被撤权的 `pending`/`snoozed` 提案置为 `superseded`，同时避免在 `commitSettingsAndProposal` 内部重入。
 
+### 回放与回填
+
+每次回放读取一次持久化设置，将其中的工作区 ID 与当前可信的本地运行时取交集。撤销一个工作区的信任后，其他工作区仍可回放。策略挖掘和管理操作在每个同步阶段一次读取各授权工作区保留的全部样本。挖掘在异步操作后重新核对授权范围和证据。HTTP 接口仍限制每页最多 100 条。
+
+对案例决策，实时采集和回填使用工作区、关联键、案例 ID、决策 ID 和人工动作识别同一次选择。实时记录优先，重新打开旧账本时也遵循该规则。不同执行结果分别保留，供用户查阅。存在对应人工选择时，挖掘、回放和语料摘要只计算人工选择。回填从每条执行意图读取当时保存的模式。旧意图缺少该字段时，只有案例上下文仍属于同一决策才能使用案例模式。
+
 ## 验收清单映射
 
 [第二阶段契约](inbox-agent-phase2.zh-CN.md) 的后端验收由 `daemon-agent-learning.test.ts` 和 `phase2-learning.process.test.ts` 共同覆盖。后者从 `packages/serve` 启动打包的 `dist/cli.js`，使用隔离的主目录、回环模型与模拟 `gh`，通过 `DaemonClient` 和 `createInboxLearningClient` 调用全部 13 条接口。桌面和移动端浏览器另行验收。
