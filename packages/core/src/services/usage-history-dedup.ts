@@ -85,6 +85,21 @@ export function usageCountersCover(
   );
 }
 
+export function shadowPruneCovers(
+  rebuilt: UsageSummaryRecord,
+  run: UsageSummaryRecord,
+): boolean {
+  if (!run.models || !rebuilt.models) return false;
+  let exceeds = false;
+  for (const [model, counters] of Object.entries(run.models)) {
+    const covered = rebuilt.models[model]?.totalTokens ?? 0;
+    const needed = counters.totalTokens ?? 0;
+    if (covered < needed) return false;
+    if (covered > needed) exceeds = true;
+  }
+  return exceeds || toolsAndFilesCoverRun(rebuilt, run);
+}
+
 export function rebuildCoversRun(
   rebuilt: UsageSummaryRecord,
   run: UsageSummaryRecord,

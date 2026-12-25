@@ -1943,6 +1943,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
     expect(prepared).not.toBeNull();
     const rebuilt = prepared!.record;
+    rebuilt.models['qwen-max']!.errors = 1;
     const legacyCover = makeUsageRecord({
       sessionId,
       project,

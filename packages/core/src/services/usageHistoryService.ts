@@ -82,7 +82,7 @@ import {
 import {
   preferEqualTimestampRecord,
   rebuildCoversRun,
-  usageCountersCover,
+  shadowPruneCovers,
 } from './usage-history-dedup.js';
 import {
   checkUsageCoverageSync,
@@ -3629,10 +3629,10 @@ function isShadowedSalvageUnverified(
       const otherSet = new Set(otherIds);
       return (
         recordIds.every((id) => otherSet.has(id)) &&
-        usageCountersCover(other, record)
+        shadowPruneCovers(other, record)
       );
     }
-    return usageCountersCover(other, record);
+    return shadowPruneCovers(other, record);
   });
 }
 
