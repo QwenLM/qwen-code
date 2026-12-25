@@ -109,7 +109,12 @@ describe('scheduled-task webhook workspace actions', () => {
     });
     expect(deliveries.total).toBe(1);
     expect(String(fetchMock.mock.calls[3]?.[0])).toContain('limit=50');
-    await actions.deleteScheduledTaskWebhook!('t1', 'ws-2', 'sess-1');
+    const deleted = await actions.deleteScheduledTaskWebhook!(
+      't1',
+      'ws-2',
+      'sess-1',
+    );
+    expect(deleted).toBe(true);
     expect((fetchMock.mock.calls[4]?.[1] as RequestInit).method).toBe('DELETE');
   });
   it('throws DaemonHttpError when task itself is missing (404 task_not_found)', async () => {

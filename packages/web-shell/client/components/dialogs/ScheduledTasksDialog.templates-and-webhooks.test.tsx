@@ -124,6 +124,17 @@ function webhookConfig(
     ...overrides,
   };
 }
+async function openWebhookDialog() {
+  renderWithProviders(
+    <ScheduledTasksDialog
+      onRunPrompt={vi.fn()}
+      onError={vi.fn()}
+      webhooksAvailable
+    />,
+  );
+  await screen.findByText('Daily PR patrol');
+  fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+}
 describe('ScheduledTasksDialog templates and webhooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -290,15 +301,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       updatedAt: 1_700_000_000_000,
     });
     deleteScheduledTaskWebhook.mockResolvedValue(true);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('qwh_mask…1234');
     expect(getScheduledTaskWebhook).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /remove webhook/i }));
@@ -323,15 +326,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       },
     });
     getScheduledTaskWebhook.mockResolvedValueOnce(existingConfig);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('Load timed out');
     const saveButton = screen.getByRole('button', {
       name: /save webhook/i,
@@ -356,15 +351,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       new Error('Deliveries timed out'),
     );
     upsertScheduledTaskWebhook.mockResolvedValue(existingConfig);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('qwh_deliv…8888');
     fireEvent.click(screen.getByRole('tab', { name: /deliveries/i }));
     await screen.findByText('Deliveries timed out');
@@ -381,15 +368,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
   it('disables webhook saving for an unbound task', async () => {
     listScheduledTasks.mockResolvedValue([{ ...SAMPLE_TASK, sessionId: null }]);
     getScheduledTaskWebhook.mockResolvedValue(null);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText(/has no bound session yet/i);
     const saveButton = screen.getByRole('button', {
       name: /save webhook/i,
@@ -407,15 +386,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
         resolveDelete = resolve;
       }),
     );
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('qwh_del…7777');
     fireEvent.click(screen.getByRole('button', { name: /remove webhook/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm remove/i }));
@@ -443,15 +414,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       secret: 'qwh_rotated_keep_secret',
       secretPreview: 'qwh_rota…cret',
     });
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('qwh_keep…1111');
     const eventsInput = screen.getByLabelText(
       /allowed event types/i,
@@ -493,15 +456,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       { ...SAMPLE_TASK, recurring: false },
     ]);
     getScheduledTaskWebhook.mockResolvedValue(null);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText(/one-shot tasks cannot use webhook triggers/i);
     const saveButton = screen.getByRole('button', {
       name: /save webhook/i,
@@ -523,15 +478,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       secret: 'qwh_rotated_curl_secret',
       secretPreview: 'qwh_rota…cret',
     });
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('qwh_save…1234');
     const authSelect = screen.getByLabelText(
       /authentication/i,
@@ -563,15 +510,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
       updatedAt: 1_700_000_000_000,
     });
     deleteScheduledTaskWebhook.mockResolvedValue(false);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
+    await openWebhookDialog();
     await screen.findByText('qwh_keep…5678');
     fireEvent.click(screen.getByRole('button', { name: /remove webhook/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm remove/i }));

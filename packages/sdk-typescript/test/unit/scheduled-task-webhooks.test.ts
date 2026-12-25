@@ -134,7 +134,7 @@ describe('scheduled-task-webhooks SDK helpers', () => {
     );
     expect(deliveries.total).toBe(1);
     expect(deliveries.deliveries[0]?.id).toBe('del-1');
-    await deleteScheduledTaskWebhook(client, 'task-1');
+    expect(await deleteScheduledTaskWebhook(client, 'task-1')).toBe(true);
     expect(requestRest).toHaveBeenNthCalledWith(
       4,
       '/scheduled-tasks/task-1/webhook',

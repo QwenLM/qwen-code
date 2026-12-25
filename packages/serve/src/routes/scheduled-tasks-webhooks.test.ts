@@ -1400,6 +1400,16 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     const task = await createWebhookTaskWithDelivery(app, {
       name: 'Missing file',
     });
+    const bare = await request(app).post('/scheduled-tasks').set(AUTH).send({
+      name: 'Bare',
+      cron: '0 9 * * *',
+      prompt: 'Bare.',
+    });
+    const bareDelete = await request(app)
+      .delete(`/scheduled-tasks/${bare.body.id}/webhook`)
+      .set(AUTH);
+    expect(bareDelete.status).toBe(200);
+    expect(bareDelete.body.deleted).toBe(false);
     const { cronPath, webhookPath, deliveriesPath } = webhookPaths();
     await fsp.rename(cronPath, `${cronPath}.bak`);
     const missingTasks = await request(app).get('/scheduled-tasks').set(AUTH);
@@ -1421,6 +1431,17 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       .set(AUTH);
     expect(missingDelete.status).toBe(500);
     expect(missingDelete.body.code).toBe('webhook_store_unreadable');
+    const missingRotate = await request(app)
+      .post(`/scheduled-tasks/${task.id}/webhook/rotate-secret`)
+      .set(AUTH);
+    expect(missingRotate.status).toBe(500);
+    expect(missingRotate.body.code).toBe('webhook_store_unreadable');
+    const putMissing = await request(app)
+      .put(`/scheduled-tasks/${task.id}/webhook`)
+      .set(AUTH)
+      .send({ enabled: true });
+    expect(putMissing.status).toBe(500);
+    expect(putMissing.body.code).toBe('webhook_store_unreadable');
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
     expect((await request(app).get('/scheduled-tasks').set(AUTH)).status).toBe(
       200,

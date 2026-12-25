@@ -3,7 +3,13 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { promises as fsp, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  promises as fsp,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +28,7 @@ import {
   loadScheduledTaskWebhooks,
   reconcileScheduledTaskWebhooks,
   upsertScheduledTaskWebhookRecord,
+  withScheduledTaskWebhookTaskLock,
 } from './scheduled-task-webhooks.js';
 const readHook = vi.hoisted(() => ({
   intercept: null as
@@ -86,23 +93,31 @@ describe('scheduled task webhook cleanup races', () => {
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
   });
-  async function seedOwner(taskId: string, sessionId: string): Promise<void> {
-    await upsertScheduledTaskWebhookRecord(workspace, {
-      taskId,
-      sessionId,
-      enabled: true,
-      authMode: 'bearer',
+  const upsertRecord = (
+    taskId: string,
+    sessionId = `sess-${taskId}`,
+    options: { assertCanCommit?: () => void } = {},
+  ) =>
+    upsertScheduledTaskWebhookRecord(
+      workspace,
+      { taskId, sessionId, enabled: true, authMode: 'bearer' },
+      Date.now(),
+      options,
+    );
+  const deliveryRecord = () =>
+    createWebhookDeliveryRecord({
+      eventType: 'push',
+      matched: true,
+      status: 'triggered',
+      payloadPreview: '{}',
     });
+  async function seedOwner(taskId: string, sessionId: string): Promise<void> {
+    await upsertRecord(taskId, sessionId);
     await appendScheduledTaskWebhookDelivery(
       workspace,
       taskId,
       sessionId,
-      createWebhookDeliveryRecord({
-        eventType: 'push',
-        matched: true,
-        status: 'triggered',
-        payloadPreview: `{"task":"${taskId}"}`,
-      }),
+      deliveryRecord(),
     );
   }
   it('preserves delivery history when the config read itself hits ENOENT during pruning', async () => {
@@ -179,12 +194,7 @@ describe('scheduled task webhook cleanup races', () => {
       }
       return null;
     };
-    await upsertScheduledTaskWebhookRecord(workspace, {
-      taskId: 'c',
-      sessionId: 'sess-c',
-      enabled: true,
-      authMode: 'bearer',
-    });
+    await upsertRecord('c');
     readHook.intercept = null;
     expect(injected).toBe(true);
     expect(
@@ -229,12 +239,7 @@ describe('scheduled task webhook cleanup races', () => {
       workspace,
       'b',
       'sess-b',
-      createWebhookDeliveryRecord({
-        eventType: 'push',
-        matched: true,
-        status: 'triggered',
-        payloadPreview: '{}',
-      }),
+      deliveryRecord(),
     );
     readHook.intercept = null;
     expect(injected).toBe(true);
@@ -250,26 +255,51 @@ describe('scheduled task webhook cleanup races', () => {
   it('aborts a commit when lock ownership is lost before writing', async () => {
     await seedOwner('a', 'sess-a');
     await expect(
-      upsertScheduledTaskWebhookRecord(
-        workspace,
-        {
-          taskId: 'b',
-          sessionId: 'sess-b',
-          enabled: true,
-          authMode: 'bearer',
+      upsertRecord('b', 'sess-b', {
+        assertCanCommit: () => {
+          unlinkSync(`${configPath}.lock`);
         },
-        Date.now(),
-        {
-          assertCanCommit: () => {
-            unlinkSync(`${configPath}.lock`);
-          },
-        },
-      ),
+      }),
     ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
     expect(
       (await loadScheduledTaskWebhooks(workspace)).map(
         (record) => record.taskId,
       ),
     ).toEqual(['a']);
+    let calls = 0;
+    await upsertRecord('b', 'sess-b', {
+      assertCanCommit: () => {
+        calls += 1;
+        if (calls === 2) {
+          writeFileSync(`${configPath}.lock`, 'foreign:token');
+        }
+      },
+    });
+    expect(readFileSync(`${configPath}.lock`, 'utf8')).toBe('foreign:token');
+  });
+  it('keeps deliveries fail-closed after initialization when the file is missing', async () => {
+    await seedOwner('a', 'sess-a');
+    await fsp.unlink(deliveriesPath);
+    await expect(
+      appendScheduledTaskWebhookDelivery(
+        workspace,
+        'a',
+        'sess-a',
+        deliveryRecord(),
+      ),
+    ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
+  });
+  it('holds a cross-process task transition lock file while the callback runs', async () => {
+    const key = `${path.resolve(workspace)}\0task-1`;
+    const lockPath = path.join(
+      os.tmpdir(),
+      'qwen-scheduled-task-webhook-locks',
+      `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`,
+    );
+    let owner = '';
+    await withScheduledTaskWebhookTaskLock(workspace, 'task-1', async () => {
+      owner = readFileSync(lockPath, 'utf8');
+    });
+    expect(owner.startsWith(`${process.pid}:`)).toBe(true);
   });
 });

@@ -1042,13 +1042,7 @@ function registerScheduledTaskWebhookTriggerSurface(
                 });
                 return true;
               }
-              await persistOutcome({ dispatchFailed: true }).catch(
-                (persistError) => {
-                  writeStderrLine(
-                    `qwen serve: POST ${routePath} could not record the failed dispatch: ${persistError instanceof Error ? persistError.message : String(persistError)}`,
-                  );
-                },
-              );
+              await rollbackTask();
               const reason =
                 error instanceof Error ? error.message : String(error);
               const delivery = await recordDelivery({

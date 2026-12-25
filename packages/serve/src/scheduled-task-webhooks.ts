@@ -635,6 +635,19 @@ async function writePrivateJsonAtomic(
   }
 }
 
+async function storeFileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.stat(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to inspect scheduled task webhook store file: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 function parseStoredWebhooksRaw(raw: string): StoredScheduledTaskWebhook[] {
   let parsed: unknown;
   try {
@@ -697,7 +710,15 @@ async function readWebhooksFileForUpsert(
     try {
       handle = await fs.open(filePath, 'r');
     } catch (openError) {
-      if ((openError as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if ((openError as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (await storeFileExists(filePath)) {
+          throw new ScheduledTaskWebhookStoreError(
+            'webhook_store_unreadable',
+            `${WEBHOOKS_FILE_NAME} exists but could not be read; retry the operation.`,
+          );
+        }
+        return null;
+      }
       throw new ScheduledTaskWebhookStoreError(
         'webhook_store_unreadable',
         `Failed to read ${WEBHOOKS_FILE_NAME}: ${openError instanceof Error ? openError.message : String(openError)}`,
@@ -946,10 +967,13 @@ async function readDeliveriesFileForAppend(
     }
   }
   if (raw === null) {
-    if (await deliveriesStoreWasInitialized(workspaceCwd)) {
+    if (
+      (await deliveriesStoreWasInitialized(workspaceCwd)) ||
+      (await storeFileExists(filePath))
+    ) {
       throw new ScheduledTaskWebhookStoreError(
         'webhook_store_unreadable',
-        `${DELIVERIES_FILE_NAME} is missing even though delivery history was initialized; restore the file or remove its .initialized marker before retrying.`,
+        `${DELIVERIES_FILE_NAME} exists or was initialized but could not be read; restore the file or remove its .initialized marker before retrying.`,
       );
     }
     return {};
@@ -1080,7 +1104,14 @@ export async function rotateScheduledTaskWebhookRecordSecret(
   const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
   return withFileLock(filePath, async (assertOwned) => {
     const previousRecords = await readWebhooksFileIfPresent(workspaceCwd);
-    const records = previousRecords ?? [];
+    if (previousRecords === null) {
+      if (await storeFileExists(filePath)) return undefined;
+      if (await webhookStoreWasInitialized(workspaceCwd)) {
+        throw initializedWebhookStoreMissingError();
+      }
+      return undefined;
+    }
+    const records = previousRecords;
     const idx = records.findIndex(
       (entry) => entry.taskId === taskId && entry.sessionId === sessionId,
     );

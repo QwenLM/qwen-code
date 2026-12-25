@@ -286,14 +286,9 @@ describe('scheduled-task-webhooks core utilities', () => {
       },
       '',
     );
-    expect(preview).not.toContain('ghp_12345');
-    expect(preview).not.toContain('sk-secret');
-    expect(preview).not.toContain('p@ss');
-    expect(preview).not.toContain('sk-live-api-key');
-    expect(preview).not.toContain('pk-live-private');
-    expect(preview).not.toContain('AKIAACCESSKEY');
-    expect(preview).not.toContain('sess-live-key');
-    expect(preview).not.toContain('leaked-inline-token');
+    expect(preview).not.toMatch(
+      /ghp_12345|sk-secret|p@ss|sk-live-api-key|pk-live-private|AKIAACCESSKEY|sess-live-key|leaked-inline-token/,
+    );
     expect(preview).toContain('[REDACTED]');
     expect(preview).toContain('visible');
     const urlPreview = redactAndTruncatePayloadPreview(
@@ -305,9 +300,7 @@ describe('scheduled-task-webhooks core utilities', () => {
       },
       '',
     );
-    expect(urlPreview).not.toContain('url-s3cret');
-    expect(urlPreview).not.toContain('ghp_url-token');
-    expect(urlPreview).not.toContain('f11-redis-secret');
+    expect(urlPreview).not.toMatch(/url-s3cret|ghp_url-token|f11-redis-secret/);
     expect(urlPreview).toContain('https://alice:[REDACTED]@example.com/hook');
     expect(urlPreview).toContain('https://[REDACTED]@github.com/org/repo.git');
     expect(urlPreview).toContain('redis://:[REDACTED]@cache:6379/0');
@@ -353,8 +346,7 @@ describe('scheduled-task-webhooks core utilities', () => {
       undefined,
       'privateKey=raw-private password=raw-password',
     );
-    expect(rawPreview).not.toContain('raw-private');
-    expect(rawPreview).not.toContain('raw-password');
+    expect(rawPreview).not.toMatch(/raw-private|raw-password/);
     expect(rawPreview).toContain('[REDACTED]');
     for (const malformed of [
       '{"password":"p1-secret",',
@@ -372,8 +364,7 @@ describe('scheduled-task-webhooks core utilities', () => {
       { note: '{"password":"leaf-secret"}' },
       '',
     );
-    expect(leafPreview).not.toContain('leaf-secret');
-    expect(leafPreview).toContain('[REDACTED]');
+    expect(leafPreview).toMatch(/^(?!.*leaf-secret).*\[REDACTED\]/);
     for (const quoteWrapped of [
       "password='p11-secret'",
       "{'password':'p12-secret',",
@@ -396,8 +387,7 @@ describe('scheduled-task-webhooks core utilities', () => {
       { note: "password='leaf-p20-secret'" },
       '',
     );
-    expect(wrappedLeaf).not.toContain('leaf-p20-secret');
-    expect(wrappedLeaf).toContain('[REDACTED]');
+    expect(wrappedLeaf).toMatch(/^(?!.*leaf-p20-secret).*\[REDACTED\]/);
     for (const [input, secret] of [
       ['credential: "cred-secret"', 'cred-secret'],
       ["credential='cred2-secret'", 'cred2-secret'],
@@ -417,8 +407,7 @@ describe('scheduled-task-webhooks core utilities', () => {
       { note: '{"password": leaf-unquoted-secret}' },
       '',
     );
-    expect(f5Leaf).not.toContain('leaf-unquoted-secret');
-    expect(f5Leaf).toContain('[REDACTED]');
+    expect(f5Leaf).toMatch(/^(?!.*leaf-unquoted-secret).*\[REDACTED\]/);
     for (const [input, secret] of [
       ['{"password": http-semi;tail-secret}', 'tail-secret'],
       ['{"credential": http-amp&tail-secret}', 'tail-secret'],
@@ -446,15 +435,13 @@ describe('scheduled-task-webhooks core utilities', () => {
       { note: '{"password": leaf-semi-secret;tail}' },
       '',
     );
-    expect(f6Leaf).not.toContain('leaf-semi-secret');
-    expect(f6Leaf).not.toContain(';tail');
+    expect(f6Leaf).not.toMatch(/leaf-semi-secret|;tail/);
     expect(f6Leaf).toContain('[REDACTED]');
     const quotedPasswordPreview = redactAndTruncatePayloadPreview(
       undefined,
       '{"password": "visible-value"}',
     );
-    expect(quotedPasswordPreview).not.toContain('visible-value');
-    expect(quotedPasswordPreview).toContain('[REDACTED]');
+    expect(quotedPasswordPreview).toMatch(/^(?!.*visible-value).*\[REDACTED\]/);
     for (const benign of [
       'password manager: "keepass"',
       'tokenizer: "abc"',
