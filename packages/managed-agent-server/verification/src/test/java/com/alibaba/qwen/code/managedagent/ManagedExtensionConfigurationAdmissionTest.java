@@ -248,6 +248,77 @@ class ManagedExtensionConfigurationAdmissionTest {
         assertThat(secondIds).doesNotHaveDuplicates();
     }
 
+    @Test
+    void laterOperationsRunToTheirEndOnceTheCreationSelectionSettled(
+            @Autowired com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills creation) throws Exception {
+        var pin = new com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin("package", 1, "b".repeat(64), null);
+        for (var pins : List.of(List.of(pin), List.<com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin>of())) {
+            String workspace = registerWorkspace();
+            String id = UUID.randomUUID().toString();
+            var journal = publicJournal(id, workspace);
+            byte[] actor = "actor".getBytes(StandardCharsets.UTF_8);
+            jdbc.update("INSERT INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id,"
+                            + " idempotency_key, idempotency_digest, request_digest, actor_id, session_id, state, gmt_create, gmt_modified)"
+                            + " VALUES (?, 'SESSION_CREATE_ACTOR', 'tenant', 'ACTOR', ?, ?, ?, ?, 'digest', 'actor', ?, 'COMPLETED', 0, 0)",
+                    DigestUtils.sha256Hex(id), actor, actor, id, DigestUtils.sha256Hex(id), id);
+            creation.saveInitialSelection("tenant", id, pins);
+            ObjectNode initial = json.valueToTree(creation.initialSelection("tenant", id));
+            ObjectNode failing = laterCommand(initial);
+            ObjectNode applied = laterCommand(initial);
+            ObjectNode current = null;
+            for (String phase : List.of("preparing", "prepared", "committed", "recovery_required")) {
+                current = commitPhase(journal, id, workspace, phase, initial, current);
+                assertCannotStart(id, workspace, failing, current);
+            }
+            current = commitPhase(journal, id, workspace, "active", initial, current);
+            for (String phase : List.of("preparing", "failed")) {
+                current = commitPhase(journal, id, workspace, phase, failing, current);
+            }
+            for (String phase : List.of("preparing", "prepared", "committed")) {
+                current = commitPhase(journal, id, workspace, phase, applied, current);
+                assertCannotStart(id, workspace, laterCommand(initial), current);
+            }
+            commitPhase(journal, id, workspace, "active", applied, current);
+            JsonNode settled = ManagedMcpSettings.find(jdbc, "tenant", id);
+            assertThat(settled.path("command")).isEqualTo(applied);
+            assertThat(settled.path("phase").asText()).isEqualTo("active");
+            assertThat(settled.path("configRevision").asLong()).isEqualTo(2);
+        }
+    }
+
+    private static ObjectNode laterCommand(ObjectNode initial) {
+        return initial.deepCopy().put("operationId", UUID.randomUUID().toString()).put("expectedRevision", 1);
+    }
+
+    private void assertCannotStart(String id, String workspace, ObjectNode command, JsonNode current) throws Exception {
+        ObjectNode body = commandPhase("preparing", command, current);
+        assertThatThrownBy(() -> transaction(() -> {
+            sessions.requireConfigurationCommit("tenant", workspace, id, body);
+            return null;
+        })).isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("extension_initialization_required"));
+    }
+
+    private ObjectNode commitPhase(ExtensionRecordJournal journal, String id, String workspace, String phase,
+            ObjectNode command, JsonNode previous) throws Exception {
+        ObjectNode body = commandPhase(phase, command, previous);
+        commit(journal, id, workspace, body, "committed".equals(phase), false);
+        return body;
+    }
+
+    private ObjectNode commandPhase(String phase, ObjectNode command, JsonNode previous) throws Exception {
+        boolean unprepared = List.of("preparing", "failed").contains(phase);
+        ObjectNode body = phase(unprepared ? "nullable_preparing" : "active".equals(phase) ? "active" : "prepared",
+                previous == null ? 1 : previous.path("revision").asLong() + 1, previous);
+        String operation = command.path("operationId").asText();
+        long expected = command.path("expectedRevision").asLong();
+        body.put("phase", phase).put("operationId", operation).put("phaseOperationId", operation)
+                .put("previousConfigRevision", expected).put("configRevision", expected + 1).set("command", command.deepCopy());
+        if (List.of("failed", "recovery_required").contains(phase)) {
+            body.putObject("error").put("code", "extension_recovery_required");
+        }
+        return body;
+    }
+
     private void commit(ExtensionRecordJournal journal, String id, String workspace, ObjectNode body,
             boolean binding, boolean mismatch) {
         commit(journal, id, workspace, body, binding, mismatch, resources());
@@ -265,7 +336,8 @@ class ManagedExtensionConfigurationAdmissionTest {
                             .put("eventId", "config-bound:" + body.path("revision").asLong()).put("kind", "config.bound").put("occurredAt", 1000);
                     event.putObject("sessionKey").put("tenantId", "tenant").put("workspaceId", workspace).put("sessionId", id);
                     ObjectNode payload = event.putObject("payload").put("revision", mismatch ? 99 : body.path("configRevision").asLong());
-                    payload.putNull("previousRevision").set("bundleRef", body.get("bundleRef"));
+                    payload.set("previousRevision", body.path("previousConfigRevision").asLong() == 0 ? null : body.get("previousConfigRevision"));
+                    payload.set("bundleRef", body.get("bundleRef"));
                     payload.set("rootSnapshotRef", body.get("rootSnapshotRef"));
                     int cut = records.indexOf('\n') + 1;
                     return records.substring(0, cut) + ExtensionRecordJournal.line(id, "managed_session_event_v1", event) + records.substring(cut);
