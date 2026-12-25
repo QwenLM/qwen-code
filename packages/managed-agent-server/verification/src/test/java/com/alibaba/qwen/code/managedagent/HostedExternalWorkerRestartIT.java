@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionPackages.Pin;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -75,6 +76,8 @@ class HostedExternalWorkerRestartIT {
     private int workerPort;
     private int boots;
     private int workerBoots;
+    private int sessions;
+    private Pin extension;
     private HttpServer model;
     private HttpServer provider;
     private ExecutorService executor;
@@ -137,6 +140,59 @@ class HostedExternalWorkerRestartIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    @Test
+    @Timeout(180)
+    void aCommandOnAKilledWorkerIsGivenUpOnceTheNextWorkerProvesItStopped() throws Exception {
+        boot();
+        String session = openSession();
+        String turn = submit(session, "EXT_LONG");
+        Path pid = mount.resolve("long.pid");
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            allow(session);
+            assertThat(pid).isNotEmptyFile();
+        });
+        ProcessHandle command = ProcessHandle.of(Long.parseLong(Files.readString(pid).trim())).orElseThrow();
+
+        Path ledger;
+        try (var files = Files.walk(temporary.resolve("cache/owners"))) {
+            ledger = files.filter(file -> file.getFileName().toString().matches("ledger-[0-9a-f-]+\\.json"))
+                    .findFirst().orElseThrow();
+        }
+        await().atMost(Duration.ofSeconds(10)).until(() -> Files.readString(ledger).contains("\"pgid\":" + command.pid()));
+
+        // Without a readable record of the killed worker, nothing is stopped and nothing is given up.
+        killWorker();
+        byte[] record = Files.readAllBytes(ledger);
+        Files.writeString(ledger, "{}");
+        startWorker();
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", turn), "cancel", 202);
+        await().during(Duration.ofSeconds(5)).atMost(Duration.ofSeconds(30))
+                .until(() -> executionState(session), "UNKNOWN"::equals);
+        assertThat(command.isAlive()).isTrue();
+
+        killWorker();
+        Files.write(ledger, record);
+        startWorker();
+        // The shared worker takes the write of another Session only after the lost call is given up.
+        String other = openSession();
+        completeTurn(other, "EXT_WRITE");
+        assertThat(mount.resolve("approved.txt")).hasContent("EXT_WRITE");
+        assertThat(executionState(session)).isEqualTo("ABANDONED");
+        assertThat(command.isAlive()).isFalse();
+        await().atMost(Duration.ofSeconds(60)).until(() -> turnStatus(session, turn), "CANCELLED"::equals);
+        completeTurn(session, "EXT_SHELL");
+        assertThat(mount.resolve("shell.txt")).hasContent("EXT_SHELL");
+        close(other);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private String executionState(String session) {
+        return jdbc.queryForObject("SELECT execution_state FROM ma_tool_execution WHERE harness_session_id = ?"
+                        + " ORDER BY id LIMIT 1",
+                String.class, session);
+    }
+
     private void awaitApproval(String session) {
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(requestedActions(session)).hasSize(1));
     }
@@ -147,9 +203,13 @@ class HostedExternalWorkerRestartIT {
     }
 
     private String openSession() throws Exception {
+        if (extension == null) {
+            extension = HostedGateTestSupport.publishExtension(spring, tenant, WORKSPACE, packageSource());
+        }
         return api("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
-                "extensionPins", List.of(HostedGateTestSupport.publishExtension(spring, tenant, WORKSPACE, packageSource())),
-                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", ".")), "session", 202).path("id").asText();
+                "extensionPins", List.of(extension),
+                "workspace", Map.of("workspace_id", WORKSPACE, "cwd_relative", ".")),
+                "session-" + ++sessions, 202).path("id").asText();
     }
 
     private void close(String session) throws Exception {
@@ -158,7 +218,8 @@ class HostedExternalWorkerRestartIT {
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(
                 api("GET", route + "/operations/" + operation, null, null, 200).path("status").asText()).isEqualTo("completed"));
         assertThat(jdbc.queryForList("SELECT DISTINCT r.session_state FROM ma_runtime_session r JOIN ma_runtime_binding b"
-                + " ON b.binding_id = r.binding_id WHERE b.tenant_id = ?", String.class, tenant)).containsExactly("RELEASED");
+                + " ON b.binding_id = r.binding_id WHERE b.tenant_id = ? AND r.harness_session_id = ?",
+                String.class, tenant, session)).containsExactly("RELEASED");
     }
 
     private void boot() throws Exception {
@@ -202,7 +263,9 @@ class HostedExternalWorkerRestartIT {
                 "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
                 "--qwen.managed-agent.session-store.binding-key=" + HostedGateTestSupport.PULL_BINDING_KEY,
                 "--qwen.managed-agent.session-store.workspace-id=unused",
-                "--qwen.managed-agent.session-store.writer-lease-duration=3s",
+                "--qwen.managed-agent.session-store.writer-lease-duration=15s",
+                "--qwen.managed-agent.dispatch.lease-duration=10s",
+                "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
                 "--qwen.managed-agent.harness.workspace-shell-enabled=true",
@@ -243,11 +306,12 @@ class HostedExternalWorkerRestartIT {
         try (var program = getClass().getResourceAsStream("/hosted-extension-process.mjs")) {
             Files.copy(program, source.resolve("process.mjs"));
         }
-        json.writeValue(source.resolve("qwen-extension.json").toFile(), Map.of("name", "restart-fixture", "version", "1.0.0",
+        Map<String, Object> manifest = Map.of("name", "restart-fixture", "version", "1.0.0",
                 "mcpServers", Map.of("fixture", Map.of("command", node,
                         "args", List.of("${extensionPath}/process.mjs", "mcp", evidence.toString(), "1"))),
                 "hooks", Map.of("PreToolUse", List.of(Map.of("hooks", List.of(Map.of("type", "command", "command",
-                        quote(node) + " \"${CLAUDE_PLUGIN_ROOT}/process.mjs\" hook " + quote(evidence.toString()) + " 1")))))));
+                        quote(node) + " \"${CLAUDE_PLUGIN_ROOT}/process.mjs\" hook " + quote(evidence.toString()) + " 1"))))));
+        json.writeValue(source.resolve("qwen-extension.json").toFile(), manifest);
         return source;
     }
 
@@ -301,6 +365,12 @@ class HostedExternalWorkerRestartIT {
         Process started = builder.start();
         assertThat(started.inputReader(StandardCharsets.UTF_8).readLine()).as("worker ready line").isNotBlank();
         worker = started;
+    }
+
+    private void killWorker() throws Exception {
+        Process original = worker;
+        worker = null;
+        stop(original);
     }
 
     private void restartWorker() throws Exception {
@@ -366,7 +436,8 @@ class HostedExternalWorkerRestartIT {
                     .put("created", 0).put("model", "restart-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
-            String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command").get(prompt);
+            String nativeTool = Map.of("EXT_WRITE", "write_file", "EXT_SHELL", "run_shell_command",
+                    "EXT_LONG", "run_shell_command").get(prompt);
             boolean unstarted = result != null && result.toString().contains("this tool was not started");
             boolean call = (result == null || unstarted) && !mcpName.isEmpty();
             if (call) {
@@ -375,7 +446,8 @@ class HostedExternalWorkerRestartIT {
                         .putObject("function").put("name", nativeTool == null ? mcpName : nativeTool)
                         .put("arguments", json.writeValueAsString("write_file".equals(nativeTool)
                                 ? Map.of("file_path", "approved.txt", "content", prompt) : nativeTool != null
-                                ? Map.of("command", "printf EXT_SHELL >> shell.txt", "is_background", false)
+                                ? Map.of("command", "EXT_LONG".equals(prompt) ? "echo $$ > long.pid; exec sleep 300"
+                                        : "printf EXT_SHELL >> shell.txt", "is_background", false)
                                 : Map.of("value", prompt)));
             } else {
                 delta.put("content", result != null && (nativeTool != null || result.toString().contains("EXT_MCP_1_" + prompt))
@@ -412,6 +484,11 @@ class HostedExternalWorkerRestartIT {
     }
 
     private void allowUntilCompleted(String session, String turn, String prompt) throws Exception {
+        allow(session);
+        assertThat(turnStatus(session, turn)).as("%s, %s", prompt, temporary).isEqualTo("COMPLETED");
+    }
+
+    private void allow(String session) throws Exception {
         String route = "/v1/agents/sessions/" + session + "/actions/";
         for (String action : requestedActions(session)) {
             JsonNode requested = api("GET", route + action, null, null, 200);
@@ -419,7 +496,6 @@ class HostedExternalWorkerRestartIT {
                     "input_revision", requested.path("input_revision").asLong(),
                     "policy_revision", requested.path("policy_revision").asText()), "allow-" + action, 202);
         }
-        assertThat(turnStatus(session, turn)).as("%s, %s", prompt, temporary).isEqualTo("COMPLETED");
     }
 
     private String turnStatus(String session, String turn) {
