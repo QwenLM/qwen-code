@@ -204,15 +204,23 @@ Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable
   `hosted_harness_capacity_unavailable` 失败。
 - **Harness 停止时限**：`harness.drainTimeoutSeconds`（默认为空）会为 Harness Pod
   设置 `QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS`。正在停止的 Pod 不再认领新的
-  Session，会先跑完正在执行的 Turn 并交出持有的 Session，完成后立即退出。该配置是
-  这一过程的最长时间；留空时使用 Harness 默认的 45 秒。chart 会把 Pod 的
-  `terminationGracePeriodSeconds` 设为比它多 15 秒。到时限仍在输出的模型回复会被
-  切断：60 秒租约到期后，其他 Pod 会重新请求该回复。但如果 Session 带有 Hook 或
+  Session，并交出持有的 Session，完成后立即退出。运行中的 Turn 会先完成当前一步
+  （一条模型回复和它要求执行的工具），再到其他 Pod 上继续。有后台工作的 Turn 会留到
+  自己结束；等待用户的 Turn 也是如此，除非打开 `server.actionParking`。该配置是这一
+  过程的最长时间；留空时使用 Harness 默认的 45 秒。chart 会把 Pod 的
+  `terminationGracePeriodSeconds` 设为比它多 15 秒。到时限仍在输出的模型回复会被切断：60 秒租约到期后，其他 Pod 会重新请求该回复。但如果 Session 带有 Hook 或
   MCP server，Turn 的第一条回复不会重新请求。只带 MCP server 时，该 Turn 会以不完整的
   回复结束，停止原因为 `harness_interruption`。带 Hook 时，该 Turn 会停在
-  `recovery_blocked`，取消该 Turn 之前，Session 不再接收新消息。如果 Turn 经常
-  超过 45 秒，请调大该值。调大后，正在停止的 Pod 会更久地占用内存；节点排空或
+  `recovery_blocked`，取消该 Turn 之前，Session 不再接收新消息。如果单独一步
+  经常超过 45 秒，请调大该值。调大后，正在停止的 Pod 会更久地占用内存；节点排空或
   自动扩缩容组件也可能有自己更短的时限。
+- **等待中的 Turn**：`server.actionParking`（默认 `false`）让等待审批或等待回答的
+  Turn 可以离开它所在的 Harness Pod。它会设置
+  `QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED` 和
+  `QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED`。这类 Turn 在 Pod 停止时立即离开，平时则在
+  60 秒后离开；答复到达后可在任意 Pod 上继续。不打开时，一个未处理的审批就会让正在
+  停止的 Pod 等满整个停止时限。默认打开所需的测量见
+  [#20037](https://github.com/QwenLM/qwen-code/issues/20037)。
 - **内部 CA 轮换**：服务端 Pod 通过 Spring Boot SSL bundle 文件监听（`reload-on-update=true`）
   原地热加载 `tls.crt`/`tls.key`。由于 Node.js 仅在进程启动时读取
   `NODE_EXTRA_CA_CERTS`，轮换内部 CA 需采用两步滚动：先将新旧 CA 同时写入 `ca.crt`

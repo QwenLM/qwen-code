@@ -104,7 +104,7 @@ export function useOpenRemoteSession(
         label?: string;
       },
       toggle = false,
-      options?: { beforeOpen?: () => void },
+      options?: { beforeOpen?: () => void; isCurrent?: () => boolean },
     ) => {
       const { daemonLink, sessionId, workspaceId, workspaceGeneration } =
         request;
@@ -153,20 +153,23 @@ export function useOpenRemoteSession(
               reachableOrigins,
             )
           : Promise.resolve(undefined)
-      ).then((match) =>
-        match
-          ? onOpen({
-              sessionId,
-              workspaceCwd: match.workspaceCwd,
-              label,
-              daemonLink,
-              remote: { daemonLink, origin: match.origin, workspaceGeneration },
-            })
-          : requestToast(
-              'info',
-              t('send.remoteSessionUnavailable', { name: daemonLink }),
-            ),
-      );
+      ).then((match) => {
+        if (options?.isCurrent?.() === false) return;
+        if (!match) {
+          requestToast(
+            'info',
+            t('send.remoteSessionUnavailable', { name: daemonLink }),
+          );
+          return;
+        }
+        onOpen({
+          sessionId,
+          workspaceCwd: match.workspaceCwd,
+          label,
+          daemonLink,
+          remote: { daemonLink, origin: match.origin, workspaceGeneration },
+        });
+      });
     },
     [daemonTarget, open, t],
   );

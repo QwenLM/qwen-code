@@ -272,7 +272,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   });
 });
 
-test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet @smoke', async ({
+test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet', async ({
   page,
 }, testInfo) => {
   const observedAt = new Date().toISOString();
