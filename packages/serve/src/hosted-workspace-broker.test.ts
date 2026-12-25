@@ -633,6 +633,7 @@ it('reserves a Tool v3 original under the logical turn id and the mapped Runtime
     `sha256:${'a'.repeat(64)}`,
     'publication',
     'arun_x:input',
+    new AbortController().signal,
   );
   expect(requests).toHaveLength(1);
   // The publication store compares the persisted execution's turn id
@@ -1404,6 +1405,29 @@ it('retries a cancellation whose transport reply was lost without restarting', a
     broker.execute('execution', '{}', abort.signal, 3000, true),
   ).resolves.toMatchObject({ executionStatus: 'cancelled' });
   expect(paths.filter((entry) => entry.endsWith(':cancel'))).toHaveLength(2);
+  expect(paths.some((entry) => entry.endsWith(':start'))).toBe(false);
+});
+
+it('observes an execution across a lost reply without starting it', async () => {
+  const paths: string[] = [];
+  const broker = await fixture((path) => {
+    paths.push(path);
+    if (paths.length === 1) return { drop: true };
+    return {
+      body: {
+        ...identity,
+        executionCallId: 'execution',
+        status:
+          paths.length === 2
+            ? { state: 'executing' }
+            : { state: 'settled', result: { executionStatus: 'error' } },
+      },
+    };
+  });
+  await expect(
+    broker.observe('execution', new AbortController().signal, 3000, true),
+  ).resolves.toMatchObject({ executionStatus: 'error' });
+  expect(paths).toHaveLength(3);
   expect(paths.some((entry) => entry.endsWith(':start'))).toBe(false);
 });
 
