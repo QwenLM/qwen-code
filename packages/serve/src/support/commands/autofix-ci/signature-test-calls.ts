@@ -203,7 +203,9 @@ export function prepareSourceLines(
     startLine: 1,
     endLine: lines.length,
     isFunction: true,
-    closed: true,
+    // Module-level var cannot legitimately shadow an import alias; leaving it
+    // unclosed keeps desynced brace scans (e.g. /}/) fail-closed.
+    closed: false,
   };
   const stack = [moduleBlock];
   const varDeclarations: Array<{
