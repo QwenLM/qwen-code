@@ -6072,10 +6072,15 @@ describe('ShellTool', () => {
         const result = await promise;
 
         // Not "timed out": the benign race is explained so the agent doesn't
-        // retry it as a cancellation/timeout, and the output is preserved.
+        // retry it as a cancellation/timeout, and the output is preserved
+        // behind the untrusted-content framing like any aborted shape.
         expectText(
           String(result.llmContent),
-          ['Command finished before the background-promote', 'oops too late'],
+          [
+            'Command finished before the background-promote',
+            'UNTRUSTED EXTERNAL CONTENT',
+            'oops too late',
+          ],
           ['timed out'],
         );
         expect(

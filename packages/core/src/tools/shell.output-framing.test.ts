@@ -254,9 +254,13 @@ describe('ShellTool untrusted output framing', () => {
     );
     const text = String((await promise).llmContent);
 
+    // The warning's position is the claim, so a missing warning (index -1)
+    // must fail rather than order before everything.
+    const warningAt = text.indexOf('UNTRUSTED EXTERNAL CONTENT');
+    expect(warningAt).toBeGreaterThanOrEqual(0);
     expect(
       text.indexOf('Below is the output before it was cancelled'),
-    ).toBeGreaterThan(text.indexOf('UNTRUSTED EXTERNAL CONTENT'));
+    ).toBeGreaterThan(warningAt);
     expect(text).toContain('hostile instructions');
   });
 });

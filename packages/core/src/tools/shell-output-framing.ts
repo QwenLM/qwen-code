@@ -26,6 +26,16 @@ export const SHELL_OUTPUT_UNTRUSTED_FRAMING: readonly string[] = [
 export const SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX = `${SHELL_OUTPUT_UNTRUSTED_FRAMING.join('\n')}\n`;
 
 /**
+ * Every framing a saved result may open with, the current one first. A
+ * session transcript carries the copy its release wrote for good, and the
+ * attribution parser reads transcripts of earlier sessions too, so a change
+ * to the lines above adds the outgoing prefix here instead of replacing it.
+ */
+export const SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES: readonly string[] = [
+  SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX,
+];
+
+/**
  * The model-facing content for a shell run that was aborted. Aborted shapes
  * reach the model too — the timed-out body ships as the error body and the
  * cancel path returns this string as the result — so the untrusted-output

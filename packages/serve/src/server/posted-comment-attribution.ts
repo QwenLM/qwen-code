@@ -37,10 +37,7 @@ import {
   runSessionScannerWorker,
 } from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import { getSessionTranscriptMaxLineBytes } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
-import {
-  SHELL_OUTPUT_UNTRUSTED_FRAMING,
-  SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX,
-} from '@qwen-code/qwen-code-core/tools/shell-output-framing.js';
+import { SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES } from '@qwen-code/qwen-code-core/tools/shell-output-framing.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 /** Canonical identifier for a conversation (issue) comment. */
@@ -61,16 +58,22 @@ const SHELL_TOOL_NAMES = new Set(['run_shell_command', 'shell']);
  * else at the very start. Nothing else may come ahead of the block — an anchor
  * at a known offset is what keeps command OUTPUT from supplying a transcript of
  * its own (#17325). Results recorded before the framing have none, so both
- * shapes are read.
+ * shapes are read, and so is the framing of every release: a transcript keeps
+ * the copy its release wrote.
  */
-function unframed(block: string): string {
-  return block.startsWith(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX)
-    ? block.slice(SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length)
-    : block;
-}
+const FRAMINGS = SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES.map((prefix) => ({
+  /** Opens the block. */
+  prefix,
+  /** As a legacy echo carries the framing: after the command's last line. */
+  afterCommand: `\n${prefix.slice(0, -1)}`,
+}));
 
-/** The framing as a legacy echo carries it: after the command's last line. */
-const FRAMING_AFTER_COMMAND = `\n${SHELL_OUTPUT_UNTRUSTED_FRAMING.join('\n')}`;
+function unframed(block: string): string {
+  for (const { prefix } of FRAMINGS) {
+    if (block.startsWith(prefix)) return block.slice(prefix.length);
+  }
+  return block;
+}
 
 /**
  * A comment subcommand must sit at the COMMAND position (optionally behind a
@@ -987,8 +990,11 @@ export function extractPostedCommentIds(
     if (legacy) {
       commandText = output.slice(legacyPrefix.length, boundary.index);
       // A legacy echo carries the framing between the command and the block.
-      if (commandText.endsWith(FRAMING_AFTER_COMMAND)) {
-        commandText = commandText.slice(0, -FRAMING_AFTER_COMMAND.length);
+      for (const { afterCommand } of FRAMINGS) {
+        if (commandText.endsWith(afterCommand)) {
+          commandText = commandText.slice(0, -afterCommand.length);
+          break;
+        }
       }
     } else if (boundary.index !== 0) {
       continue;
