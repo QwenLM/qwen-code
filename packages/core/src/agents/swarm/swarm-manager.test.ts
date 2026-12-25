@@ -521,6 +521,52 @@ describe('SwarmManager', () => {
     await mgr2!.dispose();
   });
 
+  it('re-checks unseen qualifying mentions when transitioning from working to waiting (async race regression)', async () => {
+    const { factory, workers } = createMockWorkerFactory();
+    const manager = await SwarmManager.create(
+      createMinimalConfig(tmpDir, 'sess-race'),
+      {
+        baseDir,
+        workerFactory: factory,
+        stallThresholdMs: 0,
+      },
+    );
+
+    await manager.add(SWARM_COORDINATOR_NAME, {
+      name: 'racer',
+      brief: 'Initial task',
+    });
+
+    const racer = workers.get('racer')!;
+    const initialCount = racer.enqueued.length;
+    expect(initialCount).toBe(1);
+
+    // Post a qualifying @racer mention WHILE racer's live state is still 'working'
+    // (simulating arrival in the window after checkStop read disk and before IDLE).
+    await manager.postMessage(SWARM_COORDINATOR_NAME, {
+      text: '@racer arrived during working->waiting window',
+    });
+    // Flush skipped racer because live state was 'working'.
+    expect(racer.enqueued.length).toBe(initialCount);
+
+    // Now racer emits IDLE -> transitionWorkerState('racer', 'waiting') MUST
+    // catch the stranded mention and wake racer immediately.
+    racer.status = AgentStatus.IDLE;
+    racer.emitter.emit(AgentEventType.STATUS_CHANGE, {
+      agentId: racer.request.member.agentId,
+      previousStatus: AgentStatus.RUNNING,
+      newStatus: AgentStatus.IDLE,
+      timestamp: Date.now(),
+    });
+
+    await vi.waitFor(() => {
+      expect(racer.enqueued.length).toBe(initialCount + 1);
+    });
+    expect(racer.enqueued[initialCount]).toContain('@racer');
+
+    await manager.dispose();
+  });
+
   it('supports AgentInteractive.switchModel preserving chat history when idle and rejecting busy turns, plus setOnTurnSettled DeferPark', async () => {
     const emitter = new AgentEventEmitter();
     const initialHistory: Content[] = [

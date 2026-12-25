@@ -360,6 +360,60 @@ export class SwarmWakeEngine {
     }
   }
 
+  /**
+   * Re-checks qualifying unseen messages for a single worker that has just
+   * settled into `'waiting'` (closes the async race window between `checkStop`
+   * and `IDLE` state transition). Deliberately does NOT reset
+   * `lastBoardActivityAt` so idle transitions never reset the stall watchdog.
+   */
+  async flushMemberOnIdle(memberName: string): Promise<boolean> {
+    if (this.disposed || memberName === SWARM_COORDINATOR_NAME) return false;
+
+    const roster = await this.store.readRoster();
+    const member = roster.members[memberName];
+    if (!member || member.state === 'killed') return false;
+
+    const effectiveState =
+      this.getLiveMemberStateFn?.(memberName) ?? member.state;
+    if (effectiveState !== 'waiting' && effectiveState !== 'stopped') {
+      return false;
+    }
+
+    const floorSeq = Math.max(member.lastReadSeq, member.lastNudgedSeq);
+    if (roster.head <= floorSeq) return false;
+
+    const messages = await this.store.readBoardMessages();
+    const qualifying = messages.filter(
+      (m) =>
+        m.seq > floorSeq &&
+        doesMessageQualifyForMember(
+          {
+            name: member.name,
+            state: effectiveState,
+            waitMentionsOnly: member.waitMentionsOnly ?? true,
+          },
+          m,
+        ),
+    );
+    if (qualifying.length === 0) return false;
+
+    const latest = qualifying[qualifying.length - 1]!;
+    await this.store.markNudged(memberName, latest.seq);
+    try {
+      await this.onWakeWorker(
+        memberName,
+        formatWorkerWakePrompt(memberName, qualifying, roster.head),
+      );
+      return true;
+    } catch (err) {
+      debugLogger.warn(
+        `Failed to wake swarm worker "${memberName}" on idle:`,
+        err,
+      );
+      return false;
+    }
+  }
+
   /** Starts the built-in zero-LLM stall watchdog timer. */
   startWatchdog(): void {
     if (this.disposed || this.stallTimer || this.stallThresholdMs <= 0) {

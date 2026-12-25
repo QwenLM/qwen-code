@@ -1518,6 +1518,13 @@ export class SwarmManager {
       ts: this.now(),
     });
     this.emitUpdated(roster.head, roster.revision, 'member');
+
+    // Close the async race window between turn-end checkStop and IDLE settling:
+    // if a qualifying @mention arrived while effectiveState was still 'working',
+    // wake the worker now without touching lastBoardActivityAt.
+    if (nextState === 'waiting') {
+      await this.wakeEngine.flushMemberOnIdle(memberName);
+    }
   }
 
   private async wakeOrReviveWorker(

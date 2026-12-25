@@ -235,4 +235,43 @@ describe('SwarmWakeEngine', () => {
 
     engine.dispose();
   });
+
+  it('flushMemberOnIdle catches unseen mentions missed while working without resetting stall timer', async () => {
+    let fakeNow = 1_000;
+    let liveState: 'working' | 'waiting' = 'working';
+    const woken: string[] = [];
+
+    const engine = new SwarmWakeEngine({
+      store,
+      onWakeWorker: async (member) => {
+        woken.push(member);
+      },
+      getLiveMemberState: (name) =>
+        name === 'worker-a' ? liveState : 'waiting',
+      stallThresholdMs: 5_000,
+      now: () => fakeNow,
+    });
+
+    // Mention arrives while worker-a is still 'working'; flush skips worker-a.
+    const post = await store.appendPost({
+      agent: SWARM_COORDINATOR_NAME,
+      text: '@worker-a missed during working->waiting race',
+    });
+    await engine.flush(post.message);
+    expect(woken).not.toContain('worker-a');
+
+    // Advance time without resetting board activity, then settle worker-a to waiting.
+    fakeNow += 4_000;
+    liveState = 'waiting';
+    expect(await engine.flushMemberOnIdle('worker-a')).toBe(true);
+    expect(woken).toContain('worker-a');
+
+    // Calling flushMemberOnIdle again is a no-op (lastNudgedSeq already caught up)
+    // and does NOT reset lastBoardActivityAt, so advancing 1_500ms more crosses 5_000ms.
+    expect(await engine.flushMemberOnIdle('worker-a')).toBe(false);
+    fakeNow += 1_500;
+    expect(await engine.checkStall()).toBe(true);
+
+    engine.dispose();
+  });
 });
