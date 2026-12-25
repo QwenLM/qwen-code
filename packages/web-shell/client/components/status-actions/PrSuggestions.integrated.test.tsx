@@ -671,6 +671,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
 
   it('bounds pending dispatch retries when submit keeps returning false', async () => {
     try {
+      const observedAt = new Date().toISOString();
       let resolveCompact!: () => void;
       const compactSession = vi.fn(
         () =>
@@ -707,7 +708,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       });
       const { rerender } = render(
         <Harness
-          session={makeConflictSession()}
+          session={makeConflictSession(observedAt)}
           language="en"
           options={buildOptions()}
         />,
@@ -734,7 +735,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       for (let index = 0; index < 4; index += 1) {
         rerender(
           <Harness
-            session={makeConflictSession()}
+            session={makeConflictSession(observedAt)}
             language="en"
             options={buildOptions()}
           />,
@@ -761,6 +762,32 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
       expect(submit).toHaveBeenCalledTimes(4);
+
+      for (let index = 0; index < 4; index += 1) {
+        rerender(
+          <Harness
+            session={makeConflictSession(observedAt)}
+            language="en"
+            options={buildOptions()}
+          />,
+        );
+      }
+      expect(submit).toHaveBeenCalledTimes(4);
+
+      rerender(
+        <Harness
+          session={makeConflictSession(
+            new Date(Date.parse(observedAt) + 60_000).toISOString(),
+          )}
+          language="en"
+          options={buildOptions()}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(submit).toHaveBeenCalledTimes(5);
     } finally {
       vi.useRealTimers();
     }
@@ -768,6 +795,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
 
   it('parks a queued repair when the composer stays guarded past the retry budget and delivers it on the next observation', async () => {
     try {
+      const observedAt = new Date().toISOString();
       let guarded = true;
       let composerBlocked = false;
       let resolveCompact!: () => void;
@@ -811,7 +839,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       });
       const { rerender } = render(
         <Harness
-          session={makeConflictSession()}
+          session={makeConflictSession(observedAt)}
           language="en"
           options={buildOptions()}
         />,
@@ -855,7 +883,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       for (let index = 0; index < 4; index += 1) {
         rerender(
           <Harness
-            session={makeConflictSession()}
+            session={makeConflictSession(observedAt)}
             language="en"
             options={buildOptions()}
           />,
@@ -870,7 +898,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
       guarded = false;
       rerender(
         <Harness
-          session={makeConflictSession()}
+          session={makeConflictSession(observedAt)}
           language="en"
           options={buildOptions()}
         />,

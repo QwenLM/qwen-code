@@ -269,6 +269,60 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     expect(git(repo, 'status', '--porcelain')).toBe('');
   });
 
+  it('neutralizes repository-configured merge drivers before running merge-tree', async () => {
+    if (process.platform === 'win32') return;
+    const repo = initRepo('main');
+    writeAndCommit(
+      repo,
+      {
+        'victim.txt': 'base\n',
+        '.gitattributes': 'victim.txt merge=evil\n',
+      },
+      'base',
+    );
+    git(repo, 'checkout', '-b', 'feat/conflict');
+    writeAndCommit(repo, { 'victim.txt': 'feat\n' }, 'feat');
+    git(repo, 'checkout', 'main');
+    writeAndCommit(repo, { 'victim.txt': 'main\n' }, 'main');
+    git(repo, 'checkout', 'feat/conflict');
+
+    const markerDir = mkTempDir('git-conflict-driver-marker-');
+    const marker = path.join(markerDir, 'ran');
+    git(
+      repo,
+      'config',
+      'merge.evil.driver',
+      `sh -c 'printf ran > "${marker}"; exit 1'`,
+    );
+    git(repo, 'config', 'merge.default', 'evil');
+
+    // Control: raw merge-tree executes the repository's merge driver.
+    expect(() =>
+      git(
+        repo,
+        'merge-tree',
+        '--write-tree',
+        '--name-only',
+        '--no-messages',
+        '-z',
+        'main',
+        'feat/conflict',
+      ),
+    ).toThrow();
+    expect(fs.existsSync(marker)).toBe(true);
+    fs.rmSync(marker, { force: true });
+
+    const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+    expect(result).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'main',
+      conflictedFiles: ['victim.txt'],
+      totalConflictedFiles: 1,
+      truncated: false,
+    });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it('does not lazily fetch missing promisor blobs during preflight', async () => {
     const upstream = initRepo('main');
     git(upstream, 'config', 'uploadpack.allowfilter', 'true');

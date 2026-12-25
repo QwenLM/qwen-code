@@ -427,6 +427,15 @@ interface PreflightTarget {
   readonly request: PrConflictPreflightRequest;
 }
 
+function pendingObservationKey(session: DaemonSessionSummary): string {
+  return (session.prs ?? [])
+    .map(
+      (pr) =>
+        `${pr.number}:${pr.state ?? ''}:${pr.activity?.headSha ?? ''}:${pr.activity?.observedAt ?? ''}:${pr.activity?.mergeable ?? ''}:${pr.activity?.mergeStateStatus ?? ''}`,
+    )
+    .join('|');
+}
+
 interface PendingPrDispatch {
   readonly sessionId: string;
   readonly workspaceCwd: string;
@@ -1107,6 +1116,8 @@ export function usePrSuggestions(
   >(undefined);
   const pendingDispatchAttemptsRef = useRef(0);
   const pendingAttemptedVersionRef = useRef(-1);
+  const pendingObservationKeyRef = useRef<string | null>(null);
+  const pendingWasBlockedRef = useRef(false);
   const [pendingDispatchVersion, setPendingDispatchVersion] = useState(0);
   const mountedRef = useRef(true);
   const hookOpenPrLink = usePrLinkOpener();
@@ -1141,6 +1152,8 @@ export function usePrSuggestions(
     pendingDispatchRef.current = undefined;
     pendingDispatchAttemptsRef.current = 0;
     pendingAttemptedVersionRef.current = -1;
+    pendingObservationKeyRef.current = null;
+    pendingWasBlockedRef.current = false;
     if (pendingRetryTimerRef.current !== undefined) {
       clearTimeout(pendingRetryTimerRef.current);
       pendingRetryTimerRef.current = undefined;
@@ -1152,6 +1165,8 @@ export function usePrSuggestions(
       pendingRetryTimerRef.current = undefined;
     }
     pendingDispatchAttemptsRef.current = 0;
+    pendingObservationKeyRef.current = null;
+    pendingWasBlockedRef.current = false;
     pendingDispatchRef.current = dispatch;
     setPendingDispatchVersion((version) => version + 1);
   }, []);
@@ -1227,9 +1242,23 @@ export function usePrSuggestions(
       options.preparing ||
       options.submitBlocked
     ) {
+      pendingWasBlockedRef.current = true;
       return;
     }
-    if (pendingAttemptedVersionRef.current === pendingDispatchVersion) return;
+    const observationKey = pendingObservationKey(session);
+    if (pendingAttemptedVersionRef.current === pendingDispatchVersion) {
+      const observationChanged =
+        pendingObservationKeyRef.current !== null &&
+        pendingObservationKeyRef.current !== observationKey;
+      if (!pendingWasBlockedRef.current && !observationChanged) {
+        pendingObservationKeyRef.current = observationKey;
+        return;
+      }
+      pendingDispatchAttemptsRef.current = 0;
+      pendingAttemptedVersionRef.current = -1;
+    }
+    pendingWasBlockedRef.current = false;
+    pendingObservationKeyRef.current = observationKey;
     pendingAttemptedVersionRef.current = pendingDispatchVersion;
     let accepted: boolean | 'deferred' = false;
     const settlePending = (latestObservedAt?: string) => {
@@ -1263,7 +1292,6 @@ export function usePrSuggestions(
       const attempt = pendingDispatchAttemptsRef.current + 1;
       if (attempt > MAX_PENDING_DISPATCH_RETRIES) {
         pendingDispatchAttemptsRef.current = 0;
-        pendingAttemptedVersionRef.current = -1;
         return;
       }
       pendingDispatchAttemptsRef.current = attempt;

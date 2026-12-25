@@ -267,6 +267,39 @@ async function runGit(
   }
 }
 
+async function collectMergeDriverOverrides(
+  context: GitContext,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<
+  { kind: 'ok'; args: string[] } | { kind: 'timeout' | 'aborted' | 'error' }
+> {
+  const res = await runGit(
+    context,
+    ['config', '--name-only', '--get-regexp', '^merge\\.'],
+    deadlineMs,
+    signal,
+  );
+  if (res.kind === 'timeout' || res.kind === 'aborted') {
+    return { kind: res.kind };
+  }
+  if (res.kind === 'exit' && res.code === 1) {
+    return { kind: 'ok', args: ['-c', 'merge.default=false'] };
+  }
+  if (res.kind !== 'ok') {
+    return { kind: 'error' };
+  }
+  const keys = new Set<string>(['merge.default']);
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const key = line.trim();
+    if (/^merge\..+\.driver$/i.test(key)) keys.add(key);
+  }
+  return {
+    kind: 'ok',
+    args: [...keys].flatMap((key) => ['-c', `${key}=false`]),
+  };
+}
+
 function formatRefLabel(ref: string): string {
   if (ref.startsWith('refs/remotes/')) {
     return ref.slice('refs/remotes/'.length);
@@ -649,9 +682,22 @@ export async function preflightMergeConflicts(
   const behindCount = Number(countMatch[1]);
   const aheadCount = Number(countMatch[2]);
 
+  const mergeDriverOverrides = await collectMergeDriverOverrides(
+    context,
+    deadlineMs,
+    signal,
+  );
+  if (mergeDriverOverrides.kind !== 'ok') {
+    return unavailable(mergeDriverOverrides.kind, {
+      ...resolvedMeta,
+      behindCount,
+      aheadCount,
+    });
+  }
   const mergeTreeRes = await runGit(
     context,
     [
+      ...mergeDriverOverrides.args,
       'merge-tree',
       '--write-tree',
       '--name-only',
