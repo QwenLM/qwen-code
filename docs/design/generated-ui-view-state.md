@@ -190,14 +190,15 @@ over 16 KiB is not sent. A failed write is reported and the next change tries
 again. A card mounted again reads its state only after an earlier mount's write
 has landed.
 
-**Outcome.** The host shows the save outcome in its own bar above the card,
-outside the sandbox, so generated content cannot imitate it. The element
+**Outcome.** The host shows a save that failed in its own bar below the view,
+outside the sandbox, so generated content cannot imitate it. A save in progress
+or completed is only announced to assistive technology
+([generated-ui-quiet-frame.md](generated-ui-quiet-frame.md)). The element
 carries `data-generated-ui-save` with `saving`, `saved`, `stale`, `too_large`,
-`failed` or `unavailable`. Once the card saves, the App frame stops saying that
-changes stay only in the page.
+`failed` or `unavailable`.
 
 **Reopen and reset.** Reopening a card that was released restores its saved
-state. The host's "Reopen and reset" action first clears the saved state: it
+state. The host's "Reset view" action first clears the saved state: it
 reads the current revision, saves `null` against it, and then mounts the card
 again. If clearing fails, the card is not mounted again, this mount stops
 saving, and the bar reports the failure.

@@ -1,4 +1,6 @@
 import './styles/globals.css';
+import './care-mode/care-mode.css';
+import { applyCareModeAttribute, useCareMode } from './care-mode';
 import shellStyles from './App.module.css';
 import {
   useCallback,
@@ -15,6 +17,7 @@ import { BrandProvider, type WebShellBrand } from './brandContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { ManagedArchivedSessionsStatus } from './components/managed/ManagedArchivedSessions';
 import { ManagedAcpConversation } from './components/managed/ManagedAcpConversation';
+import type { ManagedAcpTransportMode } from './components/managed/managed-acp-client';
 import { ManagedSessionsPage } from './components/managed/ManagedSessionsPage';
 import {
   createJavaManagedAgentProvider,
@@ -23,7 +26,20 @@ import {
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
-import { WebShellCustomizationProvider } from './customization';
+import { ModelHealthEnabledContext } from './ModelHealthEnabledContext';
+import { isCoarsePointerDevice } from './hooks/useIsTouchComposer';
+import { useVisualViewportInset } from './hooks/useVisualViewportInset';
+import {
+  WebShellCustomizationProvider,
+  type MarkdownTableMode,
+  type WebShellArtifactCustomization,
+  type WebShellCustomization,
+} from './customization';
+import type {
+  ArtifactFilter,
+  TurnOutputOpenRequest,
+} from './components/artifacts/TurnOutputs';
+import type { WebShellArtifactsProvider } from './components/artifacts/session-artifact-contract';
 import {
   I18nProvider,
   languageDirection,
@@ -31,16 +47,25 @@ import {
   type WebShellLanguage,
 } from './i18n';
 import { WebShellPortalRootContext } from './portalRoot';
+import { FontScaleProvider } from './typography/font-scale-context';
+import { FontScaleRootSync } from './typography/useFontScale';
 import {
   ThemeProvider,
   WebShellThemeId,
   type WebShellTheme,
 } from './themeContext';
 import {
+  resolvePreset,
+  syncPortalPreset,
+  type WebShellThemePresets,
+} from './themes/presets';
+import {
   ArrowKeyHistoryProvider,
   CompactModeContext,
   TodoContextsProvider,
 } from './WebShellContexts';
+
+const COMPACT_SHELL_BREAKPOINT = 760;
 
 /**
  * 会话列表 portal 到宿主导航槽位所需的 props，直接从 ManagedSessionsPage 的
@@ -90,6 +115,9 @@ export interface ManagedAgentWebShellProps
   extends Omit<JavaManagedAgentProviderOptions, 'baseUrl'>,
     ManagedSessionsNavigationProps {
   managedAgentProvider?: ManagedAgentProvider;
+  enableDeploymentUpgrade?: boolean;
+  /** Mount the tenant-scoped Service Status sidebar entry and dialog in embedded mode. */
+  enableServiceStatus?: boolean;
   /**
    * Backend base URL for the built-in Java provider. Required unless
    * `managedAgentProvider` is supplied; a missing value fails loudly instead
@@ -98,23 +126,47 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Opt into the text and permission conversation pilot on the MA Java origin. */
   acpConversationCwd?: string;
+  /** Transport mode for `ManagedAcpConversation` (`'auto'` default, `'ws'`, or `'http'`). */
+  acpTransport?: ManagedAcpTransportMode;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
   disableArrowKeyHistory?: boolean;
+  /** Render Markdown tables with interactive controls (`'advanced'`, default) or plain HTML (`'basic'`). */
+  markdownTableMode?: MarkdownTableMode;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
-  language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
+  language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa' | 'ja-jp';
   theme?: WebShellTheme;
+  themePresets?: WebShellThemePresets;
   brand?: WebShellBrand;
+  filterArtifact?: ArtifactFilter;
+  artifact?: WebShellArtifactCustomization;
+  artifactsProvider?: WebShellArtifactsProvider;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
+  /** Optional Care Mode override; defaults to browser-local Care Mode preference. */
+  careMode?: boolean;
   className?: string;
   style?: CSSProperties;
+  /** Change after external CSS updates to refresh both navigation slots. */
+  tokenSyncKey?: string | number;
+  /** Opt into showing model route health indicators and on-demand health queries in model pickers. */
+  showModelHealth?: boolean;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL in Trajectory details. */
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }
+
+class MissingManagedProviderError extends Error {}
 
 function shellErrorFallback(language: WebShellLanguage) {
   return function ShellErrorFallback(error: Error, reset: () => void) {
     return (
-      <RootErrorFallback error={error} onRetry={reset} language={language} />
+      <RootErrorFallback
+        error={error}
+        onRetry={reset}
+        language={language}
+        missingManagedProvider={error instanceof MissingManagedProviderError}
+      />
     );
   };
 }
@@ -153,17 +205,24 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onSessionChange,
     language,
     theme = WebShellThemeId.Dark,
+    themePresets,
     brand = {},
+    filterArtifact,
+    artifact,
+    artifactsProvider,
+    onRightPanelOpen,
     className,
     style,
     baseUrl,
     acpConversationCwd,
+    acpTransport = 'auto',
     credentials,
     fetch: fetchImpl,
     getHeaders,
     agentId,
     productScope,
     enableWorkspaceBinding,
+    enableTurnTimings,
     modelPresets,
     saveArtifact,
     navigationTarget,
@@ -171,6 +230,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     onArchivedSessionsStatusChange,
     navigationActive,
     navigationSearch,
+    markdownTableMode = 'advanced',
   } = props;
   const resolvedLanguage = normalizeLanguage(language);
   // Function props may be inline closures: route them through a ref so the
@@ -195,6 +255,55 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     archivedStatusRef.current?.(status);
   });
   const callbacksRef = useRef({ fetchImpl, getHeaders, saveArtifact });
+  const hasFetch = fetchImpl !== undefined;
+  const hasGetHeaders = getHeaders !== undefined;
+  const hasSaveArtifact = saveArtifact !== undefined;
+  const provider = useMemo(() => {
+    if (managedAgentProvider) return managedAgentProvider;
+    // `''` is a supported same-origin base (`new URL('', origin)` resolves to
+    // the page origin), so only a missing prop is a configuration error. A
+    // plain-JS host can hand over `null` for an unresolved config value, which
+    // would otherwise resolve every request against `<origin>/null`.
+    if (baseUrl == null)
+      throw new MissingManagedProviderError(
+        'ManagedAgentWebShell requires `baseUrl` when no `managedAgentProvider` is supplied.',
+      );
+    return createJavaManagedAgentProvider({
+      baseUrl,
+      credentials,
+      fetch: !hasFetch
+        ? undefined
+        : (...args) => (callbacksRef.current.fetchImpl ?? fetch)(...args),
+      getHeaders: !hasGetHeaders
+        ? undefined
+        : () => callbacksRef.current.getHeaders?.() ?? {},
+      agentId,
+      productScope,
+      enableWorkspaceBinding,
+      enableTurnTimings,
+      modelPresets,
+      saveArtifact: !hasSaveArtifact
+        ? undefined
+        : (artifact, options) =>
+            callbacksRef.current.saveArtifact?.(artifact, options) ??
+            Promise.resolve(),
+    });
+  }, [
+    managedAgentProvider,
+    baseUrl,
+    credentials,
+    agentId,
+    productScope,
+    enableWorkspaceBinding,
+    enableTurnTimings,
+    modelPresets,
+    hasFetch,
+    hasGetHeaders,
+    hasSaveArtifact,
+  ]);
+  useLayoutEffect(() => {
+    lastArchivedStatusRef.current = undefined;
+  }, [provider.storageKey]);
   useLayoutEffect(() => {
     callbacksRef.current = { fetchImpl, getHeaders, saveArtifact };
     const previous = archivedStatusRef.current;
@@ -217,50 +326,6 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     if (!changed) stableArchivedCallbackRef.current = previous;
     archivedStatusRef.current = onArchivedSessionsStatusChange;
   });
-  const hasFetch = fetchImpl !== undefined;
-  const hasGetHeaders = getHeaders !== undefined;
-  const hasSaveArtifact = saveArtifact !== undefined;
-  const provider = useMemo(() => {
-    if (managedAgentProvider) return managedAgentProvider;
-    // `''` is a supported same-origin base (`new URL('', origin)` resolves to
-    // the page origin), so only a missing prop is a configuration error. A
-    // plain-JS host can hand over `null` for an unresolved config value, which
-    // would otherwise resolve every request against `<origin>/null`.
-    if (baseUrl == null)
-      throw new Error(
-        'ManagedAgentWebShell requires `baseUrl` when no `managedAgentProvider` is supplied.',
-      );
-    return createJavaManagedAgentProvider({
-      baseUrl,
-      credentials,
-      fetch: !hasFetch
-        ? undefined
-        : (...args) => (callbacksRef.current.fetchImpl ?? fetch)(...args),
-      getHeaders: !hasGetHeaders
-        ? undefined
-        : () => callbacksRef.current.getHeaders?.() ?? {},
-      agentId,
-      productScope,
-      enableWorkspaceBinding,
-      modelPresets,
-      saveArtifact: !hasSaveArtifact
-        ? undefined
-        : (artifact, options) =>
-            callbacksRef.current.saveArtifact?.(artifact, options) ??
-            Promise.resolve(),
-    });
-  }, [
-    managedAgentProvider,
-    baseUrl,
-    credentials,
-    agentId,
-    productScope,
-    enableWorkspaceBinding,
-    modelPresets,
-    hasFetch,
-    hasGetHeaders,
-    hasSaveArtifact,
-  ]);
   const [selection, setSelection] = useState(() => ({
     storageKey: provider.storageKey,
     hostSessionOnly,
@@ -299,13 +364,43 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     selectedSessionId = selection.selectedSessionId;
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
+  const presetId = resolvePreset(theme, themePresets?.[theme]);
+  const { enabled: effectiveCareMode } = useCareMode({
+    override: props.careMode,
+  });
   const shellRootRef = useRef<HTMLDivElement | null>(null);
+  const [compactShell, setCompactShell] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.innerWidth <= COMPACT_SHELL_BREAKPOINT,
+  );
+  const isCoarsePointer = useRef(isCoarsePointerDevice()).current;
   // Stable, or React detaches the inline callback with null in every commit's
   // mutation phase and `syncSlot` below sees no root.
   const setShellRoot = useCallback((element: HTMLDivElement | null) => {
     shellRootRef.current = element;
     setPortalRoot(element);
   }, []);
+  useLayoutEffect(() => {
+    const root = shellRootRef.current;
+    if (!root) return;
+    const syncCompact = () => {
+      const width = root.getBoundingClientRect().width || window.innerWidth;
+      setCompactShell(width <= COMPACT_SHELL_BREAKPOINT);
+    };
+    syncCompact();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncCompact);
+      return () => window.removeEventListener('resize', syncCompact);
+    }
+    const observer = new ResizeObserver(syncCompact);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [portalRoot]);
+  useVisualViewportInset(
+    shellRootRef,
+    Boolean(portalRoot) && (compactShell || isCoarsePointer),
+  );
   // A wrapper can mount in a commit where none of the sync effect's deps
   // changed (the provider arrives later, hostSessionOnly flips, the provider
   // identity remounts the page), so the ref callback themes the element it
@@ -319,9 +414,14 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       const root = shellRootRef.current;
       if (!root) return;
       const computed = getComputedStyle(root);
-      slot.classList.toggle('dark', theme === WebShellThemeId.Dark);
+      applyCareModeAttribute([slot], effectiveCareMode);
+      syncPortalPreset(slot, presetId, effectiveCareMode);
       slot.lang = resolvedLanguage;
       slot.dir = languageDirection(resolvedLanguage);
+      const fontScalePref = root.getAttribute('data-web-shell-font-scale');
+      if (fontScalePref) {
+        slot.setAttribute('data-web-shell-font-scale', fontScalePref);
+      }
       const applied = slotTokenNames.get(slot) ?? new Set<string>();
       const current = new Set<string>();
       for (let index = 0; index < computed.length; index += 1) {
@@ -337,7 +437,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         if (!current.has(name)) slot.style.removeProperty(name);
       slotTokenNames.set(slot, current);
     },
-    [theme, resolvedLanguage, slotTokenNames],
+    [effectiveCareMode, resolvedLanguage, slotTokenNames, presetId],
   );
   const registerHostSlot = useCallback(
     (element: HTMLDivElement | null) => {
@@ -357,7 +457,31 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         syncSlot(slot);
     }
   }, [syncSlot, navigationTarget, archivedNavigationTarget]);
-  useLayoutEffect(syncHostSlots, [syncHostSlots, style, portalRoot]);
+  useLayoutEffect(syncHostSlots, [
+    syncHostSlots,
+    style,
+    // A host that re-themes by swapping a class changes what
+    // getComputedStyle(root) reports without touching `style`.
+    className,
+    portalRoot,
+    props.tokenSyncKey,
+  ]);
+  const customizationValue = useMemo<WebShellCustomization>(
+    () => ({
+      markdownTableMode,
+      ...(filterArtifact ? { filterArtifact } : {}),
+      ...(artifact ? { artifact } : {}),
+      ...(artifactsProvider ? { artifactsProvider } : {}),
+      ...(onRightPanelOpen ? { hostOwnsArtifactPreview: true } : {}),
+    }),
+    [
+      artifact,
+      artifactsProvider,
+      filterArtifact,
+      markdownTableMode,
+      onRightPanelOpen,
+    ],
+  );
   const emptyMap = useMemo(() => new Map(), []);
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
@@ -380,82 +504,116 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       resetKeys={[provider.storageKey, selectedSessionId]}
       fallback={shellErrorFallback(resolvedLanguage)}
     >
-      <ThemeProvider value={theme}>
+      <ThemeProvider
+        value={theme}
+        themePresets={themePresets}
+        careMode={effectiveCareMode}
+      >
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <WebShellCustomizationProvider value={{}}>
+              <WebShellCustomizationProvider value={customizationValue}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
-                    <div
-                      ref={setShellRoot}
-                      className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                      style={style}
-                      data-web-shell-root
-                      data-web-shell-shadcn
-                      lang={resolvedLanguage}
-                      dir={languageDirection(resolvedLanguage)}
+                    <ModelHealthEnabledContext.Provider
+                      value={props.showModelHealth === true}
                     >
-                      {acpConversationCwd !== undefined &&
-                      baseUrl !== undefined ? (
-                        <ManagedAcpConversation
-                          key={provider.storageKey}
-                          baseUrl={baseUrl}
-                          cwd={acpConversationCwd}
-                          credentials={credentials}
-                          fetch={fetchImpl}
-                          getHeaders={getHeaders}
-                          sessionId={selectedSessionId}
-                          hostSessionOnly={hostSessionOnly}
-                          onSessionChange={selectSession}
-                        />
-                      ) : (
-                        <ManagedSessionsPage
-                          key={provider.storageKey}
-                          renderNavigation={
-                            navigationTarget
-                              ? (navigation) => (
+                      <FontScaleProvider careModeEnabled={props.careMode}>
+                        <div
+                          ref={setShellRoot}
+                          className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
+                          style={{ colorScheme: theme, ...style }}
+                          data-web-shell-preset={presetId}
+                          data-web-shell-custom-colors={
+                            (!effectiveCareMode &&
+                              presetId !== resolvePreset(theme)) ||
+                            undefined
+                          }
+                          data-web-shell-root
+                          data-web-shell-shadcn
+                          data-compact-sidebar={compactShell ? '' : undefined}
+                          data-web-shell-care-mode={
+                            effectiveCareMode ? 'true' : undefined
+                          }
+                          lang={resolvedLanguage}
+                          dir={languageDirection(resolvedLanguage)}
+                        >
+                          {acpConversationCwd !== undefined &&
+                          baseUrl !== undefined ? (
+                            <ManagedAcpConversation
+                              key={provider.storageKey}
+                              baseUrl={baseUrl}
+                              cwd={acpConversationCwd}
+                              transport={acpTransport}
+                              credentials={credentials}
+                              fetch={fetchImpl}
+                              getHeaders={getHeaders}
+                              sessionId={selectedSessionId}
+                              hostSessionOnly={hostSessionOnly}
+                              onSessionChange={selectSession}
+                            />
+                          ) : (
+                            <ManagedSessionsPage
+                              key={provider.storageKey}
+                              renderNavigation={
+                                navigationTarget
+                                  ? (navigation) => (
+                                      <HostNavigationSlot
+                                        target={navigationTarget}
+                                        slotRef={registerHostSlot}
+                                      >
+                                        {navigation}
+                                      </HostNavigationSlot>
+                                    )
+                                  : undefined
+                              }
+                              renderArchivedNavigation={(archived) =>
+                                archivedNavigationTarget ? (
                                   <HostNavigationSlot
-                                    target={navigationTarget}
+                                    target={archivedNavigationTarget}
                                     slotRef={registerHostSlot}
                                   >
-                                    {navigation}
+                                    {archived}
                                   </HostNavigationSlot>
-                                )
-                              : undefined
-                          }
-                          renderArchivedNavigation={(archived) =>
-                            archivedNavigationTarget ? (
-                              <HostNavigationSlot
-                                target={archivedNavigationTarget}
-                                slotRef={registerHostSlot}
-                              >
-                                {archived}
-                              </HostNavigationSlot>
-                            ) : null
-                          }
-                          sessionId={selectedSessionId}
-                          onSelectSession={selectSession}
-                          hostSessionOnly={hostSessionOnly}
-                          managedAgentProvider={provider}
-                          navigationTarget={navigationTarget}
-                          archivedNavigationTarget={archivedNavigationTarget}
-                          onArchivedSessionsStatusChange={
-                            onArchivedSessionsStatusChange
-                              ? handleArchivedStatusChange.current
-                              : undefined
-                          }
-                          navigationActive={navigationActive}
-                          navigationSearch={navigationSearch}
-                        />
-                      )}
-                      {/* The managed-only shell has no App toast state; host
+                                ) : null
+                              }
+                              sessionId={selectedSessionId}
+                              onSelectSession={selectSession}
+                              hostSessionOnly={hostSessionOnly}
+                              managedAgentProvider={provider}
+                              enableDeploymentUpgrade={
+                                props.enableDeploymentUpgrade
+                              }
+                              enableServiceStatus={props.enableServiceStatus}
+                              navigationTarget={navigationTarget}
+                              archivedNavigationTarget={
+                                archivedNavigationTarget
+                              }
+                              onArchivedSessionsStatusChange={
+                                onArchivedSessionsStatusChange
+                                  ? handleArchivedStatusChange.current
+                                  : undefined
+                              }
+                              navigationActive={navigationActive}
+                              navigationSearch={navigationSearch}
+                              onRightPanelOpen={onRightPanelOpen}
+                              buildTraceUrl={props.buildTraceUrl}
+                            />
+                          )}
+                          {/* The managed-only shell has no App toast state; host
                           the window toast channel here so nested controls'
                           requestToast notices are not silently dropped. The
                           scope keeps co-mounted shells from showing each
                           other's notices. */}
-                      <WindowToastHost scope={portalRoot} />
-                    </div>
+                          <WindowToastHost scope={portalRoot} />
+                        </div>
+                        <FontScaleRootSync
+                          rootRef={shellRootRef}
+                          portalRoot={portalRoot}
+                          onSync={syncHostSlots}
+                        />
+                      </FontScaleProvider>
+                    </ModelHealthEnabledContext.Provider>
                   </CompactModeContext.Provider>
                 </TodoContextsProvider>
               </WebShellCustomizationProvider>

@@ -12,6 +12,7 @@ import type { DaemonSessionTaskStatus } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { isSubAgentToolCall } from '../../adapters/toolClassification';
 import { useI18n } from '../../i18n';
+import { resolveScrollBehavior } from '../../hooks/usePrefersReducedMotion';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import { formatRuntime } from '../../utils/formatRuntime';
 import {
@@ -180,6 +181,8 @@ export function PlanExecutionView({
   projection: sharedProjection,
   onOpenSubagent,
   hideTitle = false,
+  hideOverview = false,
+  hideLocateButton = false,
   selection,
   showStepDetails = true,
 }: {
@@ -200,6 +203,10 @@ export function PlanExecutionView({
    * The locate control stays either way — it is an action, not a label.
    */
   hideTitle?: boolean;
+  /** Omit the overview metric strip when the host renders its own summary header. */
+  hideOverview?: boolean;
+  /** Omit the "Locate current step" control in compact embedded canvases. */
+  hideLocateButton?: boolean;
   /** Lets a larger host keep graph selection in sync with an adjacent detail surface. */
   selection?: {
     value: string | undefined;
@@ -348,7 +355,11 @@ export function PlanExecutionView({
       // Centring the current step is a convenience; the plain assignment, or
       // skipping it, always beats an unhandled exception.
       if (typeof viewport.scrollTo === 'function') {
-        viewport.scrollTo({ left, top, behavior });
+        viewport.scrollTo({
+          left,
+          top,
+          behavior: resolveScrollBehavior(behavior),
+        });
       } else {
         viewport.scrollLeft = left;
         viewport.scrollTop = top;
@@ -781,7 +792,7 @@ export function PlanExecutionView({
     <section className={styles.section} aria-label={t('planExecution.title')}>
       {/* With the caption suppressed and nothing to locate there is no row
           left to draw, and an empty one still costs the section's row gap. */}
-      {(!hideTitle || hasDependencies) && (
+      {(!hideTitle || (hasDependencies && !hideLocateButton)) && (
         <div
           className={styles.heading}
           data-title-hidden={hideTitle || undefined}
@@ -792,7 +803,7 @@ export function PlanExecutionView({
               <span className={styles.count}>({todos.length})</span>
             </span>
           )}
-          {hasDependencies && (
+          {hasDependencies && !hideLocateButton && (
             <button
               type="button"
               className={styles.locateButton}
@@ -804,49 +815,51 @@ export function PlanExecutionView({
           )}
         </div>
       )}
-      <div className={styles.overviewContainer}>
-        <div
-          className={styles.overview}
-          role="group"
-          aria-label={t('planExecution.overview')}
-        >
-          <div className={styles.progressCard}>
-            <div className={styles.progressHeading}>
-              <span id={overallProgressId}>
-                {t('planExecution.overallProgress')}
-              </span>
-              <strong>{progressPercent}%</strong>
+      {!hideOverview && (
+        <div className={styles.overviewContainer}>
+          <div
+            className={styles.overview}
+            role="group"
+            aria-label={t('planExecution.overview')}
+          >
+            <div className={styles.progressCard}>
+              <div className={styles.progressHeading}>
+                <span id={overallProgressId}>
+                  {t('planExecution.overallProgress')}
+                </span>
+                <strong>{progressPercent}%</strong>
+              </div>
+              <div
+                className={styles.progressTrack}
+                role="progressbar"
+                aria-labelledby={overallProgressId}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressPercent}
+              >
+                <span style={{ width: `${progressPercent}%` }} />
+              </div>
+            </div>
+            <div className={styles.overviewStat}>
+              <strong>
+                {completedCount} / {todos.length}
+              </strong>
+              <span>{t('planExecution.stepsCompleted')}</span>
+            </div>
+            <div className={styles.overviewStat}>
+              <strong>{activeAgentCount}</strong>
+              <span>{t('planExecution.activeAgents')}</span>
             </div>
             <div
-              className={styles.progressTrack}
-              role="progressbar"
-              aria-labelledby={overallProgressId}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={progressPercent}
+              className={styles.overviewStat}
+              data-attention={attentionCount > 0 || undefined}
             >
-              <span style={{ width: `${progressPercent}%` }} />
+              <strong>{attentionCount}</strong>
+              <span>{t('planExecution.needsAttention')}</span>
             </div>
           </div>
-          <div className={styles.overviewStat}>
-            <strong>
-              {completedCount} / {todos.length}
-            </strong>
-            <span>{t('planExecution.stepsCompleted')}</span>
-          </div>
-          <div className={styles.overviewStat}>
-            <strong>{activeAgentCount}</strong>
-            <span>{t('planExecution.activeAgents')}</span>
-          </div>
-          <div
-            className={styles.overviewStat}
-            data-attention={attentionCount > 0 || undefined}
-          >
-            <strong>{attentionCount}</strong>
-            <span>{t('planExecution.needsAttention')}</span>
-          </div>
         </div>
-      </div>
+      )}
       {/* Past the edge budget the SVG is skipped entirely. The nodes still
           list what they depend on, but the lines vanishing with no explanation
           reads as a rendering failure, so say what happened. */}

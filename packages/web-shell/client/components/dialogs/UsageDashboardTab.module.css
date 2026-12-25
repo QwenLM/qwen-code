@@ -9,6 +9,100 @@
 .toolbar {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap-reverse;
+  gap: 8px;
+}
+
+.dayControls,
+.historyHeading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dayControls input {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  padding: 4px;
+}
+
+.dayControls .refresh {
+  padding-inline: 8px;
+}
+
+.historyHeading {
+  justify-content: space-between;
+}
+
+.dayRow {
+  display: grid;
+  position: relative;
+  grid-template-columns: 1fr 1.4fr 1fr 1fr;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.dayRowNoSessions {
+  grid-template-columns: 1fr 1.4fr 1fr;
+}
+
+.dayRow > :first-child,
+.dayRow time {
+  text-align: start;
+}
+
+button.dayRow {
+  min-height: 36px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  button.dayRow,
+  .toolbar button,
+  .dayControls input,
+  .historyHeading button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+.dayFill {
+  position: absolute;
+  inset-inline-start: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--agent-blue-400) 12%, transparent);
+}
+
+.dayRow:hover,
+.dayRow[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--agent-blue-400) 10%, transparent);
+}
+
+.dayRow[aria-pressed='true'] {
+  box-shadow: inset 0 0 0 1px var(--agent-blue-400);
 }
 
 .segmented {
@@ -24,7 +118,10 @@
   background: transparent;
   color: var(--muted-foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   padding: 5px 16px;
   border-radius: 7px;
@@ -38,8 +135,8 @@
   color: var(--foreground);
 }
 
-.segmentActive,
-.segmentActive:hover {
+.segment[aria-pressed='true'],
+.dayControls .refresh[aria-pressed='true'] {
   background: color-mix(in srgb, var(--agent-blue-400) 16%, transparent);
   color: var(--agent-blue-400);
 }
@@ -49,6 +146,7 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 16px;
   border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
   border-radius: 12px;
@@ -60,8 +158,26 @@
   min-width: 0;
 }
 
+.heroActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dimensionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .heroLabel {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
@@ -70,7 +186,12 @@
 
 .heroNumber {
   font-family: var(--font-mono, monospace);
-  font-size: 44px;
+  font-size: clamp(
+    28px,
+    calc(min(8vw, 44px) * var(--web-shell-font-scale, 1)),
+    calc(44px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.01em;
@@ -80,7 +201,10 @@
 }
 
 .heroSub {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -91,7 +215,10 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 6px 12px;
   cursor: pointer;
 }
@@ -120,7 +247,7 @@
 
 .statValue {
   font-family: var(--font-mono, monospace);
-  font-size: 22px;
+  font-size: clamp(22px, calc(22px * var(--web-shell-font-scale, 1)), 32px);
   font-weight: 700;
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
@@ -128,7 +255,10 @@
 }
 
 .statLabel {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
@@ -144,7 +274,10 @@
 
 .sectionTitle {
   margin: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -152,7 +285,10 @@
 }
 
 .sectionSub {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   margin-top: -4px;
 }
@@ -200,7 +336,10 @@
 }
 
 .metricLabel {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
@@ -208,7 +347,7 @@
 
 .metricValue {
   font-family: var(--font-mono, monospace);
-  font-size: 26px;
+  font-size: clamp(26px, calc(26px * var(--web-shell-font-scale, 1)), 36px);
   font-weight: 700;
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
@@ -217,16 +356,140 @@
 }
 
 .metricHint {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
 /* Loading / error / empty */
 .state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
   padding: 24px 12px;
   text-align: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.progressCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 340px;
+  text-align: start;
+}
+
+.progressBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--agent-blue-400) 6%, transparent);
+}
+
+.progressHeader {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.progressStage {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.progressBanner .progressStage {
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.progressElapsed {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+}
+
+.progressTrack {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.progressBanner .progressTrack {
+  height: 3px;
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--agent-blue-400);
+  transition: width 160ms ease-out;
+}
+
+.progressFillIndeterminate {
+  position: absolute;
+  inset-block: 0;
+  width: 36%;
+  border-radius: inherit;
+  background: var(--agent-blue-400);
+  animation: usageProgressSlide 1.3s ease-in-out infinite;
+}
+
+.progressMeta {
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+@keyframes usageProgressSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progressFill {
+    transition: none;
+  }
+
+  .progressFillIndeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.45;
+  }
 }
 
 /* Model share */
@@ -250,7 +513,10 @@
 
 .modelRank {
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
   min-width: 24px;
   text-align: center;
@@ -266,7 +532,10 @@
 
 .modelName {
   font-family: var(--font-mono, monospace);
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--foreground);
   overflow: hidden;
@@ -275,14 +544,20 @@
 }
 
 .modelSub {
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
 .modelShare {
   flex: none;
   font-family: var(--font-mono, monospace);
-  font-size: 15px;
+  font-size: var(
+    --web-shell-text-md,
+    calc(15px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 700;
 }
 
@@ -314,7 +589,10 @@
 
 .skillTable th {
   text-align: start;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted-foreground);
@@ -324,8 +602,12 @@
 }
 
 .skillTable td {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono, monospace);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground);
   padding: 8px 4px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
@@ -371,6 +653,9 @@
 .barsCaption {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }

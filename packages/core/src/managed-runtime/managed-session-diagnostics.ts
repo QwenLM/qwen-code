@@ -23,11 +23,15 @@ import {
   addModelStatisticsGap,
   boundManagedCommittedContext,
   boundManagedModelStatistics,
+  countedInputTokens,
   createManagedModelStatistics,
   MANAGED_MODEL_STATISTICS_KINDS,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
+  validateManagedStatisticsEnvelope,
   type ManagedCommittedContext,
+  type ManagedModelTokens,
+  type ManagedStatisticsEnvelope,
   type ManagedStatisticsBudget,
 } from './managed-model-statistics.js';
 
@@ -36,6 +40,40 @@ const sessions = new WeakMap<
   ManagedSessionDiagnostics
 >();
 const kinds = new Set<string>(Object.values(MANAGED_MODEL_STATISTICS_KINDS));
+
+export interface ManagedTurnUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cachedReadTokens?: number;
+}
+
+/** The usage a settled Turn's result body carries, if any. */
+export async function readManagedTurnUsage(
+  resources: ManagedSession['resources'],
+  resultRef: ManagedSessionDurableRef,
+): Promise<ManagedTurnUsage | undefined> {
+  const record = JSON.parse(
+    (await resources.read(resultRef)).toString('utf8'),
+  ) as { systemPayload?: { usage?: ManagedTurnUsage } };
+  return record.systemPayload?.usage;
+}
+
+/** A saved envelope keeps the output on the sample and the rest on the context. */
+function savedMainTokens(
+  envelope: ManagedStatisticsEnvelope,
+): ManagedModelTokens {
+  const cached = envelope.context?.cachedTokens ?? undefined;
+  return {
+    input: countedInputTokens(
+      envelope.context?.inputTokens ?? undefined,
+      cached,
+    ),
+    output:
+      envelope.statistics.recent.findLast((sample) => sample.source === 'main')
+        ?.outputTokens ?? undefined,
+    cached,
+  };
+}
 
 export function getManagedSessionDiagnostics(
   authority: ManagedSession['authority'],
@@ -60,6 +98,11 @@ export class ManagedSessionDiagnostics {
   private dirty = false;
   private observations = 0;
   private mainContext: ManagedCommittedContext | null = null;
+  private mainTokens: ManagedModelTokens = {};
+  private turnRounds: {
+    turnId: string;
+    rounds: Map<string, ManagedModelTokens>;
+  } | null = null;
 
   constructor(private readonly session: ManagedSession) {}
 
@@ -100,12 +143,13 @@ export class ManagedSessionDiagnostics {
             ),
           );
           entry.modelStatsRef =
-            record.schemaVersion === 2 ? record.modelStatsRef : null;
+            record.schemaVersion === 1 ? null : record.modelStatsRef;
         }),
       );
     }
     const refs = new Map<string, ManagedSessionDurableRef>();
     const attempts = new Set<string>();
+    const mainRounds = new Map<string, string>();
     const turns = new Set<string>();
     let legacy = false;
     let legacyOutputTokens = 0;
@@ -123,6 +167,11 @@ export class ManagedSessionDiagnostics {
           !kinds.has(usageRef.kind)
         )
           legacy = true;
+        if (
+          event.payload['state'] === 'output_committed' &&
+          usageRef?.kind === MANAGED_MODEL_STATISTICS_KINDS.main
+        )
+          mainRounds.set(usageRef.resourceId, id);
       }
       if (event.kind === 'input.accepted')
         turns.add(event.payload['turnId'] as string);
@@ -151,7 +200,7 @@ export class ManagedSessionDiagnostics {
       'history_maintenance',
     )) {
       const maintenance = parseHistoryMaintenance(entry.record);
-      if (maintenance.schemaVersion === 2 && maintenance.modelStatsRef)
+      if (maintenance.schemaVersion !== 1 && maintenance.modelStatsRef)
         refs.set(
           maintenance.modelStatsRef.resourceId,
           maintenance.modelStatsRef,
@@ -188,8 +237,9 @@ export class ManagedSessionDiagnostics {
     const revisionDigests = new Map<number, string>();
     const statisticsRefs = [...refs.values()];
     for (let index = 0; index < statisticsRefs.length; index += 8) {
+      const batch = statisticsRefs.slice(index, index + 8);
       const envelopes = await Promise.all(
-        statisticsRefs.slice(index, index + 8).map(async (ref) => {
+        batch.map(async (ref) => {
           if (ref.schemaVersion !== 1)
             throw new ManagedSessionRecordError(
               'Unsupported model statistics resource version.',
@@ -203,7 +253,10 @@ export class ManagedSessionDiagnostics {
           );
         }),
       );
-      for (const envelope of envelopes) {
+      for (const [offset, envelope] of envelopes.entries()) {
+        const round = mainRounds.get(batch[offset]!.resourceId);
+        if (round && 'turnId' in envelope)
+          this.addTurnRound(envelope.turnId, round, savedMainTokens(envelope));
         const statistics = envelope.statistics;
         const digest = managedSessionJsonDigest(statistics);
         if (
@@ -284,13 +337,16 @@ export class ManagedSessionDiagnostics {
         source,
         observe: (event) => {
           this.observations++;
-          recordManagedModelObservation(this.statistics, event);
+          const tokens = recordManagedModelObservation(this.statistics, event);
           this.dirty = true;
-          if (event.source === 'main' && this.mainContext) {
-            this.mainContext.inputTokens =
-              event.usage?.promptTokenCount ?? null;
-            this.mainContext.cachedTokens =
-              event.usage?.cachedContentTokenCount ?? null;
+          if (event.source === 'main') {
+            this.mainTokens = tokens;
+            if (this.mainContext) {
+              this.mainContext.inputTokens =
+                event.usage?.promptTokenCount ?? null;
+              this.mainContext.cachedTokens =
+                event.usage?.cachedContentTokenCount ?? null;
+            }
           }
         },
         observationFailed: () => {
@@ -305,6 +361,47 @@ export class ManagedSessionDiagnostics {
 
   setMainContext(context: ManagedCommittedContext | null): void {
     this.mainContext = context;
+    this.mainTokens = {};
+  }
+
+  /** Counts a main round once its output is committed, never a retried one. */
+  commitMainRound(turnId: string, attemptId: string): void {
+    this.addTurnRound(turnId, attemptId, this.mainTokens);
+  }
+
+  private addTurnRound(
+    turnId: string,
+    attemptId: string,
+    tokens: ManagedModelTokens,
+  ): void {
+    if (this.turnRounds?.turnId !== turnId)
+      this.turnRounds = { turnId, rounds: new Map() };
+    if (!this.turnRounds.rounds.has(attemptId))
+      this.turnRounds.rounds.set(attemptId, tokens);
+  }
+
+  /**
+   * The Turn's main-model tokens, or undefined when any round did not report
+   * them. Kept until the next Turn, so a retried settlement writes the same
+   * bytes.
+   */
+  turnUsage(turnId: string): ManagedTurnUsage | undefined {
+    if (this.turnRounds?.turnId !== turnId) return undefined;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cachedReadTokens: number | undefined;
+    for (const { input, output, cached } of this.turnRounds.rounds.values()) {
+      if (input === undefined || output === undefined) return undefined;
+      inputTokens += input;
+      outputTokens += output;
+      if (cached !== undefined)
+        cachedReadTokens = (cachedReadTokens ?? 0) + cached;
+    }
+    return {
+      inputTokens,
+      outputTokens,
+      ...(cachedReadTokens === undefined ? {} : { cachedReadTokens }),
+    };
   }
 
   serialCommit<T>(commit: () => Promise<T>): Promise<T> {
@@ -328,13 +425,14 @@ export class ManagedSessionDiagnostics {
         this.session.authority.sessionHeader.sessionKey.sessionId,
       );
     this.statistics = boundManagedModelStatistics(this.statistics);
-    const envelope = parseManagedStatisticsEnvelope(kind, {
+    const envelope = {
       version: kind === MANAGED_MODEL_STATISTICS_KINDS.snapshot ? 1 : 2,
       ...route,
       budget,
       statistics: this.statistics,
       context: context ? boundManagedCommittedContext(context) : null,
-    });
+    };
+    validateManagedStatisticsEnvelope(kind, envelope);
     const ref = await this.session.resources.publish(
       kind,
       Buffer.from(JSON.stringify(envelope)),

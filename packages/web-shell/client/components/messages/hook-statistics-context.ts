@@ -13,6 +13,8 @@ export interface HookStatisticsTurn {
 
 export interface HookStatisticsSource {
   sessionId: string;
+  /** Product workspace cwd; absent outside a workspace-backed session. */
+  workspaceCwd?: string;
   navigation: DaemonTurnNavigationStore;
   readPage(
     promptId: string,

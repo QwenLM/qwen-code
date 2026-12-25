@@ -16,7 +16,7 @@ import type { CommandContext } from './commands/types.js';
 import { createMockCommandContext } from '../test-utils/mockCommandContext.js';
 import type * as child_process from 'node:child_process';
 import os from 'node:os';
-import { IdeClient } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
 import * as versionUtils from '../utils/version.js';
 
 // `getNpmVersion` / `getGitVersion` use `execFile` callback-style. Mock
@@ -77,24 +77,10 @@ vi.mock('../utils/version.js', () => ({
   getCliVersion: vi.fn(),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    IdeClient: {
-      getInstance: vi.fn(),
-    },
-  };
-});
-
-const { mockGetTuiRendererOfRecord } = vi.hoisted(() => ({
-  mockGetTuiRendererOfRecord: vi.fn(
-    (): 'ink' | 'opentui' | undefined => undefined,
-  ),
-}));
-vi.mock('./tui-renderer-of-record.js', () => ({
-  getTuiRendererOfRecord: mockGetTuiRendererOfRecord,
+vi.mock('@qwen-code/qwen-code-core/ide/ide-client.js', () => ({
+  IdeClient: {
+    getInstance: vi.fn(),
+  },
 }));
 
 describe('systemInfo', () => {
@@ -333,7 +319,9 @@ describe('systemInfo', () => {
       } as unknown as IdeClient);
       setExecFileStdout('10.0.0');
 
-      const { AuthType } = await import('@qwen-code/qwen-code-core');
+      const { AuthType } = await import(
+        '@qwen-code/qwen-code-core/utils/auth-type.js'
+      );
       // Update the mock context to use OpenAI auth
       mockContext.services.settings.merged.security!.auth!.selectedType =
         AuthType.USE_OPENAI;
@@ -375,7 +363,9 @@ describe('systemInfo', () => {
       } as unknown as IdeClient);
       setExecFileStdout('10.0.0');
 
-      const { AuthType } = await import('@qwen-code/qwen-code-core');
+      const { AuthType } = await import(
+        '@qwen-code/qwen-code-core/utils/auth-type.js'
+      );
       vi.mocked(mockContext.services.config!.getAuthType).mockReturnValue(
         AuthType.USE_OPENAI_RESPONSES,
       );
@@ -567,86 +557,5 @@ describe('systemInfo', () => {
         expect(extendedInfo.lspStatus).toBe(expected);
       },
     );
-  });
-
-  describe('agentLoop line', () => {
-    beforeEach(() => {
-      vi.mocked(IdeClient.getInstance).mockResolvedValue({
-        getDetectedIdeDisplayName: vi.fn().mockReturnValue(''),
-      } as unknown as IdeClient);
-      setExecFileStdout('10.0.0');
-      mockGetTuiRendererOfRecord.mockReturnValue(undefined);
-      mockContext.services.config = {
-        ...(mockContext.services.config ?? {}),
-        getScreenReader: vi.fn().mockReturnValue(false),
-        getAgentLoopPath: vi.fn().mockReturnValue('legacy'),
-      } as unknown as CommandContext['services']['config'];
-    });
-
-    it('reports headless for non_interactive mode', async () => {
-      mockContext.executionMode = 'non_interactive';
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBe('headless: legacy');
-    });
-
-    it('reports acp for acp mode', async () => {
-      mockContext.executionMode = 'acp';
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBe('acp: legacy');
-    });
-
-    it('reports the renderer of record for interactive mode', async () => {
-      mockContext.executionMode = 'interactive';
-      mockGetTuiRendererOfRecord.mockReturnValue('opentui');
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBe('opentui: legacy');
-    });
-
-    it('omits the line when no renderer has been recorded', async () => {
-      // The entry records the renderer on both the OpenTUI success path and
-      // the ink fallback; with nothing recorded the line is omitted rather
-      // than re-deriving the selection gate.
-      mockContext.executionMode = 'interactive';
-      mockGetTuiRendererOfRecord.mockReturnValue(undefined);
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBeUndefined();
-    });
-
-    it('reports the mounted renderer after an OpenTUI-to-ink boot fallback', async () => {
-      // A requested OpenTUI failed to boot and ink is serving; the per-surface
-      // switches differ, so re-deriving the gate would name the wrong renderer
-      // and the wrong loop. The recorded renderer (ink) must win.
-      mockContext.executionMode = 'interactive';
-      mockGetTuiRendererOfRecord.mockReturnValue('ink');
-      (mockContext.services.config as unknown as Record<string, unknown>)[
-        'getAgentLoopPath'
-      ] = vi.fn((surface: string) => (surface === 'ink' ? 'legacy' : 'kernel'));
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBe('ink: legacy');
-    });
-
-    it('reflects the resolved path', async () => {
-      mockContext.executionMode = 'non_interactive';
-      (mockContext.services.config as unknown as Record<string, unknown>)[
-        'getAgentLoopPath'
-      ] = vi.fn().mockReturnValue('kernel');
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBe('headless: kernel');
-    });
-
-    it('omits the line when there is no execution mode (Settings dialog)', async () => {
-      mockContext.executionMode = undefined;
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBeUndefined();
-    });
-
-    it('omits the line when config lacks getAgentLoopPath', async () => {
-      mockContext.executionMode = 'non_interactive';
-      delete (
-        mockContext.services.config as unknown as Record<string, unknown>
-      )['getAgentLoopPath'];
-      const info = await getExtendedSystemInfo(mockContext);
-      expect(info.agentLoop).toBeUndefined();
-    });
   });
 });

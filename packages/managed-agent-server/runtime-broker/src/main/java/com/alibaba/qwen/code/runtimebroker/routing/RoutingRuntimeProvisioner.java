@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.routing;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
@@ -95,6 +96,15 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        return provider(request).provisionAttested(request, seed).thenApply(provisioned ->
+                provisioned == null ? null
+                        : new ProvisionedRuntime(remember(request, provisioned.lease()),
+                                provisioned.attestation()));
+    }
+
+    @Override
     public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
         requireHandleKind(request, knownHandle);
@@ -157,7 +167,7 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
 
     @Override
     public CompletionStage<Void> confirm(RuntimeProvisionRequest request, RuntimeLease lease) {
-        return provider(request).confirm(request, lease);
+        return provider(request).confirm(request, lease).thenRun(() -> remember(request, lease));
     }
 
     @Override
@@ -198,6 +208,13 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
         if (lease != null && !delegate.isUsable(lease)) {
             issued.remove(leaseKey(lease), kind);
             leaseReleaser.accept(lease);
+        }
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        for (RuntimeProvisioner delegate : new LinkedHashSet<>(delegates.values())) {
+            delegate.configureTracer(tracer);
         }
     }
 

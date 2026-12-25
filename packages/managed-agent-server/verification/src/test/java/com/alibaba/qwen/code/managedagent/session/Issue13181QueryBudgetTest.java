@@ -129,7 +129,7 @@ class Issue13181QueryBudgetTest {
             // (the trailing " where" keeps ma_message out).
             itemReads.add(fixture.ledger.count("from ma_message where"));
             partReads.add(fixture.ledger.count(
-                    "select parts_json, body_resource_ref from ma_message"));
+                    "select parts_json, body_resource_ref, revision from ma_message"));
             snapshotWrites.add(fixture.ledger.count("insert into ma_snapshot"));
             totals.add(fixture.ledger.total());
         }
@@ -140,25 +140,70 @@ class Issue13181QueryBudgetTest {
                 + " snapshotRewrites=" + snapshotWrites
                 + " totals=" + totals);
         assertThat(snapshotWrites).containsOnly(0L);
-        // Attributes are read per tool event; the last batch also reads its text
-        // part and revision while flushing that one message.
+        // Attributes are read per tool event; the last batch reads the text
+        // part and revision once while coalescing the message write.
         assertThat(itemReads)
-                .containsExactly(9L, 10L, 10L, 10L, 10L, 10L, 10L, 10L, 3L);
+                .containsExactly(9L, 10L, 10L, 10L, 10L, 10L, 10L, 10L, 2L);
         // The parts read rides the same discipline; the last batch also
         // projects the text delta, which reads the part it continues.
         assertThat(partReads)
                 .containsExactly(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L);
-        // Five statements acquire Session/stream progress, read the batch and
-        // commit coverage. Each new tool costs three; the final batch also
-        // reads/inserts/flushes one text message and settles its items.
+        // Four statements lock stream progress, check Session liveness without
+        // locking ma_session, read the batch and commit coverage. Each new tool
+        // costs three; the final batch also reads and inserts one text message
+        // in two statements and settles its items.
         assertThat(totals)
-                .containsExactly(32L, 35L, 35L, 35L, 35L, 35L, 35L, 35L, 15L);
+                .containsExactly(31L, 34L, 34L, 34L, 34L, 34L, 34L, 34L, 10L);
+        assertThat(fixture.ledger.count("from ma_session", "for update")).isZero();
         assertThat(itemRowsRead).containsOnly(0L);
         var page = fixture.tx.execute(status ->
                 fixture.store.findMessagePage(tenant, sessionId, null, 100, false));
         assertThat(page.coveredSequence()).isEqualTo(fixture
                 .store.requireSession(tenant, sessionId).lastSequence());
         assertThat(page.items()).hasSize(81);
+    }
+
+    @Test
+    void materializationCoalescesTextDeltasIntoOneMessageWriteWithoutRefDeletes() {
+        Fixture fixture = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = fixture.store.insertSessionCommand(tenant,
+                "CREATE_SESSION", "delta-" + UUID.randomUUID(), "digest",
+                "qwen-code", null, null, List.of(), null).sessionId();
+        for (int index = 0; index < 3; index++) {
+            fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                    "item.output_text.delta", Map.of("text", "a" + index), false, "d-" + index);
+        }
+        fixture.ledger.reset();
+        fixture.tx.executeWithoutResult(status -> fixture.store.materializeNextBatch(tenant, sessionId, 200));
+        assertThat(fixture.ledger.total()).isEqualTo(6L);
+        assertThat(fixture.ledger.count("insert into ma_message")).isEqualTo(1L);
+        assertThat(fixture.ledger.count("update ma_message")).isZero();
+        assertThat(fixture.ledger.count("delete from ma_resource_ref")).isZero();
+
+        for (int index = 3; index < 7; index++) {
+            fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                    "item.output_text.delta", Map.of("text", "a" + index), false, "d-" + index);
+        }
+        fixture.ledger.reset();
+        fixture.tx.executeWithoutResult(status -> fixture.store.materializeNextBatch(tenant, sessionId, 200));
+        assertThat(fixture.ledger.total()).isEqualTo(6L);
+        assertThat(fixture.ledger.count("update ma_message")).isEqualTo(1L);
+        assertThat(fixture.ledger.count("delete from ma_resource_ref")).isZero();
+
+        fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                "item.output_text.delta", Map.of("text", "end"), false, "d-end");
+        fixture.store.appendPublicEventIfAbsent(tenant, sessionId, "turn-1",
+                "turn.completed", Map.of(), true, "d-done");
+        fixture.ledger.reset();
+        fixture.tx.executeWithoutResult(status -> fixture.store.materializeNextBatch(tenant, sessionId, 200));
+        assertThat(fixture.ledger.total()).isEqualTo(7L);
+        assertThat(fixture.ledger.count("delete from ma_resource_ref")).isZero();
+        var item = fixture.tx.execute(status -> fixture.store.findMessagePage(tenant, sessionId, null, 10, false))
+                .items().getFirst();
+        assertThat(item.status()).isEqualTo("completed");
+        assertThat(item.revision()).isEqualTo(9L);
+        assertThat(item.content().getFirst().text()).isEqualTo("a0a1a2a3a4a5a6end");
     }
 
     @Test
@@ -175,7 +220,8 @@ class Issue13181QueryBudgetTest {
                 .materializeNextBatch(tenant, sessionId, 200));
         assertThat(result.advanced()).isFalse();
         assertThat(result.coveredSequence()).isEqualTo(1);
-        assertThat(fixture.ledger.total()).isEqualTo(4);
+        assertThat(fixture.ledger.total()).isEqualTo(3);
+        assertThat(fixture.ledger.count("from ma_session", "for update")).isZero();
         assertThat(fixture.ledger.count("ma_snapshot")).isZero();
         assertThat(fixture.ledger.count("from ma_message")).isZero();
         assertThat(fixture.store.findMaterializationTargets(32)).isEmpty();
@@ -366,8 +412,12 @@ class Issue13181QueryBudgetTest {
         assertThat(publicPage).hasSize(20);
         System.out.println("[issue-13181] listPublicSessions(20 rows): "
                 + fixture.ledger.summary());
-        // Page + active turns + message coverage.
-        assertThat(fixture.ledger.total()).isEqualTo(3);
+        // Page + active turns + message coverage, plus the private-external-workspace
+        // exclusion read: one constant per-tenant ma_storage scan that must run before
+        // LIMIT, never one per row.
+        assertThat(fixture.ledger.total()).isEqualTo(4);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("ma_session.model_config_ciphertext")).isZero();
         assertThat(fixture.ledger.count("ma_session.permission_rules_json")).isZero();
         // The batch turn read projects only the summary columns; the page
@@ -402,7 +452,10 @@ class Issue13181QueryBudgetTest {
         System.out.println("[issue-13181] listWebShellSessions(20 rows): "
                 + fixture.ledger.summary());
         // Page + latest turns + environment events + lifecycle summary; unbound rows read no model metadata.
-        assertThat(fixture.ledger.total()).isEqualTo(4);
+        // The private-external-workspace exclusion adds one constant per-tenant read.
+        assertThat(fixture.ledger.total()).isEqualTo(5);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
                 "where o.tenant_id = ? and o.session_id in (",
                 "!scope_id is null")).isEqualTo(1);
@@ -490,8 +543,11 @@ class Issue13181QueryBudgetTest {
                 + " rows): " + fixture.ledger.summary());
         // Page + active turns + covered sequences + the workspace-close
         // batch; compression adds its projection, missing-head and active-operation
-        // batches. The approval mode rides on the page's own SELECT *.
-        assertThat(fixture.ledger.total()).isEqualTo(7);
+        // batches. The approval mode rides on the page's own SELECT *. The
+        // private-external-workspace exclusion adds one constant per-tenant read.
+        assertThat(fixture.ledger.total()).isEqualTo(8);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count(
                 "approval_mode from ma_session"))
                 .isZero();
@@ -515,11 +571,14 @@ class Issue13181QueryBudgetTest {
         // turns the environment-event read is skipped, and the approval mode
         // rides on the page's own SELECT *. Model selection, context, approval
         // selection, ownership and lifecycle summary add one bounded query each;
-        // compression adds three page-wide batches.
-        assertThat(fixture.ledger.total()).isEqualTo(11);
+        // compression adds three page-wide batches, plus the constant
+        // private-external-workspace exclusion read.
+        assertThat(fixture.ledger.total()).isEqualTo(12);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count(
                 "approval_mode from ma_session"))
@@ -629,14 +688,17 @@ class Issue13181QueryBudgetTest {
         // both workspaces + the execution-facts batch over the
         // submit-shaped sessions, plus model/context, approval/owner and lifecycle batches:
         // compression projection, missing-head and operation batches remain
-        // constant, not per row.
-        assertThat(fixture.ledger.total()).isEqualTo(13);
+        // constant, not per row. The private-external-workspace exclusion adds one
+        // constant per-tenant ma_storage scan before LIMIT, not one per row.
+        assertThat(fixture.ledger.total()).isEqualTo(14);
+        assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                .isEqualTo(1);
         assertThat(fixture.ledger.count("row_number() over (partition by o.session_id",
                 "where o.tenant_id = ? and o.session_id in (",
                 "!scope_id is null")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
         assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-        assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+        assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
         assertThat(fixture.ledger.count("from ma_workspace r join ma_workspace_access"))
                 .isEqualTo(1);
@@ -679,7 +741,11 @@ class Issue13181QueryBudgetTest {
             var page = fixture.service.listWebShellSessions(tenant, "actor", null, 20).data();
             assertThat(page).hasSize(size);
             assertThat(page).allSatisfy(row -> assertThat(JSON.valueToTree(row).path("capabilities").path("modelChange").asBoolean()).isTrue());
-            assertThat(fixture.ledger.total()).isEqualTo(13);
+            // Constant regardless of page size, including the single per-tenant
+            // private-external-workspace exclusion read.
+            assertThat(fixture.ledger.total()).isEqualTo(14);
+            assertThat(fixture.ledger.count("from ma_storage where tenant_id = ? and storage_kind = 'external'"))
+                    .isEqualTo(1);
             assertThat(fixture.ledger.count("select session_id, revision from ma_session_record")).isEqualTo(1);
             assertThat(fixture.ledger.count("head_kind = 'managed_session'")).isEqualTo(1);
             assertThat(fixture.ledger.count("operation_kind = 'context_compression'")).isEqualTo(1);
@@ -688,7 +754,7 @@ class Issue13181QueryBudgetTest {
                     "!scope_id is null")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(selected_approval_mode, approval_mode)")).isEqualTo(1);
             assertThat(fixture.ledger.count("coalesce(owner_actor_key, creator_actor_key)")).isEqualTo(1);
-            assertThat(fixture.ledger.count("select session_id, model_id, model_revision from ma_session")).isEqualTo(1);
+            assertThat(fixture.ledger.count("select session_id, model_id, model_revision, reasoning_effort from ma_session")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session_record r join ma_resource u")).isEqualTo(1);
             assertThat(fixture.ledger.count("from ma_session s left join ma_workspace", "creator_actor_key")).isEqualTo(1);
         }

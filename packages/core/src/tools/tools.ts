@@ -128,8 +128,14 @@ export interface ToolInvocation<
   /** Measured duration of work that is not recorded elsewhere. */
   getAttributedDurationMs?(): number | undefined;
 
-  /** Release prepared resources when the scheduler finalizes the call. */
+  /**
+   * Release prepared resources when the call settles or drops this
+   * invocation for one built from new input; may be called more than once.
+   */
   release?(): Promise<void>;
+
+  /** Original model input for a wrapped shell result, never execution input. */
+  setOriginalShellCommand?(command: string | null): void;
 }
 
 /**
@@ -643,6 +649,9 @@ export interface ToolResult {
    */
   persistedOutputFiles?: string[];
 
+  /** Reusable producer artifact to reference only if finalization cannot write. */
+  fallbackPersistedOutputFiles?: string[];
+
   /** Producer-owned reason and recovery handle, preserved as one unit. */
   recoveryText?: string;
 
@@ -720,6 +729,9 @@ export interface ToolResult {
    * turns within the same agentic loop.
    */
   modelOverride?: string;
+
+  /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
+  skillRestoreEffects?: false | string;
 
   /**
    * End the current Goal turn after recording this successful result. Only
@@ -1071,6 +1083,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {
@@ -1213,6 +1226,8 @@ export interface ToolEditConfirmationDetails {
 }
 
 export interface ToolConfirmationPayload {
+  /** Result of an operation committed by the trusted confirmation host. */
+  hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
@@ -1220,6 +1235,9 @@ export interface ToolConfirmationPayload {
   newContent?: string;
   // used to provide custom cancellation message when outcome is Cancel
   cancelMessage?: string;
+  // Set on a Cancel the user did not choose: the request expired, the system
+  // withdrew it, or it failed. Recorded as that approval decision.
+  cancelReason?: 'expired' | 'aborted' | 'error';
   // Permission rules to persist when user selects ProceedAlwaysProject/User.
   // Populated by the tool's getConfirmationDetails() and read by
   // coreToolScheduler.handleConfirmationResponse() for persistence.
@@ -1303,6 +1321,7 @@ export interface AutoModeFallbackConfirmation {
     | 'consecutive_unavailable'
     | 'total_denial'
     | 'external_write'
+    | 'external_read'
     | 'external_directory'
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
@@ -1349,6 +1368,7 @@ export interface ToolAskUserQuestionConfirmationDetails {
     options: Array<{
       label: string;
       description: string;
+      recommended?: boolean;
     }>;
     multiSelect?: boolean;
   }>;

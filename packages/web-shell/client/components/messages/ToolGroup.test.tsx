@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonModRowAnswer,
@@ -16,6 +17,7 @@ import {
 import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { sanitizeControlChars } from './toolFormatting';
+import { VideoTasksContext } from './VideoTaskRow';
 import {
   WebShellCustomizationProvider,
   type MarkdownRenderContext,
@@ -37,6 +39,7 @@ import {
   type GeneratedUiRevisions,
 } from '../../generated-ui/revisions';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { SessionLinkOpenerContext } from './session-link';
 import {
   result as managedResult,
   notStartedResult,
@@ -88,6 +91,32 @@ function makeTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
     ...overrides,
   };
 }
+
+it('matches video receipts when two turns share a provider call ID', () => {
+  const tasks = ['a', 'b'].map((key) => ({
+    sessionId: 'session',
+    taskId: 'vid_' + key.repeat(32),
+    toolCallId: 'call-1',
+    operation: 'text',
+    phase: 'failed' as const,
+    createdAt: 1,
+    outputs: [],
+    active: false,
+    canRetry: false,
+    error: key + '-only',
+  }));
+  const rawOutput = `Video task ${tasks[1]!.taskId} is queued.`;
+  const tool = makeTool({ toolName: 'video_gen', rawOutput });
+  const html = renderToStaticMarkup(
+    <I18nProvider language="en">
+      <VideoTasksContext.Provider value={{ tasks, refresh: vi.fn() }}>
+        <ToolLine tool={tool} />
+      </VideoTasksContext.Provider>
+    </I18nProvider>,
+  );
+  expect(html).toContain('b-only');
+  expect(html).not.toContain('a-only');
+});
 
 describe('ReadFile output availability', () => {
   it.each(['failed', 'completed'] as const)(
@@ -1775,6 +1804,39 @@ describe('tool output session links', () => {
     expect(handler).not.toHaveBeenCalled();
     window.removeEventListener('qwen:open-session', handler);
   });
+
+  it("hands a linked daemon's session link to the surrounding opener", () => {
+    const href =
+      'qwen-remote-session://devbox/child-1?workspace=ws-b&generation=gen-b';
+    const openLink = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionLinkOpenerContext.Provider value={openLink}>
+            <ToolLine
+              tool={makeTool({
+                toolName: 'custom_tool',
+                rawOutput: `Sub-session [child-1](${href}) on daemon "devbox" created and the prompt was dispatched.`,
+              })}
+              forceExpanded
+            />
+          </SessionLinkOpenerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    mounted.push({ root, container });
+    act(() => {
+      container
+        .querySelector('a[role="button"]')
+        ?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(openLink).toHaveBeenCalledWith(href);
+  });
 });
 
 describe('workflow tool classification', () => {
@@ -2293,9 +2355,14 @@ describe('tool row rendering', () => {
     );
   });
 
-  it('does not show elapsed time in a running summary', () => {
+  it('does not show elapsed time in a non-shell running summary', () => {
     const container = renderToolGroup([
-      makeTool({ status: 'in_progress', startTime: 1_000 }),
+      makeTool({
+        toolName: 'ReadFile',
+        args: { file_path: 'package.json' },
+        status: 'in_progress',
+        startTime: 1_000,
+      }),
       makeTool({ callId: 'done', status: 'completed' }),
     ]);
 
@@ -5444,5 +5511,109 @@ describe('generic tool card details', () => {
     // to the plain-text container.
     expect(container.querySelector('[class*="payloadJson"]')).not.toBeNull();
     expect(container.querySelector('[class*="payloadText"]')).toBeNull();
+  });
+});
+
+describe('manual toggle vs a pending edit approval', () => {
+  function renderToggleable(
+    tool: ACPToolCall,
+    approval: PermissionRequest | null,
+  ) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (next: PermissionRequest | null) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{ hostOwnsEditDiffPreview: true }}
+            >
+              <ToolLine tool={tool} approval={next} />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+    mounted.push({ root, container });
+    render(approval);
+    return { container, render };
+  }
+
+  it('keeps a row the user opened when the approval lock flips', () => {
+    const tool = makeTool({
+      toolName: 'Edit',
+      status: 'completed',
+      rawOutput: 'edited',
+    });
+    const approval: PermissionRequest = {
+      id: 'perm-1',
+      toolCallId: tool.callId,
+      toolName: 'Edit',
+      hasDiffPreview: true,
+      content: [],
+      options: [],
+    };
+    const { container, render } = renderToggleable(tool, null);
+
+    const header = container.querySelector<HTMLElement>(
+      '[role="button"][aria-expanded]',
+    );
+    expect(header?.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      header!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(header?.getAttribute('aria-expanded')).toBe('true');
+
+    // An approval arrives and then resolves on the same row. Neither edge may
+    // discard the user's manual expansion (#10585 R3-10).
+    render(approval);
+    render(null);
+
+    expect(
+      container
+        .querySelector('[role="button"][aria-expanded]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+  });
+
+  it('keeps a row the user collapsed when an approval resolves', () => {
+    const tool = makeTool({
+      toolName: 'Edit',
+      status: 'in_progress',
+      content: [
+        { type: 'diff', oldText: 'old content', newText: 'new content' },
+      ],
+    });
+    const approval: PermissionRequest = {
+      id: 'perm-2',
+      toolCallId: tool.callId,
+      toolName: 'Edit',
+      hasDiffPreview: true,
+      content: [],
+      options: [],
+    };
+    const { container, render } = renderToggleable(tool, null);
+
+    // An in-progress edit auto-expands; the user collapses it.
+    const header = container.querySelector<HTMLElement>(
+      '[role="button"][aria-expanded]',
+    );
+    expect(header?.getAttribute('aria-expanded')).toBe('true');
+    act(() => {
+      header!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(header?.getAttribute('aria-expanded')).toBe('false');
+
+    // The approval arrives and resolves without a hand-back: the user's
+    // collapse must survive (`!hasApproval` arm of the unlock effect).
+    render(approval);
+    render(null);
+
+    expect(
+      container
+        .querySelector('[role="button"][aria-expanded]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
   });
 });

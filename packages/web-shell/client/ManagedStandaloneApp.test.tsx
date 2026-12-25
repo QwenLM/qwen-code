@@ -14,16 +14,64 @@ import {
 const gateway = vi.hoisted(() => ({
   props: [] as ManagedAgentWebShellProps[],
 }));
-vi.mock('./ManagedAgentWebShell', () => ({
-  ManagedAgentWebShell: (props: ManagedAgentWebShellProps) => {
-    gateway.props.push(props);
+vi.mock('./ManagedAgentWebShell', async () => {
+  const { useContext, useRef } = await import('react');
+  const { StandaloneContext } = await import('./config/standalone');
+  const { FontScaleProvider } = await import('./typography/font-scale-context');
+  const { FontScaleRootSync, useFontScale } = await import(
+    './typography/useFontScale'
+  );
+  const { ManagedLocalOpsContext } = await import(
+    './components/managed/ManagedStandaloneSidebar'
+  );
+  const { ImageProxyContext } = await import(
+    './components/messages/image-proxy-auth'
+  );
+  const { I18nProvider } = await import('./i18n');
+  function GatewayFontScaleProbe() {
+    const standalone = useContext(StandaloneContext);
+    const renderLocalOps = useContext(ManagedLocalOpsContext);
+    const imageProxy = useContext(ImageProxyContext);
+    const rootRef = useRef<HTMLDivElement>(null);
+    const { scale } = useFontScale();
     return (
-      <button onClick={() => props.onSessionChange?.('session-new')}>
-        Managed only
-      </button>
+      <>
+        <div
+          data-testid="gateway-font-scale"
+          data-standalone={String(standalone)}
+          data-scale={String(scale)}
+          data-local-ops={String(Boolean(renderLocalOps))}
+          data-image-proxy-base-url={imageProxy?.baseUrl ?? ''}
+          data-image-proxy-token={imageProxy?.token ?? ''}
+        />
+        <div ref={rootRef} data-testid="gateway-font-scale-root" />
+        <FontScaleRootSync rootRef={rootRef} portalRoot={null} />
+        {renderLocalOps && (
+          <I18nProvider language="en">
+            <div data-testid="gateway-local-ops-slot">{renderLocalOps()}</div>
+          </I18nProvider>
+        )}
+      </>
     );
-  },
-}));
+  }
+  return {
+    ManagedAgentWebShell: (props: ManagedAgentWebShellProps) => {
+      gateway.props.push(props);
+      // Mirrors the real shell: it mounts its own provider without a
+      // `standalone` prop, so it resolves `StandaloneContext` from above.
+      return (
+        <>
+          <button onClick={() => props.onSessionChange?.('session-new')}>
+            Managed only
+          </button>
+          <FontScaleProvider>
+            <GatewayFontScaleProbe />
+          </FontScaleProvider>
+        </>
+      );
+    },
+  };
+});
 
 const BOOT = {
   mode: 'managed',
@@ -57,6 +105,39 @@ describe('Managed standalone application', () => {
     window.history.replaceState(null, '', '/');
     vi.unstubAllGlobals();
   });
+
+  it.each([undefined, false, 'true', true])(
+    'only accepts literal upgrade opt-in from boot: %s',
+    async (enableDeploymentUpgrade) => {
+      window.history.replaceState(null, '', '/?enableDeploymentUpgrade=true');
+      fetch
+        .mockResolvedValueOnce(
+          Response.json({ ...BOOT, enableDeploymentUpgrade }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...BOOT,
+            enableDeploymentUpgrade,
+            managedOnly: true,
+          }),
+        );
+      const child = vi.fn(() => null);
+      for (const key of ['mixed', 'managed']) {
+        await act(async () =>
+          root.render(
+            <ManagedStandaloneApp key={key}>{child}</ManagedStandaloneApp>,
+          ),
+        );
+      }
+      expect(child).toHaveBeenCalledWith(
+        expect.anything(),
+        enableDeploymentUpgrade === true,
+      );
+      expect(gateway.props.at(-1)?.enableDeploymentUpgrade).toBe(
+        enableDeploymentUpgrade === true,
+      );
+    },
+  );
 
   it('selects managed mode only from the server HTML marker', () => {
     window.history.replaceState(
@@ -192,6 +273,37 @@ describe('Managed standalone application', () => {
     expect(gateway.props.at(-1)?.sessionId).toBe('session-kept');
   });
 
+  it('resolves the stored system font scale inside the Managed-only gateway surface', async () => {
+    window.localStorage.setItem('qwen-code-web-shell-font-scale', 'system');
+    document.documentElement.style.fontSize = '20px';
+    try {
+      fetch.mockResolvedValue(Response.json({ ...BOOT, managedOnly: true }));
+      await act(async () =>
+        root.render(
+          <ManagedStandaloneApp daemonToken="browser-token" language="zh-CN">
+            {renderShell}
+          </ManagedStandaloneApp>,
+        ),
+      );
+      const probe = container.querySelector<HTMLElement>(
+        '[data-testid="gateway-font-scale"]',
+      )!;
+      const scaleRoot = container.querySelector<HTMLElement>(
+        '[data-testid="gateway-font-scale-root"]',
+      )!;
+      expect(probe.dataset.standalone).toBe('true');
+      expect(probe.dataset.scale).toBe('1.25');
+      expect(probe.dataset.imageProxyBaseUrl).toBe(window.location.origin);
+      expect(probe.dataset.imageProxyToken).toBe('browser-token');
+      expect(scaleRoot.style.getPropertyValue('--web-shell-text-base')).toBe(
+        '17.5px',
+      );
+    } finally {
+      window.localStorage.clear();
+      document.documentElement.style.fontSize = '';
+    }
+  });
+
   it('adds history only when the selected gateway Session changes', async () => {
     window.history.replaceState(
       null,
@@ -289,6 +401,7 @@ describe('Managed standalone application', () => {
     new Response(JSON.stringify({ ...BOOT, agentId: '' })),
     new Response(JSON.stringify({ ...BOOT, enableWorkspaceBinding: false })),
     Response.json({ ...BOOT, managedOnly: 'true' }),
+    Response.json({ ...BOOT, localOpsAvailable: 'true' }),
     Response.json({ ...BOOT, modelPresets: null }),
     Response.json({
       ...BOOT,
@@ -334,5 +447,155 @@ describe('Managed standalone application', () => {
     await act(async () => container.querySelector('button')?.click());
     expect(container.textContent).toBe('Local and Managed: true');
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('exposes ManagedLocalOpsContext only when managedOnly boot reports localOpsAvailable: true', async () => {
+    fetch.mockResolvedValueOnce(Response.json({ ...BOOT, managedOnly: true }));
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      container
+        .querySelector('[data-testid="gateway-font-scale"]')
+        ?.getAttribute('data-local-ops'),
+    ).toBe('false');
+    expect(
+      container.querySelector('[data-testid="gateway-local-ops-slot"]'),
+    ).toBeNull();
+
+    fetch.mockResolvedValueOnce(
+      Response.json({
+        ...BOOT,
+        managedOnly: true,
+        localOpsAvailable: false,
+      }),
+    );
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token-2">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      container
+        .querySelector('[data-testid="gateway-font-scale"]')
+        ?.getAttribute('data-local-ops'),
+    ).toBe('false');
+
+    fetch
+      .mockResolvedValueOnce(
+        Response.json({
+          ...BOOT,
+          managedOnly: true,
+          localOpsAvailable: true,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          schemaVersion: 1,
+          generatedAt: '2026-12-18T00:00:00.000Z',
+          overallStatus: 'ok',
+          dataDirectory: '/private/managed-local',
+          java: {
+            status: 'up',
+            ready: true,
+            httpStatus: 200,
+            pid: 1234,
+            pidAlive: true,
+            actuatorStatus: 'UP',
+            components: { readinessState: 'UP' },
+            checkedAt: '2026-12-18T00:00:00.000Z',
+            latencyMs: 5,
+          },
+          harness: {
+            status: 'ok',
+            pid: 1235,
+            pidAlive: true,
+            instanceId: 'managed-local',
+            state: 'ACCEPTING',
+            pollStatus: 'ok',
+            startedAt: '2026-12-18T00:00:00.000Z',
+            lastPollAt: '2026-12-18T00:00:00.000Z',
+            updatedAt: '2026-12-18T00:00:00.000Z',
+            stale: false,
+          },
+          storage: {
+            status: 'ok',
+            dataDirectoryBytes: 1024,
+            dataDirectoryBytesTruncated: false,
+            databaseBytes: 512,
+            logsBytes: 256,
+            diskFreeBytes: 1024 * 1024,
+            diskTotalBytes: 2 * 1024 * 1024,
+            diskUsedPercent: 50,
+          },
+          workers: {
+            status: 'ok',
+            total: 0,
+            alive: 0,
+            ready: 0,
+            retiring: 0,
+            retired: 0,
+            stale: 0,
+            truncated: false,
+            itemsTruncated: false,
+            items: [],
+          },
+          takeover: {
+            startedAt: '2026-12-18T00:00:00.000Z',
+            uptimeMs: 65_000,
+            writerLeaseDurationMs: 60_000,
+            leaseTakeoverRemainingMs: 0,
+            leaseTakeoverActive: false,
+            phase: 'steady',
+            adoptableWorkers: 0,
+          },
+          logs: {
+            sources: [
+              {
+                source: 'server',
+                available: true,
+                sizeBytes: 256,
+                updatedAt: '2026-12-18T00:00:00.000Z',
+              },
+              {
+                source: 'harness',
+                available: true,
+                sizeBytes: 128,
+                updatedAt: '2026-12-18T00:00:00.000Z',
+              },
+            ],
+          },
+        }),
+      );
+    await act(async () =>
+      root.render(
+        <ManagedStandaloneApp daemonToken="browser-token-3">
+          {renderShell}
+        </ManagedStandaloneApp>,
+      ),
+    );
+    expect(
+      container
+        .querySelector('[data-testid="gateway-font-scale"]')
+        ?.getAttribute('data-local-ops'),
+    ).toBe('true');
+    const opsSlot = container.querySelector(
+      '[data-testid="gateway-local-ops-slot"]',
+    );
+    expect(opsSlot?.textContent).toContain('Local Managed runtime');
+    expect(opsSlot?.textContent).toContain('Ready (UP)');
+    const opsCall = fetch.mock.calls.find(([url]) =>
+      String(url).endsWith('/managed/local/ops/status'),
+    );
+    expect(opsCall).toBeDefined();
+    expect(new Headers(opsCall?.[1]?.headers).get('Authorization')).toBe(
+      'Bearer browser-token-3',
+    );
   });
 });

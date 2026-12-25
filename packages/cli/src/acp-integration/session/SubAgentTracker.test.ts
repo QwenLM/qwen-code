@@ -21,13 +21,16 @@ import type {
   ToolInfoConfirmationDetails,
   AnyDeclarativeTool,
 } from '@qwen-code/qwen-code-core';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
-  AgentEventType,
   Kind,
   ToolConfirmationOutcome,
-  ToolNames,
-} from '@qwen-code/qwen-code-core';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+} from '@qwen-code/qwen-code-core/tools/tools.js';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+} from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
 
 // Helper to create a mock AgentToolCallEvent with required fields
@@ -1041,7 +1044,16 @@ describe('SubAgentTracker', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ question: 'Continue?', header: 'Question' }],
+          questions: [
+            {
+              header: 'Continue?',
+              question: 'Continue?',
+              options: [
+                { label: 'Yes', description: 'Continue' },
+                { label: 'No', description: 'Stop' },
+              ],
+            },
+          ],
         } as AgentApprovalRequestEvent['confirmationDetails'],
         respond: respondSpy,
       });
@@ -1194,6 +1206,9 @@ describe('SubAgentTracker', () => {
     });
 
     it('should forward answers payload from ACP permission responses', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { _meta: { 'qwen.structuredQuestions': true } },
+      });
       requestPermissionSpy.mockResolvedValue({
         outcome: {
           outcome: 'selected',
@@ -1217,14 +1232,16 @@ describe('SubAgentTracker', () => {
             multiSelect: false,
           },
         ],
-      } as unknown as AgentApprovalRequestEvent['confirmationDetails'];
+      } satisfies AgentApprovalRequestEvent['confirmationDetails'];
       const event = createApprovalEvent({
         name: 'ask_user_question',
         callId: 'call-ask',
+        args: { questions: confirmationDetails.questions },
         confirmationDetails,
         respond: respondSpy,
       });
 
+      eventEmitter.emit(AgentEventType.TOOL_CALL, createToolCallEvent(event));
       eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
 
       await vi.waitFor(() => {
@@ -1237,6 +1254,135 @@ describe('SubAgentTracker', () => {
           },
         );
       });
+      expect(requestPermissionSpy.mock.calls[0][0].toolCall).toMatchObject({
+        rawInput: event.args,
+        _meta: { qwenQuestions: confirmationDetails.questions },
+      });
+    });
+
+    it('uses form elicitation for nested ask_user_question when clientCapabilities.elicitation.form is set', async () => {
+      Object.assign(mockContext, {
+        clientCapabilities: { elicitation: { form: {} } },
+      });
+      const elicitationSpy = vi.fn().mockResolvedValue({
+        action: 'accept',
+        content: { q0: ['Red', 'Blue'] },
+      });
+      tracker = new SubAgentTracker(
+        mockContext,
+        mockClient,
+        'parent-tool-1',
+        'test-subagent',
+        undefined,
+        requestPermissionSpy,
+        undefined,
+        undefined,
+        elicitationSpy,
+      );
+      tracker.setup(eventEmitter, abortController.signal);
+
+      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const event = createApprovalEvent({
+        name: ToolNames.ASK_USER_QUESTION,
+        callId: 'call-nested-elicit',
+        confirmationDetails: {
+          type: 'ask_user_question',
+          title: 'Choose colors',
+          questions: [
+            {
+              question: 'Which colors?',
+              header: 'Colors',
+              options: [
+                { label: 'Red', description: 'Warm' },
+                { label: 'Blue', description: 'Cool' },
+              ],
+              multiSelect: true,
+            },
+          ],
+        } as unknown as AgentApprovalRequestEvent['confirmationDetails'],
+        respond: respondSpy,
+      });
+
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
+
+      await vi.waitFor(() => {
+        expect(respondSpy).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers: { '0': 'Red, Blue' } },
+        );
+      });
+      expect(elicitationSpy).toHaveBeenCalledOnce();
+      expect(requestPermissionSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('hides raw questions (form: %s)', async (form) => {
+      if (form) {
+        Object.assign(mockContext, {
+          clientCapabilities: { elicitation: { form: {} } },
+        });
+      }
+      const elicitationSpy = vi
+        .fn()
+        .mockRejectedValue(new Error('elicitation unsupported'));
+      Object.assign(mockClient, {
+        unstable_createElicitation: elicitationSpy,
+      });
+      requestPermissionSpy.mockImplementation(
+        async ({ options }: RequestPermissionRequest) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find((option) => option.name === 'Blue')!
+              .optionId,
+          },
+        }),
+      );
+      tracker.setup(eventEmitter, abortController.signal);
+
+      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const questions = [
+        {
+          question: 'Which color?',
+          header: 'Color',
+          options: [
+            { label: 'Red', description: 'Warm' },
+            { label: 'Blue', description: 'Cool' },
+          ],
+          multiSelect: false,
+        },
+      ];
+      const event = createApprovalEvent({
+        name: ToolNames.ASK_USER_QUESTION,
+        callId: 'call-nested-fallback',
+        args: { questions },
+        confirmationDetails: {
+          type: 'ask_user_question',
+          title: 'Choose color',
+          questions,
+        },
+        respond: respondSpy,
+      });
+
+      eventEmitter.emit(AgentEventType.TOOL_CALL, createToolCallEvent(event));
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, event);
+
+      await vi.waitFor(() => {
+        expect(respondSpy).toHaveBeenCalledWith(
+          ToolConfirmationOutcome.ProceedOnce,
+          { answers: { '0': 'Blue' } },
+        );
+      });
+      expect(elicitationSpy).toHaveBeenCalledTimes(form ? 1 : 0);
+      expect(requestPermissionSpy).toHaveBeenCalledOnce();
+      const { toolCall, options }: RequestPermissionRequest =
+        requestPermissionSpy.mock.calls[0][0];
+      expect(toolCall.rawInput).toBeUndefined();
+      expect(toolCall._meta?.['qwenQuestions']).toBeUndefined();
+      expect(toolCall._meta?.['qwenInteractionKind']).toBe('user_question');
+      expect(options).toMatchObject([
+        { name: 'Red', kind: 'allow_once' },
+        { name: 'Blue', kind: 'allow_once' },
+        { name: 'Cancel (reply in chat)', kind: 'reject_once' },
+      ]);
     });
 
     it('should use filePath over fileName for diff content path', async () => {

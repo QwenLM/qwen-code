@@ -6,7 +6,6 @@
 
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
 import {
   createHash,
   createPrivateKey,
@@ -17,50 +16,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import process from 'node:process';
 import test from 'node:test';
-import { fileURLToPath, URL } from 'node:url';
-import { promisify } from 'node:util';
-import { parseAllDocuments } from 'yaml';
-
-const execute = promisify(execFile);
-const helm = process.env.HELM_BIN || 'helm';
-const chart = fileURLToPath(new URL('./chart', import.meta.url));
-const inputs = [
-  '--namespace',
-  'test-space',
-  '--set',
-  'server.image=server:test',
-  '--set',
-  'harness.image=harness:test',
-  '--set',
-  'model.id=test-model',
-  '--set',
-  'model.baseUrl=https://model.example/v1',
-  '--set',
-  'model.apiKey=fixture-key',
-];
-const render = async (args = [], baseInputs = inputs) => {
-  const { stdout } = await execute(helm, [
-    'template',
-    'fixture',
-    chart,
-    ...baseInputs,
-    ...args,
-  ]);
-  return parseAllDocuments(stdout).map((document) => {
-    assert.deepEqual(document.errors, []);
-    return document.toJSON();
-  });
-};
-const find = (objects, kind, name) =>
-  objects.find(
-    (object) =>
-      object.kind === kind &&
-      (name === undefined || object.metadata?.name === name),
-  );
-const env = (container) =>
-  Object.fromEntries(container.env.map((item) => [item.name, item]));
+import { env, find, inputs, render } from './chart-test-helpers.mjs';
 
 test('renders separated server and pull-only Harness Deployments over internal HTTPS', async () => {
   const objects = await render();
@@ -411,6 +368,51 @@ test('passes an optional resident Session limit to Harness Pods and fails closed
     await assert.rejects(
       render([flag, `harness.maxSessions=${value}`]),
       /Set harness\.maxSessions to an integer between 1 and 999999999, or leave it empty\./,
+    );
+  }
+});
+
+test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async (t) => {
+  const drain = async (args) => {
+    const { spec } = find(await render(args), 'Deployment', 'fixture-harness')
+      .spec.template;
+    return {
+      grace: spec.terminationGracePeriodSeconds,
+      limit: env(spec.containers[0]).QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS
+        ?.value,
+    };
+  };
+
+  for (const args of [[], ['--set', 'harness.drainTimeoutSeconds=null']])
+    assert.deepEqual(await drain(args), { grace: 60, limit: undefined });
+  for (const [seconds, grace, limit] of [
+    [1, 16, '1000'],
+    [999999, 1000014, '999999000'],
+  ])
+    assert.deepEqual(
+      await drain(['--set', `harness.drainTimeoutSeconds=${seconds}`]),
+      { grace, limit },
+    );
+
+  // Helm reads a number in a values file as a float, and one in --set as an int.
+  const directory = await mkdtemp(join(tmpdir(), 'qwen-drain-limit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const values = join(directory, 'values.yaml');
+  await writeFile(values, 'harness:\n  drainTimeoutSeconds: 600\n');
+  assert.deepEqual(await drain(['-f', values]), {
+    grace: 615,
+    limit: '600000',
+  });
+
+  for (const [flag, value] of [
+    ['--set', '0'],
+    ['--set', '1.5'],
+    ['--set', '1000000'],
+    ['--set-string', '600'],
+  ]) {
+    await assert.rejects(
+      render([flag, `harness.drainTimeoutSeconds=${value}`]),
+      /Set harness\.drainTimeoutSeconds to an integer between 1 and 999999, or leave it empty\./,
     );
   }
 });

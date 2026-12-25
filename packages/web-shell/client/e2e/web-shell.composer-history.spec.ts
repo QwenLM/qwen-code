@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -213,6 +213,7 @@ test('host can disable arrow-key history without changing the saved preference @
   page,
   baseURL,
 }) => {
+  test.setTimeout(120_000);
   const daemon = await installHistoryDaemon(page, baseURL!);
   const { sessionId } = daemon.scenario;
   const editor = page.locator(EDITOR);

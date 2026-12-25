@@ -144,9 +144,10 @@ used for a trial. Runner and base versions need routine security updates.
 
 ## Configure the manager
 
-Run one manager on each host, managing only that host's Docker socket. Give each
-host a unique `poolId`; matching runner labels let GitHub share work across the
-hosts without a central scheduler. `slots` is a per-host limit, not a fleet total.
+Run one manager per execution host, using its local Docker socket or SSH from a
+separate control machine. Give each host a unique `poolId`; matching runner
+labels let GitHub share work without a central scheduler. `slots` is a per-host
+limit, not a fleet total.
 Runner display names use `ecs-qwen-<poolId>-<slot>-<suffix>`, with two-digit
 slots and an eight-hex-character suffix, for example
 `ecs-qwen-hz4-ephemeral-01-1a2b3c4d`. The suffix is fresh for every
@@ -171,9 +172,10 @@ root with mode `600`, inside the root-only configuration directory. The supplied
 systemd unit loads this file; do not put it in shell history, config JSON, job
 environments or the repository. Replace it and restart the service to rotate or
 renew the token. The service fails startup if `GH_TOKEN` is missing. Docker child
-environments are allowlisted, and only the one-time JIT configuration enters a
-job container. Host root and Docker administrators are trusted and can access
-host credentials; ordinary container isolation does not change that boundary.
+environments are allowlisted; the manager passes one-time JIT configuration,
+not its PAT, to the runner container. In same-host mode, host root and Docker
+administrators can access the manager PAT; ordinary container isolation does
+not protect it.
 
 Copy `config.example.json` to `/etc/qwen-ephemeral-runner/config.json` and
 replace the placeholders: repository, actual runner group ID, unique host/pool
@@ -186,6 +188,65 @@ example runs one slot; the manager accepts up to 64 slots per host, and the
 pools on hz4 and hz5 run twenty slots each as of 2026-11-15 (hz4 maintained
 thirty when this was written). Keep capacity conservative until real CI execution and resource use are stable. Restrict configuration and
 credential directories to the manager account.
+
+### Remote control over SSH (control plane / execution host separation)
+
+To keep `GH_TOKEN`, state files, and logs off the untrusted execution host, run
+`manager.mjs` on a separate trusted control machine (Linux or macOS) and set
+`dockerHost` instead of `dockerSocket`:
+
+```json
+{
+  "dockerHost": "ssh://runner-ctl@hz15"
+}
+```
+
+`dockerHost` accepts `ssh://[user@]host[:port]` only (mutually exclusive with
+`dockerSocket`, no embedded password). In remote mode the manager:
+
+- passes `DOCKER_HOST` and `SSH_AUTH_SOCK` to `docker` while still stripping
+  `GH_TOKEN` / `GITHUB_TOKEN` from both `docker` and `ssh` child environments;
+- checks the remote Docker root disk over `ssh` (`df -Pk`) instead of reading
+  the local filesystem;
+- polls `docker inspect` every 5 seconds instead of holding one long-lived
+  `docker wait` SSH session per slot;
+- falls back to a PID lockfile when `flock` is unavailable (such as on macOS).
+
+A control machine drives Docker entirely over SSH and therefore needs no Docker
+daemon: install Node 22, `gh`, the Docker CLI (client only), and an OpenSSH
+client. The shipped `qwen-ephemeral-runner.service` unit carries
+`Requires=docker.service` and `After=docker.service` for the same-host
+deployment. On a dedicated control machine without Docker, do not use that
+unit as-is. For a foreground smoke check, source the credentials file first:
+
+```sh
+set -a; . /etc/qwen-ephemeral-runner/credentials.env; set +a
+node scripts/ci/ephemeral-runner/manager.mjs /etc/qwen-ephemeral-runner/config.json
+```
+
+macOS ships no `flock`, so the manager uses the PID-lockfile fallback there.
+For a persistent pool, use a host-local supervisor rather than an interactive
+SSH session. On Linux, adapt the shipped unit by removing its Docker service
+dependencies; keep its credentials, restart and drain settings. On macOS,
+configure launchd to start and restart the manager and allow a SIGTERM drain.
+
+Configure SSH connection multiplexing in the control machine's `~/.ssh/config`
+for the execution host with a `ControlPath` (`ControlMaster auto`,
+`ControlPath ~/.ssh/cm-%C`, `ControlPersist 60s`): without a `ControlPath`
+OpenSSH opens a fresh connection per `docker` call rather than reusing a master
+socket. Multiplexing and the manager's hardcoded `-o BatchMode=yes` both need a
+passphrase-free key or a reachable local agent. On the execution-host alias,
+set `ForwardAgent no` and `StrictHostKeyChecking yes`. Verify the host key
+through a trusted provisioning channel before adding it to the control
+machine's `known_hosts`. Restrict network rules so the execution host cannot
+initiate connections back to the control machine.
+
+The lock protects only one local state directory, not the remote pool across
+machines. On cutover or rollback, disable automatic restarts and boot startup
+on the old controller, then stop it with a drain and reconcile its slot state,
+containers, and runner registrations before starting the replacement. After a
+shared-host cutover, revoke the PAT formerly stored on the ECS host, remove its
+credential files and copies, and use a fresh credential on the controller.
 
 If the host requires an HTTP proxy for external access (GitHub, npm, etc.),
 optionally add a `proxy` object to the config:
@@ -276,6 +337,18 @@ after installing that exact source.
 Upgrading: `stallAlertRetries`, the earlier retry-count threshold, is no longer
 read. A config that still carries it has no effect and falls back to the
 1800 s default, so set `stallAlertSeconds` explicitly if you had tuned it.
+The flock target moved from `manager.lock` to `manager.lock.flock`. The two
+versions do not exclude each other. On both upgrade and rollback, stop the
+running manager and let its drain finish before starting the replacement.
+
+If startup reports that `manager.lock.reclaim` already exists, another
+manager is reclaiming a stale lock or was interrupted while doing so. Stop
+all managers using that state directory before removing the empty
+`manager.lock.reclaim` directory, then start one manager.
+If startup instead refuses a live PID in `manager.lock`, check that the PID
+belongs to the manager for this state directory. If it was reused by an
+unrelated process, stop all managers using the directory and disable their
+automatic restarts before removing the stale `manager.lock` file.
 
 ## Install and operate
 
@@ -300,8 +373,9 @@ sudo systemctl status qwen-ephemeral-runner.service
 sudo journalctl -u qwen-ephemeral-runner.service -f
 ```
 
-systemd restarts an unexpectedly exited manager after ten seconds, including a
-clean exit. An explicit `systemctl stop` leaves it stopped. This is process
+The supplied same-host systemd unit restarts an unexpectedly exited manager
+after ten seconds, including a clean exit. An explicit `systemctl stop`
+leaves it stopped. This is process
 supervision, not hang detection; inspect the journal and runner availability if
 slots are not replenishing.
 
@@ -492,3 +566,135 @@ The same fork limit applies to the two web-shell lanes: a fork run cannot read
 `MAINTAINER_ECS_RUNNER_DISABLED`, so its escape is editing that lane's `runs-on`
 selector on `main` and triggering a fresh event. The switch does reach their
 same-repository runs.
+
+## Host-side zero-key OpenAI pool proxy
+
+External fork PR reviews run automatically on untrusted pull requests. To give
+those runs multi-upstream pool routing and shared 429 failover without placing
+real upstream model API keys inside untrusted containers, run
+`.github/scripts/ci/review-openai-proxy.cjs` as a hardened host-side systemd
+service listening only on the Docker bridge IP (`172.17.0.1:17892`):
+
+- **Zero real upstream keys in containers**: when the repository sets both the
+  `HZ15_OPENAI_PROXY_TOKEN` secret and the `QWEN_FORK_OPENAI_PROXY_URL`
+  variable (for example `http://172.17.0.1:17892`), `qwen-code-pr-review.yml`
+  withholds `REVIEW_OPENAI_API_KEY`, `REVIEW_OPENAI_API_KEY_CANARY`, and
+  `QWEN_OPENAI_POOL_JSON` from untrusted fork jobs. The container's root-owned
+  loopback proxy authenticates to the host-side proxy with the bridge-scoped
+  token and forwards `x-qwen-pool-seed: <PR_NUMBER>`.
+- **Isolation boundaries**: the host-side proxy runs under `DynamicUser=true`
+  with `LoadCredential=` reading root-only `0600` credential files, accepts
+  connections only from `br+` bridges (all non-`br+` traffic is rejected by
+  `iptables`), caps per-container concurrent connections at 32 (`xt_connlimit`),
+  enforces a `10s` header timeout (with a `5s` sweep interval, closing stalled
+  partial-header connections within ~`15s`) and a `5s` keep-alive timeout
+  against Slowloris stalls, rejects unauthenticated requests (including
+  non-review fork jobs on the same host) with `401` before reading the request
+  body, and allows only `/chat/completions` and `/responses` (`403` otherwise).
+
+### Install the host-side pool service
+
+On the execution host (requires Node.js `>=22` and `systemd >=250`):
+
+```sh
+sudo install -d -m 0755 /usr/local/lib/qwen-hz15-openai-pool
+sudo install -d -m 0700 /etc/qwen-hz15-openai-pool
+sudo install -m 0755 .github/scripts/ci/review-openai-proxy.cjs \
+  /usr/local/lib/qwen-hz15-openai-pool/review-openai-proxy.cjs
+
+# Place the upstream pool JSON array (same schema as QWEN_OPENAI_POOL_JSON)
+# at /etc/qwen-hz15-openai-pool/pool.json with mode 0600, and generate a
+# bridge-only bearer token:
+sudo sh -c 'umask 077 && openssl rand -hex 32 > /etc/qwen-hz15-openai-pool/token'
+```
+
+Write `/etc/qwen-hz15-openai-pool/env` (`0644`):
+
+```ini
+OPENAI_PROXY_BIND_HOST=172.17.0.1
+OPENAI_PROXY_PORT=17892
+UPSTREAM_POOL_RUNNER_ENV=self-hosted
+UPSTREAM_POOL_WEIGHTS=pai-eas-1=35,pai-eas-2=35,bailian-1=15,bailian-2=15
+OPENAI_PROXY_PER_REQUEST_SEED=1
+OPENAI_PROXY_TIMEOUT_MS=240000
+OPENAI_PROXY_COOLDOWN_MS=60000
+```
+
+Install `/etc/systemd/system/qwen-hz15-openai-pool.service` (`0644`). If the
+host runs an optional persistent network-isolation unit (such as a local
+`qwen-ephemeral-network-guard.service` that inserts the catch-all
+`INPUT -i br+ -j REJECT` rule), keep `Wants=`/`After=` ordered after it so the
+bridge `ACCEPT` rule stays above the catch-all `REJECT`; on a fresh host without
+that unit, the unit below starts cleanly with only `docker.service`:
+
+```ini
+[Unit]
+Description=Zero-key multi-upstream OpenAI pool proxy for Qwen ephemeral runners
+Requires=docker.service
+Wants=qwen-ephemeral-network-guard.service
+After=docker.service qwen-ephemeral-network-guard.service
+PartOf=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/qwen-hz15-openai-pool/env
+LoadCredential=pool:/etc/qwen-hz15-openai-pool/pool.json
+LoadCredential=token:/etc/qwen-hz15-openai-pool/token
+Environment=UPSTREAM_POOL_FILE=%d/pool
+Environment=PROXY_TOKEN_FILE=%d/token
+ExecStartPre=/usr/local/bin/node --check /usr/local/lib/qwen-hz15-openai-pool/review-openai-proxy.cjs
+ExecStartPre=+/bin/sh -ec 'iptables -w -C INPUT ! -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j REJECT || iptables -w -I INPUT 1 ! -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j REJECT'
+ExecStartPre=+/bin/sh -ec 'iptables -w -C INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j ACCEPT || iptables -w -I INPUT 1 -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j ACCEPT'
+ExecStartPre=+/bin/sh -ec 'iptables -w -C INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m connlimit --connlimit-above 32 --connlimit-mask 32 -m comment --comment qwen-hz15-openai-pool -j REJECT --reject-with tcp-reset || iptables -w -I INPUT 1 -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m connlimit --connlimit-above 32 --connlimit-mask 32 -m comment --comment qwen-hz15-openai-pool -j REJECT --reject-with tcp-reset'
+ExecStart=/usr/local/bin/node /usr/local/lib/qwen-hz15-openai-pool/review-openai-proxy.cjs
+ExecStopPost=-+/usr/sbin/iptables -w -D INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m connlimit --connlimit-above 32 --connlimit-mask 32 -m comment --comment qwen-hz15-openai-pool -j REJECT --reject-with tcp-reset
+ExecStopPost=-+/usr/sbin/iptables -w -D INPUT -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j ACCEPT
+ExecStopPost=-+/usr/sbin/iptables -w -D INPUT ! -i br+ -d 172.17.0.1/32 -p tcp --dport 17892 -m comment --comment qwen-hz15-openai-pool -j REJECT
+DynamicUser=true
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+MemoryMax=2G
+CPUQuota=200%
+TasksMax=256
+LimitNOFILE=4096
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable and verify:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now qwen-hz15-openai-pool.service
+sudo journalctl -u qwen-hz15-openai-pool.service -n 20 --no-pager
+```
+
+### Wire GitHub settings, rotate keys, and roll back
+
+1. **Sync the bridge token** (never echo the token to terminal logs) and set the
+   repository variable:
+   ```sh
+   ssh root@<exec-host> 'tr -d "\r\n" < /etc/qwen-hz15-openai-pool/token' \
+     | gh secret set HZ15_OPENAI_PROXY_TOKEN --repo QwenLM/qwen-code
+   gh variable set QWEN_FORK_OPENAI_PROXY_URL --repo QwenLM/qwen-code \
+     --body 'http://172.17.0.1:17892'
+   ```
+2. **Verify from a disposable `br+` container** before routing traffic: confirm
+   non-`br+` access to `172.17.0.1:17892` is rejected, unauthenticated requests
+   return `401`, `/v1/models` returns `403`, and an authenticated
+   `/v1/chat/completions` probe returns `200`.
+3. **Rotate upstream pool keys**: update `/etc/qwen-hz15-openai-pool/pool.json`
+   (`0600`) and run `sudo systemctl restart qwen-hz15-openai-pool.service`
+   (update `QWEN_OPENAI_POOL_JSON` separately if trusted lanes share the same
+   pool).
+4. **Rotate the bridge token**: overwrite `/etc/qwen-hz15-openai-pool/token`,
+   re-run the `gh secret set HZ15_OPENAI_PROXY_TOKEN` pipe above, and restart
+   `qwen-hz15-openai-pool.service`.
+5. **Emergency rollback**: clear or delete `QWEN_FORK_OPENAI_PROXY_URL` to
+   immediately fall back to the single-endpoint fork proxy without editing
+   workflows.

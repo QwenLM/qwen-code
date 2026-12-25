@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
 
 import {
@@ -11,6 +19,8 @@ import {
   CI_PLUMBING_STEPS,
   GATE_FILES,
   TEXT_ACCEPT,
+  WORKFLOW_GATE_FILES,
+  detectTrialMergeBaseTip,
   extractLintGateSlice,
   findStaleGateFiles,
   ignoreLines,
@@ -1166,6 +1176,80 @@ test('a contained eslint verdict pays no content fetch', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('a squash must preserve the exact gate blob to pass', async () => {
+  const ciDifferentSlice = realCi.replace(
+    'npm run check:desktop-isolation',
+    'npm run check:desktop-isolation -- --changed',
+  );
+  for (const file of GATE_FILES) {
+    const mode = file === 'scripts/lint.js' ? '100755' : '100644';
+    const base = { path: file, mode, sha: blob(`gate:${file}`) };
+    const check = (head) =>
+      findStaleGateFiles({
+        ...BASE_OPTS,
+        gateFiles: [file],
+        fetchJson: async (path) => {
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${GATE_SHA}?recursive=1`
+          )
+            return { tree: [base] };
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${HEAD_SHA}?recursive=1`
+          )
+            return { tree: [head] };
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${BASE_REF}?recursive=1`
+          )
+            return {
+              tree: [
+                { path: '.gitignore', type: 'blob', sha: blob('base-gi') },
+              ],
+            };
+          if (
+            path === `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${HEAD_SHA}`
+          )
+            return {
+              status: 'diverged',
+              merge_base_commit: { sha: MERGE_BASE_SHA },
+            };
+          return divergedJson()(path);
+        },
+        fetchText: async (path) => {
+          if (file === 'eslint.config.js') return configWith(['!negated']);
+          if (file === '.github/workflows/ci.yml')
+            return path.endsWith(MERGE_BASE_SHA) ? ciDifferentSlice : realCi;
+          throw new Error(`unexpected content fetch: ${path}`);
+        },
+      });
+    assert.deepEqual(
+      await check(base),
+      [],
+      `identical blob should pass for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, sha: blob('changed') })).length,
+      1,
+      `different blob must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, mode: '120000' })).length,
+      1,
+      `non-regular mode must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, mode: mode === '100755' ? '100644' : '100755' }))
+        .length,
+      1,
+      `mode change must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, path: 'other' })).length,
+      1,
+      `missing entry must stay stale for ${file}`,
+    );
+  }
+});
+
 test('other gate files never reach the content fetch', async () => {
   const calls = [];
   const stale = await findStaleGateFiles({
@@ -1498,10 +1582,10 @@ test('a base-side edit inside a non-gate job does not stale the branch', async (
   const { start, end } = jobSpan(realCi, 'test_build');
   const job = realCi.slice(start, end);
   const patched = job.replace(
-    'echo "key=$(node scripts/ci-build-cache.mjs key)"',
-    'echo "key=$(node scripts/ci-build-cache.mjs --key)"',
+    'node scripts/ci-build-cache.mjs build .qwen-build-cache',
+    'node scripts/ci-build-cache.mjs build .other-build-cache',
   );
-  assert.notEqual(patched, job, 'build-key anchor not found in test_build');
+  assert.notEqual(patched, job, 'build command not found in test_build');
   const stale = await findStaleGateFiles({
     ...CI_OPTS,
     ...ciFetch(realCi.slice(0, start) + patched + realCi.slice(end), realCi),
@@ -2013,5 +2097,253 @@ test('a compare without a merge base keeps the verdict, and says so', async () =
   assert.ok(
     logged.some((m) => m.includes('no merge base commit')),
     'a missing merge base must annotate why the verdict was kept',
+  );
+});
+
+// --- trial-merge awareness -------------------------------------------------
+
+const TRIAL_TIP_SHA = 'e'.repeat(40);
+
+test('detectTrialMergeBaseTip recognizes a synthetic merge commit and rejects other shapes', async () => {
+  const synthHead = '9'.repeat(40);
+  const fakeGit = (output) => async () => output;
+
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${synthHead}\n${HEAD_SHA} ${TRIAL_TIP_SHA}\nCI trial merge ${TRIAL_TIP_SHA} into ${HEAD_SHA}\n`,
+      ),
+    ),
+    TRIAL_TIP_SHA,
+  );
+  // Unmerged checkout: HEAD === headSha must return null even if subject matches.
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${HEAD_SHA}\n${HEAD_SHA} ${TRIAL_TIP_SHA}\nCI trial merge ${TRIAL_TIP_SHA} into ${HEAD_SHA}\n`,
+      ),
+    ),
+    null,
+  );
+  // Ordinary merge commit with a different subject.
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${synthHead}\n${HEAD_SHA} ${TRIAL_TIP_SHA}\nMerge branch 'main' into feat\n`,
+      ),
+    ),
+    null,
+  );
+  // First parent mismatch or non-merge commit.
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${synthHead}\n${'1'.repeat(40)} ${TRIAL_TIP_SHA}\nCI trial merge ${TRIAL_TIP_SHA} into ${HEAD_SHA}\n`,
+      ),
+    ),
+    null,
+  );
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(`${synthHead}\n${HEAD_SHA}\nnormal commit\n`),
+    ),
+    null,
+  );
+  // Git failure or malformed headSha fails closed to null.
+  assert.equal(
+    await detectTrialMergeBaseTip(HEAD_SHA, async () => {
+      throw new Error('not a git repo');
+    }),
+    null,
+  );
+  assert.equal(await detectTrialMergeBaseTip('not-a-sha'), null);
+});
+
+test('trial-merged base tip satisfies working-tree gate files including eslint.config.js', async () => {
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...BASE_OPTS,
+    gateFiles: [
+      'eslint.config.js',
+      'scripts/lint.js',
+      '.github/scripts/check-lint-gate-freshness.mjs',
+    ],
+    trialMergeBaseTipSha: TRIAL_TIP_SHA,
+    fetchJson: async (path) => {
+      calls.push(path);
+      if (path.includes('path=eslint.config.js'))
+        return commitsResponse(GATE_SHA);
+      if (path.includes('path=scripts%2Flint.js'))
+        return commitsResponse(TRIAL_TIP_SHA);
+      if (path.includes('check-lint-gate-freshness.mjs'))
+        return commitsResponse(GATE_SHA);
+      if (
+        path ===
+        `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${TRIAL_TIP_SHA}`
+      ) {
+        return { status: 'ahead' };
+      }
+      throw new Error(`unexpected json path: ${path}`);
+    },
+    fetchText: async (path) => {
+      throw new Error(`unexpected content fetch: ${path}`);
+    },
+  });
+  assert.deepEqual(stale, []);
+  // Exact-SHA match skips the compare call completely.
+  assert.equal(
+    calls.some((c) => c.includes(`compare/${TRIAL_TIP_SHA}...`)),
+    false,
+  );
+});
+
+test('trial-merged base tip never satisfies .github/workflows/ci.yml', async () => {
+  assert.ok(WORKFLOW_GATE_FILES.has(CI_FILE));
+  const baseWithGateEdit = withStepText(
+    'Run Prettier',
+    'node scripts/lint.js --prettier',
+    'node scripts/lint.js --prettier --write',
+  );
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...CI_OPTS,
+    trialMergeBaseTipSha: TRIAL_TIP_SHA,
+    ...ciFetch(baseWithGateEdit, realCi, calls),
+  });
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].file, CI_FILE);
+  assert.ok(
+    calls.some((c) => c.includes(`/compare/${GATE_SHA}...${HEAD_SHA}`)),
+    'ci.yml must still be compared against headSha',
+  );
+});
+
+test('working-tree gate change newer than trial-merged base tip fails closed without headSha narrowing', async () => {
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...ESLINT_OPTS,
+    trialMergeBaseTipSha: TRIAL_TIP_SHA,
+    fetchJson: fakeFetch([
+      ['/repos/QwenLM/qwen-code/commits?', commitsResponse(GATE_SHA)],
+      [
+        `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${TRIAL_TIP_SHA}`,
+        { status: 'behind' },
+      ],
+    ]),
+    fetchText: async (path) => {
+      calls.push(path);
+      throw new Error(`must not narrow against headSha: ${path}`);
+    },
+  });
+  // The throwing fetchText alone cannot pin the guard: narrowing's catch-all
+  // keeps the verdict either way, so assert the narrowing never starts.
+  assert.deepEqual(calls, [], 'the fail-closed guard must not start narrowing');
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].file, 'eslint.config.js');
+});
+
+test('main() wires detectTrialMergeBaseTip into the verdict call', () => {
+  const { main, call } = mainWiring();
+  assert.match(
+    main,
+    /const trialMergeBaseTipSha = await detectTrialMergeBaseTip\(HEAD_SHA\);/,
+  );
+  assert.match(call, /^\s*trialMergeBaseTipSha,$/m);
+});
+
+test('detectTrialMergeBaseTip matches real commits created by merge-base-tip.sh', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'lint-freshness-trial-merge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (cwd, ...args) =>
+    execFileSync(
+      'git',
+      ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf8', env: gitEnv },
+    ).trim();
+
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  const checkout = join(dir, 'checkout');
+  mkdirSync(remote);
+  mkdirSync(work);
+
+  git(remote, 'init', '--bare', '--initial-branch=main');
+  git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+  git(work, 'init', '--initial-branch=main');
+  writeFileSync(join(work, 'eslint.config.js'), 'export default [];\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'base');
+  const mergeBaseSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'checkout', '-b', 'pr');
+  writeFileSync(join(work, 'pr.ts'), 'export const x = 1;\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'pr change');
+  const headSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'checkout', 'main');
+  writeFileSync(join(work, 'eslint.config.js'), 'export default [{}];\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'update eslint config');
+  const baseTipSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'remote', 'add', 'origin', remote);
+  git(work, 'push', 'origin', 'main', 'pr');
+
+  git(
+    dir,
+    'clone',
+    '--no-tags',
+    '--depth=1',
+    '-b',
+    'pr',
+    pathToFileURL(remote).href,
+    checkout,
+  );
+
+  const runGitInCheckout = async (...args) => git(checkout, ...args);
+  assert.equal(
+    await detectTrialMergeBaseTip(headSha, runGitInCheckout),
+    null,
+    'unmerged checkout must return null',
+  );
+
+  const mergeRes = spawnSync(
+    'bash',
+    [join(repoRoot, '.github/scripts/ci/merge-base-tip.sh')],
+    {
+      cwd: checkout,
+      encoding: 'utf8',
+      env: {
+        ...gitEnv,
+        HEAD_SHA: headSha,
+        BASE_TIP_SHA: baseTipSha,
+        MERGE_BASE_SHA: mergeBaseSha,
+        BASE_REF: 'main',
+        MERGE_BASE_TIP_RETRY_DELAY_SECONDS: '0',
+      },
+    },
+  );
+  assert.equal(mergeRes.status, 0, mergeRes.stdout + mergeRes.stderr);
+
+  assert.equal(
+    await detectTrialMergeBaseTip(headSha, runGitInCheckout),
+    baseTipSha,
   );
 });

@@ -12,6 +12,8 @@ import java.io.InputStream;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 public interface HarnessConnector extends AutoCloseable {
     public boolean isAvailable();
@@ -22,6 +24,8 @@ public interface HarnessConnector extends AutoCloseable {
     }
 
     public default boolean supportsPublicChildAgents() { return false; }
+
+    public default boolean supportsExternalPackageChildAgents() { return false; }
 
     /** The boot ID of the Harness that answered the lifecycle close, or null when no Harness was asked. */
     public default String closeSession(OperationRecord operation) {
@@ -49,6 +53,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsModelSelection() { return false; }
 
+    public default boolean supportsReasoningEffort() { return false; }
+
     public default boolean supportsPersonalMemory() { return false; }
 
     public default boolean supportsModelConfiguration() { return false; }
@@ -58,9 +64,6 @@ public interface HarnessConnector extends AutoCloseable {
     public default boolean supportsContextCompression() { return false; }
 
     public default boolean supportsSideQueries() { return false; }
-
-    /** Whether the Harness can push an admitted Turn's events (event-ingest/1). */
-    public default boolean supportsEventIngest() { return false; }
 
     /**
      * Whether a work-pull poller with this instance and boot may claim: a live poller recorded with
@@ -110,6 +113,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Runs after a push path records claim demand on this Java instance. */
     public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance queues a holder request for the Harness with this boot. */
+    public default void onRequestQueued(Consumer<String> listener) {
     }
 
     /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
@@ -385,14 +392,14 @@ public interface HarnessConnector extends AutoCloseable {
         return false;
     }
 
+    /**
+     * Submits a Turn and asks the Harness to push its events via event ingest. A prompt queued
+     * for the Harness's poll keeps waiting there for as long as {@code dispatchLeased} reports the Turn's dispatch
+     * lease held.
+     */
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest);
-
-    /** Submits and asks the Harness to push the Turn's events; see {@link #supportsEventIngest()}. */
-    public default Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
-        throw new UnsupportedOperationException("Hosted event ingest is unavailable");
-    }
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased);
 
     public default Admission continueManagedRuntime(String tenantId,
             String sessionId, String promptId, String checkpointId,
@@ -405,15 +412,6 @@ public interface HarnessConnector extends AutoCloseable {
             String promptId, String checkpointId, String activationId) {
         throw new UnsupportedOperationException(
                 "Managed Runtime cancellation is unavailable");
-    }
-
-    public SourceStream stream(String tenantId, String sessionId, long lastEventId,
-            String eventEpoch);
-
-    /** Reads only an existing original attachment; it must never load or take over execution. */
-    public default SourceStream observeStream(String tenantId, String sessionId, String bootId,
-            long lastEventId, String eventEpoch) {
-        throw new UnsupportedOperationException("Read-only Harness observation is unavailable");
     }
 
     public default void resolveAction(
@@ -560,20 +558,16 @@ public interface HarnessConnector extends AutoCloseable {
     public record Admission(long lastEventId, String eventEpoch) {
     }
 
-    public record SourceEvent(Long id, String type, Object data, String promptId,
+    public record SourceEvent(Long id, long deltaSeq, String messageId,
+            String type, Object data, String promptId,
             Map<String, Object> metadata) {
-    }
-
-    public interface SourceStream extends AutoCloseable {
-        public String eventEpoch();
-
-        public SourceEvent next();
-
-        public default boolean recoveryBlocked(long afterEventId) {
-            return false;
+        public SourceEvent(Long id, String type, Object data, String promptId,
+                Map<String, Object> metadata) {
+            this(id, 0L, null, type, data, promptId, metadata);
         }
 
-        @Override
-        public void close();
+        public boolean ephemeralDelta() {
+            return deltaSeq > 0;
+        }
     }
 }

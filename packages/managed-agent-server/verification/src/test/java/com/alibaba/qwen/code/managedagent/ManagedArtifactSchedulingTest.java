@@ -112,20 +112,33 @@ class ManagedArtifactSchedulingTest {
     }
 
     @Test
-    void messageMaterializerTaskSchedulesAtTheTypedInterval() {
-        // The typed property, not a hardcoded constant, is the cadence:
-        // mutating messageMaterializerTask to schedule with a literal
-        // Duration turns this red.
+    void messageMaterializerTriggerSpacesPassesByTheTypedInterval() {
+        // The typed property, not a hardcoded constant, is the spacing:
+        // mutating messageMaterializerTrigger to use a literal Duration
+        // turns this red.
         var properties = new ManagedAgentProperties();
         properties.getEvents().setMaterializeInterval(
                 java.time.Duration.ofMillis(10));
         ThreadPoolTaskScheduler scheduler = mock(ThreadPoolTaskScheduler.class);
-        new ManagedArtifactConfiguration().messageMaterializerTask(
-                scheduler,
-                new MessageMaterializer(mock(AgentStateStore.class)),
-                properties);
-        verify(scheduler).scheduleWithFixedDelay(any(Runnable.class),
-                eq(java.time.Duration.ofMillis(10)));
+        java.time.Instant start = java.time.Instant.ofEpochMilli(50_000);
+        when(scheduler.getClock()).thenReturn(
+                java.time.Clock.fixed(start, java.time.ZoneOffset.UTC));
+        var configuration = new ManagedArtifactConfiguration();
+        configuration.messageMaterializerTask(
+                configuration.messageMaterializerTrigger(scheduler, properties),
+                new MessageMaterializer(mock(AgentStateStore.class)) {
+                    @Override
+                    public boolean materialize() {
+                        return true;
+                    }
+                });
+        var pass = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(pass.capture(), eq(start));
+
+        pass.getValue().run();
+
+        verify(scheduler).schedule(any(Runnable.class),
+                eq(start.plusMillis(10)));
     }
 
     // Parks Boot's shared one-thread scheduler with a long-running

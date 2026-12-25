@@ -217,6 +217,7 @@ function SubAgentStream({ text }: { text: string }) {
       {compactThinking && !documentMode && (overflowing || streamExpanded) && (
         <button
           className={styles.expandToggle}
+          data-web-shell-expand-toggle=""
           onClick={() => setStreamExpanded((v) => !v)}
           aria-expanded={streamExpanded}
           aria-label={t('subagent.toggleStream')}

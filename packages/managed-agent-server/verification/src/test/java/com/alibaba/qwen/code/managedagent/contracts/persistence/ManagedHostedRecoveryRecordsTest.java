@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -491,6 +492,44 @@ class ManagedHostedRecoveryRecordsTest {
         assertThatThrownBy(() -> validateModel(currentExtra)).hasMessageContaining("exactly");
     }
 
+    @Test
+    void closesOverChunkedHookInputPartsThroughHookPlan() {
+        byte[] inputBytes = ("{\"tool_name\":\"skill\",\"tool_response\":{\"output\":\""
+                + "中文Skill正文".repeat(6_000) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        var part1 = storedBytes("input-part-1", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 0, 60 * 1024));
+        var part2 = storedBytes("input-part-2", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 60 * 1024, inputBytes.length));
+        ObjectNode manifestBody = json.createObjectNode();
+        manifestBody.putArray("parts").add(reference(part1)).add(reference(part2));
+        var manifest = stored("input-chunks", "managed-hook-input-chunks", manifestBody);
+        ObjectNode planBody = json.createObjectNode();
+        planBody.set("inputRef", reference(manifest));
+        var plan = stored("plan", "managed-hook-plan", planBody);
+        var resources = new java.util.HashMap<String, ManagedSessionStoreModels.StoredResource>();
+        resources.put("plan", plan);
+        resources.put("input-chunks", manifest);
+        resources.put("input-part-1", part1);
+        resources.put("input-part-2", part2);
+        assertThatCode(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
+                "tenant", "workspace", "session", resources::get)).doesNotThrowAnyException();
+        resources.remove("input-part-2");
+        assertThatThrownBy(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
+                "tenant", "workspace", "session", resources::get)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void acceptsRequestSavedAsMessageIdsAndHistoryIndexes() {
+        ObjectNode body = modelRequest();
+        ObjectNode prepared = (ObjectNode) body.get("prepared");
+        ArrayNode history = prepared.putArray("history");
+        history.addArray().add("first-message").add("second-message");
+        history.addObject().put("role", "user").putArray("parts");
+        ((ObjectNode) prepared.get("request")).putArray("contents").add(0).add(1);
+        prepared.put("contextPrefixLength", 2);
+        assertThatCode(() -> validateModel(body)).doesNotThrowAnyException();
+    }
+
     private ObjectNode modelRequest() {
         ObjectNode body = json.createObjectNode().put("v", 1).put("promptId", "prompt")
                 .put("sourceBootId", "boot").put("sourceEventEpoch", "epoch").put("messageId", "message")
@@ -519,7 +558,10 @@ class ManagedHostedRecoveryRecordsTest {
     }
 
     private ManagedSessionStoreModels.StoredResource stored(String id, String kind, ObjectNode body) {
-        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        return storedBytes(id, kind, body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ManagedSessionStoreModels.StoredResource storedBytes(String id, String kind, byte[] bytes) {
         return new ManagedSessionStoreModels.StoredResource(id, kind, 1, bytes.length, ToolPublicationContract.sha256(bytes), bytes);
     }
 

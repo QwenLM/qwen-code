@@ -17,6 +17,7 @@ import { runForkedAgent, getCacheSafeParams } from '../agents/forkedAgent.js';
 import { slimCompactionInput } from '../services/compactionInputSlimming.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { formatDateForContext } from '../core/environmentContext.js';
+import { wrapAsyncHookContext } from '../hooks/async-hook-context.js';
 import { AUTO_MEMORY_TREE_CATEGORIES } from './types.js';
 
 vi.mock('./structured-scan.js', async (importOriginal) => {
@@ -108,6 +109,12 @@ describe('runAutoMemoryExtractionByAgent', () => {
         mtimeMs: 1,
       },
     ]);
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      finalText: '',
+      filesTouched: [],
+      filesWritten: [],
+    });
   });
 
   it('derives touchedTopics from write receipts and returns systemMessage', async () => {
@@ -166,13 +173,14 @@ describe('runAutoMemoryExtractionByAgent', () => {
     );
   });
 
-  it('strips runtime reminders and hidden reasoning from inherited history', async () => {
+  it('strips reminders, async hook output and reasoning from inherited history', async () => {
     vi.mocked(getCacheSafeParams).mockReturnValue({
       generationConfig: {},
       history: [
         {
           role: 'user',
           parts: [
+            { text: wrapAsyncHookContext('background output') },
             {
               text: '<system-reminder>skill catalog</system-reminder>\n\nRemember that I prefer concise replies.',
             },
@@ -197,6 +205,10 @@ describe('runAutoMemoryExtractionByAgent', () => {
           ],
         },
         { role: 'model', parts: [{ text: 'Understood.' }] },
+        {
+          role: 'user',
+          parts: [{ text: wrapAsyncHookContext('late output') }],
+        },
       ],
       model: 'qwen3-coder-plus',
       version: 1,
@@ -501,8 +513,9 @@ describe('runAutoMemoryExtractionByAgent', () => {
     { filesRead: [], engaged: false },
     { filesRead: ['/tmp/outside.md'], engaged: false },
     { filesRead: ['/tmp/auto-memory/user/prefs.md'], engaged: true },
+    { filesRead: ['/tmp/user-memory/user/role.md'], engaged: true },
   ])(
-    'counts only successful memory-scoped reads as engagement: %j',
+    'counts only successful memory-scoped reads as engagement without marking write scopes: %j',
     async ({ filesRead, engaged }) => {
       vi.mocked(runForkedAgent).mockResolvedValue({
         status: 'completed',
@@ -514,6 +527,8 @@ describe('runAutoMemoryExtractionByAgent', () => {
       expect(result.hasToolActivity).toBe(true);
       expect(result.extractorEngaged).toBe(engaged);
       expect(result.touchedTopics).toEqual([]);
+      expect(result.touchedProjectScope).toBe(false);
+      expect(result.touchedUserScope).toBe(false);
     },
   );
 
@@ -522,8 +537,6 @@ describe('runAutoMemoryExtractionByAgent', () => {
       role: 'user',
       parts: [{ text: 'Remember that I prefer reviews in Chinese.' }],
     };
-    await extract([]);
-    vi.mocked(runForkedAgent).mockClear();
     await runAutoMemoryExtractionByAgent(mockConfig, '/tmp', [skipped]);
     expect(forkedCall()?.extraHistory?.[0]).toEqual(skipped);
     expect(forkedCall()?.extraHistory).toContainEqual({
@@ -565,6 +578,25 @@ describe('runAutoMemoryExtractionByAgent', () => {
     ]);
   });
 
+  it('inherits only the last 40 entries of a longer captured history', async () => {
+    vi.mocked(getCacheSafeParams).mockReturnValue({
+      generationConfig: {},
+      history: Array.from({ length: 50 }, (_, index) => ({
+        role: index % 2 === 0 ? 'user' : 'model',
+        parts: [{ text: `entry ${index}` }],
+      })),
+      model: 'qwen3-coder-plus',
+      version: 1,
+    });
+    await runAutoMemoryExtractionByAgent(mockConfig, '/tmp');
+    const texts = (forkedCall()?.extraHistory ?? []).flatMap((entry) =>
+      (entry.parts ?? []).map((part) => part.text),
+    );
+    expect(texts).toEqual(
+      Array.from({ length: 40 }, (_, index) => `entry ${index + 10}`),
+    );
+  });
+
   it('drops a parked slice the captured tail covers from before it', async () => {
     // The close-flush shape: the tail is the whole short history, so it starts
     // before the parked slice instead of inside it. Whole-slice contiguity is
@@ -598,6 +630,21 @@ describe('runAutoMemoryExtractionByAgent', () => {
       'turn 2',
       'reply 2',
     ]);
+  });
+
+  it('does not treat an assistant echo of a user turn as covering that user turn', async () => {
+    const parkedUser = { role: 'user', parts: [{ text: 'ship it' }] };
+    vi.mocked(getCacheSafeParams).mockReturnValue({
+      generationConfig: {},
+      history: [
+        { role: 'model', parts: [{ text: 'ship it' }] },
+        { role: 'user', parts: [{ text: 'next' }] },
+      ],
+      model: 'qwen3-coder-plus',
+      version: 1,
+    });
+    await runAutoMemoryExtractionByAgent(mockConfig, '/tmp', [parkedUser]);
+    expect(forkedCall()?.extraHistory?.[0]).toEqual(parkedUser);
   });
 
   it('drops a parked slice whose captured copy was slimmed and curated', async () => {
@@ -688,9 +735,44 @@ describe('runAutoMemoryExtractionByAgent', () => {
     expect(texts).toContain('turn 2');
   });
 
+  it('requires the whole trailing overlap to match before trimming a parked slice', async () => {
+    vi.mocked(getCacheSafeParams).mockReturnValue({
+      generationConfig: {},
+      history: [
+        { role: 'user', parts: [{ text: 'yes' }] },
+        { role: 'model', parts: [{ text: 'Something else' }] },
+        { role: 'user', parts: [{ text: 'next' }] },
+        { role: 'model', parts: [{ text: 'reply' }] },
+      ],
+      model: 'qwen3-coder-plus',
+      version: 1,
+    });
+    await runAutoMemoryExtractionByAgent(mockConfig, '/tmp', [
+      { role: 'user', parts: [{ text: 'yes' }] },
+      { role: 'model', parts: [{ text: 'ok' }] },
+      { role: 'user', parts: [{ text: 'yes' }] },
+      { role: 'model', parts: [{ text: 'Done — here is the checklist.' }] },
+    ]);
+    const texts = (forkedCall()?.extraHistory ?? []).flatMap((entry) =>
+      (entry.parts ?? []).map((part) => part.text),
+    );
+    expect(texts).toContain('ok');
+    expect(texts).toContain('Done — here is the checklist.');
+  });
+
   it('does not treat two tool calls with the same name as the same turn', async () => {
     // Two `read_file` calls on different paths compare equal by name alone,
     // which would drop the parked instruction behind the unrelated call.
+    const parkedCall = {
+      role: 'model',
+      parts: [
+        { functionCall: { name: 'read_file', args: { path: '/repo/a.ts' } } },
+      ],
+    };
+    const sharedUser = {
+      role: 'user',
+      parts: [{ text: 'Remember: every release PR targets release/2.6.' }],
+    };
     vi.mocked(getCacheSafeParams).mockReturnValue({
       generationConfig: {},
       history: [
@@ -705,27 +787,16 @@ describe('runAutoMemoryExtractionByAgent', () => {
             },
           ],
         },
-        { role: 'user', parts: [{ text: 'turn 4' }] },
+        sharedUser,
       ],
       model: 'qwen3-coder-plus',
       version: 1,
     });
     await runAutoMemoryExtractionByAgent(mockConfig, '/tmp', [
-      {
-        role: 'model',
-        parts: [
-          { functionCall: { name: 'read_file', args: { path: '/repo/a.ts' } } },
-        ],
-      },
-      {
-        role: 'user',
-        parts: [{ text: 'Remember: every release PR targets release/2.6.' }],
-      },
+      parkedCall,
+      sharedUser,
     ]);
-    const texts = (forkedCall()?.extraHistory ?? []).flatMap((entry) =>
-      (entry.parts ?? []).map((part) => part.text),
-    );
-    expect(texts).toContain('Remember: every release PR targets release/2.6.');
+    expect(forkedCall()?.extraHistory?.[0]).toEqual(parkedCall);
   });
 
   it('uses a scoped config that denies shell and outside writes', async () => {
@@ -841,6 +912,19 @@ describe('runAutoMemoryExtractionByAgent', () => {
     );
     expect(call?.taskPrompt).toContain(
       'The runtime regenerates `MEMORY.md` after your writes.',
+    );
+  });
+
+  it('instructs the extraction agent to avoid dated run logs, update topics in place, and keep workspace operational facts in project memory', async () => {
+    await extract([], { written: false });
+
+    const call = forkedCall();
+    expect(call?.systemPrompt).toContain('One-off execution or run outcomes');
+    expect(call?.systemPrompt).toContain(
+      'never save workspace-bound facts in user memory.',
+    );
+    expect(call?.taskPrompt).toContain(
+      'Prefer updating an existing writable memory file in place over creating a duplicate or a dated/versioned sibling file',
     );
   });
 

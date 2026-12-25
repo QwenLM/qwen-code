@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -39,12 +40,17 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /** Owns SSH control sockets and ephemeral forwarding addresses, never remote workers. */
 public final class SshConnectionManager implements SshConnections {
     private static final System.Logger LOG = System.getLogger(SshConnectionManager.class.getName());
+    private static final String ATTR_SSH_ROUTE_KIND = "managed_agent.runtime.ssh.route_kind";
+    private static final String ATTR_SSH_CONNECTION_MS = "managed_agent.runtime.ssh.connection_ms";
+    private static final String ATTR_SSH_FORWARD_REUSED = "managed_agent.runtime.ssh.forward_reused";
+    private static final String ATTR_SSH_FORWARD_MS = "managed_agent.runtime.ssh.forward_ms";
     private static final int RECORD_LIMIT = 64 * 1024;
     private static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(60);
     private final URI publicationEndpoint;
@@ -59,6 +65,7 @@ public final class SshConnectionManager implements SshConnections {
     private final ReentrantLock stateLock = new ReentrantLock();
     private final ReentrantReadWriteLock bootstraps = new ReentrantReadWriteLock();
     private final Thread exitHook;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile boolean closed;
 
     public SshConnectionManager(URI publicationEndpoint) {
@@ -141,21 +148,27 @@ public final class SshConnectionManager implements SshConnections {
             if (upload) {
                 command.set(command.size() - 1, command.getLast() + " --workspace-file-upload");
             }
-            exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
+            try {
+                exchange = runner.run(List.copyOf(command), input, COMMAND_TIMEOUT);
+            } catch (RuntimeException failure) {
+                // The request left this process; the remote side may already
+                // have executed it. Callers must not treat this as not sent.
+                throw outcomeUnknown(failure);
+            }
         } finally {
             bootstraps.readLock().unlock();
         }
         if (exchange.exitCode() != 0 || exchange.stdout().length > RECORD_LIMIT) {
-            throw unavailable(null);
+            throw outcomeUnknown(null);
         }
         Map<String, Object> envelope;
         try {
             envelope = JsonCodec.parseObject(exchange.stdout(), "SSH bootstrap response");
         } catch (RuntimeException failure) {
-            throw protocol();
+            throw outcomeUnknown(failure);
         }
         if (!Long.valueOf(1).equals(BrokerValues.exactLong(envelope.get("protocolVersion")))) {
-            throw protocol();
+            throw outcomeUnknown(null);
         }
         if (Boolean.TRUE.equals(envelope.get("ok")) && envelope.size() == 3
                 && envelope.get("result") instanceof Map<?, ?> result) {
@@ -163,12 +176,13 @@ public final class SshConnectionManager implements SshConnections {
         }
         if (Boolean.FALSE.equals(envelope.get("ok")) && envelope.size() == 3
                 && envelope.get("error") instanceof Map<?, ?> error
-                && error.get("code") instanceof String code && code.matches("ssh_runtime_[a-z_]{1,80}")
+                && error.get("code") instanceof String code
+                && code.matches("(ssh_runtime|worktree)_[a-z0-9_]{1,80}")
                 && error.get("retryable") instanceof Boolean retryable) {
             throw new RuntimeBrokerException(retryable ? 503 : 409, code,
                     "Remote Runtime operation could not be completed.", retryable);
         }
-        throw protocol();
+        throw outcomeUnknown(null);
     }
 
     public void register(RuntimeLease lease, SshRuntimeNode node) {
@@ -207,52 +221,84 @@ public final class SshConnectionManager implements SshConnections {
         }
     }
 
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
     /** Returns only a transport address; the lease retains its original remote origin. */
+    @Override
     public URI resolveEndpoint(RuntimeLease lease) {
-        requireOpen();
-        Route route = routes.get(leaseKey(lease));
-        if (route == null) {
-            if (direct.contains(leaseKey(lease))) {
-                return lease.getEndpoint();
-            }
-            throw conflict();
-        }
-        Connection connection = connection(route.node());
-        ReentrantLock nodeLock = nodeLock(route.node());
-        nodeLock.lock();
-        try {
-            requireOpen();
-            if (routes.get(leaseKey(lease)) != route || connections.get(route.node().nodeId()) != connection) {
-                throw unavailable(null);
-            }
-            Forward forwarded = connection.forwards().get(route.endpoint());
-            if (forwarded != null) {
-                if (forwarded.ready()) {
-                    return forwarded.endpoint();
+        try (var span = tracer.spanBuilder("managed_agent.runtime.ssh.resolve_endpoint")
+                .kind(ManagedTracer.SpanKind.INTERNAL)
+                .start()) {
+            try {
+                requireOpen();
+                Route route = routes.get(leaseKey(lease));
+                if (route == null) {
+                    if (direct.contains(leaseKey(lease))) {
+                        span.setAttribute(ATTR_SSH_ROUTE_KIND, "direct");
+                        return lease.getEndpoint();
+                    }
+                    throw conflict();
                 }
-                cancelForward(connection, route.endpoint(), forwarded);
-                recordForward(connection, route.endpoint(), null);
-            }
-            for (int attempt = 0; attempt < 3; attempt++) {
-                int port = availablePort();
-                Forward pending = new Forward(URI.create("http://127.0.0.1:" + port), false);
-                // A lost control reply must still leave enough evidence to cancel the listener.
-                recordForward(connection, route.endpoint(), pending);
-                List<String> command = control(route.node(), connection.socket(), "forward");
-                command.add("-L");
-                command.add("127.0.0.1:" + port + ":127.0.0.1:" + route.endpoint().getPort());
-                command.add(route.node().sshHost());
-                Result result = runner.run(List.copyOf(command), new byte[0], COMMAND_TIMEOUT);
-                if (result.exitCode() == 0) {
-                    recordForward(connection, route.endpoint(), new Forward(pending.endpoint(), true));
-                    return pending.endpoint();
+                span.setAttribute(ATTR_SSH_ROUTE_KIND, "forwarded");
+                long connectionStartedAt = System.nanoTime();
+                Connection connection;
+                try {
+                    connection = connection(route.node());
+                } finally {
+                    span.setAttribute(ATTR_SSH_CONNECTION_MS,
+                            TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - connectionStartedAt)));
                 }
-                cancelForward(connection, route.endpoint(), pending);
-                recordForward(connection, route.endpoint(), null);
+                ReentrantLock nodeLock = nodeLock(route.node());
+                nodeLock.lock();
+                try {
+                    requireOpen();
+                    if (routes.get(leaseKey(lease)) != route || connections.get(route.node().nodeId()) != connection) {
+                        throw unavailable(null);
+                    }
+                    Forward forwarded = connection.forwards().get(route.endpoint());
+                    if (forwarded != null && forwarded.ready()) {
+                        span.setAttribute(ATTR_SSH_FORWARD_REUSED, true);
+                        return forwarded.endpoint();
+                    }
+                    span.setAttribute(ATTR_SSH_FORWARD_REUSED, false);
+                    long forwardStartedAt = System.nanoTime();
+                    try {
+                        if (forwarded != null) {
+                            cancelForward(connection, route.endpoint(), forwarded);
+                            recordForward(connection, route.endpoint(), null);
+                        }
+                        for (int attempt = 0; attempt < 3; attempt++) {
+                            int port = availablePort();
+                            Forward pending = new Forward(URI.create("http://127.0.0.1:" + port), false);
+                            // A lost control reply must still leave enough evidence to cancel the listener.
+                            recordForward(connection, route.endpoint(), pending);
+                            List<String> command = control(route.node(), connection.socket(), "forward");
+                            command.add("-L");
+                            command.add("127.0.0.1:" + port + ":127.0.0.1:" + route.endpoint().getPort());
+                            command.add(route.node().sshHost());
+                            Result result = runner.run(List.copyOf(command), new byte[0], COMMAND_TIMEOUT);
+                            if (result.exitCode() == 0) {
+                                recordForward(connection, route.endpoint(), new Forward(pending.endpoint(), true));
+                                return pending.endpoint();
+                            }
+                            cancelForward(connection, route.endpoint(), pending);
+                            recordForward(connection, route.endpoint(), null);
+                        }
+                        throw unavailable(null);
+                    } finally {
+                        span.setAttribute(ATTR_SSH_FORWARD_MS,
+                                TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - forwardStartedAt)));
+                    }
+                } finally {
+                    nodeLock.unlock();
+                }
+            } catch (RuntimeException | Error failure) {
+                span.setError(failure.getClass().getSimpleName(), null);
+                throw failure;
             }
-            throw unavailable(null);
-        } finally {
-            nodeLock.unlock();
         }
     }
 
@@ -695,6 +741,14 @@ public final class SshConnectionManager implements SshConnections {
 
     private static RuntimeBrokerException protocol() {
         return new RuntimeBrokerException(502, "ssh_runtime_protocol_invalid", "SSH bootstrap response is invalid.", false);
+    }
+
+    // A request that was handed to ssh may still run on the remote node even
+    // when its answer is lost or malformed. This is distinct from a failure
+    // before dispatch, where the remote side definitely never saw it.
+    private static RuntimeBrokerException outcomeUnknown(Throwable failure) {
+        return new RuntimeBrokerException(503, "ssh_runtime_outcome_unknown",
+                "The SSH request was sent but its outcome is unknown.", true, failure);
     }
 
     private static RuntimeBrokerException conflict() {

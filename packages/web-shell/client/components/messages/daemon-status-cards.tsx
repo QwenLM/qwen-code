@@ -4,8 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { McpStatusMessage, parseMcpStatusMessage } from './McpStatusMessage.js';
 import {
+  McpStatusSnapshot,
+  McpStatusMessage,
+  parseMcpStatusMessage,
+} from './McpStatusMessage.js';
+import {
+  TasksStatusSnapshot,
   TasksStatusMessage,
   parseTasksStatusMessage,
 } from './TasksStatusMessage.js';
@@ -20,5 +25,17 @@ export const DAEMON_STATUS_CARD_RENDERERS: Required<DaemonStatusCardRenderers> =
     renderTasksStatus(content) {
       const parsed = parseTasksStatusMessage(content);
       return parsed ? <TasksStatusMessage message={parsed} /> : null;
+    },
+  };
+
+export const TRANSCRIPT_STATUS_CARD_RENDERERS: Required<DaemonStatusCardRenderers> =
+  {
+    renderMcpStatus(content) {
+      const parsed = parseMcpStatusMessage(content);
+      return parsed ? <McpStatusSnapshot message={parsed} /> : null;
+    },
+    renderTasksStatus(content) {
+      const parsed = parseTasksStatusMessage(content);
+      return parsed ? <TasksStatusSnapshot message={parsed} /> : null;
     },
   };

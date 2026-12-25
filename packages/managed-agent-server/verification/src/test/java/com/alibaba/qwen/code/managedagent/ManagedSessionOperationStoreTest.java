@@ -540,7 +540,7 @@ class ManagedSessionOperationStoreTest {
     }
 
     private List<String> targets(ManagedAgentStore store) {
-        return store.findDeliverableOperations(now.get(), 10).stream()
+        return store.findDeliverableOperations(10).stream()
                 .map(OperationTarget::operationId).toList();
     }
 

@@ -356,18 +356,22 @@ describe('Core System Prompt (prompts.ts)', () => {
     ]);
   });
 
-  it('does not tell the model to enter plan mode without user opt-in', () => {
-    expectText(
-      unsandboxed(),
-      [
-        'Do not enter plan mode or call enter_plan_mode on your own',
-        'Use plan mode only when the user explicitly asks you to switch to plan mode',
-      ],
-      [
-        'When the work requires a shared plan before execution, enter plan mode',
-      ],
-    );
-  });
+  it.each(['interactive', 'acp'] as const)(
+    'guides %s planning by the cost of choosing the wrong approach',
+    (mode) => {
+      const style = getBuiltInOutputStyle('Proactive');
+      expectText(
+        unsandboxed({ mode, style }),
+        [
+          'In default, auto-edit and auto, use plan mode before making changes',
+          'could cause substantial rework and both plan tools are available',
+          'In YOLO, enter plan mode only if the user explicitly requests or confirms the switch',
+          'On low-risk work, make a reasonable assumption and proceed',
+        ],
+        ['Do not enter plan mode unless the user asks for it'],
+      );
+    },
+  );
 
   it('uses todos selectively and keeps plans outcome-oriented', () => {
     expectText(
@@ -1078,6 +1082,77 @@ describe('main-session style: reminder decision matches prompt section', () => {
     expect(getMainSessionBaseSystemPrompt(config)).toContain('todo_write');
   });
 
+  it('includes Goal Stages guidance only when goalStagesEnabled is true for main sessions', () => {
+    const baseline = getCoreSystemPrompt();
+    const disabled = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: false },
+    );
+    expect(disabled).toBe(baseline);
+    expect(baseline).not.toContain('**Goal Stages:**');
+
+    const subagent = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: true, mainSession: false },
+    );
+    expect(subagent).toBe(baseline);
+
+    const enabledDirect = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: true },
+    );
+    expect(enabledDirect).toContain('**Goal Stages:**');
+    expect(enabledDirect).toContain('task_create');
+    expect(enabledDirect).toContain('blockedBy');
+    expect(enabledDirect).toContain('durable workspace file paths');
+    expect(enabledDirect).toContain('metadata.pendingAction');
+
+    const enabledCodeMode = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      true,
+      { goalStagesEnabled: true },
+    );
+    expect(enabledCodeMode).toContain('**Goal Stages:**');
+
+    const mainConfigOff = {
+      ...headlessConfig(),
+      isGoalStagesEnabled: () => false,
+    };
+    const mainConfigOn = {
+      ...headlessConfig(),
+      isGoalStagesEnabled: () => true,
+    };
+    expect(getMainSessionBaseSystemPrompt(mainConfigOff)).not.toContain(
+      '**Goal Stages:**',
+    );
+    expect(getMainSessionBaseSystemPrompt(mainConfigOn)).toContain(
+      '**Goal Stages:**',
+    );
+  });
+
   it('describes the admitted tool execution sandbox instead of the host process', () => {
     const config = {
       ...headlessConfig(),
@@ -1389,19 +1464,28 @@ describe('resident tool gating (#12032)', () => {
     expect(promptFor(everyTool)).toBe(promptFor());
   });
 
-  it('drops the dedicated-tool lines for tools the session did not declare', () => {
-    const prompt = promptFor(new Set([ToolNames.SHELL, ToolNames.READ_FILE]));
+  it.each([
+    { tools: [ToolNames.SHELL] },
+    { tools: [ToolNames.SHELL, ToolNames.READ_FILE] },
+  ])(
+    'keeps the dedicated-tool rule without naming omitted tools ($tools)',
+    ({ tools }) => {
+      const prompt = promptFor(new Set(tools));
 
-    expect(prompt).toContain(`To read files use '${ToolNames.READ_FILE}'`);
-    expect(prompt).not.toContain(`To search for files use '${ToolNames.GLOB}'`);
-    expect(prompt).not.toContain('- **Subagent Delegation:**');
-    expect(prompt).not.toContain('- **Codebase Search:**');
-    // Shell policy survives because the shell itself is declared.
-    expect(prompt).toContain('- **Background Processes:**');
-  });
+      expect(prompt).toContain(
+        '- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.',
+      );
+      expect(prompt).not.toContain(
+        `To search for files use '${ToolNames.GLOB}'`,
+      );
+      expect(prompt).not.toContain('- **Subagent Delegation:**');
+      expect(prompt).not.toContain('- **Codebase Search:**');
+      expect(prompt).toContain('- **Background Processes:**');
+    },
+  );
 
-  it('drops the prefer-dedicated bullet when it would recommend nothing', () => {
-    const prompt = promptFor(new Set([ToolNames.AGENT]));
+  it('drops the dedicated-tool rule when the shell is excluded', () => {
+    const prompt = promptFor(new Set([ToolNames.AGENT, ToolNames.READ_FILE]));
 
     expect(prompt).not.toContain('- **Prefer Dedicated Tools:**');
     expect(prompt).not.toContain('- **Background Processes:**');
@@ -1531,11 +1615,6 @@ describe('resident tool gating (#12032)', () => {
     expectText(
       promptFor(FILE_WORK_TOOLS),
       [
-        `To read files use '${ToolNames.READ_FILE}'`,
-        `To edit files use '${ToolNames.EDIT}'`,
-        `To create files use '${ToolNames.WRITE_FILE}'`,
-        `To search for files use '${ToolNames.GLOB}'`,
-        `To search the content of files, use '${ToolNames.GREP}'`,
         '- **Prefer Dedicated Tools:**',
         '- **File Paths:**',
         '- **Background Processes:**',
@@ -1818,7 +1897,7 @@ describe('CodeModeOnly tool guidance', () => {
     expectText(
       getCoreSystemPrompt(undefined, 'gpt-4'),
       [
-        "To read files use 'read_file'",
+        'Use a dedicated file or search tool when available.',
         'Call independent tools in parallel; run dependent calls sequentially',
         '[tool_call: run_shell_command for',
       ],

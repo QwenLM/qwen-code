@@ -73,7 +73,7 @@ final class JournalHistoryQueries {
         fencing.requireCredential(tenantId, workspaceId, sessionId, writerToken);
         if (afterRevision < 0
                 || afterRevision > ManagedSessionStoreModels.MAX_SAFE_COUNTER
-                || limit < 1 || limit > 100) {
+                || limit < 1 || limit > 1_000) {
             throw JournalStoreRows.invalid("afterRevision and limit are outside their bounds.");
         }
         JournalStoreRows.HeadRow head = storeRows.requireHead(tenantId, sessionId);

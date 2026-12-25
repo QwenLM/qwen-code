@@ -139,6 +139,10 @@ class ToolPublicationStoreTest {
     }
 
     javax.sql.DataSource publicationDataSource() {
+        return h2PublicationDataSource();
+    }
+
+    static javax.sql.DataSource h2PublicationDataSource() {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:publication-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000");
@@ -152,9 +156,9 @@ class ToolPublicationStoreTest {
         try (var pool = Executors.newSingleThreadExecutor()) {
             new TransactionTemplate(manager).executeWithoutResult(status -> {
                 JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, "tenant-1");
-                jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'output_publication')"
+                jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'publication')"
                         + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id", "tenant-1");
-                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'output_publication' AND tenant_id = ? FOR UPDATE",
+                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'publication' AND tenant_id = ? FOR UPDATE",
                         "tenant-1");
                 try {
                     assertThat(pool.submit(() -> reserve()).get(3, java.util.concurrent.TimeUnit.SECONDS)
@@ -327,7 +331,7 @@ class ToolPublicationStoreTest {
                     "ssh-process");
             default -> throw new AssertionError("Unexpected target conflict");
         }
-        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'");
+        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'placement'");
         var before = producerTables();
         assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> {
             try {
@@ -338,7 +342,7 @@ class ToolPublicationStoreTest {
                         "writer-1", 1, WRITER_TOKEN, JSON.createObjectNode().put("schemaVersion", 1));
             } catch (RuntimeException failure) {
                 assertThat(jdbc.queryForList(
-                                                                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'")).isEmpty();
+                                                                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'placement'")).isEmpty();
                 assertThat(producerTables()).usingRecursiveComparison().isEqualTo(before);
                 throw failure;
             }
@@ -348,7 +352,7 @@ class ToolPublicationStoreTest {
                         : "binding-generation".equals(conflict) ? "Broker execution identity conflicts"
                         : "Publication scope conflicts");
         assertThat(jdbc.queryForList(
-                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'")).isEmpty();
+                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'placement'")).isEmpty();
         assertThat(producerTables()).usingRecursiveComparison().isEqualTo(before);
     }
 
@@ -356,12 +360,12 @@ class ToolPublicationStoreTest {
     void newOrdinaryReservationDoesNotRecreatePlacementWhenPublicSessionIsMissing() {
         // An ordinary original publishes below its Session root, without
         // placement (design 2026-11-04-managed-publication-placement).
-        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'");
+        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'placement'");
         assertThat(jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session WHERE session_kind = 'PUBLIC'")).isEmpty();
         assertThat(reserve().path("state").asText()).isEqualTo("OPEN");
         assertThat(jdbc.queryForList(
                                 "SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain ="
-                                        + " 'runtime_placement'")).isEmpty();
+                                        + " 'placement'")).isEmpty();
         assertThat(reserve().path("state").asText()).isEqualTo("OPEN");
     }
 
@@ -582,7 +586,12 @@ class ToolPublicationStoreTest {
                         String.class)).isEqualTo("RETURNED");
                 release.countDown();
                 assertThatThrownBy(() -> old.get(10, java.util.concurrent.TimeUnit.SECONDS))
-                        .hasCauseInstanceOf(ManagedAgentException.class);
+                        .satisfies(error -> {
+                            assertThat(error.getCause()).isInstanceOf(ManagedAgentException.class);
+                            ManagedAgentException api = (ManagedAgentException) error.getCause();
+                            assertThat(api.getStatus()).isEqualTo(409);
+                            assertThat(api.getCode()).isEqualTo("managed_tool_publication_claim_lost");
+                        });
                 JsonNode receipt = terminal
                         ? verified(replacement).finish(key, "pub-1", PUBLICATION_TOKEN, "original", bytes)
                         : verified(replacement).publishSegment(key, "pub-1", PUBLICATION_TOKEN, "original", "stdout", 0, bytes, null);
@@ -801,11 +810,11 @@ class ToolPublicationStoreTest {
                                             if (call.getName().startsWith("execute")) {
                                                 if (sql.startsWith(
                                                                                 "INSERT INTO"
-                                                                                    + " ma_tenant_guard") && sql.contains("'runtime_placement'")) {
+                                                                                    + " ma_tenant_guard") && sql.contains("'placement'")) {
                                                     lockOrder.add("placement");
                                                 } else if (sql.startsWith(
                                                                                 "INSERT INTO"
-                                                                                    + " ma_tenant_guard") && sql.contains("'output_publication'")) {
+                                                                                    + " ma_tenant_guard") && sql.contains("'publication'")) {
                                                     lockOrder.add("retention");
                                                 }
                                             }
@@ -3057,30 +3066,41 @@ class ToolPublicationStoreTest {
     }
 
     static ApiFixture apiFixture() {
-        var fixture = new ToolPublicationStoreTest();
-        fixture.setup();
-        return apiFixture(fixture);
-    }
-
-    static ApiFixture quarantinedApiFixture() {
-        var fixture = new ToolPublicationStoreTest();
-        fixture.setup();
-        fixture.quarantineBeforeProjection = true;
-        return apiFixture(fixture);
+        return apiFixture(h2PublicationDataSource());
     }
 
     static ApiFixture apiFixture(javax.sql.DataSource source) {
-        var fixture = new ToolPublicationStoreTest();
-        fixture.initialize(source);
-        return apiFixture(fixture);
+        return apiFixture(source, false);
     }
 
-    private static ApiFixture apiFixture(ToolPublicationStoreTest fixture) {
+    static ApiFixture apiFixture(javax.sql.DataSource source, boolean quarantineBeforeProjection) {
+        var fixture = new ToolPublicationStoreTest();
+        fixture.initialize(source);
         fixture.keepApiFixture = true;
+        fixture.quarantineBeforeProjection = quarantineBeforeProjection;
         fixture.publishesImmutableSegmentAndResourceUnderOriginalAuthorization("intact");
-        return new ApiFixture(fixture.jdbc, fixture.manager, fixture.publicResults, fixture.publicSessions,
-                fixture.apiReader, fixture.projectionProperties, publicationPolicy(), fixture.publicWorkspaces,
-                fixture.apiPublications);
+        return fixture.apiFixtureState();
+    }
+
+    static ApiFixture toolDetailsFixture(javax.sql.DataSource source) {
+        var fixture = new ToolPublicationStoreTest();
+        fixture.initialize(source);
+        fixture.insertPublicSession();
+        // Details read committed journal messages, independently of artifact publication.
+        new TransactionTemplate(fixture.manager).executeWithoutResult(status -> {
+            fixture.publicSessions.appendPublicEventIfAbsent("tenant-1", "session-1", "turn_public_1",
+                    "item.tool_call.updated", Map.of("toolCallId", "model-1", "name", "run_shell_command",
+                            "status", "completed", "sourceSequence", fixture.journal.sequence),
+                    false, "boot:epoch:" + fixture.journal.sequence);
+            fixture.publicSessions.materializeNextBatch("tenant-1", "session-1", 100);
+        });
+        fixture.apiReader = new ToolPublicationArtifactReader(publicationProvider(null));
+        return fixture.apiFixtureState();
+    }
+
+    private ApiFixture apiFixtureState() {
+        return new ApiFixture(jdbc, manager, publicResults, publicSessions, apiReader,
+                projectionProperties, publicationPolicy(), publicWorkspaces, apiPublications);
     }
 
     @Test

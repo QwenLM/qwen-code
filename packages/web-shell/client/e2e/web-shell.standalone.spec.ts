@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -414,7 +414,10 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   await workspaceRow.hover();
   await workspaceRow
     .locator('..')
-    .getByRole('button', { name: 'New session', exact: true })
+    .getByRole('button', {
+      name: `New session: ${WORKSPACE_CWD.split('/').at(-1)}`,
+      exact: true,
+    })
     .click();
 
   await fillComposer(page, 'Back to the workspace');
@@ -538,6 +541,10 @@ for (const isArchived of [false, true]) {
 test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
   page,
 }, testInfo) => {
+  // Four full app boots against the Vite dev server (initial load plus three
+  // reloads) can exceed the default 60s timeout on a loaded CI host even when
+  // every assertion passes.
+  test.setTimeout(120_000);
   const sessionId = '33333333-3333-4333-8333-333333333333';
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -575,11 +582,13 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await expect(row).toBeVisible();
 
   await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toHaveCount(0);
   await projects.click();
+  await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');

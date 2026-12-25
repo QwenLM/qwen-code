@@ -2,16 +2,19 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContentPart;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItemList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicWorkspace;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
@@ -72,7 +75,7 @@ class ManagedAgentAcpMultiNodeTest {
 
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
-    private final List<PublicEvent> sharedEvents = new CopyOnWriteArrayList<>();
+    private final List<EventRecord> sharedEvents = new CopyOnWriteArrayList<>();
     private final AtomicReference<String> turn2Status = new AtomicReference<>("running");
     private ManagedAgentService sharedSessions;
     private ManagedActionService sharedActions;
@@ -92,7 +95,7 @@ class ManagedAgentAcpMultiNodeTest {
         when(sharedSessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
                 isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", "."))))
                 .thenReturn(new CommandAdmission(SESSION, null, "active", false));
-        when(sharedSessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
+        when(sharedSessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
                 .thenAnswer(invocation -> {
                     long after = invocation.getArgument(3);
                     var data = sharedEvents.stream().filter(event -> event.sequence() > after).toList();
@@ -133,7 +136,7 @@ class ManagedAgentAcpMultiNodeTest {
             return new CommandAdmission(SESSION, TURN_1, "running", false);
         });
         when(sharedActions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION_1), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(ignored -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(ignored -> {
                     sharedEvents.add(event(3, TURN_1, "item.output_text.delta", "m-1",
                             Map.of("text", "Resumed on Node B"), false));
                     sharedEvents.add(event(4, TURN_1, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
@@ -174,12 +177,36 @@ class ManagedAgentAcpMultiNodeTest {
             post(portB, connection, SESSION, """
                     {"jsonrpc":"2.0","id":"%s","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
                     """.formatted(approvalRpcId), 202);
+            String beforeModeId;
             try (BufferedReader sessionB = stream(portB, connection, SESSION, lastId)) {
                 SseFrame after = nextEvent(sessionB);
                 assertThat(after.payload().at("/params/update/content/text").asText()).isEqualTo("Resumed on Node B");
                 SseFrame terminal = nextEvent(sessionB);
                 assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+                beforeModeId = terminal.id();
+
+                // Cross-replica SESSION-scoped RPC: POST session/set_mode on Node A delivers on Node B's Session SSE.
+                when(sharedSessions.queryWebShellSessionApproval(TENANT, ACTOR, SESSION)).thenReturn(
+                        new WebShellSessionApproval("default", 0L, List.of("default", "auto-edit", "yolo"),
+                                true, false, true, true, false, null));
+                when(sharedSessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
+                        eq("yolo"), eq(0L), isNull()))
+                        .thenReturn(new WebShellApprovalChangeResult(SESSION, "yolo", 1L, false, false, null));
+                post(portA, connection, SESSION, """
+                        {"jsonrpc":"2.0","id":4,"method":"session/set_mode",
+                         "params":{"sessionId":"%s","modeId":"yolo"}}
+                        """.formatted(SESSION), 202);
+                SseFrame modeReply = nextEvent(sessionB);
+                assertThat(modeReply.id()).isEqualTo("467");
+                assertThat(modeReply.payload().path("id").asInt()).isEqualTo(4);
+                assertThat(modeReply.payload().path("result").isObject()).isTrue();
+            }
+            // Failover Session SSE back to Node A with Last-Event-ID replays the SESSION-scoped reply monotonically.
+            try (BufferedReader sessionAResumed = stream(portA, connection, SESSION, beforeModeId)) {
+                SseFrame replayedMode = nextEvent(sessionAResumed);
+                assertThat(replayedMode.id()).isEqualTo("467");
+                assertThat(replayedMode.payload().path("id").asInt()).isEqualTo(4);
             }
 
             // 6. Cross-node DELETE /acp on Node B closes Node A's active Control SSE promptly!
@@ -197,12 +224,13 @@ class ManagedAgentAcpMultiNodeTest {
     void crossNodeSessionLoadAdoptsActiveTurnAndCancelsFromAnotherReplica() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sharedSessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
-        PublicItem history = new PublicItem("item-1", "item", SESSION, TURN_1, "message", "user", 1, "completed",
-                List.of(new PublicContentPart("part", "input_text", "Cross-node history", 1, 1)),
-                Map.of(), 1, 1, 1, 1);
-        when(sharedSessions.listPublicItems(TENANT, ACTOR, SESSION, null, 0, 50))
-                .thenReturn(new PublicItemList("list", List.of(history), false, null, 2));
+        when(sharedSessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
+        ItemRecord history = new ItemRecord(TENANT, SESSION, "item-1", TURN_1, "message", "user", "completed",
+                Map.of(), 1, 1, 1, 1, 1,
+                List.of(new ItemPartRecord("part", "input_text", "Cross-node history", 1, 1, 1, 1, 1)));
+        when(sharedSessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
+                .thenReturn(new MessageHandoffPage(List.of(history), Map.of(), false, null, 2L, 2L, 2L,
+                        null, UnprojectedTail.EMPTY));
         PublicTurn activeTurn = mock(PublicTurn.class);
         when(activeTurn.turnId()).thenReturn(TURN_2);
         when(activeTurn.status()).thenAnswer(ignored -> turn2Status.get());
@@ -376,10 +404,10 @@ class ManagedAgentAcpMultiNodeTest {
                 """.formatted(actionId, SESSION, turnId, callId));
     }
 
-    private static PublicEvent event(long sequence, String turn, String type, String item,
+    private static EventRecord event(long sequence, String turn, String type, String item,
             Map<String, Object> data, boolean terminal) {
-        return new PublicEvent(1, 1, sequence, "ev-" + sequence, SESSION, turn, item, null,
-                type, sequence, data, terminal);
+        return new EventRecord(TENANT, SESSION, sequence, "ev-" + sequence, turn, type, data, terminal,
+                null, sequence, 1, 1, item, null);
     }
 
     private HttpRequest.Builder request(int port, String connection, String session, String lastEventId) {

@@ -1,0 +1,899 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+type MessageEntry =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+/**
+ * Interactive-only strings for `ManagedLocalOpsCard` inside the fused
+ * `qwen serve --managed` Daemon Status dialog. Replaced with
+ * `managed-local-ops-messages.transcript-stub.ts` during `--mode transcript`
+ * builds so exported HTML transcripts stay lean.
+ */
+export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
+  'managedLocalOps.title': 'Local Managed runtime',
+  'managedLocalOps.subtitle':
+    'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
+  'managedLocalOps.subtitleMysql':
+    'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
+  'managedLocalOps.openDialogButton': 'Local service status',
+  'managedLocalOps.dialogDescription':
+    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
+  'managedLocalOps.refresh': 'Refresh',
+  'managedLocalOps.refreshing': 'Refreshing…',
+  'managedLocalOps.loading': 'Loading local Managed diagnostics…',
+  'managedLocalOps.loadFailed': 'Failed to load local Managed diagnostics',
+  'managedLocalOps.status.ok': 'Healthy',
+  'managedLocalOps.status.degraded': 'Degraded',
+  'managedLocalOps.status.error': 'Unhealthy',
+  'managedLocalOps.java.title': 'Java control plane',
+  'managedLocalOps.java.readiness': 'Readiness',
+  'managedLocalOps.java.status.up': 'Ready (UP)',
+  'managedLocalOps.java.status.down': 'Not ready (DOWN)',
+  'managedLocalOps.java.status.degraded': 'Degraded',
+  'managedLocalOps.java.status.unreachable': 'Unreachable',
+  'managedLocalOps.java.components': 'Actuator checks',
+  'managedLocalOps.java.latency': 'Probe latency',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} ms`,
+  'managedLocalOps.java.process': 'Process',
+  'managedLocalOps.harness.title': 'Hosted Harness',
+  'managedLocalOps.harness.status.ok': 'Accepting work',
+  'managedLocalOps.harness.status.draining': 'Draining',
+  'managedLocalOps.harness.status.degraded': 'Degraded',
+  'managedLocalOps.harness.status.unavailable': 'Unavailable',
+  'managedLocalOps.harness.state': 'State',
+  'managedLocalOps.harness.pollStatus': 'Poll status',
+  'managedLocalOps.harness.lastPoll': 'Last poll',
+  'managedLocalOps.harness.stale': 'Health file is stale',
+  'managedLocalOps.processAlive': (v) => `PID ${v?.['pid'] ?? ''} (alive)`,
+  'managedLocalOps.processExited': (v) => `PID ${v?.['pid'] ?? ''} (exited)`,
+  'managedLocalOps.processUnknown': (v) => `PID ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'Managed storage',
+  'managedLocalOps.storage.dataDir': 'Data directory',
+  'managedLocalOps.storage.totalSize': 'Total data size',
+  'managedLocalOps.storage.databaseBackend': 'Database',
+  'managedLocalOps.storage.databaseSize': 'H2 database',
+  'managedLocalOps.storage.logsSize': 'Log files',
+  'managedLocalOps.storage.diskFree': 'Disk available',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `${v?.['free'] ?? ''} free of ${v?.['total'] ?? ''} (${v?.['percent'] ?? 0}% used)`,
+  'managedLocalOps.storage.partial': 'Partial (bounded scan)',
+  'managedLocalOps.workers.title': 'Durable workers & lease takeover',
+  'managedLocalOps.workers.summary': 'Persisted workers',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `${v?.['alive'] ?? 0} alive / ${v?.['total'] ?? 0} total (${v?.['ready'] ?? 0} ready, ${v?.['stale'] ?? 0} stale, ${v?.['retired'] ?? 0} retired)`,
+  'managedLocalOps.workers.none': 'No persisted durable workers recorded yet.',
+  'managedLocalOps.workers.truncated':
+    'Scan bounded to the 256 newest worker records',
+  'managedLocalOps.workers.itemsTruncated':
+    'Showing the first 50 summarized workers',
+  'managedLocalOps.workers.aliveTag': 'alive',
+  'managedLocalOps.workers.staleTag': 'stale',
+  'managedLocalOps.takeover.phase': 'SQL writer lease',
+  'managedLocalOps.takeover.steady': (v) =>
+    `Steady (${v?.['seconds'] ?? 60}s lease window)`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `Takeover settling — ${v?.['remaining'] ?? 0}s remaining`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `Post-restart SQL writer lease takeover in progress: ~${v?.['remaining'] ?? 0}s remaining (${v?.['workers'] ?? 0} surviving durable workers adoptable).`,
+  'managedLocalOps.logs.title': 'Sanitized tail logs',
+  'managedLocalOps.logs.source.server': 'Java server log',
+  'managedLocalOps.logs.source.harness': 'Hosted Harness log',
+  'managedLocalOps.logs.load': 'Load logs',
+  'managedLocalOps.logs.reload': 'Refresh logs',
+  'managedLocalOps.logs.hide': 'Hide logs',
+  'managedLocalOps.logs.copy': 'Copy logs',
+  'managedLocalOps.logs.copied': 'Copied',
+  'managedLocalOps.logs.loading': 'Loading sanitized tail logs…',
+  'managedLocalOps.logs.empty': 'Log file is currently empty.',
+  'managedLocalOps.logs.unavailable': 'Unavailable',
+  'managedLocalOps.logs.loadFailed': 'Failed to load logs',
+  'managedLocalOps.logs.meta': (v) =>
+    `${v?.['lines'] ?? 0} lines · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': 'Truncated to bounded tail',
+  'managedLocalOps.logs.redacted': (v) => `${v?.['count'] ?? 0} lines redacted`,
+  'managedLocalOps.none': 'None',
+  'managedLocalOps.issue.inspect': 'Inspect Managed runtime',
+  'managedLocalOps.runtime.title': 'Runtime & config',
+  'managedLocalOps.runtime.totalRss': 'Managed stack RSS',
+  'managedLocalOps.runtime.approvalMode': 'Approval mode',
+  'managedLocalOps.runtime.models': 'Models',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `${v?.['count'] ?? 0} configured`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · default ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java runtime',
+  'managedLocalOps.runtime.javaSource.bundled': 'bundled',
+  'managedLocalOps.runtime.javaSource.system': 'system',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR',
+  'managedLocalOps.runtime.bridges': 'Local bridges',
+  'managedLocalOps.runtime.bridgeOn': 'on',
+  'managedLocalOps.runtime.bridgeOff': 'off',
+  'managedLocalOps.harness.suspension': 'Suspension / cold open',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `${v?.['clean'] ?? 0} suspended · ${v?.['coldOpens'] ?? 0} cold opens`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `${v?.['clean'] ?? 0} suspended · ${v?.['coldOpens'] ?? 0} cold opens (avg ${v?.['avgMs'] ?? 0} ms)`,
+  'managedLocalOps.harness.suspensionAlerts': 'Suspension alerts',
+  'managedLocalOps.storage.workspacesSize': 'Workspaces',
+  'managedLocalOps.storage.backupsSize': 'H2 backups',
+  'managedLocalOps.storage.runtimeSize': 'Runtime state',
+  'managedLocalOps.storage.lastBackup': 'Last H2 backup',
+  'managedLocalOps.storage.backupSummary': (v) => `${v?.['count'] ?? 0} saved`,
+  'managedLocalOps.workers.rss': 'Workers RSS',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (${v?.['sampled'] ?? 0} sampled)`,
+  'managedLocalOps.java.jvmHeap': 'JVM heap',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} threads · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} ms)`,
+  'managedLocalOps.java.dbPool': 'DB pool',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['idle'] ?? 0} idle / ${v?.['max'] ?? 0} max`,
+  'managedLocalOps.java.dbPoolAlerts': 'DB pool pressure',
+  'managedLocalOps.workload.title': 'Control plane workload',
+  'managedLocalOps.workload.sessions': 'Active sessions',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['placed'] ?? 0} on Harness`,
+  'managedLocalOps.workload.turns': 'Active turns',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['parked'] ?? 0} parked`,
+  'managedLocalOps.workload.pendingActions': 'Pending actions',
+  'managedLocalOps.workload.claimQueue': 'Claim queue',
+  'managedLocalOps.workload.claimQueueEmpty': '0 waiting',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `Recovery blocked: ${v?.['turns'] ?? 0} turn(s), ${v?.['heads'] ?? 0} session head(s)`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness claim queue delayed: ${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.unavailable':
+    'Control-plane workload SQL query failed (JVM & DB pool metrics still live)',
+  'managedLocalOps.pauseRefresh': 'Pause refresh',
+  'managedLocalOps.resumeRefresh': 'Resume refresh',
+  'managedLocalOps.copyDiagnostics': 'Copy diagnostics',
+  'managedLocalOps.copiedDiagnostics': 'Copied',
+  'managedLocalOps.issues.title': 'Issues',
+  'managedLocalOps.issues.severity.error': 'Error',
+  'managedLocalOps.issues.severity.warning': 'Warning',
+};
+export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'managedLocalOps.title': 'ローカル Managed ランタイム',
+  'managedLocalOps.subtitle':
+    'Java コントロールプレーン、Hosted Harness、H2 ストレージ、再起動時のリース引き継ぎ',
+  'managedLocalOps.subtitleMysql':
+    'Java コントロールプレーン、Hosted Harness、MySQL ストレージ、再起動時のリース引き継ぎ',
+  'managedLocalOps.openDialogButton': 'ローカルサービスの状態',
+  'managedLocalOps.dialogDescription':
+    'この Managed Local インスタンスの読み取り専用のステータス、ストレージ、永続ワーカー、およびマスキング済みログです。',
+  'managedLocalOps.refresh': '更新',
+  'managedLocalOps.refreshing': '更新中…',
+  'managedLocalOps.loading': 'ローカルの Managed 診断情報を読み込み中…',
+  'managedLocalOps.loadFailed':
+    'ローカルの Managed 診断情報の読み込みに失敗しました',
+  'managedLocalOps.status.ok': '正常',
+  'managedLocalOps.status.degraded': '機能低下',
+  'managedLocalOps.status.error': '異常',
+  'managedLocalOps.java.title': 'Java コントロールプレーン',
+  'managedLocalOps.java.readiness': '準備状況',
+  'managedLocalOps.java.status.up': '準備完了 (UP)',
+  'managedLocalOps.java.status.down': '準備未完了 (DOWN)',
+  'managedLocalOps.java.status.degraded': '機能低下',
+  'managedLocalOps.java.status.unreachable': '到達不可',
+  'managedLocalOps.java.components': 'アクチュエーターチェック',
+  'managedLocalOps.java.latency': 'プローブのレイテンシ',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} ミリ秒`,
+  'managedLocalOps.java.process': 'プロセス',
+  'managedLocalOps.harness.title': 'Hosted Harness ホスト',
+  'managedLocalOps.harness.status.ok': '作業を受け付け中',
+  'managedLocalOps.harness.status.draining': 'ドレイン中',
+  'managedLocalOps.harness.status.degraded': '機能低下',
+  'managedLocalOps.harness.status.unavailable': '利用不可',
+  'managedLocalOps.harness.state': '状態',
+  'managedLocalOps.harness.pollStatus': 'ポーリングステータス',
+  'managedLocalOps.harness.lastPoll': '最終ポーリング',
+  'managedLocalOps.harness.stale': 'ヘルスファイルが古くなっています',
+  'managedLocalOps.processAlive': (v) => `PID ${v?.['pid'] ?? ''} (稼働中)`,
+  'managedLocalOps.processExited': (v) => `PID ${v?.['pid'] ?? ''} (終了済み)`,
+  'managedLocalOps.processUnknown': (v) => `プロセス ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'マネージドストレージ',
+  'managedLocalOps.storage.dataDir': 'データディレクトリ',
+  'managedLocalOps.storage.totalSize': '合計データサイズ',
+  'managedLocalOps.storage.databaseBackend': 'データベース',
+  'managedLocalOps.storage.databaseSize': 'H2 データベース',
+  'managedLocalOps.storage.logsSize': 'ログファイル',
+  'managedLocalOps.storage.diskFree': 'ディスク空き容量',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `${v?.['free'] ?? ''} 空き / 全 ${v?.['total'] ?? ''} (${v?.['percent'] ?? 0}% 使用)`,
+  'managedLocalOps.storage.partial': '部分的 (範囲限定スキャン)',
+  'managedLocalOps.workers.title': '永続ワーカーとリースの引き継ぎ',
+  'managedLocalOps.workers.summary': '永続化されたワーカー',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `${v?.['alive'] ?? 0} 稼働中 / ${v?.['total'] ?? 0} 合計(${v?.['ready'] ?? 0} 件準備完了、${v?.['stale'] ?? 0} 古い, ${v?.['retired'] ?? 0} 終了)`,
+  'managedLocalOps.workers.none':
+    '永続化されたデュアラブルワーカーはまだ記録されていません。',
+  'managedLocalOps.workers.truncated':
+    'スキャンは最新の 256 件のワーカーレコードに限定されています',
+  'managedLocalOps.workers.itemsTruncated':
+    '要約されたワーカーの先頭 50 件を表示中',
+  'managedLocalOps.workers.aliveTag': '稼働中',
+  'managedLocalOps.workers.staleTag': '古い',
+  'managedLocalOps.takeover.phase': 'SQL ライターリース',
+  'managedLocalOps.takeover.steady': (v) =>
+    `安定 (${v?.['seconds'] ?? 60}秒のリース期間)`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `引き継ぎを処理中 — ${v?.['remaining'] ?? 0}秒残り`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `再起動後の SQL ライターリース引き継ぎ中: ~${v?.['remaining'] ?? 0}秒残り (${v?.['workers'] ?? 0} 存続中の永続ワーカーを引き継ぎ可能)。`,
+  'managedLocalOps.logs.title': 'サニタイズされた末尾ログ',
+  'managedLocalOps.logs.source.server': 'Java サーバーログ',
+  'managedLocalOps.logs.source.harness': 'Hosted Harness ログ',
+  'managedLocalOps.logs.load': 'ログを読み込む',
+  'managedLocalOps.logs.reload': 'ログを更新',
+  'managedLocalOps.logs.hide': 'ログを非表示',
+  'managedLocalOps.logs.copy': 'ログをコピー',
+  'managedLocalOps.logs.copied': 'コピーしました',
+  'managedLocalOps.logs.loading': 'サニタイズ済みの末尾ログを読み込み中…',
+  'managedLocalOps.logs.empty': 'ログファイルは現在空です。',
+  'managedLocalOps.logs.unavailable': '利用不可',
+  'managedLocalOps.logs.loadFailed': 'ログの読み込みに失敗しました',
+  'managedLocalOps.logs.meta': (v) =>
+    `${v?.['lines'] ?? 0} 行 · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': '末尾の上限サイズに切り詰めました',
+  'managedLocalOps.logs.redacted': (v) =>
+    `${v?.['count'] ?? 0} 行をマスキング済み`,
+  'managedLocalOps.none': 'なし',
+  'managedLocalOps.issue.inspect': 'マネージドランタイムを検査',
+  'managedLocalOps.runtime.title': 'ランタイムと設定',
+  'managedLocalOps.runtime.totalRss': 'マネージドスタック RSS',
+  'managedLocalOps.runtime.approvalMode': '承認モード',
+  'managedLocalOps.runtime.models': 'モデル',
+  'managedLocalOps.runtime.modelsValue': (v) => `${v?.['count'] ?? 0} 設定済み`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · デフォルト ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java ランタイム',
+  'managedLocalOps.runtime.javaSource.bundled': '同梱',
+  'managedLocalOps.runtime.javaSource.system': 'システム',
+  'managedLocalOps.runtime.serverBuild': 'サーバー JAR',
+  'managedLocalOps.runtime.bridges': 'ローカルブリッジ',
+  'managedLocalOps.runtime.bridgeOn': 'オン',
+  'managedLocalOps.runtime.bridgeOff': 'オフ',
+  'managedLocalOps.harness.suspension': '中断 / コールドオープン',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `${v?.['clean'] ?? 0} 一時停止 · ${v?.['coldOpens'] ?? 0} コールドオープン`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `${v?.['clean'] ?? 0} 一時停止 · ${v?.['coldOpens'] ?? 0} コールドオープン (平均 ${v?.['avgMs'] ?? 0} ms)`,
+  'managedLocalOps.harness.suspensionAlerts': '中断アラート',
+  'managedLocalOps.storage.workspacesSize': 'ワークスペース',
+  'managedLocalOps.storage.backupsSize': 'H2 バックアップ',
+  'managedLocalOps.storage.runtimeSize': 'ランタイムの状態',
+  'managedLocalOps.storage.lastBackup': '前回の H2 バックアップ',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `${v?.['count'] ?? 0} 保存済み`,
+  'managedLocalOps.workers.rss': 'ワーカー RSS',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (${v?.['sampled'] ?? 0} サンプリング済み)`,
+  'managedLocalOps.java.jvmHeap': 'JVM ヒープ',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} スレッド · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} ms)`,
+  'managedLocalOps.java.dbPool': 'DB プール',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `${v?.['active'] ?? 0} アクティブ · ${v?.['idle'] ?? 0} アイドル / ${v?.['max'] ?? 0} 最大`,
+  'managedLocalOps.java.dbPoolAlerts': 'DB プールの負荷',
+  'managedLocalOps.workload.title': 'コントロールプレーンのワークロード',
+  'managedLocalOps.workload.sessions': 'アクティブなセッション',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `${v?.['active'] ?? 0} アクティブ · ${v?.['placed'] ?? 0} 件 (Harness)`,
+  'managedLocalOps.workload.turns': 'アクティブなターン',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `${v?.['active'] ?? 0} アクティブ · ${v?.['parked'] ?? 0} 休止中`,
+  'managedLocalOps.workload.pendingActions': '保留中のアクション',
+  'managedLocalOps.workload.claimQueue': 'キューを引き受ける',
+  'managedLocalOps.workload.claimQueueEmpty': '0 件待機中',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 待機中 (最古 ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `復旧がブロックされました: ${v?.['turns'] ?? 0} ターン、 ${v?.['heads'] ?? 0} セッションヘッド`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `ハーネスの取得キューが遅延: ${v?.['count'] ?? 0} 待機中 (最古 ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.unavailable':
+    'コントロールプレーンのワークロードの SQL クエリに失敗しました（JVM と DB プールのメトリクスは引き続き取得中）',
+  'managedLocalOps.pauseRefresh': '更新を一時停止',
+  'managedLocalOps.resumeRefresh': '更新を再開',
+  'managedLocalOps.copyDiagnostics': '診断情報をコピー',
+  'managedLocalOps.copiedDiagnostics': 'コピーしました',
+  'managedLocalOps.issues.title': '問題',
+  'managedLocalOps.issues.severity.error': 'エラー',
+  'managedLocalOps.issues.severity.warning': '警告',
+};
+
+export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'managedLocalOps.title': '本地 Managed 运行态运维',
+  'managedLocalOps.subtitle':
+    'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
+  'managedLocalOps.subtitleMysql':
+    'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
+  'managedLocalOps.openDialogButton': '本地服务状态',
+  'managedLocalOps.dialogDescription':
+    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
+  'managedLocalOps.refresh': '刷新',
+  'managedLocalOps.refreshing': '刷新中…',
+  'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
+  'managedLocalOps.loadFailed': '加载本地 Managed 诊断信息失败',
+  'managedLocalOps.status.ok': '健康',
+  'managedLocalOps.status.degraded': '降级',
+  'managedLocalOps.status.error': '异常',
+  'managedLocalOps.java.title': 'Java 控制面',
+  'managedLocalOps.java.readiness': '就绪状态',
+  'managedLocalOps.java.status.up': '就绪（UP）',
+  'managedLocalOps.java.status.down': '未就绪（DOWN）',
+  'managedLocalOps.java.status.degraded': '降级',
+  'managedLocalOps.java.status.unreachable': '不可达',
+  'managedLocalOps.java.components': 'Actuator 探针',
+  'managedLocalOps.java.latency': '探测耗时',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} 毫秒`,
+  'managedLocalOps.java.process': '进程',
+  'managedLocalOps.harness.title': 'Hosted Harness',
+  'managedLocalOps.harness.status.ok': '正常接单',
+  'managedLocalOps.harness.status.draining': '排空中',
+  'managedLocalOps.harness.status.degraded': '降级',
+  'managedLocalOps.harness.status.unavailable': '不可用',
+  'managedLocalOps.harness.state': '运行态',
+  'managedLocalOps.harness.pollStatus': '轮询状态',
+  'managedLocalOps.harness.lastPoll': '最近轮询',
+  'managedLocalOps.harness.stale': '健康文件已过期',
+  'managedLocalOps.processAlive': (v) => `进程 ${v?.['pid'] ?? ''}（存活）`,
+  'managedLocalOps.processExited': (v) => `进程 ${v?.['pid'] ?? ''}（已退出）`,
+  'managedLocalOps.processUnknown': (v) => `进程 ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'Managed 数据与存储',
+  'managedLocalOps.storage.dataDir': '数据目录',
+  'managedLocalOps.storage.totalSize': '数据目录总计',
+  'managedLocalOps.storage.databaseBackend': '数据库',
+  'managedLocalOps.storage.databaseSize': 'H2 数据库',
+  'managedLocalOps.storage.logsSize': '日志文件',
+  'managedLocalOps.storage.diskFree': '磁盘余量',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `可用 ${v?.['free'] ?? ''} / 共 ${v?.['total'] ?? ''}（已用 ${v?.['percent'] ?? 0}%）`,
+  'managedLocalOps.storage.partial': '部分统计（有界扫描）',
+  'managedLocalOps.workers.title': '持久化 Worker 与租约接管',
+  'managedLocalOps.workers.summary': '持久化 Worker',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `存活 ${v?.['alive'] ?? 0} / 总计 ${v?.['total'] ?? 0}（就绪 ${v?.['ready'] ?? 0}、陈旧 ${v?.['stale'] ?? 0}、已退役 ${v?.['retired'] ?? 0}）`,
+  'managedLocalOps.workers.none': '尚无持久化 Runtime Worker 记录。',
+  'managedLocalOps.workers.truncated': '仅扫描最新 256 条 Worker 记录',
+  'managedLocalOps.workers.itemsTruncated': '仅展示前 50 条 Worker 摘要',
+  'managedLocalOps.workers.aliveTag': '存活',
+  'managedLocalOps.workers.staleTag': '陈旧',
+  'managedLocalOps.takeover.phase': 'SQL Writer 租约',
+  'managedLocalOps.takeover.steady': (v) =>
+    `稳态（租约窗口 ${v?.['seconds'] ?? 60} 秒）`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `接管收敛中 — 剩余 ${v?.['remaining'] ?? 0} 秒`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `重启后 SQL writer 租约接管中：预计剩余 ${v?.['remaining'] ?? 0} 秒（可接管存活持久化 Worker ${v?.['workers'] ?? 0} 个）。`,
+  'managedLocalOps.logs.title': '脱敏尾部日志',
+  'managedLocalOps.logs.source.server': 'Java 控制面日志',
+  'managedLocalOps.logs.source.harness': 'Hosted Harness 日志',
+  'managedLocalOps.logs.load': '查看日志',
+  'managedLocalOps.logs.reload': '刷新日志',
+  'managedLocalOps.logs.hide': '收起日志',
+  'managedLocalOps.logs.copy': '复制日志',
+  'managedLocalOps.logs.copied': '已复制',
+  'managedLocalOps.logs.loading': '正在拉取脱敏尾部日志…',
+  'managedLocalOps.logs.empty': '当前日志文件为空。',
+  'managedLocalOps.logs.unavailable': '不可用',
+  'managedLocalOps.logs.loadFailed': '拉取日志失败',
+  'managedLocalOps.logs.meta': (v) =>
+    `共 ${v?.['lines'] ?? 0} 行 · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': '已按有界尾部截断',
+  'managedLocalOps.logs.redacted': (v) => `已脱敏 ${v?.['count'] ?? 0} 行`,
+  'managedLocalOps.none': '无',
+  'managedLocalOps.issue.inspect': '查看 Managed 运行态',
+  'managedLocalOps.runtime.title': '运行配置与资源',
+  'managedLocalOps.runtime.totalRss': 'Managed 栈总内存 (RSS)',
+  'managedLocalOps.runtime.approvalMode': '审批模式',
+  'managedLocalOps.runtime.models': '模型目录',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `已配置 ${v?.['count'] ?? 0} 个`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} 个 · 默认 ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java 运行时',
+  'managedLocalOps.runtime.javaSource.bundled': '内置',
+  'managedLocalOps.runtime.javaSource.system': '系统',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR 构建',
+  'managedLocalOps.runtime.bridges': '本地桥接',
+  'managedLocalOps.runtime.bridgeOn': '已启用',
+  'managedLocalOps.runtime.bridgeOff': '未启用',
+  'managedLocalOps.harness.suspension': '挂起与冷启动',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `挂起 ${v?.['clean'] ?? 0} 次 · 冷开 ${v?.['coldOpens'] ?? 0} 次`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `挂起 ${v?.['clean'] ?? 0} 次 · 冷开 ${v?.['coldOpens'] ?? 0} 次（均 ${v?.['avgMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.harness.suspensionAlerts': '挂起异常计数',
+  'managedLocalOps.storage.workspacesSize': '工作区数据',
+  'managedLocalOps.storage.backupsSize': 'H2 备份',
+  'managedLocalOps.storage.runtimeSize': 'Runtime 状态',
+  'managedLocalOps.storage.lastBackup': '最近 H2 备份',
+  'managedLocalOps.storage.backupSummary': (v) => `共 ${v?.['count'] ?? 0} 份`,
+  'managedLocalOps.workers.rss': 'Worker 总内存',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''}（已采样 ${v?.['sampled'] ?? 0} 个）`,
+  'managedLocalOps.java.jvmHeap': 'JVM 堆内存',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} 线程 · GC ${v?.['gcCount'] ?? 0} 次（${v?.['gcTimeMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.java.dbPool': '数据库连接池',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 空闲 ${v?.['idle'] ?? 0} / 上限 ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': '连接池压力',
+  'managedLocalOps.workload.title': '控制面业务负载',
+  'managedLocalOps.workload.sessions': '活跃会话',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 已挂 Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': '活跃轮次',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 审批挂起 ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': '待处理审批',
+  'managedLocalOps.workload.claimQueue': '认领队列',
+  'managedLocalOps.workload.claimQueueEmpty': '0 个等待',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `恢复阻塞：${v?.['turns'] ?? 0} 个轮次、${v?.['heads'] ?? 0} 个会话头`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness 认领队列积压：${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.unavailable':
+    '控制面业务负载查询失败（JVM 与数据库连接池指标仍可用）',
+  'managedLocalOps.pauseRefresh': '暂停刷新',
+  'managedLocalOps.resumeRefresh': '恢复刷新',
+  'managedLocalOps.copyDiagnostics': '复制诊断信息',
+  'managedLocalOps.copiedDiagnostics': '已复制',
+  'managedLocalOps.issues.title': '异常与警告',
+  'managedLocalOps.issues.severity.error': '错误',
+  'managedLocalOps.issues.severity.warning': '警告',
+};
+
+export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'managedLocalOps.title': '本機 Managed 執行態維運',
+  'managedLocalOps.subtitle':
+    'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
+  'managedLocalOps.subtitleMysql':
+    'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
+  'managedLocalOps.openDialogButton': '本機服務狀態',
+  'managedLocalOps.dialogDescription':
+    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
+  'managedLocalOps.refresh': '重新整理',
+  'managedLocalOps.refreshing': '重新整理中…',
+  'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
+  'managedLocalOps.loadFailed': '載入本機 Managed 診斷資訊失敗',
+  'managedLocalOps.status.ok': '健康',
+  'managedLocalOps.status.degraded': '降級',
+  'managedLocalOps.status.error': '異常',
+  'managedLocalOps.java.title': 'Java 控制面',
+  'managedLocalOps.java.readiness': '就緒狀態',
+  'managedLocalOps.java.status.up': '就緒（UP）',
+  'managedLocalOps.java.status.down': '未就緒（DOWN）',
+  'managedLocalOps.java.status.degraded': '降級',
+  'managedLocalOps.java.status.unreachable': '無法連線',
+  'managedLocalOps.java.components': 'Actuator 檢查',
+  'managedLocalOps.java.latency': '探測耗時',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} 毫秒`,
+  'managedLocalOps.java.process': '處理程序',
+  'managedLocalOps.harness.title': 'Hosted Harness 元件',
+  'managedLocalOps.harness.status.ok': '正常承接工作',
+  'managedLocalOps.harness.status.draining': '排空中',
+  'managedLocalOps.harness.status.degraded': '降級',
+  'managedLocalOps.harness.status.unavailable': '不可用',
+  'managedLocalOps.harness.state': '執行狀態',
+  'managedLocalOps.harness.pollStatus': '輪詢狀態',
+  'managedLocalOps.harness.lastPoll': '最近輪詢',
+  'managedLocalOps.harness.stale': '健康檔案已過期',
+  'managedLocalOps.processAlive': (v) => `處理程序 ${v?.['pid'] ?? ''}（存活）`,
+  'managedLocalOps.processExited': (v) =>
+    `處理程序 ${v?.['pid'] ?? ''}（已結束）`,
+  'managedLocalOps.processUnknown': (v) => `處理程序 ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'Managed 資料與儲存',
+  'managedLocalOps.storage.dataDir': '資料目錄',
+  'managedLocalOps.storage.totalSize': '資料目錄總計',
+  'managedLocalOps.storage.databaseBackend': '資料庫',
+  'managedLocalOps.storage.databaseSize': 'H2 資料庫',
+  'managedLocalOps.storage.logsSize': '日誌檔案',
+  'managedLocalOps.storage.diskFree': '磁碟可用空間',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `可用 ${v?.['free'] ?? ''} / 共 ${v?.['total'] ?? ''}（已用 ${v?.['percent'] ?? 0}%）`,
+  'managedLocalOps.storage.partial': '部分統計（有界掃描）',
+  'managedLocalOps.workers.title': '持久化 Worker 與租約接管',
+  'managedLocalOps.workers.summary': '持久化 Worker',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `存活 ${v?.['alive'] ?? 0} / 總計 ${v?.['total'] ?? 0}（就緒 ${v?.['ready'] ?? 0}、陳舊 ${v?.['stale'] ?? 0}、已退役 ${v?.['retired'] ?? 0}）`,
+  'managedLocalOps.workers.none': '尚無持久化 Runtime Worker 紀錄。',
+  'managedLocalOps.workers.truncated': '僅掃描最新 256 筆 Worker 紀錄',
+  'managedLocalOps.workers.itemsTruncated': '僅顯示前 50 筆 Worker 摘要',
+  'managedLocalOps.workers.aliveTag': '存活',
+  'managedLocalOps.workers.staleTag': '陳舊',
+  'managedLocalOps.takeover.phase': 'SQL Writer 租約',
+  'managedLocalOps.takeover.steady': (v) =>
+    `穩態（租約視窗 ${v?.['seconds'] ?? 60} 秒）`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `接管收斂中 — 剩餘 ${v?.['remaining'] ?? 0} 秒`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `重啟後 SQL writer 租約接管中：預計剩餘 ${v?.['remaining'] ?? 0} 秒（可接管存活持久化 Worker ${v?.['workers'] ?? 0} 個）。`,
+  'managedLocalOps.logs.title': '遮蔽憑證尾部日誌',
+  'managedLocalOps.logs.source.server': 'Java 控制面日誌',
+  'managedLocalOps.logs.source.harness': 'Hosted Harness 日誌',
+  'managedLocalOps.logs.load': '檢視日誌',
+  'managedLocalOps.logs.reload': '重新整理日誌',
+  'managedLocalOps.logs.hide': '收合日誌',
+  'managedLocalOps.logs.copy': '複製日誌',
+  'managedLocalOps.logs.copied': '已複製',
+  'managedLocalOps.logs.loading': '正在載入已遮蔽尾部日誌…',
+  'managedLocalOps.logs.empty': '目前日誌檔案為空。',
+  'managedLocalOps.logs.unavailable': '不可用',
+  'managedLocalOps.logs.loadFailed': '載入日誌失敗',
+  'managedLocalOps.logs.meta': (v) =>
+    `共 ${v?.['lines'] ?? 0} 行 · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': '已依有界尾部截斷',
+  'managedLocalOps.logs.redacted': (v) => `已遮蔽 ${v?.['count'] ?? 0} 行`,
+  'managedLocalOps.none': '無',
+  'managedLocalOps.issue.inspect': '檢視 Managed 執行態',
+  'managedLocalOps.runtime.title': '執行配置與資源',
+  'managedLocalOps.runtime.totalRss': 'Managed 堆疊總記憶體 (RSS)',
+  'managedLocalOps.runtime.approvalMode': '審批模式',
+  'managedLocalOps.runtime.models': '模型目錄',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `已配置 ${v?.['count'] ?? 0} 個`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} 個 · 預設 ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java 執行環境',
+  'managedLocalOps.runtime.javaSource.bundled': '內建',
+  'managedLocalOps.runtime.javaSource.system': '系統',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR 建置',
+  'managedLocalOps.runtime.bridges': '本機橋接',
+  'managedLocalOps.runtime.bridgeOn': '已啟用',
+  'managedLocalOps.runtime.bridgeOff': '未啟用',
+  'managedLocalOps.harness.suspension': '掛起與冷啟動',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `掛起 ${v?.['clean'] ?? 0} 次 · 冷開 ${v?.['coldOpens'] ?? 0} 次`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `掛起 ${v?.['clean'] ?? 0} 次 · 冷開 ${v?.['coldOpens'] ?? 0} 次（均 ${v?.['avgMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.harness.suspensionAlerts': '掛起異常計數',
+  'managedLocalOps.storage.workspacesSize': '工作區資料',
+  'managedLocalOps.storage.backupsSize': 'H2 備份',
+  'managedLocalOps.storage.runtimeSize': 'Runtime 狀態',
+  'managedLocalOps.storage.lastBackup': '最近 H2 備份',
+  'managedLocalOps.storage.backupSummary': (v) => `共 ${v?.['count'] ?? 0} 份`,
+  'managedLocalOps.workers.rss': 'Worker 總記憶體',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''}（已取樣 ${v?.['sampled'] ?? 0} 個）`,
+  'managedLocalOps.java.jvmHeap': 'JVM 堆積記憶體',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} 執行緒 · GC ${v?.['gcCount'] ?? 0} 次（${v?.['gcTimeMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.java.dbPool': '資料庫連線池',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `使用中 ${v?.['active'] ?? 0} · 閒置 ${v?.['idle'] ?? 0} / 上限 ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': '連線池壓力',
+  'managedLocalOps.workload.title': '控制面業務負載',
+  'managedLocalOps.workload.sessions': '活躍工作階段',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `活躍 ${v?.['active'] ?? 0} · 已掛 Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': '活躍輪次',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `活躍 ${v?.['active'] ?? 0} · 審批掛起 ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': '待處理審批',
+  'managedLocalOps.workload.claimQueue': '認領佇列',
+  'managedLocalOps.workload.claimQueueEmpty': '0 個等待',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `復原阻塞：${v?.['turns'] ?? 0} 個輪次、${v?.['heads'] ?? 0} 個工作階段頭`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness 認領佇列積壓：${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.unavailable':
+    '控制面業務負載查詢失敗（JVM 與資料庫連線池指標仍可用）',
+  'managedLocalOps.pauseRefresh': '暫停重新整理',
+  'managedLocalOps.resumeRefresh': '恢復重新整理',
+  'managedLocalOps.copyDiagnostics': '複製診斷資訊',
+  'managedLocalOps.copiedDiagnostics': '已複製',
+  'managedLocalOps.issues.title': '異常與警告',
+  'managedLocalOps.issues.severity.error': '錯誤',
+  'managedLocalOps.issues.severity.warning': '警告',
+};
+
+export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
+  'managedLocalOps.title': 'Локальная среда Managed',
+  'managedLocalOps.subtitle':
+    'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
+  'managedLocalOps.subtitleMysql':
+    'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
+  'managedLocalOps.openDialogButton': 'Состояние локальной службы',
+  'managedLocalOps.dialogDescription':
+    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
+  'managedLocalOps.refresh': 'Обновить',
+  'managedLocalOps.refreshing': 'Обновление…',
+  'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
+  'managedLocalOps.loadFailed':
+    'Не удалось загрузить локальную диагностику Managed',
+  'managedLocalOps.status.ok': 'Исправно',
+  'managedLocalOps.status.degraded': 'Деградация',
+  'managedLocalOps.status.error': 'Неисправно',
+  'managedLocalOps.java.title': 'Контрольная плоскость Java',
+  'managedLocalOps.java.readiness': 'Готовность',
+  'managedLocalOps.java.status.up': 'Готово (UP)',
+  'managedLocalOps.java.status.down': 'Не готово (DOWN)',
+  'managedLocalOps.java.status.degraded': 'Деградация',
+  'managedLocalOps.java.status.unreachable': 'Недоступно',
+  'managedLocalOps.java.components': 'Проверки Actuator',
+  'managedLocalOps.java.latency': 'Задержка проверки',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} мс`,
+  'managedLocalOps.java.process': 'Процесс',
+  'managedLocalOps.harness.title': 'Узел Hosted Harness',
+  'managedLocalOps.harness.status.ok': 'Принимает задачи',
+  'managedLocalOps.harness.status.draining': 'Завершение работы',
+  'managedLocalOps.harness.status.degraded': 'Деградация',
+  'managedLocalOps.harness.status.unavailable': 'Недоступно',
+  'managedLocalOps.harness.state': 'Состояние',
+  'managedLocalOps.harness.pollStatus': 'Статус опроса',
+  'managedLocalOps.harness.lastPoll': 'Последний опрос',
+  'managedLocalOps.harness.stale': 'Файл состояния устарел',
+  'managedLocalOps.processAlive': (v) => `PID ${v?.['pid'] ?? ''} (активен)`,
+  'managedLocalOps.processExited': (v) => `PID ${v?.['pid'] ?? ''} (завершён)`,
+  'managedLocalOps.processUnknown': (v) => `Процесс ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'Локальное хранилище Managed',
+  'managedLocalOps.storage.dataDir': 'Каталог данных',
+  'managedLocalOps.storage.totalSize': 'Общий объём данных',
+  'managedLocalOps.storage.databaseBackend': 'База данных',
+  'managedLocalOps.storage.databaseSize': 'База данных H2',
+  'managedLocalOps.storage.logsSize': 'Файлы журналов',
+  'managedLocalOps.storage.diskFree': 'Свободно на диске',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `Свободно ${v?.['free'] ?? ''} из ${v?.['total'] ?? ''} (занято ${v?.['percent'] ?? 0}%)`,
+  'managedLocalOps.storage.partial': 'Частично (ограниченный обход)',
+  'managedLocalOps.workers.title': 'Постоянные воркеры и аренда',
+  'managedLocalOps.workers.summary': 'Постоянные воркеры',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `${v?.['alive'] ?? 0} активных / ${v?.['total'] ?? 0} всего (${v?.['ready'] ?? 0} готово, ${v?.['stale'] ?? 0} устарело, ${v?.['retired'] ?? 0} выведено)`,
+  'managedLocalOps.workers.none': 'Постоянные воркеры ещё не зарегистрированы.',
+  'managedLocalOps.workers.truncated':
+    'Обход ограничен 256 самыми новыми записями воркеров',
+  'managedLocalOps.workers.itemsTruncated':
+    'Показаны первые 50 сводок по воркерам',
+  'managedLocalOps.workers.aliveTag': 'активен',
+  'managedLocalOps.workers.staleTag': 'устарел',
+  'managedLocalOps.takeover.phase': 'Аренда SQL-записи',
+  'managedLocalOps.takeover.steady': (v) =>
+    `Стабильно (окно аренды ${v?.['seconds'] ?? 60} с)`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `Перехват аренды — осталось ${v?.['remaining'] ?? 0} с`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `После перезапуска идёт перехват аренды SQL-записи: осталось ~${v?.['remaining'] ?? 0} с (активных воркеров для подхвата: ${v?.['workers'] ?? 0}).`,
+  'managedLocalOps.logs.title': 'Очищенные хвосты журналов',
+  'managedLocalOps.logs.source.server': 'Журнал Java-сервера',
+  'managedLocalOps.logs.source.harness': 'Журнал Hosted Harness',
+  'managedLocalOps.logs.load': 'Загрузить журнал',
+  'managedLocalOps.logs.reload': 'Обновить журнал',
+  'managedLocalOps.logs.hide': 'Скрыть журнал',
+  'managedLocalOps.logs.copy': 'Копировать журнал',
+  'managedLocalOps.logs.copied': 'Скопировано',
+  'managedLocalOps.logs.loading': 'Загрузка очищенного хвоста журнала…',
+  'managedLocalOps.logs.empty': 'Файл журнала сейчас пуст.',
+  'managedLocalOps.logs.unavailable': 'Недоступно',
+  'managedLocalOps.logs.loadFailed': 'Не удалось загрузить журнал',
+  'managedLocalOps.logs.meta': (v) =>
+    `${v?.['lines'] ?? 0} строк · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': 'Обрезано до ограниченного хвоста',
+  'managedLocalOps.logs.redacted': (v) =>
+    `Скрыто секретов в ${v?.['count'] ?? 0} строках`,
+  'managedLocalOps.none': 'Нет',
+  'managedLocalOps.issue.inspect': 'Проверить Managed',
+  'managedLocalOps.runtime.title': 'Конфигурация и ресурсы',
+  'managedLocalOps.runtime.totalRss': 'Память стека Managed (RSS)',
+  'managedLocalOps.runtime.approvalMode': 'Режим подтверждения',
+  'managedLocalOps.runtime.models': 'Модели',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `Настроено: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · по умолчанию ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Среда Java',
+  'managedLocalOps.runtime.javaSource.bundled': 'встроенная',
+  'managedLocalOps.runtime.javaSource.system': 'системная',
+  'managedLocalOps.runtime.serverBuild': 'Сборка Server JAR',
+  'managedLocalOps.runtime.bridges': 'Локальные мосты',
+  'managedLocalOps.runtime.bridgeOn': 'вкл',
+  'managedLocalOps.runtime.bridgeOff': 'выкл',
+  'managedLocalOps.harness.suspension': 'Приостановка и запуск',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `Приостановлено: ${v?.['clean'] ?? 0} · холодных запусков: ${v?.['coldOpens'] ?? 0}`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `Приостановлено: ${v?.['clean'] ?? 0} · холодных запусков: ${v?.['coldOpens'] ?? 0} (ср. ${v?.['avgMs'] ?? 0} мс)`,
+  'managedLocalOps.harness.suspensionAlerts': 'Сбои приостановки',
+  'managedLocalOps.storage.workspacesSize': 'Рабочие области',
+  'managedLocalOps.storage.backupsSize': 'Резервные копии H2',
+  'managedLocalOps.storage.runtimeSize': 'Состояние runtime',
+  'managedLocalOps.storage.lastBackup': 'Последняя копия H2',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `Сохранено: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.workers.rss': 'Память воркеров',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (измерено: ${v?.['sampled'] ?? 0})`,
+  'managedLocalOps.java.jvmHeap': 'Куча JVM',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `потоков: ${v?.['threads'] ?? 0} · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} мс)`,
+  'managedLocalOps.java.dbPool': 'Пул БД',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `акт.: ${v?.['active'] ?? 0} · своб.: ${v?.['idle'] ?? 0} / макс. ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': 'Нагрузка пула БД',
+  'managedLocalOps.workload.title': 'Нагрузка контрольной плоскости',
+  'managedLocalOps.workload.sessions': 'Активные сессии',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `активных: ${v?.['active'] ?? 0} · в Harness: ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': 'Активные ходы',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `активных: ${v?.['active'] ?? 0} · ожидают: ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': 'Ожидающие действия',
+  'managedLocalOps.workload.claimQueue': 'Очередь захвата',
+  'managedLocalOps.workload.claimQueueEmpty': '0 в очереди',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `в очереди: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `Блокировка восстановления: ходов ${v?.['turns'] ?? 0}, голов сессий ${v?.['heads'] ?? 0}`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Задержка очереди захвата Harness: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
+  'managedLocalOps.workload.unavailable':
+    'Ошибка SQL-запроса нагрузки контрольной плоскости (метрики JVM и пула БД доступны)',
+  'managedLocalOps.pauseRefresh': 'Приостановить обновление',
+  'managedLocalOps.resumeRefresh': 'Возобновить обновление',
+  'managedLocalOps.copyDiagnostics': 'Скопировать диагностику',
+  'managedLocalOps.copiedDiagnostics': 'Скопировано',
+  'managedLocalOps.issues.title': 'Проблемы',
+  'managedLocalOps.issues.severity.error': 'Ошибка',
+  'managedLocalOps.issues.severity.warning': 'Предупреждение',
+};
+
+export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'managedLocalOps.title': 'تشغيل Managed المحلي',
+  'managedLocalOps.subtitle':
+    'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.subtitleMysql':
+    'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
+  'managedLocalOps.dialogDescription':
+    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
+  'managedLocalOps.refresh': 'تحديث',
+  'managedLocalOps.refreshing': 'جارٍ التحديث…',
+  'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',
+  'managedLocalOps.loadFailed': 'تعذر تحميل تشخيصات Managed المحلية',
+  'managedLocalOps.status.ok': 'سليم',
+  'managedLocalOps.status.degraded': 'متدهور',
+  'managedLocalOps.status.error': 'غير سليم',
+  'managedLocalOps.java.title': 'مستوى تحكم Java',
+  'managedLocalOps.java.readiness': 'الجاهزية',
+  'managedLocalOps.java.status.up': 'جاهز (UP)',
+  'managedLocalOps.java.status.down': 'غير جاهز (DOWN)',
+  'managedLocalOps.java.status.degraded': 'متدهور',
+  'managedLocalOps.java.status.unreachable': 'تعذر الوصول',
+  'managedLocalOps.java.components': 'فحوصات Actuator',
+  'managedLocalOps.java.latency': 'زمن الفحص',
+  'managedLocalOps.java.latencyValue': (v) => `${v?.['ms'] ?? 0} مللي ثانية`,
+  'managedLocalOps.java.process': 'العملية',
+  'managedLocalOps.harness.title': 'مضيف Hosted Harness',
+  'managedLocalOps.harness.status.ok': 'يقبل المهام',
+  'managedLocalOps.harness.status.draining': 'قيد التفريغ',
+  'managedLocalOps.harness.status.degraded': 'متدهور',
+  'managedLocalOps.harness.status.unavailable': 'غير متاح',
+  'managedLocalOps.harness.state': 'الحالة',
+  'managedLocalOps.harness.pollStatus': 'حالة الاستطلاع',
+  'managedLocalOps.harness.lastPoll': 'آخر استطلاع',
+  'managedLocalOps.harness.stale': 'ملف الصحة قديم',
+  'managedLocalOps.processAlive': (v) => `العملية ${v?.['pid'] ?? ''} (نشطة)`,
+  'managedLocalOps.processExited': (v) =>
+    `العملية ${v?.['pid'] ?? ''} (متوقفة)`,
+  'managedLocalOps.processUnknown': (v) => `العملية ${v?.['pid'] ?? ''}`,
+  'managedLocalOps.storage.title': 'تخزين Managed المحلي',
+  'managedLocalOps.storage.dataDir': 'دليل البيانات',
+  'managedLocalOps.storage.totalSize': 'إجمالي حجم البيانات',
+  'managedLocalOps.storage.databaseBackend': 'قاعدة البيانات',
+  'managedLocalOps.storage.databaseSize': 'قاعدة بيانات H2',
+  'managedLocalOps.storage.logsSize': 'ملفات السجلات',
+  'managedLocalOps.storage.diskFree': 'المساحة المتاحة على القرص',
+  'managedLocalOps.storage.diskUsage': (v) =>
+    `متاح ${v?.['free'] ?? ''} من ${v?.['total'] ?? ''} (المستخدم ${v?.['percent'] ?? 0}%)`,
+  'managedLocalOps.storage.partial': 'جزئي (مسح محدود)',
+  'managedLocalOps.workers.title': 'العمّال الدائمون وتولي عقد الإيجار',
+  'managedLocalOps.workers.summary': 'العمّال الدائمون',
+  'managedLocalOps.workers.summaryCounts': (v) =>
+    `${v?.['alive'] ?? 0} نشط / ${v?.['total'] ?? 0} إجمالي (${v?.['ready'] ?? 0} جاهز، ${v?.['stale'] ?? 0} قديم، ${v?.['retired'] ?? 0} متقاعد)`,
+  'managedLocalOps.workers.none': 'لا توجد سجلات لعمّال دائمين بعد.',
+  'managedLocalOps.workers.truncated': 'اقتصر المسح على أحدث 256 سجل عامل',
+  'managedLocalOps.workers.itemsTruncated': 'تعرض أول 50 ملخصاً للعمّال',
+  'managedLocalOps.workers.aliveTag': 'نشط',
+  'managedLocalOps.workers.staleTag': 'قديم',
+  'managedLocalOps.takeover.phase': 'عقد إيجار كاتب SQL',
+  'managedLocalOps.takeover.steady': (v) =>
+    `مستقر (نافذة الإيجار ${v?.['seconds'] ?? 60} ثانية)`,
+  'managedLocalOps.takeover.settling': (v) =>
+    `جارٍ استقرار التولي — متبقي ${v?.['remaining'] ?? 0} ثانية`,
+  'managedLocalOps.takeover.banner': (v) =>
+    `تولي عقد إيجار كاتب SQL بعد إعادة التشغيل قيد التنفيذ: متبقي ~${v?.['remaining'] ?? 0} ثانية (العمّال الدائمون الناجون القابلون للتبني: ${v?.['workers'] ?? 0}).`,
+  'managedLocalOps.logs.title': 'ذيل السجلات المنقّح',
+  'managedLocalOps.logs.source.server': 'سجل خادم Java',
+  'managedLocalOps.logs.source.harness': 'سجل Hosted Harness',
+  'managedLocalOps.logs.load': 'عرض السجلات',
+  'managedLocalOps.logs.reload': 'تحديث السجلات',
+  'managedLocalOps.logs.hide': 'إخفاء السجلات',
+  'managedLocalOps.logs.copy': 'نسخ السجلات',
+  'managedLocalOps.logs.copied': 'تم النسخ',
+  'managedLocalOps.logs.loading': 'جارٍ تحميل ذيل السجلات المنقّح…',
+  'managedLocalOps.logs.empty': 'ملف السجل فارغ حالياً.',
+  'managedLocalOps.logs.unavailable': 'غير متاح',
+  'managedLocalOps.logs.loadFailed': 'تعذر تحميل السجلات',
+  'managedLocalOps.logs.meta': (v) =>
+    `${v?.['lines'] ?? 0} سطر · ${v?.['size'] ?? ''}`,
+  'managedLocalOps.logs.truncated': 'مقتطع إلى الذيل المحدود',
+  'managedLocalOps.logs.redacted': (v) =>
+    `تم تنقيح الأسرار في ${v?.['count'] ?? 0} سطر`,
+  'managedLocalOps.none': 'لا يوجد',
+  'managedLocalOps.issue.inspect': 'فحص تشغيل Managed',
+  'managedLocalOps.runtime.title': 'التكوين والموارد',
+  'managedLocalOps.runtime.totalRss': 'إجمالي ذاكرة Managed (RSS)',
+  'managedLocalOps.runtime.approvalMode': 'وضع الموافقة',
+  'managedLocalOps.runtime.models': 'النماذج',
+  'managedLocalOps.runtime.modelsValue': (v) => `تم تكوين ${v?.['count'] ?? 0}`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · الافتراضي ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'بيئة Java',
+  'managedLocalOps.runtime.javaSource.bundled': 'مضمنة',
+  'managedLocalOps.runtime.javaSource.system': 'النظام',
+  'managedLocalOps.runtime.serverBuild': 'حزمة Server JAR',
+  'managedLocalOps.runtime.bridges': 'الجسور المحلية',
+  'managedLocalOps.runtime.bridgeOn': 'مفعّل',
+  'managedLocalOps.runtime.bridgeOff': 'معطّل',
+  'managedLocalOps.harness.suspension': 'التعليق وإعادة الفتح',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `تعليق ${v?.['clean'] ?? 0} · إعادة فتح باردة ${v?.['coldOpens'] ?? 0}`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `تعليق ${v?.['clean'] ?? 0} · إعادة فتح باردة ${v?.['coldOpens'] ?? 0} (متوسط ${v?.['avgMs'] ?? 0} مللي ثانية)`,
+  'managedLocalOps.harness.suspensionAlerts': 'تنبيهات التعليق',
+  'managedLocalOps.storage.workspacesSize': 'مساحات العمل',
+  'managedLocalOps.storage.backupsSize': 'نسخ H2 الاحتياطية',
+  'managedLocalOps.storage.runtimeSize': 'حالة التشغيل',
+  'managedLocalOps.storage.lastBackup': 'آخر نسخة H2 احتياطية',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `محفوظة: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.workers.rss': 'ذاكرة العمّال',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (تم قياس ${v?.['sampled'] ?? 0})`,
+  'managedLocalOps.java.jvmHeap': 'كومة JVM',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} خيط · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} مللي ثانية)`,
+  'managedLocalOps.java.dbPool': 'تجمع قاعدة البيانات',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `نشط ${v?.['active'] ?? 0} · خامل ${v?.['idle'] ?? 0} / الحد الأقصى ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': 'ضغط تجمع قاعدة البيانات',
+  'managedLocalOps.workload.title': 'حمل عمل مستوى التحكم',
+  'managedLocalOps.workload.sessions': 'الجلسات النشطة',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `نشطة ${v?.['active'] ?? 0} · على Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': 'الأدوار النشطة',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `نشطة ${v?.['active'] ?? 0} · متوقفة مؤقتاً ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': 'إجراءات معلقة',
+  'managedLocalOps.workload.claimQueue': 'قائمة انتظار المطالبة',
+  'managedLocalOps.workload.claimQueueEmpty': '0 في الانتظار',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `الاسترداد محجوب: ${v?.['turns'] ?? 0} دور، ${v?.['heads'] ?? 0} رأس جلسة`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `تأخر قائمة مطالبة Harness: ${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
+  'managedLocalOps.workload.unavailable':
+    'تعذر استعلام حمل عمل مستوى التحكم (لا تزال مقاييس JVM وتجمع قاعدة البيانات متاحة)',
+  'managedLocalOps.pauseRefresh': 'إيقاف التحديث مؤقتاً',
+  'managedLocalOps.resumeRefresh': 'استئناف التحديث',
+  'managedLocalOps.copyDiagnostics': 'نسخ التشخيصات',
+  'managedLocalOps.copiedDiagnostics': 'تم النسخ',
+  'managedLocalOps.issues.title': 'المشكلات',
+  'managedLocalOps.issues.severity.error': 'خطأ',
+  'managedLocalOps.issues.severity.warning': 'تحذير',
+};

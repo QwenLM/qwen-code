@@ -35,6 +35,7 @@ import org.springframework.boot.web.servlet.context.ServletWebServerApplicationC
 import org.springframework.core.Ordered;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -73,6 +74,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -991,6 +993,7 @@ class HostedSessionRelayFaultGatesIT {
         } finally {
             relay.countDown();
         }
+        awaitMsgcMinted(lead, 1);
         releases.get("bob").countDown();
         awaitCommandConsumed(lead, "alice");
         assertSingleCommandChain(lead, "alice");
@@ -1371,13 +1374,14 @@ class HostedSessionRelayFaultGatesIT {
     }
 
     /**
-     * Holds the session message relay: its scheduler runs one thread, so a
-     * task parked on it keeps every scan, and with it every handover, from
-     * running until the latch is released (the H4e-b3 hold).
+     * Holds the session message relay: a task parked on its scheduler and on
+     * every thread of its pool keeps every scan, and with it every handover,
+     * from running until the latch is released (the H4e-b3 hold).
      */
     private CountDownLatch holdRelay() throws InterruptedException {
         return SchedulerHold.hold(spring.getBean("messageRelayScheduler",
-                ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
+                ThreadPoolTaskScheduler.class), spring.getBean("messageRelayExecutor",
+                ThreadPoolTaskExecutor.class), Duration.ofSeconds(30));
     }
 
     /** The member's only outbound command row, as committed now. */
@@ -1429,12 +1433,34 @@ class HostedSessionRelayFaultGatesIT {
     private long cancelRouteMillis(String session) throws IOException {
         Matcher route = Pattern.compile("route=POST /session/"
                 + Pattern.quote(session) + "/cancel .*durationMs=(\\d+)")
-                .matcher(Files.readString(harnessLog));
+                .matcher("");
         long longest = -1;
-        while (route.find()) {
-            longest = Math.max(longest, Long.parseLong(route.group(1)));
+        for (Path log : harnessRequestLogs()) {
+            route.reset(Files.readString(log));
+            while (route.find()) {
+                longest = Math.max(longest, Long.parseLong(route.group(1)));
+            }
         }
         return longest;
+    }
+
+    /** A routine access log record stays in the daemon log file while that
+     * sink is healthy, and a second daemon instance falls back to a
+     * per-run log, so the record can be in either place — or on stderr. */
+    private List<Path> harnessRequestLogs() throws IOException {
+        List<Path> logs = new ArrayList<>();
+        Path daemon = temporary.resolve("runtime").resolve("debug")
+                .resolve("daemon");
+        if (Files.isDirectory(daemon)) {
+            try (Stream<Path> files = Files.walk(daemon)) {
+                files.filter(Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString()
+                                .equals("daemon.log"))
+                        .forEach(logs::add);
+            }
+        }
+        logs.add(harnessLog);
+        return logs;
     }
 
     private static String eventsPath(String session) {
