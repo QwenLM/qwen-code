@@ -5,7 +5,7 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('mobile Add drawer prepares a side question and restores textarea focus @smoke', async ({
+test('mobile Add drawer prepares a side question and restores textarea focus', async ({
   page,
 }, testInfo) => {
   const answer = 'A mobile side answer.';

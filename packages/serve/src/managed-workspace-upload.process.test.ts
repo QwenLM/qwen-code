@@ -150,6 +150,7 @@ describe('Managed Workspace upload bootstrap processes', () => {
         workspaceFiles: 1,
         workspaceFileUpload: 1,
         workspaceGitHub: 1,
+        workspaceFileSave: 1,
       },
     });
   });
@@ -168,6 +169,46 @@ describe('Managed Workspace upload bootstrap processes', () => {
       result: { files: { ...info, state: 'completed' } },
     });
     expect(await fs.readFile(path.join(root, info.path))).toEqual(bytes);
+  });
+
+  it('serializes distinct saves of one revision across processes and only via the dedicated entry', async () => {
+    const initial = Buffer.from('before');
+    const destination = path.join(root, 'file.bin');
+    await fs.writeFile(destination, initial);
+    const expectedSha256 = metadata(initial).sha256;
+    const requests = ['A', 'B'].map((letter) => {
+      const bytes = Buffer.alloc(256 * 1024, letter);
+      const info = { ...metadata(bytes), expectedSha256 };
+      return {
+        bytes,
+        info,
+        request: JSON.stringify({
+          ...envelope,
+          files: { ...info, operation: 'save', data: bytes.toString('base64') },
+        }),
+      };
+    });
+    expect(await launch(requests[0]!.request, []).finished).toMatchObject({
+      ok: false,
+    });
+    expect(await fs.readFile(destination)).toEqual(initial);
+    const responses = await Promise.all(
+      requests.map(({ request }) => launch(request).finished),
+    );
+    const actual = await fs.readFile(destination);
+    const winner = requests.findIndex(({ bytes }) => bytes.equals(actual));
+    expect(winner).not.toBe(-1);
+    expect(responses[winner]).toMatchObject({
+      ok: true,
+      result: { files: { ...requests[winner]!.info, state: 'completed' } },
+    });
+    expect(responses[1 - winner]).toMatchObject({
+      ok: true,
+      result: {
+        files: { state: 'failed', code: 'ssh_runtime_file_hash_mismatch' },
+      },
+    });
+    expect(await fs.readdir(root)).toEqual(['file.bin']);
   });
 
   it('rejects non-upload operations and transport input beyond 12 MiB', async () => {

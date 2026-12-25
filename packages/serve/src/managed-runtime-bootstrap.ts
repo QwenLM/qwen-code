@@ -19,6 +19,7 @@ import {
 } from './managed-workspace-files.js';
 import {
   inspectWorkspaceUpload,
+  isWorkspaceUploadOperation,
   workspaceUploadRequest,
   workspaceUploadResult,
   writeWorkspaceUpload,
@@ -808,6 +809,7 @@ async function workspaceUpload(
   await privateDirectory(directory);
   const claimPath = path.join(directory, 'claim.json');
   const receiptPath = path.join(directory, 'receipt.json');
+  const stagedPath = path.join(directory, 'staged.json');
   let claim = await optionalJson(claimPath);
   let started = false;
   if (claim === undefined) {
@@ -867,6 +869,7 @@ async function workspaceUpload(
       expected,
       verifyStorage,
       sessionScope,
+      (identity) => writeSshPrivateJson(stagedPath, identity),
     );
   } else {
     let live = true;
@@ -883,6 +886,9 @@ async function workspaceUpload(
       expected,
       verifyStorage,
       sessionScope,
+      metadata.expectedSha256 === undefined
+        ? undefined
+        : await optionalJson(stagedPath),
     );
   }
   await writeSshPrivateJson(receiptPath, result);
@@ -922,9 +928,7 @@ export async function executeSshBootstrap(
     }
     if (request['files'] !== undefined) {
       const fileOperation = object(request['files'])['operation'];
-      const uploading = ['upload', 'upload-status'].includes(
-        String(fileOperation),
-      );
+      const uploading = isWorkspaceUploadOperation(fileOperation);
       const identity =
         request['identity'] === undefined
           ? undefined
@@ -1183,7 +1187,7 @@ export async function runManagedRuntimeBootstrap(
 ): Promise<void> {
   if (help) {
     process.stdout.write(
-      `${JSON.stringify({ protocolVersion: 1, capabilities: { workspaceFiles: 1, workspaceFileUpload: 1, workspaceGitHub: 1 } })}\n`,
+      `${JSON.stringify({ protocolVersion: 1, capabilities: { workspaceFiles: 1, workspaceFileUpload: 1, workspaceGitHub: 1, workspaceFileSave: 1 } })}\n`,
     );
     return;
   }
@@ -1205,8 +1209,8 @@ export async function runManagedRuntimeBootstrap(
     const files = request['files'];
     const upload =
       files && typeof files === 'object' && !Array.isArray(files)
-        ? ['upload', 'upload-status'].includes(
-            String((files as Record<string, unknown>)['operation']),
+        ? isWorkspaceUploadOperation(
+            (files as Record<string, unknown>)['operation'],
           )
         : false;
     if (

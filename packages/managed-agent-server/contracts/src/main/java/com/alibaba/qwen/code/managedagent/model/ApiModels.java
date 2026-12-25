@@ -128,7 +128,11 @@ public final class ApiModels {
     }
 
     public record WebShellWorkspace(String workspaceId, String cwdRelative,
-            long contextRevision, String state) {
+            long contextRevision, String state, boolean filesSupported) {
+        public WebShellWorkspace(String workspaceId, String cwdRelative,
+                long contextRevision, String state) {
+            this(workspaceId, cwdRelative, contextRevision, state, true);
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

@@ -392,7 +392,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_file_write: {
     standing: 'managed',
-    evidence: 'tool:write_file,tool:edit',
+    evidence: 'surface:WORKSPACE_FILES_SAVE,tool:write_file,tool:edit',
   },
   workspace_file_upload: {
     standing: 'managed',
@@ -487,6 +487,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR discussion route',
+  ),
+  workspace_github_pr_discussion_actions: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion actions route',
   ),
   workspace_github_pr_file_diff: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR file diff route',

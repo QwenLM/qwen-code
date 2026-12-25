@@ -1407,6 +1407,29 @@ it('retries a cancellation whose transport reply was lost without restarting', a
   expect(paths.some((entry) => entry.endsWith(':start'))).toBe(false);
 });
 
+it('observes an execution across a lost reply without starting it', async () => {
+  const paths: string[] = [];
+  const broker = await fixture((path) => {
+    paths.push(path);
+    if (paths.length === 1) return { drop: true };
+    return {
+      body: {
+        ...identity,
+        executionCallId: 'execution',
+        status:
+          paths.length === 2
+            ? { state: 'executing' }
+            : { state: 'settled', result: { executionStatus: 'error' } },
+      },
+    };
+  });
+  await expect(
+    broker.observe('execution', new AbortController().signal, 3000, true),
+  ).resolves.toMatchObject({ executionStatus: 'error' });
+  expect(paths).toHaveLength(3);
+  expect(paths.some((entry) => entry.endsWith(':start'))).toBe(false);
+});
+
 it('stops observation immediately when the original execution is terminally unknown', async () => {
   const paths: string[] = [];
   const broker = await fixture((path) => {

@@ -155,7 +155,8 @@ public final class SshConnectionManager implements SshConnections {
             if (fields.containsKey("files")) {
                 List<String> help = new ArrayList<>(command);
                 help.set(help.size() - 1, help.getLast() + " --help");
-                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT), upload);
+                WorkspaceFileProcess.requireCapability(runner.run(List.copyOf(help), new byte[]{'{', '}'}, COMMAND_TIMEOUT),
+                        WorkspaceFileProcess.capability(fields, upload));
             }
             boolean github = fields.containsKey("github");
             if (github) {

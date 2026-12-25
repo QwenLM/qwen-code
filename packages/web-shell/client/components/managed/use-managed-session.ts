@@ -63,6 +63,7 @@ type SignalLeg = 'session' | 'transcript' | 'stream';
 interface SignalEntry {
   readonly message: string;
   readonly final: boolean;
+  readonly authFailure?: boolean;
   readonly seq: number;
   readonly leg: SignalLeg;
   readonly stall?: boolean;
@@ -580,6 +581,8 @@ export function useManagedSession(
               leg,
               message,
               final,
+              authFailure:
+                isAuthFailure(error) || Boolean(previous?.authFailure),
               seq: ++seqRef.current,
               stall: error instanceof StreamStallError,
             },
