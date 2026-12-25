@@ -435,7 +435,7 @@
                                     qwen.hosted.mysql.isolation = true
                                 </configurationParameters>
                             </properties>
-                            <forkedProcessTimeoutInSeconds>12934</forkedProcessTimeoutInSeconds>
+                            <forkedProcessTimeoutInSeconds>13174</forkedProcessTimeoutInSeconds>
                         </configuration>
                     </plugin>
                 </plugins>
