@@ -80,8 +80,17 @@ export function useBrowserAppearance() {
     [appearance, save],
   );
   return useMemo(
-    () => ({ mode, theme, appearance, chooseMode, choosePreset, customize }),
-    [mode, theme, appearance, chooseMode, choosePreset, customize],
+    () => ({
+      mode,
+      theme,
+      appearance,
+      chooseMode,
+      choosePreset,
+      customize,
+      setShowMobileBrandName: (showMobileBrandName: boolean) =>
+        save({ ...appearance, showMobileBrandName }),
+    }),
+    [mode, theme, appearance, chooseMode, choosePreset, customize, save],
   );
 }
 

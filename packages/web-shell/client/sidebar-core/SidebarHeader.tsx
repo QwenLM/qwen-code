@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
+import { BrowserAppearanceContext } from '../themes/useBrowserAppearance';
 import { useBrand, useBrandName } from '../brandContext';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
@@ -107,6 +108,7 @@ export function SidebarHeader({
 }: SidebarHeaderProps) {
   const brand = useBrand();
   const brandName = useBrandName();
+  const browser = useContext(BrowserAppearanceContext);
   return (
     <div className={styles.topRow}>
       {leading}
@@ -130,7 +132,14 @@ export function SidebarHeader({
               ))}
           </span>
           {showBrandName && (
-            <span className={styles.brandName}>{brandName}</span>
+            <span
+              className={styles.brandName}
+              data-hide-on-mobile={
+                browser?.appearance.showMobileBrandName === false || undefined
+              }
+            >
+              {brandName}
+            </span>
           )}
         </>
       )}

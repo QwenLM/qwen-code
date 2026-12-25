@@ -4,6 +4,57 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
+test('mobile sidebar shows custom names unless opted out @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  test.slow();
+  const scenario = createWebShellDaemonScenario();
+  await installMockDaemon(page, scenario, { baseURL });
+  const name = 'Engineering development environment';
+  await page.route('**/brand', (route) => route.fulfill({ json: { name } }));
+  await page.setViewportSize({ width: 320, height: 844 });
+  const sidebar = page.locator('aside[aria-label="Workspace sidebar"]');
+  const label = sidebar.getByText(name, { exact: true });
+  const openSidebar = async () => {
+    await page.goto(`/session/${scenario.sessionId}?lang=en`);
+    await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+    await expect(sidebar.getByTestId('qwen-brand-mark')).toBeVisible();
+  };
+  await openSidebar();
+  await expect(label).toHaveCSS('clip-path', 'none');
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis');
+  expect(
+    await label.evaluate((el) => {
+      const row = el.parentElement!;
+      return (
+        el.clientWidth > 20 &&
+        el.scrollWidth > el.clientWidth &&
+        row.scrollWidth <= row.clientWidth
+      );
+    }),
+  ).toBe(true);
+
+  const settings = '/settings?category=UI&scope=user&language=en';
+  const toggle = page.getByRole('switch', {
+    name: 'Show brand name on mobile',
+  });
+  await page.goto(settings);
+  await expect(toggle).toBeChecked();
+  await toggle.tap();
+  await page.reload();
+  await expect(toggle).not.toBeChecked();
+  await openSidebar();
+  await expect(label).toHaveCSS('clip-path', 'inset(50%)');
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(label).toHaveCSS('clip-path', 'none');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(settings);
+  await toggle.tap();
+  await openSidebar();
+  await expect(label).toHaveCSS('clip-path', 'none');
+});
+
 test('mobile appearance aligns the five controls and fills the mode row @smoke', async ({
   page,
   baseURL,
