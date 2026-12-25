@@ -463,8 +463,9 @@ describe('sidebar child session preview', () => {
     const scrolledTargets: unknown[] = [];
     const scrollIntoView = vi.fn(function (this: HTMLElement) {
       scrolledTargets.push(this);
-      if (contentTop < scrollTop) {
-        scrollTop = contentTop;
+      const margin = parseFloat(this.style.scrollMarginBlockStart) || 0;
+      if (contentTop - margin < scrollTop) {
+        scrollTop = contentTop - margin;
       } else if (contentTop + buttonHeight > scrollTop + scrollerHeight) {
         scrollTop = contentTop + buttonHeight - scrollerHeight;
       }
@@ -618,6 +619,23 @@ describe('sidebar child session preview', () => {
       expect(scrollTop).toBe(1710);
       scrollerTop = 100;
       scrollerHeight = 200;
+
+      // A layout shift can hide the button inside the scroller's bounds.
+      scroller.setAttribute('data-web-shell-workspace-section', '');
+      const header = document.createElement('div');
+      header.setAttribute('data-web-shell-workspace-header-sticky', '');
+      header.getBoundingClientRect = () => box(scrollerTop, 44);
+      scroller.prepend(header);
+      scrollTop = 1700;
+      contentTop = 1800;
+      render([...sessions]);
+      scrollIntoView.mockClear();
+      contentTop = 1710;
+      render([...sessions]);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(button.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        header.getBoundingClientRect().bottom,
+      );
 
       // Losing focus resets the tracked state: a later layout shift while
       // unfocused and a fresh focus do not scroll.

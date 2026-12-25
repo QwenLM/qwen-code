@@ -209,13 +209,14 @@ export function SessionTreeToggleButton({
 function measureDisclosureInScroller(
   element: HTMLElement,
   scroller: HTMLElement,
+  stickyHeight: number,
 ): { visible: boolean; contentTop: number } | null {
   const elementRect = element.getBoundingClientRect();
   const scrollerRect = scroller.getBoundingClientRect();
   if (elementRect.height <= 0 || scrollerRect.height <= 0) return null;
   return {
     visible:
-      elementRect.bottom > scrollerRect.top &&
+      elementRect.top >= scrollerRect.top + stickyHeight &&
       elementRect.top < scrollerRect.bottom,
     contentTop: elementRect.top - scrollerRect.top + scroller.scrollTop,
   };
@@ -254,8 +255,15 @@ function SessionChildDisclosure({
       return;
     }
     const scroller = findScrollContainer(button);
+    // The primary list is a sibling of its workspace section. Other lists
+    // live inside their section, including Live and remote workspaces.
+    const stickyHeight =
+      button
+        .closest('[data-sidebar-workspace], [data-web-shell-workspace-section]')
+        ?.querySelector('[data-web-shell-workspace-header-sticky]')
+        ?.getBoundingClientRect().height ?? 0;
     const measured = scroller
-      ? measureDisclosureInScroller(button, scroller)
+      ? measureDisclosureInScroller(button, scroller, stickyHeight)
       : null;
     const top = scroller?.scrollTop ?? 0;
     const visible = measured ? measured.visible : null;
@@ -276,9 +284,13 @@ function SessionChildDisclosure({
           Math.abs(contentDelta) > Math.abs(scrollDelta)));
     scrollStateRef.current = { top, visible, contentTop };
     if (!toggled && !layoutPush) return;
+    // Leave room for the 2px focus outline and its 2px offset.
+    button.style.scrollMarginBlockStart = stickyHeight
+      ? `${stickyHeight + 4}px`
+      : '';
     button.scrollIntoView?.({ block: 'nearest' });
     if (scroller) {
-      const after = measureDisclosureInScroller(button, scroller);
+      const after = measureDisclosureInScroller(button, scroller, stickyHeight);
       scrollStateRef.current = {
         top: scroller.scrollTop,
         visible: after ? after.visible : null,

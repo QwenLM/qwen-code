@@ -14,4 +14,4 @@ Root pagination does not bound child rows. Opening one child can push other root
 
 ## Acceptance
 
-Verify 54 children with two running: 5/3 visible and 49/51 hidden, all reachable, collapse restores preview. Check small groups, search, active and editing rows, status priority, keyboard and touch. No open decisions.
+Verify 54 children with two running: 5/3 visible and 49/51 hidden, all reachable, collapse restores preview. With another expanded family below, keyboard collapse keeps the focused button visible and clickable below the sticky workspace header. Check small groups, search, active and editing rows, status priority, keyboard and touch. No open decisions.

@@ -1698,6 +1698,7 @@ export function WorkspaceSection({
         },
       }}
       sectionProps={{
+        'data-web-shell-workspace-section': '',
         className: [!renderSessions && headerSticky && styles.stickyHeader]
           .filter(Boolean)
           .join(' '),
