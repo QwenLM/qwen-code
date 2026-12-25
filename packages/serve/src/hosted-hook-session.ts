@@ -65,6 +65,7 @@ import {
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
+  isBrokerContention,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -1996,8 +1997,10 @@ export class HostedHookSession {
             };
           }
           try {
-            response = await broker!.hookControl(operation);
-          } catch {
+            response = await broker!.hookControl(operation, executionSignal);
+          } catch (cause) {
+            if (executionSignal.aborted && isBrokerContention(cause))
+              return cancelBeforeDispatch();
             response = await this.lookup(record);
           }
         }
@@ -2381,8 +2384,9 @@ export class HostedHookSession {
       await this.settleExecution(record, response.result);
     else if (!this.pending.has(id) && response.state !== 'running') {
       const unavailable = executionUnavailable(response);
+      // The cancelled dispatch can settle as never started during the lookup.
       await this.commit('hook_execution', id, (latest) =>
-        latest.resultRef
+        latest.resultRef || latest.run.execution === 'not_started_proven'
           ? latest
           : {
               ...latest,
