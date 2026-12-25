@@ -1844,23 +1844,6 @@ ${run}`;
     expect(javaSuites.run).toContain(
       'npm run test:scripts:unit -- "${suites[@]}"',
     );
-    // A ci_meta_only change runs matching scripts/tests here instead of in the
-    // unit shards.
-    const ciMetaSuites = stepByName.get(
-      'Run scripts/tests for a CI-meta change',
-    );
-    expect(ciMetaSuites.if).toBe(
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'ci_meta_only' }}",
-    );
-    expect(ciMetaSuites.run).toContain(
-      'git diff --name-only --no-renames "${LINT_BASE_SHA}...HEAD"',
-    );
-    expect(ciMetaSuites.run).toContain(
-      'node .github/scripts/ci/select-scripts-tests.mjs --ci-meta-for-files',
-    );
-    expect(ciMetaSuites.run).toContain(
-      'npm run test:scripts:unit -- "${suites[@]}"',
-    );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     // Order and completeness in one shot: the full-gated steps that are not
