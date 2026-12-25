@@ -797,24 +797,38 @@ function isSameFileGrowth(
 
 function createDeltaCollector(cached: CoverageIndexCacheEntry) {
   const deltaBySession: CoverageBySession = new Map();
+  // Lazily seeded working copies of touched cached entries let the scan track
+  // the exact merged window count (including covered/dominating appends) so it
+  // can abort as soon as the combined budget is exceeded.
+  const workingBySession: CoverageBySession = new Map();
   let deltaNewKeys = 0;
-  let deltaWindows = 0;
+  let workingWindowDelta = 0;
   return {
     deltaBySession,
     onCommitted: (projected: ProjectedCoverageRecord): boolean => {
-      const folded = foldProjectedRecord(deltaBySession, projected);
-      if (
-        folded.addedKey === 1 &&
-        !cached.committedBySession
+      let workingProjects = workingBySession.get(projected.sessionId);
+      if (!workingProjects || !workingProjects.has(projected.project)) {
+        const cachedEntry = cached.committedBySession
           .get(projected.sessionId)
-          ?.has(projected.project)
-      ) {
-        deltaNewKeys++;
+          ?.get(projected.project);
+        if (cachedEntry) {
+          if (!workingProjects) {
+            workingProjects = new Map();
+            workingBySession.set(projected.sessionId, workingProjects);
+          }
+          workingProjects.set(projected.project, {
+            legacy: cachedEntry.legacy,
+            windows: cachedEntry.windows.slice(),
+          });
+        }
       }
-      deltaWindows += folded.windowDelta;
+      const workingFold = foldProjectedRecord(workingBySession, projected);
+      if (workingFold.addedKey === 1) deltaNewKeys++;
+      workingWindowDelta += workingFold.windowDelta;
+      foldProjectedRecord(deltaBySession, projected);
       return (
         cached.keyCount + deltaNewKeys <= maxCachedCoverageKeys &&
-        deltaWindows <= maxCachedCoverageWindows
+        cached.windowCount + workingWindowDelta <= maxCachedCoverageWindows
       );
     },
   };

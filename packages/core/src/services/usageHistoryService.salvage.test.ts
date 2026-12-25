@@ -729,7 +729,9 @@ describe('usage salvage incremental coverage index', () => {
       .spyOn(fs, 'fstatSync')
       .mockImplementation((fd, opts) => {
         calls++;
-        if (calls === 2) {
+        // Call #1 is the caller's isFile() probe, #2 is refresh's before stat,
+        // and #3 is refresh's after stat: mutate between scan and revalidation.
+        if (calls === 3) {
           const fd2 = fs.openSync(usageFile, 'r+');
           try {
             fs.writeSync(
@@ -755,7 +757,69 @@ describe('usage salvage incremental coverage index', () => {
     );
     expect(isTranscriptCoveredInUsageHistorySync(usageFile, recNew)).toBe(true);
     fstatSpy.mockRestore();
-    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(2);
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 2,
+      incrementalReads: 0,
+    });
+  });
+
+  it('accepts growth between stat checks when cached anchors still match', async () => {
+    const shortLine = (sessionId: string) =>
+      `${JSON.stringify({
+        version: 1,
+        sessionId,
+        timestamp: 200,
+        startTime: 100,
+        project: '/p',
+        durationMs: 100,
+        models: {},
+        tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+        files: { linesAdded: 0, linesRemoved: 0 },
+        runScoped: true,
+      })}\n`;
+    const recHead = makeRecord({
+      sessionId: 'sess-head-1',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const recNew = makeRecord({
+      sessionId: 'sess-appe-2',
+      project: '/p',
+      startTime: 100,
+      timestamp: 200,
+      runScoped: true,
+    });
+    const lineHead = shortLine('sess-head-1');
+    const linePad = shortLine('sess-pad-00') + shortLine('sess-pad-01');
+    const lineTail = shortLine('sess-tail-1');
+    const lineAppend = shortLine('sess-appe-1');
+    const lineNew = shortLine('sess-appe-2');
+
+    await writeFile(usageFile, lineHead + linePad + lineTail, 'utf8');
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recHead)).toBe(
+      true,
+    );
+    fs.appendFileSync(usageFile, lineAppend, 'utf8');
+    const originalFstat = fs.fstatSync;
+    let calls = 0;
+    const fstatSpy = vi
+      .spyOn(fs, 'fstatSync')
+      .mockImplementation((fd, opts) => {
+        calls++;
+        if (calls === 3) {
+          fs.appendFileSync(usageFile, lineNew, 'utf8');
+        }
+        return originalFstat(fd, opts);
+      });
+
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, recNew)).toBe(true);
+    fstatSpy.mockRestore();
+    expect(getUsageCoverageIndexStatsForTesting()).toMatchObject({
+      fullRebuilds: 1,
+      incrementalReads: 2,
+    });
   });
 
   it('tolerates malformed, glued (}{), and newline-less trailing lines across incremental appends', async () => {
@@ -1081,6 +1145,69 @@ describe('usage salvage incremental coverage index', () => {
     expect(
       getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('stops an over-budget append scan within the first chunk instead of retaining double the window budget', async () => {
+    const base = Date.parse('2026-12-23T10:00:00Z');
+    const warm = Array.from({ length: 4 }, (_, i) =>
+      makeRecord({
+        sessionId: 'sess-r2-3',
+        project: '/p',
+        startTime: base + i * 2000,
+        timestamp: base + i * 2000 + 500,
+        runScoped: true,
+      }),
+    );
+    setUsageCoverageIndexLimitsForTesting({ maxKeys: 10, maxWindows: 5 });
+    await writeFile(
+      usageFile,
+      `${warm.map((w) => JSON.stringify(w)).join('\n')}\n`,
+      'utf8',
+    );
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, warm[0]!)).toBe(
+      true,
+    );
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(1);
+
+    const lines: string[] = [];
+    for (let i = 0; i < 60; i++) {
+      lines.push(
+        JSON.stringify(
+          makeRecord({
+            sessionId: 'sess-r2-3',
+            project: '/p',
+            startTime: base + 10_000 + i * 2000,
+            timestamp: base + 10_000 + i * 2000 + 500,
+            runScoped: true,
+            requestExecutionIds: Array.from(
+              { length: 220 },
+              (_, j) => `exec-${i}-${j}-abcdef0123456789`,
+            ),
+          }),
+        ),
+      );
+    }
+    const appended = `${lines.join('\n')}\n`;
+    expect(Buffer.byteLength(appended)).toBeGreaterThan(256 * 1024);
+    fs.appendFileSync(usageFile, appended, 'utf8');
+
+    const readSyncSpy = vi.spyOn(fs, 'readSync');
+    readSyncSpy.mockClear();
+    // The first warm record is covered immediately by the streaming fallback,
+    // so both the aborted incremental scan and the fallback must stay within
+    // their first 256 KiB chunk (+ 128B head / 256B tail anchors).
+    expect(isTranscriptCoveredInUsageHistorySync(usageFile, warm[0]!)).toBe(
+      true,
+    );
+    const bytesRead = readSyncSpy.mock.calls.reduce((sum, call) => {
+      const length = (call as unknown as unknown[])[3];
+      return sum + (typeof length === 'number' ? length : 0);
+    }, 0);
+    readSyncSpy.mockRestore();
+    expect(
+      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
+    ).toBeGreaterThanOrEqual(1);
+    expect(bytesRead).toBeLessThanOrEqual(2 * 262_144 + 1024);
   });
 
   it('keeps a warm index at the window cap when an append adds no retained windows', async () => {
@@ -1733,7 +1860,7 @@ describe('usage salvage incremental coverage index', () => {
     ).rejects.toThrow(/EACCES/);
   });
 
-  it('prepare falls back to writing when the usage ledger is unreadable', async () => {
+  it('prepare falls back to writing when the async ledger read is unreadable', async () => {
     const transcriptPath = makeTranscriptFile(
       homeDir,
       'sess-unreadable-ledger',
@@ -1773,6 +1900,42 @@ describe('usage salvage incremental coverage index', () => {
     expect(
       lines.filter((record) => record.sessionId === 'sess-unreadable-ledger'),
     ).toHaveLength(1);
+  });
+
+  it('commit fails closed without appending when the sync ledger read is unreadable', async () => {
+    const transcriptPath = makeTranscriptFile(
+      homeDir,
+      'sess-commit-unreadable',
+      '/salvage/project',
+    );
+    await writeFile(
+      usageFile,
+      `${JSON.stringify(makeRecord({ sessionId: 'other', runScoped: true }))}\n`,
+      'utf8',
+    );
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+
+    const eacces = () => {
+      const error = new Error(
+        'EACCES: permission denied, open',
+      ) as NodeJS.ErrnoException;
+      error.code = 'EACCES';
+      return error;
+    };
+    const openSpy = vi.spyOn(fs, 'openSync').mockImplementation(() => {
+      throw eacces();
+    });
+    expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(false);
+    openSpy.mockRestore();
+
+    const lines = fs
+      .readFileSync(usageFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as UsageSummaryRecord);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.sessionId).toBe('other');
   });
 
   it('evicts the oldest ledger once the 16-file coverage cache cap is exceeded', async () => {
