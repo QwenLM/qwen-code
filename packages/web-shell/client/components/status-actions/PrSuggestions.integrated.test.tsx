@@ -926,7 +926,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
           }),
       );
       const submit = vi.fn((_prompt: string, commit?: () => void) => {
-        if (submit.mock.calls.length <= 3) return false;
+        if (submit.mock.calls.length <= 4) return false;
         commit?.();
         return true;
       });
@@ -1017,6 +1017,10 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         await Promise.resolve();
       });
       expect(submit).toHaveBeenCalledTimes(4);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(submit).toHaveBeenCalledTimes(5);
       expect(screen.getByText('Resolving…')).toBeTruthy();
     } finally {
       vi.useRealTimers();
