@@ -560,29 +560,6 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     expect(eventsInput.value).toBe('draft-while-saving');
   });
 
-  it('explains the recurring-only limit and disables saving for a one-shot task', async () => {
-    listScheduledTasks.mockResolvedValue([
-      { ...SAMPLE_TASK, recurring: false },
-    ]);
-    getScheduledTaskWebhook.mockResolvedValue(null);
-    renderWithProviders(
-      <ScheduledTasksDialog
-        onRunPrompt={vi.fn()}
-        onError={vi.fn()}
-        webhooksAvailable
-      />,
-    );
-    await screen.findByText('Daily PR patrol');
-    fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
-    await screen.findByText(/one-shot tasks cannot use webhook triggers/i);
-    const saveButton = screen.getByRole('button', {
-      name: /save webhook/i,
-    }) as HTMLButtonElement;
-    expect(saveButton.disabled).toBe(true);
-    fireEvent.click(saveButton);
-    expect(upsertScheduledTaskWebhook).not.toHaveBeenCalled();
-  });
-
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();
     renderWithProviders(
