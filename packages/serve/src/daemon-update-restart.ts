@@ -19,7 +19,173 @@ import {
   DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
   formatExecveProcessStartedAt,
 } from './daemon-identity.js';
+import {
+  findWorkspaceConflict,
+  isMissingOrNotDirectoryWorkspaceError,
+} from './serve-option-validation.js';
 import { normalizeServeFastPathArgv } from './support/utils/serve-fast-path-argv.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
+
+interface RestartWorkspaceCandidate {
+  raw: string;
+  canonical: string;
+}
+
+interface RestartWorkspacePreflight {
+  validated?: RestartWorkspaceCandidate[];
+  hasWorkspaceFlag: boolean;
+  usedLiveList: boolean;
+}
+
+function preflightRestartWorkspaces(options: {
+  argvWorkspaces: readonly string[];
+  hasWorkspaceFlag: boolean;
+  getStartupWorkspaces?: () => readonly string[] | undefined;
+  validateWorkspace: (rawWorkspace: string) => string;
+  logWarning: (message: string) => void;
+}): RestartWorkspacePreflight {
+  const liveStartupWorkspaces = options.getStartupWorkspaces?.();
+  const usedLiveList =
+    liveStartupWorkspaces !== undefined && liveStartupWorkspaces.length > 0;
+  const candidates = usedLiveList
+    ? [...liveStartupWorkspaces]
+    : [...options.argvWorkspaces];
+  if (candidates.length === 0) {
+    return {
+      hasWorkspaceFlag: options.hasWorkspaceFlag,
+      usedLiveList,
+    };
+  }
+
+  // Primary workspace failure must abort before `close()` so the live daemon
+  // stays up and surfaces the error instead of execve-ing into an immediate crash.
+  const canonicalPrimary = options.validateWorkspace(candidates[0]!);
+  const validated: RestartWorkspaceCandidate[] = [
+    { raw: candidates[0]!, canonical: canonicalPrimary },
+  ];
+
+  for (const candidate of candidates.slice(1)) {
+    try {
+      validated.push({
+        raw: candidate,
+        canonical: options.validateWorkspace(candidate),
+      });
+    } catch (error) {
+      if (isMissingOrNotDirectoryWorkspaceError(error)) {
+        options.logWarning(
+          `qwen serve: dropping unavailable secondary --workspace ${JSON.stringify(candidate)} on update restart: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  return {
+    validated,
+    hasWorkspaceFlag: options.hasWorkspaceFlag,
+    usedLiveList,
+  };
+}
+
+function findWorkspaceConflictWithExisting(
+  existing: readonly string[],
+  candidate: string,
+): ReturnType<typeof findWorkspaceConflict> {
+  for (const workspace of existing) {
+    const conflict = findWorkspaceConflict([workspace, candidate]);
+    if (conflict) return conflict;
+  }
+  return undefined;
+}
+
+function resolveFinalRestartWorkspaceArgs(
+  preflight: RestartWorkspacePreflight,
+  options: {
+    getStartupWorkspaces?: () => readonly string[] | undefined;
+    validateWorkspace?: (rawWorkspace: string) => string;
+    logWarning: (message: string) => void;
+  },
+): string[] {
+  if (!preflight.validated) return [];
+
+  let remaining = preflight.validated;
+  if (preflight.usedLiveList && options.getStartupWorkspaces) {
+    try {
+      const liveAfterClose = options.getStartupWorkspaces();
+      if (liveAfterClose && liveAfterClose.length > 0) {
+        const liveRaw = new Set(liveAfterClose);
+        const [primaryEntry, ...secondaryEntries] = remaining;
+        remaining = [
+          ...(primaryEntry ? [primaryEntry] : []),
+          ...secondaryEntries.filter((entry) => liveRaw.has(entry.raw)),
+        ];
+      }
+    } catch (error) {
+      // Keep pre-close validated candidates if the live registry is unavailable.
+      options.logWarning(
+        `qwen serve: keeping pre-close --workspace list after update restart close because startup workspaces could not be re-read: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  // The registry does not observe disk moves during close(); revalidate each
+  // surviving secondary on disk before building args for the new process.
+  if (options.validateWorkspace && remaining.length > 1) {
+    const revalidated: RestartWorkspaceCandidate[] = [remaining[0]!];
+    for (const entry of remaining.slice(1)) {
+      let canonicalNow: string;
+      try {
+        canonicalNow = options.validateWorkspace(entry.raw);
+      } catch (error) {
+        options.logWarning(
+          `qwen serve: dropping unavailable secondary --workspace ${JSON.stringify(entry.raw)} on update restart after close: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        continue;
+      }
+      if (canonicalNow !== entry.canonical) {
+        options.logWarning(
+          `qwen serve: dropping secondary --workspace ${JSON.stringify(entry.raw)} on update restart after close: resolved directory changed from ${JSON.stringify(entry.canonical)} to ${JSON.stringify(canonicalNow)}`,
+        );
+        continue;
+      }
+      revalidated.push(entry);
+    }
+    remaining = revalidated;
+  }
+
+  // Conflict filtering runs after registry deletions have settled so a
+  // removed workspace's temporary symlink target cannot evict a live peer.
+  const surviving: string[] = [];
+  for (const entry of remaining) {
+    if (surviving.length > 0) {
+      const conflict = findWorkspaceConflictWithExisting(
+        surviving,
+        entry.canonical,
+      );
+      if (conflict) {
+        const detail =
+          conflict.kind === 'duplicate'
+            ? `resolves to the same directory as ${JSON.stringify(conflict.workspace)}`
+            : `${JSON.stringify(conflict.child)} is nested inside ${JSON.stringify(conflict.parent)}`;
+        options.logWarning(
+          `qwen serve: dropping conflicting secondary --workspace ${JSON.stringify(entry.raw)} on update restart: ${detail}`,
+        );
+        continue;
+      }
+    }
+    surviving.push(entry.canonical);
+  }
+
+  if (!preflight.hasWorkspaceFlag && surviving.length <= 1) return [];
+  return surviving.flatMap((workspace) => ['--workspace', workspace]);
+}
 
 function formatCloseError(error: unknown): string {
   if (error instanceof AggregateError && error.errors.length > 0) {
@@ -145,6 +311,21 @@ export function createDaemonUpdateRestarter(options: {
    */
   processStartedAt?: string;
   getPort: () => number;
+  /**
+   * Live startup workspaces currently registered with the daemon (primary
+   * first). Used together with `validateWorkspace` to rebuild `--workspace`
+   * arguments at restart time instead of replaying stale boot argv; without
+   * `validateWorkspace` the boot argv is replayed unchanged.
+   */
+  getStartupWorkspaces?: () => readonly string[] | undefined;
+  /**
+   * Validates and canonicalizes each candidate `--workspace` before `close()`.
+   * An invalid primary aborts before closing and missing/non-directory
+   * secondaries are dropped with a warning; conflicts are resolved among the
+   * workspaces still registered after `close()` settles in-flight removals.
+   */
+  validateWorkspace?: (rawWorkspace: string) => string;
+  logWarning?: (message: string) => void;
   close: () => Promise<void>;
 }): ((launcher: string) => Promise<void>) | undefined {
   const execve = (
@@ -198,7 +379,10 @@ export function createDaemonUpdateRestarter(options: {
       options.processStartedAt,
     );
   }
+  const manageWorkspaces = Boolean(options.validateWorkspace);
   const args: string[] = [];
+  let hasWorkspaceFlag = false;
+  const argvWorkspaces: string[] = [];
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]!;
     const name = arg.split('=', 1)[0];
@@ -208,6 +392,20 @@ export function createDaemonUpdateRestarter(options: {
       name === '--managed-db-password'
     ) {
       if (!arg.includes('=')) index++;
+      continue;
+    }
+    if (manageWorkspaces && name === '--workspace') {
+      hasWorkspaceFlag = true;
+      if (arg.includes('=')) {
+        argvWorkspaces.push(arg.slice('--workspace='.length));
+      }
+      // yargs configures `--workspace` as `array: true` without `nargs: 1`,
+      // so both `--workspace /a /b` and `--workspace=/a /b` consume
+      // consecutive non-flag tokens into the workspace array; strip them so
+      // no stray positional args survive rewrite.
+      while (index + 1 < argv.length && !argv[index + 1]!.startsWith('-')) {
+        argvWorkspaces.push(argv[++index]!);
+      }
       continue;
     }
     if (
@@ -223,6 +421,7 @@ export function createDaemonUpdateRestarter(options: {
     }
     args.push(arg);
   }
+  const logWarning = options.logWarning ?? writeStderrLine;
   const execArgv = [...process.execArgv];
   return async (launcher) => {
     if (!isAbsolute(launcher))
@@ -248,8 +447,34 @@ export function createDaemonUpdateRestarter(options: {
         throw new Error('Updated launcher did not report a valid version');
       }
     }
-    const cliArgs = [...args, '--port', String(options.getPort())];
+    const preflightWorkspaces: RestartWorkspacePreflight =
+      options.validateWorkspace
+        ? preflightRestartWorkspaces({
+            argvWorkspaces,
+            hasWorkspaceFlag,
+            getStartupWorkspaces: options.getStartupWorkspaces,
+            validateWorkspace: options.validateWorkspace,
+            logWarning,
+          })
+        : {
+            hasWorkspaceFlag: false,
+            usedLiveList: false,
+          };
     await options.close();
+    const workspaceArgs = resolveFinalRestartWorkspaceArgs(
+      preflightWorkspaces,
+      {
+        getStartupWorkspaces: options.getStartupWorkspaces,
+        validateWorkspace: options.validateWorkspace,
+        logWarning,
+      },
+    );
+    const cliArgs = [
+      ...args,
+      ...workspaceArgs,
+      '--port',
+      String(options.getPort()),
+    ];
     // Reap any remaining tracked `gh`/`git` subprocesses before replacing the
     // process image: execve() keeps this PID while resetting libuv's handle
     // table, so any child left alive across execve() becomes permanent <defunct>.
