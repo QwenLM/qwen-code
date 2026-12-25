@@ -98,7 +98,39 @@ import type {
   SessionStartupConfigApplied,
 } from './session/session-startup-config.js';
 
+import type {
+  BridgeConversationDirectoryExpectation,
+  ChildHeapReport,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  DaemonToChildRequests,
+  ParamsOf,
+  ResultOf,
+} from '@qwen-code/acp-protocol/child/contract.js';
 import { PROMPT_CANCEL_REASON_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
+
+export {
+  ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
+  ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
+  ACTIVE_WORK_HEARTBEAT_MAX_INTERVAL_MS,
+  ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS,
+  ACTIVE_WORK_HEARTBEAT_VERSION,
+  ACTIVE_WORK_HOLD_CATEGORIES,
+  ACTIVE_WORK_LEGACY_HOLD_CATEGORIES,
+  ACTIVE_WORK_MAX_SESSION_HOLDS,
+  ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
+  CHANNEL_LIVENESS_VERSION,
+  CHANNEL_STARTUP_PROFILE_VERSION,
+  clampActiveWorkIntervalMs,
+  type ActiveWorkHeartbeatCapabilityV1,
+  type ActiveWorkHoldCategory,
+  type ActiveWorkHoldV1,
+  type ActiveWorkSessionSnapshotV1,
+  type ActiveWorkSnapshotV1,
+  type BridgeConversationDirectoryExpectation,
+  type ChannelStartupProfileV1,
+  type ChildHeapReport,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 
 export {
   ACTIVE_WORK_NOTIFICATION_METHOD,
@@ -114,45 +146,6 @@ export interface RewindSnapshotInfo {
   turnIndex: number;
   timestamp: string;
   diffStats: { filesChanged: number; insertions: number; deletions: number };
-}
-
-/**
- * An ACP child's lifetime V8 old-generation high-water marks, self-reported
- * through the `workspaceResource` extMethod.
- *
- * Observational. Nothing here sizes a child, refuses a spawn, or widens
- * `limits.memory.enforced` — these exist so a future child-heap policy can be
- * judged against real workloads instead of against a refusal count that cannot
- * answer whether a child would survive a smaller ceiling.
- *
- * Every figure covers the **old generation**, the thing
- * `--max-old-space-size` actually bounds, and not `old_space` alone: a child
- * can OOM against its ceiling with `old_space` at 3 MB while
- * `large_object_space` holds everything.
- */
-export interface ChildHeapReport {
-  /** High-water committed old-generation bytes. Rises with the ceiling the
-   *  child was given, so read it as an upper bound on what the workload needs
-   *  rather than as its requirement. */
-  peakOldGenerationBytes: number;
-  /** High-water old-generation bytes still live after a major GC, i.e. what
-   *  the workload retains. Independent of the ceiling, which is what makes it
-   *  the figure able to say a child cannot fit one. An upper bound rather than
-   *  an exact live set: GC entries arrive asynchronously, so allocation
-   *  between the collection and the read is counted. 0 when no major GC has
-   *  been observed — not a measured zero. */
-  peakLiveSetBytes: number;
-  /** High-water `total_heap_size`. A cross-check needing no space name; it
-   *  includes the young generation, so it cannot localise a missing space. */
-  peakTotalHeapBytes: number;
-  /** Major collections over the child's lifetime. */
-  majorGcCount: number;
-  /** Total major-GC pause time in ms — the cost side of a smaller ceiling. */
-  majorGcMs: number;
-  /** Heap spaces the child could classify as neither old- nor young-
-   *  generation. Non-empty means the sums above are incomplete and must not be
-   *  read as a full measurement. */
-  unclassifiedSpaceNames: string[];
 }
 
 export type BridgePromptContentBlock =
@@ -732,17 +725,8 @@ export const SESSION_INITIALIZATION_TIMEOUT_ERROR_KIND =
   'session_initialization_timeout';
 export const MODEL_SWITCH_GUARD_META_KEY = 'qwenModelSwitchGuard';
 
-export const CHANNEL_STARTUP_PROFILE_VERSION = 1 as const;
-export const CHANNEL_LIVENESS_VERSION = 1 as const;
-export const ACTIVE_WORK_HEARTBEAT_VERSION = 1 as const;
-/** Reporting cadence the daemon asks for; the child may choose another value
- *  inside [MIN, MAX] and the daemon clamps whatever comes back. */
-export const ACTIVE_WORK_HEARTBEAT_INTERVAL_MS = 15_000;
-export const ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS = 5_000;
-export const ACTIVE_WORK_HEARTBEAT_MAX_INTERVAL_MS = 60_000;
 /** A channel's cached snapshot goes stale after this many report intervals. */
 export const ACTIVE_WORK_STALE_INTERVALS = 3;
-export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
 /** Bound on the conditional-close round trip. Its own constant rather than the
  *  handshake timeout: this runs on the automatic-cleanup path, where waiting
  *  longer buys nothing — an unanswered request is simply left for the next
@@ -801,69 +785,6 @@ export function activeWorkCloseRetryDelayMs(failures: number): number | null {
   );
 }
 
-/** Bounds on a single snapshot. Generous next to any real deployment — it
- *  exists so a version-skewed or buggy child cannot make the daemon walk an
- *  unbounded Session list per report. An oversized packet is discarded whole. */
-export const ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS = 1024;
-/** Shared per-Session hold bound. Oversized snapshots are discarded whole;
- *  oversized close refusals retain the Session without replacing its cache. */
-export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
-
-/**
- * Work categories a child reports holds for. The category travels on every
- * hold so peers can negotiate coverage explicitly when the scope widens.
- */
-export type ActiveWorkHoldCategory =
-  | 'agent'
-  | 'monitor'
-  | 'notification'
-  | 'shell'
-  | 'session'
-  | 'workflow'
-  | 'tool';
-
-/** Categories understood by active-work v1 before category negotiation was
- * added to the daemon's initialize request. */
-export const ACTIVE_WORK_LEGACY_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory[] =
-  ['agent', 'notification'];
-
-export const ACTIVE_WORK_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory[] = [
-  'agent',
-  'monitor',
-  'notification',
-  'shell',
-  'session',
-  'workflow',
-  'tool',
-];
-
-export interface ActiveWorkHeartbeatCapabilityV1 {
-  v: typeof ACTIVE_WORK_HEARTBEAT_VERSION;
-  intervalMs: number;
-  /** Which categories this child actually reports. A daemon that cares about
-   *  a category the child omits degrades its reporting grade rather than
-   *  silently treating the gap as "no work". */
-  categories: ActiveWorkHoldCategory[];
-}
-
-/**
- * Coerce a peer-supplied reporting cadence into the agreed range.
- *
- * Both sides call this on whatever the other side sent. Neither is treated as
- * hostile, but a version-skewed or buggy peer proposing 1ms would flood the
- * transport and one proposing hours would make the daemon's freshness grade
- * meaningless, so the value is never used raw. Anything unusable falls back to
- * the default cadence rather than disabling reporting.
- */
-export function clampActiveWorkIntervalMs(raw: unknown): number {
-  const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : NaN;
-  if (Number.isNaN(value)) return ACTIVE_WORK_HEARTBEAT_INTERVAL_MS;
-  return Math.min(
-    ACTIVE_WORK_HEARTBEAT_MAX_INTERVAL_MS,
-    Math.max(ACTIVE_WORK_HEARTBEAT_MIN_INTERVAL_MS, Math.round(value)),
-  );
-}
-
 /**
  * Collapse coverage counts into the grade `/health?deep=1` reports.
  *
@@ -884,62 +805,6 @@ export function gradeActiveWorkCoverage(totals: {
   // reporting" — the case where acting on `activeWork` is unsafe rather than
   // merely degraded.
   return totals.onNegotiatedChannel === 0 ? 'none' : 'partial';
-}
-
-export interface ActiveWorkHoldV1 {
-  category: ActiveWorkHoldCategory;
-  id: string;
-}
-
-export interface ActiveWorkSessionSnapshotV1 {
-  sessionId: string;
-  holds: ActiveWorkHoldV1[];
-  hasRunningBackgroundTasks?: boolean;
-  finishedBackgroundTurnId?: string;
-}
-
-/**
- * A full, channel-wide snapshot: every Session the child currently owns, with
- * every hold it currently holds. Full-snapshot (rather than incremental
- * transition) semantics are what make a dropped report self-correcting in
- * both directions, and a Session's *absence* from a fresh snapshot is
- * positive evidence the child no longer owns it.
- */
-export interface ActiveWorkSnapshotV1 {
-  v: typeof ACTIVE_WORK_HEARTBEAT_VERSION;
-  seq: number;
-  sessions: ActiveWorkSessionSnapshotV1[];
-}
-
-export interface ChannelStartupProfileV1 {
-  v: typeof CHANNEL_STARTUP_PROFILE_VERSION;
-  complete: boolean;
-  responseBuiltAtEpochMs?: number;
-  processToResponseMs?: number;
-  phases: {
-    processToProfilerReadyMs?: number;
-    geminiImportMs?: number;
-    argsParseMs?: number;
-    settingsLoadMs?: number;
-    configConstructionMs?: number;
-    appInitializationMs?: number;
-    acpImportMs?: number;
-    bootstrapConfigInitializationMs?: number;
-    transportSetupMs?: number;
-    initializeHandlerMs?: number;
-    unattributedMs?: number;
-  };
-  config: {
-    extensionsInitialMs?: number;
-    hooksMs?: number;
-    skillsMs?: number;
-    extensionsFinalMs?: number;
-    hierarchicalMemoryMs?: number;
-    toolRegistryMs?: number;
-    ripgrepProbeMs?: number;
-    toolWarmupMs?: number;
-    otherMs?: number;
-  };
 }
 
 export interface BridgeLoadReplayEnvelope {
@@ -1135,21 +1000,6 @@ export interface BridgeForkAgentResult {
   sessionId: string;
   description: string;
   launched: boolean;
-}
-
-export interface BridgeConversationDirectoryExpectation {
-  canonicalSessionId: string;
-  root: {
-    canonicalPath: string;
-    device: number;
-    inode: number;
-  };
-  child: {
-    name: string;
-    canonicalPath: string;
-    device: number;
-    inode: number;
-  };
 }
 
 export interface ChangeSessionCwdRequest {
@@ -2418,6 +2268,21 @@ export interface WorkspaceEventBridge extends WorkspaceEventPublisher {
   knownClientIds(): ReadonlySet<string>;
 }
 
+/** The protocol types a method once its family has moved there. */
+export type WorkspaceCommandArgs<M extends string> =
+  M extends keyof DaemonToChildRequests
+    ? [
+        params: ParamsOf<DaemonToChildRequests, M>,
+        opts?: { timeoutMs?: number },
+      ]
+    : [params?: Record<string, unknown>, opts?: { timeoutMs?: number }];
+
+/** `unknown` until the protocol types the method; the caller narrows it. */
+export type WorkspaceCommandResult<M extends string> =
+  M extends keyof DaemonToChildRequests
+    ? ResultOf<DaemonToChildRequests, M>
+    : unknown;
+
 export interface AcpSessionBridge extends WorkspaceEventBridge {
   retireSessionIfIdle?(
     identity: SessionRetirementIdentity,
@@ -3047,11 +2912,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * idle fallback). Used by DaemonWorkspaceService for mutations that
    * require an active channel (e.g. MCP restart).
    */
-  invokeWorkspaceCommand<T>(
-    method: string,
-    params?: Record<string, unknown>,
-    opts?: { timeoutMs?: number },
-  ): Promise<T>;
+  invokeWorkspaceCommand<M extends string>(
+    method: M,
+    ...args: WorkspaceCommandArgs<M>
+  ): Promise<WorkspaceCommandResult<M>>;
 
   /**
    * Run a hidden workspace-level managed-memory remember task. This
