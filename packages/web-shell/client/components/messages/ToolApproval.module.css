@@ -388,7 +388,21 @@ button.menuTrigger {
   flex: 1;
 }
 
+.planOptions {
+  gap: 8px;
+}
+
+.planOptions button.option {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 760px) {
+  .planOptions button.option {
+    flex: 1 0 100%;
+  }
+
   .options {
     flex: 1 0 100%;
     margin-inline-start: 0;

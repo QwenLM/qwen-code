@@ -1015,6 +1015,32 @@ describe('runToolBatch', () => {
     expect(result.responses?.every(({ record }) => !record)).toBe(true);
   });
 
+  it('marks the final tool result as a recovery boundary only for a plan handoff', async () => {
+    for (const terminateTurn of [false, true]) {
+      const { client } = fakeClient([]);
+      const { config, recordToolResult } = fakeConfig();
+      const result = await runToolBatch(
+        [toolRequest('plan', 'exit_plan_mode'), toolRequest('sibling')],
+        {
+          config,
+          client,
+          signal: new AbortController().signal,
+          duplicates: duplicates(),
+          executor: fakeExecutor((req) =>
+            okResponse(req, {
+              terminateTurn: terminateTurn && req.callId === 'plan',
+            }),
+          ).executor,
+        },
+      );
+      expect(result.stop === 'tool_ended_turn').toBe(terminateTurn);
+      expect(recordToolResult.mock.calls[0][2]).toBeUndefined();
+      expect(recordToolResult.mock.calls[1][2]).toEqual(
+        terminateTurn ? { subtype: 'tool_loop_end' } : undefined,
+      );
+    }
+  });
+
   it('leaves recording to the surface when it defers it', async () => {
     const { client } = fakeClient([]);
     const { config, recordToolResult } = fakeConfig();

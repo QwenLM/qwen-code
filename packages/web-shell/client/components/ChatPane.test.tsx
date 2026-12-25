@@ -4251,6 +4251,36 @@ describe('ChatPane', () => {
     expect(submitPermission).toHaveBeenCalledOnce();
   });
 
+  it('opens a dispatched plan in the active pane workspace', async () => {
+    connectionState.currentMode = 'plan';
+    connectionState.planExecutionMode = 'default';
+    const id = 'execute_in_sub_session';
+    pendingPermission = {
+      id: 'req',
+      toolCallId: 'call',
+      toolName: 'exit_plan_mode',
+      toolKind: 'switch_mode',
+      options: [{ id, kind: 'allow_once' }],
+      content: [],
+    };
+    const open = vi.fn();
+    const props = { isActive: true, onOpenSessionInChat: open };
+    render(props);
+    await act(async () => latestToolApprovalProps!.onConfirm('req', id));
+    expect(open).not.toHaveBeenCalled();
+    pendingPermission = null;
+    const rawOutput = {
+      type: 'plan_summary',
+      planApprovalId: 'req',
+      childSessionId: 'child',
+    };
+    blocksState = [
+      { kind: 'tool', toolCallId: 'call', status: 'completed', rawOutput },
+    ];
+    rerender(props);
+    expect(open).toHaveBeenCalledExactlyOnceWith('child', '/w');
+  });
+
   it('holds plan handoff until authoritative mode exit, blocking permission and Plan changes', async () => {
     connectionState.currentMode = 'plan';
     connectionState.planExecutionMode = 'yolo';

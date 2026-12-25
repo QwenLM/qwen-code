@@ -4421,6 +4421,11 @@ ${v.url}`
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
+  'approval.planSubSessionFailed':
+    'サブセッションの開始を確認できませんでした。ツールの結果を確認してから再試行してください。',
+  'approval.option.executeInSubSession': (v) =>
+    `新しいサブセッションで実行（計画のみ） · ${v?.mode}`,
   'mode.label.plan': 'プラン',
   'mode.label.default': '承認を求める',
   'mode.label.auto-edit': '自動編集',

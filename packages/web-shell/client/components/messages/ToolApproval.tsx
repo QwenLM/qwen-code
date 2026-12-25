@@ -307,13 +307,19 @@ export function ToolApproval({
           ? request.options.filter(
               (option) =>
                 option.id === 'restore_previous' ||
+                option.id === 'execute_in_sub_session' ||
                 option.id === 'allow' ||
                 option.kind === 'reject_once' ||
                 option.kind === 'reject_always',
             )
-          : request.options,
+          : request.options.filter(
+              (option) => option.id !== 'execute_in_sub_session',
+            ),
       ),
     [request.options, hasPlanExecutionMode],
+  );
+  const offersSubSession = displayOptions.some(
+    (option) => option.id === 'execute_in_sub_session',
   );
   const { directOptions, menuOptions, primaryOption } = useMemo(() => {
     const allowOptions = displayOptions.filter(
@@ -331,6 +337,7 @@ export function ToolApproval({
           option.id !== 'proceed_once_and_switch_to_default',
       ) ?? oneShotOptions[0];
     if (
+      offersSubSession ||
       rejectOptions.length > 1 ||
       allowOptions.length + rejectOptions.length !== displayOptions.length ||
       allowOptions.length === 0 ||
@@ -349,7 +356,7 @@ export function ToolApproval({
         : allowOptions,
       primaryOption: primary,
     };
-  }, [displayOptions]);
+  }, [displayOptions, offersSubSession]);
   const hasApprovalMenu = menuOptions.length > 0;
   const showsPlanWorkflow = planTodos.length > 0 && isExitPlanApproval;
   const focusableOptionIndexes = useMemo(
@@ -379,6 +386,16 @@ export function ToolApproval({
       if (isGoal && keyCount.get(getOptionI18nKey(option) ?? '') === 1) {
         if (option.kind === 'allow_once') return t('approval.goal.confirm');
         if (option.kind === 'reject_once') return t('approval.goal.reject');
+      }
+      if (offersSubSession && option.kind === 'allow_once') {
+        return t(
+          option.id === 'execute_in_sub_session'
+            ? 'approval.option.executeInSubSession'
+            : 'approval.option.executeHere',
+          {
+            mode: t(`mode.label.${planExecutionMode}`),
+          },
+        );
       }
       if (
         hasPlanExecutionMode &&
@@ -414,6 +431,7 @@ export function ToolApproval({
     isGoal,
     showsPlanWorkflow,
     hasPlanExecutionMode,
+    offersSubSession,
     planExecutionMode,
     t,
   ]);
@@ -803,7 +821,7 @@ export function ToolApproval({
           optionRefs.current[index] = el;
         }}
         className={`${styles.option} ${
-          option.kind === 'allow_once'
+          option.kind === 'allow_once' && option.id !== 'execute_in_sub_session'
             ? styles.optionPrimary
             : styles.optionSecondary
         }`}
@@ -1020,7 +1038,7 @@ export function ToolApproval({
         )}
 
         <div
-          className={styles.options}
+          className={`${styles.options} ${offersSubSession ? styles.planOptions : ''}`}
           role={hasApprovalMenu ? 'group' : 'radiogroup'}
         >
           {directOptions.map((option, index) =>

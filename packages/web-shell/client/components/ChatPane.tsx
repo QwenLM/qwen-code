@@ -208,6 +208,8 @@ import {
 } from './composer/composer-compression-strip-policy';
 import { GoalEditDialog } from './dialogs/GoalEditDialog';
 import { nextApprovalMode, parsePlanCommand } from '../utils/planMode';
+import { usePlanSubSession } from '../hooks/use-plan-sub-session';
+import { useWebShellPortalRoot } from '../portalRoot';
 import { useApprovalModes } from '../hooks/useApprovalModes';
 import { createContextUsageMessageData } from './messages/ContextUsageMessage';
 import type {
@@ -343,6 +345,7 @@ export interface ChatPaneProps {
   onStatusChange?: (sessionId: string, status: ChatPaneStatus) => void;
   /** Leave Split View and open this pane's session in the single-chat view. */
   onOpenInChat?: () => void;
+  onOpenSessionInChat?: (sessionId: string, workspaceCwd?: string) => void;
   /**
    * The workspace this pane's session lives in. Passed explicitly by the split
    * view (which knows it per session); falls back to the connection's own
@@ -437,6 +440,7 @@ export function ChatPane({
   onApprovalChange,
   onStatusChange,
   onOpenInChat,
+  onOpenSessionInChat,
   workspaceCwd,
   renderHeaderActions,
   onClose,
@@ -1955,6 +1959,14 @@ export function ChatPane({
     [reportError, t],
   );
 
+  const followPlan = usePlanSubSession(
+    store,
+    !hidden && isActive && onOpenSessionInChat
+      ? (id) => onOpenSessionInChat(id, paneSettingsCwd)
+      : undefined,
+    t('approval.planSubSessionFailed'),
+    useWebShellPortalRoot(),
+  );
   const submitPanePermission = useCallback(
     async (id: string, selectedOption: string): Promise<Admission> => {
       const request = pendingToolApprovalRef.current;
@@ -2002,6 +2014,15 @@ export function ChatPane({
         if (transition && (!approvesPlan || !applied)) {
           releaseModeTransition(transition);
         }
+        if (
+          applied &&
+          isPlan &&
+          selectedOption === 'execute_in_sub_session' &&
+          request.toolCallId &&
+          owner.isCurrent()
+        ) {
+          followPlan({ requestId: id, toolCallId: request.toolCallId, owner });
+        }
         return applied ? 'accepted' : 'rejected';
       } catch (error) {
         if (transition) releaseModeTransition(transition);
@@ -2018,6 +2039,7 @@ export function ChatPane({
       actions,
       sessionOwnerGuard,
       releaseModeTransition,
+      followPlan,
       connection.planExecutionMode,
       t,
     ],

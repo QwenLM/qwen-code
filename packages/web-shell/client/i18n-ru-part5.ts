@@ -147,6 +147,11 @@ export const RU_PART5: Record<
   'plan.toggle.off': (v) =>
     `Планирование; после одобрения выполнить в режиме ${v?.mode}. Нажмите, чтобы выйти из планирования.`,
   'approval.option.executePlan': (v) => `Одобрить и выполнить · ${v?.mode}`,
+  'approval.option.executeHere': (v) => `Выполнить здесь · ${v?.mode}`,
+  'approval.planSubSessionFailed':
+    'Не удалось подтвердить запуск дочерней сессии. Перед повторной попыткой проверьте результат инструмента.',
+  'approval.option.executeInSubSession': (v) =>
+    `Выполнить в новой дочерней сессии (только план) · ${v?.mode}`,
   'mode.label.plan': 'План',
   'mode.label.default': 'Запрашивать одобрение',
   'mode.label.auto-edit': 'Автоправка',

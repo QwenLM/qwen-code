@@ -12,6 +12,7 @@ export function subSessionCreateParams(
 ): Record<string, unknown> {
   return {
     prompt: req.prompt,
+    ...(req.planApprovalId ? { planApprovalId: req.planApprovalId } : {}),
     completion: req.completion,
     ...(req.isolation ? { isolation: req.isolation } : {}),
     ...(req.baseSessionId ? { baseSessionId: req.baseSessionId } : {}),

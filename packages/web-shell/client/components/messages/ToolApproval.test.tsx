@@ -1190,6 +1190,27 @@ describe('ToolApproval accessibility', () => {
     expect(onConfirm).toHaveBeenCalledWith(req.id, 'restore_previous');
   });
 
+  it('shows both plan destinations directly with the same permission and keeps cancel selected', () => {
+    const req: PermissionRequest = {
+      ...planRequest,
+      options: [
+        { id: 'restore_previous', label: 'Here', kind: 'allow_once' },
+        { id: 'execute_in_sub_session', label: 'Child', kind: 'allow_once' },
+        { id: 'proceed_once', label: 'Manual', kind: 'allow_once' },
+        { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
+      ],
+    };
+    render(undefined, req, undefined, 'en', undefined, 'yolo');
+    expect(optionLabels()).toEqual([
+      'Continue planning',
+      'Run in this session · Full Access',
+      'Run in new sub-session (plan only) · Full Access',
+    ]);
+    expect(optionButtons()[0].getAttribute('aria-checked')).toBe('true');
+    act(() => optionButtons()[2].click());
+    expect(onConfirm).toHaveBeenCalledWith(req.id, 'execute_in_sub_session');
+  });
+
   it('does not invent a plan approval option missing from the server request', () => {
     render(undefined, planRequest, undefined, 'en', undefined, 'yolo');
     expect(optionButtons().map((button) => button.dataset.optionId)).toEqual([

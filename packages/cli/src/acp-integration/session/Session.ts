@@ -789,7 +789,7 @@ type NextMessageAfterToolRun = {
 type PendingToolResultRecord = {
   ordinal: number;
   sequence: number;
-  subtype?: 'code_mode_tool_result';
+  subtype?: 'code_mode_tool_result' | 'tool_loop_end';
   callId: string;
   toolName: string;
   toolArgs: Record<string, unknown>;
@@ -9261,10 +9261,20 @@ export class Session implements SessionContext {
       { role: 'user', parts: toolRun.parts },
       true,
     );
+    const last = toolRun.parts.findLast((part) => part.functionResponse?.id)
+      ?.functionResponse?.id;
     if (goalTurn) {
-      goalTurn.endingToolCallId = toolRun.parts.findLast(
-        (part) => part.functionResponse?.id,
-      )?.functionResponse?.id;
+      goalTurn.endingToolCallId = last;
+    } else if (
+      last &&
+      toolRun.terminateTurn &&
+      toolRun.parts.some(
+        (part) => part.functionResponse?.name === ToolNames.EXIT_PLAN_MODE,
+      )
+    ) {
+      // Match the persisted tool_loop_end boundary in the live chat.
+      const chat = this.#getCurrentChat();
+      chat.setCompletedToolCallIds([...chat.getCompletedToolCallIds(), last]);
     }
     if (hookStop !== undefined) {
       try {
@@ -13642,6 +13652,14 @@ export class Session implements SessionContext {
           ...(batchTerminatesTurn ? { terminateTurn: true } : {}),
         };
       }
+      if (
+        batchTerminatesTurn &&
+        orderedRecords.some(
+          (record) => record.toolName === ToolNames.EXIT_PLAN_MODE,
+        )
+      ) {
+        orderedRecords[orderedRecords.length - 1].subtype = 'tool_loop_end';
+      }
       const finalized = await finalizeAndRecord(orderedRecords);
       return {
         ...result,
@@ -16367,6 +16385,7 @@ export class Session implements SessionContext {
               };
               let outcome: ToolConfirmationOutcome;
               let answers: Record<string, string> | undefined;
+              let planApprovalId: string | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -16397,11 +16416,12 @@ export class Session implements SessionContext {
                   outcome = elicitation.outcome;
                   answers = elicitation.output.answers;
                 } else {
-                  ({ outcome, answers } = resolvePermissionOutcome(
-                    output,
-                    offeredPermissionOptions,
-                    confirmationDetails,
-                  ));
+                  ({ outcome, answers, planApprovalId } =
+                    resolvePermissionOutcome(
+                      output,
+                      offeredPermissionOptions,
+                      confirmationDetails,
+                    ));
                 }
               } catch (error) {
                 debugLogger.error(
@@ -16462,6 +16482,7 @@ export class Session implements SessionContext {
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers,
+                ...(planApprovalId ? { planApprovalId } : {}),
                 ...(toolName === CREATE_PROJECT_TOOL_NAME
                   ? {
                       hostResult:
