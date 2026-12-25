@@ -945,6 +945,13 @@ export class McpClient {
         discoveryStartedAt: opts?.discoveryStartedAt,
       },
     );
+    // The owner disconnected this client while it was listing: what the
+    // session holds for this server name is no longer this client's to set.
+    if (this.isDisconnecting) {
+      throw new Error(
+        `MCP server '${this.serverName}' was disconnected during discovery.`,
+      );
+    }
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
     }
