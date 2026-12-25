@@ -165,6 +165,51 @@ describe('acpRouteTable – matchRoute', () => {
     expect(result!.mapping.method).toBe('session/close');
   });
 
+  it('DELETE /session/:id carries requireIdle when requested', () => {
+    const result = matchRoute('/session/s2', 'DELETE')!;
+    expect(result.mapping.responseStatus).toBe(204);
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=true'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: true });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams(),
+      ),
+    ).toEqual({ sessionId: 's2' });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=false'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: false });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=yes'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: 'yes' });
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        undefined,
+        'DELETE',
+        new URLSearchParams('requireIdle=true&requireIdle=false'),
+      ),
+    ).toEqual({ sessionId: 's2', requireIdle: ['true', 'false'] });
+  });
+
   // ---- POST /session/:id/load → session/load --------------------------
 
   it('POST /session/:id/load maps to session/load', () => {
@@ -554,6 +599,24 @@ describe('acpRouteTable – matchRoute', () => {
       sessionId: 's17',
       taskId: 'task/1',
       kind: 'workflow',
+    });
+  });
+
+  it('routes a video download retry using only the session and task from the path', () => {
+    const result = matchRoute(
+      '/session/s17/tasks/vid_1/retry-download',
+      'POST',
+    )!;
+    expect(result.mapping.method).toBe('_qwen/session/tasks/retry_download');
+    expect(
+      result.mapping.extractParams(
+        result.segments,
+        { taskId: 'vid_2', url: 'bogus' },
+        'POST',
+      ),
+    ).toEqual({
+      sessionId: 's17',
+      taskId: 'vid_1',
     });
   });
 

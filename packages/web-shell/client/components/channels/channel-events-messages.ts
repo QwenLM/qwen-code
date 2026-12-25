@@ -67,6 +67,62 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
       `budget ${v?.remaining ?? 0} remaining, reserve ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `Open ${v?.target ?? ''} on GitHub`,
     'channelEvents.openSession': 'Open session',
+    'channelEvents.copySenderId': 'Copy sender ID',
+    'channelEvents.senderIdCopied': 'Sender ID copied',
+  };
+export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
+  {
+    'channelEvents.title': 'チャンネルイベント',
+    'channelEvents.subtitle':
+      '各チャネルの動作: 受け付けた項目やスキップした項目、公開した内容、タスクの進み具合、ポーリングの結果。',
+    'channelEvents.refresh': '更新',
+    'channelEvents.filterChannel': 'チャンネル',
+    'channelEvents.allChannels': 'すべてのチャンネル',
+    'channelEvents.filterType': '種類',
+    'channelEvents.typeAll': 'すべて',
+    'channelEvents.type.inbound': '受信',
+    'channelEvents.type.outbound': '送信',
+    'channelEvents.type.task': 'タスク',
+    'channelEvents.type.poll': 'ポーリング',
+    'channelEvents.outcome.accepted': '受理済み',
+    'channelEvents.outcome.skipped': 'スキップ済み',
+    'channelEvents.outcome.posted': '投稿済み',
+    'channelEvents.outcome.suppressed': '抑制済み',
+    'channelEvents.outcome.posting': '投稿中',
+    'channelEvents.outcome.failed': '失敗',
+    'channelEvents.outcome.failed_ambiguous':
+      '失敗 (投稿された可能性があります)',
+    'channelEvents.outcome.ok': 'OK',
+    'channelEvents.outcome.degraded': '機能低下',
+    'channelEvents.outcome.recovered': '復旧済み',
+    'channelEvents.outcome.running': '実行中',
+    'channelEvents.outcome.delivered': '配信済み',
+    'channelEvents.outcome.retired': '廃止済み',
+    'channelEvents.outcome.reply_pending': '返信保留中',
+    'channelEvents.outcome.cancelled': 'キャンセル済み',
+    'channelEvents.emptyTitle': 'イベントはまだありません',
+    'channelEvents.emptyDescription':
+      'チャンネルがポーリング、メッセージ受信、または返信の公開を行うと、すぐにイベントが表示されます。',
+    'channelEvents.errorTitle': 'Channel のイベントを読み込めませんでした',
+    'channelEvents.unavailable':
+      'チャンネルイベントには、このワークスペースでのチャンネル管理が必要です。',
+    'channelEvents.truncated': '古いイベントは表示されません。',
+    'channelEvents.loading': 'イベントを読み込み中…',
+    'channelEvents.duration': (v) => `${v?.ms ?? 0} ms`,
+    'channelEvents.notifications': (v) => `${v?.count ?? 0} 件の通知`,
+    'channelEvents.moreFiltered': (v) =>
+      `${v?.count ?? 0} 件を今回のポーリングで除外`,
+    'channelEvents.session': (v) => `セッション ${v?.id ?? ''}`,
+    'channelEvents.streak': (v) =>
+      `${v?.count ?? 0} 回の連続バインディングスキャン`,
+    'channelEvents.sessions': (v) =>
+      `${v?.count ?? 0} 件のセッションを一覧表示`,
+    'channelEvents.budget': (v) =>
+      `予算 ${v?.remaining ?? 0} 残り、予備 ${v?.reserve ?? 0}`,
+    'channelEvents.openTarget': (v) => `開く ${v?.target ?? ''} 件 (GitHub)`,
+    'channelEvents.openSession': 'セッションを開く',
+    'channelEvents.copySenderId': '送信者 ID をコピー',
+    'channelEvents.senderIdCopied': '送信者 ID をコピーしました',
   };
 
 export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
@@ -115,6 +171,8 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
       `预算剩余 ${v?.remaining ?? 0}，预留 ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `在 GitHub 上打开 ${v?.target ?? ''}`,
     'channelEvents.openSession': '打开会话',
+    'channelEvents.copySenderId': '复制发信人 ID',
+    'channelEvents.senderIdCopied': '已复制发信人 ID',
   };
 
 export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
@@ -169,4 +227,6 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
       `бюджет: осталось ${v?.remaining ?? 0}, резерв ${v?.reserve ?? 0}`,
     'channelEvents.openTarget': (v) => `Открыть ${v?.target ?? ''} на GitHub`,
     'channelEvents.openSession': 'Открыть сессию',
+    'channelEvents.copySenderId': 'Скопировать ID отправителя',
+    'channelEvents.senderIdCopied': 'ID отправителя скопирован',
   };

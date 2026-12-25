@@ -474,6 +474,134 @@ class ManagedModelSelectionTest {
         return option;
     }
 
+    private ManagedAgentProperties.ModelOption option(String id, List<String> efforts) {
+        var option = option(id);
+        option.setReasoningEfforts(efforts);
+        return option;
+    }
+
+    @Test
+    void reasoningEffortLifecycleSupportsSameModelChangesModelSwitchesSnapshotsIsolationAndCapabilityGating() {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getRuntimeBroker().setWorkspaceMounts(List.of(
+                new ManagedAgentProperties.RuntimeBroker.WorkspaceMount(tenant, "storage", "/tmp/model-selection")));
+        properties.setModelCatalog(List.of(
+                option("gpt-5.4", List.of("low", "medium", "high", "xhigh")),
+                option("qwen3.5-plus")));
+        var effortStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(
+                jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        var effortService = service(effortStore);
+
+        assertThat(effortService.queryWebShellSessionOptions(tenant, "actor", "qwen-code")
+                .reasoningEffortSupported()).isTrue();
+        var options = effortService.queryWebShellSessionModels(tenant, "actor", session);
+        assertThat(options.reasoningEffortSupported()).isTrue();
+        assertThat(options.models().get(0).reasoningEfforts())
+                .containsExactly("low", "medium", "high", "xhigh");
+        assertThat(options.models().get(1).reasoningEfforts()).isNull();
+
+        var input = List.of(new InputBlock("input_text", "first"));
+        var created = transaction().execute(status -> effortService.createWorkspaceSession(
+                tenant, "actor", "effort-init", "qwen-code", null, null, null, input,
+                new WorkspaceSelection("ws", "."), null, null, null, "gpt-5.4", null,
+                null, null, null, null, null, "low"));
+        var createdTurn = effortStore.findTurn(tenant, created.sessionId(), created.turnId()).orElseThrow();
+        assertThat(effortStore.findTurnModelSelection(tenant, created.sessionId(), createdTurn.promptId()))
+                .isEqualTo(new WebShellModelSelection("gpt-5.4", 1, "low"));
+        assertThat(effortService.getWebShellSession(tenant, "actor", created.sessionId()).modelSelection())
+                .isEqualTo(new WebShellModelSelection("gpt-5.4", 1, "low"));
+
+        var secondSession = transaction().execute(status -> effortService.createWorkspaceSession(
+                tenant, "actor", "effort-second", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "gpt-5.4", null,
+                null, null, null, null, null, "xhigh"));
+        assertThat(effortStore.findModelSelections(tenant, List.of(created.sessionId(), secondSession.sessionId())))
+                .containsEntry(created.sessionId(), new WebShellModelSelection("gpt-5.4", 1, "low"))
+                .containsEntry(secondSession.sessionId(), new WebShellModelSelection("gpt-5.4", 1, "xhigh"));
+
+        // Same model, change effort while Turn 1 is active: Turn 1 keeps "low", Session moves to rev 2 "xhigh".
+        jdbc.update("UPDATE ma_turn SET status='RUNNING' WHERE tenant_id=? AND turn_id=?", tenant, created.turnId());
+        var raised = transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "raise-effort", "gpt-5.4", 1, "xhigh"));
+        assertThat(raised.replayed()).isFalse();
+        assertThat(raised.modelSelection()).isEqualTo(new WebShellModelSelection("gpt-5.4", 2, "xhigh"));
+        assertThat(effortStore.findTurnModelSelection(tenant, created.sessionId(), createdTurn.promptId()))
+                .isEqualTo(new WebShellModelSelection("gpt-5.4", 1, "low"));
+
+        // Replay returns original receipt; same key with different effort conflicts.
+        assertThat(transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "raise-effort", "gpt-5.4", 1, "xhigh")).replayed()).isTrue();
+        assertCode(() -> transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "raise-effort", "gpt-5.4", 1, "medium")), "idempotency_conflict");
+        assertCode(() -> transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "stale-rev", "gpt-5.4", 1, "medium")), "model_selection_conflict");
+
+        // Next Turn picks up the new effort snapshot once Turn 1 finishes.
+        jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE tenant_id=? AND turn_id=?", tenant, created.turnId());
+        var turnInput = List.<Map<String, Object>>of(Map.of("type", "text", "text", "second"));
+        var turn2 = transaction().execute(status -> effortStore.insertTurnCommand(tenant, "SUBMIT_TURN", "turn-2",
+                "digest-turn-2", created.sessionId(), turnInput, SubmitHarnessTurn.computePayloadDigest(turnInput)));
+        String prompt2 = effortStore.findTurn(tenant, created.sessionId(), turn2.turnId()).orElseThrow().promptId();
+        assertThat(effortStore.findTurnModelSelection(tenant, created.sessionId(), prompt2))
+                .isEqualTo(new WebShellModelSelection("gpt-5.4", 2, "xhigh"));
+
+        // Switching to a model without effort clears reasoningEffort; requesting effort on unsupported model fails.
+        assertCode(() -> transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "bad-tier", "gpt-5.4", 2, "max")), "unsupported_reasoning_effort");
+        assertCode(() -> transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "toggle-model", "qwen3.5-plus", 2, "high")),
+                "unsupported_reasoning_effort");
+        assertCode(() -> transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "invalid-tier", "gpt-5.4", 2, "extreme")),
+                "invalid_reasoning_effort");
+        var switched = transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "switch-clear", "qwen3.5-plus", 2, null));
+        assertThat(switched.modelSelection()).isEqualTo(new WebShellModelSelection("qwen3.5-plus", 3, null));
+
+        // Creation validation: effort without modelId, unsupported tier, and older Harness refusal.
+        assertCode(() -> transaction().execute(status -> effortService.createWorkspaceSession(
+                tenant, "actor", "effort-no-model", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, null, null,
+                null, null, null, null, null, "low")), "invalid_reasoning_effort");
+        assertCode(() -> transaction().execute(status -> effortService.createWorkspaceSession(
+                tenant, "actor", "effort-unsupported", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "qwen3.5-plus", null,
+                null, null, null, null, null, "high")), "unsupported_reasoning_effort");
+
+        when(harness.supportsReasoningEffort()).thenReturn(false);
+        assertThat(effortService.queryWebShellSessionModels(tenant, "actor", created.sessionId())
+                .reasoningEffortSupported()).isFalse();
+        assertCode(() -> transaction().execute(status -> effortService.createWorkspaceSession(
+                tenant, "actor", "effort-old-harness", "qwen-code", null, null, null, List.of(),
+                new WorkspaceSelection("ws", "."), null, null, null, "gpt-5.4", null,
+                null, null, null, null, null, "low")), "unsupported_feature");
+        assertCode(() -> transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "change-old-harness", "gpt-5.4", 3, "low")),
+                "unsupported_feature");
+        // Model change without reasoningEffort still works on older Harness.
+        assertThat(transaction().execute(status -> effortService.changeWebShellSessionModel(
+                tenant, "actor", created.sessionId(), "plain-old-harness", "gpt-5.4", 3, null))
+                .modelSelection()).isEqualTo(new WebShellModelSelection("gpt-5.4", 4, null));
+
+        // Catalog validation rejects invalid and duplicate reasoningEfforts at startup.
+        var badProps = new ManagedAgentProperties();
+        badProps.setModelCatalog(List.of(option("m", List.of("invalid"))));
+        assertThatThrownBy(() -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(
+                jdbc, json, Clock.systemUTC(), ignored -> {}, registry, badProps,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()))
+                .isInstanceOf(IllegalArgumentException.class);
+        var dupProps = new ManagedAgentProperties();
+        dupProps.setModelCatalog(List.of(option("m", List.of("low", "low"))));
+        assertThatThrownBy(() -> com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(
+                jdbc, json, Clock.systemUTC(), ignored -> {}, registry, dupProps,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private ManagedAgentService service(ManagedAgentStore source) {
         return new ManagedAgentService(source, new RequestDigests(), mock(HarnessCoordinator.class), harness, registry, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
     }

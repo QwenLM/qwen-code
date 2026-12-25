@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
@@ -12,7 +13,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -117,10 +120,10 @@ final class MessageHandoffReader {
                 position, false, 0L, limit);
         List<MessageSize> selected = MessagePageCandidates.select(candidates, limit);
         if (selected.isEmpty()) {
-            return new MessageHandoffPage(List.of(), false, null, covered, position.through(),
+            return new MessageHandoffPage(List.of(), Map.of(), false, null, covered, position.through(),
                     lastSequence, activeTurnId, tail);
         }
-        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, messageProjection.itemMapper,
+        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, storeRows, messageProjection,
                 tenantId, sessionId, selected, covered);
         if (!firstPage) {
             rows = rewind.rewindIfNeeded(tenantId, sessionId, rows, position.through(), covered, replayFloor);
@@ -129,8 +132,33 @@ final class MessageHandoffReader {
         MessageSize last = selected.getLast();
         String next = more ? messageProjection.messageCursor(new MessagePosition(HANDOFF_CURSOR_VERSION,
                 scope, false, projection, position.through(), last.sequence(), last.id())) : null;
-        return new MessageHandoffPage(rows, more, next, covered, position.through(),
-                lastSequence, activeTurnId, tail);
+        return new MessageHandoffPage(rows, turnUsage(tenantId, sessionId, rows, position.through()),
+                more, next, covered, position.through(), lastSequence, activeTurnId, tail);
+    }
+
+    private Map<String, Map<String, Object>> turnUsage(String tenantId, String sessionId,
+            List<ItemRecord> items, long through) {
+        List<String> turns = items.stream()
+                .filter(item -> item.itemId().equals(EventIdentity.assistantItemId(item.turnId())))
+                .map(ItemRecord::turnId).toList();
+        if (turns.isEmpty()) {
+            return Map.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId, through));
+        arguments.addAll(turns);
+        Map<String, Map<String, Object>> usage = new HashMap<>();
+        jdbc.query("SELECT turn_id, data_json FROM ma_public_event"
+                        + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''"
+                        + " AND event_type IN ('turn.completed', 'turn.failed', 'turn.cancelled')"
+                        + " AND sequence_id <= ? AND turn_id IN (" + AgentStoreRows.placeholders(turns.size()) + ")",
+                row -> {
+                    if (storeRows.readMap(row.getString("data_json")).get("usage") instanceof Map<?, ?> reported) {
+                        Map<String, Object> tokens = new HashMap<>();
+                        reported.forEach((field, value) -> tokens.put(String.valueOf(field), value));
+                        usage.put(EventIdentity.assistantItemId(row.getString("turn_id")), tokens);
+                    }
+                }, arguments.toArray());
+        return usage;
     }
 
     private MessagePosition decodeHandoffPosition(String cursor, String scope,

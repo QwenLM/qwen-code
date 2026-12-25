@@ -15,6 +15,7 @@ createRoot(document.getElementById('root')!).render(
       productScope="managed-ui-test:actor"
       getHeaders={() => ({ 'X-Qwen-Tenant-Id': 'managed-ui-test' })}
       enableWorkspaceBinding
+      enableServiceStatus={params.get('status') === '1'}
       hostSessionOnly={params.get('home') === '1'}
       modelPresets={[
         { agentId: 'agent-a', label: 'Model A' },

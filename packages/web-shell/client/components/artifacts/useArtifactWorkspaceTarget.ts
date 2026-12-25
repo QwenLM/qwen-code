@@ -8,6 +8,7 @@ import {
   useWorkspace,
   useWorkspaceActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
+import { isLocalDaemon } from '../../config/daemon';
 import {
   resolveArtifactWorkspaceOwner,
   useArtifactWorkspaceTargetFromRuntime,
@@ -32,5 +33,6 @@ export function useArtifactWorkspaceTarget(
     workspace,
     primaryActions,
     workspaceCwd,
+    isLocalDaemon,
   );
 }

@@ -72,9 +72,11 @@ describe('Managed Agent gate scope', () => {
 
   it.each([
     'packages/acp-bridge/src/session/session-control-plane.ts',
+    'packages/acp-protocol/src/child/methods.ts',
     'packages/serve/src/support/runtime/workspace-remember-errors.ts',
-    'packages/cli/src/serve/server.ts',
-    'packages/cli/src/commands/serve.ts',
+    'packages/serve/src/server.ts',
+    'packages/serve/src/support/commands/channel/managed-channel-client.ts',
+    'packages/serve/src/support/commands/serve.ts',
     'packages/core/src/managed-runtime/runtime.ts',
     'scripts/run-java-daemon-sdk-e2e.ts',
   ])('selects daemon checks for %s', (path) => {
@@ -99,8 +101,6 @@ describe('Managed Agent gate scope', () => {
     'scripts/run-managed-pr-watch-e2e.mjs',
     'scripts/run-managed-local-smoke.mjs',
     'packages/channels/github/src/managed-github-adapter.ts',
-    'packages/cli/src/commands/channel.ts',
-    'packages/cli/src/commands/channel/managed-channel-client.ts',
   ])('selects background coverage for %s', (path) => {
     expect(managedAgentCoverage([path])).toBe('background');
   });
@@ -127,7 +127,7 @@ describe('Managed Agent gate scope', () => {
         encoding: 'utf8',
       }).stdout;
     expect(run('docs/a.md\0packages/sdk-java/x\0')).toBe('java\n');
-    expect(run('packages/sdk-java/x\0packages/cli/src/serve/server.ts\0')).toBe(
+    expect(run('packages/sdk-java/x\0packages/serve/src/server.ts\0')).toBe(
       'both\n',
     );
     expect(run('docs/a.md\0')).toBe('none\n');

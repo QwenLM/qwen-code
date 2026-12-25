@@ -65,6 +65,8 @@ describe('managed host build lane', () => {
       '.github/workflows/web-shell-managed-host.yml',
       'packages/acp-bridge/package.json',
       'packages/acp-bridge/src/**',
+      'packages/acp-protocol/package.json',
+      'packages/acp-protocol/src/**',
       'packages/core/package.json',
       'packages/core/src/**',
       'packages/sdk-protocol/package.json',

@@ -33,6 +33,15 @@ export const MAX_SESSION_PR_FAILING_CHECKS = 5;
 /** Approving reviewer logins kept per PR activity snapshot. */
 export const MAX_SESSION_PR_APPROVED_BY = 5;
 
+/** Changes-requested reviewer logins kept per PR activity snapshot. */
+export const MAX_SESSION_PR_CHANGES_REQUESTED_BY = 5;
+
+/** Unresolved review thread authors kept per PR activity snapshot. */
+export const MAX_SESSION_PR_UNRESOLVED_THREAD_AUTHORS = 5;
+
+/** Maximum length for a reviewer or thread author login. */
+const MAX_SESSION_PR_REVIEWER_LOGIN_LENGTH = 100;
+
 /** Bounded length for a sanitized single-line comment excerpt. */
 export const MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH = 160;
 
@@ -275,6 +284,50 @@ function isDaemonSessionPrMergeStateStatus(value: unknown): boolean {
   );
 }
 
+function isValidReviewerLoginList(
+  value: unknown,
+  maxItems: number,
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= maxItems &&
+    value.every(
+      (login) =>
+        typeof login === 'string' &&
+        login.length > 0 &&
+        login.length <= MAX_SESSION_PR_REVIEWER_LOGIN_LENGTH &&
+        !hasControlCharacter(login),
+    )
+  );
+}
+
+function isValidUnresolvedReviewThreadAuthors(value: unknown): boolean {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > MAX_SESSION_PR_UNRESOLVED_THREAD_AUTHORS
+  ) {
+    return false;
+  }
+  return value.every((entry) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      return false;
+    }
+    const item = entry as Record<string, unknown>;
+    return (
+      Object.keys(item).length === 2 &&
+      typeof item['author'] === 'string' &&
+      item['author'].length > 0 &&
+      item['author'].length <= MAX_SESSION_PR_REVIEWER_LOGIN_LENGTH &&
+      !hasControlCharacter(item['author']) &&
+      typeof item['count'] === 'number' &&
+      Number.isInteger(item['count']) &&
+      item['count'] > 0 &&
+      item['count'] <= 10_000
+    );
+  });
+}
+
 function isDaemonSessionPrActivity(
   value: unknown,
 ): value is DaemonSessionPrActivity {
@@ -304,20 +357,22 @@ function isDaemonSessionPrActivity(
       v['reviewDecision'] === 'changes_requested' ||
       v['reviewDecision'] === 'review_required') &&
     (v['approvedBy'] === undefined ||
-      (Array.isArray(v['approvedBy']) &&
-        v['approvedBy'].length <= MAX_SESSION_PR_APPROVED_BY &&
-        v['approvedBy'].every(
-          (login) =>
-            typeof login === 'string' &&
-            login.length > 0 &&
-            login.length <= 100 &&
-            !hasControlCharacter(login),
-        ))) &&
+      isValidReviewerLoginList(v['approvedBy'], MAX_SESSION_PR_APPROVED_BY)) &&
     (v['approvedByTotal'] === undefined ||
       (typeof v['approvedByTotal'] === 'number' &&
         Number.isInteger(v['approvedByTotal']) &&
         v['approvedByTotal'] > 0 &&
         v['approvedByTotal'] <= 10_000)) &&
+    (v['changesRequestedBy'] === undefined ||
+      isValidReviewerLoginList(
+        v['changesRequestedBy'],
+        MAX_SESSION_PR_CHANGES_REQUESTED_BY,
+      )) &&
+    (v['changesRequestedByTotal'] === undefined ||
+      (typeof v['changesRequestedByTotal'] === 'number' &&
+        Number.isInteger(v['changesRequestedByTotal']) &&
+        v['changesRequestedByTotal'] > 0 &&
+        v['changesRequestedByTotal'] <= 10_000)) &&
     (v['failingChecks'] === undefined ||
       (Array.isArray(v['failingChecks']) &&
         v['failingChecks'].length <= MAX_SESSION_PR_FAILING_CHECKS &&
@@ -358,9 +413,20 @@ function isDaemonSessionPrActivity(
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true) &&
+    (v['unresolvedReviewThreadAuthors'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        isValidUnresolvedReviewThreadAuthors(
+          v['unresolvedReviewThreadAuthors'],
+        ))) &&
+    (v['unresolvedReviewThreadAuthorsTotal'] === undefined ||
+      (typeof v['unresolvedReviewThreads'] === 'number' &&
+        v['unresolvedReviewThreads'] > 0 &&
+        typeof v['unresolvedReviewThreadAuthorsTotal'] === 'number' &&
+        Number.isInteger(v['unresolvedReviewThreadAuthorsTotal']) &&
+        v['unresolvedReviewThreadAuthorsTotal'] > 0 &&
+        v['unresolvedReviewThreadAuthorsTotal'] <= 10_000))
   );
 }
 

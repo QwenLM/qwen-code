@@ -11,6 +11,11 @@ export interface DaemonSessionPrCommentActivity {
   excerpt?: string;
 }
 
+export interface DaemonSessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
 export type DaemonSessionPrVerificationStatus =
   | 'running'
   | 'passed'
@@ -70,13 +75,17 @@ export interface DaemonSessionPrActivity {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
+  reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
   verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: DaemonSessionPrUnresolvedReviewThreadAuthor[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
