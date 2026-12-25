@@ -9,6 +9,7 @@ import type { Config } from '../config/config.js';
 import { createUserPromptSubmitContextPart } from '../hooks/user-prompt-submit-context.js';
 import { extractionStatements } from './extraction-statements.js';
 import { extractIncrementally } from './incremental-extract.js';
+import * as selection from './incremental-selection.js';
 import { getAutoMemoryRoot, getUserAutoMemoryRoot } from './paths.js';
 import {
   autoMemoryRecallPart,
@@ -77,6 +78,10 @@ describe('incremental memory extraction', () => {
     );
   beforeEach(() => {
     vi.resetAllMocks();
+    // 原有用例直接覆盖完整提取和编辑路径，避免选择阶段消耗它们的模型响应。
+    vi.spyOn(selection, 'selectIncrementalChanges').mockResolvedValue(
+      undefined,
+    );
     mocks.user.mockResolvedValue([]);
     mocks.load.mockResolvedValue([]);
     mocks.reread.mockImplementation(async (doc) => doc);
@@ -87,6 +92,346 @@ describe('incremental memory extraction', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  describe('statement selection', () => {
+    const selected = {
+      id: 1,
+      signal: change.evidence,
+      scope: change.scope,
+      type: change.type,
+    };
+
+    beforeEach(() => {
+      vi.mocked(selection.selectIncrementalChanges).mockRestore();
+      mocks.predict.mockReset();
+    });
+
+    it('accepts an empty decision in one query without disclosing an existing topic', async () => {
+      const text = 'Can you check the release checklist?';
+      mocks.load.mockResolvedValue([
+        {
+          body: change.fact,
+          title: change.name,
+          type: change.type,
+          scope: change.scope,
+          description: change.fact,
+          keywords: change.keywords,
+          usageScenarios: [],
+          relativePath: 'project/release.md',
+        },
+      ]);
+      mocks.predict.mockResolvedValueOnce({ keep: [] });
+      expect(await ask(text)).toMatchObject({
+        extractorEngaged: true,
+        touchedTopics: [],
+        hasToolActivity: false,
+      });
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      const query = mocks.predict.mock.calls[0][1];
+      expect(JSON.parse(query.contents[0].parts[0].text)).toEqual([
+        { id: 1, text },
+      ]);
+      expect(JSON.stringify(query)).not.toContain(change.fact);
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it('writes the selected sentence with its exception and negation in one query', async () => {
+      const fact = '除非审计员书面批准，本项目的发布报告一律不得附上客户明细。';
+      mocks.predict.mockResolvedValueOnce({
+        keep: [{ ...selected, signal: '一律不得' }],
+      });
+      expect(await ask(fact)).toMatchObject({
+        extractorEngaged: true,
+        touchedTopics: ['project'],
+        touchedProjectScope: true,
+      });
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const { name, args } = mocks.run.mock.calls[0][1];
+      expect(name).toBe('write_file');
+      expect(
+        parseAutoMemoryTopicDocument(args.file_path, args.content)?.body,
+      ).toBe(fact);
+    });
+
+    it('deduplicates SQL keywords without changing the case in the saved fact', async () => {
+      const fact = 'SQL and sql files always require review.';
+      mocks.predict.mockResolvedValueOnce({
+        keep: [{ ...selected, signal: 'always require' }],
+      });
+      await ask(fact);
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+      const doc = parseAutoMemoryTopicDocument(file, content);
+      expect(doc?.body).toBe(fact);
+      expect(
+        doc?.keywords.filter((term) => term.toLowerCase() === 'sql'),
+      ).toHaveLength(1);
+    });
+
+    it.each([
+      ['Check the latest build. ', change.fact, change.evidence],
+      ['这次先导出清单，', '今后团队发布必须双人复核。', '今后团队发布必须'],
+    ])(
+      'uses full extraction to separate the task %s from a standing rule',
+      async (task, fact, evidence) => {
+        mocks.predict
+          .mockResolvedValueOnce({ keep: [{ ...selected, signal: evidence }] })
+          .mockResolvedValueOnce({ changes: [{ ...change, fact, evidence }] });
+        await ask(task + fact);
+        expect(mocks.predict).toHaveBeenCalledTimes(2);
+        expect(mocks.run).toHaveBeenCalledOnce();
+        const { content, file_path } = mocks.run.mock.calls[0][1].args;
+        expect(parseAutoMemoryTopicDocument(file_path, content)?.body).toBe(
+          fact,
+        );
+        expect(content).not.toContain(task.trim());
+      },
+    );
+
+    it('stores only the selected user preference from a batch of statements', async () => {
+      const fact = 'Across all projects I prefer a brief summary before logs.';
+      mocks.predict.mockResolvedValueOnce({
+        keep: [{ id: 2, signal: 'I prefer', scope: 'user', type: 'feedback' }],
+      });
+      const result = await extractIncrementally(config, root, 'session', [
+        { role: 'user', parts: [{ text: 'Run the tests.' }] },
+        { role: 'user', parts: [{ text: fact }] },
+      ]);
+      expect(result).toMatchObject({
+        touchedUserScope: true,
+        touchedProjectScope: false,
+      });
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+      expect(path.dirname(file)).toBe(
+        path.join(getUserAutoMemoryRoot(), 'feedback'),
+      );
+      expect(content.trim().endsWith(fact)).toBe(true);
+      expect(content).not.toContain('Run the tests.');
+    });
+
+    it('writes independent project and user rules together after one selection', async () => {
+      const preference = 'Across all projects I prefer summaries in Spanish.';
+      mocks.predict.mockResolvedValueOnce({
+        keep: [
+          selected,
+          { id: 2, signal: 'I prefer', scope: 'user', type: 'feedback' },
+        ],
+      });
+      const result = await extractIncrementally(config, root, 'session', [
+        { role: 'user', parts: [{ text: change.fact }] },
+        { role: 'user', parts: [{ text: preference }] },
+      ]);
+      expect(result).toMatchObject({
+        touchedProjectScope: true,
+        touchedUserScope: true,
+      });
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).toHaveBeenCalledTimes(2);
+      const writes = mocks.run.mock.calls.map(([, call]) => {
+        expect(call.name).toBe('write_file');
+        const { file_path: file, content } = call.args;
+        return [
+          path.dirname(file),
+          parseAutoMemoryTopicDocument(file, content)?.body,
+        ];
+      });
+      expect(writes).toEqual(
+        expect.arrayContaining([
+          [path.join(getAutoMemoryRoot(root), 'project'), change.fact],
+          [path.join(getUserAutoMemoryRoot(), 'feedback'), preference],
+        ]),
+      );
+    });
+
+    it('defers one statement selected for both scopes to full extraction', async () => {
+      mocks.predict
+        .mockResolvedValueOnce({
+          keep: [selected, { ...selected, scope: 'user', type: 'feedback' }],
+        })
+        .mockResolvedValueOnce({ changes: [] });
+      expect(await ask()).toMatchObject({
+        extractorEngaged: true,
+        touchedTopics: [],
+      });
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        '本项目在夜间',
+        '长期约定仅允许有核验记录的班次进入月报，试运营不在此列。',
+      ],
+      ['本项目在夜间', '本项目在夜间长期约定仅允许有核验记录的班次进入月报'],
+      [
+        '仅限夜间值班，',
+        '长期约定仅允许有核验记录的班次进入月报，试运营不在此列。',
+      ],
+      [
+        '仅限夜间值班， ',
+        '长期约定仅允许有核验记录的班次进入月报，试运营不在此列。',
+      ],
+      [
+        '仅限夜间值班 ',
+        '长期约定仅允许有核验记录的班次进入月报，试运营不在此列。',
+      ],
+    ])(
+      'discards an incomplete rule without re-quoting: %j, %s',
+      async (prefix, fact) => {
+        const text =
+          prefix +
+          '长期约定仅允许有核验记录的班次进入月报，试运营不在此列。明早请给样表。';
+        const evidence = '长期约定';
+        mocks.predict
+          .mockResolvedValueOnce({ keep: [{ ...selected, signal: evidence }] })
+          .mockResolvedValueOnce({
+            changes: [
+              {
+                ...change,
+                name: '夜间月报',
+                keywords: ['班次', '月报'],
+                fact,
+                evidence,
+              },
+            ],
+          });
+        const result = await ask(text);
+        expect(result).toMatchObject({
+          extractorEngaged: true,
+          touchedTopics: [],
+        });
+        expect(result?.failure).toBeUndefined();
+        expect(mocks.predict).toHaveBeenCalledTimes(2);
+        expect(mocks.run).not.toHaveBeenCalled();
+      },
+    );
+
+    async function seedReleaseTopic() {
+      mocks.predict.mockResolvedValueOnce({ keep: [selected] });
+      await ask();
+      const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+      const doc = parseAutoMemoryTopicDocument(file, content);
+      mocks.load.mockResolvedValue([doc]);
+      mocks.predict.mockClear();
+      mocks.run.mockClear();
+      return { file, content, doc };
+    }
+
+    it('rechecks a matching topic before editing and preserves a concurrent change', async () => {
+      const { doc } = await seedReleaseTopic();
+      mocks.reread.mockResolvedValue({ ...doc, body: 'A later manual edit.' });
+      const fact = 'For every release use the green checklist.';
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [selected] })
+        .mockResolvedValueOnce({ changes: [{ ...change, fact, target: 1 }] });
+      const result = await ask(fact);
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      const [select, extract] = mocks.predict.mock.calls.map((call) => call[1]);
+      expect(JSON.stringify(select)).not.toContain(change.fact);
+      expect(extract.abortSignal).toBe(select.abortSignal);
+      expect(JSON.parse(extract.contents[0].parts[0].text)).toMatchObject({
+        statements: [fact],
+        existing: [{ id: 1, body: change.fact }],
+      });
+      expect(result?.failure?.error).toMatchObject({
+        message: 'Memory changed during extraction.',
+      });
+      expect(mocks.run.mock.calls.map((call) => call[1].name)).toEqual([
+        'read_file',
+      ]);
+    });
+
+    it('routes an explicit correction straight to a guarded edit of the original file', async () => {
+      const { file, content } = await seedReleaseTopic();
+      const fact = 'For every release use the green checklist.';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [{ ...change, fact, target: 1 }],
+      });
+      expect((await ask('Correction: ' + fact))?.touchedTopics).toEqual([
+        'project',
+      ]);
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run.mock.calls.map((call) => call[1].name)).toEqual([
+        'read_file',
+        'edit',
+      ]);
+      expect(mocks.run.mock.calls[1][1].args).toMatchObject({
+        file_path: file,
+        old_string: content,
+        new_string: expect.stringContaining(fact),
+      });
+    });
+
+    it('uses full extraction for conflicting rules of the same scope and type', async () => {
+      const fact = 'For every release use the green checklist.';
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [selected, { ...selected, id: 2 }] })
+        .mockResolvedValueOnce({ changes: [{ ...change, fact }] });
+      await extractIncrementally(config, root, 'session', [
+        { role: 'user', parts: [{ text: change.fact }] },
+        { role: 'user', parts: [{ text: fact }] },
+      ]);
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const { content } = mocks.run.mock.calls[0][1].args;
+      expect(content.trim().endsWith(fact)).toBe(true);
+      expect(content).not.toContain(change.fact);
+    });
+
+    it('rejects a signal borrowed from another statement before writing the batch', async () => {
+      mocks.predict.mockResolvedValueOnce({
+        keep: [selected, { ...selected, id: 2 }],
+      });
+      await expect(
+        extractIncrementally(config, root, 'session', [
+          { role: 'user', parts: [{ text: change.fact }] },
+          { role: 'user', parts: [{ text: 'The nightly build passed.' }] },
+        ]),
+      ).rejects.toThrow('Invalid memory change or missing source.');
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it('stops a cancelled selection before a follow-up query or file access', async () => {
+      const controller = new AbortController();
+      mocks.predict.mockImplementationOnce(async () => {
+        controller.abort(new Error('selection cancelled'));
+        return { keep: [selected] };
+      });
+      await expect(ask(undefined, controller.signal)).rejects.toThrow(
+        'selection cancelled',
+      );
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['请翻译“本团队长期约定每周一核对库存”。', '长期约定'],
+      ['请把“本团队长期约定每周一核对库存”翻译成英文。', '长期约定'],
+      ['“本团队长期约定每周一核对库存。”', '长期约定'],
+      [
+        'Please translate "Always notify the release manager."',
+        'Always notify',
+      ],
+    ])(
+      'discards a selected translation or quote without a second request: %s',
+      async (text, signal) => {
+        mocks.predict.mockResolvedValueOnce({
+          keep: [{ ...selected, signal }],
+        });
+        expect(await ask(text)).toMatchObject({
+          extractorEngaged: true,
+          touchedTopics: [],
+        });
+        expect(mocks.predict).toHaveBeenCalledOnce();
+        expect(mocks.run).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('keeps only direct user text and drops progress, reminders, reasoning and tool output', async () => {
@@ -113,6 +458,7 @@ describe('incremental memory extraction', () => {
       ]),
     ).toEqual(['keep']);
     expect((await ask('继续'))?.extractorEngaged).not.toBe(true);
+    expect(selection.selectIncrementalChanges).not.toHaveBeenCalled();
     expect(mocks.predict).not.toHaveBeenCalled();
   });
 
@@ -233,7 +579,9 @@ describe('incremental memory extraction', () => {
     });
     expect(await ask(fact)).toBeUndefined();
     expect(mocks.predict).toHaveBeenCalledTimes(1);
+    vi.mocked(selection.selectIncrementalChanges).mockClear();
     expect(await ask('Correction: ' + fact)).toBeUndefined();
+    expect(selection.selectIncrementalChanges).not.toHaveBeenCalled();
     expect(mocks.predict).toHaveBeenCalledTimes(1);
     expect(mocks.run).not.toHaveBeenCalled();
   });
@@ -274,6 +622,7 @@ describe('incremental memory extraction', () => {
 
   it('delegates an explicit reference to an earlier result', async () => {
     expect(await ask('请记住刚才查到的表结构')).toBeUndefined();
+    expect(selection.selectIncrementalChanges).not.toHaveBeenCalled();
     expect(mocks.predict).not.toHaveBeenCalled();
   });
 
@@ -518,6 +867,7 @@ describe('incremental memory extraction', () => {
       ]),
     ).toEqual(['Build it.']);
     await ask(injected.text);
+    expect(selection.selectIncrementalChanges).not.toHaveBeenCalled();
     expect(mocks.predict).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
   });
@@ -526,6 +876,7 @@ describe('incremental memory extraction', () => {
     expect(await ask('x'.repeat(16_001))).toBeUndefined();
     mocks.user.mockRejectedValueOnce(new Error('unavailable'));
     expect(await ask()).toBeUndefined();
+    expect(selection.selectIncrementalChanges).not.toHaveBeenCalled();
     expect(mocks.predict).not.toHaveBeenCalled();
     expect(mocks.run).not.toHaveBeenCalled();
   });
