@@ -437,6 +437,17 @@ export class ManagedExtensionProcessOwners {
     return pending;
   }
 
+  /** Stops the owners an earlier worker left behind, never one started here. */
+  async stopRecovered(): Promise<boolean> {
+    await this.recovering;
+    const receipts = await Promise.all(
+      [...this.owners.values()]
+        .filter((owner) => owner.child === undefined)
+        .map((owner) => this.stop(owner.ownerId)),
+    );
+    return receipts.every((receipt) => receipt.state === 'stopped');
+  }
+
   async stopAll(): Promise<readonly ManagedExtensionProcessReceipt[]> {
     await this.recovering;
     return Promise.all([...this.owners.keys()].map((id) => this.stop(id)));
@@ -456,6 +467,9 @@ export class ManagedExtensionProcessOwners {
         await owner.unit.terminate(1_000);
         stopped = await owner.unit.waitForEmpty(5_000);
         if (stopped) owner.unit.remove();
+      } else if (owner.child && owner.child.pid === undefined) {
+        // The spawn failed, so there never was a process.
+        stopped = true;
       } else if (owner.pgid && !this.options.ledger!.hasIntegrityFailure) {
         stopped =
           (await this.options.ledger!.stopWitnessedGroup(owner.pgid, 5000)) ===

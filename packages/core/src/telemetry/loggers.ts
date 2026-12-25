@@ -1636,6 +1636,9 @@ export function logMemoryExtract(
   if (event.skipped_reason) {
     attributes['skipped_reason'] = event.skipped_reason;
   }
+  if (event.pending_entries !== undefined) {
+    attributes['pending_entries'] = event.pending_entries;
+  }
 
   const logger = logs.getLogger(SERVICE_NAME);
   logger.emit({

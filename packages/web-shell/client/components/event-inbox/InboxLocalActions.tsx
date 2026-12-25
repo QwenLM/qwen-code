@@ -35,7 +35,6 @@ export function useInboxLocalActions() {
   const [engineState, setEngineState] = useState(
     createInitialEventInboxEngineState,
   );
-  const [batch, setBatch] = useState<EventInboxAckMap>({});
   const current = useRef({ ackMap, engineState });
   current.current = { ackMap, engineState };
 
@@ -46,7 +45,7 @@ export function useInboxLocalActions() {
   }, []);
 
   const mark = useCallback(
-    (items: readonly EventInboxItem[], bulk: boolean) => {
+    (items: readonly EventInboxItem[]): EventInboxAckMap => {
       const { engineState: state, ackMap: map } = current.current;
       const { nextState, ackPatch } = applyAckToEngineState(
         state,
@@ -57,41 +56,47 @@ export function useInboxLocalActions() {
         ),
         Date.now(),
       );
-      if (nextState === state) return;
+      if (nextState === state) return {};
       current.current.engineState = nextState;
       setEngineState(nextState);
       save(pruneInboxAckMap({ ...map, ...ackPatch }));
-      if (bulk) setBatch(ackPatch);
+      return ackPatch;
     },
     [save],
   );
 
-  function restore(patch: EventInboxAckMap) {
-    const { engineState: state, ackMap: map } = current.current;
-    const next = { ...map };
-    for (const id of restorableIds(state, map, patch)) delete next[id];
-    save(next);
-  }
+  const rollbackAck = useCallback(
+    (patch: EventInboxAckMap): string[] => {
+      const { engineState: state, ackMap: map } = current.current;
+      const ids = restorableIds(state, map, patch);
+      if (ids.length === 0) return [];
+      const next = { ...map };
+      for (const id of ids) delete next[id];
+      save(next);
+      return ids;
+    },
+    [save],
+  );
+
+  const clear = useCallback(() => {
+    save({});
+  }, [save]);
 
   return {
     engineState,
     setEngineState,
     ackMap,
     mark,
-    undoCount: restorableIds(engineState, ackMap, batch).length,
-    undo: () => {
-      restore(batch);
-      setBatch({});
-    },
-    clear: () => {
-      save({});
-      setBatch({});
-    },
-    restoreButton: (item: EventInboxItem) =>
+    rollbackAck,
+    clear,
+    restoreButton: (item: EventInboxItem, onRestored?: (id: string) => void) =>
       engineState.rawActiveById[item.id] === item &&
       isEventAcked(item, ackMap) && (
         <RestoreButton
-          onRestore={() => restore({ [item.id]: ackMap[item.id] })}
+          onRestore={() => {
+            const restored = rollbackAck({ [item.id]: ackMap[item.id] });
+            if (restored.length > 0) onRestored?.(item.id);
+          }}
         />
       ),
   };
@@ -118,44 +123,31 @@ function RestoreButton({ onRestore }: { onRestore: () => void }) {
 export function InboxLocalActions({
   actions,
   resolved,
+  onClear,
 }: {
   actions: ReturnType<typeof useInboxLocalActions>;
   resolved: boolean;
+  onClear?: () => void;
 }) {
   const { t } = useI18n();
   const showClear = resolved && Object.keys(actions.ackMap).length > 0;
-  if (!actions.undoCount && !showClear) return null;
+  if (!showClear) return null;
   return (
     <div role="status" className="flex flex-wrap items-center gap-1 text-xs">
-      {actions.undoCount > 0 && (
-        <>
-          <span>
-            {t('eventInbox.batchDone')} ({actions.undoCount})
-          </span>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="event-inbox-undo"
-            onClick={actions.undo}
-          >
-            {t('eventInbox.undo')}
-          </Button>
-        </>
-      )}
-      {showClear && (
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          data-testid="event-inbox-clear"
-          onClick={() => {
-            if (window.confirm(t('eventInbox.clearConfirm'))) actions.clear();
-          }}
-        >
-          {t('eventInbox.clear')}
-        </Button>
-      )}
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        data-testid="event-inbox-clear"
+        onClick={() => {
+          if (window.confirm(t('eventInbox.clearConfirm'))) {
+            actions.clear();
+            onClear?.();
+          }
+        }}
+      >
+        {t('eventInbox.clear')}
+      </Button>
     </div>
   );
 }
