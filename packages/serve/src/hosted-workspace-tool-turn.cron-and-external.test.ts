@@ -15,10 +15,8 @@ import {
   cronDeleteDescription,
   cronDeleteIdDescription,
 } from './hosted-workspace-tool-turn.js';
-import {
-  HostedApprovalWaiters,
-  resolveHostedAction,
-} from './hosted-tool-approval.js';
+import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
+import { resolveHostedAction } from './hosted-tool-approval.js';
 import { HostedLoopSession } from './hosted-loop-session.js';
 import { HostedCronSession } from './hosted-cron-session.js';
 import * as hostedPlan from './hosted-plan-mode.js';
@@ -30,7 +28,7 @@ import {
   calls,
   parts,
   answer,
-  useHostedWorkspaceToolTurnFixture,
+  setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
   type HostedCommit,
   type HostedHarness,
@@ -57,15 +55,15 @@ vi.mock(
     ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string,
-  session: ManagedSession,
-  harness: HostedHarness,
-  turn: HostedWorkspaceToolTurn,
-  commit: HostedCommit,
-  waiters: HostedApprovalWaiters,
-  expectWritesStopped: boolean;
+let root: string;
+let session: ManagedSession;
+let harness: HostedHarness;
+let turn: HostedWorkspaceToolTurn;
+let commit: HostedCommit;
+let waiters: HostedApprovalWaiters;
+let expectWritesStopped: boolean;
 const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
-const { createTurn, requested } = useHostedWorkspaceToolTurnFixture(
+const { createTurn, requested } = setupHostedWorkspaceToolTurnFixture(
   broker,
   enablement,
   () => ({

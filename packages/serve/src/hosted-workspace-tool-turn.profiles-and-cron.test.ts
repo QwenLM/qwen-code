@@ -12,10 +12,8 @@ import {
   HostedWorkspaceToolTurn,
   HostedToolRecoveryRequiredError,
 } from './hosted-workspace-tool-turn.js';
-import {
-  HostedApprovalWaiters,
-  resolveHostedAction,
-} from './hosted-tool-approval.js';
+import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
+import { resolveHostedAction } from './hosted-tool-approval.js';
 import {
   HostedLoopSession,
   LOOP_PROMPT_MAX_CHARS,
@@ -26,7 +24,7 @@ import {
   calls,
   parts,
   answer,
-  useHostedWorkspaceToolTurnFixture,
+  setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
   type HostedCommit,
   type HostedHarness,
@@ -53,31 +51,32 @@ vi.mock(
     ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string,
-  session: ManagedSession,
-  harness: HostedHarness,
-  turn: HostedWorkspaceToolTurn,
-  commit: HostedCommit,
-  waiters: HostedApprovalWaiters,
-  expectWritesStopped: boolean;
+let root: string;
+let session: ManagedSession;
+let harness: HostedHarness;
+let turn: HostedWorkspaceToolTurn;
+let commit: HostedCommit;
+let waiters: HostedApprovalWaiters;
+let expectWritesStopped: boolean;
 const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
-const { createTurn, requested, checkpoint } = useHostedWorkspaceToolTurnFixture(
-  broker,
-  enablement,
-  () => ({
-    root,
-    session,
-    harness,
-    turn,
-    commit,
-    waiters,
-    expectWritesStopped,
-  }),
-  (s) =>
-    ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
-      s),
-  messageFitsInline,
-);
+const { createTurn, requested, checkpoint } =
+  setupHostedWorkspaceToolTurnFixture(
+    broker,
+    enablement,
+    () => ({
+      root,
+      session,
+      harness,
+      turn,
+      commit,
+      waiters,
+      expectWritesStopped,
+    }),
+    (s) =>
+      ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
+        s),
+    messageFitsInline,
+  );
 
 it('anchors every exact input through an intent before dispatch across multiple batches', async () => {
   const seen: string[] = [];

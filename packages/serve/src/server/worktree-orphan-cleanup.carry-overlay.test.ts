@@ -23,7 +23,7 @@ import {
 } from './worktree-orphan-cleanup.js';
 import {
   git,
-  useOrphanCleanupFixture,
+  setupOrphanCleanupFixture,
 } from './__tests__/worktree-orphan-cleanup-fixture.js';
 
 describe('executeWorktreeCleanup — carried overlay and checkout guards (#12758)', () => {
@@ -31,7 +31,7 @@ describe('executeWorktreeCleanup — carried overlay and checkout guards (#12758
   let repoParent: string;
   let repoRoot: string;
   const { archives, archiveMetas, planFor, editAtCaptureStart, carriedPlan } =
-    useOrphanCleanupFixture({
+    setupOrphanCleanupFixture({
       onState: (state) => {
         repoParent = state.repoParent;
         repoRoot = state.repoRoot;

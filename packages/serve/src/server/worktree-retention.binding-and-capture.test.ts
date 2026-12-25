@@ -26,7 +26,7 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
-import { SessionArchiveCoordinator } from './session-archive.js';
+import type { SessionArchiveCoordinator } from './session-archive.js';
 import {
   startWorktreeRetention,
   type RetentionFailureBackoff,
@@ -41,7 +41,7 @@ import {
   git,
   persistentTask,
   snapshotFiles,
-  useWorktreeRetentionFixture,
+  setupWorktreeRetentionFixture,
   writeScheduledTaskFile,
 } from './__tests__/worktree-retention-fixture.js';
 
@@ -81,7 +81,7 @@ vi.mock(
 );
 let root: string;
 let coordinator: SessionArchiveCoordinator;
-const { sweep } = useWorktreeRetentionFixture({
+const { sweep } = setupWorktreeRetentionFixture({
   onBeforeEach: () => {
     failedJsonWrite.filePath = undefined;
     failedJsonWrite.failAfterWrite = false;

@@ -33,7 +33,7 @@ import {
 } from './worktree-orphan-cleanup.js';
 import {
   git,
-  useOrphanCleanupFixture,
+  setupOrphanCleanupFixture,
 } from './__tests__/worktree-orphan-cleanup-fixture.js';
 
 const sourceHashGate = vi.hoisted(() => ({
@@ -182,7 +182,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
   let repoParent: string;
   let repoRoot: string;
   const { archives, archiveMetas, planFor, carriedPlan } =
-    useOrphanCleanupFixture({
+    setupOrphanCleanupFixture({
       onState: (state) => {
         repoParent = state.repoParent;
         repoRoot = state.repoRoot;

@@ -26,7 +26,7 @@ export interface OrphanCleanupFixtureState {
   caseSensitiveFilesystem: boolean;
 }
 
-export function useOrphanCleanupFixture(options?: {
+export function setupOrphanCleanupFixture(options?: {
   onState?: (state: OrphanCleanupFixtureState) => void;
   onAfterEach?: () => void;
 }) {

@@ -9,14 +9,12 @@ import { expect, it, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
-import { HostedHookSession } from './hosted-hook-session.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
-import {
-  HostedWorkspaceToolTurn,
-  HostedToolRecoveryRequiredError,
-} from './hosted-workspace-tool-turn.js';
-import { HostedApprovalWaiters } from './hosted-tool-approval.js';
+import type { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
+import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
   HOSTED_SKILL_APPROVAL_REFUSAL,
   HOSTED_SKILL_BATCH_REFUSAL,
@@ -36,7 +34,7 @@ import {
   calls,
   parts,
   publishedSkills,
-  useHostedWorkspaceToolTurnFixture,
+  setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
   type HostedCommit,
   type HostedHarness,
@@ -63,16 +61,16 @@ vi.mock(
     ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string,
-  session: ManagedSession,
-  harness: HostedHarness,
-  turn: HostedWorkspaceToolTurn,
-  commit: HostedCommit,
-  waiters: HostedApprovalWaiters,
-  expectWritesStopped: boolean;
+let root: string;
+let session: ManagedSession;
+let harness: HostedHarness;
+let turn: HostedWorkspaceToolTurn;
+let commit: HostedCommit;
+let waiters: HostedApprovalWaiters;
+let expectWritesStopped: boolean;
 const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
 const { createTurn, actionIds, hookSession } =
-  useHostedWorkspaceToolTurnFixture(
+  setupHostedWorkspaceToolTurnFixture(
     broker,
     enablement,
     () => ({

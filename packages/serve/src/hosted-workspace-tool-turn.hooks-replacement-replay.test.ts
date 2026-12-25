@@ -8,17 +8,15 @@ import type { Part } from '@google/genai';
 import { expect, it, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { convertToFunctionErrorResponse } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
 import {
   HOSTED_TOOL_INPUT_ORDER,
-  HostedHookSession,
   hostedHookOccurrenceId,
 } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HostedWorkspaceToolTurn } from './hosted-workspace-tool-turn.js';
-import {
-  HostedApprovalWaiters,
-  resolveHostedAction,
-} from './hosted-tool-approval.js';
+import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
+import { resolveHostedAction } from './hosted-tool-approval.js';
 import {
   calls,
   parts,
@@ -31,7 +29,7 @@ import {
   replaceWith,
   allowWith,
   hookInputs,
-  useHostedWorkspaceToolTurnFixture,
+  setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
   type HostedCommit,
   type HostedHarness,
@@ -58,13 +56,13 @@ vi.mock(
     ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string,
-  session: ManagedSession,
-  harness: HostedHarness,
-  turn: HostedWorkspaceToolTurn,
-  commit: HostedCommit,
-  waiters: HostedApprovalWaiters,
-  expectWritesStopped: boolean;
+let root: string;
+let session: ManagedSession;
+let harness: HostedHarness;
+let turn: HostedWorkspaceToolTurn;
+let commit: HostedCommit;
+let waiters: HostedApprovalWaiters;
+let expectWritesStopped: boolean;
 const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
 const {
   createTurn,
@@ -74,7 +72,7 @@ const {
   hookSession,
   durableHooks,
   savedHook,
-} = useHostedWorkspaceToolTurnFixture(
+} = setupHostedWorkspaceToolTurnFixture(
   broker,
   enablement,
   () => ({

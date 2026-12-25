@@ -77,7 +77,7 @@
 2. **为什么保留 `server.deps.inline: [/@qwen-code\/qwen-code-core/]`？**
    如上文 164 处 mock 审计所证实，外置 core 会破坏 core 内部相互导入的 mock（`debugLogger`、`storage`、`managed-session-records`、`atomicFileWrite`、`session-tracing { spy: true }`）、破坏 `acp-bridge -> core` 的 mock（`facade.test.ts`），并引入复用 worker 间的原生 ESM 单例泄漏风险。因此“将别名切换至编译产物 `dist/*.js` + 保留内联”是保证零破坏 mock 的最小安全优化。
 3. **为什么在 `hosted-workspace-tool-turn` 拆分文件中保留局部 `let` 变量与访问器？**
-   每个拆分文件保留 8 个局部 `let` 变量（`root`、`session`、`harness`、`turn`、`commit`、`messageFitsInline`、`waiters`、`expectWritesStopped`），通过 getter/setter 访问器接入 `useHostedWorkspaceToolTurnFixture(...)`。这样全部 332 个测试体可以原字不动直接迁移，无需改写 16,392 行测试体中的任何标识符，彻底规避误改同名局部变量的风险。
+   每个拆分文件保留 8 个局部 `let` 变量（`root`、`session`、`harness`、`turn`、`commit`、`messageFitsInline`、`waiters`、`expectWritesStopped`），通过 getter/setter 访问器接入 `setupHostedWorkspaceToolTurnFixture(...)`。这样全部 332 个测试体可以原字不动直接迁移，无需改写 16,392 行测试体中的任何标识符，彻底规避误改同名局部变量的风险。
 4. **为什么同时将单文件控制在 1,000 行以内并压低总净增测试行数？**
    `.github/scripts/check-test-file-size.mjs` 对新增测试文件设置了 2,500 行硬阻断阈值与 1,000 行软告警阈值，而 `.github/scripts/check-test-growth.mjs` 在 `packages/` 净增测试行数 `>= 2,000` 时发出提示性告警、`> 4,000` 时硬阻断 CI。通过抽离零依赖的 mock 工厂模块（`hosted-workspace-tool-turn-mocks.ts`、`worktree-retention-mocks.ts`），全部 29 个 serve 拆分测试文件均控制在 `<= 986` 行（`scripts/tests/unit-vitest-configs.test.ts` 也控制在 `<= 990` 行，`check-test-file-size.mjs` 全绿通过），同时将 `packages/` 总净增测试行数从 `+4,491`（硬阻断）压降至 `+2,218` 行（仅提示性告警，远低于 `4,000` 行硬上限），并把单文件最慢长尾耗时从约 100–163s 压降至约 10–55s。
 

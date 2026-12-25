@@ -12,24 +12,22 @@ import {
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
-import { HostedHookSession } from './hosted-hook-session.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
 import {
   HostedWorkspaceToolTurn,
   HostedToolRecoveryRequiredError,
 } from './hosted-workspace-tool-turn.js';
-import {
-  HostedApprovalWaiters,
-  hostedApprovalAsks,
-} from './hosted-tool-approval.js';
+import type { HostedApprovalWaiters } from './hosted-tool-approval.js';
+import { hostedApprovalAsks } from './hosted-tool-approval.js';
 import * as stdio from './support/utils/stdioHelpers.js';
 import { writeHostedTodos } from './hosted-todo-session.js';
 import * as hostedPlan from './hosted-plan-mode.js';
 import {
   calls,
   parts,
-  useHostedWorkspaceToolTurnFixture,
+  setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
   type HostedCommit,
   type HostedHarness,
@@ -56,16 +54,16 @@ vi.mock(
     ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string,
-  session: ManagedSession,
-  harness: HostedHarness,
-  turn: HostedWorkspaceToolTurn,
-  commit: HostedCommit,
-  waiters: HostedApprovalWaiters,
-  expectWritesStopped: boolean;
+let root: string;
+let session: ManagedSession;
+let harness: HostedHarness;
+let turn: HostedWorkspaceToolTurn;
+let commit: HostedCommit;
+let waiters: HostedApprovalWaiters;
+let expectWritesStopped: boolean;
 const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
 const { createTurn, createSearchTurn, createV3Turn, hookSession } =
-  useHostedWorkspaceToolTurnFixture(
+  setupHostedWorkspaceToolTurnFixture(
     broker,
     enablement,
     () => ({

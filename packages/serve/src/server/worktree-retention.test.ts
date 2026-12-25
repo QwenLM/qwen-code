@@ -28,7 +28,7 @@ import {
 import {
   historicalRemovalWithoutBinding,
   snapshotFiles,
-  useWorktreeRetentionFixture,
+  setupWorktreeRetentionFixture,
 } from './__tests__/worktree-retention-fixture.js';
 
 const failedJsonWrite = vi.hoisted(() => ({
@@ -63,7 +63,7 @@ vi.mock(
     }),
 );
 let root: string;
-const { sweep } = useWorktreeRetentionFixture({
+const { sweep } = setupWorktreeRetentionFixture({
   onBeforeEach: () => {
     failedJsonWrite.filePath = undefined;
     failedJsonWrite.failAfterWrite = false;

@@ -14,7 +14,7 @@ import {
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { type ManagedMemoryQuery } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import { HostedHookSession } from './hosted-hook-session.js';
+import type { HostedHookSession } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
 import {
@@ -22,10 +22,10 @@ import {
   HostedToolRecoveryRequiredError,
 } from './hosted-workspace-tool-turn.js';
 import {
-  HostedApprovalWaiters,
   resolveHostedAction,
   readHostedActionOptions,
   type HostedApprovalMode,
+  type HostedApprovalWaiters,
 } from './hosted-tool-approval.js';
 import * as stdio from './support/utils/stdioHelpers.js';
 import {
@@ -46,7 +46,7 @@ import {
   replaceWith,
   monitorCall,
   backgroundCall,
-  useHostedWorkspaceToolTurnFixture,
+  setupHostedWorkspaceToolTurnFixture,
   type HostedBrokerMock,
   type HostedCommit,
   type HostedHarness,
@@ -73,13 +73,13 @@ vi.mock(
     ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string,
-  session: ManagedSession,
-  harness: HostedHarness,
-  turn: HostedWorkspaceToolTurn,
-  commit: HostedCommit,
-  waiters: HostedApprovalWaiters,
-  expectWritesStopped: boolean;
+let root: string;
+let session: ManagedSession;
+let harness: HostedHarness;
+let turn: HostedWorkspaceToolTurn;
+let commit: HostedCommit;
+let waiters: HostedApprovalWaiters;
+let expectWritesStopped: boolean;
 const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
 const {
   createTurn,
@@ -88,7 +88,7 @@ const {
   hookSession,
   backgroundTurnRig,
   monitorTurnRig,
-} = useHostedWorkspaceToolTurnFixture(
+} = setupHostedWorkspaceToolTurnFixture(
   broker,
   enablement,
   () => ({

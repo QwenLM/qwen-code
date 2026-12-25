@@ -38,7 +38,7 @@ import {
 import {
   persistentTask,
   snapshotFiles,
-  useWorktreeRetentionFixture,
+  setupWorktreeRetentionFixture,
   writeScheduledTaskFile,
 } from './__tests__/worktree-retention-fixture.js';
 
@@ -68,7 +68,7 @@ vi.mock(
     ).mockWorktreeSnapshotService(importOriginal, { captureGate }),
 );
 let root: string;
-const { sweep } = useWorktreeRetentionFixture({
+const { sweep } = setupWorktreeRetentionFixture({
   onBeforeEach: () => {
     failedJsonWrite.filePath = undefined;
     failedJsonWrite.failAfterWrite = false;

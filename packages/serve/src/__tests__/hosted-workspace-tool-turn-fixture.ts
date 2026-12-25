@@ -257,7 +257,7 @@ export const unreachedOutcome: ToolResultEnvelope = {
   capture: null,
 };
 
-export function useHostedWorkspaceToolTurnFixture(
+export function setupHostedWorkspaceToolTurnFixture(
   broker: HostedBrokerMock,
   enablement: HostedEnablementFlags,
   readState: () => HostedTurnState,

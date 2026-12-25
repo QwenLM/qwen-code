@@ -69,7 +69,7 @@ export async function mockHostedWorkspaceBroker(
     HostedWorkspaceBroker: class {
       readonly runtimeSessionId = 'prompt';
       readonly capabilityDigest = broker.capabilityDigest;
-      private claim?: string;
+      claim?: string;
       mountClaim = () => this.claim;
       toolMeasurements = broker.toolMeasurements;
       releaseToolMeasurements = broker.releaseToolMeasurements;

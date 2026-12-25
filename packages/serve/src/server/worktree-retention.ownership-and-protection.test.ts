@@ -24,7 +24,7 @@ import {
 } from '../workspace-registry.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
-import { SessionArchiveCoordinator } from './session-archive.js';
+import type { SessionArchiveCoordinator } from './session-archive.js';
 import * as sessionListModule from './session-list.js';
 import { listWorkspaceSessionsForResponse } from './session-list.js';
 import { sweepWorktreeRetentionOnce } from './worktree-retention.js';
@@ -37,7 +37,7 @@ import {
 } from '../support/test-utils/worktree-session-retention-fixtures.js';
 import {
   persistentTask,
-  useWorktreeRetentionFixture,
+  setupWorktreeRetentionFixture,
   writeOwnerRuntimeStatus,
   writeScheduledTaskFile,
   writeUnverifiableOwnerRecord,
@@ -45,7 +45,7 @@ import {
 
 let root: string;
 let coordinator: SessionArchiveCoordinator;
-const { sweep } = useWorktreeRetentionFixture({
+const { sweep } = setupWorktreeRetentionFixture({
   onState: (state) => {
     root = state.root;
     coordinator = state.coordinator;

@@ -171,7 +171,7 @@ export async function historicalRemovalWithoutBinding(
   return { session, archiveKey };
 }
 
-export function useWorktreeRetentionFixture(options?: {
+export function setupWorktreeRetentionFixture(options?: {
   onBeforeEach?: () => void;
   onState?: (state: {
     root: string;

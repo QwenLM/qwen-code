@@ -9,14 +9,21 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  GitWorktreeService,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { readWorktreeSnapshotMeta } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { type WorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   checkoutChangeDigestForTesting,
   executeWorktreeCleanup,
+  verifyWorktreeCleanupOwnership,
+  type WorktreeCleanupPlan,
 } from './worktree-orphan-cleanup.js';
 import {
   git,
-  useOrphanCleanupFixture,
+  setupOrphanCleanupFixture,
 } from './__tests__/worktree-orphan-cleanup-fixture.js';
 
 describe('executeWorktreeCleanup — capture races, sparse checkout and ownership (#12758)', () => {
@@ -25,7 +32,7 @@ describe('executeWorktreeCleanup — capture races, sparse checkout and ownershi
   let repoRoot: string;
   let caseSensitiveFilesystem: boolean;
   const { archives, archiveMetas, planFor, editAtCaptureStart } =
-    useOrphanCleanupFixture({
+    setupOrphanCleanupFixture({
       onState: (state) => {
         repoParent = state.repoParent;
         repoRoot = state.repoRoot;
