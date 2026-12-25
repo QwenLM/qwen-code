@@ -616,6 +616,9 @@ function actionApplicableToEpisode(
       return (
         settings.session.archive === 'on_completion' &&
         ep.sessionOwnership === 'agent_private' &&
+        (ep.eventKind === 'pr_merged_cleanup' ||
+          ep.eventKind === 'turn_completed' ||
+          ep.eventKind === 'sub_session_completed') &&
         (ep.eventKind === 'pr_merged_cleanup' || ep.outcome === 'completed')
       );
     case 'create_session':

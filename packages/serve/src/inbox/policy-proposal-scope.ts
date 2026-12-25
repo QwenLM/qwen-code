@@ -246,7 +246,12 @@ function scopeActionApplicable(
         scope.eventKind === 'sub_session_completed'
       );
     case 'archive_session':
-      return session?.archive === 'on_completion';
+      return (
+        session?.archive === 'on_completion' &&
+        (scope.eventKind === 'pr_merged_cleanup' ||
+          scope.eventKind === 'turn_completed' ||
+          scope.eventKind === 'sub_session_completed')
+      );
     case 'create_session':
       return (
         actionablePrSignal(scope) &&
@@ -290,7 +295,7 @@ function scopeActionStaticallyApplicable(
       return actionablePrSignal(scope);
     case 'dispatch_playbook':
       return (
-        (scope.eventKind !== 'pr_attention' || actionablePrSignal(scope)) &&
+        actionablePrSignal(scope) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
@@ -342,6 +347,9 @@ function episodeActionApplicable(
       return (
         session?.archive === 'on_completion' &&
         episode.sessionOwnership === 'agent_private' &&
+        (episode.eventKind === 'pr_merged_cleanup' ||
+          episode.eventKind === 'turn_completed' ||
+          episode.eventKind === 'sub_session_completed') &&
         (episode.eventKind === 'pr_merged_cleanup' ||
           episode.outcome === 'completed')
       );
