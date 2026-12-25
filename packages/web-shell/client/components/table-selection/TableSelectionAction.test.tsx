@@ -67,7 +67,11 @@ beforeEach(() => {
     frame = fn;
     return 1;
   });
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+    function (this: HTMLElement) {
+      return this.tagName === 'TR' ? 29 : 400;
+    },
+  );
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
   editor.getText.mockReturnValue('draft');
   editor.isShellMode.mockReturnValue(false);
@@ -165,6 +169,68 @@ describe('table draft references', () => {
     target = { ...target, scope: 'workspace/other' };
     await render(markdown);
     expect(button()).toBeUndefined();
+  });
+
+  it('keeps Markdown sorting but clears the selection when the composer returns', async () => {
+    await render(markdown);
+    const sort = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Sort by Sales"]',
+    )!;
+    act(() => sort.click());
+    const scroller = container.querySelector('[aria-description]')!;
+    key(scroller, 'Enter');
+    expect(button()).toBeDefined();
+    expect(container.querySelector('tbody tr')?.textContent).toContain('West');
+
+    await render(markdown, 'interactive', false);
+    await render(markdown);
+    expect(button()).toBeUndefined();
+    expect(container.querySelector('tbody tr')?.textContent).toContain('West');
+    expect(container.querySelector('[aria-description]')).toBe(scroller);
+  });
+
+  it('stops an active drag when the composer scope changes', async () => {
+    await render(markdown);
+    const cell = container.querySelector<HTMLTableCellElement>(
+      'tbody td[data-row-index][data-column-index]',
+    )!;
+    act(() => {
+      cell.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+    });
+    expect(container.querySelector('[class*="dragging"]')).not.toBeNull();
+
+    target = { ...target, scope: 'another/session' };
+    await render(markdown);
+
+    expect(container.querySelector('[class*="dragging"]')).toBeNull();
+    expect(button()).toBeUndefined();
+  });
+
+  it('closes fullscreen and cell dialogs when the composer scope changes', async () => {
+    await render(markdown);
+    const fullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    act(() => fullscreen.click());
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    target = { ...target, scope: 'another/session' };
+    await render(markdown);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const cell = container.querySelector<HTMLTableCellElement>(
+      'tbody td[data-row-index][data-column-index]',
+    )!;
+    act(() =>
+      cell.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    target = { ...target, scope: 'workspace/session' };
+    await render(markdown);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it('omits a stale Markdown message row when no current message owns the action', async () => {
@@ -408,6 +474,65 @@ describe('table draft references', () => {
     await render(file);
     expect(button()).toBeUndefined();
     expect(container.querySelector('td[data-selected=true]')).toBeNull();
+  });
+
+  it('drops a queued CSV keyboard focus when the composer scope changes', async () => {
+    const content = [
+      'A,B,C,D',
+      ...Array.from({ length: 120 }, (_, row) =>
+        Array.from({ length: 4 }, (_, col) => `${row}-${col}`).join(','),
+      ),
+    ].join('\n');
+    const preview = (
+      <DelimitedTablePreview
+        workspacePath="data/long.csv"
+        artifactVersion="v1"
+        previewContent={content}
+      />
+    );
+    await render(preview);
+    const scroller = container.querySelector<HTMLDivElement>(
+      '[data-web-shell-delimited-scroll]',
+    )!;
+    Object.defineProperty(scroller, 'scrollTo', {
+      configurable: true,
+      value: undefined,
+    });
+    const first = container.querySelector<HTMLTableCellElement>(
+      'tbody tr[data-index="0"] td[data-col="0"]',
+    )!;
+    act(() => first.click());
+    let targetRow = 0;
+    while (
+      targetRow < 80 &&
+      container.querySelector(`tbody tr[data-index="${targetRow + 1}"]`)
+    ) {
+      const selected = container.querySelector<HTMLTableCellElement>(
+        'tbody td[data-selected="true"]',
+      )!;
+      key(selected, 'ArrowDown');
+      targetRow += 1;
+    }
+    const selected = container.querySelector<HTMLTableCellElement>(
+      'tbody td[data-selected="true"]',
+    )!;
+    key(selected, 'ArrowDown');
+    const pendingRow = targetRow + 1;
+    expect(
+      container.querySelector(`tbody tr[data-index="${pendingRow}"]`),
+    ).toBeNull();
+
+    target = { ...target, scope: 'another/session' };
+    await render(preview);
+    act(() => {
+      scroller.scrollTop = 32 + pendingRow * 29;
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    const destination = container.querySelector<HTMLTableCellElement>(
+      `tbody tr[data-index="${pendingRow}"] td[data-col="0"]`,
+    );
+    expect(destination).not.toBeNull();
+    expect(document.activeElement).not.toBe(destination);
   });
 
   it.each(['document', 'readonly', 'missing', 'disabled'] as const)(

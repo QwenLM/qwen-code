@@ -598,11 +598,11 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
   const searchDialog = page.getByRole('dialog', {
-    name: 'Search sessions',
+    name: 'Command palette',
     exact: true,
   });
   await searchDialog
-    .getByRole('textbox', { name: 'Search sessions', exact: true })
+    .getByRole('textbox', { name: 'Command palette', exact: true })
     .fill('Independent');
   const searchResult = searchDialog
     .getByRole('option')

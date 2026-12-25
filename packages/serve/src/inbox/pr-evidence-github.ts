@@ -102,6 +102,66 @@ const response = z.object({
   data: z.object({ repository: z.object({ pullRequest }) }),
 });
 
+const stateQuery = `query($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner, name:$name) {
+    pullRequest(number:$number) { url number state headRefOid }
+  }
+}`;
+const stateResponse = z.object({
+  errors: z.never().optional(),
+  data: z.object({
+    repository: z.object({
+      pullRequest: z.object({
+        url: id,
+        number: z.int().positive(),
+        state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
+        headRefOid: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+      }),
+    }),
+  }),
+});
+
+export async function readInboxPullRequestState(
+  runtime: WorkspaceRuntime,
+  repository: string,
+  number: number,
+  signal: AbortSignal,
+) {
+  const [, owner, name] = repository.split('/');
+  const raw = await runGh(
+    [
+      'api',
+      'graphql',
+      '--hostname',
+      'github.com',
+      '-f',
+      `query=${stateQuery}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${name}`,
+      '-F',
+      `number=${number}`,
+    ],
+    runtime.workspaceCwd,
+    runtime.env.effectiveEnv,
+    15000,
+    signal,
+  );
+  const pr = stateResponse.parse(JSON.parse(raw)).data.repository.pullRequest;
+  if (
+    pr.number !== number ||
+    pr.url.toLowerCase() !== `https://${repository}/pull/${number}`
+  )
+    return;
+  return {
+    state: pr.state,
+    url: pr.url,
+    number: pr.number,
+    head: pr.headRefOid,
+  };
+}
+
 export async function readInboxPullRequest(
   runtime: WorkspaceRuntime,
   repository: string,
