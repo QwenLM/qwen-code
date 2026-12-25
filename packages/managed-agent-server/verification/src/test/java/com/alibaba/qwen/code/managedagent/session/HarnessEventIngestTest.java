@@ -594,16 +594,11 @@ class HarnessEventIngestTest {
     }
 
     @Test
-    void refusesAParkEndMarkerWhenTheParkPreconditionsDoNotHold() {
+    void handsTheTurnOverWhenItsActionWasAnsweredBeforeThePark() {
         committed.set(1);
-        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
-                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
-                    assertThat(error.getDetails()).containsEntry("reason", "end_marker_not_applicable")
-                            .doesNotContainKey("turnStatus");
-                });
-        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
-                .isEqualTo(OWNER);
+        ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a"));
+
+        assertHandedOver();
     }
 
     @Test

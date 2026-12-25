@@ -19,10 +19,12 @@ import {
   createWorkspacePrDiscussionCache,
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
+import { registerWorkspaceGitHubPrDiscussionActionsRoutes } from './workspace-github-pr-discussion-actions.js';
 import {
   createWorkspacePrFileDiffCache,
   registerWorkspaceGitHubPrFileDiffRoutes,
 } from './workspace-github-pr-file-diff.js';
+import { registerWorkspaceGitHubPrReviewGuideRoutes } from './workspace-github-pr-review-guide.js';
 import {
   createPrNodeIdCache,
   registerWorkspaceGitHubPrViewedRoutes,
@@ -254,6 +256,14 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     onPrMutated,
   });
 
+  registerWorkspaceGitHubPrDiscussionActionsRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    cache: discussionCache,
+    onPrMutated,
+  });
+
   registerWorkspaceGitHubPrFileDiffRoutes(app, {
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
@@ -275,5 +285,11 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     onPrViewedMutated: (workspaceCwd, prNumber) => {
       invalidatePrFiles(workspaceCwd, prNumber);
     },
+  });
+
+  registerWorkspaceGitHubPrReviewGuideRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
   });
 }

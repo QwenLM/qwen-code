@@ -18,6 +18,7 @@ import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-type
 import type {
   ManagedWorkspaceFileQueryRequest,
   ManagedWorkspaceFileReadRequest,
+  ManagedWorkspaceFileSaveRequest,
   ManagedWorkspaceFileUploadRequest,
 } from './managed-agent-provider';
 import type {
@@ -94,6 +95,11 @@ export type JavaAgentSessionPage = Omit<
 };
 
 export type JavaAgentEvent = Schemas['WebShellEvent'];
+
+export type JavaAgentConfirmExternalReattachRequest =
+  Schemas['WebShellConfirmExternalReattachRequest'];
+
+export type JavaAgentExternalReattachResult = Schemas['ExternalReattachResult'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
 
@@ -242,6 +248,26 @@ export class JavaManagedAgentClient {
     );
   }
 
+  async confirmSessionReattach(
+    request: JavaAgentConfirmExternalReattachRequest,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentExternalReattachResult> {
+    const response = await this.request(
+      '/session-recovery/confirm-reattach',
+      request,
+      signal,
+      false,
+    );
+    const result = (await response.json()) as JavaAgentExternalReattachResult;
+    if (
+      response.headers.get('x-qwen-idempotent-replay') === 'true' &&
+      !result.replayed
+    ) {
+      return { ...result, replayed: true };
+    }
+    return result;
+  }
+
   async renameSession(
     request: Schemas['WebShellRenameRequest'],
     signal?: AbortSignal,
@@ -334,6 +360,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<Schemas['WebShellWorkspaceFileSnapshot']> {
     return this.post('/workspaces/files/read', request, signal);
+  }
+
+  saveWorkspaceFile(
+    request: ManagedWorkspaceFileSaveRequest,
+    signal?: AbortSignal,
+  ): Promise<Schemas['WebShellWorkspaceFileUploadResult']> {
+    return this.post('/workspaces/files/save', request, signal);
   }
 
   async uploadWorkspaceFile(
