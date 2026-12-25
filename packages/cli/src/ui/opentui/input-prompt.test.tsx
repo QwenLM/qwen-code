@@ -37,6 +37,7 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { t } from '../../i18n/index.js';
+import { catalogDeferred } from '../../test-utils/opentui-catalog.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   logoutCommand,
@@ -5384,19 +5385,33 @@ describe('clipboard model framing and raw source through the actual composer', (
     },
   );
 
-  it('shows a notice when clipboard text exceeds the size limit', async () => {
-    const onNotice = vi.fn();
-    mocks.state.clipboardHasImage.mockResolvedValueOnce(false);
-    mocks.state.readClipboardText.mockImplementationOnce(async (onTooLarge) => {
-      onTooLarge?.('Clipboard text is too large');
-      return null;
-    });
-    renderPrompt({ onNotice });
-    await pressKey('v', true);
-    expect(onNotice).toHaveBeenCalledExactlyOnceWith(
-      'Clipboard text is too large',
-    );
-  });
+  it.each(['active', 'unmounted'] as const)(
+    'handles a delayed oversized clipboard warning when the prompt is %s',
+    async (state) => {
+      const onNotice = vi.fn();
+      const warning = 'Clipboard text is too large';
+      const read = catalogDeferred<void>();
+      const { clipboardHasImage, readClipboardText } = mocks.state;
+      clipboardHasImage.mockResolvedValueOnce(false);
+      readClipboardText.mockImplementationOnce(async (onTooLarge) => {
+        await read.promise;
+        onTooLarge?.(warning);
+        return null;
+      });
+
+      const { unmount } = renderPrompt({ onNotice });
+      await pressKey('v', true);
+      await waitFor(() => expect(readClipboardText).toHaveBeenCalledOnce());
+      if (state === 'unmounted') unmount();
+      await act(async () => read.resolve());
+
+      if (state === 'active') {
+        expect(onNotice).toHaveBeenCalledExactlyOnceWith(warning);
+      } else {
+        expect(onNotice).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([
     { detected: false, body: 'small clipboard text' },

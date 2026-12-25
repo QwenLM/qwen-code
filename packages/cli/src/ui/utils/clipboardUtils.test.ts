@@ -815,7 +815,9 @@ describe('clipboardUtils', () => {
         throw new Error('command not found');
       });
 
-      await expect(readClipboardText()).resolves.toBeNull();
+      const onTooLarge = vi.fn();
+      await expect(readClipboardText(onTooLarge)).resolves.toBeNull();
+      expect(onTooLarge).not.toHaveBeenCalled();
       expect(mockSpawn).not.toHaveBeenCalled();
     });
 
@@ -826,7 +828,9 @@ describe('clipboardUtils', () => {
         writable: true,
       });
 
-      await expect(readClipboardText()).resolves.toBeNull();
+      const onTooLarge = vi.fn();
+      await expect(readClipboardText(onTooLarge)).resolves.toBeNull();
+      expect(onTooLarge).not.toHaveBeenCalled();
       expect(mockSpawn).not.toHaveBeenCalled();
     });
   });
