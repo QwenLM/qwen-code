@@ -37,6 +37,47 @@ describe('CronScheduler queued fire cancellation signals', () => {
       vi.useRealTimers();
     });
 
+    it('counts a job as work of the chain that created it until it can no longer fire', () => {
+      const add = (cron: string, recurring: boolean, chain: string) => {
+        const job = scheduler.create(cron, 'check the batch', recurring);
+        job.jitterMs = 0;
+        job.createdByWorkChainId = chain;
+        return job;
+      };
+      add('*/2 * * * *', true, 'expiring').expiresAt = at(10, 4).getTime();
+      add('2 10 * * *', false, 'one-shot');
+      const deleted = add('*/2 * * * *', true, 'deleted');
+      add('*/2 * * * *', true, 'disabled');
+      const pending = () =>
+        ['expiring', 'one-shot', 'deleted', 'disabled', 'other'].filter(
+          (chain) => scheduler.hasWorkFromChain(chain),
+        );
+      const fired: CronJob[] = [];
+      scheduler.start((job) => fired.push(job));
+
+      expect(pending()).toEqual([
+        'expiring',
+        'one-shot',
+        'deleted',
+        'disabled',
+      ]);
+      scheduler.tick(at(10, 2, 1));
+      expect(fired.map((job) => job.createdByWorkChainId).sort()).toEqual([
+        'deleted',
+        'disabled',
+        'expiring',
+        'one-shot',
+      ]);
+      expect(pending()).toEqual(['expiring', 'deleted', 'disabled']);
+
+      scheduler.cancelSessionCron(deleted.id);
+      scheduler.tick(at(10, 4, 1));
+      expect(pending()).toEqual(['disabled']);
+
+      scheduler.disable();
+      expect(pending()).toEqual([]);
+    });
+
     it('aborts cancelSignal on delete() and cancelSessionCron() for recurring jobs while preserving one-shots, expired final fires, and wakeups', async () => {
       const cancelledCalls = vi.fn();
       scheduler.setJobCancelledListener(cancelledCalls);
