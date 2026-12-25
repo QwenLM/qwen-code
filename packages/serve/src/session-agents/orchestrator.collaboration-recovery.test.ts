@@ -103,8 +103,10 @@ afterEach(async () => {
   await fs.rm(runtimeDir, { recursive: true, force: true, maxRetries: 3 });
 });
 
-function harness(extra: Partial<SessionAgentOrchestratorOptions> = {}) {
-  const bridge = new FakeBridge();
+function harness(
+  extra: Partial<SessionAgentOrchestratorOptions> = {},
+  bridge = new FakeBridge(),
+) {
   const turns: Turn[] = [];
   const orchestrator = new SessionAgentOrchestrator({
     workspaceCwd: projectRoot,
@@ -624,24 +626,111 @@ it('holds a built-in retry in flight and rechecks running state before replacing
   ).toBe(false);
 });
 
-it('defers pending member wakes until collaboration returns', async () => {
-  let collaboration = true;
-  let failWrites = true;
-  const { bridge, turns, orchestrator } = harness({
-    codexCwd: () => projectRoot,
-    readAgents: async () => [lead, alice],
-    readSquads: async () => [squad],
-    collaborationEnabled: () => collaboration,
-    recordWatchMs: 50,
+const crewOptions = {
+  codexCwd: () => projectRoot,
+  readAgents: async () => [lead, alice],
+  readSquads: async () => [squad],
+  recordWatchMs: 50,
+};
+async function waitPending(
+  file: Awaited<ReturnType<typeof readSessionAgents>>,
+  aliceRunId: string,
+) {
+  expect(file.runs.find((run) => run.id === aliceRunId)?.recorded).toBe(true);
+  expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+}
+async function runToggleScan(start: boolean, next: boolean, runId: string) {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: runId,
+      agentId: 'builtin:codex',
+      status: 'running',
+      triggerRecordIds: ['codex:scan'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+    });
   });
+  const file = getSessionAgentsFilePath(projectRoot, SESSION);
+  const dir = path.dirname(file);
+  await fs.chmod(dir, 0o000);
+  let collaboration = start;
+  const { orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    collaborationEnabled: () => collaboration,
+  });
+  try {
+    await expect(orchestrator.ready()).rejects.toMatchObject({ status: 503 });
+    await fs.chmod(dir, 0o755);
+    const store = await import(
+      '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js'
+    );
+    const original = store.readSessionAgents;
+    let release: (() => void) | undefined;
+    let started: (() => void) | undefined;
+    const readStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let hold = true;
+    const spy = vi
+      .spyOn(store, 'readSessionAgents')
+      .mockImplementation(async (cwd, id) => {
+        if (hold) {
+          hold = false;
+          started!();
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return original(cwd, id);
+      });
+    try {
+      const scan = orchestrator.ready();
+      await readStarted;
+      const snapshot = orchestrator.snapshot(SESSION);
+      collaboration = next;
+      release!();
+      await scan;
+      expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(true);
+      await expect(snapshot).rejects.toMatchObject({ status: 503 });
+      await orchestrator.ready();
+      await expect(orchestrator.snapshot(SESSION)).resolves.toEqual([
+        expect.objectContaining({ runId }),
+      ]);
+    } finally {
+      spy.mockRestore();
+      release?.();
+    }
+  } finally {
+    await fs.chmod(dir, 0o755).catch(() => {});
+  }
+}
+it('keeps recovery state consistent when collaboration toggles mid-scan', async () => {
+  await runToggleScan(false, true, 'sr_codex_on');
+});
+async function startPendingCrew(mode: 'deferred' | 'watch') {
+  const bridge = new FakeBridge();
+  let releaseWrite: (() => void) | undefined;
+  const control = { collaboration: true, failWrites: true };
+  const { turns, orchestrator } = harness(
+    { ...crewOptions, collaborationEnabled: () => control.collaboration },
+    bridge,
+  );
   const original = bridge.appendExternalRecord.getMockImplementation()!;
   bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
     if (
       request.kind === 'agent_message' &&
-      request.payload.author.agentId === 'ag_alice' &&
-      failWrites
+      request.payload.author.agentId === 'ag_alice'
     ) {
-      throw new Error('disk full');
+      if (mode === 'watch') {
+        if (control.failWrites) throw new Error('disk full');
+      } else {
+        await new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+      }
     }
     return original(sessionId, request);
   });
@@ -650,48 +739,138 @@ it('defers pending member wakes until collaboration returns', async () => {
     text: '@crew fix it',
     clientMessageId: 'm-crew',
   });
-  await vi.waitFor(() =>
-    expect(turns.some((turn) => turn.context.agentId === 'ag_lead')).toBe(true),
-  );
-  turns
-    .find((turn) => turn.context.agentId === 'ag_lead')!
-    .finish({ outputText: '@alice fix it' });
-  await vi.waitFor(() =>
-    expect(turns.some((turn) => turn.context.agentId === 'ag_alice')).toBe(
-      true,
-    ),
-  );
+  const turn = async (agentId: string) => {
+    await vi.waitFor(() =>
+      expect(turns.some((item) => item.context.agentId === agentId)).toBe(true),
+    );
+    return turns.find((item) => item.context.agentId === agentId)!;
+  };
+  (await turn('ag_lead')).finish({ outputText: '@alice fix it' });
+  const alice = await turn('ag_alice');
   const aliceRunId = (await readSessionAgents(projectRoot, SESSION)).runs.find(
     (run) => run.agentId === 'ag_alice',
   )!.id;
-  turns
-    .find((turn) => turn.context.agentId === 'ag_alice')!
-    .finish({ outputText: 'Fixed.' });
-  await vi.waitFor(
-    async () => {
-      const file = await readSessionAgents(projectRoot, SESSION);
-      expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
-    },
-    { timeout: 2_000 },
+  alice.finish({ outputText: 'Fixed.' });
+  if (mode === 'deferred') {
+    await vi.waitFor(() => expect(releaseWrite).toBeDefined());
+  }
+  return {
+    bridge,
+    turns,
+    orchestrator,
+    aliceRunId,
+    control,
+    releaseWrite: () => releaseWrite?.(),
+  };
+}
+const waitRun = async (aliceRunId: string) =>
+  vi.waitFor(async () =>
+    waitPending(await readSessionAgents(projectRoot, SESSION), aliceRunId),
   );
-
-  collaboration = false;
-  await orchestrator.stopCollaborationRuns();
-  failWrites = false;
-  await vi.waitFor(
-    async () => {
-      const file = await readSessionAgents(projectRoot, SESSION);
-      expect(file.runs.find((run) => run.id === aliceRunId)?.recorded).toBe(
-        true,
-      );
-    },
-    { timeout: 2_000 },
+it('flushes paused wakes after a quick off/on without a teardown tick', async () => {
+  const first = await startPendingCrew('watch');
+  first.control.collaboration = false;
+  first.control.failWrites = false;
+  await waitRun(first.aliceRunId);
+  expect(first.turns).toHaveLength(2);
+  first.control.collaboration = true;
+  await first.orchestrator.ready();
+  await vi.waitFor(() => expect(first.turns).toHaveLength(3));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(first.turns).toHaveLength(3);
+});
+it('defers a member wake when its first write crosses collaboration off', async () => {
+  const run = await startPendingCrew('deferred');
+  run.control.collaboration = false;
+  await run.orchestrator.stopCollaborationRuns();
+  run.releaseWrite();
+  await waitRun(run.aliceRunId);
+  expect(run.turns).toHaveLength(2);
+  run.control.collaboration = true;
+  await run.orchestrator.ready();
+  await vi.waitFor(() => expect(run.turns).toHaveLength(3));
+});
+it('restores a persisted pending wake after a restart', async () => {
+  const first = await startPendingCrew('watch');
+  first.control.collaboration = false;
+  first.control.failWrites = false;
+  await waitRun(first.aliceRunId);
+  await first.orchestrator.dispose();
+  const second = harness(
+    { ...crewOptions, collaborationEnabled: () => true },
+    first.bridge,
   );
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  expect(turns).toHaveLength(2);
-
-  collaboration = true;
-  await orchestrator.ready();
-  await vi.waitFor(() => expect(turns).toHaveLength(3));
-  expect(turns[2]!.context.agentId).toBe('ag_lead');
+  await second.orchestrator.ready();
+  await vi.waitFor(() => expect(second.turns).toHaveLength(1));
+  expect(second.turns[0]!.context.agentId).toBe('ag_lead');
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+  });
+});
+it('clears Codex preview and fails running steps on recorded cancel', async () => {
+  let releaseWrite: (() => void) | undefined;
+  const step = (status: 'running' | 'failed') =>
+    ({ type: 'step', step: { id: 's1', title: 'e', status } }) as const;
+  const { bridge, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    getAdapter: (program) => ({
+      program,
+      runTurn(input) {
+        input.onEvent({ type: 'text_delta', text: 'commentary partial' });
+        input.onEvent(step('running'));
+        return new Promise<AgentAdapterTurnResult>((resolve) =>
+          input.signal.addEventListener(
+            'abort',
+            () => {
+              input.onEvent(step('failed'));
+              resolve({ status: 'cancelled', outputText: '' });
+            },
+            { once: true },
+          ),
+        );
+      },
+    }),
+  });
+  const original = bridge.appendExternalRecord.getMockImplementation()!;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (request.kind === 'agent_message') {
+      await new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+    }
+    return original(sessionId, request);
+  });
+  const runId = (
+    await orchestrator.mention(SESSION, {
+      text: '@codex work',
+      clientMessageId: 'm-step',
+      builtinCodex: true,
+    })
+  ).runs[0]!.runId;
+  const frameOf = async () =>
+    (await orchestrator.snapshot(SESSION)).find((f) => f.runId === runId);
+  await vi.waitFor(async () =>
+    expect((await frameOf())?.steps?.[0]?.status).toBe('running'),
+  );
+  await orchestrator.cancel(SESSION, runId);
+  await vi.waitFor(() => expect(releaseWrite).toBeDefined());
+  expect(await frameOf()).toMatchObject({
+    status: 'cancelled',
+    recorded: false,
+    outputText: '',
+    steps: [expect.objectContaining({ status: 'failed' })],
+  });
+  releaseWrite!();
+  await vi.waitFor(() => {
+    const payload = bridge.records.find((r) => r.subtype === 'agent_message')
+      ?.systemPayload as
+      | { displayText?: string; steps?: Array<{ status: string }> }
+      | undefined;
+    expect(payload?.displayText).toBe('');
+    expect(payload?.steps?.[0]?.status).toBe('failed');
+  });
+});
+it('adopts builtin runs when collaboration turns off mid-scan', async () => {
+  await runToggleScan(true, false, 'sr_codex_off');
 });

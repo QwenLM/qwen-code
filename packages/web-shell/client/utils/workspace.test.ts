@@ -14,7 +14,7 @@ import {
   disambiguateWorkspaceLabels,
   hasMultipleWorkspaces,
   isAgentCollaborationEnabledForWorkspace,
-  isCodexDiagnosticsEnabledForWorkspace,
+  isLocalCodexEnabledForWorkspace,
   isNonPrimaryWorkspaceSession,
   mergeSessionsById,
   workspaceBasename,
@@ -102,34 +102,29 @@ describe('isAgentCollaborationEnabledForWorkspace', () => {
   });
 });
 
-describe('isCodexDiagnosticsEnabledForWorkspace', () => {
+describe('isLocalCodexEnabledForWorkspace', () => {
   it('requires the workspace to advertise local Codex routes', () => {
-    expect(isCodexDiagnosticsEnabledForWorkspace(undefined, '/workspace')).toBe(
+    expect(isLocalCodexEnabledForWorkspace(undefined, '/workspace')).toBe(
       false,
     );
-    expect(isCodexDiagnosticsEnabledForWorkspace(caps([]), '/workspace')).toBe(
-      false,
-    );
+    expect(isLocalCodexEnabledForWorkspace(caps([]), '/workspace')).toBe(false);
     expect(
-      isCodexDiagnosticsEnabledForWorkspace(
-        caps([ws('/workspace')]),
-        '/workspace',
-      ),
+      isLocalCodexEnabledForWorkspace(caps([ws('/workspace')]), '/workspace'),
     ).toBe(false);
     expect(
-      isCodexDiagnosticsEnabledForWorkspace(
+      isLocalCodexEnabledForWorkspace(
         caps([
-          { ...ws('/off'), codexDiagnostics: false },
-          { ...ws('/on'), codexDiagnostics: true },
+          { ...ws('/off'), localCodex: false },
+          { ...ws('/on'), localCodex: true },
         ]),
         '/on',
       ),
     ).toBe(true);
     expect(
-      isCodexDiagnosticsEnabledForWorkspace(
+      isLocalCodexEnabledForWorkspace(
         caps([
-          { ...ws('/off'), codexDiagnostics: false },
-          { ...ws('/on'), codexDiagnostics: true },
+          { ...ws('/off'), localCodex: false },
+          { ...ws('/on'), localCodex: true },
         ]),
         '/off',
       ),

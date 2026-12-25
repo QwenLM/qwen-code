@@ -32,6 +32,7 @@ import {
 
 const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
   const orchestrator = {
+    ready: vi.fn<() => Promise<void>>(async () => {}),
     snapshot: vi.fn<(...args: unknown[]) => Promise<unknown[]>>(),
     mention: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
     cancel: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
@@ -40,6 +41,7 @@ const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
     resolvePermission: vi.fn<(...args: unknown[]) => void>(),
     postFromAgent: vi.fn<(...args: unknown[]) => Promise<void>>(),
     hasLiveBuiltinRuns: vi.fn<() => boolean>(() => false),
+    hasPausedWakes: vi.fn<() => boolean>(() => false),
     stopCollaborationRuns: vi.fn<() => Promise<void>>(async () => {}),
   };
   return {
@@ -625,6 +627,34 @@ describe('session agent routes', () => {
         'workspace_untrusted',
       );
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('advances paused wakes on an enabled teardown tick', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const runtime = {
+        workspaceId: 'ws',
+        workspaceCwd: '/work/ws',
+        trusted: true,
+        bridge: {},
+      };
+      const app = express();
+      registerSessionAgentRoutes(app, {
+        workspaceRegistry: {
+          list: () => [runtime as unknown as WorkspaceRuntime],
+        } as unknown as WorkspaceRegistry,
+        mutate: () => (_req, _res, next) => next(),
+        isAgentCollaborationEnabledFor: () => true,
+      });
+      apps.push(app);
+      orchestrator.ready.mockClear();
+      orchestrator.hasPausedWakes.mockReturnValueOnce(true);
+      vi.advanceTimersByTime(5_000);
+      expect(orchestrator.ready).toHaveBeenCalledTimes(1);
+    } finally {
+      orchestrator.hasPausedWakes.mockReturnValue(false);
       vi.useRealTimers();
     }
   });

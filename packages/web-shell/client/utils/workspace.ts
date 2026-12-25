@@ -34,16 +34,14 @@ export function isAgentCollaborationEnabledForWorkspace(
   );
 }
 
-export function isCodexDiagnosticsEnabledForWorkspace(
+export function isLocalCodexEnabledForWorkspace(
   capabilities: DaemonCapabilities | undefined,
   cwd: string | undefined,
 ): boolean {
   const workspaces = capabilities?.workspaces;
   if (!workspaces?.length) return false;
-  if (!cwd) return workspaces.some((entry) => entry.codexDiagnostics === true);
-  return (
-    workspaces.find((entry) => entry.cwd === cwd)?.codexDiagnostics === true
-  );
+  if (!cwd) return workspaces.some((entry) => entry.localCodex === true);
+  return workspaces.find((entry) => entry.cwd === cwd)?.localCodex === true;
 }
 
 /**

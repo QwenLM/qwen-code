@@ -227,6 +227,7 @@ export function useAgentChatEntry({
   onCreateAgent,
   sessionId,
   recordedMentionTexts = NO_MENTION_TEXTS,
+  localCodexAvailable = false,
   t,
 }: {
   enabled: boolean;
@@ -261,6 +262,8 @@ export function useAgentChatEntry({
    * a pending @-mention is dropped once its record shows up here.
    */
   recordedMentionTexts?: readonly string[];
+  /** Whether the daemon advertises the local Codex session routes. */
+  localCodexAvailable?: boolean;
   /**
    * The caller's translator. App calls this hook above its I18nProvider, where
    * useI18n() would hand back the default that echoes keys.
@@ -375,7 +378,14 @@ export function useAgentChatEntry({
     void listSquads();
   }, [listAgents, listSquads]);
   const codexProvider = useMemo<WebShellAtProvider[]>(() => {
-    if (!sessionApi?.codexAvailable || !sessionId || !cwd) return [];
+    if (
+      !localCodexAvailable ||
+      !sessionApi?.codexAvailable ||
+      !sessionId ||
+      !cwd
+    ) {
+      return [];
+    }
     return [
       {
         id: 'builtin-codex',
@@ -414,7 +424,7 @@ export function useAgentChatEntry({
         },
       },
     ];
-  }, [sessionApi, sessionId, cwd, t]);
+  }, [localCodexAvailable, sessionApi, sessionId, cwd, t]);
   const providers = useMemo<WebShellAtProvider[]>(
     () =>
       api
@@ -517,7 +527,8 @@ export function useAgentChatEntry({
         !sessionApi ||
         !cwd ||
         (chip &&
-          (!sessionApi.mentionCodex ||
+          (!localCodexAvailable ||
+            !sessionApi.mentionCodex ||
             !sessionId ||
             selected?.sessionId !== sessionId ||
             selected.cwd !== cwd ||
@@ -693,6 +704,7 @@ export function useAgentChatEntry({
     [
       api,
       sessionApi,
+      localCodexAvailable,
       sessionId,
       cwd,
       baseUrl,

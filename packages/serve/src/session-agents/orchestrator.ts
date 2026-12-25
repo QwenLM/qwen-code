@@ -445,6 +445,8 @@ interface PendingWake {
   /** As read when the member finished; its run re-checks the roster. */
   leader: WorkspaceAgent;
   chainDepth: number;
+  /** Member run whose persisted pending wake this delivery clears. */
+  runId?: string;
 }
 
 /** A squad an agent's post addressed, with the leader it runs. */
@@ -1530,12 +1532,17 @@ export class SessionAgentOrchestrator {
       this.collaborationRecovery !== undefined ||
       this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
-      (this.collaborationEnabled() && !this.collaborationRecovered)
+      (this.collaborationEnabled() &&
+        (!this.collaborationRecovered || this.pausedWakes.length > 0))
     );
   }
 
   hasUnrecoveredSession(sessionId: string): boolean {
     return this.unrecoveredSessions.has(sessionId);
+  }
+
+  hasPausedWakes(): boolean {
+    return this.pausedWakes.length > 0;
   }
 
   hasLiveBuiltinRuns(): boolean {
@@ -2215,7 +2222,8 @@ export class SessionAgentOrchestrator {
     const pending =
       this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
-      (this.collaborationEnabled() && !this.collaborationRecovered);
+      (this.collaborationEnabled() &&
+        (!this.collaborationRecovered || this.pausedWakes.length > 0));
     if (!pending) return Promise.resolve();
     if (!this.collaborationRecovery) {
       this.collaborationRecovery = (async () => {
@@ -2238,24 +2246,38 @@ export class SessionAgentOrchestrator {
               this.unrecoveredSessions.add(sessionId);
               continue;
             }
-            this.unrecoveredSessions.delete(sessionId);
-            if (!this.hasRunsToAdopt(file)) continue;
-            if (this.collaborationEnabled()) break;
+            if (!this.hasRunsToAdopt(file)) {
+              this.unrecoveredSessions.delete(sessionId);
+              continue;
+            }
+            if (this.collaborationEnabled()) {
+              this.unrecoveredSessions.add(sessionId);
+              this.collaborationRecovered = false;
+              break;
+            }
             const state = this.adopt(file, undefined, 'builtin');
+            this.unrecoveredSessions.delete(sessionId);
             this.startupStates.set(sessionId, state);
             if (!this.sessions.has(sessionId)) {
               this.sessions.set(sessionId, Promise.resolve(state));
             }
             await this.persist(state).catch(() => {});
           }
+          if (this.collaborationEnabled()) {
+            this.collaborationRecovered = false;
+          }
           return;
         }
         const roster = await this.readAgents(this.workspaceCwd);
-        if (!this.collaborationEnabled()) return;
+        if (!this.collaborationEnabled()) {
+          this.startupScanIncomplete = true;
+          return;
+        }
         const changed = new Set<SessionState>();
         for (const state of this.states.values()) {
           if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
           this.restorePendingWakes(state, roster);
+          await this.restoreRecordedPendingWakes(state, roster);
         }
         this.flushPausedWakes();
         for (const state of this.states.values()) {
@@ -2280,19 +2302,26 @@ export class SessionAgentOrchestrator {
             recoveredAll = false;
             continue;
           }
-          this.unrecoveredSessions.delete(sessionId);
-          if (!this.hasRunsToAdopt(file)) continue;
+          if (!this.hasRunsToAdopt(file)) {
+            this.unrecoveredSessions.delete(sessionId);
+            continue;
+          }
           if (!this.collaborationEnabled()) {
+            this.unrecoveredSessions.add(sessionId);
             recoveredAll = false;
+            this.startupScanIncomplete = true;
             break;
           }
           const state = this.adopt(file, roster, 'all');
+          this.unrecoveredSessions.delete(sessionId);
           this.startupStates.set(sessionId, state);
           if (!this.sessions.has(sessionId)) {
             this.sessions.set(sessionId, Promise.resolve(state));
           }
+          await this.restoreRecordedPendingWakes(state, roster);
           changed.add(state);
         }
+        this.flushPausedWakes();
         for (const state of changed) {
           await this.persist(state).catch(() => {});
         }
@@ -2403,7 +2432,58 @@ export class SessionAgentOrchestrator {
             kind: 'agent',
             chainDepth: run.chainDepth,
           }),
+          runId,
         });
+      }
+    }
+  }
+
+  private async restoreRecordedPendingWakes(
+    state: SessionState,
+    roster: readonly WorkspaceAgent[] | undefined,
+  ): Promise<void> {
+    if (!roster) return;
+    for (const [squadId, engagement] of Object.entries(
+      state.file.squads ?? {},
+    )) {
+      if (!engagement.active || !engagement.pendingWakeRunIds) continue;
+      const leader = roster.find(
+        (agent) => agent.id === engagement.leaderAgentId,
+      );
+      if (!leader || !isAgentAddressable(leader)) continue;
+      for (const runId of [...engagement.pendingWakeRunIds]) {
+        if (this.settled.has(runId)) continue;
+        if (
+          this.pausedWakes.some((pending) =>
+            pending.wakes.some(
+              (wake) => wake.runId === runId && wake.squadId === squadId,
+            ),
+          )
+        ) {
+          continue;
+        }
+        const run = state.file.runs.find((candidate) => candidate.id === runId);
+        if (!run || run.recorded !== true) continue;
+        const recordId = await this.findAgentMessageRecord(
+          state.sessionId,
+          runId,
+        ).catch(() => undefined);
+        if (!recordId) continue;
+        this.wakeLeaders(
+          state.sessionId,
+          [
+            {
+              squadId,
+              leader,
+              chainDepth: nextChainDepth({
+                kind: 'agent',
+                chainDepth: run.chainDepth,
+              }),
+              runId,
+            },
+          ],
+          recordId,
+        );
       }
     }
   }
@@ -2456,6 +2536,9 @@ export class SessionAgentOrchestrator {
       if (!this.sessions.has(sessionId)) {
         this.sessions.set(sessionId, Promise.resolve(state));
       }
+      if (scopeCollaboration) {
+        await this.restoreRecordedPendingWakes(state, roster);
+      }
     }
     this.collaborationRecovered =
       collaboration &&
@@ -2464,6 +2547,14 @@ export class SessionAgentOrchestrator {
   }
 
   private hasRunsToAdopt(file: SessionAgentsFile): boolean {
+    if (
+      Object.values(file.squads ?? {}).some(
+        (engagement) =>
+          engagement.active && (engagement.pendingWakeRunIds?.length ?? 0) > 0,
+      )
+    ) {
+      return true;
+    }
     return file.runs.some(
       (run) =>
         !isTerminalSessionAgentRunStatus(run.status) ||
@@ -2813,7 +2904,8 @@ export class SessionAgentOrchestrator {
     if (
       live.abortReason &&
       event.type !== 'usage' &&
-      event.type !== 'native_session'
+      event.type !== 'native_session' &&
+      !(event.type === 'step' && event.step.status !== 'running')
     ) {
       return;
     }
@@ -3114,15 +3206,32 @@ export class SessionAgentOrchestrator {
     // Mark first so a concurrent sweep / cancel cannot finish it twice.
     run.status = outcome.status;
     run.endedAt = this.now();
+    // A run still being recorded is not settled on the wire yet: a terminal
+    // frame without `recorded: false` would drop the final answer if the write
+    // needs retrying.
+    const retryable =
+      outcome.status === 'offline' ||
+      live.abortReason === 'shutdown' ||
+      live.abortReason === 'collaboration_disabled';
+    if (!retryable) live.frame.recorded = false;
+    for (const [id, step] of live.steps) {
+      if (step.status === 'running') {
+        live.steps.set(id, { ...step, status: 'failed' });
+      }
+    }
+    if (live.steps.size > 0) {
+      live.frame.steps = [...live.steps.values()].slice(-MAX_FRAME_STEPS);
+    }
     const runtimeId = live.remote?.hostId ?? LOCAL_SESSION_AGENT_RUNTIME_ID;
     for (const pending of live.pendingPermissions.values()) {
       pending.reject(new Error('run ended'));
     }
     live.pendingPermissions.clear();
 
+    const previewOnly = run.agentId === BUILTIN_CODEX.id;
     const replyText = !isBlankAgentText(outcome.outputText)
       ? outcome.outputText
-      : outcome.status === 'completed'
+      : outcome.status === 'completed' || previewOnly
         ? ''
         : (live.frame.outputText ?? '');
     // Only whitespace or invisible characters (a leader's U+200B) is no
@@ -3132,17 +3241,11 @@ export class SessionAgentOrchestrator {
       : clipReplyText(replyText);
     if (
       !isBlankAgentText(outcome.outputText) ||
-      outcome.status === 'completed'
+      outcome.status === 'completed' ||
+      previewOnly
     ) {
       live.frame.outputText = displayText;
     }
-    // A remote run whose Host went away, or a local one the daemon stopped
-    // with: no record yet. It is offered for retry like a run a restart cut
-    // short; dismissing it lets it go.
-    const retryable =
-      outcome.status === 'offline' ||
-      live.abortReason === 'shutdown' ||
-      live.abortReason === 'collaboration_disabled';
     const nativeSessionId = outcome.nativeSessionId ?? live.nativeSessionId;
     const totalTokens = outcome.totalTokens ?? live.totalTokens;
     /** What this turn costs the session's agent token budget. */
@@ -3214,7 +3317,11 @@ export class SessionAgentOrchestrator {
       followUps.length > 0 ? await this.squadMembersFor(live) : undefined;
     // A member its leader is waiting on: wake the leader, which is one more
     // hop and is charged to the budget like any other.
-    const wakes: Array<{ squadId: string; leader: WorkspaceAgent }> = [];
+    const wakes: Array<{
+      squadId: string;
+      leader: WorkspaceAgent;
+      runId: string;
+    }> = [];
     const waiting = this.releaseOutstanding(state, run.id);
     if (!run.squadId && waiting.length > 0) live.memberSquadId = waiting[0];
     const memberSquadName = live.memberSquadId
@@ -3249,7 +3356,7 @@ export class SessionAgentOrchestrator {
           } else if (!isWithinTokenBudget(spent, budget)) {
             error = joinErrors(error, tokenBudgetError(budget, [leader.name]));
           } else {
-            wakes.push({ squadId, leader });
+            wakes.push({ squadId, leader, runId: run.id });
           }
         }
       } catch (wakeError) {
@@ -3391,6 +3498,8 @@ export class SessionAgentOrchestrator {
       live.frame.recordId = landedRecordId;
     } else if (watch || retryable) {
       live.frame.recorded = false;
+    } else {
+      delete live.frame.recorded;
     }
     if (retryable) live.frame.retryable = true;
     this.publish(live);
@@ -3409,10 +3518,11 @@ export class SessionAgentOrchestrator {
         ...(payload.error ? { recordedError: payload.error } : {}),
         ...(!wakeTrigger && wakes.length > 0
           ? {
-              wakes: wakes.map(({ squadId, leader }) => ({
+              wakes: wakes.map(({ squadId, leader, runId }) => ({
                 squadId,
                 leader,
                 chainDepth: nextDepth,
+                runId,
               })),
             }
           : {}),
@@ -3433,9 +3543,50 @@ export class SessionAgentOrchestrator {
         }
       }
     }
-    if (wakeTrigger) {
-      for (const { squadId, leader } of wakes) {
-        this.enqueue(state, leader, wakeTrigger, nextDepth, squadId);
+    const wakeDeferred =
+      wakes.length > 0 && Boolean(wakeTrigger && !this.collaborationEnabled());
+    if (wakeTrigger && wakes.length > 0) {
+      if (wakeDeferred) {
+        for (const { squadId, runId } of wakes) {
+          const engagement = state.file.squads?.[squadId];
+          if (
+            engagement?.active &&
+            !engagement.pendingWakeRunIds?.includes(runId)
+          ) {
+            engagement.pendingWakeRunIds = [
+              ...(engagement.pendingWakeRunIds ?? []),
+              runId,
+            ];
+          }
+        }
+        this.pausedWakes.push({
+          sessionId: state.sessionId,
+          wakes: wakes.map(({ squadId, leader, runId }) => ({
+            squadId,
+            leader,
+            chainDepth: nextDepth,
+            runId,
+          })),
+          triggerId: wakeTrigger,
+        });
+      } else {
+        for (const { squadId, leader } of wakes) {
+          this.enqueue(state, leader, wakeTrigger, nextDepth, squadId);
+        }
+      }
+    }
+    if (watch) {
+      for (const { squadId } of wakes) {
+        const engagement = state.file.squads?.[squadId];
+        if (
+          engagement?.active &&
+          !engagement.pendingWakeRunIds?.includes(run.id)
+        ) {
+          engagement.pendingWakeRunIds = [
+            ...(engagement.pendingWakeRunIds ?? []),
+            run.id,
+          ];
+        }
       }
     }
     this.settleEngagements(state);
@@ -3443,7 +3594,9 @@ export class SessionAgentOrchestrator {
     this.pumpAgent(run.agentId);
     for (const { leader } of squadFollowUps) this.pumpAgent(leader.id);
     for (const agent of followUps) this.pumpAgent(agent.id);
-    if (wakeTrigger) for (const { leader } of wakes) this.pumpAgent(leader.id);
+    if (wakeTrigger && wakes.length > 0 && !wakeDeferred) {
+      for (const { leader } of wakes) this.pumpAgent(leader.id);
+    }
   }
 
   /**
@@ -3512,9 +3665,17 @@ export class SessionAgentOrchestrator {
       return;
     }
     const woken: string[] = [];
-    for (const { squadId, leader, chainDepth } of wakes) {
-      if (!state.file.squads?.[squadId]?.active) continue;
+    for (const { squadId, leader, chainDepth, runId } of wakes) {
+      const engagement = state.file.squads?.[squadId];
+      if (!engagement?.active) continue;
       this.enqueue(state, leader, triggerId, chainDepth, squadId);
+      if (runId && engagement.pendingWakeRunIds?.includes(runId)) {
+        const remaining = engagement.pendingWakeRunIds.filter(
+          (candidate) => candidate !== runId,
+        );
+        if (remaining.length > 0) engagement.pendingWakeRunIds = remaining;
+        else delete engagement.pendingWakeRunIds;
+      }
       woken.push(leader.id);
     }
     this.settleEngagements(state);
@@ -4048,6 +4209,17 @@ export class SessionAgentOrchestrator {
         }
       }
       const saved = engagement.pendingWakeRunIds ?? [];
+      for (const runId of saved) {
+        if (owed.includes(runId)) continue;
+        const run = state.file.runs.find((candidate) => candidate.id === runId);
+        if (
+          run &&
+          isTerminalSessionAgentRunStatus(run.status) &&
+          run.recorded === true
+        ) {
+          owed.push(runId);
+        }
+      }
       if (
         saved.length !== owed.length ||
         saved.some((runId, index) => runId !== owed[index])

@@ -153,6 +153,39 @@ export function sessionSendPath(
 const TEARDOWN_CHECK_MS = 5_000;
 const SSE_HEARTBEAT_MS = 20_000;
 
+function isLocalCodexRequest(
+  req: Request,
+  allowLocalCodex: boolean,
+  trustedLoopbackMode: boolean,
+): boolean {
+  return (
+    allowLocalCodex &&
+    (isLocalDesktopRequest(req) ||
+      (trustedLoopbackMode &&
+        detectFromLoopback(req) &&
+        listenerIdentityOf(req).kind === 'primary'))
+  );
+}
+
+export function canRunLocalCodex(
+  req: Request,
+  runtime: WorkspaceRuntime,
+  allowLocalCodex: boolean,
+  trustedLoopbackMode: boolean,
+): boolean {
+  const env = runtime.env.effectiveEnv;
+  return (
+    isLocalCodexRequest(req, allowLocalCodex, trustedLoopbackMode) &&
+    runtime.trusted &&
+    !runtime.generationGuard?.closed &&
+    !runtime.env.envFileReadFailed &&
+    Boolean(env) &&
+    !isSafeModeEnv() &&
+    !isTruthy(env?.['QWEN_CODE_SAFE_MODE']) &&
+    !process.argv.some((arg) => /^--safe(?:-m|M)ode(?:=true)?$/.test(arg))
+  );
+}
+
 export function registerSessionAgentRoutes(
   app: Application,
   deps: RegisterSessionAgentRoutesDeps,
@@ -169,11 +202,11 @@ export function registerSessionAgentRoutes(
   >();
 
   const local = (req: Request) =>
-    deps.allowLocalCodex &&
-    (isLocalDesktopRequest(req) ||
-      (deps.trustedLoopbackMode &&
-        detectFromLoopback(req) &&
-        listenerIdentityOf(req).kind === 'primary'));
+    isLocalCodexRequest(
+      req,
+      Boolean(deps.allowLocalCodex),
+      Boolean(deps.trustedLoopbackMode),
+    );
   const codexCwd = (
     runtime: WorkspaceRuntime,
     sessionId: string,
@@ -425,10 +458,9 @@ export function registerSessionAgentRoutes(
         ) {
           reason = 'runtime_replaced';
         } else if (deps.isAgentCollaborationEnabledFor(workspaceCwd)) {
-          if (!owner.collaboration) {
-            void getSessionAgentOrchestrator(workspaceCwd)
-              ?.ready()
-              .catch(() => {});
+          const orchestrator = getSessionAgentOrchestrator(workspaceCwd);
+          if (!owner.collaboration || orchestrator?.hasPausedWakes?.()) {
+            void orchestrator?.ready().catch(() => {});
           }
           owner.collaboration = true;
         } else if (owner.collaboration) {

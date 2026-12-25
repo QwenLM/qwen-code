@@ -1043,10 +1043,43 @@ describe('createServeApp', () => {
       expect(capabilities.body.workspaces[0]).not.toHaveProperty(
         'codexDiagnostics',
       );
+      expect(capabilities.body.workspaces[0]).not.toHaveProperty('localCodex');
 
       await request(app)
         .post('/workspaces/primary-id/codex/diagnostics')
         .expect(404);
+    });
+
+    it('advertises local Codex independently of diagnostics policy', async () => {
+      const bridge = {
+        ...fakeBridge(),
+        permissionPolicy: 'local-only' as const,
+      } as unknown as AcpSessionBridge;
+      const baseRuntime = makeWorkspaceRuntimeForTest({
+        workspaceId: 'primary-id',
+        workspaceCwd: WS_BOUND,
+        primary: true,
+        bridge,
+      });
+      const runtime = {
+        ...baseRuntime,
+        env: { ...baseRuntime.env, effectiveEnv: {} },
+      } as WorkspaceRuntime;
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        workspaceRegistry: createWorkspaceRegistry([runtime]),
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+      const capabilities = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(capabilities.body.workspaces[0]).toMatchObject({
+        id: 'primary-id',
+        localCodex: true,
+      });
+      expect(capabilities.body.workspaces[0].codexDiagnostics).toBeUndefined();
     });
 
     it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {

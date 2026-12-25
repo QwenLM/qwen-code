@@ -777,7 +777,7 @@ import {
 } from './components/sidebar/sidebar-drawer-overlays';
 import {
   isAgentCollaborationEnabledForWorkspace,
-  isCodexDiagnosticsEnabledForWorkspace,
+  isLocalCodexEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
   workspaceLabelForCwd,
@@ -26838,7 +26838,7 @@ export function App({
     () => new Set(settledAgentRunsKey ? settledAgentRunsKey.split('\n') : []),
     [settledAgentRunsKey],
   );
-  const codexDiagnosticsAvailable = isCodexDiagnosticsEnabledForWorkspace(
+  const localCodexAvailable = isLocalCodexEnabledForWorkspace(
     workspace.capabilities,
     legacyWorkspaceContextCwd,
   );
@@ -26846,7 +26846,7 @@ export function App({
     sessionAgentsApi,
     connection.sessionId,
     collaborationAvailable,
-    codexDiagnosticsAvailable,
+    localCodexAvailable,
   );
   const sessionAgentRuns = useSessionAgentRuns({
     api: streamApi,
@@ -27002,6 +27002,7 @@ export function App({
     onError: handleAgentCollaborationError,
     sessionId: connection.sessionId,
     recordedMentionTexts,
+    localCodexAvailable,
     onCreateAgent: () => {
       setAgentsNav((current) => ({
         view: 'new-agent',

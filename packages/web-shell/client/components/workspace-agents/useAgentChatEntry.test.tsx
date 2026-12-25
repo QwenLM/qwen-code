@@ -60,6 +60,7 @@ function Probe({
   sessionApiFor,
   sessionId,
   recordedMentionTexts,
+  localCodexAvailable = true,
 }: {
   enabled?: boolean;
   onSubmit: (...args: unknown[]) => boolean | void;
@@ -71,6 +72,7 @@ function Probe({
   sessionApiFor?: (workspaceCwd: string) => SessionAgentsApi;
   sessionId?: string;
   recordedMentionTexts?: readonly string[];
+  localCodexAvailable?: boolean;
 }) {
   latestEntry = useAgentChatEntry({
     enabled,
@@ -83,6 +85,7 @@ function Probe({
     onError,
     sessionId,
     recordedMentionTexts,
+    localCodexAvailable,
     t: ((key: string) => key) as never,
   });
   return null;
@@ -113,6 +116,34 @@ afterEach(() => {
 });
 
 describe('built-in Codex', () => {
+  it('leaves a same-name workspace agent addressable when local Codex is unsupported', async () => {
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    const mentionCodex = vi.fn();
+    const mention = vi.fn().mockResolvedValue({ recordId: 'r1', runs: [] });
+    const listAgents = vi.fn().mockResolvedValue({ agents: [agent('codex')] });
+    createThreadsHttpApi.mockReturnValue({ listAgents });
+    const api = { ...sessionApi(), mention, mentionCodex };
+    mount({
+      enabled: true,
+      localCodexAvailable: false,
+      sessionId: 'chat',
+      api,
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    await settle();
+    expect(latestEntry.providers.map((p) => p.id)).not.toContain(
+      'builtin-codex',
+    );
+    latestEntry.submit('@codex hi');
+    await settle();
+    expect(mention).toHaveBeenCalled();
+    expect(mentionCodex).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {
     const onSubmit = vi.fn(),
       onError = vi.fn(),

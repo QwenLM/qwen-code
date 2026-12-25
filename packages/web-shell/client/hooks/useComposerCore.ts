@@ -69,6 +69,7 @@ import {
 } from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
+import { isCodexTag, normalizeDraftTags } from './composer-codex-tags.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
@@ -1220,7 +1221,7 @@ function getCustomDraftReferences(
   );
   if (!parts) return [];
 
-  const fileReferences = validDraftReferences(draft);
+  const fileReferences = validDraftReferences(draft, true, false, true);
   const ranges = draft.customInlineRanges?.flatMap((range) =>
     Number.isInteger(range?.start) && Number.isInteger(range?.end)
       ? [`${range.start}:${range.end}`]
@@ -1297,9 +1298,10 @@ function loadComposerDraftData(
       ) {
         const draft: StoredComposerReferenceDraft = {
           ...saved,
-          inlineTags: saved.inlineTags.filter(
-            ({ tag }: InlineTagPlacement) => tag.kind === 'file',
-          ),
+          ...normalizeDraftTags({
+            inlineTags: saved.inlineTags as InlineTagPlacement[],
+            tags: saved.tags as WebShellComposerTag[],
+          }),
         };
         return moveInlineToTop ? hoistInlineDraftReferences(draft) : draft;
       }
@@ -2396,11 +2398,17 @@ export function useComposerCore(
           ? {
               ...content,
               text: stored.text,
-              tags: persistFileReferencesRef.current ? stored.tags : [],
+              tags: stored.tags.filter(
+                (tag) =>
+                  isCodexTag(tag) ||
+                  (persistFileReferencesRef.current && tag.kind === 'file'),
+              ),
               inlineTags: [
                 ...validDraftReferences(
                   stored,
                   persistFileReferencesRef.current,
+                  false,
+                  true,
                 ),
                 ...(restoreCustom && !deferCustom
                   ? getCustomDraftReferences(stored, parser)
@@ -2935,25 +2943,34 @@ export function useComposerCore(
   ): Omit<StoredComposerReferenceDraft, 'text'> | undefined {
     const persistFiles = persistFileReferencesRef.current;
     const persistCustom = view && parseUserMessageContentRef.current;
-    if (!persistFiles && !persistCustom) return undefined;
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
+    const codexInlineTags = inlineTags.filter(({ tag }) => isCodexTag(tag));
+    const codexTopTags = composerTagsRef.current.filter(isCodexTag);
+    const persistCodex = codexInlineTags.length + codexTopTags.length > 0;
+    if (!persistFiles && !persistCustom && !persistCodex) return undefined;
     const pending =
       sharedDraftRef.current?.session.content.pendingCustomReferences;
     const pendingText = pending?.changes
       ? (view?.state.doc.toString() ?? '')
       : '';
     return {
-      inlineTags: persistFiles
-        ? inlineTags.filter(({ tag }) => tag.kind === 'file')
-        : [],
-      tags: persistFiles
-        ? composerTagsRef.current.filter((tag) => tag.kind === 'file')
-        : [],
+      inlineTags: [
+        ...(persistFiles
+          ? inlineTags.filter(({ tag }) => tag.kind === 'file')
+          : []),
+        ...codexInlineTags,
+      ],
+      tags: [
+        ...(persistFiles
+          ? composerTagsRef.current.filter((tag) => tag.kind === 'file')
+          : []),
+        ...codexTopTags,
+      ],
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
               ...inlineTags
-                .filter(({ tag }) => tag.kind !== 'file')
+                .filter(({ tag }) => tag.kind !== 'file' && !isCodexTag(tag))
                 .map(({ start, end }) => ({ start, end })),
               ...(pending?.draft.customInlineRanges?.flatMap((range) =>
                 mapPendingDraftRange(range, pending, pendingText),
@@ -2970,6 +2987,7 @@ export function useComposerCore(
               draft,
               persistFileReferencesRef.current,
               Boolean(parseUserMessageContentRef.current),
+              true,
             )
           : []
       ).map(({ start, end, tag }) =>

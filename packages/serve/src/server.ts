@@ -238,6 +238,7 @@ import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
 import {
+  canRunLocalCodex,
   registerSessionAgentRoutes,
   registerSessionAgentSendRoute,
 } from './routes/session-agents.js';
@@ -3368,6 +3369,16 @@ export function createServeApp(
       ? (req: express.Request, runtime: WorkspaceRuntime) =>
           canDiagnoseCodex(req, runtime, trustedLoopbackMode)
       : undefined;
+  const loopbackLocalCodexAllowed =
+    !sandboxed &&
+    !hostedHarness &&
+    !opts.experimentalPairedEngines &&
+    !opts.externalToolGuard &&
+    isLoopbackBind(opts.hostname);
+  const localCodex = loopbackLocalCodexAllowed
+    ? (req: express.Request, runtime: WorkspaceRuntime) =>
+        canRunLocalCodex(req, runtime, true, trustedLoopbackMode)
+    : undefined;
   if (codexDiagnostics) {
     registerCodexDiagnostics(app, {
       workspaceRegistry,
@@ -3378,6 +3389,7 @@ export function createServeApp(
   }
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
+    localCodex,
     hostedHarness,
     executionSandboxEnabled: sandboxed,
     qwenCodeVersion: deps.qwenCodeVersion,
@@ -4782,12 +4794,7 @@ export function createServeApp(
     });
     agentCollaborationRoutesMounted = true;
   }
-  const allowLocalCodex =
-    !sandboxed &&
-    !hostedHarness &&
-    !opts.experimentalPairedEngines &&
-    !opts.externalToolGuard &&
-    isLoopbackBind(opts.hostname);
+  const allowLocalCodex = loopbackLocalCodexAllowed;
   if (agentCollaborationRoutesMounted || allowLocalCodex)
     registerSessionAgentRoutes(app, {
       workspaceRegistry,

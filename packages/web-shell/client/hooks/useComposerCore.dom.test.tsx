@@ -1190,6 +1190,36 @@ describe('useComposerCore history and drafts', () => {
     },
   );
 
+  it.each(['inline', 'top'] as const)(
+    'restores builtin Codex tag metadata through a %s draft',
+    async (placement) => {
+      const tag = {
+        id: 'builtin:codex',
+        serialized: '@codex',
+        metadata: { sessionId: 's', cwd: '/w' },
+      };
+      const opts = { sessionId: 's', atWorkspaceCwd: '/w' };
+      await mount(opts);
+      act(() => {
+        latest!.setText('go');
+        latest!.addTags([tag], { placement });
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      act(() => root!.unmount());
+      container!.remove();
+      const { onSubmit } = await mount(opts);
+      expect(
+        placement === 'inline'
+          ? getInlineComposerTags(latest!.viewRef.current!)
+          : latest!.composerTags,
+      ).toEqual([tag]);
+      act(() => latest!.submitText());
+      expect(onSubmit.mock.calls[0]?.[4]).toMatchObject({
+        codexTags: [{ id: 'builtin:codex', metadata: tag.metadata }],
+      });
+    },
+  );
+
   it.each(['submit', 'clear', 'clearTags'] as const)(
     'does not resurrect selected-file metadata after %s and immediate unmount',
     async (action) => {

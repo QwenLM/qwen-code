@@ -337,13 +337,16 @@ export function validDraftReferences(
   draft: ComposerReferenceDraft,
   allowFiles = true,
   allowCustom = false,
+  allowBuiltinCodex = false,
 ) {
   return draft.inlineTags.filter(
     ({ start, end, tag }) =>
       start >= 0 &&
       end > start &&
       end <= draft.text.length &&
-      (tag.kind === 'file' ? allowFiles : allowCustom) &&
+      (tag.kind === 'file'
+        ? allowFiles
+        : allowCustom || (allowBuiltinCodex && tag.id === 'builtin:codex')) &&
       draft.text.slice(start, end) === getComposerTagSerialized(tag),
   );
 }
@@ -352,7 +355,7 @@ export function hoistInlineDraftReferences(
   draft: ComposerReferenceDraft,
 ): ComposerReferenceDraft {
   if (draft.inlineTags.length === 0) return draft;
-  const inlineTags = validDraftReferences(draft);
+  const inlineTags = validDraftReferences(draft, true, false, true);
   let nextText = draft.text;
   for (const { start, end } of [...inlineTags].sort(
     (a, b) => b.start - a.start,
