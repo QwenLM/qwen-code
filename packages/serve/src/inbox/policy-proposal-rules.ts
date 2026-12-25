@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   INBOX_AGENT_MODES,
   INBOX_AGENT_PLAYBOOK_IDS,
+  INBOX_AGENT_PR_SIGNALS,
   inboxAgentActionSchema,
   inboxAgentEventKindSchema,
   inboxAgentModeSchema,
@@ -266,6 +267,151 @@ export interface EpisodeGroup {
   prSignals: InboxAgentPrSignal[];
   sessionOwnership: InboxEpisode['sessionOwnership'];
   episodes: InboxEpisode[];
+}
+export interface CandidateDraft {
+  kind: InboxProposalKind;
+  workspaceId: string;
+  targetPolicyId?: string;
+  draftPolicy?: InboxAgentPolicy;
+  draftExperience?: InboxExperienceDraft;
+  deterministicRationale: string;
+  evidenceEpisodeIds: string[];
+  supportCount: number;
+  agreementRate: number;
+  contradictionCount: number;
+  positiveGroup?: Pick<EpisodeGroup, 'eventKind' | 'prSignals'>;
+}
+export function buildExperienceCandidate(
+  g: EpisodeGroup,
+  corrections: readonly InboxEpisode[],
+  contradictionCount: number,
+  rationale: string,
+  targetPolicy?: InboxAgentPolicy,
+): CandidateDraft {
+  const sig =
+    g.eventKind === 'pr_attention' && g.prSignals.length > 0
+      ? ` (${g.prSignals.join(', ')})`
+      : '';
+  const pol = targetPolicy
+    ? ` on policy ${targetPolicy.name} [${targetPolicy.id}]`
+    : '';
+  const breakdown = [
+    ...new Set(
+      corrections.map((ep) => {
+        const target = ep.proposedAction
+          ? `:${ep.proposedAction}${ep.proposedPlaybook ? `/${ep.proposedPlaybook}` : ''}`
+          : '';
+        return `${ep.humanAction}${target}`;
+      }),
+    ),
+  ]
+    .sort(cmp)
+    .join(', ');
+  const evidenceEpisodeIds = corrections
+    .map((ep) => ep.id)
+    .slice(0, MAX_EXPERIENCE_EVIDENCE_IDS);
+  const supportCount = corrections.length;
+  return {
+    kind: 'experience_candidate',
+    workspaceId: g.workspaceId,
+    draftExperience: {
+      workspaceId: g.workspaceId,
+      eventKinds: [g.eventKind],
+      ...(g.eventKind === 'pr_attention' && g.prSignals.length > 0
+        ? { prSignals: [...g.prSignals] }
+        : {}),
+      title: truncateUtf8Bytes(
+        `Avoid repeated corrections for ${g.eventKind}${sig}`,
+        MAX_EXPERIENCE_TITLE_BYTES,
+      ),
+      guidance: truncateUtf8Bytes(
+        `Operator repeatedly corrected ${g.eventKind}${sig} (${g.sessionOwnership} session)${pol}: ${breakdown}. Escalate or defer instead of repeating rejected actions.`,
+        MAX_EXPERIENCE_GUIDANCE_BYTES,
+      ),
+      evidenceEpisodeIds,
+      status: 'active',
+    },
+    deterministicRationale: sanitizeProposalText(rationale),
+    evidenceEpisodeIds,
+    supportCount,
+    agreementRate: round4(supportCount / (supportCount + contradictionCount)),
+    contradictionCount,
+  };
+}
+export interface NarrowedPolicyHistoryEntry {
+  workspaceId: string;
+  updatedAt: number;
+  previousPolicy: InboxAgentPolicy;
+  nextPolicy: InboxAgentPolicy;
+}
+export function policyNarrowed(
+  prev: InboxAgentPolicy,
+  next: InboxAgentPolicy,
+): boolean {
+  const signalsNarrowed =
+    next.prSignals !== undefined &&
+    (prev.prSignals === undefined ||
+      prev.prSignals.some((s) => !next.prSignals!.includes(s)));
+  return (
+    prev.eventKinds.some((k) => !next.eventKinds.includes(k)) ||
+    prev.allowedActions.some((a) => !next.allowedActions.includes(a)) ||
+    prev.allowedPlaybooks.some((pb) => !next.allowedPlaybooks.includes(pb)) ||
+    signalsNarrowed ||
+    modeRank(next.mode) < modeRank(prev.mode) ||
+    (prev.enabled && !next.enabled)
+  );
+}
+export function positiveCutoffForChoice(
+  g: EpisodeGroup,
+  action: InboxAgentAction,
+  playbook: InboxAgentPlaybook | undefined,
+  desiredMode: InboxAgentMode,
+  history: readonly NarrowedPolicyHistoryEntry[],
+): number | undefined {
+  let cutoff: number | undefined;
+  for (const entry of history) {
+    const prev = entry.previousPolicy;
+    const next = entry.nextPolicy;
+    if (
+      entry.workspaceId !== g.workspaceId ||
+      !prev.enabled ||
+      !prev.eventKinds.includes(g.eventKind)
+    )
+      continue;
+    if (
+      g.eventKind === 'pr_attention' &&
+      g.prSignals.length > 0 &&
+      prev.prSignals &&
+      !g.prSignals.some((s) => prev.prSignals!.includes(s))
+    )
+      continue;
+    const removedActions = prev.allowedActions.filter(
+      (a) => !next.allowedActions.includes(a),
+    );
+    const removedPlaybooks = prev.allowedPlaybooks.filter(
+      (pb) => !next.allowedPlaybooks.includes(pb),
+    );
+    const removedSignals =
+      next.prSignals !== undefined
+        ? (prev.prSignals ?? [...INBOX_AGENT_PR_SIGNALS]).filter(
+            (s) => !next.prSignals!.includes(s),
+          )
+        : [];
+    const actionRestored =
+      removedActions.includes(action) ||
+      (action === 'dispatch_playbook' &&
+        playbook !== undefined &&
+        removedPlaybooks.includes(playbook));
+    const signalRestored =
+      g.eventKind === 'pr_attention' &&
+      removedSignals.some((s) => g.prSignals.includes(s));
+    const modeRestored =
+      modeRank(next.mode) < modeRank(prev.mode) &&
+      modeRank(desiredMode) > modeRank(next.mode);
+    if (!actionRestored && !signalRestored && !modeRestored) continue;
+    cutoff = Math.max(cutoff ?? 0, entry.updatedAt);
+  }
+  return cutoff;
 }
 export function groupEpisodes(
   episodes: readonly InboxEpisode[],

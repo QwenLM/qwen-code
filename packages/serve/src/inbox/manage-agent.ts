@@ -1256,6 +1256,13 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
       if (candidate !== draft) {
         assertDraftPolicyNoEscalation({
           ...input,
+          currentSettings: {
+            ...cur,
+            policies: [
+              ...cur.policies.filter((policy) => policy.id !== draft.id),
+              draft,
+            ],
+          },
           kind: 'tighten_policy',
           targetPolicy: draft,
         });
@@ -1539,15 +1546,6 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
             'editedPolicy is not allowed for experience proposals',
           );
           const de = targetProp.draftExperience;
-          const expParsed = de
-            ? inboxExperienceUpsertSchema.safeParse({
-                ...de,
-                workspaceId: targetProp.workspaceId,
-                evidenceEpisodeIds:
-                  de.evidenceEpisodeIds ?? targetProp.evidenceEpisodeIds,
-                status: de.status ?? 'active',
-              })
-            : undefined;
           const match = de
             ? resolveExperienceProposalTarget(
                 deps.experienceStore.listForWorkspace(targetProp.workspaceId),
@@ -1556,8 +1554,35 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
                 targetProp.evidenceEpisodeIds,
               )
             : undefined;
+          const expParsed = de
+            ? inboxExperienceUpsertSchema.safeParse({
+                ...de,
+                workspaceId: targetProp.workspaceId,
+                evidenceEpisodeIds:
+                  de.evidenceEpisodeIds ?? targetProp.evidenceEpisodeIds,
+                status:
+                  match?.action === 'update'
+                    ? match.entry.status
+                    : (de.status ?? 'active'),
+              })
+            : undefined;
           unavail(expParsed?.success);
           unavail(match);
+          if (match.action === 'update') {
+            const liveEpisodeIds = new Set(
+              (episodeCache.get(targetProp.workspaceId) ?? []).map(
+                (episode) => episode.id,
+              ),
+            );
+            conflict(
+              !match.entry.evidenceEpisodeIds.some(
+                (id) =>
+                  liveEpisodeIds.has(id) &&
+                  !match.evidenceEpisodeIds.includes(id),
+              ),
+              'Experience entry has newer evidence; refresh and confirm again',
+            );
+          }
           diffPreview =
             match.action === 'noop'
               ? previewLines([

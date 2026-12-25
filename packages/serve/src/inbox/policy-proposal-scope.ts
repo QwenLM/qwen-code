@@ -216,7 +216,7 @@ export function candidatePolicyActionsAreEffective(
   const targetExists =
     targetPolicy !== undefined &&
     settings.policies.some((policy) => policy.id === targetPolicy.id);
-  if (kind === 'update_policy' && !targetExists) return false;
+  if (kind !== 'create_policy' && !targetExists) return false;
   if (!candidate.enabled || candidate.mode === 'off') return true;
   if (
     candidate.eventKinds.includes('pr_attention') &&
@@ -236,26 +236,6 @@ export function candidatePolicyActionsAreEffective(
         ? true
         : scope.signals.some((signal) => candidate.prSignals!.includes(signal)),
   );
-  if (kind === 'tighten_policy' && effectiveTarget) {
-    const candidatePolicies = settings.policies.map((policy) =>
-      policy.id === effectiveTarget.id ? candidate : policy,
-    );
-    return relevantScopes.every((scope) => {
-      const before = scopeAccess(
-        settings,
-        settings.policies,
-        workspaceId,
-        scope,
-      );
-      const after = scopeAccess(
-        settings,
-        candidatePolicies,
-        workspaceId,
-        scope,
-      );
-      return after.actions.size > 0 || before.actions.size === 0;
-    });
-  }
   const requiredActions =
     required?.actions ??
     (kind === 'create_policy' || !effectiveTarget
@@ -280,6 +260,20 @@ export function candidatePolicyActionsAreEffective(
         );
   return relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
+    if (kind === 'tighten_policy') {
+      const before = scopeAccess(
+        settings,
+        settings.policies,
+        workspaceId,
+        scope,
+      );
+      const usable = (item: EffectiveAccess) =>
+        item.actions.size > 0 &&
+        [...item.actions].some(
+          (action) => action !== 'dispatch_playbook' || item.playbooks.size > 0,
+        );
+      return !usable(before) || usable(access);
+    }
     const requiredModeRank = access.uncovered
       ? Math.min(modeRank(candidate.mode), modeRank('assist'))
       : modeRank(candidate.mode);

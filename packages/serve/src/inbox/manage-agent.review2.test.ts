@@ -143,10 +143,10 @@ describe('createInboxManageAgent - second review regressions', () => {
       },
       ws,
     );
-    expect(fresh.diffPreview).toContain('status: disabled -> active');
+    expect(fresh.diffPreview).not.toContain('status: disabled -> active');
     expect(h.apply(fresh).applied).toBe(true);
     const updated = h.experienceStore.get(existing.id);
-    expect(updated.status).toBe('active');
+    expect(updated.status).toBe('disabled');
     expect(updated.evidenceEpisodeIds).toEqual(['e5', 'e6', 'e7', 'e8']);
   });
 
@@ -757,5 +757,39 @@ describe('createInboxManageAgent - second review regressions', () => {
     ).rejects.toMatchObject({ status: 400 });
     expect(h.state.revision).toBe(revision);
     expect(h.agent.pendingCount()).toBe(0);
+  });
+
+  it('rejects experience updates that would drop newer live evidence', async () => {
+    const h = createApplyHarness();
+    const ws = 'ws-c';
+    addWorkspace(h, ws);
+    h.state.settings.policies = [];
+    appendRejectEpisodes(h, ws, ['e1', 'e2', 'e3', 'e4']);
+    const mined = await h.proposalService.mine({ workspaceIds: [ws] });
+    const candidate = mined.created.find(
+      (p) => p.kind === 'experience_candidate' && p.workspaceId === ws,
+    )!;
+    const de = candidate.draftExperience!;
+    appendRejectEpisodes(h, ws, ['e5', 'e6', 'e7', 'e8']);
+    h.experienceStore.upsert({
+      workspaceId: ws,
+      eventKinds: de.eventKinds,
+      ...(de.prSignals !== undefined ? { prSignals: [...de.prSignals] } : {}),
+      title: de.title,
+      guidance: de.guidance,
+      evidenceEpisodeIds: ['e5', 'e6', 'e7', 'e8'],
+      status: 'active',
+    });
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'apply_proposal',
+          summary: 'Drop newer evidence',
+          payload: { proposalId: candidate.id },
+        },
+        ws,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
   });
 });

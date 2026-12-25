@@ -1728,4 +1728,83 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       ),
     ).toBeNull();
   });
+  it('keeps a hidden workspace draft across another workspace conflict refresh', async () => {
+    const proposalB: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      id: 'prop-b',
+      workspaceId: 'beta',
+      targetPolicyId: 'p2',
+      draftPolicy: {
+        ...basePolicy,
+        id: 'p2',
+        name: 'Beta policy',
+        workspaceIds: ['beta'],
+      },
+      previousPolicy: {
+        ...basePolicy,
+        id: 'p2',
+        name: 'Beta policy',
+        workspaceIds: ['beta'],
+      },
+    };
+    const list = vi
+      .fn()
+      .mockImplementation(async (query?: { workspaceId?: string }) => ({
+        items:
+          query?.workspaceId === 'alpha'
+            ? [pendingProposal]
+            : query?.workspaceId === 'beta'
+              ? [proposalB]
+              : [pendingProposal, proposalB],
+      }));
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: list,
+    });
+    vi.mocked(client.getInboxAgentSettings).mockResolvedValue({
+      ...baseView,
+      workspaceIds: ['alpha', 'beta'],
+      settings: {
+        ...baseView.settings,
+        workspaceIds: ['alpha', 'beta'],
+      },
+    });
+    vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(
+      Object.assign(new Error('Conflict'), { status: 409 }),
+    );
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const filter = await screen.findByLabelText('Filter by project');
+    fireEvent.change(filter, { target: { value: 'alpha' } });
+    const cardA = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(cardA).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    fireEvent.change(within(editor).getByLabelText('Policy name'), {
+      target: { value: 'Keep A' },
+    });
+    fireEvent.change(filter, { target: { value: 'beta' } });
+    const cardB = await screen.findByTestId('inbox-proposal-card-prop-b');
+    fireEvent.click(within(cardB).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-learning-notice').textContent).toContain(
+        '409',
+      );
+    });
+    fireEvent.change(filter, { target: { value: 'alpha' } });
+    const reopened = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    expect(
+      (within(reopened).getByLabelText('Policy name') as HTMLInputElement)
+        .value,
+    ).toBe('Keep A');
+  });
 });
