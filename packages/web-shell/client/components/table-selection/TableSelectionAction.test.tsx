@@ -626,7 +626,7 @@ describe('table draft references', () => {
       <DelimitedTablePreview
         workspacePath="data/sales.csv"
         artifactVersion="v1"
-        previewContent="A,B\n1,2\n3,4"
+        previewContent={'A,B\n1,2\n3,4'}
       />
     );
     await render(preview);
@@ -640,6 +640,9 @@ describe('table draft references', () => {
       await Promise.resolve();
     });
     expect(copyButton().textContent).toBe('Copied');
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
+      'A\tB\n1\t2\n3\t4',
+    );
 
     target = { ...target, scope: 'another/session' };
     await render(preview);
