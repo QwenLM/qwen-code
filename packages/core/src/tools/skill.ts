@@ -21,6 +21,7 @@ import {
   SkillLaunchEvent,
 } from '../telemetry/index.js';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'path';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
@@ -39,6 +40,7 @@ export interface SkillParams {
 // Re-export for backward compatibility
 export { buildSkillLlmContent } from './skill-utils.js';
 import {
+  activeSkillEffects,
   buildSkillLlmContent,
   applySkillSideEffects,
   isTextOnlySkill,
@@ -53,6 +55,7 @@ import {
   renderAvailableSkillsBlock,
   searchSkillEntries,
   type AvailableSkillEntry,
+  type SkillEffects,
 } from './skill-utils.js';
 import { isBundledAutofixPr } from './autofix-pr-grants.js';
 import { resolveInteractionMode } from '../core/prompts.js';
@@ -1051,6 +1054,8 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
   // createInvocation only builds this invocation for a non-query call, where
   // validateToolParams has already guaranteed a non-empty skill name.
   private readonly skillName: string;
+  /** What the confirmation said that the skill does besides adding text. */
+  private confirmedEffects?: SkillEffects;
   /** The skill a one-shot run loads without approval, as it was checked. */
   private textSkill?: SkillConfig;
 
@@ -1105,6 +1110,25 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
         ? skill
         : undefined;
     return this.textSkill ? 'allow' : 'ask';
+  }
+
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const skill = await this.loadSkill().catch(() => null);
+    this.confirmedEffects = activeSkillEffects(skill, this.config);
+    const { hooks, allowedTools } = this.confirmedEffects;
+    if (details.type === 'info' && (hooks || allowedTools)) {
+      const effects = [
+        ...(hooks ? ['runs hooks'] : []),
+        ...(allowedTools
+          ? [`allows ${allowedTools.join(', ')} for this session`]
+          : []),
+      ];
+      details.autoEditAsks = true;
+      details.renderPromptAsPlainText = true;
+      details.prompt += `\n\nThis skill ${effects.join(' and ')}.`;
+    }
+    return details;
   }
 
   private async loadSkill(): Promise<SkillConfig | null> {
@@ -1260,6 +1284,25 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
       nestedSignal?.throwIfAborted();
       if (skill && !this.textSkill && !this.config.isSkillEnabled(skill)) {
         return this.executeDisabledSkill();
+      }
+
+      if (
+        this.confirmedEffects &&
+        !isDeepStrictEqual(
+          this.confirmedEffects,
+          activeSkillEffects(skill, this.config),
+        )
+      ) {
+        logSkillLaunch(
+          this.config,
+          new SkillLaunchEvent(this.skillName, false, this.promptId),
+        );
+        recordSkillInvocation(this.config, {
+          skillName: this.skillName,
+          success: false,
+        });
+        const msg = `Skill "${this.skillName}" was not loaded: its hooks or allowedTools changed after this call was checked. Call it again to use the current version.`;
+        return { llmContent: msg, returnDisplay: msg };
       }
 
       if (!skill) {

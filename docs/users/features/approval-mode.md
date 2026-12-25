@@ -186,7 +186,11 @@ Auto-Edit Mode instructs Qwen Code to automatically approve file edits while req
 
 Auto-approved edit tools include `edit`, `write_file`, and `notebook_edit`.
 
-In a [one-shot run](headless.md#tool-approval-in-one-shot-runs) this mode approves file edits only. In other sessions it also approves calls that only show information, such as web fetches and reading files outside the workspace.
+In a [one-shot run](headless.md#tool-approval-in-one-shot-runs) this mode approves file edits only. In other sessions it also approves starting [subagents](sub-agents.md), loading [Skills](skills.md), and calls that only show information, such as web fetches and reading files outside the workspace. It still asks before it:
+
+- starts a subagent whose definition has an `executor`, `mcpServers` or `hooks`, because these start programs;
+- creates or switches to a Git worktree for a subagent;
+- loads a Skill whose `hooks` or `allowedTools` [take effect](skills.md), unless the Skill ships with Qwen Code.
 
 A call that matches a [`permissions.ask`](../configuration/settings.md#permissions) rule still asks for confirmation in this mode, the same as in Auto Mode. That applies to subagents too, which, outside one-shot runs, use Auto-Edit by default when the session is in Ask Permissions mode in a trusted folder: a foreground subagent asks inline, and a background subagent, which cannot ask, has the call denied.
 

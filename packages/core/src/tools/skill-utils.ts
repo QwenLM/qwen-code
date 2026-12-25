@@ -703,6 +703,34 @@ export function canApplySkillSideEffects(
   return skill.level !== 'project' || config.isExplicitlyTrustedFolder();
 }
 
+export type SkillEffects = Pick<SkillConfig, 'hooks' | 'allowedTools'>;
+
+/**
+ * The hooks and `allowedTools` that take effect when this session loads a
+ * user's skill, i.e. those that `applySkillSideEffects` does not drop.
+ */
+export function activeSkillEffects(
+  skill: SkillConfig | null,
+  config: Pick<
+    Config,
+    'getHookSystem' | 'isExplicitlyTrustedFolder' | 'isWorkspaceAgentSession'
+  >,
+): SkillEffects {
+  if (
+    !skill ||
+    skill.level === 'bundled' ||
+    config.isWorkspaceAgentSession() ||
+    !canApplySkillSideEffects(skill, config)
+  ) {
+    return {};
+  }
+  return {
+    ...(Object.keys(skill.hooks ?? {}).length &&
+      config.getHookSystem() && { hooks: skill.hooks }),
+    ...(skill.allowedTools?.length && { allowedTools: skill.allowedTools }),
+  };
+}
+
 /**
  * Grants a skill's `allowedTools` as session-scoped permission allow rules.
  *

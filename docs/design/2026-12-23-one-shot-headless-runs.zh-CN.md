@@ -94,7 +94,7 @@
 - **子代理。** 只有工具调用都由 Qwen 逐次判断的进程内子代理才可以免批启动。定义里自带 MCP 服务器或钩子的子代理会启动程序，同样需要批准。启动时新建或切换到 Git 工作树也需要批准。即使规则允许 `Agent`，它们也沿用主任务的审批模式。子代理定义中指定的模式不生效，也不再从 Ask Permissions 切换到 Auto-Edit。现在，主任务不能调用的 `web_fetch`，到下一层就能执行。
 - **外部执行器。** 启动外部进程或把任务交给它之前，仍要按原有规则审批 `Agent` 调用。工具调用由该进程自己处理，Qwen 无法逐次判断。它使用主任务的审批模式，不论定义里写了什么。现在在受信任的文件夹里，定义中更宽松的模式会生效，所以仓库的代理只要写明 `yolo`，启动一经批准，`codex` 就有完全访问权限。改用主任务的模式后，`codex` 在 Ask Permissions、Plan 和 Auto 下只能读取。
 - **技能。** 技能如果既没有钩子也没有 `allowedTools`，加载它就不需要批准，因为它只是文字，最多再指定一个模型。名称对应的如果不是技能，而是自定义命令或 MCP 提示词，仍需要批准。
-- **Auto-Edit** 只批准文件编辑。现在它还会批准所有确认框只作说明的调用：用 `read_file` 读工作区外的文件、获取网页和搜索、带 `allowedTools` 的技能、定时任务。今后这些调用与 Ask Permissions 下一样需要规则。交互会话和 stream-JSON 输入保持现在的 Auto-Edit。
+- **Auto-Edit** 只批准文件编辑。现在它还会批准所有确认框只作说明的调用：用 `read_file` 读工作区外的文件、获取网页和搜索、带 `allowedTools` 的技能、定时任务。今后这些调用与 Ask Permissions 下一样需要规则。交互会话和 stream-JSON 输入保持现在的 Auto-Edit，但有两处例外：单次运行中需要批准的子代理启动，在这里会先询问；加载技能时，如果它的钩子或 `allowedTools` 会生效，也会先询问，Qwen Code 自带的技能除外。
 
 在 Auto 模式下，分类器仍会判断需要批准的启动。对于其他子代理和纯文字技能，分类器跳过启动，只判断后续需要批准的调用。
 
@@ -295,7 +295,7 @@
 - 在受信任的文件夹里，工具执行沙箱关闭时，没有规则的 `qwen -p` 在每种模式下都能执行 `pwd`、`git status` 和 `cat README.md`；除 Auto 和 YOLO 外都拒绝 `node -p 42` 和 `cat ../secret.txt`，之后模型可以继续工作。
 - 在 Ask Permissions 的单次运行中，没有规则和钩子也能启动进程内子代理和加载纯文字技能。在子代理里，`pwd` 会执行，`web_fetch`、`node -p 42` 和文件编辑被拒绝；它的定义写明 `yolo`，或者有规则允许 `Agent` 时也一样。带 `allowedTools` 或钩子的技能被拒绝。
 - 在受信任的工作区里，已安装 `codex` 且没有规则和钩子时，Ask Permissions 会拒绝这次 `Agent` 调用，`codex` 进程不会启动。Auto 下只有分类器批准才会启动该进程。有规则允许 `Agent` 时，`codex` 在这两种模式下都以只读沙箱启动，它的定义写明 `yolo` 也一样。
-- `qwen -p --approval-mode auto-edit` 能编辑工作区内的文件，并拒绝 `web_fetch` 和用 `read_file` 读工作区外的文件。Auto-Edit 模式的交互会话行为不变。
+- `qwen -p --approval-mode auto-edit` 能编辑工作区内的文件，并拒绝 `web_fetch` 和用 `read_file` 读工作区外的文件。Auto-Edit 模式的交互会话在这些操作之前会询问：启动定义里带外部执行器、MCP 服务器或钩子的子代理，为子代理新建或切换到 Git 工作树，加载用户的带钩子或 `allowedTools` 的技能。其他行为不变。
 - 在 Auto 模式下，分类器批准时 `node -p 42` 会执行；分类器拦下或不可用时，只拒绝这一次调用，运行继续。
 - 在没有规则的 Auto 单次运行中，编辑工作区内的文件不调用分类器就会执行。`touch x.txt`、在工作区外的 `read_file` 和 `write_file`，分类器批准时执行，拦下时拒绝，并且发给它的请求里写明了路径。连续拦下 25 次之后，下一次调用仍会交给分类器。Auto 模式的交互会话仍会询问工作区外的读写，连续拦下三次后仍会转由用户决定。
 - 有批准一切的 `PermissionRequest` 钩子时，Ask Permissions 下的 `qwen -p` 会执行 `node -p 42` 和 `touch x.txt`，并能用 `write_file` 新建文件，在进程内子代理里也一样。没有钩子时 `touch x.txt` 被拒绝，有规则 `Shell(touch *)` 也一样。在 Auto 下，同一个钩子能批准分类器无法判断的调用，但不能批准它拦下的调用，也不能批准 `git commit --amend`。在 Plan 下，它能批准 `web_fetch`，但不能批准 `write_file`、`touch x.txt` 和 `node -p 42`，有匹配的 Shell 规则也一样。没有给出决定的钩子不改变任何结果，回答 `allow` 的原生 `PreToolUse` 钩子也一样。可移植插件的钩子回答 `allow` 时，`web_fetch` 在 Ask Permissions 下会执行，但有匹配的 `ask` 规则时不会。

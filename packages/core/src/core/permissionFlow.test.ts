@@ -559,6 +559,13 @@ describe('isAutoEditApproved', () => {
     expect(approved(ApprovalMode.AUTO_EDIT, 'info')).toBe(true);
   });
 
+  it('should not auto-approve info-type tools that ask in Auto-Edit', () => {
+    const details = Object.assign(mockConfirmationDetails('info'), {
+      autoEditAsks: true,
+    });
+    expect(isAutoEditApproved(ApprovalMode.AUTO_EDIT, details)).toBe(false);
+  });
+
   it('should auto-approve only edits when asked to', () => {
     const editsOnly = (type: string) =>
       isAutoEditApproved(
