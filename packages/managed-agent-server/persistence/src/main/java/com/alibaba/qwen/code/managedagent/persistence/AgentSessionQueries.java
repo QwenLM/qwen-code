@@ -255,6 +255,7 @@ final class AgentSessionQueries {
     Optional<SessionRecord> findSessionById(String sessionId) {
         List<SessionRecord> rows = jdbc.query(
                 AgentStoreRows.SESSION_WITH_STREAM + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                        + " ma_session.status <> 'IMPORTING' AND"
                         + " ma_session.session_id = ?",
                 storeRows.sessionMapper, sessionId);
         return rows.stream().findFirst();

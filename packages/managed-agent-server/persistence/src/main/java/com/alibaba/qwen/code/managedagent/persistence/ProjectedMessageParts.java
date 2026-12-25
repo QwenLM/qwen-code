@@ -423,7 +423,7 @@ final class ProjectedMessageParts {
         return resources != null && resources.isEnabled() && objects != null;
     }
 
-    private static String ossPrefix(ManagedAgentSettings settings) {
+    static String ossPrefix(ManagedAgentSettings settings) {
         var resources = settings == null ? null : settings.getSessionResources();
         String raw = resources == null ? null : resources.getOssKeyPrefix();
         if (raw == null || raw.isBlank()) {

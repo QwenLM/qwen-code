@@ -28,6 +28,7 @@ public class ManagedProjectionResourceCollector {
     private static final int EXTERNAL_DELETE_LIMIT = 8;
     private static final long EXTERNAL_DELETE_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final String KINDS = "X'6d616e616765642d6d6573736167652d7061727473',"
+            + "X'6d616e616765642d696d706f727465642d746f6f6c2d64657461696c73',"
             + "X'6d616e616765642d736964652d71756572792d696e707574',"
             + "X'6d616e616765642d736964652d71756572792d6368756e6b'";
     private final JdbcTemplate jdbc;

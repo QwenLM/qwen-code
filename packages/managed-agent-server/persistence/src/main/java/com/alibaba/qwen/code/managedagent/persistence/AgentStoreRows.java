@@ -192,7 +192,7 @@ final class AgentStoreRows {
      */
     static final String AUTHORIZED_SESSION_WHERE =
             " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                    + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
+                    + " ma_session.status NOT IN ('DELETED', 'IMPORTING') AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
                     + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
                     + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
                     + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
@@ -274,6 +274,7 @@ final class AgentStoreRows {
         List<SessionRecord> rows =
                 jdbc.query(
                         SESSION_WITH_STREAM + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                                + " ma_session.status <> 'IMPORTING' AND"
                                 + " ma_session.tenant_id = ? AND ma_session.session_id = ?",
                         sessionMapper,
                         tenantId,
@@ -336,8 +337,8 @@ final class AgentStoreRows {
         try {
             return jdbc.queryForObject(
                     "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session")
-                            + " FROM ma_session WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id ="
-                            + " ? AND ma_session.session_id = ? FOR UPDATE",
+                            + " FROM ma_session WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.status <>"
+                            + " 'IMPORTING' AND ma_session.tenant_id = ? AND ma_session.session_id = ? FOR UPDATE",
                     (rows, rowNumber) -> {
                         // H2 can retain pre-wait outer-join values after locking the Session.
                         // Read its stream only after acquiring that lock.

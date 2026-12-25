@@ -1,0 +1,112 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.ImportRecord;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels.Phase;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.lang.Nullable;
+
+import java.io.IOException;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+
+final class SessionImportRows {
+    static final int MAX_TITLE_CHARS = 512;
+    static final String SELECT_COLUMNS =
+            "operation_id, tenant_id, actor_id, workspace_id, session_id, state, phase,"
+                    + " claim_owner, claim_generation, claim_until, attempt_count, deadline,"
+                    + " request_json, result_json, failure_status, failure_code,"
+                    + " gmt_create, gmt_modified, completed_at";
+
+    private SessionImportRows() {
+    }
+
+    static byte[] operationRefBytes(String tenantId, String importId) {
+        return ManagedSchemaKeys.identity(ManagedIdentityRefs.operationRef(
+                OperationKind.SESSION_IMPORT.name(), tenantId, "TENANT", tenantId, importId, importId));
+    }
+
+    static ManagedAgentException importNotFound() {
+        return new ManagedAgentException(404, "session_import_not_found",
+                "The Session import was not found.");
+    }
+
+    static ManagedAgentException claimSuperseded() {
+        return new ManagedAgentException(409, "import_claim_superseded",
+                "The Session import claim is no longer active.");
+    }
+
+    static ObjectNode parseObjectNode(ObjectMapper mapper, @Nullable String raw) {
+        if (StringUtils.isBlank(raw)) {
+            return mapper.createObjectNode();
+        }
+        try {
+            JsonNode parsed = mapper.readTree(raw);
+            return parsed instanceof ObjectNode objectNode ? objectNode : mapper.createObjectNode();
+        } catch (IOException error) {
+            throw new IllegalStateException("Stored Session import metadata is invalid JSON.", error);
+        }
+    }
+
+    static String writeJson(ObjectMapper mapper, Object value) {
+        try {
+            return mapper.writeValueAsString(value);
+        } catch (JsonProcessingException error) {
+            throw new IllegalArgumentException("Session import metadata is not valid JSON.", error);
+        }
+    }
+
+    @Nullable
+    static String truncateTitle(@Nullable String title) {
+        if (StringUtils.isBlank(title)) {
+            return null;
+        }
+        return StringUtils.truncate(title.trim(), MAX_TITLE_CHARS);
+    }
+
+    static ImportRecord mapRow(ResultSet rs) throws SQLException {
+        Phase phase = Phase.fromWire(rs.getString("phase"));
+        if (phase == null) {
+            phase = Phase.FAILED;
+        }
+        return new ImportRecord(
+                rs.getString("operation_id"),
+                rs.getString("tenant_id"),
+                rs.getString("actor_id"),
+                rs.getString("workspace_id"),
+                rs.getString("session_id"),
+                rs.getString("state"),
+                phase,
+                rs.getString("claim_owner"),
+                rs.getLong("claim_generation"),
+                nullableLong(rs, "claim_until"),
+                rs.getInt("attempt_count"),
+                nullableLong(rs, "deadline"),
+                rs.getString("request_json"),
+                rs.getString("result_json"),
+                nullableInt(rs, "failure_status"),
+                rs.getString("failure_code"),
+                rs.getLong("gmt_create"),
+                rs.getLong("gmt_modified"),
+                nullableLong(rs, "completed_at"));
+    }
+
+    @Nullable
+    private static Long nullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    @Nullable
+    private static Integer nullableInt(ResultSet rs, String column) throws SQLException {
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
+    }
+}

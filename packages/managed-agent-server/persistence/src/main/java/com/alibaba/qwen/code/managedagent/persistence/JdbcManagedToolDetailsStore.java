@@ -1,15 +1,19 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellShellResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellToolDetails;
+import com.alibaba.qwen.code.managedagent.model.SessionImportModels;
 import com.alibaba.qwen.code.managedagent.repository.ManagedToolDetailsStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
 
 import java.io.ByteArrayOutputStream;
@@ -28,6 +32,7 @@ public class JdbcManagedToolDetailsStore
     private final ObjectMapper json;
 
     private JdbcJournalPacks packs;
+    private ToolPublicationObjectStore objects;
 
     public JdbcManagedToolDetailsStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             JdbcManagedExtensionRecordStore resources, @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
@@ -38,6 +43,9 @@ public class JdbcManagedToolDetailsStore
 
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
+
+    @Autowired(required = false)
+    void setObjectStore(@Nullable ToolPublicationObjectStore objects) { this.objects = objects; }
 
     public WebShellToolDetails read(String tenant, String workspace,
             String session, String itemId) {
@@ -51,6 +59,10 @@ public class JdbcManagedToolDetailsStore
         }
         String prompt = items.getFirst()[0];
         JsonNode attributes = parse(items.getFirst()[1].getBytes(StandardCharsets.UTF_8));
+        JsonNode importedRef = attributes.path(SessionImportModels.IMPORTED_TOOL_DETAILS_REF_ATTRIBUTE);
+        if (importedRef.isObject()) {
+            return readImportedToolDetails(tenant, session, importedRef);
+        }
         String name = attributes.path("name").asText(attributes.path("toolName").asText());
         String callId = attributes.path("toolCallId").asText(attributes.path("callId").asText());
         if (name.isEmpty() || callId.isEmpty()) {
@@ -168,6 +180,73 @@ public class JdbcManagedToolDetailsStore
         String inputStatus = !called ? "unavailable" : input == null ? "too_large" : "available";
         String resultStatus = !answered ? "unavailable" : omitted ? "omitted" : "available";
         return new WebShellToolDetails(input, inputStatus, output, error, truncated, resultStatus, media, shellResult);
+    }
+
+    private WebShellToolDetails readImportedToolDetails(String tenant, String session, JsonNode ref) {
+        String resourceId = ref.path("resourceId").textValue();
+        String entryKey = ref.path("entryKey").textValue();
+        if (StringUtils.isBlank(resourceId) || resourceId.length() > 256
+                || StringUtils.isBlank(entryKey) || entryKey.length() > 128) {
+            throw unavailable();
+        }
+        List<ProjectedMessageParts.StoredBody> rows = jdbc.query(
+                "SELECT storage_kind, inline_bytes, object_key, byte_length, sha256 FROM ma_resource"
+                        + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?"
+                        + " AND kind = ? AND schema_version = 1"
+                        + " AND state = 'REFERENCED' AND deletion_operation_ref IS NULL",
+                (row, index) -> ProjectedMessageParts.readStoredBodyRow(row),
+                tenant, session, resourceId, SessionImportModels.IMPORTED_TOOL_DETAILS_KIND);
+        if (rows.size() != 1) {
+            throw unavailable();
+        }
+        ProjectedMessageParts.StoredBody body = rows.getFirst();
+        if (body.byteLength() > READ_LIMIT) {
+            throw limit();
+        }
+        byte[] bytes;
+        try {
+            bytes = ProjectedMessageParts.resolveStoredBody(objects, body);
+        } catch (IllegalStateException error) {
+            throw unavailable();
+        }
+        JsonNode entry = parse(bytes).path("entries").path(entryKey);
+        if (!entry.isObject()) {
+            throw unavailable();
+        }
+        String inputStatus = entry.path("inputStatus").asText("");
+        String resultStatus = entry.path("resultStatus").asText("");
+        if (!List.of("available", "too_large", "unavailable").contains(inputStatus)
+                || !List.of("available", "omitted", "unavailable").contains(resultStatus)) {
+            throw unavailable();
+        }
+        JsonNode rawInput = entry.path("input");
+        JsonNode input = null;
+        if ("available".equals(inputStatus)) {
+            if (!rawInput.isObject()) {
+                inputStatus = "unavailable";
+            } else if (fits(rawInput)) {
+                input = rawInput;
+            } else {
+                inputStatus = "too_large";
+            }
+        }
+        boolean truncated = entry.path("truncated").asBoolean();
+        String rawOutput = entry.path("output").textValue();
+        String output = null;
+        if (rawOutput != null) {
+            output = ManagedToolResultProjector.boundPreview(rawOutput);
+            truncated = truncated || !output.equals(rawOutput);
+        }
+        String rawError = entry.path("error").textValue();
+        String error = null;
+        if (rawError != null) {
+            error = ManagedToolResultProjector.boundPreview(rawError);
+            truncated = truncated || !error.equals(rawError);
+        }
+        boolean mediaOmitted = entry.path("mediaOmitted").asBoolean();
+        WebShellShellResult shell = entry.path("shellResult").isObject()
+                ? shellResult(entry.path("shellResult")) : null;
+        return new WebShellToolDetails(input, inputStatus, output, error, truncated, resultStatus, mediaOmitted, shell);
     }
 
     private WebShellShellResult shellResult(JsonNode display) {
