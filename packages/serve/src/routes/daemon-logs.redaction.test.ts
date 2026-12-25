@@ -38,9 +38,7 @@ function expectLinearRedaction(
     }
     smallMs = Math.max(Math.min(...smallTimes), 0.05);
     largeMs = Math.min(...largeTimes);
-    // Keep the strict 8x ratio wherever it can bind; only raise the floor for
-    // tiny baselines whose ratio bound sits below the normal 50 ms floor.
-    bound = Math.max(smallMs * 8, smallMs < 6.25 ? 250 : 50);
+    bound = Math.max(smallMs * 8, 50);
     if (largeMs < bound) return largeOutput;
   }
   expect(largeMs).toBeLessThan(bound);
@@ -838,14 +836,14 @@ describe('daemon log redaction escape boundaries', () => {
     );
     const manyAuthMentionsOut = expectLinearRedaction(
       (repeat) => 'authorization: Bearer x '.repeat(repeat),
-      500,
-      2000,
+      4000,
+      16000,
     );
     expect(manyAuthMentionsOut).toContain('authorization: [REDACTED]');
     const manyProxyAuthMentionsOut = expectLinearRedaction(
       (repeat) => 'proxy-authorization: Bearer x '.repeat(repeat),
-      500,
-      2000,
+      4000,
+      16000,
     );
     expect(manyProxyAuthMentionsOut).toContain(
       'proxy-authorization: [REDACTED]',
