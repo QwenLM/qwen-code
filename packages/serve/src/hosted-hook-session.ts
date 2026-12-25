@@ -65,6 +65,7 @@ import {
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
+  isBrokerContention,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -1046,9 +1047,13 @@ export class HostedHookSession {
    * not be tombstoned by an unrelated fence's reconciliation. A child whose
    * own occurrence marker is pending is reached through the marker's fan-out
    * rather than polled again here. Poll only: a fenced occurrence is never
-   * re-dispatched.
+   * re-dispatched. With `cancelDeadline` the same records are cancelled, and
+   * observed until then.
    */
-  async reconcileUnsettled(signal?: AbortSignal): Promise<void> {
+  async reconcileUnsettled(
+    signal?: AbortSignal,
+    cancelDeadline?: number,
+  ): Promise<void> {
     const pending = this.pendingRecords();
     const markers = new Set(
       pending
@@ -1058,7 +1063,14 @@ export class HostedHookSession {
     for (const record of pending) {
       if (record.hookId !== '__plan__' && markers.has(record.occurrenceId))
         continue;
-      await waitForTurn(this.status(record.hookExecutionId), signal);
+      await waitForTurn(
+        this.status(
+          record.hookExecutionId,
+          cancelDeadline !== undefined,
+          cancelDeadline,
+        ),
+        signal,
+      );
     }
   }
 
@@ -1985,8 +1997,10 @@ export class HostedHookSession {
             };
           }
           try {
-            response = await broker!.hookControl(operation);
-          } catch {
+            response = await broker!.hookControl(operation, executionSignal);
+          } catch (cause) {
+            if (executionSignal.aborted && isBrokerContention(cause))
+              return cancelBeforeDispatch();
             response = await this.lookup(record);
           }
         }
@@ -2160,8 +2174,17 @@ export class HostedHookSession {
     record: HookExecution,
     cancel = false,
   ): Promise<ManagedHookOperationView> {
+    // Only a Prompt Hook has no Runtime. It ran inside the Harness that wrote
+    // this record; once another one owns the Session, its result can never be
+    // saved, so a cancellation may settle it.
     if (record.run.runtime === null)
-      return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
+      return cancel
+        ? {
+            operationId: record.hookExecutionId,
+            state: 'settled',
+            result: cancelledResult(),
+          }
+        : { operationId: record.hookExecutionId, state: 'outcome_unknown' };
     let broker =
       record.runtimeSessionId === this.broker.runtimeSessionId
         ? this.broker
@@ -2361,8 +2384,9 @@ export class HostedHookSession {
       await this.settleExecution(record, response.result);
     else if (!this.pending.has(id) && response.state !== 'running') {
       const unavailable = executionUnavailable(response);
+      // The cancelled dispatch can settle as never started during the lookup.
       await this.commit('hook_execution', id, (latest) =>
-        latest.resultRef
+        latest.resultRef || latest.run.execution === 'not_started_proven'
           ? latest
           : {
               ...latest,

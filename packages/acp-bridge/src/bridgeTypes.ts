@@ -815,6 +815,7 @@ export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
  */
 export type ActiveWorkHoldCategory =
   | 'agent'
+  | 'monitor'
   | 'notification'
   | 'shell'
   | 'session'
@@ -828,6 +829,7 @@ export const ACTIVE_WORK_LEGACY_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory
 
 export const ACTIVE_WORK_HOLD_CATEGORIES: readonly ActiveWorkHoldCategory[] = [
   'agent',
+  'monitor',
   'notification',
   'shell',
   'session',
@@ -2862,6 +2864,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): Promise<SessionSourcesResult>;
+
+  /** Caller-side receipt from the daemon's launcher, without a browser client. */
+  registerSessionSource?(
+    sessionId: string,
+    input: SessionSourceInput,
+  ): Promise<void>;
 
   upsertSessionSource(
     sessionId: string,
