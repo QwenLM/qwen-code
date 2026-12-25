@@ -427,6 +427,60 @@ describe('isDerivedFromPrSuggestionFill', () => {
     ).toBe(true);
   });
 
+  it('locates target relative to suggestion with a non-empty pre-existing draft', () => {
+    const url = fixCiRecord.prUrl!;
+    const replaceTarget = (text: string) =>
+      text
+        .split('\n')
+        .map((line) => (line.includes(url) ? '#999' : line))
+        .join('\n');
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Please keep the patch minimal.\n${replaceTarget(fixCiRecord.prompt)}`,
+        fixCiRecord,
+      ),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Please keep the patch minimal.\n${fixCiRecord.prompt}`,
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    const urlAlone = {
+      ...fixCiRecord,
+      prompt: `Fix conflicts\n${url}\nResolve and push after verification`,
+    };
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Please keep the patch minimal.\n${replaceTarget(urlAlone.prompt)}`,
+        urlAlone,
+      ),
+    ).toBe(false);
+  });
+
+  it('checks bare %pr% target number position before line similarity', () => {
+    const url = 'https://github.com/org/repo/pull/200';
+    const record = {
+      ...fixCiRecord,
+      prUrl: url,
+      prompt:
+        'Run gh pr checkout 200\nResolve all conflicts\nPush after verification',
+    };
+    expect(
+      isDerivedFromPrSuggestionFill(
+        'Run gh pr checkout 999\nResolve all conflicts\nPush after verification',
+        record,
+      ),
+    ).toBe(false);
+    expect(isDerivedFromPrSuggestionFill(record.prompt, record)).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        'Run gh pr checkout 200\nResolve conflicts in 3 modules\nPush after verification',
+        record,
+      ),
+    ).toBe(true);
+  });
+
   it('does not freeze on a large slash-free paste', () => {
     const started = performance.now();
     expect(

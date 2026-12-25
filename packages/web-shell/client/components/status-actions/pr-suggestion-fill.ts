@@ -329,9 +329,9 @@ export function isDerivedFromPrSuggestionFill(
       mentionsOther =
         mentionsOther || bareNumbers.some((n) => n !== recordNumber);
     }
-    // Replacing the PR target line itself with a different PR number retargets
-    // the prompt. Prefix and positional candidates cover %url% / %pr% / bare
-    // #N forms; incidental issue mentions never clear mentionsRecord.
+    // Replacing the target line inside the inserted suggestion with a
+    // different PR number retargets the prompt. Align prompt lines to find the
+    // suggestion offset so pre-existing composer draft lines do not shift it.
     const recordLines = record.prompt
       .split('\n')
       .map((line) => line.trim())
@@ -344,6 +344,10 @@ export function isDerivedFromPrSuggestionFill(
         line.includes(`#${recordNumber}`),
       );
     }
+    if (targetIdx < 0) {
+      const bareNumRe = new RegExp(`(^|\\D)${recordNumber}(?!\\d)`);
+      targetIdx = recordLines.findIndex((line) => bareNumRe.test(line));
+    }
     const recordTargetLine =
       targetIdx >= 0 ? recordLines[targetIdx] : undefined;
     const prefixes = new Set<string>();
@@ -353,18 +357,51 @@ export function isDerivedFromPrSuggestionFill(
           .slice(0, recordTargetLine.indexOf(record.prUrl!))
           .trimEnd();
         if (p) prefixes.add(p);
-      }
-      const numPos = recordTargetLine.indexOf(`#${recordNumber}`);
-      if (numPos >= 0) {
-        const p = recordTargetLine.slice(0, numPos + 1);
-        if (p.trim()) prefixes.add(p);
+      } else {
+        const hashPos = recordTargetLine.indexOf(`#${recordNumber}`);
+        const numMatch = new RegExp(`(^|\\D)${recordNumber}(?!\\d)`).exec(
+          recordTargetLine,
+        );
+        const prefixEnd =
+          hashPos >= 0
+            ? hashPos + 1
+            : numMatch
+              ? numMatch.index + (numMatch[1]?.length ?? 0)
+              : -1;
+        if (prefixEnd >= 0) {
+          const p = recordTargetLine.slice(0, prefixEnd).trimEnd();
+          if (p) prefixes.add(p);
+        }
       }
     }
     const subLines = submittedText
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
+    const offsetCounts = new Map<number, number>();
+    recordLines.forEach((promptLine, i) => {
+      const subIdx = subLines.indexOf(promptLine);
+      if (subIdx >= 0) {
+        const off = subIdx - i;
+        offsetCounts.set(off, (offsetCounts.get(off) ?? 0) + 1);
+      }
+    });
+    let delta = 0;
+    let bestCount = 0;
+    for (const [off, count] of offsetCounts) {
+      if (count > bestCount) {
+        bestCount = count;
+        delta = off;
+      }
+    }
     const candidates = new Set<string>();
+    if (
+      targetIdx >= 0 &&
+      targetIdx + delta >= 0 &&
+      subLines[targetIdx + delta]
+    ) {
+      candidates.add(subLines[targetIdx + delta]);
+    }
     if (targetIdx >= 0 && subLines[targetIdx]) {
       candidates.add(subLines[targetIdx]);
     }
