@@ -176,6 +176,11 @@ function fakeClient() {
       if (!quiet) {
         (self['onerror'] as (error: Error) => void)(new Error('EPIPE'));
       }
+      // The end of a process closes its transport as well. Only an idle one
+      // can end quietly, for clients that do not look at that.
+      if (process && (!quiet || self.listed?.size !== 3)) {
+        (self['onclose'] as () => void)();
+      }
     },
     callTool: async (params: { arguments?: Record<string, unknown> }) => {
       if (!fake.live.has(self)) throw new Error('Not connected');
