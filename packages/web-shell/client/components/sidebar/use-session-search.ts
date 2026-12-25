@@ -9,6 +9,7 @@ import {
   DaemonHttpError,
   type DaemonClient,
   type DaemonSessionSummary,
+  type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { sessionMatchesGitQuery, sessionMatchesSource } from './sessionSearch';
 import { rememberSessionDisplayName } from '../../session-catalog/session-catalog-store';
@@ -40,6 +41,7 @@ export interface SessionSearchOptions {
     cwd: string;
     trusted?: boolean;
     displayName?: string;
+    ssh?: DaemonWorkspaceCapability['ssh'];
   }[];
   initialSessions: readonly DaemonSessionSummary[];
   primaryWorkspaceCwd?: string;
@@ -59,6 +61,13 @@ export interface SessionSearchOptions {
    */
   catalogKey: string;
   query: string;
+  /**
+   * Workspace cwds whose sessions pass the needle filter even when their
+   * text fields do not match the query (workspace-name narrowing, #17142).
+   * Must stay a subset of the fetched set: trusted workspaces, narrowed to
+   * the primary one when qualified is false.
+   */
+  exemptCwds?: readonly string[];
 }
 
 function matchesSource(entry: SessionSearchEntry, source: string | undefined) {
@@ -102,6 +111,7 @@ export function useSessionSearch({
   scope = 'all',
   catalogKey,
   query,
+  exemptCwds,
 }: SessionSearchOptions) {
   const workspaceKey = JSON.stringify(
     [
@@ -131,6 +141,7 @@ export function useSessionSearch({
     streamingSupported,
     scope,
     normalizedQuery,
+    [...new Set(exemptCwds ?? [])].sort(),
     attempt,
   ]);
   const [state, setState] = useState<{
@@ -576,12 +587,15 @@ export function useSessionSearch({
     });
   }
   const needle = normalizedQuery.toLowerCase();
+  const exemptCwdSet = new Set(exemptCwds ?? []);
   const entries = [...merged.values()]
     .filter(
       (entry) =>
         !entry.session.isArchived &&
         matchesSource(entry, source) &&
-        (!needle ||
+        ((entry.workspaceCwd !== undefined &&
+          exemptCwdSet.has(entry.workspaceCwd)) ||
+          !needle ||
           entry.snippet !== undefined ||
           entry.session.displayName?.toLowerCase().includes(needle) ||
           entry.session.sessionId.toLowerCase().includes(needle) ||

@@ -1,6 +1,8 @@
+import { useFilterInput } from '../hooks/useFilterInput';
 import {
   Fragment,
   isValidElement,
+  useId,
   useEffect,
   useRef,
   useState,
@@ -49,6 +51,7 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 import { HostLabel } from './workspaces/HostLabel';
+import { matchesWorkspaceQuery } from '../utils/workspaceFilter';
 import styles from './WorkspaceSelector.module.css';
 
 export interface WorkspaceSelectorOption {
@@ -226,6 +229,14 @@ export function WorkspaceSelector({
       subMountSettledRef.current = false;
     };
   }, []);
+  // Committed filter: intermediate IME preedit never refilters the list.
+  const {
+    filterValue,
+    inputProps: filterInputProps,
+    reset: resetFilter,
+  } = useFilterInput();
+  const radioGroupId = useId();
+  const filterInputRef = useRef<HTMLInputElement>(null);
 
   const structuredMenuItems = isWorkspaceSelectorMenuItemList(menuItems)
     ? menuItems
@@ -267,7 +278,7 @@ export function WorkspaceSelector({
 
   // Cancelling a CJK candidate in the search field with Escape must not
   // dismiss the sheet and discard the typed filter.
-  usePreserveImeEscape(mobileSheet && menuOpen && showSearch);
+  usePreserveImeEscape(menuOpen && (!mobileSheet || showSearch));
 
   const selected = workspaces.find((workspace) =>
     selectedWorkspaceCwd
@@ -289,6 +300,24 @@ export function WorkspaceSelector({
     typeof window === 'undefined' ? '' : window.location.origin;
   const groups: { hostOrigin: string; items: WorkspaceSelectorOption[] }[] = [];
   for (const workspace of workspaces) {
+    // Match every string the row shows: the label, the path in its title,
+    // and the host chip for remote rows.
+    let hostText: string | undefined;
+    if (workspace.hostOrigin) {
+      try {
+        hostText = new URL(workspace.hostOrigin).host;
+      } catch {
+        hostText = undefined;
+      }
+    }
+    if (
+      !matchesWorkspaceQuery(
+        [workspace.label, workspace.cwd, hostText],
+        mobileSheet ? '' : filterValue,
+      )
+    ) {
+      continue;
+    }
     const hostOrigin = workspace.hostOrigin ?? pageOrigin;
     const group = groups.find((entry) => entry.hostOrigin === hostOrigin);
     if (group) {
@@ -298,6 +327,7 @@ export function WorkspaceSelector({
     }
   }
   const groupedByHost = groups.length > 1;
+  const noWorkspaceMatches = filterValue.trim() !== '' && groups.length === 0;
   const triggerLabel = selectedStandalone
     ? t('sidebar.noWorkspace')
     : (selected?.label ?? t('sidebar.workspaceSelectLabel'));
@@ -864,12 +894,16 @@ export function WorkspaceSelector({
       <DropdownMenu
         open={menuOpen}
         onOpenChange={(open) => {
-          if (open) pointerDismissedRef.current = false;
-          menuOpenRef.current = open;
+          if (open) {
+            // Reset on open, not close: Radix keeps the content mounted for
+            // the exit animation, and clearing here would re-render the full
+            // list into the still-visible popup (height jump) on every close.
+            // The content unmounts after the animation, so the next open
+            // starts empty anyway.
+            resetFilter();
+          }
           setMenuOpen(open);
           if (!open) setNewWorkspaceOpen(false);
-          suppressTooltipRef.current = true;
-          setTooltipOpen(false);
         }}
       >
         <Tooltip
@@ -922,8 +956,68 @@ export function WorkspaceSelector({
           onPointerDownCapture={() => {
             pointerDismissedRef.current = true;
           }}
-          onKeyDownCapture={() => {
+          // Radix focuses the hovered row on pointermove; while the filter
+          // owns focus that would pull typing out of the field. Keep the
+          // pointer event local so the row is not focused instead.
+          // document.activeElement retargets to the shadow host in the
+          // portalled (shadow root) mode, so resolve from the input's own
+          // root.
+          onPointerMoveCapture={(event) => {
+            if (
+              getShadowAwareActiveElement(filterInputRef.current) ===
+              filterInputRef.current
+            ) {
+              // Open the controlled submenu without Radix focusing its row.
+              event.stopPropagation();
+              if (event.pointerType !== 'mouse' || busy) return;
+              // Portalled submenu events also propagate through this menu.
+              if (
+                !(event.target instanceof Element) ||
+                !event.currentTarget.contains(event.target)
+              ) {
+                return;
+              }
+              const overSubTrigger = Boolean(
+                event.target.closest('[data-web-shell-ws-subtrigger]'),
+              );
+              if (overSubTrigger !== newWorkspaceOpen) {
+                setNewWorkspaceOpen(overSubTrigger);
+              }
+            }
+          }}
+          onKeyDownCapture={(event) => {
             pointerDismissedRef.current = false;
+            // There is no item above the first one, so ArrowUp on the first
+            // enabled item goes back to the filter field. Modified combos
+            // (Cmd/Ctrl/Alt/Shift+arrow) are text gestures and stay with the
+            // focused element, as does an IME composition.
+            if (
+              event.key === 'ArrowUp' &&
+              !event.nativeEvent.isComposing &&
+              event.keyCode !== 229 &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              !event.shiftKey
+            ) {
+              const content = event.currentTarget;
+              const items = Array.from(
+                content.querySelectorAll<HTMLElement>(
+                  '[role="menuitem"], [role="menuitemradio"]',
+                ),
+              ).filter((item) => !item.hasAttribute('data-disabled'));
+              const target =
+                event.target instanceof Element
+                  ? event.target.closest(
+                      '[role="menuitem"], [role="menuitemradio"]',
+                    )
+                  : null;
+              if (items.length > 0 && target === items[0]) {
+                event.preventDefault();
+                event.stopPropagation();
+                filterInputRef.current?.focus();
+              }
+            }
           }}
           onPointerDownOutside={() => {
             pointerDismissedRef.current = true;
@@ -933,7 +1027,67 @@ export function WorkspaceSelector({
             pointerDismissedRef.current = false;
           }}
         >
+          <div data-web-shell-ws-filter className="p-1.5">
+            <input
+              type="text"
+              ref={filterInputRef}
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={radioGroupId}
+              onPointerDown={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                // Plain, non-composing arrows hand focus into the list.
+                // Modified combos and IME composition are text gestures and
+                // must reach the input untouched.
+                const plainArrow =
+                  (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+                  !event.nativeEvent.isComposing &&
+                  event.keyCode !== 229 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.altKey &&
+                  !event.shiftKey;
+                if (plainArrow) {
+                  const content = event.currentTarget.closest(
+                    '[data-radix-menu-content]',
+                  );
+                  const items = content
+                    ? Array.from(
+                        content.querySelectorAll<HTMLElement>(
+                          '[role="menuitem"], [role="menuitemradio"]',
+                        ),
+                      ).filter((item) => !item.hasAttribute('data-disabled'))
+                    : [];
+                  if (items.length > 0) {
+                    event.preventDefault();
+                    const target =
+                      event.key === 'ArrowDown'
+                        ? items[0]
+                        : items[items.length - 1];
+                    target.focus();
+                  }
+                  return;
+                }
+                if (event.key !== 'Escape') event.stopPropagation();
+              }}
+              placeholder={t('sidebar.filterWorkspaces')}
+              aria-label={t('sidebar.filterWorkspaces')}
+              autoFocus
+              {...filterInputProps}
+              className="w-full rounded-md border border-input bg-transparent px-2 py-1 text-sm outline-none"
+            />
+          </div>
+          {noWorkspaceMatches && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="px-2 py-1.5 text-xs text-muted-foreground"
+            >
+              {t('sidebar.noWorkspacesMatch')}
+            </div>
+          )}
           <DropdownMenuRadioGroup
+            id={radioGroupId}
             value={selectedStandalone ? STANDALONE_OPTION_ID : selected?.id}
             onValueChange={handleSelectOptionId}
           >
@@ -957,6 +1111,10 @@ export function WorkspaceSelector({
                       key={workspace.id}
                       value={workspace.id}
                       disabled={!workspace.trusted}
+                      // Row highlight is focus-based (no hover variant in the
+                      // base item); while the filter input owns focus, hover
+                      // is the only cue left for the row under the pointer.
+                      className="hover:bg-accent/60"
                       title={
                         remoteHost
                           ? `${remoteHost} — ${workspace.cwd}`
@@ -1000,7 +1158,10 @@ export function WorkspaceSelector({
               </Fragment>
             ))}
             {standaloneSelectable && (
-              <DropdownMenuRadioItem value={STANDALONE_OPTION_ID}>
+              <DropdownMenuRadioItem
+                value={STANDALONE_OPTION_ID}
+                className="hover:bg-accent/60"
+              >
                 <span className="min-w-0 flex-1 truncate">
                   {t('sidebar.noWorkspace')}
                 </span>
@@ -1027,7 +1188,10 @@ export function WorkspaceSelector({
                   setNewWorkspaceOpen(next);
                 }}
               >
-                <DropdownMenuSubTrigger disabled={busy}>
+                <DropdownMenuSubTrigger
+                  disabled={busy}
+                  data-web-shell-ws-subtrigger
+                >
                   <FolderPlusIcon />
                   {t('sidebar.newWorkspace')}
                 </DropdownMenuSubTrigger>
