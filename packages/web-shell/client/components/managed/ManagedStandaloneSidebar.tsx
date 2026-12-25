@@ -14,6 +14,7 @@ import {
   MenuIcon,
   RefreshCwIcon,
   SearchIcon,
+  SettingsIcon,
   SquarePenIcon,
 } from 'lucide-react';
 import shellStyles from '../../App.module.css';
@@ -53,6 +54,7 @@ import {
 } from './ManagedStandaloneSearchResults';
 
 export const ManagedGatewayContext = createContext(false);
+export const ManagedSettingsContext = createContext<ReactNode>(null);
 export const ManagedSheetContext = createContext(false);
 export const ManagedLocalOpsContext = createContext<
   (() => ReactNode) | undefined
@@ -121,6 +123,9 @@ export function ManagedStandaloneSidebar({
   const [width, setWidth] = useState(window.innerWidth);
   const [collapsed, setCollapsed] = useState(false);
   const [localOpsOpen, setLocalOpsOpen] = useState(false);
+  const settings = useContext(ManagedSettingsContext);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
   const mobileOpen = compact && open;
@@ -404,9 +409,58 @@ export function ManagedStandaloneSidebar({
               />
             </div>
           )}
+          {settings && (
+            <Button
+              ref={settingsButton}
+              type="button"
+              size={folded ? 'icon' : 'sm'}
+              variant="ghost"
+              className={
+                folded
+                  ? sidebarStyles.collapseButton
+                  : 'justify-start max-md:min-h-11'
+              }
+              aria-label={t('settings.title')}
+              aria-haspopup="dialog"
+              title={t('settings.title')}
+              onClick={() => {
+                if (mobileOpen) onOpenChange(false);
+                setSettingsOpen(true);
+              }}
+            >
+              <SettingsIcon />
+              {!folded && t('settings.title')}
+            </Button>
+          )}
           {renderLocalUpdate?.({ collapsed: folded })}
         </SidebarShell>
       </div>
+      {settings && (
+        <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+          <DialogContent
+            aria-describedby={undefined}
+            className="flex h-[min(88dvh,44rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(62rem,calc(100%-2rem))]"
+            onEscapeKeyDown={(event) => {
+              // Radix handles Escape in capture, before the search box can clear itself.
+              if (
+                event.target instanceof HTMLInputElement &&
+                event.target.role === 'searchbox' &&
+                event.target.value
+              )
+                event.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              (trigger.current ?? settingsButton.current)?.focus();
+            }}
+          >
+            <DialogTitle tabIndex={-1} className="px-4 py-3">
+              {t('settings.title')}
+            </DialogTitle>
+            {settingsOpen && settings}
+          </DialogContent>
+        </Dialog>
+      )}
       {renderLocalOps && (
         // The primitive caps width at sm:max-w-sm, so the wider dialog has to
         // override it at the same breakpoint. Keep the primitive's side gutter

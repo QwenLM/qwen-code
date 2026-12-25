@@ -1,0 +1,35 @@
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class ManagedModelPreferenceMySqlIT {
+    @Test
+    void savesAndResetsOnlyTheSelectedActorAndWorkspaceAcrossStores() throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
+            ManagedSchema.validate(source);
+            var writer = new ManagedModelPreferenceStore(new ManagedSchemaJdbcTemplate(source));
+            var reader = new ManagedModelPreferenceStore(new ManagedSchemaJdbcTemplate(source));
+            writer.update("tenant", "actor", null, "a", "high");
+            writer.update("tenant", "actor", "ws", "a", "low");
+            writer.update("tenant", "actor", "ws", "b", null);
+            writer.update("tenant", "actor", "WS", "c", null);
+            assertThat(reader.read("tenant", "actor", "ws"))
+                    .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "high"))
+                    .containsEntry("workspace", Map.of("modelId", "b"));
+            assertThat(reader.read("tenant", "Actor", "ws")).isEmpty();
+            assertThat(reader.read("Tenant", "actor", "ws")).isEmpty();
+            writer.update("tenant", "actor", null, null, null);
+            writer.update("tenant", "actor", "ws", null, null);
+            assertThat(reader.read("tenant", "actor", "ws")).isEmpty();
+            assertThat(reader.read("tenant", "actor", "WS")).containsEntry("workspace", Map.of("modelId", "c"));
+        }
+    }
+}

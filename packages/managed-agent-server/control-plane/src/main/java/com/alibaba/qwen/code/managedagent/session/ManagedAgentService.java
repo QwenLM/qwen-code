@@ -39,6 +39,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
@@ -465,6 +466,24 @@ public class ManagedAgentService implements UserMessagePolicy {
                         && options.planModeSupported(),
                 harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                 modelSelection, modelSelection && harness.supportsReasoningEffort());
+    }
+
+    public List<WebShellModelOption> modelPreferenceOptions(String tenantId, String actorId, String workspaceId) {
+        if (workspaceId != null) {
+            var workspace = workspaces.findReadable(tenantId, actorId, workspaceId);
+            if (workspace == null) {
+                throw new ManagedAgentException(404, "workspace_not_found", "Workspace was not found.");
+            }
+            if (!workspace.canCreateSession()) {
+                throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
+            }
+        }
+        var options = queryWebShellSessionOptions(tenantId, actorId, "qwen-code");
+        if (!options.modelSelectionSupported()) {
+            return List.of();
+        }
+        return options.reasoningEffortSupported() ? store.modelOptions() : store.modelOptions().stream()
+                .map(model -> new WebShellModelOption(model.modelId(), model.label())).toList();
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,

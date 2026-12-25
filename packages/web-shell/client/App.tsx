@@ -28230,6 +28230,7 @@ export function App({
           refreshOptions?: { includeWorkspaceScope?: boolean },
         ) => (
           <SettingsMessage
+            managedProvider={managedAgentProvider}
             settingsState={withDictationSettings(
               withPolicyPreviewRefresh(
                 panelSettingsState,

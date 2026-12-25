@@ -1861,6 +1861,18 @@ class ManagedAgentApiContractTest {
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\"}");
         exchangeApprovalOptions(drift, tenant);
+        for (String action : List.of("query", "update")) {
+            String operation = action + "WebShellModelPreferences";
+            String path = WEB_SHELL + "/model-preferences/" + action;
+            exchange(drift, operation, 401, post(path).header(TENANT, workspaceTenant), "{}");
+            exchange(drift, operation, 403, post(path).header(TENANT, workspaceTenant).principal(actor("other")), "{}");
+            exchange(drift, operation, 400, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{\"workspaceId\":null}");
+            exchange(drift, operation, 404, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{\"workspaceId\":\"missing\"}");
+            exchange(drift, operation, 200, post(path).header(TENANT, workspaceTenant).principal(actor),
+                    "{\"workspaceId\":\"ws-default\"}");
+        }
         exchange(drift, "webShellCreateWorkspace", 409,
                 post(WEB_SHELL + "/workspaces/create")
                         .header(TENANT, workspaceTenant).principal(actor),

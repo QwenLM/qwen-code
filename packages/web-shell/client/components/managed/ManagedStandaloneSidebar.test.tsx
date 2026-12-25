@@ -26,6 +26,10 @@ beforeEach(() => {
   root = createRoot(host);
   queries.length = 0;
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/model-preferences/query'))
+      return Response.json({
+        models: [{ modelId: 'managed-model', label: 'Managed Model' }],
+      });
     if (url.endsWith('/managed/boot'))
       return Response.json({ ...options, mode: 'managed', managedOnly: true });
     if (url.endsWith('/workspaces/query'))
@@ -112,6 +116,99 @@ async function typeInto(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+it.each([1280, 390])(
+  'opens searchable settings without replacing the draft at width %i',
+  async (width) => {
+    vi.stubGlobal('innerWidth', width);
+    const requests = vi.spyOn(window, 'fetch');
+    await boot();
+    const draft = host.querySelector('[data-draft]');
+    expect(draft).not.toBeNull();
+    const opener = host.querySelector<HTMLButtonElement>(
+      'button[aria-controls][aria-expanded="false"]',
+    );
+    if (width === 390) await act(async () => opener!.click());
+    else
+      await act(async () =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-sidebar-collapse]',
+          )!
+          .click(),
+      );
+    const button = host.querySelector<HTMLButtonElement>(
+      'aside button[aria-label="Settings"]',
+    )!;
+    await act(async () => {
+      button.click();
+      await import('./ManagedStandaloneSettings');
+    });
+    if (width === 390)
+      expect(opener!.getAttribute('aria-expanded')).toBe('false');
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    const input = dialog.querySelector<HTMLInputElement>('[role="searchbox"]')!;
+    expect(dialog.querySelector('[data-web-shell-appearance]')).not.toBeNull();
+    await act(async () =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-appearance-row="mode"] button:nth-child(2)',
+        )!
+        .click(),
+    );
+    expect(
+      host.querySelector<HTMLElement>('[data-web-shell-root]')?.style
+        .colorScheme,
+    ).toBe('light');
+    expect(window.localStorage.getItem('qwen-code-web-shell-theme')).toBe(
+      'light',
+    );
+    window.localStorage.removeItem('qwen-code-web-shell-theme');
+    window.localStorage.removeItem('qwen-code-web-shell-theme-migrated');
+    await typeInto(input, 'arrow keys');
+    expect(dialog.querySelector('[data-web-shell-appearance]')).toBeNull();
+    const history = dialog.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    await act(async () => history.click());
+    expect(
+      window.localStorage.getItem('qwen-code-web-shell-arrow-key-history'),
+    ).toBe('false');
+    window.localStorage.removeItem('qwen-code-web-shell-arrow-key-history');
+    await typeInto(input, 'permission');
+    expect(
+      dialog.querySelector('[data-slot="field-group"]')?.childElementCount,
+    ).toBe(0);
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(input.value).toBe('');
+    expect(dialog.isConnected).toBe(true);
+    await typeInto(input, 'reasoning effort');
+    expect(
+      dialog.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    await act(async () => dialog.querySelectorAll('nav button')[1]!.click());
+    expect(input.value).toBe('');
+    expect(
+      dialog.querySelector('[aria-label="New session model"]'),
+    ).not.toBeNull();
+    expect(
+      requests.mock.calls.every(([url]) => !String(url).includes('/daemon/')),
+    ).toBe(true);
+    await act(async () =>
+      dialog
+        .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+        .click(),
+    );
+    expect(host.querySelector('[data-draft]')).toBe(draft);
+    requests.mockRestore();
+  },
+);
 
 it('groups gateway sessions, keeps the draft mounted and queries archives only on demand', async () => {
   await boot();
@@ -341,6 +438,7 @@ it('leaves a directly embedded shell on its original inline navigation', async (
   );
   expect(host.querySelector('nav')?.textContent).toContain('Current task');
   expect(host.querySelector('aside')).toBeNull();
+  expect(host.querySelector('button[aria-label="Settings"]')).toBeNull();
   expect(host.querySelector('input[type="search"]')).not.toBeNull();
 });
 

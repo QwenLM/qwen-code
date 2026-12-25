@@ -1,0 +1,15 @@
+# Managed Web Shell settings
+
+[English](managed-settings-parity.md) | [简体中文](managed-settings-parity.zh-CN.md)
+
+## Scope
+
+Managed standalone lacks the Daemon Settings page. Share navigation, search and supported browser controls without importing Daemon services. The Java deployment configuration is not a user preference store. Do not expose permissions, credentials or unsupported controls.
+
+## Design
+
+Use authenticated Managed Web Shell operations for new-session model and optional effort as one selection. Store by tenant and actor, optionally qualified by a validated workspace. Reset removes that layer. Offer only server-approved options. The creation form resolves explicit choice before workspace, user and existing defaults; never carry effort across models. Freeze the selection on retry. Existing sessions and Daemon writes stay unchanged.
+
+## Acceptance
+
+Verify two browser contexts, two actors and two workspaces, reset, unavailable options, older servers, failed saves, mobile navigation and the actual create request. Browser preferences remain local. No shared workspace mutation.

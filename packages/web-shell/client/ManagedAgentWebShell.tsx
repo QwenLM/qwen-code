@@ -4,6 +4,7 @@ import { applyCareModeAttribute, useCareMode } from './care-mode';
 import shellStyles from './App.module.css';
 import {
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -54,7 +55,9 @@ import {
   WebShellThemeId,
   type WebShellTheme,
 } from './themeContext';
+import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
+  editStyle,
   resolvePreset,
   syncPortalPreset,
   type WebShellThemePresets,
@@ -363,6 +366,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
   }
   const [portalRoot, setPortalRoot] = useState<HTMLDivElement | null>(null);
   const presetId = resolvePreset(theme, themePresets?.[theme]);
+  const browser = useContext(BrowserAppearanceContext);
+  const edits = browser?.appearance.overrides?.[presetId];
   const { enabled: effectiveCareMode } = useCareMode({
     override: props.careMode,
   });
@@ -505,6 +510,8 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       <ThemeProvider
         value={theme}
         themePresets={themePresets}
+        onThemePresetChange={browser?.choosePreset}
+        edits={edits}
         careMode={effectiveCareMode}
       >
         <BrandProvider value={brand}>
@@ -520,11 +527,18 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                         <div
                           ref={setShellRoot}
                           className={`${shellStyles.app} ${shellStyles.managedHome} ${theme === WebShellThemeId.Dark ? `${shellStyles.themeDark} dark` : shellStyles.themeLight} ${className ?? ''}`}
-                          style={{ colorScheme: theme, ...style }}
+                          style={{
+                            ...editStyle(presetId, edits, effectiveCareMode),
+                            ...style,
+                          }}
                           data-web-shell-preset={presetId}
+                          data-web-shell-ui-font={edits?.font ? '' : undefined}
                           data-web-shell-custom-colors={
                             (!effectiveCareMode &&
-                              presetId !== resolvePreset(theme)) ||
+                              (presetId !== resolvePreset(theme) ||
+                                Boolean(
+                                  edits?.background || edits?.foreground,
+                                ))) ||
                             undefined
                           }
                           data-web-shell-root

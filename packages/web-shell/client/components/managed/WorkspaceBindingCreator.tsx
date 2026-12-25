@@ -4,6 +4,7 @@ import {
 } from './managed-creation-skills';
 import { useManagedFileReferences } from './use-managed-file-references';
 import { useManagedSkills } from './use-managed-skills';
+import { useManagedCreationModel } from './use-managed-creation-model';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
 import {
   useCallback,
@@ -76,7 +77,7 @@ import type {
   ManagedAgentWorkspace,
   ManagedApprovalMode,
   ManagedSessionOptions,
-  ManagedModelPreset,
+  ManagedReasoningEffort,
   ManagedInputBlock,
   ManagedSessionSkill,
   ManagedSessionWorktreeOptions,
@@ -104,6 +105,7 @@ import {
 interface PendingCreation {
   agentId: string;
   modelId?: string;
+  reasoningEffort?: ManagedReasoningEffort;
   workspaceId: string;
   cwdRelative: string;
   input: ManagedInputBlock[];
@@ -183,6 +185,12 @@ function readPending(
       typeof item['agentId'] !== 'string' ||
       (item['modelId'] !== undefined &&
         (typeof item['modelId'] !== 'string' || !item['modelId'].trim())) ||
+      (item['reasoningEffort'] !== undefined &&
+        (!item['modelId'] ||
+          typeof item['reasoningEffort'] !== 'string' ||
+          !['low', 'medium', 'high', 'xhigh', 'max'].includes(
+            item['reasoningEffort'],
+          ))) ||
       typeof item['workspaceId'] !== 'string' ||
       typeof item['cwdRelative'] !== 'string' ||
       typeof item['clientId'] !== 'string' ||
@@ -420,24 +428,28 @@ export function WorkspaceBindingCreator({
   const [cwdDraft, setCwdDraft] = useState<string>();
   const cwdEdited = useRef(Boolean(handoff?.cwdRelative));
   const modelPresets = binding.modelPresets ?? [];
-  const availableModels: readonly ManagedModelPreset[] =
-    modelPresets.length > 0
-      ? modelPresets
-      : [{ agentId: binding.agentId, label: t('managed.modelDefault') }];
-  const [selectedModel, setSelectedModel] = useState(() => {
-    const preferred: ManagedModelPreset =
-      availableModels.find((item) => item.agentId === handoff?.agentId) ??
-      (handoff?.agentId === binding.agentId
-        ? { agentId: binding.agentId, label: t('managed.modelDefault') }
-        : undefined) ??
-      availableModels.find((item) => item.agentId === binding.agentId) ??
-      availableModels[0]!;
-    return preferred.modelId ?? preferred.agentId;
-  });
-  const selectedPreset = availableModels.find(
-    (item) => (item.modelId ?? item.agentId) === selectedModel,
+  const {
+    availableModels,
+    selectedModel,
+    selectedPreset,
+    setSelectedModel,
+    reasoningEffort,
+    loading: modelLoading,
+  } = useManagedCreationModel(
+    interactive &&
+      !creationOnly &&
+      !pending &&
+      sessionOptions?.modelSelectionSupported
+      ? provider.modelPreferences
+      : undefined,
+    selected,
+    modelPresets,
+    { agentId: binding.agentId, label: t('managed.modelDefault') },
+    sessionOptions?.reasoningEffortSupported === true,
+    handoff?.agentId,
   );
-  const agentId = selectedPreset?.agentId ?? binding.agentId;
+  const agentId =
+    pending?.agentId ?? selectedPreset?.agentId ?? binding.agentId;
   const modelId = selectedPreset?.modelId;
 
   const [nextCursor, setNextCursor] = useState<string>();
@@ -757,6 +769,7 @@ export function WorkspaceBindingCreator({
       : undefined,
   );
   const approvalReady =
+    !modelLoading &&
     (!supportsApprovalModeSelection ||
       (!optionsLoading && Boolean(currentOptions))) &&
     (modelId === undefined || currentOptions?.modelSelectionSupported === true);
@@ -772,7 +785,7 @@ export function WorkspaceBindingCreator({
   // these flags). Only the creation request itself is "processing" work for
   // the host override map — this screen has no turn and no queue.
   const composerPreparing =
-    busy || loading || optionsLoading || fileReferences.busy;
+    busy || loading || optionsLoading || modelLoading || fileReferences.busy;
   const composerBlocked =
     !interactive ||
     // The prepare window and the creation request itself both set `busy`, and
@@ -917,6 +930,7 @@ export function WorkspaceBindingCreator({
       attempt = {
         agentId,
         ...(modelId === undefined ? {} : { modelId }),
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         workspaceId: selected,
         cwdRelative,
         ...(worktreeRequested ? { worktree: {} } : {}),
@@ -964,6 +978,9 @@ export function WorkspaceBindingCreator({
           ...(attempt.modelId === undefined
             ? {}
             : { modelId: attempt.modelId }),
+          ...(attempt.reasoningEffort
+            ? { reasoningEffort: attempt.reasoningEffort }
+            : {}),
           workspaceId: attempt.workspaceId,
           cwdRelative: attempt.cwdRelative,
           ...(attempt.worktree ? { worktree: attempt.worktree } : {}),
@@ -1020,6 +1037,9 @@ export function WorkspaceBindingCreator({
         session.sessionId !== createdSessionId ||
         (attempt.modelId !== undefined &&
           session.modelSelection?.modelId !== attempt.modelId) ||
+        (attempt.reasoningEffort !== undefined &&
+          session.modelSelection?.reasoningEffort !==
+            attempt.reasoningEffort) ||
         (attempt.approvalMode !== undefined &&
           session.initialApprovalMode !== attempt.approvalMode) ||
         ((modelPresets.length > 0 || session.agentId !== undefined) &&
@@ -1695,7 +1715,7 @@ export function WorkspaceBindingCreator({
               </Select>
             </>
           )}
-          {modelPresets.length > 0 && (
+          {(modelPresets.length > 0 || availableModels.length > 1) && (
             <>
               <label className="block text-sm" htmlFor="managed-model-select">
                 {t('managed.modelPreset')}

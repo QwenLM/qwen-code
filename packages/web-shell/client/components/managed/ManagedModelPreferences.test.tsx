@@ -1,0 +1,151 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, it } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
+import { ManagedModelPreferences } from './ManagedModelPreferences';
+
+const models = [
+  { modelId: 'a', label: 'Alpha', reasoningEfforts: ['high', 'low'] },
+  { modelId: 'b', label: 'Beta' },
+];
+const user = { modelId: 'a', reasoningEffort: 'high' };
+let root: Root;
+const container = document.createElement('div');
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+async function mount(fetch: typeof globalThis.fetch, query = '') {
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://example.test',
+    productScope: 'actor-a',
+    enableWorkspaceBinding: true,
+    fetch,
+  });
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <ManagedModelPreferences provider={provider} query={query} />
+      </I18nProvider>,
+    ),
+  );
+}
+
+async function choose(index: number, label: string) {
+  const trigger =
+    container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index];
+  await act(async () => {
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[role=option]'),
+  ).find((element) => element.textContent === label);
+  expect(item).toBeDefined();
+  await act(async () => {
+    item!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+}
+
+it('ignores a late workspace response after switching back to personal settings', async () => {
+  const pending = Promise.withResolvers<Response>();
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [
+          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+        ],
+      });
+    if (JSON.parse(String(init?.body)).workspaceId) return pending.promise;
+    return Response.json({ models, user });
+  });
+  await choose(0, 'Workspace · Project');
+  expect(container.textContent).toContain('Loading available models');
+  await choose(0, 'User');
+  await act(async () =>
+    pending.resolve(
+      Response.json({ models, user, workspace: { modelId: 'b' } }),
+    ),
+  );
+  expect(container.textContent).toContain('Alpha');
+  expect(container.textContent).not.toContain('Beta');
+});
+
+it('writes only the personal workspace layer and reset reveals the inherited model', async () => {
+  const writes: unknown[] = [];
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [
+          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+        ],
+      });
+    if (String(url).endsWith('/model-preferences/update')) {
+      const body = JSON.parse(String(init?.body));
+      writes.push(body);
+      return Response.json({ models, user, workspace: body.selection });
+    }
+    return Response.json({ models, user });
+  }, 'reasoning');
+  expect(container.textContent).toContain('Alpha');
+  await choose(0, 'Workspace · Project');
+  await choose(1, 'Beta');
+  expect(container.querySelectorAll('[role=combobox]')).toHaveLength(2);
+  const click = async (label: string) =>
+    act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((button) => button.textContent === label)!
+        .click(),
+    );
+  await click('Save');
+  expect(writes).toEqual([{ workspaceId: 'w', selection: { modelId: 'b' } }]);
+  await click('Reset to inherited');
+  expect(writes[1]).toEqual({ workspaceId: 'w' });
+  expect(container.textContent).toContain('Alpha');
+  expect(container.textContent).toContain('High');
+});
+
+it('keeps the draft after a failed save and retries the same effort', async () => {
+  const writes: unknown[] = [];
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({ data: [] });
+    if (String(url).endsWith('/model-preferences/update')) {
+      writes.push(JSON.parse(String(init?.body)));
+      if (writes.length === 1) return Response.json({}, { status: 500 });
+      return Response.json({
+        models,
+        user: { modelId: 'a', reasoningEffort: 'low' },
+      });
+    }
+    return Response.json({ models, user });
+  });
+  await choose(1, 'Low');
+  const save = Array.from(container.querySelectorAll('button')).find(
+    (item) => item.textContent === 'Save',
+  )!;
+  await act(async () => save.click());
+  expect(container.querySelector('[role=alert]')?.textContent).toContain(
+    'Could not save',
+  );
+  await act(async () => save.click());
+  expect(writes).toEqual(
+    Array(2).fill({ selection: { modelId: 'a', reasoningEffort: 'low' } }),
+  );
+  expect(container.querySelector('[role=status]')?.textContent).toBe('Saved');
+});
+
+it('does not offer writes on a legacy server', async () => {
+  await mount(async () => Response.json({}, { status: 404 }));
+  expect(container.childElementCount).toBe(0);
+});

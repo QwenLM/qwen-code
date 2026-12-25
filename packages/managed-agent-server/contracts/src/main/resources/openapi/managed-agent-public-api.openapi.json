@@ -5032,6 +5032,76 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/model-preferences/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellModelPreferences",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Read the authenticated actor's new-session preferences and available model catalog. Include workspaceId for that actor's Workspace override. Saved selections may no longer be available.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellModelPreferencesQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Personal preferences and currently supported choices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellModelPreferences"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/model-preferences/update": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "updateWebShellModelPreferences",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replace the authenticated actor's new-session selection. Include workspaceId to target only that actor's Workspace override. Omit selection to reset the targeted layer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellModelPreferencesUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated preferences and currently supported choices.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellModelPreferences"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/session-options/query": {
       "post": {
         "tags": ["WebShell"],
@@ -20013,6 +20083,55 @@
               ]
             }
           ]
+        }
+      },
+      "WebShellModelPreferencesQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+          }
+        }
+      },
+      "WebShellModelPreferencesUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/WebShellModelPreference"
+          }
+        }
+      },
+      "WebShellModelPreference": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["modelId"],
+        "properties": {
+          "modelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "reasoningEffort": {
+            "type": "string",
+            "enum": ["low", "medium", "high", "xhigh", "max"]
+          }
+        }
+      },
+      "WebShellModelPreferences": {
+        "type": "object",
+        "required": ["models"],
+        "properties": {
+          "user": { "$ref": "#/components/schemas/WebShellModelPreference" },
+          "workspace": {
+            "$ref": "#/components/schemas/WebShellModelPreference"
+          },
+          "models": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/WebShellModelOption" }
+          }
         }
       },
       "WebShellSessionOptionsRequest": {

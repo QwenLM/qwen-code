@@ -37,6 +37,11 @@ import {
   type ModelManagementProps,
 } from './ModelManagementSection';
 import { AutofixPrSettingsCard } from './AutofixPrSettingsCard';
+import type { ManagedAgentProvider } from '../managed/managed-agent-provider';
+import {
+  ManagedModelPreferences,
+  matchesManagedDefaults,
+} from '../managed/ManagedModelPreferences';
 import { hasAutofixPrSettingsDescriptors } from './autofix-pr-settings-model';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -102,6 +107,7 @@ const MODEL_FIELDS =
   'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
 interface SettingsMessageProps {
+  managedProvider?: ManagedAgentProvider;
   settingsState: SettingsMessageSettingsState;
   presentation?: WebShellSettingsOptions;
   onLanguageChange: (language: WebShellLanguage, scope: Scope) => void;
@@ -189,6 +195,7 @@ export interface SettingsMessageSettingsState {
 }
 
 export function SettingsMessage({
+  managedProvider,
   settingsState,
   presentation,
   onLanguageChange,
@@ -293,7 +300,9 @@ export function SettingsMessage({
   // category shape must depend on their presence only. Depending on the nodes
   // themselves would rebuild the groups on every live-state poll tick while
   // Settings is open, re-running the selection and URL-repair effects below.
-  const hasModelManagement = Boolean(modelManagementSectionProps);
+  const hasModelManagement = Boolean(
+    modelManagementSectionProps || managedProvider?.modelPreferences,
+  );
   const hasConnections = Boolean(connections);
   const hasArchivedSessions = Boolean(archivedSessions);
   const hasWorkspaceDirectories = Boolean(workspaceDirectoriesSection);
@@ -779,7 +788,19 @@ export function SettingsMessage({
     !modifiedOnly &&
     normalizedQuery.length > 0 &&
     matchesCodexDiagnosticsQuery(normalizedQuery, t);
-  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const managedDefaultsAvailable = Boolean(
+    managedProvider?.modelPreferences &&
+      categories.some((group) =>
+        group.items.some((item) => item.type === 'model-management'),
+      ),
+  );
+  const managedSearchMatch =
+    managedDefaultsAvailable &&
+    !modifiedOnly &&
+    !!normalizedQuery &&
+    matchesManagedDefaults(normalizedQuery, t);
+  const searchResultCount =
+    filteredTotalCount + Number(codexSearchMatch) + Number(managedSearchMatch);
   const showCodexCard =
     Boolean(codexDiagnostics) &&
     (showFilteredResults ? codexSearchMatch : showCodex);
@@ -787,7 +808,7 @@ export function SettingsMessage({
     activeRows.length > 0 ||
     showCodex ||
     showAutofixPrCard ||
-    Boolean(showModelManagement && modelManagementSectionProps) ||
+    Boolean(showModelManagement && hasModelManagement) ||
     Boolean(showConnections && connections) ||
     Boolean(showArchivedSessions) ||
     Boolean(showWorkspaceDirectories && workspaceDirectoriesSection) ||
@@ -964,9 +985,20 @@ export function SettingsMessage({
                 </Card>
               </div>
             )}
+            {managedProvider &&
+              (showFilteredResults
+                ? managedSearchMatch
+                : showModelManagement) && (
+                <div className="mx-auto w-full max-w-5xl not-empty:mb-4">
+                  <ManagedModelPreferences
+                    provider={managedProvider}
+                    query={normalizedQuery}
+                  />
+                </div>
+              )}
             {showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl space-y-4">
-                {filteredCategories.length === 0 && !codexSearchMatch ? (
+                {searchResultCount === 0 ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">

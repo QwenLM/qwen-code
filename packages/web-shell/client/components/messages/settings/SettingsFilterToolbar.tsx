@@ -5,13 +5,12 @@
  */
 
 import type { ReactNode } from 'react';
-import { SearchIcon, XIcon } from 'lucide-react';
+import { SettingsSearch } from './SettingsNavigation';
 import { useI18n } from '../../../i18n';
 import { isItemVisible, type WebShellSettingsOptions } from '../../../settings';
 import { CareModeQuickToggle } from '../../../care-mode';
 import { Badge } from '../../ui/badge';
 import { Button } from '../../ui/button';
-import { Input } from '../../ui/input';
 import { TabsList, TabsTrigger } from '../../ui/tabs';
 import { UnsavedIndicatorDot } from '../ModelPreferencesSection';
 import type { Scope } from './settings-formatting';
@@ -116,39 +115,10 @@ export function SettingsFilterToolbar({
           </div>
           {showFilterToolbar && (
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[200px] max-w-sm flex-1">
-                <SearchIcon
-                  className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  type="text"
-                  role="searchbox"
-                  value={searchQuery}
-                  placeholder={t('settings.search.placeholder')}
-                  aria-label={t('settings.search.ariaLabel')}
-                  className="h-8 ps-8 pe-8 text-sm"
-                  onChange={(event) => onSearchQueryChange(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Escape' && searchQuery) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      event.nativeEvent.stopPropagation();
-                      onSearchQueryChange('');
-                    }
-                  }}
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    aria-label={t('settings.search.clear')}
-                    className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground hover:text-foreground"
-                    onClick={() => onSearchQueryChange('')}
-                  >
-                    <XIcon className="size-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+              <SettingsSearch
+                searchQuery={searchQuery}
+                onSearchQueryChange={onSearchQueryChange}
+              />
               <Button
                 type="button"
                 variant={modifiedOnly ? 'secondary' : 'outline'}

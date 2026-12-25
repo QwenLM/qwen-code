@@ -256,6 +256,11 @@ export interface ManagedModelSelection {
   reasoningEffort?: ManagedReasoningEffort;
 }
 
+export type ManagedModelDefault =
+  components['schemas']['WebShellModelPreference'];
+export type ManagedModelPreferencesSnapshot =
+  components['schemas']['WebShellModelPreferences'];
+
 export interface ManagedSessionModels {
   models: {
     modelId: string;
@@ -809,6 +814,17 @@ export interface ManagedAgentProvider {
       },
       options: ManagedAgentCommandOptions & { requestId: string },
     ): Promise<ManagedApprovalChangeResult>;
+  };
+  readonly modelPreferences?: {
+    subscribe?(listener: () => void): () => void;
+    query(
+      request: { workspaceId?: string },
+      options: { signal?: AbortSignal },
+    ): Promise<ManagedModelPreferencesSnapshot>;
+    update(
+      request: { workspaceId?: string; selection?: ManagedModelDefault },
+      options: { signal?: AbortSignal },
+    ): Promise<ManagedModelPreferencesSnapshot>;
   };
   readonly modelChange?: {
     queryOptions(
