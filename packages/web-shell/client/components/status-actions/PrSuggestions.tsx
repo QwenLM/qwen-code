@@ -535,26 +535,25 @@ function computePrSuggestions({
           onSelect={(label, edited) => {
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
-            const record: PrSuggestionFillRecord = {
-              owner,
-              key,
-              kind: action.kind,
-              prompt: action.prompt,
-              sessionId: session.sessionId,
-              workspaceCwd: session.workspaceCwd,
-              prUrl: target.url,
-              prHeadSha: attention.headSha,
-            };
-            const previous = fillTracker?.getLastFill() ?? null;
-            fillTracker?.track(record);
-            // Editor commit only clears the draft and tracked record; handled
-            // marking and inbox sync run at daemon admission via commitPr.
-            const ok = submit(edited ?? action.prompt, () => {
-              fillTracker?.untrack(record);
+            const textToSend = edited ?? action.prompt;
+            fillTracker?.trackDetails(
+              {
+                owner,
+                key,
+                kind: action.kind,
+                prompt: action.prompt,
+                sessionId: session.sessionId,
+                workspaceCwd: session.workspaceCwd,
+                prUrl: target.url,
+                prHeadSha: attention.headSha,
+              },
+              textToSend,
+            );
+            // Editor commit only clears the draft; handled marking and inbox
+            // sync run at daemon admission and skip a retargeted prompt.
+            return submit(textToSend, () => {
               clear();
             });
-            if (!ok && fillTracker) fillTracker.untrack(record, previous);
-            return ok;
           }}
         />
       );

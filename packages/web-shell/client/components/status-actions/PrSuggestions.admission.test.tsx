@@ -611,7 +611,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     }
   });
 
-  it('restores previous fill when a details submit is rejected by the editor', async () => {
+  it('keeps previous composer fill intact when a details submit is rejected', async () => {
     const pr = makePr(123, PR_A_URL, HEAD_A);
     const { client, decideInboxCase } = createInboxClient([]);
     const tracker = createPrSuggestionFillTracker();

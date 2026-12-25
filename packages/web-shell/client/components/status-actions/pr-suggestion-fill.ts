@@ -55,11 +55,7 @@ export interface PrSuggestionFillTracker {
     record: PrSuggestionFillRecord,
     expand?: () => void,
   ): boolean;
-  track(record: PrSuggestionFillRecord): void;
-  untrack(
-    record: PrSuggestionFillRecord,
-    previous?: PrSuggestionFillRecord | null,
-  ): void;
+  trackDetails(record: PrSuggestionFillRecord, submittedText: string): void;
   syncDraft(
     text: string,
     scope: PrSuggestionFillScope | string | undefined,
@@ -426,12 +422,61 @@ export function createPrSuggestionFillHost(
   };
 }
 
+function detailsSubmitKey(
+  scope: PrSuggestionFillScope,
+  submittedText: string,
+): string {
+  return JSON.stringify([
+    scope.workspaceCwd ?? '',
+    scope.sessionId ?? '',
+    submittedText,
+  ]);
+}
+
 export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
   let lastFill: PrSuggestionFillRecord | null = null;
+  const detailsSubmits = new Map<string, PrSuggestionFillRecord>();
   const handledListeners = new Set<
     (target: PrSuggestionHandledTarget) => void
   >();
   let pendingHandled: PrSuggestionHandledTarget[] = [];
+
+  const makeAdmissionCommit = (
+    record: PrSuggestionFillRecord,
+    cleanup?: () => void,
+  ) => {
+    const target: PrSuggestionHandledTarget = {
+      owner: record.owner,
+      key: record.key,
+      kind: record.kind,
+      ...(record.sessionId !== undefined
+        ? { sessionId: record.sessionId }
+        : {}),
+      ...(record.workspaceCwd !== undefined
+        ? { workspaceCwd: record.workspaceCwd }
+        : {}),
+      ...(record.prUrl !== undefined ? { prUrl: record.prUrl } : {}),
+      ...(record.prHeadSha !== undefined
+        ? { prHeadSha: record.prHeadSha }
+        : {}),
+    };
+    let committed = false;
+    return () => {
+      if (committed) return;
+      committed = true;
+      cleanup?.();
+      if (handledListeners.size > 0) {
+        for (const listener of handledListeners) {
+          listener(target);
+        }
+        return;
+      }
+      pendingHandled.push(target);
+      if (pendingHandled.length > MAX_PENDING_HANDLED) {
+        pendingHandled = pendingHandled.slice(-MAX_PENDING_HANDLED);
+      }
+    };
+  };
 
   return {
     fill(editor, record, expand) {
@@ -463,21 +508,16 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       return true;
     },
 
-    track(record) {
-      lastFill = record;
-      writeStoredLastFill(lastFill);
-    },
-
-    untrack(record, previous = null) {
-      const scope: PrSuggestionFillScope = {
-        sessionId: record.sessionId,
-        workspaceCwd: record.workspaceCwd,
-      };
-      if (sameFillRecord(readStoredLastFill(scope), record)) {
-        writeStoredLastFill(previous, scope);
-      }
-      if (sameFillRecord(lastFill, record)) {
-        lastFill = previous;
+    trackDetails(record, submittedText) {
+      // Bounded and separate from composer lastFill: handleSubmit consumes it
+      // at submit time and fires the commit only at daemon admission.
+      const key = detailsSubmitKey(record, submittedText);
+      detailsSubmits.delete(key);
+      detailsSubmits.set(key, record);
+      while (detailsSubmits.size > 32) {
+        const oldest = detailsSubmits.keys().next().value;
+        if (oldest === undefined) break;
+        detailsSubmits.delete(oldest);
       }
     },
 
@@ -495,6 +535,16 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
 
     prepareSubmit(submittedText, scope, draftText) {
       if (draftText === null) return undefined;
+      if (scope.sessionId !== undefined && scope.workspaceCwd !== undefined) {
+        const key = detailsSubmitKey(scope, submittedText);
+        const detailsRecord = detailsSubmits.get(key);
+        if (detailsRecord) {
+          detailsSubmits.delete(key);
+          return isDerivedFromPrSuggestionFill(submittedText, detailsRecord)
+            ? makeAdmissionCommit(detailsRecord)
+            : undefined;
+        }
+      }
       const record =
         lastFill && matchesPrFillScope(lastFill, scope)
           ? lastFill
@@ -503,46 +553,18 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       if (!isDerivedFromPrSuggestionFill(submittedText, record)) {
         return undefined;
       }
-      const target: PrSuggestionHandledTarget = {
-        owner: record.owner,
-        key: record.key,
-        kind: record.kind,
-        ...(record.sessionId !== undefined
-          ? { sessionId: record.sessionId }
-          : {}),
-        ...(record.workspaceCwd !== undefined
-          ? { workspaceCwd: record.workspaceCwd }
-          : {}),
-        ...(record.prUrl !== undefined ? { prUrl: record.prUrl } : {}),
-        ...(record.prHeadSha !== undefined
-          ? { prHeadSha: record.prHeadSha }
-          : {}),
+      const recordScope: PrSuggestionFillScope = {
+        sessionId: record.sessionId,
+        workspaceCwd: record.workspaceCwd,
       };
-      let committed = false;
-      return () => {
-        if (committed) return;
-        committed = true;
-        const recordScope: PrSuggestionFillScope = {
-          sessionId: record.sessionId,
-          workspaceCwd: record.workspaceCwd,
-        };
+      return makeAdmissionCommit(record, () => {
         if (sameFillRecord(readStoredLastFill(recordScope), record)) {
           writeStoredLastFill(null, recordScope);
         }
         if (sameFillRecord(lastFill, record)) {
           lastFill = null;
         }
-        if (handledListeners.size > 0) {
-          for (const listener of handledListeners) {
-            listener(target);
-          }
-          return;
-        }
-        pendingHandled.push(target);
-        if (pendingHandled.length > MAX_PENDING_HANDLED) {
-          pendingHandled = pendingHandled.slice(-MAX_PENDING_HANDLED);
-        }
-      };
+      });
     },
 
     subscribeHandled(listener) {

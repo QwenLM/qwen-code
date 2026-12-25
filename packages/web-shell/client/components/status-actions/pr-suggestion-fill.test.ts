@@ -619,14 +619,14 @@ describe('createPrSuggestionFillTracker', () => {
       kind: 'review',
       prompt: `Review changes for ${PR_URL}\nCheck tests before merging.`,
     };
-    tracker.track(recordA);
+    expect(tracker.fill(createFakeEditor('').editor, recordA)).toBe(true);
     const commitA = tracker.prepareSubmit(recordA.prompt, {
       sessionId: 's1',
       workspaceCwd: '/repo',
     });
     expect(commitA).toBeDefined();
-    // User tracks a newer action for the same PR before A is admitted.
-    tracker.track(recordB);
+    // User fills a newer action for the same PR before A is admitted.
+    expect(tracker.fill(createFakeEditor('').editor, recordB)).toBe(true);
     commitA!();
     expect(tracker.getLastFill()).toBe(recordB);
     expect(
