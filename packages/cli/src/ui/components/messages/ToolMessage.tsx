@@ -313,6 +313,19 @@ const useResultDisplayRenderer = (
       typeof resultDisplay === 'object' &&
       resultDisplay !== null &&
       'type' in resultDisplay &&
+      resultDisplay.type === 'swarm_result'
+    ) {
+      return 'summary' in resultDisplay &&
+        typeof resultDisplay.summary === 'string' &&
+        resultDisplay.summary.length > 0
+        ? { type: 'string', data: resultDisplay.summary }
+        : { type: 'none' };
+    }
+
+    if (
+      typeof resultDisplay === 'object' &&
+      resultDisplay !== null &&
+      'type' in resultDisplay &&
       resultDisplay.type === 'mcp_app' &&
       'fallbackText' in resultDisplay &&
       typeof resultDisplay.fallbackText === 'string'

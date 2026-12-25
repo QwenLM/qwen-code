@@ -100,12 +100,14 @@ import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js'
 import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import {
   type QueuedNotification,
+  coalesceNotificationInQueue,
   createVideoNotifier,
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
   pruneCancelledCronNotifications,
   restoreNotifications,
+  subscribeSwarmCoordinatorWakes,
 } from './use-llm-stream-notifications.js';
 import type {
   AgentLoopRound,
@@ -7837,6 +7839,10 @@ export const useLlmStream = (
       }
       const queue = notificationQueueRef.current;
       pruneCancelledCronNotifications(queue);
+      if (coalesceNotificationInQueue(queue, item)) {
+        setNotificationTrigger((n) => n + 1);
+        return;
+      }
       const admission = decideNotificationAdmission(queue, item, {
         max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
         isProtected: isProtectedNotification,
@@ -8129,6 +8135,11 @@ export const useLlmStream = (
       registry.setNotificationCallback(undefined);
     };
   }, [admitNotification, config]);
+
+  useEffect(
+    () => subscribeSwarmCoordinatorWakes(config, admitNotification),
+    [admitNotification, config],
+  );
 
   // When idle, batch-drain all contiguous same-type notifications from the
   // front of the queue into a single API call. This reduces token waste: N

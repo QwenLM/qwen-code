@@ -377,6 +377,9 @@ export function renderResultDisplay(display: unknown): string {
     if (o['type'] === 'team_result' || o['type'] === 'task_list') {
       return '';
     }
+    if (o['type'] === 'swarm_result') {
+      return typeof o['summary'] === 'string' ? o['summary'] : '';
+    }
     if (o['type'] === 'mcp_tool_progress') {
       const msg =
         typeof o['message'] === 'string'

@@ -9,6 +9,7 @@ import { useCallback, useRef, useState, type RefObject } from 'react';
 import { LoadingIndicator } from './LoadingIndicator.js';
 import { InputPrompt } from './InputPrompt.js';
 import { Footer } from './Footer.js';
+import { SwarmStatusLine } from './SwarmStatusLine.js';
 import { QueuedMessageDisplay } from './QueuedMessageDisplay.js';
 import { KeyboardShortcuts } from './KeyboardShortcuts.js';
 import { useUIState } from '../contexts/UIStateContext.js';
@@ -172,6 +173,12 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           voiceMicWarnedStatusRef={uiState.voiceMicWarnedStatusRef}
         />
       )}
+
+      {showInput &&
+        !uiState.isStatusLineDialogOpen &&
+        !isScreenReaderEnabled && (
+          <SwarmStatusLine maxWidth={uiState.terminalWidth} />
+        )}
 
       {/* Exclusive area: only one component visible at a time */}
       {/* Hide footer when a confirmation dialog (e.g. ask_user_question) is active */}
