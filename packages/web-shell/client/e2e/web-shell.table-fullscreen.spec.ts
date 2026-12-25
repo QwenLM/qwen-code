@@ -703,6 +703,86 @@ test.describe('enhanced table fullscreen', () => {
     ).toBeVisible();
   });
 
+  test('adds a chart point from a fullscreen shadow portal without sending', async ({
+    page,
+  }, testInfo) => {
+    test.skip(process.env.TABLE_FULLSCREEN_BUILT === '1', 'No test harnesses.');
+    const { daemon } = await openFixture(page, testInfo, {
+      shadow: true,
+      markdown:
+        '## Fullscreen table acceptance\n\n| Team | Units | Note |\n|---|---:|---|\n| East | 5 | first |\n| East | 0 | second |',
+    });
+    const editor = page
+      .locator('[data-web-shell-composer-editor] .cm-content')
+      .first();
+    await editor.focus();
+    await page.keyboard.insertText('Check this');
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const viewer = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await viewer.locator('[tabindex="0"][aria-description]').focus();
+    for (const key of [
+      'Enter',
+      'Shift+ArrowDown',
+      'Shift+ArrowRight',
+      'Shift+ArrowRight',
+    ])
+      await page.keyboard.press(key);
+    const launch = viewer.getByRole('button', { name: 'Chart', exact: true });
+    await launch.click();
+    const chart = page.getByRole('dialog', { name: 'Chart', exact: true });
+    expect(
+      await chart.evaluate((node) => node.getRootNode() instanceof ShadowRoot),
+    ).toBe(true);
+    await expect(chart.locator('[data-web-shell-analysis-open]')).toHaveCount(
+      0,
+    );
+    await chart.getByRole('region').focus();
+    await page.keyboard.press('Tab');
+    await expect(
+      chart.locator('[data-web-shell-chart-point="0"]'),
+    ).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const zero = chart.locator('[data-web-shell-chart-point="1"]');
+    await expect(zero).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(chart.getByRole('button', { name: 'Close' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(zero).toBeFocused();
+    await expect(chart.locator('details')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(zero).toHaveAttribute('aria-pressed', 'true');
+    const colors = () =>
+      zero.evaluate((el) => [
+        getComputedStyle(el).backgroundColor,
+        getComputedStyle(el).color,
+      ]);
+    await page.mouse.move(1, 1);
+    const selectedColors = await colors();
+    await zero.hover();
+    expect(await colors()).toEqual(selectedColors);
+    await chart.locator('summary').click();
+    await expect(chart.locator('dd')).toHaveText(['East', '0', 'second']);
+    await expect(page.locator('[data-web-shell-composer-tag]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(launch).toBeFocused();
+    await launch.click();
+    await chart.locator('svg [data-source-row="2"] circle').click();
+    await chart.getByRole('button', { name: 'Add point to draft' }).click();
+    await expect(
+      page.locator('[data-web-shell-table-chart-dialog]'),
+    ).toHaveCount(0);
+    await expect(viewer).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveText('Check this');
+    await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+      'A2, B2',
+    );
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+
   test('keeps narrow-screen controls and Shadow DOM portals usable', async ({
     page,
   }, testInfo) => {

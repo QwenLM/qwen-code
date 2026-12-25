@@ -91,6 +91,8 @@ interface UpdateRouteDeps {
   currentVersion?: string;
   runtimeToken?: string;
   restartForUpdate?: (launcher: string) => Promise<void>;
+  manualOnlyInstructions?: (latestVersion: string) => readonly string[];
+  isolated?: boolean;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
 }
 
@@ -182,6 +184,9 @@ function createUpdateController(deps: UpdateRouteDeps) {
   }> => {
     const selfUpdate = getServeHost().selfUpdate;
     if (!selfUpdate) return {};
+    if (deps.manualOnlyInstructions) {
+      return { instructions: [...deps.manualOnlyInstructions(latestVersion)] };
+    }
     const installation = await selfUpdate.getInstallationInfo(
       startupDirectory,
       false,
@@ -537,7 +542,9 @@ export function registerDaemonUpdateRoutes(
   app: Application,
   deps: UpdateRouteDeps,
 ): void {
-  const update = (processUpdate ??= createUpdateController(deps));
+  const update = deps.isolated
+    ? createUpdateController(deps)
+    : (processUpdate ??= createUpdateController(deps));
   app.locals['cleanupDaemonUpdate'] = update.cleanup;
   const canReconnect = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const reconnectableOnly: RequestHandler = (req, res, next) => {

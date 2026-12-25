@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -24,9 +31,19 @@ import {
 import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
 import { sessionFamilyEntries } from './session-family-time';
+import {
+  WorkingSessionsFold,
+  useWorkingSectionExpanded,
+} from './WorkingSessionsFold';
+import { partitionWorkingEntries } from './working-fold';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
+
+const EMPTY_FAMILY_CHILDREN: ReadonlyMap<
+  string,
+  readonly DaemonSessionSummary[]
+> = new Map();
 const PAGE_SIZE = 50;
 const LIVE_STATE_IDLE_POLL_INTERVAL_MS = 60_000;
 const NO_LIVE_STATE_WORKSPACES: readonly string[] = [];
@@ -552,6 +569,24 @@ interface RecentSessionsProps {
   onStandaloneSessionsChange?: (
     sessions: readonly DaemonSessionSummary[] | null,
   ) => void;
+  /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
+  foldWorking?: boolean;
+  /** Suspend folding while bulk selection is active so every row is selectable. */
+  selectionMode?: boolean;
+  isCurrentSession?: (
+    session: DaemonSessionSummary,
+    workspaceCwd?: string,
+  ) => boolean;
+  isSessionUnread?: (
+    session: DaemonSessionSummary,
+    workspaceCwd?: string,
+  ) => boolean;
+  isEditingSession?: (
+    session: DaemonSessionSummary,
+    workspaceCwd?: string,
+  ) => boolean;
+  /** True only when the active rename editor is hosted by this Recent list. */
+  editingRecent?: boolean;
 }
 
 export function RecentSessions({
@@ -575,16 +610,65 @@ export function RecentSessions({
   onStandaloneSessionsChange,
   onNewSession,
   newSessionDisabled,
+  foldWorking = false,
+  selectionMode = false,
+  isCurrentSession,
+  isSessionUnread,
+  isEditingSession,
+  editingRecent = false,
 }: RecentSessionsProps) {
   const { t } = useI18n();
   const daemonAvailable = useDaemonAvailability() === 'available';
   const [expanded, setExpanded] = useState(() =>
     readWorkspaceExpanded('recent-sessions'),
   );
+  const workingFold = useWorkingSectionExpanded('recent');
+  const [workingVisibleCount, setWorkingVisibleCount] = useState(
+    SIDEBAR_SESSION_PREVIEW_LIMIT,
+  );
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
   const [entries, setEntries] = useState<RecentSessionEntry[]>([]);
+  const [rawEntries, setRawEntries] = useState<RecentSessionEntry[]>([]);
+  const familyChildrenByKey = useMemo(() => {
+    if (!foldWorking || rawEntries.length === 0) {
+      return EMPTY_FAMILY_CHILDREN;
+    }
+    const entriesByKey = new Map<string, RecentSessionEntry>();
+    const parentIdByKey = new Map<string, string | undefined>();
+    for (const entry of rawEntries) {
+      const key = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+      entriesByKey.set(key, entry);
+      parentIdByKey.set(key, entry.session.parentSessionId);
+    }
+    const next = new Map<string, DaemonSessionSummary[]>();
+    for (const entry of rawEntries) {
+      const entryKey = JSON.stringify([
+        entry.workspaceCwd,
+        entry.session.sessionId,
+      ]);
+      let parentId = parentIdByKey.get(entryKey);
+      if (!parentId) continue;
+      const scope = entry.workspaceCwd;
+      const descendant =
+        scope === undefined || entry.session.workspaceCwd === scope
+          ? entry.session
+          : { ...entry.session, workspaceCwd: scope };
+      const seen = new Set<string>([entryKey]);
+      while (parentId) {
+        const parentKey = JSON.stringify([scope, parentId]);
+        const parentEntry = entriesByKey.get(parentKey);
+        if (!parentEntry || seen.has(parentKey)) break;
+        seen.add(parentKey);
+        const list = next.get(parentKey) ?? [];
+        list.push(descendant);
+        next.set(parentKey, list);
+        parentId = parentIdByKey.get(parentKey);
+      }
+    }
+    return next;
+  }, [foldWorking, rawEntries]);
   const [ambiguousScopes, setAmbiguousScopes] = useState<
     ReadonlyMap<string, ReadonlySet<string | undefined>>
   >(() => new Map());
@@ -626,6 +710,7 @@ export function RecentSessions({
   useEffect(() => {
     batchPageCacheRef.current.clear();
     setEntries([]);
+    setRawEntries([]);
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -921,6 +1006,7 @@ export function RecentSessions({
             workspaceCwd: entry.workspaceCwd ?? entry.session.workspaceCwd,
           })),
         );
+        setRawEntries(allEntries);
         setAmbiguousScopes(collectAmbiguousScopes(allEntries));
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
@@ -1041,14 +1127,63 @@ export function RecentSessions({
   const renderableRows = expanded
     ? scopedEntries
         .map((entry) => ({
+          entry,
           key: JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
           node: renderSession(entry, isAmbiguousEntry(entry)),
         }))
         .filter((row) => row.node !== null)
     : [];
-  const rows = renderableRows.slice(0, visibleCount);
+  const partitionedRows = partitionWorkingEntries(
+    renderableRows,
+    (row) =>
+      row.entry.workspaceCwd === undefined
+        ? row.entry.session
+        : { ...row.entry.session, workspaceCwd: row.entry.workspaceCwd },
+    {
+      enabled: foldWorking && !selectionMode,
+      getScope: (row) => row.entry.workspaceCwd,
+      getExtraFamilyMembers: (row) =>
+        familyChildrenByKey.get(
+          JSON.stringify([row.entry.workspaceCwd, row.entry.session.sessionId]),
+        ),
+      isCurrentSession: (session) =>
+        isCurrentSession
+          ? isCurrentSession(session, session.workspaceCwd)
+          : currentSessionId !== undefined &&
+            session.sessionId === currentSessionId,
+      isSessionUnread: isSessionUnread
+        ? (session) => isSessionUnread(session, session.workspaceCwd)
+        : undefined,
+      isEditingSession: isEditingSession
+        ? (session) => isEditingSession(session, session.workspaceCwd)
+        : undefined,
+    },
+  );
+  const activeRows = partitionedRows.active;
+  const workingRows = partitionedRows.working;
+  const editingRowIndex =
+    editingRecent && isEditingSession
+      ? activeRows.findIndex((row) => {
+          const entry = row.entry;
+          const session =
+            entry.workspaceCwd === undefined ||
+            entry.session.workspaceCwd === entry.workspaceCwd
+              ? entry.session
+              : { ...entry.session, workspaceCwd: entry.workspaceCwd };
+          return isEditingSession(session, session.workspaceCwd);
+        })
+      : -1;
+  const previewLimit =
+    editingRowIndex >= visibleCount ? editingRowIndex + 1 : visibleCount;
+  const rows = activeRows.slice(0, previewLimit);
   const showEmpty = expanded && !loading && !failed && entries.length === 0;
-  const visibleKeys = JSON.stringify(rows.map((row) => row.key));
+  const visibleWorkingRows = workingFold.expanded
+    ? workingRows.slice(0, workingVisibleCount)
+    : [];
+  const visibleKeys = JSON.stringify([
+    ...rows.map((row) => row.key),
+    ...visibleWorkingRows.map((row) => row.key),
+  ]);
   useEffect(() => {
     onVisibleRowsChange?.(visibleKeys);
   }, [onVisibleRowsChange, visibleKeys]);
@@ -1123,22 +1258,41 @@ export function RecentSessions({
           {rows.map((row) => (
             <Fragment key={row.key}>{row.node}</Fragment>
           ))}
-          {renderableRows.length > visibleCount && (
+          {activeRows.length > rows.length && (
             <button
               type="button"
               className={styles.showAllSessions}
               onClick={() =>
-                setVisibleCount((count) => count + SIDEBAR_SESSION_EXPAND_STEP)
+                setVisibleCount((count) =>
+                  Math.max(
+                    count + SIDEBAR_SESSION_EXPAND_STEP,
+                    rows.length + SIDEBAR_SESSION_EXPAND_STEP,
+                  ),
+                )
               }
             >
               {t('sidebar.showMoreSessions', {
                 count: Math.min(
                   SIDEBAR_SESSION_EXPAND_STEP,
-                  renderableRows.length - visibleCount,
+                  activeRows.length - rows.length,
                 ),
               })}
             </button>
           )}
+          <WorkingSessionsFold
+            scopeId="recent"
+            count={partitionedRows.workingRootCount}
+            itemCount={workingRows.length}
+            expanded={workingFold.expanded}
+            onToggle={workingFold.toggle}
+            visibleCount={workingVisibleCount}
+            onVisibleCountChange={setWorkingVisibleCount}
+            renderChildren={(limit) =>
+              workingRows
+                .slice(0, limit)
+                .map((row) => <Fragment key={row.key}>{row.node}</Fragment>)
+            }
+          />
         </SessionList>
       )}
     </section>

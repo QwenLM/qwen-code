@@ -266,6 +266,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/compress-cancel.test.ts',
       './cli/headless-managed-memory-write.test.ts',
       './cli/headless-unattended-write.test.ts',
+      './cli/headless-subagents-and-skills.test.ts',
       './cli/agent-loop-parity.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',
@@ -854,6 +855,32 @@ describe('no-AK integration CI wiring', () => {
       expect(job).not.toContain('secrets.OPENAI_BASE_URL');
       expect(job).not.toContain('secrets.OPENAI_MODEL');
     }
+  });
+
+  it('runs the ACP conformance cases once, in the no-AK gate', () => {
+    const packageJson = JSON.parse(
+      readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
+    );
+    const workflow = readFileSync(
+      path.join(ROOT, '.github/workflows/ci.yml'),
+      'utf8',
+    );
+    expect(packageJson.scripts['test:acp-conformance']).toBe(
+      'vitest run --config packages/acp-protocol/conformance/vitest.config.ts',
+    );
+    expect(workflow.split('npm run test:acp-conformance')).toHaveLength(2);
+    expect(
+      getWorkflowStep(
+        getWorkflowJob(workflow, 'integration_no_ak'),
+        'Run required no-AK integration gate',
+      ),
+    ).toContain(
+      `            npm run ${NO_AK_SCRIPT} -- --shard=\${{ matrix.shard }}/2
+            if [ "\${{ matrix.shard }}" = 2 ]; then
+              npm run test:acp-conformance
+            fi
+`,
+    );
   });
 
   it('pins PR checkouts to the event head even after the PR ref advances', () => {

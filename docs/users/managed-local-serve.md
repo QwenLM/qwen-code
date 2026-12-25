@@ -72,8 +72,9 @@ Java produces an installation/configuration error before downloading the JAR; Qw
 The bundled edition always uses its own Java and does not fall back to the
 machine's Java if its payload is damaged.
 
-The optional complete `qwen-code-managed-local-<platform>-<arch>.tar.gz` also
-works: extract it and run `./qwen-code/bin/qwen serve --managed --open`.
+The optional complete `qwen-code-managed-local-<target>.tar.gz` archive
+(native macOS/Linux) also works: extract it and run
+`./qwen-code/bin/qwen serve --managed --open`.
 
 The front-door daemon binds to `127.0.0.1:4170` by default. Use `--port 0` for
 an available port, or select a fixed port. Keep the terminal open; Ctrl+C shuts
@@ -234,6 +235,33 @@ approval for model actions is not terminal authorization.
 After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
+
+### Updating from Web Shell
+
+Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)
+local instances support Web Shell one-click updates (and manual check/prepare
+from the Daemon Status or Local Service Status dialog) on supported managed npm
+and standard standalone CLI installations:
+
+- Clicking **Update** in the Web Shell sidebar gracefully shuts down the front
+  door, managed channels, Hosted Harness, and Java control plane, releases the
+  data-directory lock, and replaces the launcher process in place via `execve`
+  (preserving the PID, bound port, bearer token, the opt-in `--save-token`
+  sidecar, and MySQL credentials while stripping one-shot flags such as
+  `--open` and `--reset-local-storage`).
+- When the new version starts, it resolves/downloads the matching server JAR via
+  `managed-runtime-manifest.json` (falling back to a compatible cached runtime
+  if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
+  migrations before Web Shell reloads automatically.
+- Colocated complete bundles (`qwen-code-managed-local-<target>.tar.gz`, native
+  macOS/Linux, with a bundled JRE in `managed-runtime/`), explicit
+  `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides, and installed runtimes that rely
+  on a bundled JRE still report update availability in Web Shell, but show
+  manual instructions instead of overwriting the installation automatically
+  (install Java 21 or preinstall the matching runtime before updating so the
+  service does not fail to start without a system Java 21).
+- External `--managed-web-config` gateways never expose local self-update
+  endpoints or controls.
 
 ### Background lifecycle with `qwen daemon`
 
@@ -563,8 +591,9 @@ dependencies. Runtime assets must exist for the exact CLI release before the
 first-use download succeeds. This PR's local validation does not publish those
 assets or bypass the production release environment.
 
-See the bilingual [design](../design/2026-10-20-managed-local-serve.md) and the
-[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md)
+See the bilingual [design](../design/2026-10-20-managed-local-serve.md), the
+[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md),
+and the [Web Shell one-click update design](../design/2026-12-22-managed-local-web-update.md)
 for ownership boundaries and validation criteria, and the
 [Java server reference](../../packages/managed-agent-server/README.md) for
 operator-oriented MySQL deployments.

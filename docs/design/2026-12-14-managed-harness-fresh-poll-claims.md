@@ -58,7 +58,7 @@ One dead waiter can do this to as many Sessions as the free slots its process la
 
 ### 4.1 Fresh polls claim
 
-Each waiter records when its poll arrived, on the Java instance's monotonic clock. A check of a waiter may commit new claims when it is the waiter's first check, or when it starts within `CLAIM_FRESH_MILLIS` (2 s) of the poll's arrival. Java starts the first check as soon as the poll arrives, so a live poller that brings demand with it claims exactly as today.
+Each waiter records when its poll arrived, on the Java instance's monotonic clock. A check of a waiter may commit new claims when it is the waiter's first check, or when it starts within `CLAIM_FRESH_NANOS` (2 s) of the poll's arrival. Java starts the first check as soon as the poll arrives, so a live poller that brings demand with it claims exactly as today.
 
 The first check may always claim, so a poll arriving while the worker threads are backed up still claims when its turn comes. Without that, every poll could age out before its first check and no claim would be made until the backlog cleared. The risk window for a dead claimer becomes the time from the poll's arrival to the end of its first check, or 2 s, whichever is longer.
 
