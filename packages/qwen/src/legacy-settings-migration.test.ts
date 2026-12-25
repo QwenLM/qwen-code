@@ -210,7 +210,7 @@ describe('applyLegacySettingsMigration', () => {
       },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+    expect(applyLegacySettingsMigration(settings, { mode: 'memory' })).toBe(
       true,
     );
 
@@ -260,7 +260,7 @@ describe('applyLegacySettingsMigration', () => {
       },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+    expect(applyLegacySettingsMigration(settings, { mode: 'memory' })).toBe(
       true,
     );
     expect(settings['security']).toEqual({ crossSessionInbound: 'refuse' });
@@ -316,7 +316,7 @@ describe('applyLegacySettingsMigration', () => {
       ui: { language: 'zh-CN' },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+    expect(applyLegacySettingsMigration(settings, { mode: 'memory' })).toBe(
       false,
     );
     expect(
@@ -386,7 +386,7 @@ describe('applyLegacySettingsMigration', () => {
       },
     };
 
-    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+    expect(applyLegacySettingsMigration(settings, { mode: 'memory' })).toBe(
       true,
     );
     expect(settings['language']).toBeUndefined();
@@ -414,7 +414,7 @@ describe('applyLegacySettingsMigration', () => {
       compactionModel: 'constructor:gpt-4o',
       agents: { builtin: { exploreModel: 'toString:gpt-4o' } },
     };
-    expect(applyLegacySettingsMigration(protoCase, { mode: 'persist' })).toBe(
+    expect(applyLegacySettingsMigration(protoCase, { mode: 'memory' })).toBe(
       true,
     );
     expect(
@@ -543,7 +543,9 @@ describe('OPENAI_* environment auth', () => {
 
   it('prefers settings model.name over OPENAI_MODEL, and OPENAI_MODEL over QWEN_MODEL', () => {
     const fromSettings = migrate({ model: { name: 'settings-model' } });
-    expect(fromSettings['model']).toEqual({ name: 'settings-model' });
+    expect(fromSettings['model']).toEqual({
+      name: 'openai/settings-model',
+    });
     expect(fromSettings['providers']).toMatchObject({
       openai: { model: 'settings-model' },
     });

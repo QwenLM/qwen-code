@@ -15,7 +15,9 @@ import {
   type LoadedSettingsFile,
   type LoadedSettingsHost,
   type ResolveSettingsOptions,
+  type SettingsFileMutation,
   type SettingsFileSource,
+  type SettingsMutationOptions,
   type SettingsSchema,
   type SettingsSchemaDefaults,
   type SettingsSchemaType,
@@ -29,10 +31,19 @@ import {
 import { PRIVATE_PARENT_CAPABILITY_ENV } from './acp/daemon-protocol.js';
 import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
 import {
+  isRecord,
+  type LegacyMigrationScope,
+  type SettingsRoot,
+} from './legacy-settings-keys.js';
+import {
   adaptLegacySettingsText,
   applyLegacySettingsMigration,
-  type LegacyMigrationScope,
+  stripJsonc,
 } from './legacy-settings-migration.js';
+import {
+  writeBackEdit,
+  writeBackMutation,
+} from './legacy-settings-writeback.js';
 import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
 
 // Shared per defaults object so every service reuses one compiled validator.
@@ -213,10 +224,10 @@ export interface QwenSettingsOptions {
 /**
  * Product settings service for Qwen Code Next:
  * - Usage statistics are opt-in (default false).
- * - User-level 0.28 settings.json is migrated additively in place on initialize
- *   (preserving comments and legacy keys, degrading to memory-only on read-only FS).
- * - All user and project settings source accessors adapt 0.28 keys in memory on
- *   read without dirtying tracked repository files.
+ * - Files keep the 0.28 keys. Every settings source accessor adapts them in
+ *   memory on read, and writes go back under them (legacy-settings-writeback).
+ * - Providers and model routing are still copied to the new keys in the user
+ *   settings.json on initialize (in memory only on a read-only FS).
  * - With `envAuth`, user settings without providers declare an `openai`
  *   provider from OPENAI_* variables in memory, as 0.28 authenticated.
  * - With `cliModel`, user settings declare that `-m` id on the current
@@ -326,6 +337,7 @@ export class QwenSettingsService extends SettingsService {
   // `qwen mcp list` keep working so the file can still be inspected.
   override resolve(options: ResolveSettingsOptions): LoadedSettings {
     const settings = super.resolve(options);
+    this.connectWriteBack(settings);
     if (!this.createFatalError) {
       // Resolved before the service had its rules: refreshSettingsRules()
       // re-resolves (and checks) through here and adopts that host, so guard
@@ -381,6 +393,75 @@ export class QwenSettingsService extends SettingsService {
     };
   }
 
+  /** The user file as it is on disk, for scopes that need its providers. */
+  private userSettingsFor(
+    scope: LegacyMigrationScope,
+  ): SettingsRoot | undefined {
+    if (scope === 'user') return undefined;
+    try {
+      const text = super.peekUserSettingsSource()?.read();
+      const settings: unknown = text && JSON.parse(stripJsonc(text));
+      return isRecord(settings) ? settings : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** What the kernel reads for the text of a settings file. */
+  private adaptText(
+    text: string | undefined,
+    scope: LegacyMigrationScope,
+    path: string,
+  ): string | undefined {
+    const { cliModel, envAuth, env } = this.options;
+    const userEnvAuth = scope === 'user' && envAuth;
+    const adapted = adaptLegacySettingsText(text, {
+      scope,
+      user: this.userSettingsFor(scope),
+      envAuth: userEnvAuth,
+      ...(userEnvAuth
+        ? { env: { ...readUserEnvFile(path), ...(env ?? process.env) } }
+        : {}),
+    });
+    return scope === 'user' && cliModel
+      ? addCliModelToSettingsText(adapted, cliModel)
+      : adapted;
+  }
+
+  /** Sends edits of the projection to the 0.28 keys and reads them back. */
+  private connectWriteBack(settings: LoadedSettings): void {
+    // The kernel builds this projection itself, so reach its internals.
+    const internals = settings as unknown as SettingsInternals;
+    const { host } = internals;
+    // After a write the kernel refreshes its values from the raw file.
+    const runtimeValues = host.runtimeValues.bind(host);
+    host.runtimeValues = (original, isProject) =>
+      runtimeValues(
+        JSON.parse(
+          this.adaptText(
+            JSON.stringify(original),
+            isProject ? 'project' : 'user',
+            settings.user.path,
+          )!,
+        ),
+        isProject,
+      );
+
+    const mutateScope = settings.mutateScope.bind(settings);
+    settings.mutateScope = (scope, mutation) => {
+      const layer = scope.toLowerCase() as LegacyMigrationScope;
+      const file =
+        layer === 'project' ? internals._projectFile : settings.forScope(scope);
+      // Without a file the edit only changes the values in memory.
+      return file.readOnly || !file.path
+        ? mutateScope(scope, mutation)
+        : mutateScope(
+            scope,
+            writeBackEdit(mutation, layer, this.userSettingsFor(layer)),
+          );
+    };
+  }
+
   private wrapSource<T extends SettingsFileSource>(
     source: T,
     scope: LegacyMigrationScope,
@@ -389,29 +470,22 @@ export class QwenSettingsService extends SettingsService {
     if (existing) {
       return existing as T;
     }
-    const { cliModel, envAuth } = this.options;
-    const read = (target: T): string | undefined => {
-      const userEnvAuth = scope === 'user' && envAuth;
-      const text = adaptLegacySettingsText(target.read(), {
-        scope,
-        envAuth: userEnvAuth,
-        ...(userEnvAuth
-          ? {
-              env: {
-                ...readUserEnvFile(target.path),
-                ...(this.options.env ?? process.env),
-              },
-            }
-          : {}),
-      });
-      return scope === 'user' && cliModel
-        ? addCliModelToSettingsText(text, cliModel)
-        : text;
-    };
+    const adaptText = this.adaptText.bind(this);
+    const userSettingsFor = this.userSettingsFor.bind(this);
     const proxy = new Proxy(source, {
       get(target, prop) {
         if (prop === 'read') {
-          return () => read(target);
+          return () => adaptText(target.read(), scope, target.path);
+        }
+        if (prop === 'mutate') {
+          return (
+            mutation: SettingsFileMutation,
+            options?: SettingsMutationOptions,
+          ) =>
+            target.mutate(
+              writeBackMutation(mutation, scope, userSettingsFor(scope)),
+              options,
+            );
         }
         const value = Reflect.get(target, prop, target);
         return typeof value === 'function' ? value.bind(target) : value;

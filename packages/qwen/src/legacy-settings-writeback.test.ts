@@ -1,0 +1,694 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  getCommentJsonProperty,
+  type LoadedSettings,
+  type SettingsService,
+} from '@qwen-code/resource';
+import { stripJsonc } from './legacy-settings-migration.js';
+import {
+  QwenSettingsService,
+  type QwenSettingsOptions,
+} from './settings-preparation.js';
+
+type Json = Record<string, unknown>;
+type Scope = 'user' | 'project' | 'local';
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A session on real files in a temporary directory. */
+function open(
+  files: Partial<Record<Scope, string | Json>>,
+  options: QwenSettingsOptions = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), 'qwen-settings-writeback-'));
+  roots.push(root);
+  const userDir = join(root, 'home', '.qwen');
+  const projectDir = join(root, 'repo');
+  mkdirSync(userDir, { recursive: true });
+  mkdirSync(join(projectDir, '.qwen'), { recursive: true });
+  const paths: Record<Scope, string> = {
+    user: join(userDir, 'settings.json'),
+    project: join(projectDir, '.qwen', 'settings.json'),
+    local: join(projectDir, '.qwen', 'settings.local.json'),
+  };
+  const write = (scope: Scope, content: string | Json) =>
+    writeFileSync(
+      paths[scope],
+      typeof content === 'string' ? content : JSON.stringify(content, null, 2),
+    );
+  for (const [scope, content] of Object.entries(files)) {
+    write(scope as Scope, content);
+  }
+  const start = () => {
+    const service = new QwenSettingsService(options);
+    service.configureDefaults(
+      {
+        schema: {},
+        validation: { safeParse: (data: unknown) => ({ success: true, data }) },
+      } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+      {
+        resolveTrust: () => true,
+        recomputeTrust: false,
+        createFatalError: (message: string) => new Error(message),
+      },
+    );
+    service.initialize({
+      userConfigDir: userDir,
+      projectConfigDirName: '.qwen',
+    });
+    return {
+      service,
+      settings: service.resolve({ projectPath: projectDir }),
+    };
+  };
+  const text = (scope: Scope = 'user') => readFileSync(paths[scope], 'utf8');
+  const disk = (scope: Scope = 'user'): Json =>
+    JSON.parse(stripJsonc(text(scope)));
+  return { ...start(), start, write, text, disk, paths };
+}
+
+const at = (value: unknown, path: string) =>
+  getCommentJsonProperty(value as Json, path);
+
+const inMemory = (settings: LoadedSettings, path: string, scope: Scope) =>
+  at(settings.forScope(scope).settings, path);
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+const URL_A = 'https://a.example/v1';
+const URL_B = 'https://b.example/v1';
+const providers = {
+  modelProviders: {
+    openai: [
+      { id: 'qwen-max', name: 'Qwen Max', baseUrl: URL_A, envKey: 'KEY_A' },
+      { id: 'openai/gpt-4o', baseUrl: URL_A, envKey: 'KEY_A' },
+      { id: 'qwen-max', baseUrl: URL_B, envKey: 'KEY_B' },
+    ],
+    anthropic: [{ id: 'claude', envKey: 'KEY_C' }],
+  },
+  security: { auth: { selectedType: 'openai' } },
+};
+
+interface Case {
+  next: string;
+  legacy: string;
+  /** Kernel value, and what 0.28 stores for it. */
+  value: unknown;
+  stored: unknown;
+  /** A later 0.28 edit, and what the kernel makes of it. */
+  edit: unknown;
+  edited: unknown;
+  userOnly?: boolean;
+}
+
+const cases: Case[] = [
+  {
+    next: 'general.defaultPermissionMode',
+    legacy: 'tools.approvalMode',
+    value: 'accept_edits',
+    stored: 'auto-edit',
+    edit: 'yolo',
+    edited: 'bypass_permissions',
+    userOnly: true,
+  },
+  {
+    next: 'allowedHttpHookUrls',
+    legacy: 'security.allowedHttpHookUrls',
+    value: ['https://one.example/*'],
+    stored: ['https://one.example/*'],
+    edit: ['https://two.example/*'],
+    edited: ['https://two.example/*'],
+    userOnly: true,
+  },
+  {
+    next: 'security.crossSessionInbound',
+    legacy: 'agents.crossSessionInbound',
+    value: 'hold',
+    stored: 'hold',
+    edit: 'refuse',
+    edited: 'refuse',
+    userOnly: true,
+  },
+  {
+    next: 'ui.language',
+    legacy: 'general.language',
+    value: 'zh-CN',
+    stored: 'zh',
+    edit: 'en',
+    edited: 'en',
+  },
+  {
+    next: 'language',
+    legacy: 'general.outputLanguage',
+    value: 'Chinese',
+    stored: 'Chinese',
+    edit: 'Japanese',
+    edited: 'Japanese',
+  },
+  {
+    next: 'outputStyle',
+    legacy: 'general.outputStyle',
+    value: 'Concise',
+    stored: 'Concise',
+    edit: 'Explanatory',
+    edited: 'Explanatory',
+  },
+  {
+    next: 'statusLine',
+    legacy: 'ui.statusLine',
+    value: { type: 'command', command: 'echo one' },
+    stored: { type: 'command', command: 'echo one' },
+    edit: { type: 'command', command: 'echo two', refreshInterval: 5 },
+    edited: { type: 'command', command: 'echo two' },
+  },
+  {
+    next: 'agents.overrides.Explore.modelConfig',
+    legacy: 'agents.builtin.exploreModel',
+    value: { model: 'anthropic/claude' },
+    stored: 'anthropic:claude',
+    edit: 'inherit',
+    edited: { model: 'inherit' },
+  },
+  {
+    next: 'context.loadMemoryFromIncludeDirectories',
+    legacy: 'context.loadFromIncludeDirectories',
+    value: true,
+    stored: true,
+    edit: false,
+    edited: false,
+  },
+  {
+    next: 'context.fileFiltering.respectBrandIgnore',
+    legacy: 'context.fileFiltering.respectQwenIgnore',
+    value: false,
+    stored: false,
+    edit: true,
+    edited: true,
+  },
+];
+
+const inScopes = cases.flatMap((entry) =>
+  (['user', 'project', 'local'] as const).map((scope) => ({ ...entry, scope })),
+);
+
+describe('write-back of moved settings', () => {
+  it.each(inScopes)(
+    'round trips $next in the $scope file',
+    ({ scope, next, legacy, value, stored, edit, edited, userOnly }) => {
+      const session = open({ user: providers });
+      const { settings } = session;
+      // The 0.28 key does not migrate from these files, so it is not used.
+      const newKeyOnly = userOnly && scope !== 'user';
+
+      expect(settings.setValue(scope, next, value)).toBe(true);
+      expect(at(session.disk(scope), legacy)).toEqual(
+        newKeyOnly ? undefined : stored,
+      );
+      expect(at(session.disk(scope), next)).toEqual(
+        newKeyOnly ? value : undefined,
+      );
+      expect(inMemory(settings, next, scope)).toEqual(value);
+      expect(inMemory(session.start().settings, next, scope)).toEqual(value);
+
+      if (newKeyOnly) return;
+      const outside = structuredClone(session.disk(scope));
+      const keys = legacy.split('.');
+      const last = keys.pop()!;
+      (at(outside, keys.join('.')) as Json)[last] = edit;
+      session.write(scope, outside);
+      settings.reload();
+      expect(inMemory(settings, next, scope)).toEqual(edited);
+
+      expect(settings.setValue(scope, next, undefined)).toBe(true);
+      expect(at(session.disk(scope), legacy)).toBeUndefined();
+      expect(at(session.disk(scope), next)).toBeUndefined();
+      expect(inMemory(settings, next, scope)).toBeUndefined();
+    },
+  );
+
+  it('keeps comments, unknown keys and the rest of the file', () => {
+    const original = `{
+  // before tools
+  "tools": {
+    "approvalMode": "plan", // the mode
+    "custom": [1, 2]
+  },
+  "serve": { "maxSessions": 4 } // unknown to the kernel
+}`;
+    const session = open({ user: original });
+    expect(session.text()).toBe(original);
+
+    session.settings.setValue(
+      'user',
+      'general.defaultPermissionMode',
+      'bypass_permissions',
+    );
+    expect(session.text()).toContain('// before tools');
+    expect(session.text()).toContain('// the mode');
+    expect(session.text()).toContain('// unknown to the kernel');
+    expect(session.disk()).toEqual({
+      tools: { approvalMode: 'yolo', custom: [1, 2] },
+      serve: { maxSessions: 4 },
+    });
+  });
+
+  it('leaves the file alone when nothing changes', () => {
+    const original = '{"tools":{"approvalMode":"yolo"},"general":{}}';
+    const session = open({ user: original });
+    session.settings.setValue(
+      'user',
+      'general.defaultPermissionMode',
+      'bypass_permissions',
+    );
+    expect(session.text()).toBe(original);
+  });
+
+  it('keeps a value 0.28 cannot express under the new key until it can', () => {
+    const session = open({ user: { tools: { approvalMode: 'yolo' } } });
+    const { settings } = session;
+    const path = 'general.defaultPermissionMode';
+
+    settings.setValue('user', path, 'dont_ask');
+    expect(session.disk()).toEqual({
+      tools: { approvalMode: 'yolo' },
+      general: { defaultPermissionMode: 'dont_ask' },
+    });
+    expect(inMemory(session.start().settings, path, 'user')).toBe('dont_ask');
+
+    settings.setValue('user', path, 'auto');
+    expect(at(session.disk(), 'tools.approvalMode')).toBe('auto');
+    expect(at(session.disk(), path)).toBeUndefined();
+  });
+
+  it('never turns "block every hook URL" into 0.28\'s "allow every one"', () => {
+    const session = open({
+      user: { security: { allowedHttpHookUrls: ['https://one.example/*'] } },
+    });
+    session.settings.setValue('user', 'allowedHttpHookUrls', []);
+    expect(session.disk()).toEqual({
+      security: { allowedHttpHookUrls: ['https://one.example/*'] },
+      allowedHttpHookUrls: [],
+    });
+    expect(inMemory(session.settings, 'allowedHttpHookUrls', 'user')).toEqual(
+      [],
+    );
+  });
+
+  it('changes only the command of a 0.28 status line', () => {
+    const session = open({
+      user: {
+        ui: {
+          statusLine: { type: 'command', command: 'a', refreshInterval: 3 },
+        },
+      },
+    });
+    session.settings.setValue('user', 'statusLine', {
+      type: 'command',
+      command: 'b',
+    });
+    expect(session.disk()).toEqual({
+      ui: { statusLine: { type: 'command', command: 'b', refreshInterval: 3 } },
+    });
+  });
+
+  it('does not delete a 0.28 value the kernel never showed', () => {
+    const user = {
+      general: { language: 'ja', outputLanguage: 'auto' },
+      ui: { statusLine: { type: 'preset', items: ['model'] } },
+    };
+    const session = open({ user });
+    for (const key of ['ui.language', 'language', 'statusLine']) {
+      session.settings.setValue('user', key, undefined);
+    }
+    expect(session.disk()).toEqual(user);
+  });
+
+  it('turns cross-session messaging on with a policy and off its switch on reset', () => {
+    const session = open({
+      user: { agents: { crossSessionMessaging: false } },
+    });
+    const { settings } = session;
+    const path = 'security.crossSessionInbound';
+    expect(inMemory(settings, path, 'user')).toBe('refuse');
+
+    settings.setValue('user', path, 'hold');
+    expect(session.disk()).toEqual({
+      agents: { crossSessionMessaging: true, crossSessionInbound: 'hold' },
+    });
+
+    session.write('user', { agents: { crossSessionMessaging: false } });
+    settings.reload();
+    settings.setValue('user', path, undefined);
+    expect(session.disk()).toEqual({ agents: {} });
+    expect(inMemory(settings, path, 'user')).toBeUndefined();
+  });
+
+  it('maps the Explore model only while it is the only field', () => {
+    const session = open({ user: providers });
+    const { settings } = session;
+    const path = ['agents', 'overrides', 'Explore', 'modelConfig'];
+
+    settings.setValue('user', [...path, 'model'], 'openai/qwen-max');
+    expect(at(session.disk(), 'agents')).toEqual({
+      builtin: { exploreModel: 'openai:qwen-max' },
+    });
+
+    settings.setValue('user', [...path, 'temperature'], 1);
+    expect(at(session.disk(), 'agents')).toEqual({
+      builtin: { exploreModel: 'openai:qwen-max' },
+      overrides: {
+        Explore: { modelConfig: { model: 'openai/qwen-max', temperature: 1 } },
+      },
+    });
+
+    settings.setValue('user', path.slice(0, 3), undefined);
+    expect(at(session.disk(), path.join('.'))).toBeUndefined();
+    expect(at(session.disk(), 'agents.builtin.exploreModel')).toBeUndefined();
+  });
+
+  describe('files that have both keys', () => {
+    const both = (mode: string) => ({
+      tools: { approvalMode: 'yolo' },
+      general: { defaultPermissionMode: mode, outputStyle: 'Concise' },
+    });
+    const path = 'general.defaultPermissionMode';
+
+    it('drops a repeated new key at startup', () => {
+      const session = open({ user: both('bypass_permissions') });
+      expect(at(session.disk(), path)).toBeUndefined();
+
+      session.write('user', { tools: { approvalMode: 'plan' } });
+      session.settings.reload();
+      expect(inMemory(session.settings, path, 'user')).toBe('plan');
+    });
+
+    it('drops a repeated new key at the next write', () => {
+      const session = open({ user: {} });
+      session.write('user', both('bypass_permissions'));
+      session.settings.setValue('user', 'serve.maxSessions', 2);
+      expect(at(session.disk(), path)).toBeUndefined();
+      expect(at(session.disk(), 'tools.approvalMode')).toBe('yolo');
+    });
+
+    it('keeps a different new key until it is written', () => {
+      const session = open({ user: both('plan') });
+      session.settings.setValue('user', 'serve.maxSessions', 2);
+      expect(session.disk()).toEqual({
+        ...both('plan'),
+        serve: { maxSessions: 2 },
+      });
+
+      session.settings.setValue('user', path, 'plan');
+      expect(at(session.disk(), 'tools.approvalMode')).toBe('plan');
+      expect(at(session.disk(), path)).toBeUndefined();
+    });
+  });
+
+  it('moves a lone new key to the 0.28 key at the next write', () => {
+    const session = open({ project: { outputStyle: 'Concise' } });
+    session.settings.setValue('project', 'serve.maxSessions', 2);
+    expect(session.disk('project')).toEqual({
+      general: { outputStyle: 'Concise' },
+      serve: { maxSessions: 2 },
+    });
+  });
+
+  it('changes only the values in memory without a file to write', () => {
+    const session = open({ user: { tools: { approvalMode: 'yolo' } } });
+    const { settings } = session;
+    Object.assign(settings.user, { readOnly: true });
+    const before = session.text();
+    settings.setValue('user', 'general.defaultPermissionMode', 'plan');
+    expect(session.text()).toBe(before);
+    expect(inMemory(settings, 'general.defaultPermissionMode', 'user')).toBe(
+      'plan',
+    );
+  });
+});
+
+describe('write-back of model.name', () => {
+  // As mainModelAnchor persists a choice.
+  const select = (service: QwenSettingsService, name: string) =>
+    service.peekUserSettingsSource()!.mutate((latest) => {
+      const block = (latest['model'] ??= {}) as Json;
+      if (block['name'] === name) return false;
+      block['name'] = name;
+      return true;
+    });
+  const selected = (service: QwenSettingsService) =>
+    at(JSON.parse(service.peekUserSettingsSource()!.read()!), 'model.name');
+
+  it.each([
+    ['openai/qwen-max', { name: 'qwen-max', baseUrl: URL_A }, 'openai'],
+    ['openai-2/qwen-max', { name: 'qwen-max', baseUrl: URL_B }, 'openai'],
+    [
+      'openai/openai/gpt-4o',
+      { name: 'openai/gpt-4o', baseUrl: URL_A },
+      'openai',
+    ],
+    ['anthropic/claude', { name: 'claude', baseUrl: '' }, 'anthropic'],
+  ])('stores %s as 0.28 does and restores it', (key, model, authType) => {
+    const session = open({ user: providers });
+    select(session.service, key);
+    expect(session.disk()['model']).toEqual(model);
+    expect(at(session.disk(), 'security.auth.selectedType')).toBe(authType);
+    expect(selected(session.service)).toBe(key);
+    expect(selected(session.start().service)).toBe(key);
+
+    const viaScope = open({ user: providers });
+    viaScope.settings.setValue('user', 'model.name', key);
+    expect(viaScope.disk()['model']).toEqual(model);
+    expect(inMemory(viaScope.settings, 'model.name', 'user')).toBe(key);
+  });
+
+  it('follows a 0.28 choice, including a bare id with a display name', () => {
+    const session = open({
+      user: { ...providers, model: { name: 'qwen-max', baseUrl: URL_B } },
+    });
+    expect(selected(session.service)).toBe('openai-2/qwen-max');
+    session.write('user', { ...session.disk(), model: { name: 'qwen-max' } });
+    session.service.invalidateAll();
+    expect(selected(session.service)).toBe('openai/qwen-max');
+  });
+
+  it('keeps the kernel name of a model 0.28 has no entry for', () => {
+    const user = {
+      ...providers,
+      providers: { mine: { baseUrl: 'https://m.example', model: 'm' } },
+      model: { name: 'qwen-max', baseUrl: URL_A },
+    };
+    const session = open({ user });
+    select(session.service, 'mine/m');
+    expect(session.disk()['model']).toEqual({ name: 'mine/m' });
+    expect(at(session.disk(), 'security.auth.selectedType')).toBe('openai');
+    expect(selected(session.service)).toBe('mine/m');
+  });
+
+  it('leaves an account model of 0.28 alone', () => {
+    const user = {
+      ...providers,
+      security: { auth: { selectedType: 'qwen-subscription' } },
+      model: { name: 'qwen-max', baseUrl: '' },
+    };
+    const session = open({ user });
+    expect(selected(session.service)).toBe('qwen-max');
+    session.settings.setValue('user', 'serve.maxSessions', 1);
+    expect(session.disk()['model']).toEqual(user.model);
+  });
+
+  it('uses the user providers for a project file', () => {
+    const session = open({
+      user: providers,
+      project: { model: { name: 'qwen-max', baseUrl: URL_B } },
+    });
+    const { settings } = session;
+    expect(inMemory(settings, 'model.name', 'project')).toBe(
+      'openai-2/qwen-max',
+    );
+    settings.setValue('project', 'model.name', 'openai/qwen-max');
+    expect(session.disk('project')).toEqual({
+      model: { name: 'qwen-max', baseUrl: URL_A },
+    });
+  });
+
+  it('deletes the paired endpoint with the name', () => {
+    const session = open({
+      user: { ...providers, model: { name: 'qwen-max', baseUrl: URL_A } },
+    });
+    session.settings.setValue('user', 'model.name', undefined);
+    expect(session.disk()['model']).toEqual({});
+  });
+
+  it('writes nothing for a choice that is already stored', () => {
+    const session = open({
+      user: { ...providers, model: { name: 'qwen-max', baseUrl: URL_A } },
+    });
+    const before = session.text();
+    select(session.service, 'openai/qwen-max');
+    expect(session.text()).toBe(before);
+  });
+});
+
+describe('write-back of model.preferences', () => {
+  const legacyKey = `openai/qwen-max#${sha(URL_A)}`;
+  const save = (service: QwenSettingsService, key: string, entry: Json) =>
+    service.peekUserSettingsSource()!.mutate((latest) => {
+      const model = (latest['model'] ??= {}) as Json;
+      const preferences = (model['preferences'] ??= {}) as Json;
+      preferences[key] = entry;
+      return true;
+    });
+  const loaded = (service: QwenSettingsService) =>
+    at(
+      JSON.parse(service.peekUserSettingsSource()!.read()!),
+      'model.preferences',
+    );
+  const withPreferences = (preferences: Json) => ({
+    ...providers,
+    model: { preferences },
+  });
+
+  it('converts keys and reasoning both ways', () => {
+    const session = open({ user: providers });
+    const thinking = { type: 'adaptive' };
+    save(session.service, 'openai/qwen-max', {
+      reasoning: { effort: 'high', thinking },
+      contextWindow: 1000,
+      maxTokens: 50,
+    });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [legacyKey]: {
+        reasoning: { effort: 'high', enabled: true, thinking },
+        contextWindow: 1000,
+        maxTokens: 50,
+      },
+    });
+    expect(loaded(session.service)).toMatchObject({
+      'openai/qwen-max': { reasoning: { effort: 'high', thinking } },
+    });
+
+    save(session.service, 'openai/qwen-max', {
+      reasoning: { thinking: { type: 'disabled' } },
+    });
+    // 0.28 keeps the effort it would use once reasoning is on again.
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [legacyKey]: { reasoning: { enabled: false, effort: 'high' } },
+    });
+    expect(loaded(session.service)).toEqual({
+      'openai/qwen-max': { reasoning: { enabled: false } },
+    });
+  });
+
+  it('lets a later 0.28 switch win over a stale thinking mode', () => {
+    const session = open({
+      user: withPreferences({
+        [legacyKey]: {
+          reasoning: { enabled: false, thinking: { type: 'adaptive' } },
+        },
+      }),
+    });
+    expect(loaded(session.service)).toEqual({
+      'openai/qwen-max': { reasoning: { enabled: false } },
+    });
+  });
+
+  it('keeps entries it cannot match and fields it does not know', () => {
+    const session = open({
+      user: withPreferences({
+        [`openai/gone#${sha(URL_A)}`]: { contextWindow: 5 },
+        [legacyKey]: { contextWindow: 5, future: true },
+      }),
+    });
+    save(session.service, 'mine/m', { contextWindow: 6 });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [`openai/gone#${sha(URL_A)}`]: { contextWindow: 5 },
+      [legacyKey]: { contextWindow: 5, future: true },
+      'mine/m': { contextWindow: 6 },
+    });
+  });
+
+  it('merges a kernel entry into the 0.28 one when it is written', () => {
+    const session = open({
+      user: withPreferences({
+        [legacyKey]: { contextWindow: 5 },
+        'openai/qwen-max': { contextWindow: 7 },
+      }),
+    });
+    expect(loaded(session.service)).toEqual({
+      'openai/qwen-max': { contextWindow: 7 },
+    });
+    save(session.service, 'openai/qwen-max', { contextWindow: 8 });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [legacyKey]: { contextWindow: 8 },
+    });
+  });
+
+  it('deletes the 0.28 entry with the kernel one', () => {
+    const session = open({
+      user: withPreferences({ [legacyKey]: { contextWindow: 5 } }),
+    });
+    session.settings.setValue(
+      'user',
+      ['model', 'preferences', 'openai/qwen-max'],
+      undefined,
+    );
+    expect(at(session.disk(), 'model.preferences')).toEqual({});
+  });
+});
+
+describe('values that exist only in memory', () => {
+  it('never reach the disk', () => {
+    const env = { KEY_A: 'sk-secret', OPENAI_API_KEY: 'sk-env' };
+    const session = open(
+      { user: { ...providers, general: { outputStyle: '${STYLE}' } } },
+      { cliModel: 'undeclared', envAuth: true, env },
+    );
+    session.service.peekUserSettingsSource()!.mutate((latest) => {
+      (latest as Json)['model'] = { name: 'openai/qwen-max' };
+      return true;
+    });
+    session.settings.setValue('user', 'ui.language', 'en');
+    expect(session.text()).not.toMatch(/sk-|undeclared/);
+    expect(session.text()).toContain('${KEY_A}');
+    expect(at(session.disk(), 'general.outputStyle')).toBe('${STYLE}');
+  });
+
+  it('do not create a settings file for environment auth', () => {
+    const session = open(
+      {},
+      {
+        envAuth: true,
+        env: {
+          OPENAI_API_KEY: 'sk-env',
+          OPENAI_BASE_URL: URL_A,
+          OPENAI_MODEL: 'env-model',
+        },
+      },
+    );
+    expect(existsSync(session.paths.user)).toBe(false);
+    session.settings.setValue('user', 'ui.language', 'en');
+    expect(session.disk()).toEqual({ general: { language: 'en' } });
+  });
+});
