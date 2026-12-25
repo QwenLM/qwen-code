@@ -166,7 +166,7 @@ describe('createInboxManageAgent - fourth review regressions', () => {
     expect(h2.state.settings.policies[0]?.name).toBe('Renamed archive rule');
   });
 
-  it('supersedes pending create_session proposals when sessions forbid creating', async () => {
+  it('rejects pending create_session proposals when sessions forbid creating', async () => {
     const h = createApplyHarness();
     h.episodeStore.clear('ws-a');
     h.state.settings.policies = [];
@@ -208,8 +208,8 @@ describe('createInboxManageAgent - fourth review regressions', () => {
         settingsRevision: h.state.revision,
         expectedReplayId: proposal!.replaySummary.id,
       }),
-    ).toThrowError(expect.objectContaining({ status: 409 }));
-    expect(h.proposalService.get(proposal!.id).status).toBe('superseded');
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(h.proposalService.get(proposal!.id).status).toBe('pending');
     expect(h.state.settings.policies).toEqual([]);
   });
 

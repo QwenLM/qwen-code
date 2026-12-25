@@ -300,28 +300,29 @@ function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
     );
   if (playbook === 'summarize_sub_session')
     return scope.eventKind === 'sub_session_completed';
-  if (playbook === 'post_merge_worktree_cleanup')
-    return scope.eventKind === 'pr_merged_cleanup';
   if (scope.eventKind !== 'pr_attention') return false;
   switch (playbook) {
     case 'investigate_pr_ci':
       return (
         scope.refreshSignals.length === 1 &&
-        scope.refreshSignals.includes('failingCi')
+        scope.refreshSignals[0] === 'failingCi'
       );
     case 'address_pr_review':
       return (
         scope.refreshSignals.length === 1 &&
-        (scope.refreshSignals.includes('changesRequested') ||
-          scope.refreshSignals.includes('unresolvedThreads'))
+        (scope.refreshSignals[0] === 'changesRequested' ||
+          scope.refreshSignals[0] === 'unresolvedThreads')
       );
     case 'resolve_pr_conflict':
       return (
         scope.refreshSignals.length === 1 &&
-        scope.refreshSignals.includes('conflict')
+        scope.refreshSignals[0] === 'conflict'
       );
     case 'maintain_pr':
-      return refreshActionable(scope);
+      return (
+        scope.refreshSignals.length > 0 &&
+        scope.refreshSignals.every((signal) => ACTIONABLE_SIGNALS.has(signal))
+      );
     default:
       return false;
   }
@@ -363,6 +364,42 @@ function scopeActionApplicable(
     case 'dispatch_playbook':
       return (
         (scope.eventKind !== 'pr_attention' || refreshActionable(scope)) &&
+        [...access.playbooks].some((playbook) =>
+          playbookAppliesToScope(playbook, scope),
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+function scopeActionStaticallyApplicable(
+  action: string,
+  access: EffectiveAccess,
+  scope: PolicyScope,
+): boolean {
+  if (ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind)) return false;
+  switch (action) {
+    case 'defer':
+    case 'escalate_human':
+      return true;
+    case 'dismiss_event':
+      return (
+        scope.eventKind === 'turn_completed' ||
+        scope.eventKind === 'sub_session_completed'
+      );
+    case 'archive_session':
+      return (
+        scope.eventKind === 'pr_merged_cleanup' ||
+        scope.eventKind === 'turn_completed' ||
+        scope.eventKind === 'sub_session_completed' ||
+        scope.eventKind === 'pr_attention'
+      );
+    case 'create_session':
+      return refreshActionable(scope);
+    case 'dispatch_playbook':
+      return (
+        refreshActionable(scope) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
@@ -537,16 +574,24 @@ export function candidatePolicyActionsAreEffective(
   );
   const retainedCompleteCase =
     effectiveTarget?.allowedActions.includes('complete_case') ?? false;
+  const requireRuntimeApplicability =
+    kind === 'tighten_policy' || options?.requireMatchedEpisode === false;
   const actionUsable = (
     action: string,
     access: EffectiveAccess,
     scope: PolicyScope,
     includeCompleteCase: boolean,
-  ) =>
-    scopeActionApplicable(action, access, scope, settings) ||
-    (action === 'complete_case' &&
-      includeCompleteCase &&
-      scopeActionRuntimeApplicable(action, access, scope, settings));
+  ) => {
+    const usableStatus = requireRuntimeApplicability
+      ? scopeActionApplicable(action, access, scope, settings)
+      : scopeActionStaticallyApplicable(action, access, scope);
+    return (
+      usableStatus ||
+      (action === 'complete_case' &&
+        includeCompleteCase &&
+        scopeActionRuntimeApplicable(action, access, scope, settings))
+    );
+  };
   const usable = (
     item: EffectiveAccess,
     scope: PolicyScope,
