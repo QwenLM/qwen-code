@@ -93,32 +93,63 @@ it.each(['not-found', 'empty'])(
   TIMEOUT_MS,
 );
 
+const HANDSHAKE = 'scenario: answers the handshake';
+const LAST_PROMPT =
+  'child -> daemon notification qwen/notify/session/last-user-prompt';
+
+/** The titles without the note that the child lists the method. */
+const plain = (names: string[]) =>
+  names.map((title) => title.replace(/ \(unsupported: .*\)$/, ''));
+
 it(
-  'passes a case the child lists as unsupported when it answers -32601 or sends nothing',
+  'passes what the child lists as unsupported and does not have',
   async () => {
-    const { methods } = await runCases({
+    const { scenarios, methods } = await runCases({
       BAD_CHILD_ANSWER: 'not-found',
-      BAD_CHILD_ADMITS: '1',
+      BAD_CHILD_ADMITS: 'everything',
+      BAD_CHILD_DECLINES: '1',
+      // The name in the other kind of message is not what the case is about.
+      BAD_CHILD_LAST_PROMPT: 'request',
     });
-    expect(titles(methods, 'failed')).toEqual([]);
+    expect(titles([...scenarios, ...methods], 'failed')).toEqual([]);
   },
   TIMEOUT_MS,
 );
 
 it(
-  'fails a request listed as unsupported when the child answers it',
+  'fails what the child lists as unsupported and has',
   async () => {
-    const { methods } = await runCases({
+    const { scenarios, methods } = await runCases({
       BAD_CHILD_ANSWER: 'empty',
-      BAD_CHILD_ADMITS: '1',
+      BAD_CHILD_ADMITS: 'everything',
+      BAD_CHILD_LAST_PROMPT: 'valid',
     });
-    const requests = methods.filter(({ title }) =>
+    const requests = plain(methods.map(({ title }) => title)).filter((title) =>
       title.startsWith('daemon -> child'),
     );
     expect(requests.length).toBeGreaterThan(0);
-    expect(titles(methods, 'failed')).toEqual(
-      requests.map(({ title }) => title),
-    );
+    expect(plain(titles([...scenarios, ...methods], 'failed'))).toEqual([
+      HANDSHAKE,
+      ...requests,
+      LAST_PROMPT,
+    ]);
+  },
+  TIMEOUT_MS,
+);
+
+it(
+  'fails a capability the child lacks and does not list, and a listed notification it sends wrongly',
+  async () => {
+    const { scenarios, methods } = await runCases({
+      BAD_CHILD_ANSWER: 'not-found',
+      BAD_CHILD_ADMITS: 'methods',
+      BAD_CHILD_DECLINES: '1',
+      BAD_CHILD_LAST_PROMPT: 'other-session',
+    });
+    expect(plain(titles([...scenarios, ...methods], 'failed'))).toEqual([
+      HANDSHAKE,
+      LAST_PROMPT,
+    ]);
   },
   TIMEOUT_MS,
 );
