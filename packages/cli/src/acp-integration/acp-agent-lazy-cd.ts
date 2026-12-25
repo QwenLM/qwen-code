@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { promises as fs } from 'node:fs';
+import type { Stats } from 'node:fs';
 import * as path from 'node:path';
 import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
@@ -37,4 +39,27 @@ export async function materializeLazyCdTarget(
   if (!(await hasDeferredLazyPath(lazyRoot, targetPath))) return false;
   await materializeLazyWorktree(lazyRoot);
   return true;
+}
+
+export async function statSessionCdTarget(
+  targetPath: string,
+  currentDir: string,
+  allowedRoots: unknown,
+  allowMaterialize: boolean,
+): Promise<Stats | undefined> {
+  try {
+    return await fs.stat(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !allowMaterialize)
+      return undefined;
+    try {
+      if (
+        !(await materializeLazyCdTarget(currentDir, targetPath, allowedRoots))
+      )
+        return undefined;
+      return await fs.stat(targetPath);
+    } catch {
+      return undefined;
+    }
+  }
 }

@@ -285,7 +285,11 @@ import {
   CLIENT_GENERATION_CANCEL_REASON,
   runCancellableGeneration,
 } from './generation-cancel.js';
-import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
+import {
+  applyRequiresCheckout,
+  type QwenHookConfig,
+  type QwenHookDefinition,
+} from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -303,7 +307,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
-import { materializeLazyCdTarget } from './acp-agent-lazy-cd.js';
+import { statSessionCdTarget } from './acp-agent-lazy-cd.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -2710,17 +2714,7 @@ function normalizeHookConfig(
     );
   }
   const config: QwenHookConfig = { type };
-  const requiresCheckout = input['requiresCheckout'];
-  if (requiresCheckout !== undefined) {
-    if (type === 'command' && typeof requiresCheckout === 'boolean') {
-      config.requiresCheckout = requiresCheckout;
-    } else if (configured === undefined) {
-      throw RequestError.invalidParams(
-        undefined,
-        'requiresCheckout must be a boolean on a command hook',
-      );
-    }
-  }
+  applyRequiresCheckout(config, input, type, configured);
   if (type === 'command') {
     const command = input['command'];
     const args = input['args'];
@@ -13768,45 +13762,24 @@ class QwenAgent implements Agent {
         }
 
         // Verify directory exists
-        let stats;
-        try {
-          stats = await fs.stat(targetPath);
-        } catch (error) {
-          if (
-            (error as NodeJS.ErrnoException).code === 'ENOENT' &&
-            conversationDirectoryExpectation === undefined &&
+        const stats = await statSessionCdTarget(
+          targetPath,
+          config.getTargetDir(),
+          allowedRoots,
+          conversationDirectoryExpectation === undefined &&
             managedRelocation !== 'live-conversation' &&
             (!config.getFolderTrust() ||
               loadTrustedFolders().isPathTrusted(path.resolve(targetPath)) ===
-                true)
-          ) {
-            try {
-              if (
-                await materializeLazyCdTarget(
-                  config.getTargetDir(),
-                  targetPath,
-                  allowedRoots,
-                )
-              ) {
-                stats = await fs.stat(targetPath).catch(() => undefined);
-              }
-            } catch {
-              stats = undefined;
-            }
+                true),
+        );
+        if (!stats) {
+          if (conversationDirectoryExpectation !== undefined) {
+            throw managedConversationDirectoryError(true);
           }
-          if (!stats) {
-            if (conversationDirectoryExpectation !== undefined) {
-              throw managedConversationDirectoryError(true);
-            }
-            throw new RequestError(
-              -32002,
-              `Directory not found: ${targetPath}`,
-              {
-                errorKind: 'directory_not_found',
-                path: targetPath,
-              },
-            );
-          }
+          throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
+            errorKind: 'directory_not_found',
+            path: targetPath,
+          });
         }
         if (!stats.isDirectory()) {
           if (conversationDirectoryExpectation !== undefined) {
@@ -17397,14 +17370,12 @@ class QwenAgent implements Agent {
         let canonicalPath: string;
         if (action === 'add') {
           try {
-            let stats = await fs.stat(rawPath).catch(() => undefined);
-            if (!stats?.isDirectory()) {
-              await materializeLazyCdTarget(
-                this.config.getTargetDir(),
-                rawPath,
-              ).catch(() => false);
-              stats = await fs.stat(rawPath).catch(() => undefined);
-            }
+            const stats = await statSessionCdTarget(
+              rawPath,
+              this.config.getTargetDir(),
+              undefined,
+              true,
+            );
             if (!stats?.isDirectory()) {
               throw new Error('not a directory');
             }
