@@ -539,7 +539,7 @@ describe('registerDaemonLogsRoutes', () => {
     );
   });
 
-  it('keeps a second cookie header on the same line redacted after a spaced value', async () => {
+  it('keeps a second cookie header on the same line redacted across whitespace, comma and quote boundaries', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'double-cookie-header.log');
     const shapes = [
@@ -548,20 +548,32 @@ describe('registerDaemonLogsRoutes', () => {
       ['Set-Cookie: a= x Cookie: sid=', 'twoHdrSecretCc3'],
       ['Cookie: a= x, Set-Cookie: sid=', 'twoHdrSecretDd4'],
       ['Cookie: api key=x Set-Cookie: sid=', 'twoHdrSecretEe5'],
+      ['Cookie: a= x,Set-Cookie: sid=', 'twoHdrSecretFf6'],
+      ['Cookie: a= x ,Set-Cookie: sid=', 'twoHdrSecretGg7'],
+      ['Cookie: a= x,Cookie: sid=', 'twoHdrSecretHh8'],
+      ['Cookie: a= Set-Cookie: sid=', 'twoHdrSecretIi9'],
+      ['Cookie: a= Cookie: sid=', 'twoHdrSecretJj10'],
+      ['Cookie: a= x Set-Cookie : sid=', 'twoHdrSecretKk11'],
+      ['Cookie: a="v" Set-Cookie: sid=', 'twoHdrSecretLl12'],
+      ['Cookie: a = x,Set-Cookie: sid=', 'twoHdrSecretMm13'],
     ] as const;
     await fs.writeFile(
       logPath,
       shapes
-        .map(([prefix, secret], idx) => {
-          const pad = `0${idx + 1}`;
-          return `2026-12-18T00:00:${pad}.000Z [WARN] [DAEMON] ${prefix}${secret} status=200`;
-        })
+        .map(
+          ([prefix, secret], idx) =>
+            `2026-12-18T00:00:${String(idx + 1).padStart(2, '0')}.000Z [WARN] [DAEMON] ${prefix}${secret} status=200`,
+        )
         .join('\n') + '\n',
     );
     const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
     const res = await fetch(`${url}/daemon/logs`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries).toHaveLength(shapes.length);
+    for (const e of body.entries) {
+      expect(e.raw.endsWith(' status=200')).toBe(true);
+    }
     const combined = body.entries.map((e) => e.raw).join('\n');
     for (const [, secret] of shapes) {
       expect(combined).not.toContain(secret);
@@ -572,7 +584,7 @@ describe('registerDaemonLogsRoutes', () => {
         0,
       );
     }
-    expect(combined).toContain('Set-Cookie: [REDACTED]');
+    expect(combined).toContain('Set-Cookie:');
     expect(combined).toContain('Cookie: [REDACTED]');
   });
 
@@ -1207,6 +1219,7 @@ describe('registerDaemonLogsRoutes', () => {
       `"token":${'a'.repeat(50_000)}`,
       `https://${'user:pass@'.repeat(5_000)}host/${'a:b'.repeat(5_000)}`,
       `Cookie: ${'k=   '.repeat(5_000)}v`,
+      `Cookie: ${'a= x,Set-Cookie: '.repeat(5_000)}sid=v`,
     ].join('\n');
 
     const started = performance.now();

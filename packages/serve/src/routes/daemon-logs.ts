@@ -691,7 +691,7 @@ function findUnquotedCookieHeaderEnd(
   let keyPendingSpace = false;
   let spacedKey = false;
   const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
-  const nextCookieHeader = /[ \t]+(?:set-)?cookie\s*:/iy;
+  const nextCookieHeader = /(?:set-)?cookie\s*:/iy;
   let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
   let i = start;
   while (i < line.length) {
@@ -729,6 +729,16 @@ function findUnquotedCookieHeaderEnd(
       i += 1;
       continue;
     }
+    if (
+      i > start &&
+      (ch === 'c' || ch === 'C' || ch === 's' || ch === 'S') &&
+      (line[i - 1] === ' ' || line[i - 1] === '\t' || line[i - 1] === ',')
+    ) {
+      nextCookieHeader.lastIndex = i;
+      if (nextCookieHeader.test(line)) {
+        return { end: line[i - 1] === ',' ? i : i - 1, spacedKey: true };
+      }
+    }
     if (ch === '=') {
       if (inKey) {
         if (keyChars > 0 && keyPendingSpace) spacedKey = true;
@@ -764,12 +774,6 @@ function findUnquotedCookieHeaderEnd(
             continue;
           }
           return { end: i, spacedKey };
-        }
-        if (spacedKey || afterEquals) {
-          nextCookieHeader.lastIndex = i;
-          if (nextCookieHeader.test(line)) {
-            return { end: i, spacedKey: true };
-          }
         }
         if (afterEquals) {
           spacedKey = true;
