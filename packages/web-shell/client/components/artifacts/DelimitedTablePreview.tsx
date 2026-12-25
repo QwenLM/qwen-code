@@ -118,6 +118,12 @@ export default function DelimitedTablePreview({
   useTableSelectionReset(() => {
     pendingFocusRef.current = null;
     setSelectedCoord(undefined);
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setTableCopied(false);
   });
   const [tableCopied, setTableCopied] = useState(false);
 
