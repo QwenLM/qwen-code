@@ -155,12 +155,22 @@ if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
         );
       }
       // A directory or a dangling entry named like a tarball exists as far as
-      // existsSync is concerned; only a regular file can be installed, and
-      // npm would say so only after the build stage has been paid for.
+      // existsSync is concerned; only a regular, readable file can be
+      // installed, and npm would say so only after the build stage has been
+      // paid for.
       let tarballStat;
       try {
         tarballStat = fs.statSync(tarball);
-      } catch {
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          // Not "missing": an entry whose metadata cannot be read (a parent
+          // directory without search permission, a symbolic link loop …) is
+          // a different failure and keeps its own cause.
+          throw new Error(
+            `QWEN_DESKTOP_PTY_TARBALLS[${i}] cannot be inspected: ` +
+              `${tarball} (${error.code}).`,
+          );
+        }
         throw new Error(
           `QWEN_DESKTOP_PTY_TARBALLS[${i}] points at a missing file: ` +
             `${tarball}.`,
@@ -170,6 +180,14 @@ if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
         throw new Error(
           `QWEN_DESKTOP_PTY_TARBALLS[${i}] does not point at a regular ` +
             `file: ${tarball}.`,
+        );
+      }
+      try {
+        fs.accessSync(tarball, fs.constants.R_OK);
+      } catch (error) {
+        throw new Error(
+          `QWEN_DESKTOP_PTY_TARBALLS[${i}] is not readable: ` +
+            `${tarball} (${error.code}).`,
         );
       }
     }
