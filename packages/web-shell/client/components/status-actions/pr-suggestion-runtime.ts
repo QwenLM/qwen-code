@@ -180,17 +180,20 @@ async function buildBaseRefCandidates(
     ) {
       continue;
     }
-    const matched = [remote?.effectiveFetchUrl, remote?.fetchUrl].some(
-      (fetchUrl) => {
-        if (typeof fetchUrl !== 'string') return false;
-        const remoteRepository = parseRemoteRepository(fetchUrl);
-        return (
-          remoteRepository !== undefined &&
-          remoteRepository.host === prRepository.host &&
-          remoteRepository.path === prRepository.path
-        );
-      },
-    );
+    const preferredFetchUrl =
+      typeof remote?.effectiveFetchUrl === 'string' &&
+      remote.effectiveFetchUrl.trim()
+        ? remote.effectiveFetchUrl
+        : remote?.fetchUrl;
+    const matched = (() => {
+      if (typeof preferredFetchUrl !== 'string') return false;
+      const remoteRepository = parseRemoteRepository(preferredFetchUrl);
+      return (
+        remoteRepository !== undefined &&
+        remoteRepository.host === prRepository.host &&
+        remoteRepository.path === prRepository.path
+      );
+    })();
     if (!matched) continue;
     candidates.push(`refs/remotes/${name}/${baseRef}`);
   }

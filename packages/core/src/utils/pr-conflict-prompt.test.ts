@@ -140,6 +140,15 @@ describe('buildPrConflictResolutionPrompt', () => {
     });
     expect(shallowOriginOptionLike).not.toContain('origin --all');
     expect(shallowOriginOptionLike).toContain('<remote> <base-branch>');
+
+    const shallowSlashedRemote = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'upstream/qwen/main',
+      baseRefResolved: true,
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowSlashedRemote).not.toContain('upstream qwen/main');
+    expect(shallowSlashedRemote).toContain('<remote> <base-branch>');
   });
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {

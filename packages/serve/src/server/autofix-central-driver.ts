@@ -1556,7 +1556,8 @@ export class AutofixCentralDriver {
             event.worktreePath ?? event.workspaceCwd,
             { baseRef: candidate, timeoutMs: 5_000 },
           ).catch(() => undefined);
-          if (result?.baseRef === candidate) {
+          const candidateLabel = candidate.replace(/^refs\/remotes\//, '');
+          if (result?.baseRef === candidateLabel) {
             conflictBaseRef = candidate;
             conflictPreflight = result;
             break;

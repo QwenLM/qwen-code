@@ -523,8 +523,7 @@ function computePrSuggestions({
   const precompressBusy =
     precompressTargetKey !== undefined &&
     precompressBusyKeys.has(precompressTargetKey);
-  const actionBusy =
-    options.preparing || precompressBusy || pendingDispatchQueued;
+  const actionBusy = options.preparing || precompressBusy;
   const startPrecompress = (
     input: RunPrActionPrecompressInput,
     onFinished: () => void,
@@ -1305,7 +1304,6 @@ export function usePrSuggestions(
         clearTimeout(pendingRetryTimerRef.current);
         pendingRetryTimerRef.current = undefined;
       }
-      setPendingDispatchQueued(false);
       return;
     }
     // Revalidate before every attempt, including retries parked across a PR refresh.
@@ -1375,7 +1373,6 @@ export function usePrSuggestions(
       const attempt = pendingDispatchAttemptsRef.current + 1;
       if (attempt > MAX_PENDING_DISPATCH_RETRIES) {
         pendingDispatchAttemptsRef.current = 0;
-        setPendingDispatchQueued(false);
         return;
       }
       pendingDispatchAttemptsRef.current = attempt;
