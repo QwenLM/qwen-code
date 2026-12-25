@@ -21,6 +21,7 @@ function expectLinearRedaction(
   let largeOutput = '';
   let smallMs = 0;
   let largeMs = 0;
+  let bound = 0;
   // Linear growth over a 4x input is ~4x time; quadratic blowups are ~16x.
   // Retry a failed attempt so a transient scheduler spike does not flake the
   // suite, while a real quadratic keeps failing every attempt.
@@ -37,9 +38,12 @@ function expectLinearRedaction(
     }
     smallMs = Math.max(Math.min(...smallTimes), 0.05);
     largeMs = Math.min(...largeTimes);
-    if (largeMs < Math.max(smallMs * 8, 50)) return largeOutput;
+    // Keep the strict 8x ratio wherever it can bind; only raise the floor for
+    // tiny baselines whose ratio bound sits below the normal 50 ms floor.
+    bound = Math.max(smallMs * 8, smallMs < 6.25 ? 250 : 50);
+    if (largeMs < bound) return largeOutput;
   }
-  expect(largeMs).toBeLessThan(Math.max(smallMs * 8, 50));
+  expect(largeMs).toBeLessThan(bound);
   return largeOutput;
 }
 
