@@ -385,6 +385,46 @@ function isFunctionHeadWithTypedParams(before: string): boolean {
   }
 }
 
+const METHOD_HEAD_PREFIX_SOURCE =
+  '(?:^|[;{},\\n])\\s*(?:@[A-Za-z_$][\\w$]*(?:\\([^()]*\\))?\\s*)*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\\s+)*(?:\\*\\s*)?(?!if\\b|for\\b|while\\b|switch\\b|catch\\b|with\\b|return\\b)(?:#[A-Za-z_$][\\w$]*|[A-Za-z_$][\\w$]*|\\[[^[\\]{}]+\\]|(?=\\())\\s*(?:<[^>{}]*>)?\\s*';
+const NARROW_METHOD_HEAD_RE = new RegExp(
+  `${METHOD_HEAD_PREFIX_SOURCE}\\([^()]*\\)\\s*(?::[^{};]*)?\\s*$`,
+);
+const METHOD_HEAD_ANCHOR_RE = new RegExp(`${METHOD_HEAD_PREFIX_SOURCE}$`);
+
+function isMethodHeadWithParenParams(before: string): boolean {
+  // A method parameter list can contain its own parentheses (`cb: () => void`,
+  // `a = f(1)`); the narrow `\([^()]*\)` head pattern cannot match it. Match
+  // the parameter list by paren depth with the same head grammar before it.
+  for (
+    let close = before.lastIndexOf(')');
+    close >= 0;
+    close = before.lastIndexOf(')', close - 1)
+  ) {
+    let tail = before.slice(close + 1);
+    if (/^\s*:/.test(tail)) {
+      tail = ':' + flattenTypeBraces(tail.replace(/^\s*:/, ''));
+    }
+    if (!/^\s*(?::[^{};]*)?\s*$/.test(tail)) continue;
+    let depth = 0;
+    let open = -1;
+    for (let i = close; i >= 0; i--) {
+      const c = before[i]!;
+      if (c === ')') depth++;
+      else if (c === '(') {
+        depth--;
+        if (depth === 0) {
+          open = i;
+          break;
+        }
+      }
+    }
+    if (open <= 0) continue;
+    if (METHOD_HEAD_ANCHOR_RE.test(before.slice(0, open))) return true;
+  }
+  return false;
+}
+
 function looksLikeFunctionBrace(
   masked: string,
   braceIndex: number,
@@ -414,8 +454,10 @@ function looksLikeFunctionBrace(
   }
   if (/\bstatic\s*$/.test(before)) return true;
   if (
-    !/(?:^|[;{},\n])\s*(?:@[A-Za-z_$][\w$]*(?:\([^()]*\))?\s*)*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\]|(?=\())\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
-      before,
+    !NARROW_METHOD_HEAD_RE.test(before) &&
+    !(
+      (parentKind === 'class' || parentKind === 'object') &&
+      isMethodHeadWithParenParams(before)
     )
   ) {
     return false;
