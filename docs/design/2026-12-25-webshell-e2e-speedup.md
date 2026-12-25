@@ -118,7 +118,7 @@ Counts are measured statically across all 267 non-visual `packages/web-shell/cli
 - **Risk**: `scripts/tests/qwen-triage-workflow.test.js` imports `packages/web-shell/playwright.config.ts` from the repository root and asserts `mobile-webkit` uses `testMatch: '**/*.mobile.spec.ts'` and `grep: /@smoke/`.
   - **Mitigation**: `previewDistEntry` uses `import.meta.url` (not `process.cwd()`), and all 4 project definitions remain untouched.
 - **Risk**: Preview `client/live/` or `client/extensions/` directories could be mistaken for source files in the lazy harness middleware.
-  - **Mitigation**: `isExistingClientSourceFile` uses `statSync(candidate).isFile()` plus path-traversal checks and static exclusions (`/`, `/index.html`, `/sw.js`, `/main.tsx`, `/manifest.webmanifest`, `/assets/*`, `/api/*`, `/v1/agents*`).
+  - **Mitigation**: `isExistingClientSourceFile` uses `statSync(candidate).isFile()` plus path-traversal checks and static exclusions (`/`, `/index.html`, `/sw.js`, `/main.tsx`, `/manifest.webmanifest`, `/api/*`, `/v1/agents*`). Hashed production chunks (`dist/assets/index-<hash>.js`) and `client/public/assets/*` do not exist under `client/assets/`, so they still fall through to `sirv(dist/)`, while unhashed source assets imported by `/e2e/*` harnesses (such as `client/assets/icons/*.svg` and `client/assets/artifacts/*.svg`) are served and transformed by `devServer.middlewares` once `harnessActive` is true.
 
 ## Validation Plan and Acceptance Criteria
 

@@ -376,7 +376,6 @@ const PREVIEW_STATIC_EXCLUSIONS = new Set([
 function isExistingClientSourceFile(pathname: string): boolean {
   if (
     PREVIEW_STATIC_EXCLUSIONS.has(pathname) ||
-    pathname.startsWith('/assets/') ||
     pathname.startsWith('/api/') ||
     pathname.startsWith('/v1/agents')
   ) {

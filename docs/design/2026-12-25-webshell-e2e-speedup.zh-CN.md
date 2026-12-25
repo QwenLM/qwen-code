@@ -118,7 +118,7 @@
 - **风险**：`scripts/tests/qwen-triage-workflow.test.js` 会从仓库根目录直接导入 `packages/web-shell/playwright.config.ts` 并断言 `mobile-webkit` 保持 `testMatch: '**/*.mobile.spec.ts'` 与 `grep: /@smoke/`。
   - **缓解**：`previewDistEntry` 基于 `import.meta.url` 解析（不依赖 `process.cwd()`），且 4 个项目定义全部保持不变。
 - **风险**：惰性夹具中间件可能将 `client/live/` 或 `client/extensions/` 等目录误判为源文件，从而遮蔽守护进程代理。
-  - **缓解**：`isExistingClientSourceFile` 使用 `statSync(candidate).isFile()` 叠加路径穿越校验与静态排除集合（`/`、`/index.html`、`/sw.js`、`/main.tsx`、`/manifest.webmanifest`、`/assets/*`、`/api/*`、`/v1/agents*`）。
+  - **缓解**：`isExistingClientSourceFile` 使用 `statSync(candidate).isFile()` 叠加路径穿越校验与静态排除集合（`/`、`/index.html`、`/sw.js`、`/main.tsx`、`/manifest.webmanifest`、`/api/*`、`/v1/agents*`）。带哈希的生产构建产物（`dist/assets/index-<hash>.js`）与 `client/public/assets/*` 在 `client/assets/` 下并不存在，因此仍由 `sirv(dist/)` 直接响应；而在 `harnessActive` 为真后，`/e2e/*` 夹具按模块导入的源码资源（如 `client/assets/icons/*.svg`、`client/assets/artifacts/*.svg`）可由 `devServer.middlewares` 正常转译并返回。
 
 ## 验证计划与验收标准
 
