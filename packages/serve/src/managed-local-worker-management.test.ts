@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -187,11 +187,14 @@ it('projects workspace input and requires Java visibility before confirming crea
 });
 
 it('matches canonical workspace paths across symlinks, dot segments and Windows case', async () => {
-  const base = await mkdtemp(path.join(tmpdir(), 'pw-ws-path-'));
+  const base = await realpath(
+    await mkdtemp(path.join(tmpdir(), 'pw-ws-path-')),
+  );
   try {
-    const actual = path.join(base, 'actual');
+    const actualPath = path.join(base, 'actual');
     const link = path.join(base, 'link');
-    await mkdir(actual);
+    await mkdir(actualPath);
+    const actual = await realpath(actualPath);
     await symlink(actual, link, 'dir');
     expect(await isSameWorkspacePath(link, actual)).toBe(true);
     expect(await isSameWorkspacePath(`${base}/./actual/..`, actual)).toBe(
@@ -214,7 +217,12 @@ it('rejects a workspace response that does not match the requested node and path
       .post(`${base}/workspaces`)
       .set('Authorization', auth)
       .send({ ...input, ...override })
-      .expect(502, { error: 'worker_gateway_request_failed' });
+      .expect(502, {
+        error: {
+          code: 'worker_gateway_request_failed',
+          message: 'Worker Gateway request failed',
+        },
+      });
     expect(upstream).toHaveBeenCalledTimes(1);
   }
 });
@@ -539,7 +547,12 @@ it('forwards only safe Gateway error codes without upstream messages or tokens',
   const response = await request(app)
     .get(`${base}/nodes`)
     .set('Authorization', auth)
-    .expect(503, { error: 'personal_worker_offline' });
+    .expect(503, {
+      error: {
+        code: 'personal_worker_offline',
+        message: 'Worker Gateway request failed',
+      },
+    });
   expect(response.text).not.toContain(options.managementToken);
   upstream.mockResolvedValueOnce(
     Response.json(
@@ -550,7 +563,12 @@ it('forwards only safe Gateway error codes without upstream messages or tokens',
   const rejected = await request(app)
     .get(`${base}/nodes`)
     .set('Authorization', auth)
-    .expect(400, { error: 'worker_gateway_request_failed' });
+    .expect(400, {
+      error: {
+        code: 'worker_gateway_request_failed',
+        message: 'Worker Gateway request failed',
+      },
+    });
   expect(rejected.text).not.toContain(options.managementToken);
 });
 
@@ -563,5 +581,84 @@ it('maps a gateway timeout to 504', async () => {
   await request(app)
     .get(`${base}/nodes`)
     .set('Authorization', auth)
-    .expect(504, { error: 'worker_gateway_timeout' });
+    .expect(504, {
+      error: {
+        code: 'worker_gateway_timeout',
+        message: 'Worker Gateway request failed',
+      },
+    });
+});
+
+it('proxies exact pairing node status lookups and preserves pairing error codes', async () => {
+  const payload = { node: null, pairingId: 'pair_1', expiresAt: 123 };
+  upstream.mockResolvedValueOnce(Response.json(payload));
+  await request(app)
+    .get(`${base}/pairings/pair_1/node?other=1`)
+    .set('Authorization', auth)
+    .expect(200, payload);
+  expect(upstream.mock.calls[0]?.[0]).toBe(
+    `https://gateway.example${base}/pairings/pair_1/node`,
+  );
+
+  upstream.mockResolvedValueOnce(
+    Response.json(
+      {
+        error: {
+          code: 'personal_worker_pairing_not_found',
+          message: `secret ${options.managementToken}`,
+        },
+      },
+      { status: 404 },
+    ),
+  );
+  const missing = await request(app)
+    .get(`${base}/pairings/pair_1/node`)
+    .set('Authorization', auth)
+    .expect(404, {
+      error: {
+        code: 'personal_worker_pairing_not_found',
+        message: 'Worker Gateway request failed',
+      },
+    });
+  expect(missing.text).not.toContain(options.managementToken);
+
+  await request(app)
+    .get(`${base}/pairings/pair_1/extra`)
+    .set('Authorization', auth)
+    .expect(404);
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+it('lists only Java-confirmed workspaces and keeps prior state on Java lookup failure', async () => {
+  const unconfirmed = { ...workspace, workspaceId: 'pw_unconfirmed' };
+  upstream
+    .mockResolvedValueOnce(
+      Response.json({ workspaces: [workspace, unconfirmed] }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ error: 'not_found' }, { status: 404 }),
+    );
+  await request(app)
+    .get(`${base}/workspaces`)
+    .set('Authorization', auth)
+    .expect(200, { workspaces: [workspace] });
+  expect(upstream.mock.calls[2]?.[1]).toMatchObject({
+    body: Buffer.from(JSON.stringify({ workspaceId: unconfirmed.workspaceId })),
+  });
+
+  upstream
+    .mockResolvedValueOnce(Response.json({ workspaces: [workspace] }))
+    .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await request(app)
+    .get(`${base}/workspaces`)
+    .set('Authorization', auth)
+    .expect(502, {
+      error: {
+        code: 'worker_gateway_request_failed',
+        message: 'Worker Gateway request failed',
+      },
+    });
 });

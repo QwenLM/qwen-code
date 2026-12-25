@@ -1661,6 +1661,9 @@ describe('runManagedLocalServe front-door parity', () => {
     });
 
     try {
+      if (scenario === 'official') {
+        vi.stubEnv('SYSTEMROOT', 'C:\\Windows-upper-probe');
+      }
       const handle = await runManagedLocalServe({
         port: 0,
         dataDirectory: directory,
@@ -1727,6 +1730,7 @@ describe('runManagedLocalServe front-door parity', () => {
           sampleState().brokerToken,
         );
         expect(gateway[2].env.NODE_OPTIONS).toBeUndefined();
+        expect(gateway[2].env.SystemRoot).toBe('C:\\Windows-upper-probe');
         expect(gateway[1]).toEqual([entry]);
         const authorized = (token: string) =>
           web.workerManagement.authorized({

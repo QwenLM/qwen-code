@@ -32,7 +32,8 @@ if (action === 'connect') {
   if (!process.send || process.env.QWEN_MANAGED_WORKER_IPC !== '1') process.exit(6);
   process.on('message', event => {
     if (event === 'disconnect') process.disconnect();
-    else process.send({ type: 'worker.gateway', event, at: Date.now() });
+    else if (typeof event === 'string') process.send({ type: 'worker.gateway', event, at: Date.now() });
+    else if (event && typeof event === 'object') process.send({ type: 'worker.gateway', event: event.event, at: event.at });
   });
   appendFileSync('starts', process.pid + '\\n');
   setInterval(() => {}, 1000);
@@ -222,6 +223,22 @@ describe('ManagedLocalPersonalWorker', () => {
       /^Invalid personal worker configuration\.$/,
     );
     expect(await worker.disconnect()).toEqual(empty);
+  });
+
+  it('rejects future-dated IPC acknowledgments without suppressing later offline state', async () => {
+    await worker.pair(input);
+    await worker.start();
+    const child = worker['child']!;
+    child.send({ event: 'ack', at: Date.now() + 60_000 });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect((await worker.status()).gatewayState).not.toBe('online');
+    child.send('offline');
+    await vi.waitFor(async () => {
+      expect(await worker.status()).toMatchObject({
+        running: true,
+        gatewayState: 'offline',
+      });
+    });
   });
 
   it('resolves PATH and SystemRoot case-insensitively from a plain env object', async () => {

@@ -171,7 +171,8 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     )
       return;
     const requestNodeId = node.nodeId;
-    const requestPath = activeProbe?.canonicalPath ?? cleanTargetPath;
+    const inputPathAtSubmit = cleanTargetPath;
+    const requestPath = activeProbe?.canonicalPath ?? inputPathAtSubmit;
     setCreateBusy(true);
     setError(null);
     try {
@@ -184,14 +185,14 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       onWorkspaceCreated?.(workspace);
       if (
         currentNodeIdRef.current === requestNodeId &&
-        currentPathRef.current === requestPath
+        currentPathRef.current === inputPathAtSubmit
       ) {
         setCreatedWorkspace(workspace);
       }
     } catch (failure) {
       if (
         currentNodeIdRef.current === requestNodeId &&
-        currentPathRef.current === requestPath
+        currentPathRef.current === inputPathAtSubmit
       ) {
         setError(formatWorkerGatewayError(failure, copy));
       }

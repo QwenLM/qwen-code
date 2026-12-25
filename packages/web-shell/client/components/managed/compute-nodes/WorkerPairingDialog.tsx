@@ -94,6 +94,7 @@ export const WorkerPairingDialog = React.forwardRef<
   const copy = useComputeNodesMessages();
   const [activeTab, setActiveTab] = useState('enrollment');
   const [server, setServer] = useState(gatewayOrigin || client.baseUrl || '');
+  const [serverEdited, setServerEdited] = useState(false);
   const [root, setRoot] = useState('');
   const [lookupError, setLookupError] = useState<
     'invalid' | 'unsupported' | 'transient' | null
@@ -296,6 +297,7 @@ export const WorkerPairingDialog = React.forwardRef<
   };
 
   const resolvedOrigin =
+    (serverEdited ? server.trim() : '') ||
     enrollment?.gatewayOrigin ||
     server.trim() ||
     gatewayOrigin ||
@@ -489,7 +491,10 @@ export const WorkerPairingDialog = React.forwardRef<
                       required
                       type="url"
                       value={server}
-                      onChange={(event) => setServer(event.target.value)}
+                      onChange={(event) => {
+                        setServer(event.target.value);
+                        setServerEdited(true);
+                      }}
                       placeholder="https://gateway.example.com"
                       aria-invalid={invalidSettings || undefined}
                       aria-describedby={

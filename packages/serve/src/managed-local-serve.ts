@@ -1056,7 +1056,14 @@ export async function runManagedLocalServe(
       managedSpawn ?? workerGatewayConfig,
       {
         baseEnv: managedSpawn
-          ? { SystemRoot: launcherBaseEnv['SystemRoot'] }
+          ? {
+              SystemRoot: (() => {
+                const key = Object.keys(launcherBaseEnv).find(
+                  (candidate) => candidate.toLowerCase() === 'systemroot',
+                );
+                return key ? launcherBaseEnv[key] : undefined;
+              })(),
+            }
           : harnessBaseEnv,
         signal: shutdownAbort.signal,
         onOutput: (_stream, chunk) => {

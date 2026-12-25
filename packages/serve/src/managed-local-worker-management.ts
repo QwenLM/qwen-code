@@ -224,23 +224,24 @@ async function gatewayErrorCode(
   response: Response,
   managementToken?: string,
 ): Promise<string> {
+  const safeCode = (candidate: unknown): string | null =>
+    typeof candidate === 'string' &&
+    /^[a-z][a-z0-9_]{0,63}$/.test(candidate) &&
+    candidate !== managementToken
+      ? candidate
+      : null;
   try {
     const body = await readBoundJson(response, 64 * 1024);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw new Error('Invalid error');
     }
     const error = (body as Record<string, unknown>)['error'];
-    if (!error || typeof error !== 'object' || Array.isArray(error)) {
-      throw new Error('Invalid error');
-    }
-    const code = (error as Record<string, unknown>)['code'];
-    if (
-      typeof code === 'string' &&
-      /^[a-z][a-z0-9_]{0,63}$/.test(code) &&
-      code !== managementToken
-    ) {
-      return code;
-    }
+    const code =
+      safeCode(error) ??
+      (error && typeof error === 'object' && !Array.isArray(error)
+        ? safeCode((error as Record<string, unknown>)['code'])
+        : null);
+    if (code) return code;
   } catch {
     // Hide malformed or non-JSON upstream errors.
   }
@@ -477,9 +478,13 @@ export function mountManagedLocalWorkerManagement(
         return;
       }
       const node = /^\/nodes\/[\w-]+$/.test(req.path);
+      const pairingNode = /^\/pairings\/[\w-]{1,128}\/node$/.test(req.path);
       if (
         (req.method === 'GET' &&
-          (req.path === '/nodes' || node || req.path === '/workspaces')) ||
+          (req.path === '/nodes' ||
+            node ||
+            pairingNode ||
+            req.path === '/workspaces')) ||
         (req.method === 'DELETE' && node)
       ) {
         next();
@@ -558,13 +563,38 @@ export function mountManagedLocalWorkerManagement(
           },
         );
         if (!response.ok) {
-          const error = await gatewayErrorCode(response, managementToken);
+          const code = await gatewayErrorCode(response, managementToken);
           res.status(response.status >= 400 ? response.status : 502).json({
-            error,
+            error: { code, message: 'Worker Gateway request failed' },
           });
           return;
         }
         const result = await gatewayJson(response, req.path, managementToken);
+        if (req.method === 'GET' && req.path === '/workspaces') {
+          const listed = (result as Record<string, unknown>)['workspaces'];
+          if (Array.isArray(listed)) {
+            const confirmed: unknown[] = [];
+            for (const item of listed) {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) {
+                continue;
+              }
+              const workspaceId = (item as Record<string, unknown>)[
+                'workspaceId'
+              ];
+              if (typeof workspaceId !== 'string' || !workspaceId) continue;
+              if (
+                await javaWorkspaceVisible(java, workspaceId, tenantId, actorId)
+              ) {
+                confirmed.push(item);
+              }
+            }
+            res.json({
+              ...(result as Record<string, unknown>),
+              workspaces: confirmed,
+            });
+            return;
+          }
+        }
         if (req.method === 'POST' && req.path === '/workspaces') {
           const input = res.locals['workerInput'] as
             | { nodeId?: unknown; path?: unknown }
@@ -584,10 +614,11 @@ export function mountManagedLocalWorkerManagement(
         }
         res.json(result);
       } catch {
+        const code = signal.aborted
+          ? 'worker_gateway_timeout'
+          : 'worker_gateway_request_failed';
         res.status(signal.aborted ? 504 : 502).json({
-          error: signal.aborted
-            ? 'worker_gateway_timeout'
-            : 'worker_gateway_request_failed',
+          error: { code, message: 'Worker Gateway request failed' },
         });
       }
     },
