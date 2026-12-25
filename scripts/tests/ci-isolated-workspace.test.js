@@ -395,6 +395,146 @@ describe('standalone workspace CI', () => {
     },
   );
 
+  it.runIf(process.platform === 'linux')(
+    'routes QWEN_CI_AFFECTED_WORKSPACES across main and side lanes with filtering and failure propagation',
+    () => {
+      const lanes = join(
+        repoRoot,
+        '.github',
+        'scripts',
+        'ci',
+        'run-unit-test-lanes.sh',
+      );
+      const dir = mkdtempSync(join(tmpdir(), 'ci-affected-lanes-'));
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'npm'),
+        [
+          '#!/bin/sh',
+          'if [ "$1 $2" = "pkg get" ]; then echo "unexpected full-discovery call" >&2; exit 99; fi',
+          'printf "npm %s workers=%s/%s\\n" "$*" "$VITEST_MAX_FORKS" "$VITEST_MAX_THREADS" >> "$STUB_CALLS"',
+          'if [ -n "$STUB_FAIL_MATCH" ] && printf "%s" "$*" | grep -qF -- "$STUB_FAIL_MATCH"; then exit "${STUB_FAIL_CODE:-9}"; fi',
+        ].join('\n'),
+      );
+      chmodSync(join(bin, 'npm'), 0o755);
+
+      const run = (name, extraEnv = {}) => {
+        const calls = join(dir, `${name}.calls`);
+        const res = spawnSync(
+          'bash',
+          [lanes, '--shard=1/2', '--passWithNoTests'],
+          {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH}`,
+              TMPDIR: dir,
+              NODE_OPTIONS: '',
+              VITEST_MAX_FORKS: '4',
+              VITEST_MAX_THREADS: '6',
+              QWEN_CI_WORKSPACE: '',
+              QWEN_CI_AFFECTED_WORKSPACES: '',
+              QWEN_CI_UNIT_TEST_ONLY: '',
+              QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+              QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+              QWEN_CI_RPC_RETRY: '0',
+              SIDE_LANE_LOG: '',
+              GITHUB_STEP_SUMMARY: '',
+              STUB_CALLS: calls,
+              STUB_FAIL_MATCH: '',
+              STUB_FAIL_CODE: '',
+              ...extraEnv,
+            },
+          },
+        );
+        return {
+          status: res.status,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          calls: existsSync(calls)
+            ? readFileSync(calls, 'utf8').trim().split('\n')
+            : [],
+        };
+      };
+
+      try {
+        // Multi-workspace closure splits serve (main) vs cli+companion (side),
+        // runs standalone runtimes, and filters scripts/tests when requested.
+        const split = run('split', {
+          QWEN_CI_AFFECTED_WORKSPACES:
+            'packages/serve,packages/cli,packages/vscode-ide-companion',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+        });
+        expect(split.status, split.stdout + split.stderr).toBe(0);
+        expect(split.calls).toContain(
+          'npm run test:ci --workspace=packages/serve -- --shard=1/2 --passWithNoTests workers=4/6',
+        );
+        expect(split.calls).toContain(
+          'npm run test:ci --workspace=packages/cli --workspace=packages/vscode-ide-companion -- --shard=1/2 --passWithNoTests workers=2/3',
+        );
+        expect(
+          split.calls.some((line) =>
+            line.startsWith('npm run test:standalone:runtimes:ci '),
+          ),
+        ).toBe(true);
+        const scriptsCall = split.calls.find((line) =>
+          line.startsWith('npm run test:scripts:unit -- '),
+        );
+        expect(scriptsCall).toBeDefined();
+        expect(scriptsCall).toContain(
+          'scripts/tests/acp-serve-boundary-guard.test.js',
+        );
+        expect(scriptsCall).not.toContain('qwen-triage-workflow.test.js');
+
+        // Leaf-only closure promotes the first workspace to main and skips standalone.
+        const leaf = run('leaf', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/channels/gitlab',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+        });
+        expect(leaf.status, leaf.stdout + leaf.stderr).toBe(0);
+        expect(leaf.calls).toContain(
+          'npm run test:ci --workspace=packages/channels/gitlab -- --shard=1/2 --passWithNoTests workers=4/6',
+        );
+        expect(
+          leaf.calls.some((line) =>
+            line.includes('test:standalone:runtimes:ci'),
+          ),
+        ).toBe(false);
+
+        // Pure unit-test-only closure skips standalone runtimes and scripts/tests.
+        const unitOnly = run('unit-only', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/cli',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+        });
+        expect(unitOnly.status, unitOnly.stdout + unitOnly.stderr).toBe(0);
+        expect(unitOnly.calls).toEqual([
+          'npm run test:ci --workspace=packages/cli -- --shard=1/2 --passWithNoTests workers=4/6',
+        ]);
+
+        // Side-lane failure propagates even when the main lane passes.
+        const sideFail = run('side-fail', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/serve,packages/cli',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+          STUB_FAIL_MATCH: '--workspace=packages/cli',
+          STUB_FAIL_CODE: '13',
+        });
+        expect(sideFail.status).toBe(13);
+
+        // Unwritable SIDE_LANE_LOG fails closed before running any suite.
+        const badLog = run('bad-log', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/cli',
+          SIDE_LANE_LOG: join(dir, 'no-such-dir', 'side.log'),
+        });
+        expect(badLog.status).toBe(1);
+        expect(badLog.calls).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('keeps web-shell smoke, incremental full build, and shard-1 no-AK slice wired in ci.yml', () => {
     const ci = readFileSync(
       join(repoRoot, '.github', 'workflows', 'ci.yml'),

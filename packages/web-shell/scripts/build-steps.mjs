@@ -5,14 +5,13 @@
  */
 
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = join(pkgRoot, 'dist');
-const libTmpDir = join(pkgRoot, '.tmp-build-lib');
-const transcriptTmpDir = join(pkgRoot, '.tmp-build-transcript');
 const isTestTree = process.env['QWEN_CI_TEST_TREE'] === '1';
 
 function runProcess(command, args, env = process.env) {
@@ -40,17 +39,20 @@ function runProcess(command, args, env = process.env) {
   });
 }
 
-function cleanupTmp() {
-  rmSync(libTmpDir, { recursive: true, force: true });
-  rmSync(transcriptTmpDir, { recursive: true, force: true });
-}
-
-// Run the four independent build targets concurrently, each writing to its own
-// directory so `staticCompression` inside the app build cannot race with the
-// library or transcript bundles. Merge library outputs into `dist/` afterwards
-// so the final directory layout matches the serial build byte-for-byte.
+// Run the four independent build targets concurrently, staging library and
+// transcript outputs under `os.tmpdir()` (outside `packages/web-shell/`):
+// 1. `staticCompression` inside the app build cannot race with library chunks.
+// 2. `@tailwindcss/vite` (Oxide) scans non-gitignored files under Vite's root;
+//    staging outside the repo guarantees no build pass can ever scan another
+//    pass's emitted JS, keeping `transcript.js` hermetic and byte-identical
+//    regardless of parallel vs serial execution order.
+// Merge staged outputs into `dist/` afterwards so the final directory layout
+// matches the serial build byte-for-byte.
 async function main() {
-  cleanupTmp();
+  const stagingRoot = mkdtempSync(join(tmpdir(), 'qwen-web-shell-build-'));
+  const libTmpDir = join(stagingRoot, 'lib');
+  const transcriptTmpDir = join(stagingRoot, 'transcript');
+
   rmSync(distDir, { recursive: true, force: true });
 
   try {
@@ -61,7 +63,7 @@ async function main() {
       }),
       runProcess('npx', ['vite', 'build', '--config', 'vite.lib.config.ts'], {
         ...process.env,
-        WEB_SHELL_LIB_OUT_DIR: '.tmp-build-lib',
+        WEB_SHELL_LIB_OUT_DIR: libTmpDir,
       }),
       runProcess(
         'npx',
@@ -75,7 +77,7 @@ async function main() {
         ],
         {
           ...process.env,
-          WEB_SHELL_LIB_OUT_DIR: '.tmp-build-transcript',
+          WEB_SHELL_LIB_OUT_DIR: transcriptTmpDir,
         },
       ),
       runProcess('npx', ['tsc', '-p', 'tsconfig.lib.json']),
@@ -87,7 +89,7 @@ async function main() {
       }
     }
   } finally {
-    cleanupTmp();
+    rmSync(stagingRoot, { recursive: true, force: true });
   }
 
   // Lint & Static already regenerates and verifies NOTICES.txt on every PR;

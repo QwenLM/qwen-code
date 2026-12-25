@@ -46,8 +46,7 @@ PR changes a single package or a few unit tests:
   - `affected_workspaces`: For changes confined to workspace source trees
     (`<dir>/src/` or `packages/web-shell/client/`), computes the transitive
     reverse-dependency closure from trusted workspace manifests plus audited
-    non-manifest runtime edges (`packages/serve -> packages/cli`,
-    `packages/web-shell -> web-templates/vscode-ide-companion/cli/serve/core`).
+    non-manifest runtime edges (`packages/web-shell -> cli/serve/core`).
     Foundation changes touching `packages/core` production sources keep the
     full unit suite. Pure unit-test-only PRs (`*.test.*`, `*.spec.*`,
     `__snapshots__/`) restrict unit tests to only the directly touched
@@ -71,12 +70,15 @@ PR changes a single package or a few unit tests:
   sources are in scope.
 - **Parallel `packages/web-shell` build and faster built-tree archive**:
   `packages/web-shell/scripts/build-steps.mjs` cleans `dist/` once and runs the
-  app Vite build, library Vite build, transcript Vite build (into isolated
-  staging directories so `staticCompression` never races with library chunks),
-  and `tsc -p tsconfig.lib.json` concurrently before merging into `dist/`.
-  When `QWEN_CI_TEST_TREE=1`, it skips the redundant `generate:notices` step
-  already verified by `Lint & Static`. `test_build` uses `XZ_OPT='-0 -T4'` for
-  the ephemeral `unit-test-tree.tar.xz` handoff archive.
+  app Vite build, library Vite build, transcript Vite build (staging library
+  and transcript outputs under `os.tmpdir()` outside Vite's root so neither
+  `staticCompression` nor `@tailwindcss/vite`'s Oxide content scanner can race
+  with or scan another pass's emitted JS, keeping `transcript.js` hermetic and
+  byte-identical to serial builds), and `tsc -p tsconfig.lib.json` concurrently
+  before merging into `dist/`. When `QWEN_CI_TEST_TREE=1`, it skips the
+  redundant `generate:notices` step already verified by `Lint & Static`.
+  `test_build` uses `XZ_OPT='-0 -T4'` for the ephemeral `unit-test-tree.tar.xz`
+  handoff archive.
 - **Parallel & tighter `web-shell E2E Smoke`**:
   `web_shell_e2e_smoke` now depends on `[classify_pr, test_build, lint_and_static]`
   so it starts alongside unit and integration shards once lint and build pass.

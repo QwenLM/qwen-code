@@ -76,14 +76,7 @@ const FULL_SUITE_TRIGGER_WORKSPACES = new Set(['packages/core']);
 // Audited non-manifest reverse runtime edges (consumer loads source directly
 // or tests cross-package contracts without a direct manifest dependency).
 const EXTRA_REVERSE_EDGES = {
-  'packages/serve': ['packages/cli'],
-  'packages/web-shell': [
-    'packages/web-templates',
-    'packages/vscode-ide-companion',
-    'packages/cli',
-    'packages/serve',
-    'packages/core',
-  ],
+  'packages/web-shell': ['packages/cli', 'packages/serve', 'packages/core'],
 };
 
 const UNIT_TEST_FILE_RE =
