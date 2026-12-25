@@ -1158,6 +1158,10 @@ function registerScheduledTaskCrudRoutes(
         }
       } catch (error) {
         if (sendActivityGateError(res, error)) return;
+        if (error instanceof ScheduledTaskWebhookStoreError) {
+          res.status(500).json({ error: error.message, code: error.code });
+          return;
+        }
         throw error;
       }
     };

@@ -3,7 +3,8 @@
  * @license
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
- */ import * as React from 'react';
+ */
+import * as React from 'react';
 import {
   act,
   cleanup,
@@ -135,6 +136,27 @@ async function openWebhookDialog() {
   await screen.findByText('Daily PR patrol');
   fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
 }
+function defer<T = unknown>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+const deliveryRow = (id: string, eventType: string) => ({
+  id,
+  receivedAt: 1,
+  eventType,
+  matched: true,
+  status: 'triggered',
+});
+const clickTab = (name: RegExp) =>
+  fireEvent.click(screen.getByRole('tab', { name }));
+const settleList = async (d: ReturnType<typeof defer>, eventType: string) => {
+  await act(async () => {
+    d.resolve({ deliveries: [deliveryRow('r', eventType)], total: 1 });
+  });
+};
 describe('ScheduledTasksDialog templates and webhooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -286,16 +308,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     expect(onOpenSession).toHaveBeenCalledWith('sess-run-9');
   });
   it('shows masked secret preview on reload and deletes webhook after confirmation', async () => {
-    getScheduledTaskWebhook.mockResolvedValue({
-      taskId: 'task-1',
-      enabled: true,
-      authMode: 'bearer',
-      secretPreview: 'qwh_mask…1234',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    });
+    getScheduledTaskWebhook.mockResolvedValue(webhookConfig('qwh_mask…1234'));
     deleteScheduledTaskWebhook.mockResolvedValue(true);
     await openWebhookDialog();
     await screen.findByText('qwh_mask…1234');
@@ -492,16 +505,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     expect(authSelect.value).toBe('hmac_sha256');
   });
   it('keeps the dialog open when delete reports no deletion', async () => {
-    getScheduledTaskWebhook.mockResolvedValue({
-      taskId: 'task-1',
-      enabled: true,
-      authMode: 'bearer',
-      secretPreview: 'qwh_keep…5678',
-      triggerPath: '/scheduled-tasks/task-1/webhook/trigger',
-      secretUpdatedAt: 1_700_000_000_000,
-      createdAt: 1_700_000_000_000,
-      updatedAt: 1_700_000_000_000,
-    });
+    getScheduledTaskWebhook.mockResolvedValue(webhookConfig('qwh_keep…5678'));
     deleteScheduledTaskWebhook.mockResolvedValue(false);
     await openWebhookDialog();
     await screen.findByText('qwh_keep…5678');
@@ -512,41 +516,76 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
   });
   it('keeps newer delivery results when an earlier tab-triggered load resolves last', async () => {
     await openWebhookDialog();
-    await screen.findByRole('tab', { name: /deliveries/i });
-    const defer = () => {
-      let resolve!: (v: unknown) => void;
-      const promise = new Promise((r) => {
-        resolve = r;
-      });
-      return { promise, resolve };
-    };
-    const d1 = defer();
-    const d2 = defer();
-    listScheduledTaskWebhookDeliveries.mockReset();
+    await screen.findByRole('button', { name: /save webhook/i });
+    const [d1, d2] = [defer(), defer()];
     listScheduledTaskWebhookDeliveries
-      .mockImplementationOnce(() => d1.promise)
-      .mockImplementationOnce(() => d2.promise);
-    const tab = (name: RegExp) =>
-      fireEvent.click(screen.getByRole('tab', { name }));
-    tab(/deliveries/i);
-    tab(/^configuration$/i);
-    tab(/deliveries/i);
-    const row = (id: string, eventType: string) => ({
-      id,
-      receivedAt: 1,
-      eventType,
-      matched: true,
-      status: 'triggered',
-    });
-    await act(async () => {
-      d2.resolve({ deliveries: [row('d2', 'fresh-event-type')], total: 1 });
-    });
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise);
+    clickTab(/deliveries/i);
+    clickTab(/^configuration$/i);
+    clickTab(/deliveries/i);
+    await settleList(d2, 'fresh-event-type');
     await screen.findByText('fresh-event-type');
-    await act(async () => {
-      d1.resolve({ deliveries: [row('d1', 'stale-event-type')], total: 1 });
-    });
+    await settleList(d1, 'stale-event-type');
     expect(screen.queryByText('stale-event-type')).toBeNull();
-    expect(screen.getByText('fresh-event-type')).toBeTruthy();
+  });
+  it('ignores stale initial-effect deliveries that resolve after a newer tab load', async () => {
+    const [d0, d1] = [defer(), defer()];
+    listScheduledTaskWebhookDeliveries
+      .mockReturnValueOnce(d0.promise)
+      .mockReturnValueOnce(d1.promise);
+    await openWebhookDialog();
+    await waitFor(() =>
+      expect(listScheduledTaskWebhookDeliveries).toHaveBeenCalledTimes(1),
+    );
+    clickTab(/deliveries/i);
+    await waitFor(() =>
+      expect(listScheduledTaskWebhookDeliveries).toHaveBeenCalledTimes(2),
+    );
+    await settleList(d1, 'fresh-after-tab');
+    await settleList(d0, 'stale-initial-effect');
+    await screen.findByText('fresh-after-tab');
+    expect(screen.queryByText('stale-initial-effect')).toBeNull();
+  });
+  it('keeps loading state owned by the newest delivery load until it resolves', async () => {
+    await openWebhookDialog();
+    await screen.findByRole('button', { name: /save webhook/i });
+    const [d1, d2] = [defer(), defer()];
+    listScheduledTaskWebhookDeliveries
+      .mockReturnValueOnce(d1.promise)
+      .mockReturnValueOnce(d2.promise);
+    clickTab(/deliveries/i);
+    clickTab(/^configuration$/i);
+    clickTab(/deliveries/i);
+    await settleList(d1, 'older-loading-row');
+    const rBtn = screen.getByRole('button', {
+      name: /refresh/i,
+    }) as HTMLButtonElement;
+    expect(rBtn.disabled).toBe(true);
+    expect(screen.getByText('Loading deliveries…')).toBeTruthy();
+    await settleList(d2, 'newest-loading-row');
+    await screen.findByText('newest-loading-row');
+    expect(rBtn.disabled).toBe(false);
+  });
+  it('ignores pre-reset delivery loads after retrying a failed config load', async () => {
+    getScheduledTaskWebhook
+      .mockRejectedValueOnce(new Error('load failed'))
+      .mockResolvedValue(null);
+    await openWebhookDialog();
+    const retry = await screen.findByRole('button', { name: /retry/i });
+    const d1 = defer();
+    listScheduledTaskWebhookDeliveries.mockReturnValueOnce(d1.promise);
+    clickTab(/deliveries/i);
+    const listM = listScheduledTaskWebhookDeliveries;
+    await waitFor(() => expect(listM).toHaveBeenCalledTimes(2));
+    fireEvent.click(retry);
+    await waitFor(() => expect(listM).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+    await settleList(d1, 'pre-reset-stale-row');
+    expect(screen.getByRole('tab', { name: /deliveries/i }).textContent).toBe(
+      'Deliveries',
+    );
+    expect(screen.queryByText('pre-reset-stale-row')).toBeNull();
   });
   it('forwards ref through WebhookCopyButton to the underlying HTMLButtonElement', () => {
     const buttonRef = React.createRef<HTMLButtonElement>();

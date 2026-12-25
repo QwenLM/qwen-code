@@ -35,6 +35,7 @@ type FaultFn = (filePath: string) => NodeJS.ErrnoException | null;
 const readHook = vi.hoisted(() => ({
   intercept: null as FaultFn | null,
   open: null as FaultFn | null,
+  write: null as FaultFn | null,
 }));
 const renameHook = vi.hoisted(() => ({
   intercept: null as
@@ -54,6 +55,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       const injected = readHook.open?.(String(args[0]));
       if (injected) throw injected;
       return actual.open(...args);
+    },
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      const injected = readHook.write?.(String(args[0]));
+      if (injected) throw injected;
+      return actual.writeFile(...args);
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       const injected = renameHook.intercept?.(String(args[0]), String(args[1]));
@@ -86,6 +92,7 @@ describe('scheduled task webhook cleanup races', () => {
   beforeEach(async () => {
     readHook.intercept = null;
     readHook.open = null;
+    readHook.write = null;
     renameHook.intercept = null;
     scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-webhook-race-'));
     workspace = path.join(scratch, 'workspace');
@@ -97,6 +104,7 @@ describe('scheduled task webhook cleanup races', () => {
   afterEach(async () => {
     readHook.intercept = null;
     readHook.open = null;
+    readHook.write = null;
     renameHook.intercept = null;
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
@@ -312,11 +320,14 @@ describe('scheduled task webhook cleanup races', () => {
       await expectUnreadable(
         rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a'),
       );
-      await expectUnreadable(
+      await expect(
         deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a', {
           throwOnIndeterminateMissing: true,
         }),
-      );
+      ).rejects.toMatchObject({
+        code: 'webhook_store_unreadable',
+        message: expect.stringMatching(/exists but could not be read; restore/),
+      });
       await expectUnreadable(upsertRecord('c'));
       readHook.intercept = (p) => (p === deliveriesPath ? enoent() : null);
       readHook.open = (p) => (p === deliveriesPath ? enoent() : null);
@@ -334,6 +345,41 @@ describe('scheduled task webhook cleanup races', () => {
     }
     expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+  });
+  it('throws structured webhook_store_unreadable for lock write, read, and timeout errors', async () => {
+    const lockFile = `${configPath}.lock`;
+    const eacces = () => Object.assign(new Error('denied'), { code: 'EACCES' });
+    const errOf = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: { code?: string; message?: string }) => e,
+      );
+    readHook.write = (p) => (p === lockFile ? eacces() : null);
+    try {
+      expect((await errOf(upsertRecord('w')))?.code).toBe(
+        'webhook_store_unreadable',
+      );
+      readHook.write = null;
+      await fsp.writeFile(lockFile, `${process.pid}:owner`);
+      readHook.intercept = (p) => (p === lockFile ? eacces() : null);
+      expect((await errOf(upsertRecord('r')))?.code).toBe(
+        'webhook_store_unreadable',
+      );
+      readHook.intercept = null;
+      const baseNow = Date.now();
+      let tick = 0;
+      const spy = vi
+        .spyOn(Date, 'now')
+        .mockImplementation(() => baseNow + tick++ * 25000);
+      const timeoutErr = await errOf(upsertRecord('t'));
+      spy.mockRestore();
+      expect(timeoutErr?.code).toBe('webhook_store_unreadable');
+      expect(timeoutErr?.message).toMatch(/Timed out waiting for/);
+    } finally {
+      readHook.write = null;
+      readHook.intercept = null;
+      await fsp.unlink(lockFile).catch(() => {});
+    }
   });
   it('holds a cross-process task transition lock file while the callback runs', async () => {
     const key = `${path.resolve(workspace)}\0task-1`;

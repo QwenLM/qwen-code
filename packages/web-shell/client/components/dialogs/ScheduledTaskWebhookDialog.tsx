@@ -329,7 +329,7 @@ export function ScheduledTaskWebhookDialog({
 
   useEffect(() => {
     let active = true;
-    deliveriesSeqRef.current += 1;
+    const seq = ++deliveriesSeqRef.current;
     setTab('config');
     setRevealedSecret(null);
     setConfirmRotate(false);
@@ -368,11 +368,11 @@ export function ScheduledTaskWebhookDialog({
               expectedSessionId: expectedOwner,
               limit: SCHEDULED_TASK_WEBHOOK_MAX_DELIVERIES,
             });
-            if (!active) return;
+            if (!active || seq !== deliveriesSeqRef.current) return;
             setDeliveries(deliveryRes.deliveries);
             setDeliveriesTotal(deliveryRes.total);
           } catch (err) {
-            if (!active) return;
+            if (!active || seq !== deliveriesSeqRef.current) return;
             setDeliveriesError(
               err instanceof Error
                 ? err.message
