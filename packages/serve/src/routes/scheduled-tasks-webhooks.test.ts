@@ -10,7 +10,7 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import request from 'supertest';
+import { createLoopbackRequest } from '../__tests__/loopback-request.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -50,6 +50,8 @@ import {
   withScheduledTaskWebhookTaskLock,
 } from '../scheduled-task-webhooks.js';
 import { createRateLimiter } from '../rate-limit.js';
+const request = createLoopbackRequest();
+
 const AUTH = { Authorization: 'Bearer daemon-operator-token' };
 function postTask(app: Express, body: Record<string, unknown>) {
   return request(app)

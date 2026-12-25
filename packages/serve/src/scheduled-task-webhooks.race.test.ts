@@ -435,6 +435,31 @@ describe('scheduled task webhook cleanup races', () => {
     }
   });
 
+  it('rolls back a rotation if rename crosses the deadline and the disk is full', async () => {
+    await seedOwner('a', 'sess-a');
+    const original = readFileSync(configPath, 'utf8');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    renameHook.intercept = (_from, to) => {
+      if (to === configPath) {
+        clock.mockReturnValue(now + 1100);
+        readHook.write = () =>
+          Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      }
+      return null;
+    };
+    try {
+      await expect(
+        rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a', now, {
+          deadline: now + 1000,
+        }),
+      ).rejects.toThrow(/Timed out/);
+      expect(readFileSync(configPath, 'utf8')).toBe(original);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('shares the cleanup deadline with a contended orphan cascade', async () => {
     await updateCronTasks(workspace, () => [task({ id: 'live' })]);
     await seedOwner('orphan', 'sess-orphan');

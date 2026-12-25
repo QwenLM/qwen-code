@@ -901,65 +901,93 @@ async function readWebhooksFile(
   return records ?? [];
 }
 
-async function restoreConfigRecords(
+async function commitWebhookFiles(
   workspaceCwd: string,
-  previousRecords: StoredScheduledTaskWebhook[] | null,
-): Promise<void> {
-  const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
-  try {
-    if (previousRecords === null) {
-      await fs.unlink(filePath).catch(() => {});
-    } else {
-      await writePrivateJsonAtomic(filePath, {
-        version: 1,
-        webhooks: previousRecords,
-      } satisfies StoredWebhooksFile);
-    }
-  } catch (error) {
-    writeStderrLine(
-      `qwen serve: failed to restore scheduled task webhook config after rejected commit: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-}
-
-async function commitConfigRecords(
-  workspaceCwd: string,
-  nextRecords: StoredScheduledTaskWebhook[],
-  previousRecords: StoredScheduledTaskWebhook[] | null,
+  changes: {
+    webhooks?: StoredScheduledTaskWebhook[];
+    createConfig?: boolean;
+    deliveries?: StoredDeliveriesFile['byTask'];
+  },
   options: { assertCanCommit?: () => void; deadline?: number },
   assertOwned: () => Promise<void>,
 ): Promise<void> {
-  const filePath = getScheduledTaskWebhooksFilePath(workspaceCwd);
-  const wasInitialized = await webhookStoreWasInitialized(workspaceCwd);
-  // A legacy file already exists. Mark it before replacement so a full disk
-  // cannot prevent restoring it after a failed marker write.
+  const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
+  let created = false;
+  // Rollback must not need another JSON write if the disk filled during commit.
+  const backups = new Map<string, string>();
+  const replace = async (
+    file: string,
+    data: StoredWebhooksFile | StoredDeliveriesFile,
+  ) => {
+    const backup = `${file}.${randomUUID()}.tmp`;
+    try {
+      await fs.copyFile(
+        file,
+        backup,
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
+      );
+    } catch (error) {
+      throw new ScheduledTaskWebhookStoreError(
+        'webhook_store_unreadable',
+        `Failed to back up ${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    try {
+      await writePrivateJsonAtomic(file, data, assertOwned);
+      backups.set(file, backup);
+    } catch (error) {
+      await fs.unlink(backup).catch(() => {});
+      throw error;
+    }
+  };
+
   options.assertCanCommit?.();
-  if (!wasInitialized && previousRecords !== null) {
-    await markWebhookStoreInitialized(workspaceCwd);
-  }
-  await writePrivateJsonAtomic(
-    filePath,
-    {
-      version: 1,
-      webhooks: nextRecords,
-    } satisfies StoredWebhooksFile,
-    assertOwned,
-  );
   try {
-    if (previousRecords === null)
-      await markWebhookStoreInitialized(workspaceCwd);
-    options.assertCanCommit?.();
+    if (changes.webhooks) {
+      const config: StoredWebhooksFile = {
+        version: 1,
+        webhooks: changes.webhooks,
+      };
+      if (changes.createConfig) {
+        await writePrivateJsonAtomic(configPath, config, assertOwned);
+        created = true;
+        await markWebhookStoreInitialized(workspaceCwd);
+      } else {
+        if (!(await webhookStoreWasInitialized(workspaceCwd))) {
+          await markWebhookStoreInitialized(workspaceCwd);
+        }
+        await replace(configPath, config);
+      }
+      options.assertCanCommit?.();
+    }
+    if (changes.deliveries) {
+      await replace(getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd), {
+        version: 1,
+        byTask: changes.deliveries,
+      });
+      options.assertCanCommit?.();
+    }
     if (options.deadline !== undefined && Date.now() >= options.deadline) {
-      throw lockTimeoutError(filePath);
+      throw lockTimeoutError(configPath);
     }
   } catch (error) {
-    await restoreConfigRecords(workspaceCwd, previousRecords);
-    if (previousRecords === null) {
+    if (created) {
+      await fs.unlink(configPath).catch(() => {});
       await fs
         .unlink(initializedWebhookStoreMarker(workspaceCwd))
         .catch(() => {});
     }
+    for (const [file, backup] of backups) {
+      await fs.rename(backup, file).catch((restoreError) => {
+        writeStderrLine(
+          `qwen serve: failed to restore ${path.basename(file)} from ${backup} after rejected commit: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
+        );
+      });
+    }
     throw error;
+  }
+  for (const backup of backups.values()) {
+    await fs.unlink(backup).catch(() => {});
   }
 }
 
@@ -1265,10 +1293,9 @@ export async function upsertScheduledTaskWebhookRecord(
         idx >= 0
           ? records.map((entry, i) => (i === idx ? record : entry))
           : [...records, record];
-      await commitConfigRecords(
+      await commitWebhookFiles(
         workspaceCwd,
-        nextRecords,
-        previousRecords,
+        { webhooks: nextRecords, createConfig: previousRecords === null },
         options,
         assertOwned,
       );
@@ -1319,10 +1346,9 @@ export async function rotateScheduledTaskWebhookRecordSecret(
       const nextRecords = records.map((entry, i) =>
         i === idx ? updated : entry,
       );
-      await commitConfigRecords(
+      await commitWebhookFiles(
         workspaceCwd,
-        nextRecords,
-        previousRecords,
+        { webhooks: nextRecords },
         options,
         assertOwned,
       );
@@ -1343,8 +1369,6 @@ export async function deleteScheduledTaskWebhookRecord(
   } = {},
 ): Promise<boolean> {
   const configPath = getScheduledTaskWebhooksFilePath(workspaceCwd);
-  const deliveriesPath =
-    getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
   return withFileLock(
     configPath,
     async (assertOwned) => {
@@ -1379,60 +1403,15 @@ export async function deleteScheduledTaskWebhookRecord(
           deliveriesChanged = true;
         }
       }
-      // Rollback must not need another JSON write if the disk filled mid-delete.
-      const backups = new Map<string, string>();
-      const replace = async (
-        file: string,
-        data: StoredWebhooksFile | StoredDeliveriesFile,
-      ) => {
-        const backup = `${file}.${randomUUID()}.tmp`;
-        try {
-          await fs.copyFile(
-            file,
-            backup,
-            fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE,
-          );
-        } catch (error) {
-          throw new ScheduledTaskWebhookStoreError(
-            'webhook_store_unreadable',
-            `Failed to back up ${path.basename(file)}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        try {
-          await writePrivateJsonAtomic(file, data, assertOwned);
-          backups.set(file, backup);
-        } catch (error) {
-          await fs.unlink(backup).catch(() => {});
-          throw error;
-        }
-      };
-
-      options.assertCanCommit?.();
-      try {
-        if (removed) {
-          await replace(configPath, { version: 1, webhooks: nextRecords });
-        }
-        options.assertCanCommit?.();
-        if (deliveriesChanged) {
-          await replace(deliveriesPath, { version: 1, byTask });
-        }
-        options.assertCanCommit?.();
-        if (options.deadline !== undefined && Date.now() >= options.deadline) {
-          throw lockTimeoutError(configPath);
-        }
-      } catch (error) {
-        for (const [file, backup] of backups) {
-          await fs.rename(backup, file).catch((restoreError) => {
-            writeStderrLine(
-              `qwen serve: failed to restore ${path.basename(file)} from ${backup} after rejected delete: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
-            );
-          });
-        }
-        throw error;
-      }
-      for (const backup of backups.values()) {
-        await fs.unlink(backup).catch(() => {});
-      }
+      await commitWebhookFiles(
+        workspaceCwd,
+        {
+          webhooks: removed ? nextRecords : undefined,
+          deliveries: deliveriesChanged ? byTask : undefined,
+        },
+        options,
+        assertOwned,
+      );
       return removed;
     },
     { deadline: options.deadline },
