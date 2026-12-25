@@ -137,10 +137,24 @@ function transcriptPathFor(
   );
 }
 
-function tokensModel(totalTokens: number, cachedTokens = 0) {
+function sessionTranscript(
+  home: string,
+  project: string,
+  sessionId: string,
+  options: Omit<
+    Parameters<typeof writeTranscript>[1],
+    'sessionId' | 'cwd'
+  > = {},
+): string {
+  const transcriptPath = transcriptPathFor(home, project, sessionId);
+  writeTranscript(transcriptPath, { ...options, sessionId, cwd: project });
+  return transcriptPath;
+}
+
+function tokensModel(totalTokens: number, cachedTokens = 0, requests = 1) {
   return {
     'qwen-max': {
-      requests: 1,
+      requests,
       inputTokens: Math.floor(totalTokens / 2),
       outputTokens: totalTokens - Math.floor(totalTokens / 2),
       cachedTokens,
@@ -148,6 +162,24 @@ function tokensModel(totalTokens: number, cachedTokens = 0) {
       totalTokens,
     },
   };
+}
+
+const editTools: UsageSummaryRecord['tools'] = {
+  totalCalls: 1,
+  totalSuccess: 1,
+  totalFail: 0,
+  byName: { edit: { count: 1, success: 1, fail: 0 } },
+};
+const editFiles = { linesAdded: 9, linesRemoved: 4 };
+
+async function deleteTranscript(
+  transcriptPath: string,
+): Promise<UsageSummaryRecord | null> {
+  const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+  if (!prepared) return null;
+  fs.rmSync(transcriptPath, { force: true });
+  expect(commitUsageBeforeTranscriptDeletion(prepared)).toBe(true);
+  return prepared.record;
 }
 
 function sessionTokens(
@@ -162,6 +194,35 @@ function sessionTokens(
 
 async function loadLiveHistory(home: string): Promise<UsageSummaryRecord[]> {
   return loadUsageHistoryWithLive({ qwenHomeDir: home, sinceMs: 0 });
+}
+
+function fillerLines(
+  prefix: string,
+  project: string,
+  models: UsageSummaryRecord['models'] = tokensModel(1000),
+): string[] {
+  return Array.from({ length: 40 }, (_, i) =>
+    JSON.stringify({
+      ...makeUsageRecord({
+        sessionId: `${prefix}-${i}`,
+        project,
+        runScoped: true,
+        models,
+      }),
+      payload: 'x'.repeat(30_000),
+    }),
+  );
+}
+
+function dashboardSummary(
+  sources: Awaited<ReturnType<typeof loadUsageDashboardSources>>,
+) {
+  return buildUsageDashboard(
+    sources.records,
+    { range: 'all' },
+    sources.ledgerDaily,
+    sources.runtimeScopes,
+  ).summary;
 }
 
 describe('usageHistoryService deletion salvage (incremental coverage index)', () => {
@@ -183,11 +244,6 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
 
   it('skips summarizeTranscriptFile completely when an authoritative legacy record exists', async () => {
     const project = '/salvage/big-project';
-    const transcriptPath = transcriptPathFor(
-      tmpHome,
-      project,
-      'sess-legacy-fast',
-    );
     // Pad the transcript with >256 KiB of payload rows after the header.
     const bigPayload = JSON.stringify({
       uuid: 'u-big',
@@ -198,11 +254,12 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       type: 'tool',
       data: 'x'.repeat(128 * 1024),
     });
-    writeTranscript(transcriptPath, {
-      sessionId: 'sess-legacy-fast',
-      cwd: project,
-      extraLines: [bigPayload, bigPayload],
-    });
+    const transcriptPath = sessionTranscript(
+      tmpHome,
+      project,
+      'sess-legacy-fast',
+      { extraLines: [bigPayload, bigPayload] },
+    );
     fs.writeFileSync(
       usagePath,
       JSON.stringify(
@@ -222,7 +279,6 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
 
   it('ignores forkedFrom inherited lines so a parent legacy record never suppresses child salvage', async () => {
     const project = '/salvage/fork-project';
-    const transcriptPath = transcriptPathFor(tmpHome, project, 'sess-child');
     const inheritedLine = JSON.stringify({
       uuid: 'u-parent-1',
       parentUuid: null,
@@ -233,9 +289,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       forkedFrom: { sessionId: 'sess-parent-legacy', uuid: 'u-parent-1' },
       message: { role: 'user', parts: [{ text: 'inherited' }] },
     });
-    writeTranscript(transcriptPath, {
-      sessionId: 'sess-child',
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, 'sess-child', {
       leadingLines: [inheritedLine],
       tokens: 777,
     });
@@ -689,10 +743,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('salvages after a same-inode middle rewrite + append (stale prefix source rejected)', async () => {
     const project = '/salvage/rewrite';
     const sessionId = 'sess-rewrite';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
     });
 
@@ -831,14 +882,11 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('salvages when a same-session window source is rewritten to shorter bounds', async () => {
     const project = '/salvage/window-rewrite';
     const sessionId = 'sess-window-rewrite';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
     const startIso = '2026-07-01T00:00:00.000Z';
     const endIso = '2026-07-01T00:10:00.000Z';
     const startMs = Date.parse(startIso);
     const endMs = Date.parse(endIso);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, sessionId, {
       startIso,
       endIso,
       tokens: 888,
@@ -904,10 +952,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('salvages after the ledger path is replaced while a scan is in flight', async () => {
     const project = '/salvage/replaced';
     const sessionId = 'sess-replaced';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 100,
     });
 
@@ -1115,10 +1160,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('skips salvage when a covering legacy record is appended during an async cold scan', async () => {
     const project = '/salvage/grow-cover';
     const sessionId = 'sess-grow-cover';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 333,
     });
     const padIds = Array.from(
@@ -1177,10 +1219,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     if (process.platform === 'win32') return;
     const project = '/salvage/symlink';
     const sessionId = 'sess-symlink-save';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 300,
     });
     const realLedger = path.join(tmpHome, 'real-usage-ledger.jsonl');
@@ -1220,10 +1259,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('bounds synchronous catch-up when an external append is huge', async () => {
     const project = '/salvage/huge-append';
     const sessionId = 'sess-huge-append';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 250,
     });
     const padIds = Array.from({ length: 1_500 }, (_, i) => `huge-pad-${i}`);
@@ -1270,10 +1306,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('bounds sync commit when an append storm discards the async cold cache', async () => {
     const project = '/salvage/storm';
     const sessionId = 'sess-storm';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 222,
     });
     const padIds = Array.from({ length: 1_500 }, (_, i) => `storm-pad-${i}`);
@@ -1341,16 +1374,12 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     const project = '/salvage/neg-first';
     const existingSessionId = 'sess-neg-A';
     const oldSessionId = 'sess-neg-B';
-    const transcriptPath = transcriptPathFor(
+    const transcriptPath = sessionTranscript(
       tmpHome,
       project,
-      `${existingSessionId}`,
+      existingSessionId,
+      { tokens: 777 },
     );
-    writeTranscript(transcriptPath, {
-      sessionId: existingSessionId,
-      cwd: project,
-      tokens: 777,
-    });
     const models5000 = tokensModel(5_000);
     const aLine =
       JSON.stringify(
@@ -1390,27 +1419,18 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     expect(prepared).toBeNull();
     fs.rmSync(transcriptPath, { force: true });
 
-    const history = await loadUsageHistory();
-    const record = history.find(
-      (entry) =>
-        entry.sessionId === existingSessionId && entry.project === project,
-    );
-    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadLiveHistory(tmpHome);
-    const liveRecord = live.find(
-      (entry) =>
-        entry.sessionId === existingSessionId && entry.project === project,
-    );
-    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+    expect(
+      sessionTokens(await loadUsageHistory(), existingSessionId, project),
+    ).toBe(5_000);
+    expect(
+      sessionTokens(await loadLiveHistory(tmpHome), existingSessionId, project),
+    ).toBe(5_000);
   });
 
   it('preserves existing usage when a >1MiB append lands between prepare and commit', async () => {
     const project = '/salvage/append-shadow';
     const sessionId = 'sess-shadow-A';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
     });
     const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
@@ -1424,18 +1444,11 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       transcriptRebuild: true,
       models: tokensModel(5_000),
     });
-    const fillerLines = Array.from({ length: 40 }, (_, i) =>
-      JSON.stringify({
-        ...makeUsageRecord({
-          sessionId: `filler-${i}`,
-          project,
-          runScoped: true,
-        }),
-        payload: 'x'.repeat(30_000),
-      }),
-    );
     const hugeAppend =
-      fillerLines.join('\n') + '\n' + JSON.stringify(existingCover) + '\n';
+      fillerLines('filler', project).join('\n') +
+      '\n' +
+      JSON.stringify(existingCover) +
+      '\n';
     expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
     fs.appendFileSync(usagePath, hugeAppend);
     fs.rmSync(transcriptPath, { force: true });
@@ -1449,25 +1462,18 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
     expect(syncBytesRead).toBeLessThan(64 * 1024);
-    const history = await loadUsageHistory();
-    const record = history.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_000,
     );
-    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadLiveHistory(tmpHome);
-    const liveRecord = live.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
-    );
-    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+    expect(
+      sessionTokens(await loadLiveHistory(tmpHome), sessionId, project),
+    ).toBe(5_000);
   });
 
   it('bounds sync source verification for an oversized matched line and preserves existing usage', async () => {
     const project = '/salvage/huge-source';
     const sessionId = 'sess-huge-src';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
     });
     const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
@@ -1510,16 +1516,12 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
     expect(syncBytesRead).toBeLessThan(64 * 1024);
-    const history = await loadUsageHistory();
-    const record = history.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_000,
     );
-    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadLiveHistory(tmpHome);
-    const liveRecord = live.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
-    );
-    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+    expect(
+      sessionTokens(await loadLiveHistory(tmpHome), sessionId, project),
+    ).toBe(5_000);
   });
 
   it('retains an unverified salvage record when no existing record covers it', () => {
@@ -1667,13 +1669,8 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       ...makeUsageRecord({
         ...common,
         transcriptRebuild: true,
-        tools: {
-          totalCalls: 1,
-          totalSuccess: 1,
-          totalFail: 0,
-          byName: { edit: { count: 1, success: 1, fail: 0 } },
-        },
-        files: { linesAdded: 9, linesRemoved: 4 },
+        tools: editTools,
+        files: editFiles,
       }),
       salvageUnverified: true,
     };
@@ -1684,14 +1681,9 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     );
     expect(await loadUsageHistory()).toMatchObject([salvage]);
     expect(await loadLiveHistory(tmpHome)).toMatchObject([salvage]);
-    const sources = await loadUsageDashboardSources([tmpHome]);
-    const dashboard = buildUsageDashboard(
-      sources.records,
-      { range: 'all' },
-      sources.ledgerDaily,
-      sources.runtimeScopes,
-    );
-    expect(dashboard.summary).toMatchObject({
+    expect(
+      dashboardSummary(await loadUsageDashboardSources([tmpHome])),
+    ).toMatchObject({
       requests: 1,
       totalTokens: 777,
       toolCalls: 1,
@@ -1700,30 +1692,91 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     });
   });
 
+  it('keeps fuller ID-less salvage across single and consecutive deletes', async () => {
+    const project = '/salvage/no-ids';
+    const firstId = 'sess-no-ids-first';
+    const secondId = 'sess-no-ids-second';
+    const firstTranscript = sessionTranscript(tmpHome, project, firstId, {
+      events: [{ tokens: 5_000 }, { tokens: 777 }],
+    });
+    expect(await deleteTranscript(firstTranscript)).not.toBeNull();
+    const secondTranscript = sessionTranscript(tmpHome, project, secondId, {
+      events: [{ tokens: 5_000 }, { tokens: 777 }],
+    });
+    const second = await deleteTranscript(secondTranscript);
+    expect(second).not.toBeNull();
+    const persisted = fs.readFileSync(usagePath, 'utf8').trim().split('\n');
+    expect(JSON.parse(persisted.at(-1)!).salvageUnverified).toBe(true);
+    const runRecord = makeUsageRecord({
+      sessionId: secondId,
+      project,
+      startTime: second!.startTime,
+      timestamp: second!.timestamp + 1_000,
+      runScoped: true,
+      models: tokensModel(777),
+    });
+    fs.appendFileSync(usagePath, JSON.stringify(runRecord) + '\n');
+    _resetReplayCacheForTest();
+    const history = await loadUsageHistory();
+    expect(sessionTokens(history, firstId, project)).toBe(5_777);
+    expect(sessionTokens(history, secondId, project)).toBe(5_777);
+    expect(
+      sessionTokens(await loadLiveHistory(tmpHome), secondId, project),
+    ).toBe(5_777);
+    expect(
+      dashboardSummary(await loadUsageDashboardSources([tmpHome])),
+    ).toMatchObject({ requests: 4, totalTokens: 11_554 });
+    const editId = 'sess-no-ids-edit';
+    const editSalvage = {
+      ...second!,
+      sessionId: editId,
+      tools: editTools,
+      files: editFiles,
+      salvageUnverified: true,
+    };
+    const editRun = { ...runRecord, sessionId: editId };
+    expect(dedupBySessionId([editSalvage, editRun])).toEqual([editSalvage]);
+  });
+
+  it('prefers earlier complete rebuild when only the old summary has IDs', () => {
+    const end = Date.parse('2026-07-01T00:00:10.000Z');
+    const common = {
+      sessionId: 'sess-id-overflow',
+      project: '/salvage/id-overflow',
+      timestamp: end,
+      transcriptRebuild: true,
+    };
+    const old = makeUsageRecord({
+      ...common,
+      startTime: end - 1_000,
+      requestExecutionIds: ['request-last'],
+      models: tokensModel(777),
+    });
+    const full = {
+      ...makeUsageRecord({
+        ...common,
+        startTime: end - 10_000,
+        models: tokensModel(1_000_777, 0, 10_001),
+      }),
+      salvageUnverified: true,
+    };
+    expect(dedupBySessionId([old, full])).toEqual([full]);
+    expect(dedupBySessionId([full, old])).toEqual([full]);
+  });
+
   it('preserves a multi-request transcript rebuild against a subset run', async () => {
     const project = '/salvage/subset-run';
     const firstSessionId = 'sess-first-delete';
     const sessionId = 'sess-subset-rebuild';
-    const firstTranscript = transcriptPathFor(
+    const firstTranscript = sessionTranscript(
       tmpHome,
       project,
-      `${firstSessionId}`,
+      firstSessionId,
+      { tokens: 111 },
     );
-    writeTranscript(firstTranscript, {
-      sessionId: firstSessionId,
-      cwd: project,
-      tokens: 111,
-    });
-    const firstPrepared =
-      await prepareUsageBeforeTranscriptDeletion(firstTranscript);
-    expect(firstPrepared).not.toBeNull();
-    fs.rmSync(firstTranscript, { force: true });
-    expect(commitUsageBeforeTranscriptDeletion(firstPrepared!)).toBe(true);
+    expect(await deleteTranscript(firstTranscript)).not.toBeNull();
 
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       events: [
         { tokens: 5_000, requestId: 'request-X' },
         { tokens: 777, requestId: 'request-Y' },
@@ -1757,10 +1810,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('prefers an existing rebuild snapshot when a disjoint >1MiB append arrives before commit', async () => {
     const project = '/salvage/disjoint-rebuild';
     const sessionId = 'sess-disjoint-rebuild';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
       requestId: 'request-Y',
     });
@@ -1776,19 +1826,11 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       requestExecutionIds: ['request-X'],
       models: tokensModel(5_000),
     });
-    const zeroFiller = Array.from({ length: 40 }, (_, i) =>
-      JSON.stringify({
-        ...makeUsageRecord({
-          sessionId: `zero-filler-${i}`,
-          project,
-          runScoped: true,
-          models: {},
-        }),
-        payload: 'x'.repeat(30_000),
-      }),
-    );
     const hugeAppend =
-      JSON.stringify(existingX) + '\n' + zeroFiller.join('\n') + '\n';
+      JSON.stringify(existingX) +
+      '\n' +
+      fillerLines('zero-filler', project, {}).join('\n') +
+      '\n';
     expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
     fs.appendFileSync(usagePath, hugeAppend);
     fs.rmSync(transcriptPath, { force: true });
@@ -1803,10 +1845,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('dedupes covered unverified salvage before dashboard conflict classification', async () => {
     const project = '/salvage/dashboard-dedup';
     const sessionId = 'sess-dashboard-dedup';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
       requestId: 'request-same',
     });
@@ -1822,31 +1861,18 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       requestExecutionIds: ['request-same'],
       models: tokensModel(777, 100),
     });
-    const zeroFiller = Array.from({ length: 40 }, (_, i) =>
-      JSON.stringify({
-        ...makeUsageRecord({
-          sessionId: `dashboard-filler-${i}`,
-          project,
-          runScoped: true,
-          models: {},
-        }),
-        payload: 'x'.repeat(30_000),
-      }),
-    );
     const hugeAppend =
-      JSON.stringify(existing) + '\n' + zeroFiller.join('\n') + '\n';
+      JSON.stringify(existing) +
+      '\n' +
+      fillerLines('dashboard-filler', project, {}).join('\n') +
+      '\n';
     expect(Buffer.byteLength(hugeAppend)).toBeGreaterThan(1024 * 1024);
     fs.appendFileSync(usagePath, hugeAppend);
     fs.rmSync(transcriptPath, { force: true });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
-    const sources = await loadUsageDashboardSources([tmpHome]);
-    const dashboard = buildUsageDashboard(
-      sources.records,
-      { range: 'all' },
-      sources.ledgerDaily,
-      sources.runtimeScopes,
-    );
-    expect(dashboard.summary).toMatchObject({
+    expect(
+      dashboardSummary(await loadUsageDashboardSources([tmpHome])),
+    ).toMatchObject({
       requests: 1,
       totalTokens: 777,
     });
@@ -1855,10 +1881,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('preserves disjoint request-ID salvage when a later run covers the same window', async () => {
     const project = '/salvage/disjoint-e2e';
     const sessionId = 'sess-disjoint-e2e';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
       requestId: 'request-X',
     });
@@ -1914,10 +1937,7 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
   it('preserves legacy cumulative usage when unverified salvage covers a later window', async () => {
     const project = '/salvage/legacy-earlier';
     const sessionId = 'sess-legacy-earlier';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
     });
     const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
@@ -1930,42 +1950,28 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
       timestamp: rebuilt.timestamp - 1_000,
       models: tokensModel(5_000),
     });
-    const fillerLines = Array.from({ length: 40 }, (_, i) =>
-      JSON.stringify({
-        ...makeUsageRecord({
-          sessionId: `legacy-filler-${i}`,
-          project,
-          runScoped: true,
-        }),
-        payload: 'x'.repeat(30_000),
-      }),
-    );
     fs.appendFileSync(
       usagePath,
-      fillerLines.join('\n') + '\n' + JSON.stringify(legacyCover) + '\n',
+      fillerLines('legacy-filler', project).join('\n') +
+        '\n' +
+        JSON.stringify(legacyCover) +
+        '\n',
     );
     fs.rmSync(transcriptPath, { force: true });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(true);
-    const history = await loadUsageHistory();
-    const record = history.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_000,
     );
-    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
-    const live = await loadLiveHistory(tmpHome);
-    const liveRecord = live.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
-    );
-    expect(liveRecord?.models['qwen-max']?.totalTokens).toBe(5_000);
+    expect(
+      sessionTokens(await loadLiveHistory(tmpHome), sessionId, project),
+    ).toBe(5_000);
   });
 
   it('salvages when a cold scan prefix is rewritten and appended before a query', async () => {
     const project = '/salvage/cold-rewrite';
     const sessionId = 'sess-cold-A';
     const oldSessionId = 'sess-cold-B';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
     });
     const headLine =
@@ -2055,21 +2061,16 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     expect(rewrote).toBe(true);
     expect(prepared).toBeNull();
     fs.rmSync(transcriptPath, { force: true });
-    const history = await loadUsageHistory();
-    const record = history.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_000,
     );
-    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
   });
 
   it('preserves usage when a same-stamp middle rewrite adds a session queried first', async () => {
     const project = '/salvage/same-stamp-new-first';
     const sessionId = 'sess-stamp-A';
     const oldSessionId = 'sess-stamp-B';
-    const transcriptPath = transcriptPathFor(tmpHome, project, `${sessionId}`);
-    writeTranscript(transcriptPath, {
-      sessionId,
-      cwd: project,
+    const transcriptPath = sessionTranscript(tmpHome, project, `${sessionId}`, {
       tokens: 777,
     });
     const models5000 = tokensModel(5_000);
@@ -2139,11 +2140,9 @@ describe('usageHistoryService deletion salvage (incremental coverage index)', ()
     statSpy.mockRestore();
     fs.rmSync(transcriptPath, { force: true });
     expect(commitUsageBeforeTranscriptDeletion(prepared!)).toBe(false);
-    const history = await loadUsageHistory();
-    const record = history.find(
-      (entry) => entry.sessionId === sessionId && entry.project === project,
+    expect(sessionTokens(await loadUsageHistory(), sessionId, project)).toBe(
+      5_000,
     );
-    expect(record?.models['qwen-max']?.totalTokens).toBe(5_000);
   });
 
   it('commitUsageBeforeTranscriptDeletion advances the coverage cache for the next sync check', () => {
