@@ -604,6 +604,7 @@ function validateRollback(
         targetPolicy: live,
         retainedPolicy: prev,
         requireEffectiveActions: false,
+        requireDefaultRuntime: true,
       });
     } catch (error) {
       mapDownstreamError(error);

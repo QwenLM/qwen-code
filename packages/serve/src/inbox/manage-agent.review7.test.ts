@@ -365,6 +365,90 @@ describe('createInboxManageAgent - seventh review regressions', () => {
     ).toBe(true);
   });
 
+  it('applies default-runtime strategy constraints to rollback previews', async () => {
+    const setup = () => {
+      const h = createApplyHarness();
+      h.episodeStore.clear('ws-a');
+      h.state.settings.instructions = '';
+      h.state.settings.session = {
+        ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+        allowCreate: true,
+        useWorktree: false,
+        strategy: 'new_per_case',
+      };
+      h.state.settings.policies = [
+        makePolicy({
+          id: 'p-rollback-create',
+          eventKinds: ['pr_attention'],
+          prSignals: ['failingCi'],
+          instructions: '',
+          allowedActions: ['create_session', 'defer'],
+          allowedPlaybooks: [],
+        }),
+      ];
+      h.state.revision++;
+      for (let i = 1; i <= 2; i++) {
+        appendEpisode(h, `rb-${i}`, {
+          prSignals: ['failingCi'],
+          proposedAction: 'create_session',
+          humanAction: 'reject',
+          outcome: 'escalated',
+          policyIds: ['p-rollback-create'],
+        });
+      }
+      return h;
+    };
+    const h = setup();
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const tighten = mined.created.find((p) => p.kind === 'tighten_policy');
+    expect(tighten?.draftPolicy?.allowedActions).toEqual(['defer']);
+    const accepted = h.proposalService.decide(tighten!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+      expectedReplayId: tighten!.replaySummary.id!,
+    });
+    expect(accepted.proposal.status).toBe('accepted');
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      strategy: 'prefer_existing',
+    };
+    h.state.revision++;
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'rollback_policy',
+          summary: 'Restore creation rule under prefer_existing',
+          payload: { proposalId: tighten!.id },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    const hDirect = setup();
+    const minedDirect = await hDirect.proposalService.mine({
+      workspaceIds: ['ws-a'],
+    });
+    const tightenDirect = minedDirect.created.find(
+      (p) => p.kind === 'tighten_policy',
+    );
+    hDirect.proposalService.decide(tightenDirect!.id, {
+      choice: 'accept',
+      settingsRevision: hDirect.state.revision,
+      expectedReplayId: tightenDirect!.replaySummary.id!,
+    });
+    hDirect.state.settings.session = {
+      ...hDirect.state.settings.session,
+      strategy: 'prefer_existing',
+    };
+    hDirect.state.revision++;
+    expect(
+      hDirect.proposalService.rollback(tightenDirect!.id, {
+        settingsRevision: hDirect.state.revision,
+      }).proposal.status,
+    ).toBe('rolled_back');
+  });
+
   it('rejects tighten edits that leave a rule without any usable event kind', async () => {
     const h = createApplyHarness();
     h.episodeStore.clear('ws-a');
