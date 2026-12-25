@@ -3788,7 +3788,7 @@ function parsePoolDrainMs(envValue: string | undefined): number {
 /**
  * Construct the workspace-scoped MCP budget controller from env vars.
  * Returns `undefined` when budget is unset or `off` mode. The pool
- * invokes `tryReserve`/`release`; this helper produces the controller
+ * invokes `hold`/`drop`; this helper produces the controller
  * and wires the event callback.
  */
 export function createWorkspaceMcpBudget(
