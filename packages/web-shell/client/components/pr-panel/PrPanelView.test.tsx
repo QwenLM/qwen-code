@@ -1198,44 +1198,64 @@ describe('PrPanelView', () => {
       document.body.querySelector('[data-testid="pr-review-body-input"]'),
     ).toBeNull();
   });
-  it('pauses writes and reconfirms the target when initial decision and discussion disagree', async () => {
-    let resolveDiscussion!: (value: unknown) => void;
-    const fetchDiscussion = vi
-      .fn()
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveDiscussion = resolve;
-        }),
-      )
-      .mockResolvedValue(discussionB());
-    workspaceJsonRequest
-      .mockResolvedValueOnce(makeSampleDecisionResponse())
-      .mockResolvedValueOnce(decisionB());
-    mount({
-      discussionSupported: true,
-      fetchDiscussion,
-      createComment: vi.fn(),
-    });
-    await flush();
-    expect(container.textContent).toContain(
-      'feat(web-shell): right-panel PR view',
-    );
-    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
-    await act(async () => {
-      resolveDiscussion(discussionB());
-      await Promise.resolve();
-    });
-    await flush();
-    expect(byId('pr-panel-decision-error')?.textContent).toContain(
-      'repository changed',
-    );
-    expect(byId('pr-discussion-composer-submit')).toBeNull();
-    expect(container.textContent).not.toContain('Other PR body.');
-    await clickId('pr-panel-decision-retry');
-    await flush();
-    expect(container.textContent).toContain('Other PR title');
-    expect(container.textContent).toContain('Other PR body.');
-    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+  it('reconfirms the target when initial decision and discussion disagree in either order', async () => {
+    const deferred = () => {
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise<unknown>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const run = async (decisionFirst: boolean) => {
+      const pendingDecision = deferred();
+      const pendingDiscussion = deferred();
+      workspaceJsonRequest
+        .mockReturnValueOnce(
+          decisionFirst
+            ? Promise.resolve(makeSampleDecisionResponse())
+            : pendingDecision.promise,
+        )
+        .mockResolvedValueOnce(decisionB());
+      const fetchDiscussion = vi
+        .fn()
+        .mockReturnValue(
+          decisionFirst
+            ? pendingDiscussion.promise
+            : Promise.resolve(discussionB()),
+        );
+      mount({
+        discussionSupported: true,
+        fetchDiscussion,
+        createComment: vi.fn(),
+      });
+      await flush();
+      if (decisionFirst) {
+        expect(container.textContent).toContain(
+          'feat(web-shell): right-panel PR view',
+        );
+        pendingDiscussion.resolve(discussionB());
+      } else {
+        expect(container.textContent).toContain('Other PR body.');
+        pendingDecision.resolve(makeSampleDecisionResponse());
+      }
+      await flush();
+      expect(byId('pr-panel-decision-error')?.textContent).toContain(
+        'repository changed',
+      );
+      expect(byId('pr-discussion-composer-submit')).toBeNull();
+      expect(container.textContent).not.toContain('Other PR body.');
+      if (decisionFirst) {
+        await clickId('pr-panel-decision-retry');
+        await flush();
+        expect(container.textContent).toContain('Other PR title');
+        expect(container.textContent).toContain('Other PR body.');
+        expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+      }
+      act(() => root.unmount());
+      container.remove();
+    };
+    await run(true);
+    await run(false);
   });
   it('invalidates stale state when an older-comments page mismatches or reports a repository change', async () => {
     workspaceJsonRequest

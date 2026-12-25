@@ -68,6 +68,26 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       revision,
     );
   };
+  const mountReportApp = (
+    registry: ReturnType<typeof createWorkspaceRegistry>,
+    state: { rule: string; now: number },
+  ) => {
+    const fetchWorkspaceDecision = vi.fn(async () =>
+      okDecision({ headSha: 'a'.repeat(40) }),
+    );
+    const fetchAutomationReports = vi.fn(
+      async (_decision: unknown, runtime: WorkspaceRuntime) => ({
+        reports: [{ tag: `${state.rule}-${runtime.workspaceId}` }],
+      }),
+    );
+    const app = mountDecisionApp({
+      workspaceRegistry: registry,
+      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
+      fetchAutomationReports: fetchAutomationReports as never,
+      now: () => state.now,
+    });
+    return { app, fetchAutomationReports };
+  };
   it('does not resolve hidden decision targets after runtime trust is revoked during decision or report waits', async () => {
     fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
     fs.writeFileSync(
@@ -267,25 +287,12 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
     fs.mkdirSync(subA, { recursive: true });
     fs.mkdirSync(subB, { recursive: true });
-    let now = 5_000;
-    let rule = 'v1';
-    const fetchWorkspaceDecision = vi.fn(async () =>
-      okDecision({ headSha: 'a'.repeat(40) }),
-    );
-    const fetchAutomationReports = vi.fn(
-      async (_decision: unknown, runtime: WorkspaceRuntime) => ({
-        reports: [{ tag: `${rule}-${runtime.workspaceId}` }],
-      }),
-    );
-    const app = mountDecisionApp({
-      workspaceRegistry: createWorkspaceRegistry([
-        makeRuntime(subA, { workspaceId: 'primary' }),
-        makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
-      ]),
-      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      fetchAutomationReports: fetchAutomationReports as never,
-      now: () => now,
-    });
+    const state = { now: 5_000, rule: 'v1' };
+    const registry = createWorkspaceRegistry([
+      makeRuntime(subA, { workspaceId: 'primary' }),
+      makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
+    ]);
+    const { app, fetchAutomationReports } = mountReportApp(registry, state);
     const primary1 = await getDecision(app);
     expect(primary1.body.automationReports).toEqual([{ tag: 'v1-primary' }]);
     const secondary1 = await getDecision(app, 'secondary');
@@ -293,8 +300,8 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       { tag: 'v1-secondary' },
     ]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
-    now += 24 * 60 * 60 * 1000;
-    rule = 'v2';
+    state.now += 24 * 60 * 60 * 1000;
+    state.rule = 'v2';
     const primary2 = await getDecision(app);
     expect(primary2.body.automationReports).toEqual([{ tag: 'v2-primary' }]);
     const secondary2 = await getDecision(app, 'secondary');
@@ -309,16 +316,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     const subB = path.join(repoRoot, 'b');
     fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
     fs.mkdirSync(subB, { recursive: true });
-    const now = 5_000;
-    let rule = 'v1';
-    const fetchWorkspaceDecision = vi.fn(async () =>
-      okDecision({ headSha: 'a'.repeat(40) }),
-    );
-    const fetchAutomationReports = vi.fn(
-      async (_decision: unknown, runtime: WorkspaceRuntime) => ({
-        reports: [{ tag: `${rule}-${runtime.workspaceId}` }],
-      }),
-    );
+    const state = { now: 5_000, rule: 'v1' };
     const secondary1 = makeRuntime(subB, {
       workspaceId: 'secondary',
       primary: false,
@@ -327,12 +325,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       makeRuntime(repoRoot, { workspaceId: 'primary' }),
       secondary1,
     ]);
-    const app = mountDecisionApp({
-      workspaceRegistry: registry,
-      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      fetchAutomationReports: fetchAutomationReports as never,
-      now: () => now,
-    });
+    const { app, fetchAutomationReports } = mountReportApp(registry, state);
     const primary = await getDecision(app);
     expect(primary.body.automationReports).toEqual([{ tag: 'v1-primary' }]);
     const before = await getDecision(app, 'secondary');
@@ -340,7 +333,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(registry.beginDrain(secondary1)).toBe(true);
     registry.commitDrain(secondary1);
     registry.completeDrain(secondary1);
-    rule = 'v2';
+    state.rule = 'v2';
     expect(
       registry.add(
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),

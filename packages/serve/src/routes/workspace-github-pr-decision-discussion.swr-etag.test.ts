@@ -277,83 +277,13 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(afterInvalidate.body.discussion.comments[0].body).toBe('comment v2');
     expect(afterInvalidate.headers['etag']).not.toBe(first.headers['etag']);
   });
-  it('serves automation reports matching the stale decision snapshot, not a newer remote head', async () => {
+  it('serves stale reports matching each snapshot across background refreshes', async () => {
     let now = 1_000;
-    let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
-    const decisionA = sampleDecision({
-      title: 'A',
-      headSha: 'a'.repeat(40),
-    });
-    const decisionB = sampleDecision({
-      title: 'B',
-      headSha: 'b'.repeat(40),
-    });
-    const fetchWorkspaceDecision = vi
-      .fn()
-      .mockResolvedValueOnce({ kind: 'ok' as const, decision: decisionA })
-      .mockImplementationOnce(
-        () =>
-          new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
-            resolveBg = resolve;
-          }),
-      )
-      .mockResolvedValue({ kind: 'ok' as const, decision: decisionB });
-    const fetchAutomationReports = vi
-      .fn()
-      .mockResolvedValueOnce({ reports: [{ tag: 'reports-A' }] })
-      .mockResolvedValue({ reports: [{ tag: 'reports-B' }] });
-    const app = newApp();
-    mountDecision(app, {
-      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      fetchAutomationReports: fetchAutomationReports as never,
-      now: () => now,
-    });
-    const first = await getDecision(app);
-    expect(first.status).toBe(200);
-    expect(first.body.decision.headSha).toBe('a'.repeat(40));
-    expect(first.body.automationReports).toEqual([{ tag: 'reports-A' }]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-    now = 40_000;
-    const stale = await getDecision(app);
-    expect(stale.status).toBe(200);
-    expect(stale.body.decision.headSha).toBe('a'.repeat(40));
-    expect(stale.body.automationReports).toEqual([{ tag: 'reports-A' }]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() =>
-      expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
-    );
-    const staleWhileRefreshing = await getDecision(app);
-    expect(staleWhileRefreshing.status).toBe(200);
-    expect(staleWhileRefreshing.body.decision.headSha).toBe('a'.repeat(40));
-    expect(staleWhileRefreshing.body.automationReports).toEqual([
-      { tag: 'reports-A' },
-    ]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-    now = 41_000;
-    resolveBg({ kind: 'ok', decision: decisionB });
-    await new Promise((r) => setTimeout(r, 15));
-    const refreshed = await getDecision(app);
-    expect(refreshed.status).toBe(200);
-    expect(refreshed.body.decision.headSha).toBe('b'.repeat(40));
-    expect(refreshed.body.automationReports).toEqual([{ tag: 'reports-B' }]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
-  });
-  it('keeps automation reports on consecutive stale reads after background refresh', async () => {
-    let now = 1_000;
-    const decisionA = sampleDecision({
-      title: 'A',
-      headSha: 'a'.repeat(40),
-    });
-    const decisionB = sampleDecision({
-      title: 'B',
-      headSha: 'b'.repeat(40),
-    });
-    const decisionC = sampleDecision({
-      title: 'C',
-      headSha: 'c'.repeat(40),
-    });
-    let resolveBgB!: (value: FetchGitHubPullRequestDecisionResult) => void;
-    let resolveBgC!: (value: FetchGitHubPullRequestDecisionResult) => void;
+    let resolveBgB!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    let resolveBgC!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    const decisionA = sampleDecision({ title: 'A', headSha: 'a'.repeat(40) });
+    const decisionB = sampleDecision({ title: 'B', headSha: 'b'.repeat(40) });
+    const decisionC = sampleDecision({ title: 'C', headSha: 'c'.repeat(40) });
     const fetchWorkspaceDecision = vi
       .fn()
       .mockResolvedValueOnce({ kind: 'ok' as const, decision: decisionA })
@@ -384,33 +314,42 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(first.body.decision.headSha).toBe('a'.repeat(40));
     expect(first.body.automationReports).toEqual([{ tag: 'reports-a' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
-    now = 31_000;
-    const staleA = await getDecision(app);
-    expect(staleA.body.decision.headSha).toBe('a'.repeat(40));
-    expect(staleA.body.automationReports).toEqual([{ tag: 'reports-a' }]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+    now = 40_000;
+    const stale = await getDecision(app);
+    expect(stale.body.decision.headSha).toBe('a'.repeat(40));
+    expect(stale.body.automationReports).toEqual([{ tag: 'reports-a' }]);
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
     );
+    const staleWhileRefreshing = await getDecision(app);
+    expect(staleWhileRefreshing.body.decision.headSha).toBe('a'.repeat(40));
+    expect(staleWhileRefreshing.body.automationReports).toEqual([
+      { tag: 'reports-a' },
+    ]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
+    now = 41_000;
     resolveBgB({ kind: 'ok', decision: decisionB });
     await vi.waitFor(() =>
       expect(fetchAutomationReports).toHaveBeenCalledTimes(2),
     );
     await new Promise((r) => setTimeout(r, 15));
-    now = 62_000;
+    const refreshed = await getDecision(app);
+    expect(refreshed.body.decision.headSha).toBe('b'.repeat(40));
+    expect(refreshed.body.automationReports).toEqual([{ tag: 'reports-b' }]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
+    now = 72_000;
     const staleB = await getDecision(app);
     expect(staleB.body.decision.headSha).toBe('b'.repeat(40));
     expect(staleB.body.automationReports).toEqual([{ tag: 'reports-b' }]);
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(3),
     );
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
     resolveBgC({ kind: 'ok', decision: decisionC });
     await vi.waitFor(() =>
       expect(fetchAutomationReports).toHaveBeenCalledTimes(3),
     );
     await new Promise((r) => setTimeout(r, 15));
-    now = 93_000;
+    now = 103_000;
     const staleC = await getDecision(app);
     expect(staleC.body.decision.headSha).toBe('c'.repeat(40));
     expect(staleC.body.automationReports).toEqual([{ tag: 'reports-c' }]);
@@ -697,6 +636,58 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       'https://github.com/org/b/pull/43',
     );
     expect(fetchDiscussion).toHaveBeenCalledTimes(4);
+    setRemote('a');
+    let resolveDecision!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    let resolveDiscussion!: (v: FetchGitHubPullRequestDiscussionResult) => void;
+    const poisonedDecision = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
+            resolveDecision = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ kind: 'ok', decision: decision('a', 43) });
+    const poisonedDiscussion = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
+            resolveDiscussion = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(discussion('a', 43));
+    const noReportApp = newApp();
+    mountDecision(noReportApp, {
+      fetchWorkspaceDecision: poisonedDecision as never,
+      now: () => 10_000,
+    });
+    mountDiscussion(noReportApp, {
+      fetchWorkspaceDiscussion: poisonedDiscussion as never,
+      now: () => 10_000,
+    });
+    const pendingD = getDecision(noReportApp, 'primary', 43).then((r) => r);
+    const pendingQ = getDiscussion(noReportApp, 'primary', 43).then((r) => r);
+    await vi.waitFor(() => {
+      expect(poisonedDecision).toHaveBeenCalledTimes(1);
+      expect(poisonedDiscussion).toHaveBeenCalledTimes(1);
+    });
+    setRemote('b');
+    resolveDecision({ kind: 'ok', decision: decision('b', 43) });
+    resolveDiscussion(discussion('b', 43));
+    const first = await Promise.all([pendingD, pendingQ]);
+    expect(first.map((res) => res.status)).toEqual([409, 409]);
+    setRemote('a');
+    const retryD = await getDecision(noReportApp, 'primary', 43);
+    const retryQ = await getDiscussion(noReportApp, 'primary', 43);
+    expect(JSON.parse(retryD.text).decision.url).toBe(
+      'https://github.com/org/a/pull/43',
+    );
+    expect(JSON.parse(retryQ.text).discussion.url).toBe(
+      'https://github.com/org/a/pull/43',
+    );
+    expect(poisonedDecision).toHaveBeenCalledTimes(2);
+    expect(poisonedDiscussion).toHaveBeenCalledTimes(2);
   });
   const writeOrigin = (name: string, extra = '') => {
     fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });

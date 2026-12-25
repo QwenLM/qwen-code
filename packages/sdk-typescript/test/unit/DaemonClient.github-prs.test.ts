@@ -338,13 +338,16 @@ describe('workspaceGitHubPullRequests query serialization', () => {
         eightyFour += 1;
         if (eightyFour === 2) available = false;
         else prNodeId = eightyFour === 1 ? 'PR_A' : 'PR_B';
+      } else if (prNumber === 88) {
+        available = false;
+        prNodeId = 'PR_C';
       } else if (
         prNumber === 81 &&
         url.searchParams.get('cwd') === '/repo/nested'
       ) {
         prNodeId = 'PR_B';
       } else if (
-        (prNumber === 11 || prNumber === 85) &&
+        (prNumber === 11 || prNumber === 85 || prNumber === 86) &&
         url.searchParams.get('repo') === 'github.com/org/b'
       ) {
         prNodeId = 'PR_B';
@@ -358,7 +361,8 @@ describe('workspaceGitHubPullRequests query serialization', () => {
         additions: 0,
         deletions: 0,
         headSha: 'a'.repeat(40),
-        ...(available ? { prNodeId, viewedStateStatus: 'available' } : {}),
+        ...(available || prNumber === 88 ? { prNodeId } : {}),
+        ...(available ? { viewedStateStatus: 'available' } : {}),
       });
     };
     const client = new DaemonClient({
@@ -411,14 +415,16 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     const ws6 = client.workspaceByCwd('/repo');
     await ws6.workspaceGitHubPullRequestFiles(84);
     await ws6.workspaceGitHubPullRequestFiles(84);
+    await write(ws6, 84);
+    expect(bodies[4]).not.toHaveProperty('expectedPrNodeId');
     await ws6.workspaceGitHubPullRequestFiles(84);
     const unavailableConflict = await write(ws6, 84).catch(
       (err: unknown) => err,
     );
     expect(unavailableConflict).toBeInstanceOf(Error);
-    expect(bodies).toHaveLength(4);
+    expect(bodies).toHaveLength(5);
     await write(ws6, 84, { expectedPrNodeId: 'PR_B' });
-    expect(bodies[4]).toMatchObject({ expectedPrNodeId: 'PR_B' });
+    expect(bodies[5]).toMatchObject({ expectedPrNodeId: 'PR_B' });
     const ws7 = client.workspaceByCwd('/repo');
     await ws7.workspaceGitHubPullRequestFiles(85);
     await ws7.workspaceGitHubPullRequestFiles(
@@ -428,7 +434,23 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       'github.com/org/b',
     );
     await write(ws7, 85, { repo: '' }, { repo: 'github.com/org/b' });
-    expect(bodies[5]).toMatchObject({
+    expect(bodies[6]).toMatchObject({
+      repo: 'github.com/org/b',
+      expectedPrNodeId: 'PR_B',
+    });
+    const ws8 = client.workspaceByCwd('/repo');
+    await ws8.workspaceGitHubPullRequestFiles(88);
+    await write(ws8, 88);
+    expect(bodies[7]).toMatchObject({ expectedPrNodeId: 'PR_C' });
+    const ws9 = client.workspaceByCwd('/repo');
+    await ws9.workspaceGitHubPullRequestFiles(
+      86,
+      undefined,
+      undefined,
+      'github.com/org/b',
+    );
+    await write(ws9, 86, { repo: 'github.com/org/b' }, { repo: '' });
+    expect(bodies[8]).toMatchObject({
       repo: 'github.com/org/b',
       expectedPrNodeId: 'PR_B',
     });

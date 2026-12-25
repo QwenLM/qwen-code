@@ -1116,11 +1116,12 @@ describe('workspace GitHub PR viewed files routes', () => {
           );
         },
       );
-      const fetchViewedFiles = vi.fn(async (_cwd, _number, options) => {
+      let node43: string[] = [];
+      const fetchViewedFiles = vi.fn(async (_cwd, number, options) => {
         const name = repoName(options?.repo);
         return viewedFilesResult(
-          `PR_${name.toUpperCase()}`,
-          `https://github.com/org/${name}/pull/42`,
+          number === 43 ? node43.shift()! : `PR_${name.toUpperCase()}`,
+          `https://github.com/org/${name}/pull/${number}`,
         );
       });
       const setFileViewedState = vi
@@ -1130,13 +1131,20 @@ describe('workspace GitHub PR viewed files routes', () => {
       const { app } = makeApp({
         runtimes: [makeRuntime('primary', repoDir, true)],
         fetchViewedFiles,
-        deps: { setFileViewedState, resolvePullRequestUrl },
+        deps: {
+          setFileViewedState,
+          resolvePullRequestUrl,
+          resolvePrNodeId: vi.fn().mockResolvedValue({
+            kind: 'ok',
+            prNodeId: 'PR_A2',
+          }),
+        },
       });
-      const getFiles = (qs = '') =>
-        request(app).get(`/workspaces/primary/github/prs/42/files${qs}`);
-      const post = (expectedPrNodeId?: string) =>
+      const getFiles = (qs = '', number = 42) =>
+        request(app).get(`/workspaces/primary/github/prs/${number}/files${qs}`);
+      const post = (expectedPrNodeId?: string, number = 42) =>
         request(app)
-          .post('/workspaces/primary/github/prs/42/files/viewed')
+          .post(`/workspaces/primary/github/prs/${number}/files/viewed`)
           .send({
             path: 'src/a.ts',
             viewed: true,
@@ -1165,6 +1173,28 @@ describe('workspace GitHub PR viewed files routes', () => {
         repoDir,
         expect.objectContaining({ prNodeId: 'PR_A' }),
       );
+      fs.writeFileSync(
+        configPath,
+        '[remote "origin"]\n\turl = https://github.com/org/a.git\n[include]\n\tpath = extra.inc\n',
+      );
+      resolvePullRequestUrl.mockResolvedValue({
+        kind: 'ok',
+        url: 'https://github.com/org/a/pull/43',
+        host: 'github.com',
+        number: 43,
+        state: 'open',
+      });
+      node43 = ['PR_A1', 'PR_A2'];
+      fetchGitHubPullRequestFilesMock.mockResolvedValue(
+        singleFileFilesResult('https://github.com/org/a/pull/43'),
+      );
+      const first43 = await getFiles('', 43);
+      const second43 = await getFiles('?refresh=1', 43);
+      expect(first43.body.prNodeId).toBe('PR_A1');
+      expect(second43.body.prNodeId).toBe('PR_A2');
+      setFileViewedState.mockClear();
+      expect((await post(undefined, 43)).status).toBe(409);
+      expect(setFileViewedState).not.toHaveBeenCalled();
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
