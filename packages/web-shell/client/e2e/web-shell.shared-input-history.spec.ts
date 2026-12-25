@@ -111,6 +111,10 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
   browser,
   baseURL,
 }) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Mock ACP child omits forwarded methods; covered in dev-mode E2E',
+  );
   const client = await DaemonSessionClient.createOrAttach(
     new DaemonClient({ baseUrl: daemon.base, token }),
     { workspaceCwd: workspace },
