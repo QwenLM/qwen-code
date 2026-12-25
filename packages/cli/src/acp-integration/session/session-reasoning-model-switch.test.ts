@@ -4,13 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Config, ContentGeneratorConfig } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
-import { SettingScope } from '../../config/settings.js';
+import {
+  LoadedSettings,
+  SettingScope,
+  type SettingsFile,
+} from '../../config/settings.js';
 import { Session } from './Session.js';
 import {
   mockClient,
@@ -344,5 +349,176 @@ describe('Session per-model reasoning switch and isolation', () => {
       'Reasoning selection cannot be persisted for this session',
     );
     expect(mockSettings.setValue).not.toHaveBeenCalled();
+  });
+
+  it('writes enabled:true without deleting reasoning for a toggle-only model default', () => {
+    const modelKey = 'openai/toggle-model#route-a';
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-session-reasoning-'));
+    try {
+      const makeFile = (
+        filePath: string,
+        data: Record<string, unknown>,
+      ): SettingsFile => ({
+        path: filePath,
+        settings: structuredClone(data),
+        originalSettings: structuredClone(data),
+      });
+      const userData = {
+        model: {
+          preferences: {
+            [modelKey]: { reasoning: { effort: 'high' } },
+          },
+        },
+      };
+      const userPath = path.join(dir, 'user-settings.json');
+      const workspacePath = path.join(dir, 'workspace-settings.json');
+      const systemDefaultsPath = path.join(dir, 'system-defaults.json');
+      writeFileSync(userPath, JSON.stringify(userData, null, 2));
+      writeFileSync(workspacePath, '{}');
+      writeFileSync(
+        systemDefaultsPath,
+        JSON.stringify(
+          {
+            model: {
+              preferences: {
+                [modelKey]: { reasoning: { enabled: false } },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      const settings = new LoadedSettings(
+        makeFile(path.join(dir, 'system.json'), {}),
+        makeFile(systemDefaultsPath, {
+          model: {
+            preferences: { [modelKey]: { reasoning: { enabled: false } } },
+          },
+        }),
+        makeFile(userPath, userData),
+        makeFile(workspacePath, {}),
+        true,
+        new Set(),
+      );
+      Object.assign(mockConfig, {
+        getSessionSourceType: vi.fn(() => undefined),
+        getExecutionEnvironment: vi.fn(() => undefined),
+        getShellExecutionSandbox: vi.fn(() => undefined),
+        getActiveRuntimeModelSnapshot: vi.fn(() => undefined),
+        getModel: vi.fn(() => 'toggle-model'),
+        getAuthType: vi.fn(() => AuthType.USE_OPENAI),
+        getContentGeneratorConfig: vi.fn(() => ({
+          model: 'toggle-model',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://example.test/v1',
+        })),
+        getResolvedModelConfig: vi.fn(() => ({
+          generationConfig: {},
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              toggleOnly: true,
+              disableField: 'enable_thinking',
+            },
+          },
+        })),
+        getCurrentModelRegistryBaseUrl: vi.fn(() => 'https://example.test/v1'),
+        getModelPreferenceKey: vi.fn(() => modelKey),
+        usesWorkspaceModelPreferences: vi.fn(() => false),
+        setModelPreferences: vi.fn(),
+      });
+      setTestSession(
+        new Session('test-session-id', mockConfig, mockClient, settings),
+      );
+
+      expect(session.persistModelReasoningPreference('default')).toEqual({
+        persisted: true,
+        scope: 'user',
+      });
+      expect(
+        JSON.parse(readFileSync(userPath, 'utf8')).model?.preferences?.[
+          modelKey
+        ]?.reasoning,
+      ).toEqual({ enabled: true, effort: 'high' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('removes reasoning for a tiered model default', () => {
+    const modelKey = 'openai/tiered-model#route-a';
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-session-reasoning-'));
+    try {
+      const makeFile = (
+        filePath: string,
+        data: Record<string, unknown>,
+      ): SettingsFile => ({
+        path: filePath,
+        settings: structuredClone(data),
+        originalSettings: structuredClone(data),
+      });
+      const userData = {
+        model: {
+          preferences: {
+            [modelKey]: { reasoning: { enabled: false, effort: 'high' } },
+          },
+        },
+      };
+      const userPath = path.join(dir, 'user-settings.json');
+      const workspacePath = path.join(dir, 'workspace-settings.json');
+      writeFileSync(userPath, JSON.stringify(userData, null, 2));
+      writeFileSync(workspacePath, '{}');
+      const settings = new LoadedSettings(
+        makeFile(path.join(dir, 'system.json'), {}),
+        makeFile(path.join(dir, 'system-defaults.json'), {}),
+        makeFile(userPath, userData),
+        makeFile(workspacePath, {}),
+        true,
+        new Set(),
+      );
+      Object.assign(mockConfig, {
+        getSessionSourceType: vi.fn(() => undefined),
+        getExecutionEnvironment: vi.fn(() => undefined),
+        getShellExecutionSandbox: vi.fn(() => undefined),
+        getActiveRuntimeModelSnapshot: vi.fn(() => undefined),
+        getModel: vi.fn(() => 'tiered-model'),
+        getAuthType: vi.fn(() => AuthType.USE_OPENAI),
+        getContentGeneratorConfig: vi.fn(() => ({
+          model: 'tiered-model',
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://example.test/v1',
+        })),
+        getResolvedModelConfig: vi.fn(() => ({
+          generationConfig: {},
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              efforts: ['low', 'high'],
+              disableField: 'enable_thinking',
+            },
+          },
+        })),
+        getCurrentModelRegistryBaseUrl: vi.fn(() => 'https://example.test/v1'),
+        getModelPreferenceKey: vi.fn(() => modelKey),
+        usesWorkspaceModelPreferences: vi.fn(() => false),
+        setModelPreferences: vi.fn(),
+      });
+      setTestSession(
+        new Session('test-session-id', mockConfig, mockClient, settings),
+      );
+
+      expect(session.persistModelReasoningPreference('default')).toEqual({
+        persisted: true,
+        scope: 'user',
+      });
+      expect(
+        JSON.parse(readFileSync(userPath, 'utf8')).model?.preferences?.[
+          modelKey
+        ]?.reasoning,
+      ).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

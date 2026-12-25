@@ -270,6 +270,68 @@ describe('reasoning preference planning', () => {
     ]);
   });
 
+  it('reports the written user scope for a toggle-only default even when modelProviders lives in workspace', () => {
+    const settings = makeLoaded({
+      workspace: { modelProviders: {} },
+      user: {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { enabled: false } },
+          },
+        },
+      },
+    });
+
+    const plan = planModelReasoningPreferenceWrites(
+      settings,
+      MODEL_KEY,
+      'default',
+      undefined,
+      true,
+    );
+
+    expect(plan.scope).toBe('user');
+    expect(plan.writes).toEqual([
+      {
+        scope: SettingScope.User,
+        key: enabledPath,
+        value: undefined,
+        previous: false,
+      },
+    ]);
+  });
+
+  it('reports the written user scope for a tiered default even when modelProviders lives in workspace', () => {
+    const settings = makeLoaded({
+      workspace: { modelProviders: {} },
+      user: {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { effort: 'high' } },
+          },
+        },
+      },
+    });
+
+    const plan = planModelReasoningPreferenceWrites(
+      settings,
+      MODEL_KEY,
+      'default',
+      undefined,
+      false,
+    );
+
+    expect(plan.scope).toBe('user');
+    expect(plan.writes).toEqual([
+      {
+        scope: SettingScope.User,
+        key: reasoningPath,
+        value: undefined,
+        previous: { effort: 'high' },
+      },
+    ]);
+  });
+
   it('writes none to the scope that owns reasoning.enabled', () => {
     const settings = makeLoaded({
       workspace: {
@@ -305,63 +367,76 @@ describe('reasoning preference planning', () => {
 
 describe('reasoning preference rollback', () => {
   it('rolls back env placeholders from raw original settings instead of resolved values', () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-reasoning-pref-'));
-    tempDirs.push(dir);
-    const userPath = path.join(dir, 'user-settings.json');
-    const workspacePath = path.join(dir, 'workspace-settings.json');
-    const rawUser = {
-      model: {
-        preferences: {
-          [MODEL_KEY]: { reasoning: { effort: '${MY_EFFORT}' } },
+    const previousEffort = process.env['MY_EFFORT'];
+    process.env['MY_EFFORT'] = 'low';
+    try {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-reasoning-pref-'));
+      tempDirs.push(dir);
+      const userPath = path.join(dir, 'user-settings.json');
+      const workspacePath = path.join(dir, 'workspace-settings.json');
+      const rawUser = {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { effort: '${MY_EFFORT}' } },
+          },
         },
-      },
-    };
-    const resolvedUser = {
-      model: {
-        preferences: {
-          [MODEL_KEY]: { reasoning: { effort: 'low' } },
+      };
+      const resolvedUser = {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { effort: 'low' } },
+          },
         },
-      },
-    };
-    const workspaceSettings = {
-      model: {
-        preferences: {
-          [MODEL_KEY]: { reasoning: { enabled: false } },
+      };
+      const workspaceSettings = {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { enabled: false } },
+          },
         },
-      },
-    };
-    writeFileSync(userPath, JSON.stringify(rawUser, null, 2));
-    writeFileSync(workspacePath, JSON.stringify(workspaceSettings, null, 2));
-    const settings = new LoadedSettings(
-      makeFile(path.join(dir, 'system.json'), {}, {}),
-      makeFile(path.join(dir, 'system-defaults.json'), {}, {}),
-      makeFile(userPath, resolvedUser, rawUser),
-      makeFile(workspacePath, workspaceSettings, workspaceSettings),
-      true,
-      new Set(),
-    );
-    const originalSetValue = settings.setValue.bind(settings);
-    vi.spyOn(settings, 'setValue').mockImplementation(
-      (scope, key, value, assertCanCommit, opts) => {
-        if (scope === SettingScope.Workspace) {
-          throw new Error('workspace write failed');
-        }
-        originalSetValue(scope, key, value, assertCanCommit, opts);
-      },
-    );
+      };
+      writeFileSync(userPath, JSON.stringify(rawUser, null, 2));
+      writeFileSync(workspacePath, JSON.stringify(workspaceSettings, null, 2));
+      const settings = new LoadedSettings(
+        makeFile(path.join(dir, 'system.json'), {}, {}),
+        makeFile(path.join(dir, 'system-defaults.json'), {}, {}),
+        makeFile(userPath, resolvedUser, rawUser),
+        makeFile(workspacePath, workspaceSettings, workspaceSettings),
+        true,
+        new Set(),
+      );
+      const originalSetValue = settings.setValue.bind(settings);
+      vi.spyOn(settings, 'setValue').mockImplementation(
+        (scope, key, value, assertCanCommit, opts) => {
+          if (scope === SettingScope.Workspace) {
+            throw new Error('workspace write failed');
+          }
+          originalSetValue(scope, key, value, assertCanCommit, opts);
+        },
+      );
 
-    const plan = planModelReasoningPreferenceWrites(
-      settings,
-      MODEL_KEY,
-      'high',
-      undefined,
-      false,
-    );
+      const plan = planModelReasoningPreferenceWrites(
+        settings,
+        MODEL_KEY,
+        'high',
+        undefined,
+        false,
+      );
 
-    expect(() => applyScopedWritesWithRollback(settings, plan.writes)).toThrow(
-      'workspace write failed',
-    );
-    expect(readFileSync(userPath, 'utf8')).toContain('${MY_EFFORT}');
+      expect(() =>
+        applyScopedWritesWithRollback(settings, plan.writes),
+      ).toThrow('workspace write failed');
+      expect(readFileSync(userPath, 'utf8')).toContain('${MY_EFFORT}');
+      expect(
+        settings.merged.model?.preferences?.[MODEL_KEY]?.reasoning?.effort,
+      ).toBe('low');
+    } finally {
+      if (previousEffort === undefined) {
+        delete process.env['MY_EFFORT'];
+      } else {
+        process.env['MY_EFFORT'] = previousEffort;
+      }
+    }
   });
 
   it('rolls back the legacy global key from raw original settings', () => {

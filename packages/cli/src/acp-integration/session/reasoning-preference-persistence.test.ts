@@ -338,60 +338,87 @@ describe('persistModelReasoningPreference', () => {
     expect(readUser().model.preferences[MODEL_A].reasoning.effort).toBe('low');
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    system: Record<string, unknown>;
+    selection: 'low' | 'none' | 'default';
+    toggleOnly: boolean;
+    locked: boolean;
+    user?: Record<string, unknown>;
+    expectedUser?: Record<string, unknown>;
+  }>([
     {
       name: 'system-pinned effort blocks a tier selection',
       system: { effort: 'high' },
-      selection: 'low' as const,
+      selection: 'low',
       toggleOnly: false,
       locked: true,
     },
     {
       name: 'system-disabled reasoning blocks a tier selection',
       system: { enabled: false },
-      selection: 'low' as const,
+      selection: 'low',
       toggleOnly: false,
       locked: true,
     },
     {
       name: 'system-enabled reasoning blocks disabling',
       system: { enabled: true },
-      selection: 'none' as const,
+      selection: 'none',
       toggleOnly: false,
       locked: true,
     },
     {
       name: 'system-disabled reasoning blocks disabling',
       system: { enabled: false },
-      selection: 'none' as const,
+      selection: 'none',
       toggleOnly: false,
       locked: true,
     },
     {
       name: 'system-disabled toggle-only model blocks default-on',
       system: { enabled: false },
-      selection: 'default' as const,
+      selection: 'default',
       toggleOnly: true,
       locked: true,
     },
     {
       name: 'system-disabled tiered model allows clearing the preference',
       system: { enabled: false },
-      selection: 'default' as const,
+      selection: 'default',
       toggleOnly: false,
       locked: false,
+      user: {
+        model: {
+          preferences: {
+            [MODEL_A]: {
+              reasoning: { enabled: false, effort: 'high' },
+            },
+          },
+        },
+      },
+      expectedUser: {},
     },
     {
       name: 'system-enabled toggle-only model allows default-on',
       system: { enabled: true },
-      selection: 'default' as const,
+      selection: 'default',
       toggleOnly: true,
       locked: false,
+      user: {
+        model: {
+          preferences: {
+            [MODEL_A]: { reasoning: { enabled: false } },
+          },
+        },
+      },
+      expectedUser: {},
     },
   ])(
     'system policy lock: $name',
-    ({ system, selection, toggleOnly, locked }) => {
+    ({ system, selection, toggleOnly, locked, user, expectedUser }) => {
       const { settings, readUser } = createTempSettings({
+        user,
         system: {
           model: {
             preferences: { [MODEL_A]: { reasoning: system } },
@@ -421,6 +448,7 @@ describe('persistModelReasoningPreference', () => {
         ).toThrow(/managed by policy/i);
       } else {
         expect(bestEffort).toEqual({ persisted: true, scope: 'user' });
+        expect(readUser()).toEqual(expectedUser);
       }
     },
   );

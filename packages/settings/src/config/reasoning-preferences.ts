@@ -127,6 +127,7 @@ export function applyScopedWritesWithRollback(
             previousWrite.key,
             previousWrite.previous,
           );
+          settings.reloadScopeFromDisk?.(previousWrite.scope);
         } catch (rollbackError) {
           settings.reloadScopeFromDisk?.(previousWrite.scope);
           debugLogger.warn(
@@ -287,7 +288,7 @@ export function planModelReasoningPreferenceWrites(
           (w) => w.scope === SettingScope.Workspace,
         )
           ? SettingScope.Workspace
-          : persistScope;
+          : (writes[0]?.scope ?? persistScope);
         return { writes, scope: toScopeName(effectiveScope) };
       }
       const targetScope =
@@ -326,7 +327,7 @@ export function planModelReasoningPreferenceWrites(
       (w) => w.scope === SettingScope.Workspace,
     )
       ? SettingScope.Workspace
-      : persistScope;
+      : (writes[0]?.scope ?? persistScope);
     return { writes, scope: toScopeName(effectiveScope) };
   }
 

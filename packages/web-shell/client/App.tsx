@@ -13975,6 +13975,8 @@ export function App({
                 'session_startup_config',
               ),
             reasoningEffort: policyDecision.effectiveReasoningEffort,
+            persistWelcomeReasoning:
+              reasoningEffort !== undefined && !subscriptionDraftModel,
             modeId,
             planMode,
             workspaceCwd: targetWorkspaceCwd,

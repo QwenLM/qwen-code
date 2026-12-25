@@ -56,6 +56,7 @@ function createMockConfig(options?: {
   resolvedReasoning?: ContentGeneratorConfig['reasoning'];
 }) {
   const setModelPreferences = vi.fn();
+  const setReasoningEffort = vi.fn();
   const config = {
     getModelPreferenceKey: vi.fn(() => MODEL_KEY),
     getAuthType: vi.fn(() => 'openai'),
@@ -68,8 +69,10 @@ function createMockConfig(options?: {
     ),
     getCurrentModelRegistryBaseUrl: vi.fn(() => undefined),
     setModelPreferences,
+    setReasoningEffort,
+    getReasoningEffort: vi.fn(),
   } as unknown as Config;
-  return { config, setModelPreferences };
+  return { config, setModelPreferences, setReasoningEffort };
 }
 
 afterEach(() => {
@@ -94,11 +97,17 @@ describe('saveModelPreference', () => {
         },
       },
     });
-    const { config, setModelPreferences } = createMockConfig();
+    const { config, setModelPreferences, setReasoningEffort } =
+      createMockConfig();
     const setValueSpy = vi.spyOn(settings, 'setValue');
 
-    saveModelPreference(config, settings, MODEL_KEY, { effort: 'high' });
+    expect(
+      saveModelPreference(config, settings, MODEL_KEY, { effort: 'high' }),
+    ).toEqual({
+      policyLocked: true,
+    });
 
+    expect(setReasoningEffort).toHaveBeenCalledWith('high');
     expect(setValueSpy).not.toHaveBeenCalled();
     expect(readUser().model.preferences[MODEL_KEY].reasoning).toEqual({
       enabled: false,
@@ -124,11 +133,15 @@ describe('saveModelPreference', () => {
         },
       },
     });
-    const { config, setModelPreferences } = createMockConfig();
+    const { config, setModelPreferences, setReasoningEffort } =
+      createMockConfig();
     const setValueSpy = vi.spyOn(settings, 'setValue');
 
-    saveModelPreference(config, settings, MODEL_KEY, { effort: 'medium' });
+    expect(
+      saveModelPreference(config, settings, MODEL_KEY, { effort: 'medium' }),
+    ).toEqual({ policyLocked: true });
 
+    expect(setReasoningEffort).toHaveBeenCalledWith('medium');
     expect(setValueSpy).not.toHaveBeenCalled();
     expect(readUser().model.preferences[MODEL_KEY].reasoning).toEqual({
       effort: 'low',

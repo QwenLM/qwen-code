@@ -21,15 +21,18 @@ import {
 } from '@qwen-code/settings/config/reasoning-preferences.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
+export type SaveModelPreferenceResult = { policyLocked: boolean };
+
 export function saveModelPreference(
   config: Config,
   settings: LoadedSettings,
   modelKey: string,
   patch: { effort: ReasoningEffort } | { contextWindow: number | undefined },
-): void {
+): SaveModelPreferenceResult {
   if ('effort' in patch) {
     if (isReasoningSelectionPolicyLocked(settings, modelKey, patch.effort)) {
-      return;
+      applyReasoningEffort(config, patch.effort);
+      return { policyLocked: true };
     }
     const { writes } = planModelReasoningPreferenceWrites(
       settings,
@@ -42,7 +45,7 @@ export function saveModelPreference(
       settings.merged.model?.preferences ?? {},
       'reasoning',
     );
-    return;
+    return { policyLocked: false };
   }
 
   const existingScope = getWritableScopes(settings).find((scope) => {
@@ -63,6 +66,7 @@ export function saveModelPreference(
     settings.merged.model?.preferences ?? {},
     'contextWindow',
   );
+  return { policyLocked: false };
 }
 
 export function applyModelReasoningEffort(
@@ -70,12 +74,11 @@ export function applyModelReasoningEffort(
   settings: LoadedSettings,
   effort: ReasoningEffort,
   persist = true,
-): void {
+): SaveModelPreferenceResult {
   if (config) {
     const modelKey = persist ? config.getModelPreferenceKey() : undefined;
     if (modelKey) {
-      saveModelPreference(config, settings, modelKey, { effort });
-      return;
+      return saveModelPreference(config, settings, modelKey, { effort });
     }
     applyReasoningEffort(config, effort);
   }
@@ -86,4 +89,5 @@ export function applyModelReasoningEffort(
       effort,
     );
   }
+  return { policyLocked: false };
 }

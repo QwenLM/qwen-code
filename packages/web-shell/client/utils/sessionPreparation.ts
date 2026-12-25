@@ -93,6 +93,7 @@ export async function createAndAttachSessionForPrompt({
   startupConfig,
   supportsSessionStartupConfig,
   reasoningEffort,
+  persistWelcomeReasoning,
   modeId,
   planMode = false,
   workspaceCwd,
@@ -117,6 +118,12 @@ export async function createAndAttachSessionForPrompt({
   startupConfig?: SessionStartupConfig;
   supportsSessionStartupConfig?: boolean;
   reasoningEffort?: ReasoningSelection;
+  /**
+   * True only when `reasoningEffort` came from the user's pending Welcome
+   * selection, never from a resolved policy. Controls both create-time and
+   * fallback reasoning persistence.
+   */
+  persistWelcomeReasoning?: boolean;
   modeId?: string;
   planMode?: boolean;
   workspaceCwd?: string;
@@ -224,9 +231,10 @@ export async function createAndAttachSessionForPrompt({
     planMode &&
     approvalMode !== undefined &&
     approvalMode !== 'plan';
+  const persistEffortPreference =
+    !isStandalone && persistWelcomeReasoning === true;
   const persistReasoningPreferenceAtCreate =
-    !isStandalone &&
-    !startupConfig &&
+    persistEffortPreference &&
     resolvedStartupConfig?.reasoningEffort !== undefined;
   const createDisplayName = !isStandalone
     ? sanitizeCreateDisplayName(displayName)
@@ -417,7 +425,7 @@ export async function createAndAttachSessionForPrompt({
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {
-        persistModelPreference: sessionContext?.kind !== 'standalone',
+        persistModelPreference: persistEffortPreference,
       };
       if (detachedSession) {
         await detachedSession.setConfigOption(

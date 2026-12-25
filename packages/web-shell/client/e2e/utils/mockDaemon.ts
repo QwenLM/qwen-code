@@ -2791,15 +2791,26 @@ export async function handleDaemonRoute(
             reasoningEffort,
           );
         }
-        const reasoningOption = Array.isArray(scenario.state.configOptions)
+        const stateReasoningOption = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions.find(
               (option) =>
                 isRecord(option) && option['id'] === 'reasoning_effort',
             )
-          : findStartupReasoningOption(scenario, modelServiceId);
+          : undefined;
+        let reasoningOption =
+          stateReasoningOption ??
+          findStartupReasoningOption(scenario, modelServiceId);
+        if (
+          reasoningOption !== undefined &&
+          reasoningOption !== stateReasoningOption
+        ) {
+          reasoningOption = updateReasoningConfigOptions(
+            [reasoningOption],
+            reasoningEffort,
+          )[0];
+        }
         effectiveReasoningValue = effectiveReasoning(
-          reasoningOption ??
-            findStartupReasoningOption(scenario, modelServiceId),
+          reasoningOption,
           reasoningEffort,
         );
         if (persistReasoningPreference === true) {

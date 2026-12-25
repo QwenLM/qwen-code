@@ -3879,6 +3879,7 @@ describe('createDaemonSessionActions', () => {
         modeId: 'default',
         planMode: true,
         reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
         getCurrentSessionId: () => getConnection().sessionId,
         retainAttachedSession: () => true,
       });

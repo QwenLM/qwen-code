@@ -324,6 +324,7 @@ describe('createServeApp', () => {
           ],
         }),
       });
+      const publishSpy = vi.spyOn(bridge, 'publishWorkspaceEvent');
       const app = createServeApp(baseOpts, undefined, {
         bridge,
         primaryWorkspaceTrusted: true,
@@ -346,6 +347,7 @@ describe('createServeApp', () => {
           'qwen.workflowMode': { available: false, effective: false },
         },
       });
+      expect(publishSpy).not.toHaveBeenCalled();
       expect(bridge.setConfigOptionCalls).toEqual([
         {
           sessionId: 'session-A',

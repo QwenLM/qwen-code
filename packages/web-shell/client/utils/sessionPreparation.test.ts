@@ -255,6 +255,7 @@ describe('createAndAttachSessionForPrompt', () => {
       sessionActions: actions,
       modelId: 'qwen3.8-max',
       reasoningEffort: 'medium',
+      persistWelcomeReasoning: true,
     });
 
     expect(order).toEqual(['create', 'attach', 'model', 'reasoning']);
@@ -849,9 +850,47 @@ describe('createAndAttachSessionForPrompt', () => {
         sessionActions: actions,
         modelId: 'qwen3.8-max(USE_OPENAI)',
         reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
         supportsSessionStartupConfig: true,
       });
       expect(actions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startupConfig: {
+            modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        }),
+      );
+
+      const policyEffortActions = createActions();
+      await prepareSession({
+        sessionActions: policyEffortActions,
+        modelId: 'qwen3.8-max(USE_OPENAI)',
+        reasoningEffort: 'high',
+        supportsSessionStartupConfig: true,
+      });
+      expect(
+        vi.mocked(policyEffortActions.createSession).mock.calls[0]?.[0],
+      ).toMatchObject({
+        startupConfig: {
+          modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+          reasoningEffort: 'high',
+        },
+      });
+      expect(
+        vi.mocked(policyEffortActions.createSession).mock.calls[0]?.[0],
+      ).not.toHaveProperty('persistReasoningPreference');
+
+      const policyStartupActions = createActions();
+      await prepareSession({
+        sessionActions: policyStartupActions,
+        startupConfig: { modelServiceId: 'qwen3.8-max(USE_OPENAI)' },
+        reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
+        supportsSessionStartupConfig: true,
+      });
+      expect(policyStartupActions.createSession).toHaveBeenCalledWith(
         expect.objectContaining({
           startupConfig: {
             modelServiceId: 'qwen3.8-max(USE_OPENAI)',
@@ -886,6 +925,7 @@ describe('createAndAttachSessionForPrompt', () => {
         modeId: 'yolo',
         planMode: true,
         reasoningEffort: 'medium',
+        persistWelcomeReasoning: true,
         getCurrentSessionId: () => 'session-2',
       });
 
@@ -1004,6 +1044,7 @@ describe('createAndAttachSessionForPrompt', () => {
         sessionActions: actions,
         modelId: 'qwen3.8-max',
         reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
         modeId: 'yolo',
         planMode: true,
         supportsSessionStartupConfig: true,

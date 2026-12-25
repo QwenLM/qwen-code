@@ -686,7 +686,7 @@ describe('mock daemon startup reasoning validation and effective reasoning', () 
   it('derives effectiveReasoning from the resolved default effort', async () => {
     const scenario = createWebShellDaemonScenario({
       currentModel: 'qwen3.8-max',
-      state: { configOptions: qwenReasoningOptions() },
+      state: { configOptions: qwenReasoningOptions('low') },
     });
 
     const response = await postSession(scenario, {
@@ -703,6 +703,35 @@ describe('mock daemon startup reasoning validation and effective reasoning', () 
     ).toMatchObject({
       reasoningEffort: 'default',
       effectiveReasoning: { state: 'enabled', effort: 'xhigh' },
+    });
+  });
+
+  it('updates a provider reasoning option before deriving effectiveReasoning', async () => {
+    const scenario = createWebShellDaemonScenario({
+      currentModel: 'qwen3.8-max',
+    });
+    delete (scenario.state as { configOptions?: unknown }).configOptions;
+    (
+      scenario.providers.providers[0].models[0] as unknown as Record<
+        string,
+        unknown
+      >
+    ).configOptions = qwenReasoningOptions('xhigh');
+
+    const response = await postSession(scenario, {
+      cwd: scenario.workspaceCwd,
+      startupConfig: {
+        modelServiceId: 'qwen3.8-max',
+        reasoningEffort: 'medium',
+      },
+    });
+
+    expect(response?.status).toBe(200);
+    expect(
+      JSON.parse(response?.body ?? 'null').startupConfigApplied,
+    ).toMatchObject({
+      reasoningEffort: 'medium',
+      effectiveReasoning: { state: 'enabled', effort: 'medium' },
     });
   });
 
