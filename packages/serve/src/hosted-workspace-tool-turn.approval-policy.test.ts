@@ -230,6 +230,7 @@ it.each([false, true])(
       expect(broker.acknowledge).toHaveBeenCalledWith(
         'execution-shell',
         receipt,
+        expect.any(AbortSignal),
       );
       await turn.consumeResults();
       await turn.finish();

@@ -12,7 +12,10 @@ import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-
 import { type HttpToolPublicationOwner } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { readHostedFileHistory } from './hosted-file-history.js';
 import { HostedShellPublisher } from './hosted-shell-publisher.js';
-import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
+import {
+  BROKER_CLAIM_WAIT_MS,
+  HostedWorkspaceBrokerRejection,
+} from './hosted-workspace-broker.js';
 import {
   HostedWorkspaceToolTurn,
   HostedToolRecoveryRequiredError,
@@ -613,12 +616,15 @@ it('executes against the declarations actually advertised before a catalog repla
     expect.any(AbortSignal),
     630_000,
     true,
+    false,
+    BROKER_CLAIM_WAIT_MS,
   );
   expect(broker.prepare).toHaveBeenCalledWith(
     expect.any(String),
     expect.stringMatching(/^sha256:/u),
     undefined,
     'prompt',
+    expect.any(AbortSignal),
   );
   expect(mcp.toolInput).toHaveBeenCalledWith(
     call.name,
@@ -852,6 +858,8 @@ it('gives a long foreground Shell its requested timeout plus observation slack',
     signal,
     360_000,
     false,
+    false,
+    BROKER_CLAIM_WAIT_MS,
   );
 });
 

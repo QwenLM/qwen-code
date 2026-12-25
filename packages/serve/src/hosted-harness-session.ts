@@ -390,8 +390,12 @@ export function registerHostedHarnessSessionRoutes(
     suspensionStats,
     releaseLeaseNow,
   });
-  const { releaseIdleOwner, evictSupersededResident, dropSuspension } =
-    suspension;
+  const {
+    releaseIdleOwner,
+    parkWaitingTurn,
+    evictSupersededResident,
+    dropSuspension,
+  } = suspension;
   const extensionsManager = createHostedExtensionsManager(
     brokerOptions,
     contract,
@@ -463,6 +467,7 @@ export function registerHostedHarnessSessionRoutes(
             return;
           releasing.add(sessionId);
           try {
+            await parkWaitingTurn(sessionId);
             await releaseIdleOwner(
               sessionId,
               session,
