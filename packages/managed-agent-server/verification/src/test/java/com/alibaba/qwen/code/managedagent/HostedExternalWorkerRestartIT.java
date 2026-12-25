@@ -423,21 +423,11 @@ class HostedExternalWorkerRestartIT {
     }
 
     private String turnStatus(String session, String turn) {
-        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
-                String.class, tenant, session, turn);
+        return HostedGateTestSupport.turnStatus(jdbc, tenant, session, turn);
     }
 
     private List<JsonNode> events(String kind) throws IOException {
-        List<JsonNode> result = new ArrayList<>();
-        if (Files.exists(evidence)) {
-            for (String line : Files.readAllLines(evidence)) {
-                JsonNode event = json.readTree(line);
-                if (kind.equals(event.path("event").asText())) {
-                    result.add(event);
-                }
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private void assertEffects(String... expected) throws IOException {
