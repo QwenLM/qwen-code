@@ -226,7 +226,9 @@ describe('UsageDashboardTab', () => {
   });
 
   it('keeps local estimate inputs when the analysis host is withdrawn', () => {
-    const dashboard = makeDashboard();
+    const dashboard = makeDashboard({
+      generatedAt: new Date().toISOString(),
+    });
     mockState = { dashboard, loading: false, error: null, reload };
     const host = {
       baseUrl: 'http://localhost',
@@ -265,6 +267,7 @@ describe('UsageDashboardTab', () => {
       'Cost estimate:',
     );
     click('Custom analysis');
+    expect(container!.querySelector('textarea')).not.toBeNull();
     render(undefined);
     expect(container!.querySelector('textarea')).toBeNull();
     expect(

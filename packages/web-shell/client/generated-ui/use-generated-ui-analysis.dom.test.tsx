@@ -507,6 +507,7 @@ it('keeps the previous view when a 403/409 error body fails mid-read', async () 
   for (const failure of [
     new TypeError('network'),
     new DOMException('timeout', 'TimeoutError'),
+    new DOMException('network', 'NetworkError'),
   ]) {
     await act(() =>
       hook.result.current.run(
