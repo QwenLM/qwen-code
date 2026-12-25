@@ -2110,4 +2110,243 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     const [archiveProposal] = (await ha.service.mine()).created;
     expect(archiveProposal!.kind).toBe('experience_candidate');
   });
+
+  it('does not supersede a pending policy when mining episode reads fail', async () => {
+    const h = createHarness();
+    h.addEpisodes(3, dismissTurn);
+    const [proposal] = (await h.service.mine({ workspaceIds: ['ws-a'] }))
+      .created;
+    expect(proposal!.kind).toBe('create_policy');
+    h.settingsService.update({
+      revision: h.state.revision,
+      settings: {
+        ...h.state.settings,
+        policies: [structuredClone(proposal!.draftPolicy!)],
+      },
+    });
+    const before = readFileSync(h.file, 'utf8');
+    const spy = vi.spyOn(h.episodeStore, 'list').mockImplementationOnce(() => {
+      throw new Error('episode read failed');
+    });
+    await expect(
+      h.service.mine({ workspaceIds: ['ws-a'] }),
+    ).rejects.toMatchObject({ status: 503 });
+    spy.mockRestore();
+    h.settingsService.update({
+      revision: h.state.revision,
+      settings: { ...h.state.settings, policies: [] },
+    });
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+  });
+
+  it('does not persist stale cleanup when a post-polish episode read fails', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          allowCreate: true,
+          useWorktree: false,
+          strategy: 'new_per_case',
+        },
+      }),
+    });
+    h.addEpisodes(4, {
+      ...rejectCi,
+      sessionOwnership: 'developer',
+      proposedAction: 'create_session',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    const [proposal] = (await h.service.mine({ workspaceIds: ['ws-a'] }))
+      .created;
+    expect(proposal!.kind).toBe('create_policy');
+    h.settingsService.update({
+      revision: h.state.revision,
+      settings: {
+        ...h.state.settings,
+        session: {
+          ...h.state.settings.session,
+          strategy: 'existing_only',
+        },
+      },
+    });
+    const before = readFileSync(h.file, 'utf8');
+    const originalList = h.episodeStore.list.bind(h.episodeStore);
+    let calls = 0;
+    const spy = vi.spyOn(h.episodeStore, 'list').mockImplementation((query) => {
+      calls++;
+      if (calls === 2) throw new Error('post-polish episode read failed');
+      return originalList(query);
+    });
+    await expect(
+      h.service.mine({ workspaceIds: ['ws-a'] }),
+    ).rejects.toMatchObject({ status: 503 });
+    spy.mockRestore();
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(h.service.get(proposal!.id).status).toBe('pending');
+    expect(readFileSync(h.file, 'utf8')).toBe(before);
+  });
+
+  it('preserves concurrent decisions when mining fails after polishing', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let paused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      paused = resolve;
+    });
+    let polishCalls = 0;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        polishCalls++;
+        if (polishCalls === 2) {
+          paused();
+          await gate;
+        }
+        return input.deterministicRationale;
+      },
+    });
+    h.addEpisodes(3, dismissTurn);
+    const [proposal] = (await h.service.mine({ workspaceIds: ['ws-a'] }))
+      .created;
+    expect(proposal!.kind).toBe('create_policy');
+    h.service.decide(proposal!.id, {
+      choice: 'snooze',
+      settingsRevision: h.state.revision,
+      snoozeDays: 1,
+    });
+    h.state.nowMs += 2 * DAY_MS;
+    h.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['conflict'],
+      proposedAction: 'defer',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    const originalList = h.episodeStore.list.bind(h.episodeStore);
+    let listCalls = 0;
+    const spy = vi.spyOn(h.episodeStore, 'list').mockImplementation((query) => {
+      listCalls++;
+      if (listCalls === 2) throw new Error('post-polish episode read failed');
+      return originalList(query);
+    });
+    const pendingMine = h.service.mine({ workspaceIds: ['ws-a'] });
+    await pausedPromise;
+    const dismissed = h.service.decide(proposal!.id, {
+      choice: 'dismiss',
+      settingsRevision: h.state.revision,
+    });
+    expect(dismissed.proposal.status).toBe('dismissed');
+    release();
+    await expect(pendingMine).rejects.toMatchObject({ status: 503 });
+    spy.mockRestore();
+    expect(h.service.get(proposal!.id).status).toBe('dismissed');
+    expect(readFileSync(h.file, 'utf8')).toContain('dismissed');
+  });
+
+  it('rechecks stale policy cleanup when replanning sees new supporting episodes', async () => {
+    let polishCalls = 0;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        polishCalls++;
+        if (polishCalls === 2) {
+          h.addEpisodes(3, dismissTurn);
+        }
+        return input.deterministicRationale;
+      },
+    });
+    h.addEpisodes(3, dismissTurn);
+    const [old] = (await h.service.mine({ workspaceIds: ['ws-a'] })).created;
+    expect(old!.kind).toBe('create_policy');
+    expect(old!.draftPolicy?.eventKinds).toEqual(['turn_completed']);
+    h.episodeStore.clear('ws-a');
+    h.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['conflict'],
+      proposedAction: 'defer',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    const result = await h.service.mine({ workspaceIds: ['ws-a'] });
+    expect(h.service.get(old!.id).status).toBe('pending');
+    expect(result.created.some((p) => p.id === old!.id)).toBe(false);
+  });
+
+  it('does not commit stale cleanup on a learning-change early return', async () => {
+    let polishCalls = 0;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        polishCalls++;
+        if (polishCalls === 2) {
+          h.addEpisodes(3, dismissTurn);
+          h.settingsService.update({
+            revision: h.state.revision,
+            settings: {
+              ...h.state.settings,
+              learning: {
+                ...(h.state.settings.learning ?? DEFAULT_INBOX_AGENT_LEARNING),
+                maxEpisodes: 2001,
+              },
+            },
+          });
+        }
+        return input.deterministicRationale;
+      },
+    });
+    h.addEpisodes(3, dismissTurn);
+    const [old] = (await h.service.mine({ workspaceIds: ['ws-a'] })).created;
+    expect(old!.kind).toBe('create_policy');
+    h.episodeStore.clear('ws-a');
+    h.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'pr_attention',
+      prSignals: ['conflict'],
+      proposedAction: 'defer',
+      humanAction: 'accept',
+      outcome: 'completed',
+    });
+    expect((await h.service.mine({ workspaceIds: ['ws-a'] })).created).toEqual(
+      [],
+    );
+    expect(h.service.get(old!.id).status).toBe('pending');
+  });
+
+  it('sees a concurrently created and dismissed proposal during polishing', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let paused!: () => void;
+    const pausedPromise = new Promise<void>((resolve) => {
+      paused = resolve;
+    });
+    let polishCalls = 0;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        polishCalls++;
+        if (polishCalls === 1) {
+          paused();
+          await gate;
+        }
+        return input.deterministicRationale;
+      },
+    });
+    h.addEpisodes(3, dismissTurn);
+    const firstMine = h.service.mine({ workspaceIds: ['ws-a'] });
+    await pausedPromise;
+    const [second] = (await h.service.mine({ workspaceIds: ['ws-a'] })).created;
+    expect(second).toBeDefined();
+    h.service.decide(second!.id, {
+      choice: 'dismiss',
+      settingsRevision: h.state.revision,
+    });
+    release();
+    const result = await firstMine;
+    expect(result.created).toEqual([]);
+    expect(h.service.get(second!.id).status).toBe('dismissed');
+  });
 });
