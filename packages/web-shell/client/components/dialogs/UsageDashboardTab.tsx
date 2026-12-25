@@ -543,6 +543,13 @@ export function UsageDashboardTab({
   );
 
   // Keep the editor mounted through failed refreshes, but detach the snapshot.
+  const estimateDate = date === 'yesterday' ? yesterday : date;
+  const estimateDashboard =
+    dashboard &&
+    dashboard.range === range &&
+    (dashboard.date ?? undefined) === estimateDate
+      ? dashboard
+      : undefined;
   const estimates = showAnalysis && analyze && (
     <ErrorBoundary
       key={JSON.stringify([
@@ -559,11 +566,11 @@ export function UsageDashboardTab({
     >
       <UsageEstimates
         id={analysisId}
-        dashboard={error ? undefined : (dashboard ?? undefined)}
+        dashboard={error ? undefined : estimateDashboard}
         host={analysisHost}
         refreshing={loading}
         range={range}
-        date={date === 'yesterday' ? yesterday : date}
+        date={estimateDate}
       />
     </ErrorBoundary>
   );

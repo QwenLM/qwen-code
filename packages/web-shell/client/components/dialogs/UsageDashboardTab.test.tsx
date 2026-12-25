@@ -171,6 +171,60 @@ describe('UsageDashboardTab', () => {
     expect(container!.querySelector('iframe')).toBeNull();
   });
 
+  it('does not show the previous period estimate while the selected period loads', () => {
+    const base = makeDashboard();
+    const dashboard = {
+      ...base,
+      summary: {
+        ...base.summary,
+        inputTokens: 2_000_000,
+        cachedTokens: 0,
+        outputTokens: 0,
+      },
+    };
+    mockState = { dashboard, loading: false, error: null, reload };
+    renderTab();
+    const click = (text: string) =>
+      act(() =>
+        Array.from(container!.querySelectorAll('button'))
+          .find((button) => button.textContent === text)!
+          .click(),
+      );
+    click('Estimates');
+    click('Cost estimate');
+    const fill = (index: number, value: string) =>
+      fireEvent.change(
+        container!.querySelectorAll('input[type="number"]')[index],
+        { target: { value } },
+      );
+    fill(0, '2');
+    fill(1, '0');
+    fill(2, '0');
+    expect(container!.querySelector('output')?.textContent).toBe(
+      'Cost estimate: 4',
+    );
+
+    click('7D');
+    mockState = { ...mockState, loading: true };
+    expect(container!.querySelector('output')).toBeNull();
+    mockState = {
+      dashboard: { ...dashboard, range: 'week' },
+      loading: false,
+      error: null,
+      reload,
+    };
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <UsageDashboardTab />
+        </I18nProvider>,
+      );
+    });
+    expect(container!.querySelector('output')?.textContent).toBe(
+      'Cost estimate: 4',
+    );
+  });
+
   it('localizes the token unit in local forecasts', () => {
     const recentDaily = Array.from({ length: 8 }, (_, i) => ({
       date: `2026-06-${20 + i}`,

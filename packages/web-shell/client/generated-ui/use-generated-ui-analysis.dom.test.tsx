@@ -148,6 +148,30 @@ it('does not request or analyze when the workspace declares Generated UI unavail
   expect(hook.result.current.surface).toBeUndefined();
 });
 
+it('composes cancellation signals when AbortSignal.any is unavailable', async () => {
+  const page = fixture();
+  const hook = renderHook(() => useGeneratedUiAnalysis(page));
+  const original = AbortSignal.any;
+  (AbortSignal as unknown as { any?: unknown }).any = undefined;
+  try {
+    await act(() => hook.result.current.run(success));
+    expect(hook.result.current.surface?.analysis.status).toBe('ready');
+    expect(page.streams).toHaveLength(1);
+    await act(() =>
+      hook.result.current.run(async (_data, signal) => {
+        expect(signal.aborted).toBe(false);
+        return success();
+      }),
+    );
+    expect(hook.result.current.surface?.analysis.status).toBe('ready');
+    act(() => hook.result.current.close());
+    expect(hook.result.current.surface).toBeUndefined();
+    expect(page.streams[0]?.signal?.aborted).toBe(true);
+  } finally {
+    (AbortSignal as unknown as { any?: unknown }).any = original;
+  }
+});
+
 it('only projects immutable numeric totals, not user fields, identifiers or dates', () => {
   const { usage } = fixture();
   const snapshot = usageSnapshot({
@@ -189,6 +213,26 @@ it('rejects wrong, missing, stale, future or unbounded values', () => {
       },
     }),
   ).toEqual({ ok: false, reason: 'clock-skew' });
+  expect(
+    inspectUsageSnapshot({
+      ...usage,
+      dashboard: {
+        ...dashboard,
+        generatedAt: new Date(Date.now() + 10_000).toISOString(),
+        serverTime: 'not-a-date',
+      },
+    }),
+  ).toEqual({ ok: false, reason: 'clock-skew' });
+  expect(
+    inspectUsageSnapshot({
+      ...usage,
+      dashboard: {
+        ...dashboard,
+        generatedAt: new Date(Date.now() - 1_000).toISOString(),
+        serverTime: 'not-a-date',
+      },
+    }).ok,
+  ).toBe(true);
   for (const invalid of [
     { sessions: -1 },
     { cachedTokens: NaN },

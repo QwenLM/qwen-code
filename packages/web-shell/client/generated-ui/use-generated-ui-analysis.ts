@@ -16,6 +16,7 @@ import {
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import type { createDaemonRestRequest } from '../daemon/rest-request';
 import { McpAppReadOnlyContext } from '../mcpAppHostContext';
+import { composeSignals } from '../utils/compose-signals';
 import type { FrameResource } from '../mcp-app/McpAppFrame';
 import type { GeneratedUiSurface } from './GeneratedUiSurface';
 import {
@@ -68,7 +69,7 @@ async function watchPolicy(
   const stopStream = () => streamController.abort();
   signal.addEventListener('abort', stopStream, { once: true });
   const handshake = AbortSignal.timeout(10_000);
-  const openSignal = AbortSignal.any([signal, handshake]);
+  const openSignal = composeSignals([signal, handshake]);
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     const response = await untilAborted(
@@ -102,7 +103,7 @@ async function watchPolicy(
       // The daemon heartbeats every 25s; a silent half-open connection must
       // fail closed instead of keeping an authorized view until snapshot expiry.
       const readSignal = ready
-        ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
+        ? composeSignals([signal, AbortSignal.timeout(60_000)])
         : openSignal;
       const { done, value } = await untilAborted(readSignal, reader.read());
       if (done) break;
@@ -140,7 +141,7 @@ async function generate(
   FrameResource['toolResult'] | 'unavailable' | 'revoked' | undefined
 > {
   const deadline = AbortSignal.timeout(60_000);
-  const requestSignal = AbortSignal.any([signal, deadline]);
+  const requestSignal = composeSignals([signal, deadline]);
   try {
     const response = await untilAborted(
       requestSignal,
@@ -317,7 +318,7 @@ export function useGeneratedUiAnalysis(page: GeneratedUiPage | null): {
     const path = `/workspaces/${encodeURIComponent(id)}/generated-ui/runtime?workspaceGeneration=${encodeURIComponent(generation)}`;
     class AuthorizationError extends Error {}
     const access = async (method: 'GET' | 'HEAD') => {
-      const accessSignal = AbortSignal.any([
+      const accessSignal = composeSignals([
         signal,
         AbortSignal.timeout(10_000),
       ]);

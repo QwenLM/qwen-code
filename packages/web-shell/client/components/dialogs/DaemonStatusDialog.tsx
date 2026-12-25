@@ -1535,7 +1535,7 @@ function DaemonStatusDialogInner({
   const usageWorkspaces =
     usageConnected && usageHostScope
       ? workspace.capabilities?.workspaces?.filter(
-          (item) => item.cwd === usageWorkspaceCwd,
+          (item) => item.cwd === usageWorkspaceCwd && !item.kind && !item.ssh,
         )
       : undefined;
   const usageWorkspace =

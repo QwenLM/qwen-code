@@ -73,11 +73,13 @@ export function inspectUsageSnapshot(
     dashboard.dataAsOf === undefined
       ? generated
       : Date.parse(dashboard.dataAsOf);
-  const serverNow =
-    dashboard.serverTime === undefined ? now : Date.parse(dashboard.serverTime);
-  if (![generated, dataAsOf, serverNow].every(Number.isFinite)) {
+  if (![generated, dataAsOf].every(Number.isFinite)) {
     return { ok: false, reason: 'invalid' };
   }
+  const parsedServerTime =
+    dashboard.serverTime === undefined ? NaN : Date.parse(dashboard.serverTime);
+  const hasServerClock = Number.isFinite(parsedServerTime);
+  const serverNow = hasServerClock ? parsedServerTime : now;
   if (generated > serverNow || dataAsOf > serverNow) {
     return { ok: false, reason: 'clock-skew' };
   }
@@ -86,10 +88,9 @@ export function inspectUsageSnapshot(
   const ageMs = serverNow - Math.min(generated, dataAsOf);
   if (ageMs >= MAX_SNAPSHOT_AGE_MS) return { ok: false, reason: 'expired' };
   // Anchor server-relative age at first local observation across rerenders.
-  const observedAt =
-    dashboard.serverTime === undefined
-      ? now
-      : observeUsageDashboard(dashboard, now);
+  const observedAt = hasServerClock
+    ? observeUsageDashboard(dashboard, now)
+    : now;
   const expiresAt = observedAt + (MAX_SNAPSHOT_AGE_MS - ageMs);
   if (expiresAt <= now) return { ok: false, reason: 'expired' };
 
