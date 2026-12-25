@@ -24,6 +24,7 @@ import {
 import {
   getEmptyMcpToolTitleDescription,
   isMachineToolDescription,
+  isPlanTitlePlaceholder,
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './toolFormatting';
@@ -144,6 +145,9 @@ function getDescriptionText(request: PermissionRequest): string | undefined {
   const description = request.rawInput?.description;
   if (typeof description === 'string' && description.trim()) {
     return description.trim();
+  }
+  if (isPlanTitlePlaceholder(request.toolName, request.title)) {
+    return undefined;
   }
   const emptyMcpDescription = getEmptyMcpToolTitleDescription(
     request.toolName,

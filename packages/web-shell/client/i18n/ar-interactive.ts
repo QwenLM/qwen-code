@@ -3779,6 +3779,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'plan.toggle.on': 'التخطيط قبل التنفيذ',
   'plan.toggle.off': (v) =>
     `جارٍ التخطيط؛ التنفيذ بوضع ${v?.['mode'] ?? ''} بعد الموافقة. انقر للخروج من التخطيط.`,
+  'toolName.exit_plan_mode': 'تأكيد تنفيذ الخطة',
   'approval.option.executePlan': (v) =>
     `الموافقة والتنفيذ · ${v?.['mode'] ?? ''}`,
   'approval.option.executeHere': (v) =>

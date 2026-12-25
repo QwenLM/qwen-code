@@ -4420,6 +4420,7 @@ ${v.url}`
   'plan.toggle.on': '実行前に計画を立てる',
   'plan.toggle.off': (v) =>
     `計画中。実行するには ${v?.mode} 承認後。クリックしてプランニングを終了します。`,
+  'toolName.exit_plan_mode': '計画の実行を確認',
   'approval.option.executePlan': (v) => `承認して実行 · ${v?.mode}`,
   'approval.option.executeHere': (v) => `このセッションで実行 · ${v?.mode}`,
   'approval.planSubSessionFailed':

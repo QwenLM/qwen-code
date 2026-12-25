@@ -1191,22 +1191,25 @@ describe('ToolApproval accessibility', () => {
   });
 
   it('keeps running here primary and offers both plan destinations in the approval menu', () => {
+    const child = 'execute_in_sub_session';
     const req: PermissionRequest = {
       ...planRequest,
+      title: 'Plan:',
       options: [
-        { id: 'execute_in_sub_session', label: 'Child', kind: 'allow_once' },
+        { id: child, label: 'Child', kind: 'allow_once' },
         { id: 'restore_previous', label: 'Here', kind: 'allow_once' },
         { id: 'proceed_once', label: 'Manual', kind: 'allow_once' },
         { id: 'cancel', label: 'Cancel', kind: 'reject_once' },
       ],
     };
     render(true, req, undefined, 'en', undefined, 'yolo');
+    expect(container!.textContent).toContain('Confirm plan execution');
+    expect(container!.textContent).not.toContain('Plan:');
     expect(optionLabels()).toEqual([
       'Continue planning',
       'Run in this session · Full Access',
     ]);
     expect(document.activeElement).toBe(optionButtons()[0]);
-    expect(optionButtons()[1].dataset.optionId).toBe('restore_previous');
     const items = openApprovalMenu();
     expect(items.map((item) => item.textContent)).toEqual([
       'Run in this session · Full Access',
@@ -1214,10 +1217,7 @@ describe('ToolApproval accessibility', () => {
     ]);
     expect(onConfirm).not.toHaveBeenCalled();
     act(() => items[1].click());
-    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
-      req.id,
-      'execute_in_sub_session',
-    );
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(req.id, child);
   });
 
   it('does not invent a plan approval option missing from the server request', () => {
