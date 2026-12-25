@@ -534,6 +534,9 @@ export class SwarmManager {
         role,
         addedBy: callerName,
         agentId,
+        // No conversationId: `agentId` is a synthetic swarm identifier, not a
+        // daemon session, so publishing it would make UIs open a session that
+        // does not exist. Members without one fall back to filtering the board.
         transcriptPath: this.store.getTranscriptPath(target.name),
         color,
         ...(targetModel ? { model: targetModel } : {}),
@@ -587,20 +590,22 @@ export class SwarmManager {
       }
     } catch (err) {
       // A member left `working` without a live runtime would never qualify
-      // for wake flushing, so tear the whole batch down and remove failed
-      // roster entries so retrying the same names is not blocked.
+      // for wake flushing, so tear the whole batch down and remove rolled-back
+      // entries so same-name retries are not permanently blocked.
       for (const rec of addedRecords) {
         await this.kill(SWARM_COORDINATOR_NAME, { name: rec.name }).catch(
           () => {},
         );
       }
-      await this.store
-        .mutateRoster((r) => {
-          for (const rec of addedRecords) {
-            delete r.members[rec.name];
-          }
-        })
-        .catch(() => {});
+      if (addedRecords.length > 0) {
+        await this.store
+          .mutateRoster((roster) => {
+            for (const rec of addedRecords) {
+              delete roster.members[rec.name];
+            }
+          })
+          .catch(() => {});
+      }
       throw err;
     }
 
@@ -777,6 +782,8 @@ export class SwarmManager {
           : undefined;
 
       if (runtime) {
+        // Always present so switching back to the config model clears a
+        // previously set dedicated view instead of leaving it stale.
         const runtimeView = await this.buildModelRuntimeView(targetModel);
         await runtime.agent.switchModel(targetModel, {
           runtimeView,
@@ -962,7 +969,7 @@ export class SwarmManager {
         message: appended.message,
       });
       this.emitUpdated(appended.head, appended.revision, 'board');
-      await this.wakeEngine.flush(appended.message);
+      await this.wakeEngine.flush();
     }
 
     return {
@@ -1002,20 +1009,13 @@ export class SwarmManager {
       selected = allMessages.slice(-Math.max(1, limit));
     }
 
-    // Advance lastReadSeq monotonically ONLY across contiguous returned
-    // messages so tail windows (e.g. latest 20 of 25) or forward jumps never
-    // silently mark skipped unread posts as read.
+    // Advance lastReadSeq only across sequences this call actually returned.
+    // The default window is the *latest* N posts, so jumping the cursor to the
+    // newest one would silently mark the skipped earlier posts read.
     let newLastRead = member.lastReadSeq;
-    if (selected.length > 0) {
-      const seenSeqs = new Set(selected.map((m) => m.seq));
-      for (const msg of allMessages) {
-        if (msg.seq <= newLastRead) continue;
-        if (seenSeqs.has(msg.seq)) {
-          newLastRead = msg.seq;
-        } else {
-          break;
-        }
-      }
+    const seenSeqs = new Set(selected.map((m) => m.seq));
+    while (seenSeqs.has(newLastRead + 1)) {
+      newLastRead += 1;
     }
 
     if (newLastRead > member.lastReadSeq) {

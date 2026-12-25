@@ -83,15 +83,17 @@ export function formatWorkerWakePrompt(
   messages: readonly SwarmBoardMessage[],
   head: number,
 ): string {
-  const earliest = messages[0];
-  const sinceSeq = Math.max(0, (earliest?.seq ?? head) - 1);
+  const oldest = messages[0];
   const seqs = messages.map((m) => `#${m.seq}`).join(', ');
   const senders = Array.from(new Set(messages.map((m) => `@${m.agent}`))).join(
     ', ',
   );
+  // `since` is exclusive, so it must sit below the oldest post being announced.
+  // Deriving it from the newest one drops every post before a gap in the seqs.
+  const since = Math.max(0, (oldest?.seq ?? head + 1) - 1);
   return (
     `[Swarm wake for @${memberName}] New board activity (${seqs} from ${senders}; board head=#${head}). ` +
-    `Call read_board(since=${sinceSeq}) to read the latest posts and respond.`
+    `Call read_board(since=${since}) to read the latest posts and respond.`
   );
 }
 
@@ -258,22 +260,19 @@ export class SwarmWakeEngine {
   }
 
   /**
-   * Evaluates newly appended board message(s) and wakes qualifying idle/stopped
-   * workers as well as the Coordinator root session.
+   * Evaluates the board and wakes qualifying idle/stopped workers as well as the
+   * Coordinator root session. Each member's own read/nudge cursors bound what
+   * counts as new, so posts a stopped worker never saw are still delivered when
+   * it is revived; restricting the scan to the newest post would drop them.
    */
-  async flush(_latestMessage?: SwarmBoardMessage): Promise<void> {
+  async flush(): Promise<void> {
     if (this.disposed) return;
 
     this.lastBoardActivityAt = this.now();
 
     const roster = await this.store.readRoster();
-    const messages = await this.store.readBoardMessages();
-    if (messages.length === 0) return;
-
-    // Scan all persisted messages per member against that member's floorSeq
-    // (max(lastReadSeq, lastNudgedSeq)) so reviving a stopped worker on a
-    // newer post never skips older unseen qualifying mentions.
-    const candidates = messages;
+    const candidates = await this.store.readBoardMessages();
+    if (candidates.length === 0) return;
 
     const workerWakes: Array<{ memberName: string; prompt: string }> = [];
 

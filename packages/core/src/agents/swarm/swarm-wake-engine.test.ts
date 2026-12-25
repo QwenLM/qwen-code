@@ -103,22 +103,22 @@ describe('SwarmWakeEngine', () => {
       stallThresholdMs: 0,
     });
 
-    const p1 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@worker-a inspect X',
     });
-    await engine.flush(p1.message);
+    await engine.flush();
     expect(woken.map((w) => w.member).sort()).toEqual(['worker-a', 'worker-b']);
 
     woken.length = 0;
-    await engine.flush(p1.message);
+    await engine.flush();
     expect(woken).toEqual([]);
 
-    const p2 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: 'general note',
     });
-    await engine.flush(p2.message);
+    await engine.flush();
     expect(woken.map((w) => w.member)).toEqual(['worker-b']);
 
     await store.mutateRoster((r) => {
@@ -132,22 +132,22 @@ describe('SwarmWakeEngine', () => {
       agent: SWARM_COORDINATOR_NAME,
       text: 'unrelated',
     }); // #4
-    const p5 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@sleeper second',
     }); // #5
     woken.length = 0;
-    await engine.flush(p5.message);
+    await engine.flush();
     const sleeperWake = woken.find((w) => w.member === 'sleeper');
     expect(sleeperWake?.prompt).toContain('#3, #5');
     expect(sleeperWake?.prompt).toContain('read_board(since=2)');
 
     woken.length = 0;
-    const p6 = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@all sync',
     });
-    await engine.flush(p6.message);
+    await engine.flush();
     expect(woken.map((w) => w.member).sort()).toEqual([
       'sleeper',
       'worker-a',
@@ -155,7 +155,7 @@ describe('SwarmWakeEngine', () => {
     ]);
 
     // Coalesces rapid Coordinator wakes in the same tick
-    const c1 = await store.appendPost({
+    await store.appendPost({
       agent: 'worker-a',
       text: '@coordinator part 1',
     });
@@ -163,8 +163,8 @@ describe('SwarmWakeEngine', () => {
       agent: 'worker-b',
       text: '@coordinator part 2',
     });
-    await engine.flush(c1.message);
-    await engine.flush(c2.message);
+    await engine.flush();
+    await engine.flush();
     await new Promise((r) => setTimeout(r, 0));
     expect(coordWakes).toHaveLength(1);
     expect(coordWakes[0]?.latestSeq).toBe(c2.message.seq);
@@ -199,11 +199,11 @@ describe('SwarmWakeEngine', () => {
       }),
     ).toMatchObject({ action: 'defer_park', reason: 'tool_failure' });
 
-    const post = await store.appendPost({
+    await store.appendPost({
       agent: SWARM_COORDINATOR_NAME,
       text: '@worker-a missed in window',
     });
-    await engine.flush(post.message);
+    await engine.flush();
     expect(woken).not.toContain('worker-a');
 
     fakeNow += 4_000;
@@ -246,11 +246,11 @@ describe('SwarmWakeEngine', () => {
         { id: 'item-1', title: 'Task 1', owners: ['worker-a'], status: 'done' },
       ],
     });
-    const donePost = await store.appendPost({
+    await store.appendPost({
       agent: 'worker-a',
       text: 'finished',
     });
-    await engine.flush(donePost.message);
+    await engine.flush();
     fakeNow += 20_000;
     expect(await engine.checkStall()).toBe(false);
     engine.dispose();

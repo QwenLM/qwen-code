@@ -449,9 +449,11 @@ export async function readSwarmSnapshot(
     },
   );
 
-  // Include live ephemeral overlays and member read/nudge cursors in the etag
-  // digest so activity, approval, or cursor transitions invalidate cached
-  // snapshots even without bumping roster revision.
+  // Include live ephemeral overlays in the etag digest so live activity or
+  // approval transitions invalidate cached UI snapshots even without disk
+  // writes. Read cursors are part of the payload but persist with
+  // `bumpRevision: false`, so they belong in the digest too — otherwise a
+  // cached snapshot keeps reporting `unchanged` after they move.
   const liveDigest = members
     .map(
       (m) =>

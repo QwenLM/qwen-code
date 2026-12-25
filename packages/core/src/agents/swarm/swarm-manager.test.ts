@@ -239,6 +239,12 @@ describe('SwarmManager', () => {
         brief: 'Bad',
       }),
     ).rejects.toThrow(/Invalid swarm member name/i);
+    await expect(
+      manager.add(SWARM_COORDINATOR_NAME, {
+        name: 'alpha-',
+        brief: 'Trailing hyphen',
+      }),
+    ).rejects.toThrow(/Invalid swarm member name/i);
 
     await manager.dispose();
   });

@@ -15,7 +15,10 @@ export const SWARM_COORDINATOR_NAME = 'coordinator' as const;
 export const SWARM_MAX_LIVE_WORKERS = 8;
 export const SWARM_DEFAULT_STALL_THRESHOLD_MS = 90_000;
 export const SWARM_DEFAULT_POST_RATE_LIMIT_PER_MINUTE = 120;
-export const SWARM_MEMBER_NAME_REGEX = /^[a-z0-9][a-z0-9-_]{0,23}$/;
+// Must end on a word character: the board's ` @mention` pattern terminates on a
+// `\b`, so a name ending in `-` or `_` could never be mentioned.
+export const SWARM_MEMBER_NAME_REGEX =
+  /^[a-z0-9](?:[a-z0-9-_]{0,22}[a-z0-9])?$/;
 
 export type SwarmMessageKind = 'brief' | 'post' | 'system';
 
