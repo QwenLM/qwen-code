@@ -4545,9 +4545,6 @@ class HostedPublicWorkspaceIT {
         if (parkingStore != null) {
             arguments.add("--qwen.managed-agent.event-transport.enabled=false");
         }
-        if (pullQuestion) {
-            arguments.add("--qwen.managed-agent.harness.heartbeat-interval=PT0S");
-        }
         if (holdRuntimeStartup) {
             arguments.addAll(List.of("--qwen.managed-agent.dispatch.scan-delay=10ms",
                     "--qwen.managed-agent.dispatch.retry-initial-delay=10ms",

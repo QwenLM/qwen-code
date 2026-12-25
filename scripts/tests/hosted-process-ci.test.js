@@ -975,13 +975,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (226 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (229 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
     // The MySQL job's ceiling carries 33 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 316, 349, 33],
+    ['hosted-harness-mysql', 319, 352, 33],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1337,11 +1337,13 @@ describe('Hosted real-process gates', () => {
       // step to 216 minutes until
       // CI measures it. The boot-lease fault gates add 592 s (2x their
       // measured 295.6 s), moving the fork to 12874 and the step to 226
-      // minutes. The relational check above tolerates anything up to
-      // step*60, so the value is pinned literally here — an unnoticed raise
-      // has no other red to land on.
+      // minutes; the FG11f slice 2 publisher-death arms add 240 s (2x their
+      // measured 119.7 s on Linux JDK 21 + MySQL 8.0.46), moving the fork to
+      // 13114 and the step to 229 minutes. The relational check above
+      // tolerates anything up to step*60, so the value is pinned literally
+      // here — an unnoticed raise has no other red to land on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(12874);
+        expect(forkSeconds).toBe(13114);
       }
     },
   );
@@ -1778,15 +1780,19 @@ describe('Hosted real-process gates', () => {
   // 295.6s on one macOS host), bringing it to 11760s.
   // HostedReasoningEffortProcessIT adds 60s (~2x its measured ~25s runtime on
   // one macOS host), bringing it to 11820s. HostedExternalWorkerRestartIT
-  // reserves 120s for its three cases, bringing it to 11940s: CI measured 40s
-  // for two, and the third took ~60s on one macOS host. The FG13f drain
-  // handover case adds 17s (2x its measured 8.4s), bringing it to 11957s. The
-  // largest ceiling (900s) plus that healthy sum still fits the fork. A larger
-  // ceiling lets failsafe kill the fork mid-run, and the classes left unrun
-  // never report, failing the gate undiagnosably (#13780).
+  // reserves 120s for its first three cases, bringing it to 11940s: CI measured
+  // 69s. The FG13f drain handover case adds 17s (2x its measured 8.4s),
+  // bringing it to 11957s. The FG11f slice 2 publisher-death cases add 240s (2x
+  // their measured 119.7s on Linux JDK 21 + MySQL 8.0.46), bringing it to
+  // 12197s. The fourth HostedExternalWorkerRestartIT case, a command on a killed
+  // worker, adds 17s to the 51s that the first three leave unused, bringing it
+  // to 12214s: CI measured 134s for all four. The largest ceiling (900s) plus
+  // that healthy sum still fits the fork. A larger ceiling lets failsafe kill
+  // the fork mid-run, and the classes left unrun never report, failing the gate
+  // undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 11957;
+  const hostedForkHealthySeconds = 12214;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')

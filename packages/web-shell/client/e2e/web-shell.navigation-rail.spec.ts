@@ -155,11 +155,11 @@ test('Home hover supports search and dismissal without persisting expansion', as
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
   const searchDialog = page.getByRole('dialog', {
-    name: 'Search sessions',
+    name: 'Command palette',
     exact: true,
   });
   const search = searchDialog.getByRole('textbox', {
-    name: 'Search sessions',
+    name: 'Command palette',
     exact: true,
   });
   await search.fill('e2e');
