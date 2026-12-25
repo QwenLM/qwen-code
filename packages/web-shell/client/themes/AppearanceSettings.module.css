@@ -258,7 +258,7 @@
     min-height: 46px;
   }
   .row [data-slot='switch']::after {
-    inset-block: -13px;
+    inset-block: -14px;
   }
   .advanced summary {
     min-height: 44px;

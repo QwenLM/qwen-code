@@ -46,15 +46,37 @@ test('mobile sidebar shows custom names unless opted out @smoke', async ({
   await page.goto(settings);
   await expect(toggle).toBeChecked();
   const hitArea = await toggle.evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
     const rect = el.getBoundingClientRect();
+    const box = getComputedStyle(el);
     const after = getComputedStyle(el, '::after');
+    const width =
+      rect.width -
+      parseFloat(box.borderLeftWidth) -
+      parseFloat(box.borderRightWidth) -
+      parseFloat(after.left) -
+      parseFloat(after.right);
+    const height =
+      rect.height -
+      parseFloat(box.borderTopWidth) -
+      parseFloat(box.borderBottomWidth) -
+      parseFloat(after.top) -
+      parseFloat(after.bottom);
+    const hits = (x: number, y: number) => {
+      const target = document.elementFromPoint(x, y);
+      return target !== null && (target === el || el.contains(target));
+    };
     return {
-      width: rect.width - parseFloat(after.left) - parseFloat(after.right),
-      height: rect.height - parseFloat(after.top) - parseFloat(after.bottom),
+      width,
+      height,
+      hitTop: hits(rect.left + rect.width / 2, rect.top - 12.5),
+      hitBottom: hits(rect.left + rect.width / 2, rect.bottom + 12.5),
     };
   });
   expect(hitArea.width).toBeGreaterThanOrEqual(44);
   expect(hitArea.height).toBeGreaterThanOrEqual(44);
+  expect(hitArea.hitTop).toBe(true);
+  expect(hitArea.hitBottom).toBe(true);
   await toggle.tap();
   await page.reload();
   await expect(toggle).not.toBeChecked();
