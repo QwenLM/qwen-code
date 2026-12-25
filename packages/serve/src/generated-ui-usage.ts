@@ -354,13 +354,11 @@ export function usageModel(
   const baseUrl = configuredName
     ? merged.model?.baseUrl?.trim() || undefined
     : undefined;
-  let fromEnv = false;
   if (!name && currentAuth) {
     for (const envVar of ENV_MODEL_VARS.get(currentAuth) ?? []) {
       const value = envView[envVar]?.trim();
       if (value) {
         name = value;
-        fromEnv = true;
         break;
       }
     }
@@ -378,7 +376,7 @@ export function usageModel(
     currentAuth,
     enforcedAuth,
     true,
-    fromEnv,
+    true,
   );
   return chosen
     ? toUsageRoute(

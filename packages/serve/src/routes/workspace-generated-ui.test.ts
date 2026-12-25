@@ -712,6 +712,81 @@ it('fails closed when a model id belongs only to another protocol registry map',
   ).toBeUndefined();
 });
 
+it('matches persisted and environment main model ids literally, including prefixes', async () => {
+  const env = {
+    QWEN_HOME: root,
+    OPENAI_API_KEY: 'sk-openai',
+    ANTHROPIC_API_KEY: 'sk-anthropic',
+    OPENAI_BASE_URL: 'https://gateway.example/v1',
+  };
+  const write = async (config: Record<string, unknown>) => {
+    await writeFile(settings, JSON.stringify(config));
+    return usage.usageModel(join(root, 'secondary'), env);
+  };
+  const prefixedProvider = {
+    id: 'anthropic:claude-sonnet-4-5',
+    envKey: 'OPENAI_API_KEY',
+  };
+
+  expect(
+    await write({
+      modelProviders: { openai: [prefixedProvider] },
+      model: { name: 'anthropic:claude-sonnet-4-5' },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  ).toMatchObject({
+    model: 'anthropic:claude-sonnet-4-5',
+    protocol: 'openai',
+    apiKey: 'sk-openai',
+    endpoint: 'https://gateway.example/v1/chat/completions',
+  });
+  expect(
+    await write({
+      modelProviders: {
+        openai: [
+          {
+            ...prefixedProvider,
+            baseUrl: 'https://gateway.example/v1',
+          },
+        ],
+      },
+      model: {
+        name: 'anthropic:claude-sonnet-4-5',
+        baseUrl: 'https://gateway.example/v1',
+      },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  ).toMatchObject({
+    model: 'anthropic:claude-sonnet-4-5',
+    protocol: 'openai',
+    apiKey: 'sk-openai',
+    endpoint: 'https://gateway.example/v1/chat/completions',
+  });
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      ...env,
+      OPENAI_MODEL: 'anthropic:claude-sonnet-4-5',
+    }),
+  ).toMatchObject({
+    model: 'anthropic:claude-sonnet-4-5',
+    protocol: 'openai',
+    endpoint: 'https://gateway.example/v1/chat/completions',
+  });
+  expect(
+    await write({
+      modelProviders: {
+        openai: [{ id: 'openai:gpt-4o', envKey: 'OPENAI_API_KEY' }],
+      },
+      model: { name: 'openai:gpt-4o' },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  ).toMatchObject({
+    model: 'openai:gpt-4o',
+    protocol: 'openai',
+    endpoint: 'https://gateway.example/v1/chat/completions',
+  });
+});
+
 it('resolves default provider endpoints and default credential variables', async () => {
   const { app, path } = setup();
   await writeFile(
