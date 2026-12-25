@@ -10328,7 +10328,7 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     return files;
   }
 
-  workspaceGitHubSetPullRequestFileViewed(
+  async workspaceGitHubSetPullRequestFileViewed(
     number: number,
     request: DaemonWorkspacePrFileViewedRequest,
     options?: DaemonWorkspacePrFileViewedOptions,

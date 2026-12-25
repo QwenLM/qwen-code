@@ -34,6 +34,7 @@ import {
   resolveSessionManagedGitCwdForRoute,
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
+  sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
   createRequestAbortScope,
@@ -60,6 +61,35 @@ export const WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS = 300_000;
 export const WORKSPACE_PR_DISCUSSION_CACHE_MAX_ENTRIES = 64;
 
 const COMMENT_ALLOWED_KEYS = new Set(['body', 'repo', 'cwd', 'sessionId']);
+const REPOSITORY_CHANGED_CODE = 'github_repository_changed';
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
+
+type RepositoryTargetCheck =
+  | { kind: 'current' }
+  | { kind: 'changed' }
+  | {
+      kind: 'error';
+      error: Extract<FetchGitHubPullRequestDiscussionResult, { kind: 'error' }>;
+    };
+
+function sameGitHubPrTarget(
+  expectedUrl: string,
+  actualUrl: string,
+  prNumber: number,
+): boolean {
+  const expected = parseGitHubPullRequestTarget(expectedUrl);
+  const actual = parseGitHubPullRequestTarget(actualUrl);
+  return Boolean(
+    expected &&
+      actual &&
+      expected.number === prNumber &&
+      actual.number === prNumber &&
+      canonicalGhRepoHost(expected.host) === canonicalGhRepoHost(actual.host) &&
+      expected.owner.toLowerCase() === actual.owner.toLowerCase() &&
+      expected.repo.toLowerCase() === actual.repo.toLowerCase(),
+  );
+}
 
 export interface WorkspacePrDiscussionCachedOutcome {
   result: FetchGitHubPullRequestDiscussionResult;
@@ -637,6 +667,85 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
         const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprintForGh(env)}\u0000${repoScope ?? ''}`;
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+        const repositoryChangedResult: FetchGitHubPullRequestDiscussionResult =
+          {
+            kind: 'error',
+            reason: 'failed',
+            message: REPOSITORY_CHANGED_MESSAGE,
+          };
+        const localScopeStable = async (): Promise<boolean> => {
+          if (
+            repo !== undefined ||
+            repoScope?.startsWith('unresolved:') === true
+          ) {
+            return true;
+          }
+          return repositoryScopeStillCurrent(
+            cwd,
+            repoScope,
+            runtime.env.effectiveEnv,
+          );
+        };
+        const checkRepositoryScope = async (
+          discussionUrl: string,
+          signal: AbortSignal,
+        ): Promise<RepositoryTargetCheck> => {
+          if (repo !== undefined) return { kind: 'current' };
+          if (repoScope?.startsWith('unresolved:') === true) {
+            if (signal.aborted || !canCommit()) return { kind: 'changed' };
+            const resolved = await resolvePullRequestUrl(cwd, prNumber, {
+              env,
+              signal,
+            });
+            if (resolved.kind === 'error') {
+              return {
+                kind: 'error',
+                error: {
+                  kind: 'error',
+                  reason: resolved.reason,
+                  message: resolved.message,
+                  ...(resolved.binary !== undefined
+                    ? { binary: resolved.binary }
+                    : {}),
+                },
+              };
+            }
+            return sameGitHubPrTarget(discussionUrl, resolved.url, prNumber)
+              ? { kind: 'current' }
+              : { kind: 'changed' };
+          }
+          return (await repositoryScopeStillCurrent(
+            cwd,
+            repoScope,
+            runtime.env.effectiveEnv,
+          ))
+            ? { kind: 'current' }
+            : { kind: 'changed' };
+        };
+        const sendRepositoryScopeChanged = (): void => {
+          sendActionError(res, {
+            status: 409,
+            code: REPOSITORY_CHANGED_CODE,
+            message: REPOSITORY_CHANGED_MESSAGE,
+            retryable: true,
+          });
+        };
+        const sendRepositoryCheckError = (
+          error: Extract<
+            FetchGitHubPullRequestDiscussionResult,
+            { kind: 'error' }
+          >,
+        ): void => {
+          sendActionError(
+            res,
+            mapActionFailureToHttp(
+              error.reason,
+              error.message,
+              runtime.workspaceCwd,
+              { binary: error.binary, isMutation: false },
+            ),
+          );
+        };
         const outcome = await cache.getOrLoad(
           runtime.workspaceCwd,
           repo,
@@ -652,15 +761,8 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
               signal,
             });
             if (fetched.kind !== 'ok') return fetched;
-            if (
-              repo === undefined &&
-              !(await repositoryScopeStillCurrent(
-                cwd,
-                repoScope,
-                runtime.env.effectiveEnv,
-              ))
-            ) {
-              throw new Error('The repository changed during the request.');
+            if (!(await localScopeStable())) {
+              return repositoryChangedResult;
             }
             return fetched;
           },
@@ -670,6 +772,10 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
+        if (!canCommit()) {
+          sendWorkspaceRuntimeUnavailable(res);
+          return;
+        }
         if (outcome.result.kind === 'error') {
           debugLogger.debug('GitHub PR discussion failed', {
             workspaceCwd: runtime.workspaceCwd,
@@ -677,15 +783,11 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
             reason: outcome.result.reason,
             message: outcome.result.message,
           });
-          sendActionError(
-            res,
-            mapActionFailureToHttp(
-              outcome.result.reason,
-              outcome.result.message,
-              runtime.workspaceCwd,
-              { binary: outcome.result.binary, isMutation: false },
-            ),
-          );
+          if (outcome.result.message === REPOSITORY_CHANGED_MESSAGE) {
+            sendRepositoryScopeChanged();
+            return;
+          }
+          sendRepositoryCheckError(outcome.result);
           return;
         }
 
@@ -716,6 +818,26 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
+        const scopeCheck = await checkRepositoryScope(
+          discussion.url,
+          abortScope.signal,
+        );
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+        runtime.generationGuard?.assertOpen();
+        if (!canCommit()) {
+          sendWorkspaceRuntimeUnavailable(res);
+          return;
+        }
+        if (scopeCheck.kind === 'error') {
+          sendRepositoryCheckError(scopeCheck.error);
+          return;
+        }
+        if (scopeCheck.kind === 'changed') {
+          sendRepositoryScopeChanged();
+          return;
+        }
         sendJsonWithWeakEtag(req, res, {
           v: 1,
           workspaceCwd: runtime.workspaceCwd,

@@ -6,17 +6,13 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import express from 'express';
+import type { Express } from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  FetchGitHubPullRequestDecisionResult,
-  GitHubPullRequestDecision,
-} from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import type { FetchGitHubPullRequestDecisionResult } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
+import type { FetchGitHubPullRequestDiscussionResult } from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
-  type createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -24,77 +20,16 @@ import {
   createWorkspacePrDecisionCache,
   registerWorkspaceGitHubPrDecisionRoutes,
 } from './workspace-github-pr-decision.js';
-function sampleDecision(
-  overrides: Partial<GitHubPullRequestDecision> = {},
-): GitHubPullRequestDecision {
-  return {
-    number: 42,
-    url: 'https://github.com/QwenLM/qwen-code/pull/42',
-    title: 'Initial title',
-    bodyExcerpt: 'Body',
-    bodyTruncated: false,
-    state: 'open',
-    isDraft: false,
-    isCrossRepository: false,
-    author: 'octocat',
-    headRefName: 'feat/swr',
-    headSha: 'a'.repeat(40),
-    baseRefName: 'main',
-    createdAt: '2026-12-20T00:00:00Z',
-    updatedAt: '2026-12-21T00:00:00Z',
-    additions: 10,
-    deletions: 2,
-    changedFiles: 1,
-    labels: [],
-    mergeable: 'mergeable',
-    mergeStateStatus: 'clean',
-    reviewDecision: 'approved',
-    viewerPermission: 'write',
-    allowedMergeMethods: ['merge', 'squash', 'rebase'],
-    autoMergeAllowed: false,
-    autoMergeRequest: null,
-    checks: {
-      overall: 'passing',
-      totalCount: 1,
-      passingCount: 1,
-      failingCount: 0,
-      pendingCount: 0,
-      skippedCount: 0,
-      truncated: false,
-      items: [],
-    },
-    approvedBy: ['reviewer'],
-    approvedByTotal: 1,
-    blockingReviews: [],
-    unresolvedReviewThreads: 0,
-    recentComments: [],
-    ...overrides,
-  };
-}
-function makeRuntime(
-  workspaceCwd: string,
-  options: {
-    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
-    workspaceId?: string;
-    primary?: boolean;
-    trusted?: boolean;
-  } = {},
-): WorkspaceRuntime {
-  return {
-    workspaceId: options.workspaceId ?? 'primary',
-    workspaceCwd,
-    primary: options.primary ?? true,
-    trusted: options.trusted ?? true,
-    generationGuard: options.generationGuard,
-    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
-    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
-const okDecision = (overrides: Partial<GitHubPullRequestDecision> = {}) => ({
-  kind: 'ok' as const,
-  decision: sampleDecision(overrides),
-});
-const getDecision = (app: express.Express, workspace = 'primary') =>
+import {
+  makeRuntime,
+  newApp,
+  okDecision,
+  passthroughMutate,
+  sampleDecision,
+  sampleDiscussion,
+} from './workspace-github-pr-decision.test-helper.js';
+import { registerWorkspaceGitHubPrDiscussionRoutes } from './workspace-github-pr-discussion.js';
+const getDecision = (app: Express, workspace = 'primary') =>
   request(app)
     .get(`/workspaces/${workspace}/github/prs/42/decision`)
     .then((response) => response);
@@ -106,6 +41,33 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+  const mountDecisionApp = (
+    overrides: Partial<
+      Parameters<typeof registerWorkspaceGitHubPrDecisionRoutes>[1]
+    >,
+  ) => {
+    const app = newApp();
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
+      sendBridgeError,
+      isAllowedHost: async () => true,
+      ...overrides,
+    });
+    return app;
+  };
+  const replaceRuntime = (
+    registry: ReturnType<typeof createWorkspaceRegistry>,
+    trusted: boolean,
+    revision: string,
+  ) => {
+    const entry = registry.getEntryByWorkspaceId('primary')!;
+    expect(registry.beginReplacement(entry, revision)).toBe(true);
+    registry.activateReplacement(
+      entry,
+      makeRuntime(tmpDir, { trusted }),
+      revision,
+    );
+  };
   it('does not resolve hidden decision targets after runtime trust is revoked during decision or report waits', async () => {
     fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
     fs.writeFileSync(
@@ -132,36 +94,19 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     );
     const resolvePullRequestUrl = vi.fn();
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    const app = mountDecisionApp({
       workspaceRegistry: registry,
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
       resolvePullRequestUrl: resolvePullRequestUrl as never,
     });
-    const revokeTrust = (revision: string) => {
-      const entry = registry.getEntryByWorkspaceId('primary')!;
-      expect(registry.beginReplacement(entry, revision)).toBe(true);
-      registry.activateReplacement(
-        entry,
-        makeRuntime(tmpDir, { trusted: false }),
-        revision,
-      );
-    };
-    const restoreTrust = (revision: string) => {
-      const entry = registry.getEntryByWorkspaceId('primary')!;
-      expect(registry.beginReplacement(entry, revision)).toBe(true);
-      registry.activateReplacement(entry, makeRuntime(tmpDir), revision);
-    };
     const firstPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((response) => response);
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1),
     );
-    revokeTrust('rev-2');
+    replaceRuntime(registry, false, 'rev-2');
     expect((await getDecision(app)).status).toBe(403);
     resolveDecision(okDecision({ headSha: 'a'.repeat(40) }));
     expect((await firstPromise).status).toBe(503);
@@ -169,14 +114,14 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(fetchAutomationReports).not.toHaveBeenCalled();
     expect(resolvePullRequestUrl).not.toHaveBeenCalled();
     decisionResolved = true;
-    restoreTrust('rev-3');
+    replaceRuntime(registry, true, 'rev-3');
     const reportPromise = request(app)
       .get('/workspaces/primary/github/prs/42/decision')
       .then((response) => response);
     await vi.waitFor(() =>
       expect(fetchAutomationReports).toHaveBeenCalledTimes(1),
     );
-    revokeTrust('rev-4');
+    replaceRuntime(registry, false, 'rev-4');
     expect((await getDecision(app)).status).toBe(403);
     resolveReports({ reports: [] });
     expect((await reportPromise).status).toBe(503);
@@ -199,11 +144,8 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       reports: [{ tag: 'reports-a' }],
     }));
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    const app = mountDecisionApp({
       workspaceRegistry: registry,
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
       now: () => now,
@@ -217,13 +159,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     await vi.waitFor(() =>
       expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
     );
-    const entry = registry.getEntryByWorkspaceId('primary')!;
-    expect(registry.beginReplacement(entry, 'rev-2')).toBe(true);
-    registry.activateReplacement(
-      entry,
-      makeRuntime(tmpDir, { trusted: false }),
-      'rev-2',
-    );
+    replaceRuntime(registry, false, 'rev-2');
     resolveBg(okDecision({ headSha: 'b'.repeat(40) }));
     await new Promise((r) => setTimeout(r, 20));
     expect(fetchAutomationReports).toHaveBeenCalledTimes(1);
@@ -247,11 +183,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       .mockResolvedValue({
         reports: [{ tag: 'reports-c', currentHeadSha: 'c'.repeat(40) }],
       });
-    const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
-      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
+    const app = mountDecisionApp({
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
       now: () => now,
@@ -302,11 +234,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       .mockImplementationOnce(() => oldReport)
       .mockResolvedValue({ reports: [{ tag: 'reports-v2' }] });
     const cache = createWorkspacePrDecisionCache({ now: () => now });
-    const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
-      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
+    const app = mountDecisionApp({
       cache,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
@@ -349,14 +277,11 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
         reports: [{ tag: `${rule}-${runtime.workspaceId}` }],
       }),
     );
-    const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    const app = mountDecisionApp({
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(subA, { workspaceId: 'primary' }),
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
       ]),
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
       now: () => now,
@@ -402,11 +327,8 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
       makeRuntime(repoRoot, { workspaceId: 'primary' }),
       secondary1,
     ]);
-    const app = express();
-    registerWorkspaceGitHubPrDecisionRoutes(app, {
+    const app = mountDecisionApp({
       workspaceRegistry: registry,
-      sendBridgeError,
-      isAllowedHost: async () => true,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
       now: () => now,
@@ -429,5 +351,34 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(after.body.decision.headSha).toBe('a'.repeat(40));
     expect(after.body.automationReports).toEqual([{ tag: 'v2-secondary' }]);
     expect(fetchAutomationReports).toHaveBeenCalledTimes(3);
+  });
+  it('does not return discussion snapshots after runtime trust is revoked during fetch', async () => {
+    let resolveDiscussion!: (
+      value: FetchGitHubPullRequestDiscussionResult,
+    ) => void;
+    const fetchWorkspaceDiscussion = vi.fn(
+      () =>
+        new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
+          resolveDiscussion = resolve;
+        }),
+    );
+    const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
+    const app = newApp();
+    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
+    });
+    const pending = request(app)
+      .get('/workspaces/primary/github/prs/42/discussion')
+      .then((response) => response);
+    await vi.waitFor(() =>
+      expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1),
+    );
+    replaceRuntime(registry, false, 'rev-2');
+    resolveDiscussion(sampleDiscussion());
+    expect((await pending).status).toBe(503);
   });
 });

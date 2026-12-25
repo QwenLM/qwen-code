@@ -494,6 +494,9 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         env,
       );
       if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+      const isImplicitScope = (scope: string | undefined): boolean =>
+        scope?.startsWith('inferred:') === true ||
+        scope?.startsWith('unresolved:') === true;
       const latestRead =
         canonicalRepo === undefined
           ? deps.latestFilesRepoScope?.(cwd, prNumber)
@@ -503,19 +506,26 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           ? (deps.filesReadScopesFor?.(cwd, prNumber) ??
             (latestRead ? [latestRead] : []))
           : [];
+      const implicitReads = legacyReads.filter((read) =>
+        isImplicitScope(read.repoScope),
+      );
       const legacyRead =
         expectedPrNodeId !== undefined || canonicalRepo !== undefined
           ? undefined
           : repoScope?.startsWith('unresolved:') === true
             ? latestRead
-            : (legacyReads.find((read) => read.repoScope === repoScope) ??
-              legacyReads.find(
-                (read) =>
-                  read.repoScope !== undefined &&
-                  !read.repoScope.startsWith('unresolved:') &&
+            : implicitReads.length > 0
+              ? (implicitReads.find((read) =>
                   repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
-              ) ??
-              latestRead);
+                ) ?? implicitReads[implicitReads.length - 1])
+              : (legacyReads.find((read) => read.repoScope === repoScope) ??
+                legacyReads.find(
+                  (read) =>
+                    read.repoScope !== undefined &&
+                    !read.repoScope.startsWith('unresolved:') &&
+                    repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
+                ) ??
+                latestRead);
       const sendStaleRepoScope = (): void => {
         sendActionError(res, {
           status: 409,
@@ -525,12 +535,6 @@ export function registerWorkspaceGitHubPrViewedRoutes(
           retryable: true,
         });
       };
-      const isImplicitScope = (scope: string | undefined): boolean =>
-        scope?.startsWith('inferred:') === true ||
-        scope?.startsWith('unresolved:') === true;
-      const implicitReads = legacyReads.filter((read) =>
-        isImplicitScope(read.repoScope),
-      );
       const implicitTargetKeys = new Set<string>();
       const implicitNodeIds = new Set<string>();
       for (const read of implicitReads) {

@@ -182,6 +182,9 @@ const CHECKS_TONES: Record<DaemonGitHubPullRequestChecks, string> = {
   none: styles.pillNeutral,
 };
 
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
+
 function daemonErrorMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null;
   const body = (err as { body?: unknown }).body;
@@ -580,6 +583,16 @@ export function PrPanelView({
     setLoadingOlder(false);
   }, []);
 
+  const invalidateStaleRepositoryState = useCallback(() => {
+    decisionAbortRef.current?.abort();
+    decisionHeadShaRef.current = null;
+    decisionResponseRef.current = null;
+    setDecisionResponse(null);
+    setLabelsEditorOpen(false);
+    setConfirmCloseOpen(false);
+    resetDiscussion();
+  }, [resetDiscussion]);
+
   const activateConversationTarget = useCallback(
     (url: string, source: 'decision' | 'discussion'): boolean => {
       const normalized = normalizeGitHubPrUrl(url);
@@ -588,6 +601,7 @@ export function PrPanelView({
       if (previous === normalized) return false;
       conversationTargetRef.current = normalized;
       setConversationTarget(normalized);
+      setConfirmCloseOpen(false);
       if (previous === '') return false;
       discussionResetSeqRef.current += 1;
       postedCommentsRef.current = [];
@@ -680,6 +694,10 @@ export function PrPanelView({
           fetchedTarget !== currentTarget &&
           currentTarget !== targetAtStart
         ) {
+          if (targetAtStart === '') {
+            invalidateStaleRepositoryState();
+            setDecisionError(REPOSITORY_CHANGED_MESSAGE);
+          }
           return;
         }
         activateConversationTarget(data.decision.url, 'decision');
@@ -715,11 +733,7 @@ export function PrPanelView({
       } catch (err) {
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
         if (getDaemonErrorCode(err) === 'github_repository_changed') {
-          decisionHeadShaRef.current = null;
-          decisionResponseRef.current = null;
-          setDecisionResponse(null);
-          setLabelsEditorOpen(false);
-          resetDiscussion();
+          invalidateStaleRepositoryState();
         }
         setDecisionError(extractPrActionErrorMessage(err));
       } finally {
@@ -735,7 +749,7 @@ export function PrPanelView({
       prNumber,
       selector,
       clearPendingViewedMutations,
-      resetDiscussion,
+      invalidateStaleRepositoryState,
       activateConversationTarget,
     ],
   );
@@ -773,8 +787,13 @@ export function PrPanelView({
           fetchedTarget !== currentTarget &&
           currentTarget !== targetAtStart
         ) {
+          if (targetAtStart === '') {
+            invalidateStaleRepositoryState();
+            setDecisionError(REPOSITORY_CHANGED_MESSAGE);
+          }
           return;
         }
+        if (!decisionSupported) setDecisionError(null);
         const invalidatedDecision = activateConversationTarget(
           fetched.url,
           'discussion',
@@ -811,7 +830,14 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussionError(extractPrActionErrorMessage(err));
+        const message = extractPrActionErrorMessage(err);
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          invalidateStaleRepositoryState();
+          setDecisionError(message);
+          if (!decisionSupported) setDiscussionError(message);
+          return;
+        }
+        setDiscussionError(message);
       } finally {
         if (discussionGenRef.current === gen && aliveRef.current) {
           setDiscussionLoading(false);
@@ -822,6 +848,7 @@ export function PrPanelView({
       discussionSupported,
       decisionSupported,
       hasDiscussionFetcher,
+      invalidateStaleRepositoryState,
       activateConversationTarget,
       loadDecision,
     ],

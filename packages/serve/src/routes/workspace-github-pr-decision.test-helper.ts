@@ -1,0 +1,129 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import express from 'express';
+import { vi } from 'vitest';
+import type { GitHubPullRequestDecision } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
+import type { FetchGitHubPullRequestDiscussionResult } from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import type {
+  createWorkspaceGenerationGuard,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+
+export const passthroughMutate = () =>
+  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
+
+export function newApp(): express.Express {
+  const app = express();
+  app.use(express.json());
+  return app;
+}
+
+export function sampleDiscussion(
+  commentBody = 'First comment',
+): Extract<FetchGitHubPullRequestDiscussionResult, { kind: 'ok' }> {
+  return {
+    kind: 'ok',
+    discussion: {
+      number: 42,
+      url: 'https://github.com/QwenLM/qwen-code/pull/42',
+      title: 'Initial title',
+      author: 'octocat',
+      body: 'Body',
+      commentsHasMore: false,
+      commentsTotalCount: 1,
+      reviewThreads: [],
+      comments: [
+        {
+          id: 'IC_1',
+          kind: 'issue_comment',
+          author: 'octocat',
+          authorAssociation: 'MEMBER',
+          body: commentBody,
+          bodyTruncated: false,
+          createdAt: '2026-12-20T00:00:00Z',
+          updatedAt: '2026-12-20T00:00:00Z',
+          url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
+        },
+      ],
+    },
+  };
+}
+
+export function sampleDecision(
+  overrides: Partial<GitHubPullRequestDecision> = {},
+): GitHubPullRequestDecision {
+  return {
+    number: 42,
+    url: 'https://github.com/QwenLM/qwen-code/pull/42',
+    title: 'Initial title',
+    bodyExcerpt: 'Body',
+    bodyTruncated: false,
+    state: 'open',
+    isDraft: false,
+    isCrossRepository: false,
+    author: 'octocat',
+    headRefName: 'feat/swr',
+    headSha: 'a'.repeat(40),
+    baseRefName: 'main',
+    createdAt: '2026-12-20T00:00:00Z',
+    updatedAt: '2026-12-21T00:00:00Z',
+    additions: 10,
+    deletions: 2,
+    changedFiles: 1,
+    labels: [],
+    mergeable: 'mergeable',
+    mergeStateStatus: 'clean',
+    reviewDecision: 'approved',
+    viewerPermission: 'write',
+    allowedMergeMethods: ['merge', 'squash', 'rebase'],
+    autoMergeAllowed: false,
+    autoMergeRequest: null,
+    checks: {
+      overall: 'passing',
+      totalCount: 1,
+      passingCount: 1,
+      failingCount: 0,
+      pendingCount: 0,
+      skippedCount: 0,
+      truncated: false,
+      items: [],
+    },
+    approvedBy: ['reviewer'],
+    approvedByTotal: 1,
+    blockingReviews: [],
+    unresolvedReviewThreads: 0,
+    recentComments: [],
+    ...overrides,
+  };
+}
+
+export function okDecision(overrides: Partial<GitHubPullRequestDecision> = {}) {
+  return {
+    kind: 'ok' as const,
+    decision: sampleDecision(overrides),
+  };
+}
+
+export function makeRuntime(
+  workspaceCwd: string,
+  options: {
+    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
+    workspaceId?: string;
+    primary?: boolean;
+    trusted?: boolean;
+  } = {},
+): WorkspaceRuntime {
+  return {
+    workspaceId: options.workspaceId ?? 'primary',
+    workspaceCwd,
+    primary: options.primary ?? true,
+    trusted: options.trusted ?? true,
+    generationGuard: options.generationGuard,
+    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
+    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
+  } as unknown as WorkspaceRuntime;
+}

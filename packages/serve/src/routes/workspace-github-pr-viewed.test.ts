@@ -1154,6 +1154,8 @@ describe('workspace GitHub PR viewed files routes', () => {
       expect((await post()).status).toBe(200);
       setFileViewedState.mockClear();
       setRemote('b');
+      expect((await post()).status).toBe(409);
+      expect(setFileViewedState).not.toHaveBeenCalled();
       expect((await getFiles()).body.prNodeId).toBe('PR_B');
       expect((await post('PR_A')).status).toBe(409);
       expect(setFileViewedState).not.toHaveBeenCalled();

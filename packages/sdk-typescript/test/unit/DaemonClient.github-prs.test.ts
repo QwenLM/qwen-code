@@ -431,4 +431,21 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       expectedPrNodeId: 'PR_B',
     });
   });
+  it('rejects conflicting repo options through the public viewed method without a request', async () => {
+    const fetch = vi.fn();
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const error = await client
+      .workspaceByCwd('/repo')
+      .workspaceGitHubSetPullRequestFileViewed(
+        42,
+        { path: 'src/a.ts', viewed: true, repo: 'org/a' },
+        { repo: 'org/b' },
+      )
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe(
+      '`repo` in request conflicts with options.repo.',
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

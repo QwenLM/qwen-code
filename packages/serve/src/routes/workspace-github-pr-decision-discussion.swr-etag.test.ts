@@ -6,15 +6,11 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import express from 'express';
+import type { Express } from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  FetchGitHubPullRequestDecisionResult,
-  GitHubPullRequestDecision,
-} from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
+import type { FetchGitHubPullRequestDecisionResult } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
 import type { FetchGitHubPullRequestDiscussionResult } from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceGenerationGuard,
@@ -31,104 +27,14 @@ import {
   registerWorkspaceGitHubPrDiscussionRoutes,
   WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS,
 } from './workspace-github-pr-discussion.js';
-const passthroughMutate = () =>
-  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
-function sampleDecision(
-  overrides: Partial<GitHubPullRequestDecision> = {},
-): GitHubPullRequestDecision {
-  return {
-    number: 42,
-    url: 'https://github.com/QwenLM/qwen-code/pull/42',
-    title: 'Initial title',
-    bodyExcerpt: 'Body',
-    bodyTruncated: false,
-    state: 'open',
-    isDraft: false,
-    isCrossRepository: false,
-    author: 'octocat',
-    headRefName: 'feat/swr',
-    headSha: 'a'.repeat(40),
-    baseRefName: 'main',
-    createdAt: '2026-12-20T00:00:00Z',
-    updatedAt: '2026-12-21T00:00:00Z',
-    additions: 10,
-    deletions: 2,
-    changedFiles: 1,
-    labels: [],
-    mergeable: 'mergeable',
-    mergeStateStatus: 'clean',
-    reviewDecision: 'approved',
-    viewerPermission: 'write',
-    allowedMergeMethods: ['merge', 'squash', 'rebase'],
-    autoMergeAllowed: false,
-    autoMergeRequest: null,
-    checks: {
-      overall: 'passing',
-      totalCount: 1,
-      passingCount: 1,
-      failingCount: 0,
-      pendingCount: 0,
-      skippedCount: 0,
-      truncated: false,
-      items: [],
-    },
-    approvedBy: ['reviewer'],
-    approvedByTotal: 1,
-    blockingReviews: [],
-    unresolvedReviewThreads: 0,
-    recentComments: [],
-    ...overrides,
-  };
-}
-function sampleDiscussion(
-  commentBody = 'First comment',
-): FetchGitHubPullRequestDiscussionResult {
-  return {
-    kind: 'ok',
-    discussion: {
-      number: 42,
-      url: 'https://github.com/QwenLM/qwen-code/pull/42',
-      title: 'Initial title',
-      author: 'octocat',
-      body: 'Body',
-      commentsHasMore: false,
-      commentsTotalCount: 1,
-      reviewThreads: [],
-      comments: [
-        {
-          id: 'IC_1',
-          kind: 'issue_comment',
-          author: 'octocat',
-          authorAssociation: 'MEMBER',
-          body: commentBody,
-          bodyTruncated: false,
-          createdAt: '2026-12-20T00:00:00Z',
-          updatedAt: '2026-12-20T00:00:00Z',
-          url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
-        },
-      ],
-    },
-  };
-}
-function makeRuntime(
-  workspaceCwd: string,
-  options: {
-    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
-    workspaceId?: string;
-    primary?: boolean;
-    trusted?: boolean;
-  } = {},
-): WorkspaceRuntime {
-  return {
-    workspaceId: options.workspaceId ?? 'primary',
-    workspaceCwd,
-    primary: options.primary ?? true,
-    trusted: options.trusted ?? true,
-    generationGuard: options.generationGuard,
-    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
-    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
+import {
+  makeRuntime,
+  newApp,
+  okDecision,
+  passthroughMutate,
+  sampleDecision,
+  sampleDiscussion,
+} from './workspace-github-pr-decision.test-helper.js';
 describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
   let tmpDir: string;
   beforeEach(() => {
@@ -143,7 +49,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     isAllowedHost: async () => true,
   });
   const mountDecision = (
-    app: express.Express,
+    app: Express,
     overrides: Partial<
       Parameters<typeof registerWorkspaceGitHubPrDecisionRoutes>[1]
     >,
@@ -153,7 +59,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       ...overrides,
     });
   const mountDiscussion = (
-    app: express.Express,
+    app: Express,
     overrides: Partial<
       Parameters<typeof registerWorkspaceGitHubPrDiscussionRoutes>[1]
     >,
@@ -163,24 +69,37 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       mutate: passthroughMutate,
       ...overrides,
     });
-  const okDecision = (overrides: Partial<GitHubPullRequestDecision> = {}) => ({
-    kind: 'ok' as const,
-    decision: sampleDecision(overrides),
-  });
-  const getDecision = (
-    app: express.Express,
-    workspace = 'primary',
-    number = 42,
-  ) =>
+  const getDecision = (app: Express, workspace = 'primary', number = 42) =>
     request(app).get(`/workspaces/${workspace}/github/prs/${number}/decision`);
-  const getDiscussion = (
-    app: express.Express,
-    workspace = 'primary',
-    number = 42,
-  ) =>
+  const getDiscussion = (app: Express, workspace = 'primary', number = 42) =>
     request(app).get(
       `/workspaces/${workspace}/github/prs/${number}/discussion`,
     );
+  const resolverFromConfig = () => {
+    let error = false;
+    const resolvePullRequestUrl = vi.fn(
+      async (_cwd: string, prNumber: number) => {
+        if (error) {
+          return {
+            kind: 'error' as const,
+            reason: 'rate_limited' as const,
+            message: 'API rate limit exceeded',
+          };
+        }
+        const [, host, repo] = /https:\/\/([^/]+)\/org\/([a-z]+)/.exec(
+          fs.readFileSync(path.join(tmpDir, '.git', 'config'), 'utf8'),
+        )!;
+        return {
+          kind: 'ok' as const,
+          url: `https://${host}/org/${repo}/pull/${prNumber}`,
+          host,
+          number: prNumber,
+          state: 'open' as const,
+        };
+      },
+    );
+    return { resolvePullRequestUrl, setError: (v: boolean) => (error = v) };
+  };
   it('decision cache serves stale immediately with single-flight background refresh, lets refresh=1 join, honors canCommit, and hard-expires after ttl+stale', async () => {
     expect(WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS).toBe(300_000);
     let now = 1_000;
@@ -258,7 +177,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
           }),
       );
     const guard = createWorkspaceGenerationGuard();
-    const app = express();
+    const app = newApp();
     mountDecision(app, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(tmpDir, { generationGuard: guard }),
@@ -324,8 +243,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       now: () => now,
       ttlMs: 30_000,
     });
-    const app = express();
-    app.use(express.json());
+    const app = newApp();
     mountDiscussion(app, {
       fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
       cache,
@@ -384,7 +302,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .fn()
       .mockResolvedValueOnce({ reports: [{ tag: 'reports-A' }] })
       .mockResolvedValue({ reports: [{ tag: 'reports-B' }] });
-    const app = express();
+    const app = newApp();
     mountDecision(app, {
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
@@ -456,7 +374,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       const headSha = (decision as { headSha?: string }).headSha ?? '';
       return { reports: [{ tag: `reports-${headSha[0]}` }] };
     });
-    const app = express();
+    const app = newApp();
     mountDecision(app, {
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
@@ -508,7 +426,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .mockResolvedValueOnce({ reports: [{ tag: 'reports-gen1' }] })
       .mockResolvedValue({ reports: [{ tag: 'reports-gen2' }] });
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = express();
+    const app = newApp();
     mountDecision(app, {
       workspaceRegistry: registry,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
@@ -554,7 +472,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         ],
       }),
     );
-    const app = express();
+    const app = newApp();
     mountDecision(app, {
       workspaceRegistry: createWorkspaceRegistry([
         makeRuntime(subA, { workspaceId: 'primary' }),
@@ -602,7 +520,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       )
       .mockResolvedValueOnce(okDecision({ number: 43, title: 'gen3' }));
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = express();
+    const app = newApp();
     mountDecision(app, {
       workspaceRegistry: registry,
       fetchWorkspaceDecision: fetchWorkspaceDecision as never,
@@ -661,8 +579,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       )
       .mockResolvedValueOnce(sampleDiscussion('gen3'));
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = express();
-    app.use(express.json());
+    const app = newApp();
     mountDiscussion(app, {
       workspaceRegistry: registry,
       fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
@@ -752,8 +669,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         return discussion('a', 43);
       })
       .mockResolvedValueOnce(discussion('b', 43));
-    const app = express();
-    app.use(express.json());
+    const app = newApp();
     const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
     mountDecision(app, {
       workspaceRegistry: registry,
@@ -795,7 +711,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(fetchDecision).toHaveBeenCalledTimes(4);
     setRemote('a');
     const midDiscussion = await getDiscussion(app, 'primary', 43);
-    expect(midDiscussion.status).toBe(502);
+    expect(midDiscussion.status).toBe(409);
+    expect(midDiscussion.body.code).toBe('github_repository_changed');
     const discussionB = await getDiscussion(app, 'primary', 43);
     expect(discussionB.status).toBe(200);
     expect(JSON.parse(discussionB.text).discussion.url).toBe(
@@ -841,8 +758,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
           url: 'https://github.com/org/b/pull/42',
         }),
       );
-    const app = express();
-    app.use(express.json());
+    const app = newApp();
     mountDecision(app, {
       fetchWorkspaceDecision: fetchDecision as never,
       fetchAutomationReports: loaderHold.fetchAutomationReports as never,
@@ -878,8 +794,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
       .mockResolvedValue(
         okDecision({ url: 'https://github.com/org/a/pull/42' }),
       );
-    const app1 = express();
-    app1.use(express.json());
+    const app1 = newApp();
     mountDecision(app1, {
       cache,
       fetchWorkspaceDecision: fetchCachedDecision as never,
@@ -887,8 +802,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     });
     expect((await getDecision(app1)).status).toBe(200);
     const cachedHold = holdReports();
-    const app2 = express();
-    app2.use(express.json());
+    const app2 = newApp();
     mountDecision(app2, {
       cache,
       fetchWorkspaceDecision: fetchCachedDecision as never,
@@ -908,7 +822,6 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(fetchCachedDecision).toHaveBeenCalledTimes(1);
   });
   it('re-validates a hidden-config decision target through gh across report waits', async () => {
-    const configPath = path.join(tmpDir, '.git', 'config');
     const hidden = '[include]\n\tpath = extra.inc\n';
     writeOrigin('a', hidden);
     const releases: Array<(value: unknown) => void> = [];
@@ -927,30 +840,9 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         url: `https://github.com/org/a/pull/${prNumber}`,
       }),
     }));
-    let resolveError = false;
-    const resolvePullRequestUrl = vi.fn(
-      async (_cwd: string, prNumber: number) => {
-        if (resolveError) {
-          return {
-            kind: 'error' as const,
-            reason: 'rate_limited' as const,
-            message: 'API rate limit exceeded',
-          };
-        }
-        const [, host, repo] = /https:\/\/([^/]+)\/org\/([a-z]+)/.exec(
-          fs.readFileSync(configPath, 'utf8'),
-        )!;
-        return {
-          kind: 'ok' as const,
-          url: `https://${host}/org/${repo}/pull/${prNumber}`,
-          host,
-          number: prNumber,
-          state: 'open' as const,
-        };
-      },
-    );
-    const app = express();
-    app.use(express.json());
+    const { resolvePullRequestUrl, setError: setResolveError } =
+      resolverFromConfig();
+    const app = newApp();
     mountDecision(app, {
       fetchWorkspaceDecision: fetchDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
@@ -983,11 +875,63 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(resolvableSwitch.body.decision).toBeUndefined();
     expect(resolvePullRequestUrl).toHaveBeenCalledTimes(3);
     writeOrigin('a', hidden);
-    resolveError = true;
+    setResolveError(true);
     const rateLimited = await requestAndSwitch(() => {});
     expect(rateLimited.status).toBe(503);
     expect(rateLimited.body.code).toBe('github_rate_limited');
     expect(rateLimited.body.decision).toBeUndefined();
     expect(resolvePullRequestUrl).toHaveBeenCalledTimes(4);
+  });
+  it('revalidates a hidden-config discussion target through gh', async () => {
+    const hidden = '[include]\n\tpath = extra.inc\n';
+    let release!: () => void;
+    const fetchDiscussion = vi.fn(
+      () =>
+        new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
+          release = () => {
+            const base = sampleDiscussion();
+            resolve({
+              ...base,
+              discussion: {
+                ...base.discussion,
+                url: 'https://github.com/org/a/pull/42',
+              },
+            });
+          };
+        }),
+    );
+    const { resolvePullRequestUrl, setError: setResolveError } =
+      resolverFromConfig();
+    const app = newApp();
+    mountDiscussion(app, {
+      fetchWorkspaceDiscussion: fetchDiscussion as never,
+      resolvePullRequestUrl: resolvePullRequestUrl as never,
+      now: () => 10_000,
+    });
+    const run = async (onHeld: () => void) => {
+      const pending = getDiscussion(app).then((response) => response);
+      await vi.waitFor(() =>
+        expect(fetchDiscussion).toHaveBeenCalledTimes(
+          resolvePullRequestUrl.mock.calls.length + 1,
+        ),
+      );
+      onHeld();
+      release();
+      return pending;
+    };
+    writeOrigin('a', hidden);
+    const unchanged = await run(() => {});
+    expect(unchanged.status).toBe(200);
+    expect(JSON.parse(unchanged.text).discussion.url).toBe(
+      'https://github.com/org/a/pull/42',
+    );
+    const hiddenSwitch = await run(() => writeOrigin('b', hidden));
+    expect(hiddenSwitch.status).toBe(409);
+    expect(hiddenSwitch.body.code).toBe('github_repository_changed');
+    expect(hiddenSwitch.body.discussion).toBeUndefined();
+    setResolveError(true);
+    const rateLimited = await run(() => {});
+    expect(rateLimited.status).toBe(503);
+    expect(rateLimited.body.code).toBe('github_rate_limited');
   });
 });

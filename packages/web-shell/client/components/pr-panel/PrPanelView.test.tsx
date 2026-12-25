@@ -28,6 +28,14 @@ const workspaceMockState = {
   features: ['workspace_github_pr_decision', 'workspace_github_pr_actions'],
 };
 const TARGET_B = 'https://github.com/org/other/pull/108';
+const REPO_CHANGED_ERROR = {
+  status: 409,
+  body: {
+    error: 'The repository changed during the request.',
+    code: 'github_repository_changed',
+    retryable: true,
+  },
+};
 const discussionB = () =>
   makeSampleDiscussionResponse({ url: TARGET_B, body: 'Other PR body.' });
 const decisionB = () =>
@@ -77,6 +85,16 @@ const flush = () =>
   });
 const clickId = async (id: string) => {
   await act(async () => byId(id)!.click());
+  await flush();
+};
+const openOverflowMenu = async () => {
+  const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
+  await act(async () => {
+    trigger.focus();
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
   await flush();
 };
 afterEach(() => {
@@ -705,16 +723,6 @@ describe('PrPanelView', () => {
     expect(byId('pr-discussion-comment-IC_DELETED_ON_GH')).toBeNull();
   });
   it('respects permissions, shows Mark ready on draft PRs, confirms Close PR, and handles triage/legacy/repo selectors', async () => {
-    const openOverflow = async () => {
-      const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
-      await act(async () => {
-        trigger.focus();
-        trigger.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-        );
-      });
-      await flush();
-    };
     const remount = (props?: Partial<PrPanelViewProps>) => {
       act(() => root.unmount());
       container.remove();
@@ -750,7 +758,7 @@ describe('PrPanelView', () => {
       );
     remount();
     await flush();
-    await openOverflow();
+    await openOverflowMenu();
     await act(async () =>
       document.body
         .querySelector<HTMLElement>('[data-testid="pr-panel-menu-close-pr"]')!
@@ -792,7 +800,7 @@ describe('PrPanelView', () => {
     remount();
     await flush();
     expect(byId('pr-panel-merge-btn')).toBeNull();
-    await openOverflow();
+    await openOverflowMenu();
     expect(
       document.body.querySelector('[data-testid="pr-panel-menu-close-pr"]'),
     ).toBeNull();
@@ -897,18 +905,10 @@ describe('PrPanelView', () => {
     ).toHaveLength(3);
   });
   it('clears stale decision and discussion writes when a refresh reports a repository change', async () => {
-    const repoChanged = {
-      status: 409,
-      body: {
-        error: 'The repository changed during the request.',
-        code: 'github_repository_changed',
-        retryable: true,
-      },
-    };
     const fetchDiscussion = vi
       .fn()
       .mockResolvedValueOnce(makeSampleDiscussionResponse())
-      .mockRejectedValueOnce(repoChanged)
+      .mockRejectedValueOnce(REPO_CHANGED_ERROR)
       .mockResolvedValue(discussionB());
     let rejectComment!: (error: unknown) => void;
     const createComment = vi.fn(
@@ -919,7 +919,7 @@ describe('PrPanelView', () => {
     );
     workspaceJsonRequest
       .mockResolvedValueOnce(makeSampleDecisionResponse())
-      .mockRejectedValueOnce(repoChanged)
+      .mockRejectedValueOnce(REPO_CHANGED_ERROR)
       .mockResolvedValueOnce(decisionB());
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
@@ -1070,6 +1070,14 @@ describe('PrPanelView', () => {
       );
     mount({ discussionSupported: true, fetchDiscussion });
     await flush();
+    await openOverflowMenu();
+    await act(async () =>
+      document.body
+        .querySelector<HTMLElement>('[data-testid="pr-panel-menu-close-pr"]')!
+        .click(),
+    );
+    await flush();
+    expect(byId('pr-panel-close-confirm-bar')).not.toBeNull();
     expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
     await clickId('pr-discussion-retry');
     await flush();
@@ -1081,5 +1089,81 @@ describe('PrPanelView', () => {
     });
     await flush();
     expect(container.textContent).toContain('Other PR title');
+    expect(byId('pr-panel-close-confirm-bar')).toBeNull();
+  });
+  it('clears a loaded decision when only the discussion reports a repository change', async () => {
+    let rejectDiscussion!: (error: unknown) => void;
+    const fetchDiscussion = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectDiscussion = reject;
+        }),
+      )
+      .mockResolvedValueOnce(discussionB());
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce(decisionB());
+    mount({
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+    });
+    await flush();
+    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    await act(async () => {
+      rejectDiscussion(REPO_CHANGED_ERROR);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-panel-decision-error')?.textContent).toContain(
+      'repository changed',
+    );
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+    expect(byId('pr-discussion-composer-submit')).toBeNull();
+    await clickId('pr-panel-decision-retry');
+    await flush();
+    expect(container.textContent).toContain('Other PR title');
+    expect(container.textContent).toContain('Other PR body.');
+    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+  });
+  it('pauses writes and reconfirms the target when initial decision and discussion disagree', async () => {
+    let resolveDiscussion!: (value: unknown) => void;
+    const fetchDiscussion = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveDiscussion = resolve;
+        }),
+      )
+      .mockResolvedValue(discussionB());
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce(decisionB());
+    mount({
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+    });
+    await flush();
+    expect(container.textContent).toContain(
+      'feat(web-shell): right-panel PR view',
+    );
+    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    await act(async () => {
+      resolveDiscussion(discussionB());
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-panel-decision-error')?.textContent).toContain(
+      'repository changed',
+    );
+    expect(byId('pr-discussion-composer-submit')).toBeNull();
+    expect(container.textContent).not.toContain('Other PR body.');
+    await clickId('pr-panel-decision-retry');
+    await flush();
+    expect(container.textContent).toContain('Other PR title');
+    expect(container.textContent).toContain('Other PR body.');
+    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
   });
 });
