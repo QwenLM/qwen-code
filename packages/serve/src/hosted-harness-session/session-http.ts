@@ -27,13 +27,18 @@ const CLIENT = /^[A-Za-z0-9._:-]{1,128}$/u;
 
 /**
  * The wedge family #13800 names: a turn that dies against its Session store
- * ends with a named, caller-visible reason, never a silent freeze. Only
- * transport and server-5xx failures reclassify: per-Session refusals
- * (writer conflicts, recovery blocks) keep their own names. A bounded
- * tenant-guard wait is not an outage either — the store answered it
- * promptly with a retryable contention refusal — so it stays unattributed
- * rather than naming the store unavailable. A stopped writer reads as
- * unattributed here; `blockRecovery` keeps the name it already carries.
+ * ends with a named, caller-visible reason, never a silent freeze. Four
+ * failure classes reclassify here: unsettled appends
+ * (`ManagedSessionAppendUnsettledError`), fenced journals
+ * (`ManagedSessionJournalFencedError`), transport failures
+ * (`ManagedSessionStoreTransportError`), and server-5xx store responses
+ * (`ManagedSessionStoreHttpError` with `status >= 500` other than
+ * `tenant_guard_contended`). Other per-Session refusals (writer conflicts,
+ * recovery blocks) keep their own names. A bounded tenant-guard wait is not
+ * an outage either — the store answered it promptly with a retryable
+ * contention refusal — so it stays unattributed rather than naming the store
+ * unavailable. A stopped writer reads as unattributed here; `blockRecovery`
+ * keeps the name it already carries.
  */
 export function namedStoreFailure(cause: unknown): string | undefined {
   if (
