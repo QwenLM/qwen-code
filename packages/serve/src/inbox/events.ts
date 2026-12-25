@@ -131,12 +131,14 @@ export class InboxEvents {
     workspaceId: string;
     correlationKey: string;
     id: string;
+    version: string;
     headSha?: string;
   }> {
     const out: Array<{
       workspaceId: string;
       correlationKey: string;
       id: string;
+      version: string;
       headSha?: string;
     }> = [];
     for (const r of this.rows.values()) {
@@ -150,6 +152,7 @@ export class InboxEvents {
         workspaceId: r.workspaceId,
         correlationKey: JSON.stringify([r.workspaceId, 'pr', repo, r.pr]),
         id: r.id,
+        version: r.version,
         ...(head ? { headSha: head } : {}),
       });
     }

@@ -685,6 +685,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       row.evidence = snapshot;
       row.case.decision = d;
       row.case.policyIds = policyIds;
+      row.review = false;
       if (d.action === 'defer') return save(row, 'deferred', 'defer');
       if (mode === 'assist' || d.action === 'escalate_human')
         return save(row, 'awaiting_user', 'proposed');
@@ -731,6 +732,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         check(!unresolved(row));
         record(row, 'retry', 'pending');
         clearPlan(row);
+        row.review = false;
         return save(row, 'pending', 'retry', d?.id);
       }
       check(d && d.id === decisionId);
@@ -777,6 +779,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const decisionId = row.case.decision?.id;
       record(row, 'result', reason);
       delete row.failureReviewHead;
+      row.review = false;
       if (manual) {
         row.manual = true;
         clearPlan(row);
@@ -1020,6 +1023,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         );
       } else if (row.case.state === 'analyzing') check(outcome !== 'completed');
       record(row, 'result', outcome);
+      if (outcome !== 'completed') row.review = false;
       return save(row, outcome, outcome);
     },
     recordUndo(caseId: string, expected: number, decisionId: string) {
@@ -1061,6 +1065,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       check(!unresolved(row));
       record(row, 'retry', 'pending');
       clearPlan(row);
+      row.review = false;
       return save(row, 'pending', 'retry');
     },
     openEventIds() {

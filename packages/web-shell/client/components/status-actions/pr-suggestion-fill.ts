@@ -225,6 +225,17 @@ export function isDerivedFromPrSuggestionFill(
   if (!trimmed || /^[!/]/.test(trimmed)) return false;
   if (!record.prompt.trim()) return false;
   if (submittedText.includes(record.prompt)) return true;
+  if (record.prUrl) {
+    const linkedPrs =
+      submittedText.match(
+        /https?:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/gi,
+      ) ?? [];
+    const normalize = (url: string) => url.toLowerCase().replace(/\/+$/, '');
+    const recordUrl = normalize(record.prUrl);
+    if (linkedPrs.some((url) => normalize(url) !== recordUrl)) {
+      return false;
+    }
+  }
   const promptLines = record.prompt
     .split('\n')
     .map((line) => line.trim())

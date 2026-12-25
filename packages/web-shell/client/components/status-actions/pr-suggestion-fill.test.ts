@@ -241,6 +241,14 @@ describe('isDerivedFromPrSuggestionFill', () => {
     expect(isDerivedFromPrSuggestionFill('!git diff', analyzeRecord)).toBe(
       false,
     );
+    // A prompt for a different PR sharing boilerplate lines must not match.
+    const otherPr = 'https://github.com/org/repo/pull/99';
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, otherPr),
+        fixCiRecord,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -474,6 +482,25 @@ describe('createPrSuggestionFillTracker', () => {
         prHeadSha: 'a'.repeat(40),
       }),
     );
+  });
+
+  it('does not emit handled when another PR prompt replaces the draft without clearing', () => {
+    const tracker = createPrSuggestionFillTracker();
+    const fake = createFakeEditor('');
+    const listener = vi.fn();
+    tracker.subscribeHandled(listener);
+    expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
+    const otherPrompt = fixCiRecord.prompt.replaceAll(
+      PR_URL,
+      'https://github.com/org/repo/pull/99',
+    );
+    expect(
+      tracker.prepareSubmit(otherPrompt, {
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      }),
+    ).toBeUndefined();
+    expect(listener).not.toHaveBeenCalled();
   });
 });
 

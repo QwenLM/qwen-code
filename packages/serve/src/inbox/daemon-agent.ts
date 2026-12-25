@@ -42,6 +42,7 @@ import type { InboxEvent } from './events.js';
 import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
+import { inboxExpectedHeadCurrent } from './expected-head.js';
 import { createInboxRestrictedAdmission } from './restricted-admission.js';
 import {
   createInboxRestrictedRuntime,
@@ -296,36 +297,28 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
-    isExpectedHeadCurrent: (caseId, expectedHead) => {
-      try {
-        if (!store.canAutoCancel(caseId)) return 'not_allowed';
-        const currentCase = store.get(caseId).case;
-        if (!currentCase.eventRefs.length) return 'unavailable';
-        const heads: Array<string | undefined> = [];
-        if (inbox.livePrAttention) {
-          for (const p of inbox.livePrAttention()) {
-            if (p.correlationKey === currentCase.correlationKey) {
-              heads.push(p.headSha);
-            }
-          }
-        } else {
-          const live = inbox.current();
-          for (const ref of currentCase.eventRefs) {
-            const ev = live.find((e) => e.id === ref.id);
-            if (!ev || ev.kind !== 'pr_attention') continue;
-            heads.push(inbox.prBinding(ev)?.activity?.headSha);
-          }
-        }
-        if (!heads.length) return 'unavailable';
-        for (const head of heads) {
-          if (head === undefined) return 'unavailable';
-          if (head !== expectedHead) return 'mismatch';
-        }
-        return 'current';
-      } catch {
-        return 'unavailable';
-      }
-    },
+    isExpectedHeadCurrent: (caseId, expectedHead) =>
+      inboxExpectedHeadCurrent(
+        store,
+        {
+          livePrAttention: () =>
+            inbox.livePrAttention
+              ? inbox.livePrAttention()
+              : inbox.current().flatMap((e) =>
+                  e.kind === 'pr_attention'
+                    ? [
+                        {
+                          id: e.id,
+                          version: e.version,
+                          headSha: inbox.prBinding(e)?.activity?.headSha,
+                        },
+                      ]
+                    : [],
+                ),
+        },
+        caseId,
+        expectedHead,
+      ),
     onDecision(decision) {
       if (decision?.choice === 'retry') {
         retainRetry?.(decision.correlationKey, decision.sessionId);

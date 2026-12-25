@@ -983,8 +983,15 @@ it('shares the review hold between canAutoCancel and resolveByEventRefs and trac
   ).toEqual([]);
   expect(store.get('case-review-hold').case.state).toBe('pending');
   expect([...store.openEventIds()]).toEqual(['ci']);
-  expect(
-    store.decide('case-review-hold', { revision: 4, choice: 'cancel' }).state,
-  ).toBe('cancelled');
+  const held = store.hold('case-review-hold', 4, 'dispatch_failed');
+  expect(held.state).toBe('awaiting_user');
+  expect(store.journal('case-review-hold').review).toBe(false);
+  expect(store.canAutoCancel('case-review-hold')).toBe(true);
+  expect(store.openEventIds().size).toBe(1);
+  const settled = store.resolveByEventRefs(
+    new Map([['ci', '1']]),
+    'pr_attention_resolved',
+  );
+  expect(settled.map((c) => c.id)).toEqual(['case-review-hold']);
   expect(store.openEventIds().size).toBe(0);
 });

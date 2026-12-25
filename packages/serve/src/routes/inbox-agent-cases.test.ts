@@ -15,6 +15,7 @@ import request from 'supertest';
 import { afterEach, expect, it } from 'vitest';
 import { createInboxCaseStore, type InboxCase } from '../inbox/case-store.js';
 import { InboxEvents } from '../inbox/events.js';
+import { inboxExpectedHeadCurrent } from '../inbox/expected-head.js';
 import { listenForInboxTest } from '../inbox/inbox-fixtures.test-helper.js';
 import { registerInboxAgentCaseRoutes } from './inbox-agent-cases.js';
 const base = '/daemon/inbox/agent/cases';
@@ -473,22 +474,13 @@ async function setupHeadGuardedClient(historySize = 0) {
     store,
     runtimeToken: 'test',
     strictGate: (_req, _res, next) => next(),
-    isExpectedHeadCurrent: (caseId, expectedHead) => {
-      if (!store.canAutoCancel(caseId)) return 'not_allowed';
-      const currentCase = store.get(caseId).case;
-      if (!currentCase.eventRefs.length) return 'unavailable';
-      const live = inbox.current(new Set(['w']));
-      let sawLiveAttention = false;
-      for (const ref of currentCase.eventRefs) {
-        const ev = live.find((e) => e.id === ref.id);
-        if (!ev || ev.kind !== 'pr_attention') continue;
-        const head = inbox.prBinding(ev, owner)?.activity?.headSha;
-        if (head === undefined) return 'unavailable';
-        if (head !== expectedHead) return 'mismatch';
-        sawLiveAttention = true;
-      }
-      return sawLiveAttention ? 'current' : 'unavailable';
-    },
+    isExpectedHeadCurrent: (caseId, expectedHead) =>
+      inboxExpectedHeadCurrent(
+        store,
+        { livePrAttention: () => inbox.livePrAttention() },
+        caseId,
+        expectedHead,
+      ),
   });
   const server = await listenForInboxTest(app);
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -586,16 +578,33 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
     expect(holdError?.body?.code).toBe('auto_cancel_not_allowed');
     expect(store.get(held.id).case.state).toBe('awaiting_user');
 
-    // Event version advances on the SAME head A without case ingest yet: auto-cancel by head still works.
+    // Event version advances on the SAME head A without case ingest yet: the
+    // head-guard defers (retryable) until ingest refreshes the case ref, then
+    // the same-head cancel succeeds rather than permanently mismatching.
     const sameHeadPr = prForHead(HEAD_A, 8);
     sameHeadPr.activity!.failingChecksTotal = 3;
     const c8 = ingestPr(sameHeadPr);
-    inboxOnlyUpdate('w', 's1', {
+    const bumped = {
       ...sameHeadPr,
       activity: { ...sameHeadPr.activity!, failingChecksTotal: 2 },
-    });
-    const stillValid = await client.decideInboxCase(c8.id, {
-      revision: c8.revision,
+    };
+    inboxOnlyUpdate('w', 's1', bumped);
+    const deferred = await client
+      .decideInboxCase(c8.id, {
+        revision: c8.revision,
+        choice: 'cancel',
+        expectedHead: HEAD_A,
+      })
+      .then(
+        () => undefined,
+        (e: unknown) => e as { status?: number; body?: { code?: string } },
+      );
+    expect(deferred?.status).toBe(409);
+    expect(deferred?.body?.code).toBe('expected_head_unavailable');
+    const refreshed = ingestPr(bumped);
+    expect(refreshed.id).toBe(c8.id);
+    const stillValid = await client.decideInboxCase(refreshed.id, {
+      revision: refreshed.revision,
       choice: 'cancel',
       expectedHead: HEAD_A,
     });
@@ -672,6 +681,62 @@ it('correlationKey list filter isolates a target PR from 1,000+ historical cases
     } while (cursor);
     expect(allTargetIds).toHaveLength(3);
     expect(new Set(allTargetIds).has(target!.id)).toBe(true);
+  } finally {
+    client.dispose();
+  }
+});
+
+it('ignores other sessions stale or headless pr_attention rows sharing the correlationKey', async () => {
+  const { client, ingestPr, store, inboxOnlyUpdate } =
+    await setupHeadGuardedClient();
+  try {
+    const c = ingestPr(prForHead(HEAD_A));
+    inboxOnlyUpdate('w', 's2', prForHead(HEAD_B));
+    inboxOnlyUpdate('w', 's3', {
+      ...prForHead(HEAD_A),
+      activity: { ...prForHead(HEAD_A).activity!, headSha: undefined },
+    });
+    const cancelled = await client.decideInboxCase(c.id, {
+      revision: c.revision,
+      choice: 'cancel',
+      expectedHead: HEAD_A,
+    });
+    expect(cancelled.state).toBe('cancelled');
+    expect(store.get(c.id).case.state).toBe('cancelled');
+  } finally {
+    client.dispose();
+  }
+});
+
+it('does not cancel a stale head-A case by a head-B action before ingest catches up', async () => {
+  const { client, ingestPr, store, inboxOnlyUpdate } =
+    await setupHeadGuardedClient();
+  try {
+    const caseA = ingestPr(prForHead(HEAD_A));
+    inboxOnlyUpdate('w', 's1', prForHead(HEAD_B));
+    const error = await client
+      .decideInboxCase(caseA.id, {
+        revision: caseA.revision,
+        choice: 'cancel',
+        expectedHead: HEAD_B,
+      })
+      .then(
+        () => undefined,
+        (e: unknown) => e as { status?: number; body?: { code?: string } },
+      );
+    expect(error?.status).toBe(409);
+    expect(error?.body?.code).toBe('expected_head_unavailable');
+    expect(store.get(caseA.id).case.state).toBe('pending');
+
+    // Ingest updates the existing case in place rather than spawning a duplicate.
+    const updated = ingestPr(prForHead(HEAD_B));
+    expect(updated.id).toBe(caseA.id);
+    const cancelled = await client.decideInboxCase(updated.id, {
+      revision: updated.revision,
+      choice: 'cancel',
+      expectedHead: HEAD_B,
+    });
+    expect(cancelled.state).toBe('cancelled');
   } finally {
     client.dispose();
   }

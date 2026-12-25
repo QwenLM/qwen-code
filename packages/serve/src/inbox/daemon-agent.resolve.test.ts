@@ -185,27 +185,26 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
   await vi.waitFor(() => {
     expect(forget).toHaveBeenCalled();
   });
-
-  expect(resolved.get('pr-review')).toBe('v1');
-  expect(resolved.get('pr-live')).toBe('v1');
   expect(resolved.has('pr-gone')).toBe(false);
-  const held = (await get('/cases/case-review-hold').expect(200)).body;
-  expect(held.case.state).not.toBe('completed');
-  expect(held.case.state).not.toBe('cancelled');
+
+  // Failure-review hands off to the user (clearing the review flag), then
+  // resolved attention settles the case and releases its tombstone instead of
+  // leaking both forever.
+  await vi.waitFor(async () => {
+    const settled = (await get('/cases/case-review-hold').expect(200)).body;
+    expect(settled.case.state).toBe('completed');
+    expect(settled.history.at(-1)?.reason).toBe('pr_attention_resolved');
+    expect(
+      settled.history.some(
+        (h: { state: string; reason: string }) =>
+          h.state === 'awaiting_user' && h.reason === 'dispatch_failed',
+      ),
+    ).toBe(true);
+  });
+  expect(resolved.has('pr-review')).toBe(false);
+  expect(resolved.get('pr-live')).toBe('v1');
 
   forget.mockClear();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(forget).not.toHaveBeenCalled();
-
-  const cancelled = await api
-    .post(`${base}/cases/case-review-hold/decision`)
-    .set(auth)
-    .send({ revision: held.case.revision, choice: 'cancel' })
-    .expect(200);
-  expect(cancelled.body.state).toBe('cancelled');
-  await vi.advanceTimersByTimeAsync(5_000);
-  await vi.waitFor(() => {
-    expect(resolved.has('pr-review')).toBe(false);
-  });
-  expect(resolved.has('pr-live')).toBe(true);
 });

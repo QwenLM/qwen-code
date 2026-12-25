@@ -69,6 +69,7 @@ export interface InboxRunnerOptions {
       workspaceId: string;
       correlationKey: string;
       id: string;
+      version?: string;
       headSha?: string;
     }>;
     restored?: boolean;
