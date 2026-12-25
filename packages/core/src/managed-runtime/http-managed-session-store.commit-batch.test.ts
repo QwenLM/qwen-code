@@ -597,14 +597,17 @@ describe('HTTP Managed Session store commit batches', () => {
 
   it('stops appends when the Store refuses a batch it holds commits for', async () => {
     const store = makeStore({ batches: true });
-    const { delta } = await openSession(store, true);
+    const { authority, delta } = await openSession(store, true);
     const before = store.txs.length;
+    const durable = authority.committedSequence;
     store.fail('refuse');
 
     await delta('d1', true);
     await expect(delta('d2')).rejects.toThrow(/refused a commit batch/u);
     await expect(delta('d3')).rejects.toThrow();
     expect(store.txs).toHaveLength(before);
+    expect(authority.committedSequence).toBe(durable + 1);
+    expect(authority.durableSequence).toBe(durable);
   });
 });
 

@@ -763,6 +763,14 @@ export class LocalManagedSessionAuthority {
   }
 
   /**
+   * What the journal is known to hold. A refused batch leaves
+   * `committedSequence` past it for good.
+   */
+  get durableSequence(): number {
+    return this.journal.durableSequence?.() ?? this.committed;
+  }
+
+  /**
    * The highest sequence a compaction already claims to have replaced, so the
    * next one states a range that does not overlap an earlier claim.
    */

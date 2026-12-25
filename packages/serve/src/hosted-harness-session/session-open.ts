@@ -497,6 +497,24 @@ export function registerHostedSessionOpenRoutes({
       : undefined;
   };
 
+  /** Lets this load open the Session again from its journal, or refuses. */
+  const dropForReopen = async (
+    sessionId: string,
+    resident: HostedSession,
+    trigger: string,
+  ): Promise<string | undefined> => {
+    if (resident.poolAccepting?.() === false) return 'hosted_harness_quiescing';
+    // Joining the eviction of another load would open the Session twice.
+    if (openings.inFlight.has(sessionId))
+      return 'hosted_session_already_attached';
+    const eviction = await evictSupersededResident(
+      sessionId,
+      resident,
+      trigger,
+    );
+    return eviction === 'evicted' ? undefined : 'hosted_session_closing';
+  };
+
   const open = async (
     req: Request,
     res: Response,
@@ -1089,8 +1107,11 @@ export function registerHostedSessionOpenRoutes({
         error(res, 409, 'hosted_turn_recovery_required');
         return;
       }
-      resident.hooksBusy = true;
-      holdCancellation?.(resident);
+      // A Session whose writes stopped is dropped below; nothing holds it.
+      if (!resident.managed.authority.writesStopped) {
+        resident.hooksBusy = true;
+        holdCancellation?.(resident);
+      }
     }
     if (
       resident &&
@@ -1330,6 +1351,22 @@ export function registerHostedSessionOpenRoutes({
         error(res, 409, 'hosted_tool_profile_conflict');
         return;
       }
+      // A stopped writer cannot commit the cancellation; a new one can.
+      if (
+        body?.['cancellationTakeover'] === true &&
+        resident.managed.authority.writesStopped &&
+        resident.active === undefined
+      ) {
+        const refusal = await dropForReopen(
+          sessionId,
+          resident,
+          'stopped-writer-cancel',
+        );
+        if (refusal) return error(res, 409, refusal);
+        resident = undefined;
+      }
+    }
+    if (resident !== undefined && !create) {
       if (resident.childAgents) {
         const attached = resident;
         await resident.childAgents.serialized(async () => {
@@ -1455,7 +1492,12 @@ export function registerHostedSessionOpenRoutes({
     }
     // The control plane rechecks a blocked Turn with the takeover load.
     if (resident?.blocked && driveRecovery && !passiveRecovery) {
-      const recheck = await recheckBlockedTurn(resident);
+      let recheck: Awaited<ReturnType<typeof recheckBlockedTurn>>;
+      try {
+        recheck = await recheckBlockedTurn(resident);
+      } catch (cause) {
+        return sessionOpenFailed(res, cause);
+      }
       if (sessions.get(sessionId) !== resident)
         return error(res, 404, 'hosted_session_not_found');
       // Another recheck began to rebuild the Session meanwhile.
@@ -1468,15 +1510,12 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       if (recheck === 'rebuild') {
-        if (resident.poolAccepting?.() === false)
-          return error(res, 409, 'hosted_harness_quiescing');
-        const eviction = await evictSupersededResident(
+        const refusal = await dropForReopen(
           sessionId,
           resident,
           'blocked-turn-recheck',
         );
-        if (eviction !== 'evicted')
-          return error(res, 409, 'hosted_session_closing');
+        if (refusal) return error(res, 409, refusal);
         resident = undefined;
       }
     }
@@ -4088,7 +4127,9 @@ async function turnProgress(
   { managed }: HostedSession,
   promptId: string,
 ): Promise<number> {
-  const records = (await managed.sink.project()).filter(
+  const records = (
+    await managed.sink.project(managed.authority.durableSequence)
+  ).filter(
     (record) =>
       record.daemonPromptId === promptId &&
       (record.type === 'assistant' || record.type === 'tool_result'),
@@ -4131,8 +4172,16 @@ async function recheckBlockedTurn(
   if (promptId === undefined || !parked()) return 'drive';
   const progressed = async () =>
     (await turnProgress(session, promptId)) > (session.recheckedProgress ?? -1);
+  // Only a new writer can commit again. A cancellation reopens it by itself.
+  if (managed.authority.writesStopped)
+    return session.recoveryCancelPromptId !== promptId &&
+      !session.hooksBusy &&
+      (await progressed()) &&
+      parked()
+      ? 'rebuild'
+      : 'blocked';
   if (!hooks) {
-    if (session.mcp || managed.authority.writesStopped) return 'drive';
+    if (session.mcp) return 'drive';
     if (await findHostedModelRequest(managed, promptId))
       return (await progressed()) ? 'drive' : 'blocked';
     // The resident recovery would decline these, and a decline ends the Turn.
@@ -4143,11 +4192,7 @@ async function recheckBlockedTurn(
         (await waitsForSkillsOnly(managed, promptId)));
     return coldOnly && parked() ? 'rebuild' : 'drive';
   }
-  if (
-    managed.authority.writesStopped ||
-    session.recoveryCancelPromptId === promptId ||
-    session.hooksBusy
-  )
+  if (session.recoveryCancelPromptId === promptId || session.hooksBusy)
     return 'blocked';
   if (hooks.hasPendingOperations) {
     session.hooksBusy = true;

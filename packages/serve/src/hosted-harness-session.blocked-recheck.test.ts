@@ -485,22 +485,112 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     expect(state.model).toHaveBeenCalledTimes(2);
   });
 
-  it('never declines a Turn whose Session has stopped its writes', async () => {
-    const answer = state.model.getMockImplementation()!;
-    state.model.mockImplementationOnce(async (input) => {
-      state.appendFault = async () => {
-        throw new Error('store gone');
+  describe('once the Session has stopped its writes', () => {
+    /**
+     * The Store refuses the answer of the model, and with it this writer.
+     * `held`: only after the authority took the message for committed.
+     */
+    function refuseAnswer(held = false) {
+      const answer = state.model.getMockImplementation()!;
+      return async (input: Parameters<typeof answer>[0]) => {
+        let holding = held;
+        state.appendFault = async (journal, records) => {
+          if (!holding) throw new Error('refused');
+          holding = false;
+          const [first] = records as Array<{
+            managedSession: { sequence: number };
+          }>;
+          Object.assign(journal, {
+            durableSequence: () => first!.managedSession.sequence - 1,
+          });
+          return true;
+        };
+        return answer(input);
       };
-      return answer(input);
-    });
-    const { load } = await blockTurn();
-    state.appendFault = undefined;
+    }
 
-    const { body } = await load().expect(409);
-    expect(body).toMatchObject({
-      code: 'hosted_turn_recovery_required',
-      reason: 'writes_stopped',
+    it('continues the Turn with a new writer', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { recheck } = await blockTurn();
+      state.appendFault = undefined;
+
+      expect(await recheck()).toBe(true);
+      await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+        timeout: settleTimeoutMs(),
+      });
+      expect(state.model).toHaveBeenCalledTimes(2);
     });
-    expect(state.model).toHaveBeenCalledOnce();
+
+    it('answers a recheck that cannot read the history', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { load, recheck } = await blockTurn();
+      state.appendFault = undefined;
+
+      vi.spyOn(
+        ManagedSessionRecordSink.prototype,
+        'project',
+      ).mockRejectedValueOnce(new Error('store gone'));
+      await load().expect(503);
+      expect(await recheck()).toBe(true);
+    });
+
+    const cancel = (load: () => supertest.Test, target = {}) =>
+      load().send({
+        driveRuntimeRecovery: undefined,
+        passiveManagedRuntimeRecovery: true,
+        cancellationTakeover: true,
+        ...target,
+      });
+
+    it.each([false, true])(
+      'repeats a model call without progress only once (held: %s)',
+      async (held) => {
+        state.model.mockImplementation(refuseAnswer(held));
+        const { blocks, load, recheck } = await blockTurn();
+
+        state.appendFault = undefined;
+        expect(await recheck()).toBe(true);
+        await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
+        await blocks();
+        state.appendFault = undefined;
+        expect(await recheck()).toBe(false);
+        expect(state.model).toHaveBeenCalledTimes(2);
+
+        await cancel(load).expect(200);
+        expect(await outcome()).toBe('cancelled');
+      },
+    );
+
+    it('opens a Session once for two cancellations at the same time', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { load } = await blockTurn();
+      state.appendFault = undefined;
+      const opened = state.openedJournals.length;
+      let evict!: () => void;
+      state.writerLocalStopHold = new Promise((resolve) => (evict = resolve));
+
+      const loads = [cancel(load), cancel(load)].map(
+        async (sent) => (await sent).status,
+      );
+      expect(await Promise.race(loads)).toBe(409);
+      evict();
+      expect((await Promise.all(loads)).sort()).toEqual([200, 409]);
+      expect(state.openedJournals.length).toBe(opened + 1);
+      expect(await outcome()).toBe('cancelled');
+    });
+
+    it('settles the cancellation of a Turn with Hooks', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { load } = await blockTurn(hooked);
+      state.appendFault = undefined;
+
+      // As after a crash, the first load attaches and the next one settles.
+      const target = { cancellationPromptId: PROMPT_ID };
+      const { body: reopened } = await cancel(load, target).expect(200);
+      const { body: settled } = await cancel(load, target).expect(200);
+      expect(settled.clientId).toBe(reopened.clientId);
+      expect(await outcome()).toBe('cancelled');
+      expect(state.model).toHaveBeenCalledOnce();
+    });
   });
 });
