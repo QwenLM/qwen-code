@@ -2088,13 +2088,36 @@ export class SessionAgentOrchestrator {
    * collaboration is enabled or after the workspace has already recovered.
    */
   private resumeCollaborationRecovery(): Promise<void> {
-    if (this.collaborationRecovered || !this.collaborationEnabled()) {
+    if (
+      this.collaborationEnabled()
+        ? this.collaborationRecovered
+        : this.unrecoveredSessions.size === 0
+    ) {
       return Promise.resolve();
     }
     if (!this.collaborationRecovery) {
       this.collaborationRecovery = (async () => {
         await this.recovered;
-        if (this.collaborationRecovered || !this.collaborationEnabled()) return;
+        if (!this.collaborationEnabled()) {
+          for (const sessionId of [...this.unrecoveredSessions]) {
+            let file: SessionAgentsFile;
+            try {
+              file = await readSessionAgents(this.workspaceCwd, sessionId);
+            } catch {
+              continue;
+            }
+            this.unrecoveredSessions.delete(sessionId);
+            if (!this.hasRunsToAdopt(file)) continue;
+            const state = this.adopt(file, undefined, 'builtin');
+            this.startupStates.set(sessionId, state);
+            if (!this.sessions.has(sessionId)) {
+              this.sessions.set(sessionId, Promise.resolve(state));
+            }
+            await this.persist(state).catch(() => {});
+          }
+          return;
+        }
+        if (this.collaborationRecovered) return;
         const roster = await this.readAgents(this.workspaceCwd);
         if (!this.collaborationEnabled()) return;
         const changed = new Set<SessionState>();

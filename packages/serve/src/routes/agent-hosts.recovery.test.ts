@@ -149,6 +149,27 @@ it('omits unresolved recovering leases from heartbeat but keeps refusals', async
   ]);
 });
 
+it('keeps heartbeat successful while recovery is still failing', async () => {
+  orchestrator.ready.mockRejectedValueOnce(
+    new Error('Lock file is already being held'),
+  );
+  orchestrator.renewLease.mockReturnValue({
+    ok: false,
+    reason: 'unknown_run',
+  });
+
+  const response = await setup().beat({
+    workspaceCwd: '/remote',
+    protocol: 2,
+    providers: ['qwen'],
+    runs: [{ runId: 'run-1', attempt: 1, leaseId: 'lease-1' }],
+  });
+
+  expect(response.status).toBe(200);
+  expect(response.body.leases).toEqual([]);
+  expect(orchestrator.renewLease).toHaveBeenCalledOnce();
+});
+
 it('keeps unknown results and events retryable only for unrecovered sessions', async () => {
   const { result, events } = setup();
   orchestrator.hasUnrecoveredSession.mockImplementation(

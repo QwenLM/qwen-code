@@ -788,6 +788,45 @@ it('adopts a late session file with its roster instead of orphaning remote runs'
   ]);
 });
 
+it('resumes a repaired unreadable session for local Codex without collaboration', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_codex_unreadable',
+      agentId: 'builtin:codex',
+      status: 'running',
+      triggerRecordIds: ['codex:recover'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+    });
+  });
+  const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
+  await fs.chmod(sessionFile, 0o000);
+  const { orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    collaborationEnabled: () => false,
+  });
+  try {
+    await orchestrator.ready();
+    expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(true);
+    await expect(orchestrator.snapshot(SESSION)).rejects.toMatchObject({
+      status: 503,
+      code: 'session_agents_recovering',
+    });
+
+    await fs.chmod(sessionFile, 0o644);
+    await orchestrator.ready();
+    expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(false);
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+    expect(
+      (await orchestrator.snapshot(SESSION)).map((frame) => frame.runId),
+    ).toEqual(['sr_codex_unreadable']);
+  } finally {
+    await fs.chmod(sessionFile, 0o644);
+  }
+});
+
 it('keeps recovery pending while a session file is unreadable, then adopts and accepts its result', async () => {
   await updateSessionAgents(projectRoot, SESSION, (file) => {
     file.runs.push({

@@ -829,8 +829,15 @@ export function registerAgentHostTransportRoutes(
           getSessionAgentOrchestrator(runtime.workspaceCwd);
         // Startup recovery re-adopts leased runs; renewing before it ends
         // would answer `unknown_run` and make the Host drop a live turn.
-        await orchestrator?.ready();
+        let readyFailed = false;
+        try {
+          await orchestrator?.ready();
+        } catch (error) {
+          debugLogger.warn('Agent Host heartbeat awaiting recovery:', error);
+          readyFailed = true;
+        }
         const pendingRecovery =
+          readyFailed ||
           orchestrator?.hasPendingCollaborationRecovery?.() === true;
         const leases = runs.flatMap((run): HostLeaseStatus[] => {
           const ack = readHostAck(
