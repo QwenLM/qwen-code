@@ -171,6 +171,8 @@ function makeModelMessage(text: string): Content {
   return { role: 'model', parts: [{ text }] };
 }
 
+const clearableOutput = 'old tool output '.repeat(4);
+
 const DEFAULT_SETTINGS: ClearContextOnIdleSettings = {
   toolResultsThresholdMinutes: 5,
   toolResultsNumToKeep: 1,
@@ -374,9 +376,9 @@ the last characters`;
     const ordinaryPath = '/project/src/example.ts';
     const history: Content[] = [
       makeFileToolCall('memory', memoryPath),
-      makeFileToolResult('memory', 'durable testing guidance'),
+      makeFileToolResult('memory', 'durable testing guidance'.repeat(4)),
       makeFileToolCall('ordinary', ordinaryPath),
-      makeFileToolResult('ordinary', 'ordinary source content'),
+      makeFileToolResult('ordinary', 'ordinary source content'.repeat(4)),
       makeToolCall('grep_search'),
       makeToolResult('grep_search', 'recent grep output'),
     ];
@@ -388,7 +390,7 @@ the last characters`;
 
     expect(
       result.history[1]!.parts![0]!.functionResponse!.response!['output'],
-    ).toBe('durable testing guidance');
+    ).toBe('durable testing guidance'.repeat(4));
     expect(
       result.history[3]!.parts![0]!.functionResponse!.response!['output'],
     ).toBe(MICROCOMPACT_CLEARED_MESSAGE);
@@ -498,7 +500,7 @@ the last characters`;
     const memoryPath = '/memory/user/profile.md';
     const history: Content[] = [
       makeFileToolCall('memory', memoryPath),
-      makeFileToolResult('memory', 'durable user profile'),
+      makeFileToolResult('memory', 'durable user profile'.repeat(4)),
       makeToolCall('grep_search'),
       makeToolResult('grep_search', 'recent grep output'),
     ];
@@ -516,7 +518,7 @@ the last characters`;
     const history: Content[] = [
       makeFileToolCall('reused', '/memory/project/context.md'),
       makeFileToolCall('reused', '/project/src/example.ts'),
-      makeFileToolResult('reused', 'ambiguous content'),
+      makeFileToolResult('reused', 'ambiguous content'.repeat(4)),
       makeToolCall('grep_search'),
       makeToolResult('grep_search', 'recent grep output'),
     ];
@@ -608,7 +610,7 @@ the last characters`;
   it('should floor keepRecent to 1', () => {
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old content'),
+      makeToolResult('read_file', clearableOutput),
       makeToolCall('grep_search'),
       makeToolResult('grep_search', 'grep results'),
     ];
@@ -634,7 +636,7 @@ the last characters`;
     process.env['QWEN_MC_KEEP_RECENT'] = '3';
     const history: Content[] = Array.from({ length: 4 }).flatMap((_, i) => [
       makeToolCall('read_file'),
-      makeToolResult('read_file', `content ${i}`),
+      makeToolResult('read_file', `${clearableOutput}${i}`),
     ]);
 
     const result = microcompactHistory(history, twoHoursAgo, {
@@ -657,7 +659,7 @@ the last characters`;
       process.env['QWEN_MC_KEEP_RECENT'] = envValue;
       const history: Content[] = [
         makeToolCall('read_file'),
-        makeToolResult('read_file', 'old content'),
+        makeToolResult('read_file', clearableOutput),
         makeToolCall('grep_search'),
         makeToolResult('grep_search', 'grep results'),
       ];
@@ -709,7 +711,7 @@ the last characters`;
     process.env['QWEN_MC_KEEP_RECENT'] = '1.5';
     const history: Content[] = Array.from({ length: 4 }).flatMap((_, i) => [
       makeToolCall('read_file'),
-      makeToolResult('read_file', `content ${i}`),
+      makeToolResult('read_file', `${clearableOutput}${i}`),
     ]);
 
     const result = microcompactHistory(history, twoHoursAgo, {
@@ -727,7 +729,7 @@ the last characters`;
     process.env['QWEN_MC_KEEP_RECENT'] = '9007199254740990.5';
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old content'),
+      makeToolResult('read_file', clearableOutput),
       makeToolCall('grep_search'),
       makeToolResult('grep_search', 'grep results'),
     ];
@@ -747,7 +749,7 @@ the last characters`;
     process.env['QWEN_MC_KEEP_RECENT'] = '9007199254740992';
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old content'),
+      makeToolResult('read_file', clearableOutput),
       makeToolCall('grep_search'),
       makeToolResult('grep_search', 'grep results'),
     ];
@@ -766,7 +768,7 @@ the last characters`;
   it('uses the default keepRecent when settings are not a safe integer', () => {
     const history: Content[] = Array.from({ length: 6 }).flatMap((_, i) => [
       makeToolCall('read_file'),
-      makeToolResult('read_file', `content ${i}`),
+      makeToolResult('read_file', `${clearableOutput}${i}`),
     ]);
 
     const result = microcompactHistory(history, twoHoursAgo, {
@@ -783,7 +785,7 @@ the last characters`;
   it('uses the default keepRecent when settings are fractional', () => {
     const history: Content[] = Array.from({ length: 6 }).flatMap((_, i) => [
       makeToolCall('read_file'),
-      makeToolResult('read_file', `content ${i}`),
+      makeToolResult('read_file', `${clearableOutput}${i}`),
     ]);
 
     const result = microcompactHistory(history, twoHoursAgo, {
@@ -806,7 +808,7 @@ the last characters`;
           {
             functionResponse: {
               name: 'read_file',
-              response: { output: 'file content' },
+              response: { output: clearableOutput },
             },
           },
         ],
@@ -827,7 +829,7 @@ the last characters`;
   it('should preserve functionResponse name after clearing', () => {
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'content'),
+      makeToolResult('read_file', clearableOutput),
       makeToolCall('read_file'),
       makeToolResult('read_file', 'recent'),
     ];
@@ -855,13 +857,13 @@ the last characters`;
           {
             functionResponse: {
               name: 'read_file',
-              response: { output: 'file-a' },
+              response: { output: 'file-a'.repeat(6) },
             },
           },
           {
             functionResponse: {
               name: 'read_file',
-              response: { output: 'file-b' },
+              response: { output: 'file-b'.repeat(6) },
             },
           },
           {
@@ -893,7 +895,7 @@ the last characters`;
   it('should handle mixed batched and separate tool results', () => {
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old-single'),
+      makeToolResult('read_file', clearableOutput),
       {
         role: 'model',
         parts: [
@@ -1306,7 +1308,7 @@ the last characters`;
     const result = microcompactHistory(
       [
         makeToolCall('run_shell_command'),
-        makeToolResult('run_shell_command', 'ordinary control output'),
+        makeToolResult('run_shell_command', clearableOutput),
         makeToolCall('run_shell_command'),
         { role: 'user', parts: [emptyRecovery] },
         makeToolCall('run_shell_command'),
@@ -1340,13 +1342,13 @@ the last characters`;
     // stub header, so only the Part-aware handle can keep the reference to the
     // saved file alive — the string fallback would clear it as ordinary text.
     const outputFile = '/tmp/tool-results/handle-only.output';
+    const retained = 'retained output'.repeat(3);
     const [finalized] = enforceFunctionResponseBudget(
       [
         {
           callId: 'handle-only-call',
           toolName: 'run_shell_command',
-          responseParts: makeToolResult('run_shell_command', 'retained output')
-            .parts!,
+          responseParts: makeToolResult('run_shell_command', retained).parts!,
           persistedOutputFiles: [outputFile],
         },
       ],
@@ -1354,7 +1356,7 @@ the last characters`;
     );
     const part = finalized!.responseParts[0]!;
     const output = part.functionResponse!.response!['output'] as string;
-    expect(output).toBe('retained output');
+    expect(output).toBe(retained);
     expect(isPersistedOutputStub(output)).toBe(false);
     expect(getToolOutputRecovery(part)?.persistedOutputFiles).toEqual([
       outputFile,
@@ -1365,7 +1367,7 @@ the last characters`;
         makeToolCall('run_shell_command'),
         { role: 'user', parts: [part] },
         makeToolCall('run_shell_command'),
-        makeToolResult('run_shell_command', 'older ordinary output'),
+        makeToolResult('run_shell_command', clearableOutput),
         makeToolCall('run_shell_command'),
         makeToolResult('run_shell_command', 'newest ordinary output'),
       ],
@@ -1376,7 +1378,7 @@ the last characters`;
 
     expect(
       result.history[1]!.parts![0]!.functionResponse!.response!['output'],
-    ).toBe('retained output');
+    ).toBe(retained);
     expect(result.meta!.toolsCleared).toBe(1);
     expect(
       result.history[3]!.parts![0]!.functionResponse!.response!['output'],
@@ -1984,7 +1986,7 @@ Full output sha256: ${'c'.repeat(64)}`;
     };
     let history: Content[] = [
       makeToolCall('run_shell_command'),
-      makeToolResult('run_shell_command', 'a'),
+      makeToolResult('run_shell_command', 'a'.repeat(40)),
     ];
     for (let i = 0; i < 5; i++) {
       history.push(
@@ -2002,7 +2004,7 @@ Full output sha256: ${'c'.repeat(64)}`;
       return { result, committed: [...result.history, pending] };
     };
 
-    // Checkpoint 1: 500_002 > H; only the 1-char result is clearable —
+    // Checkpoint 1: 500_041 > H; only the 40-char result is clearable —
     // the five protected 100K results keep the total above H.
     const first = checkpoint(history, 'b');
     expect(first.result.meta!.toolsCleared).toBe(1);
@@ -2179,7 +2181,7 @@ Full output sha256: ${'c'.repeat(64)}`;
     // kept; recent tool (5) kept.
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old tool output'),
+      makeToolResult('read_file', clearableOutput),
       makeUserMessage('image incoming'),
       makeInlineImage('image/png', 'OLDIMAGEOLDIMAGE'),
       makeToolCall('run_shell_command'),
@@ -3029,7 +3031,7 @@ describe('microcompactHistory — force option', () => {
   it('force: true skips time-based trigger (fires even with recent timestamp)', () => {
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old content that is very long'),
+      makeToolResult('read_file', clearableOutput),
       makeToolCall('read_file'),
       makeToolResult('read_file', 'recent content'),
     ];
@@ -3060,7 +3062,7 @@ describe('microcompactHistory — force option', () => {
   it('force: true works even when threshold is disabled (-1)', () => {
     const history: Content[] = [
       makeToolCall('read_file'),
-      makeToolResult('read_file', 'old content that is very long'),
+      makeToolResult('read_file', clearableOutput),
       makeToolCall('read_file'),
       makeToolResult('read_file', 'recent content'),
     ];

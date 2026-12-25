@@ -6318,11 +6318,11 @@ describe('Gemini Client (client.ts)', () => {
       const paths: string[] = [];
       for (let i = 0; i < count; i++) {
         const p = join(mcTmpDir, `${i}.ts`);
-        await writeFile(p, `content of ${i}`);
+        await writeFile(p, `content of ${i}`.repeat(3));
         paths.push(p);
         const output =
           outputLength === undefined
-            ? `content of ${i}`
+            ? `content of ${i}`.repeat(3)
             : String(i).repeat(outputLength);
         out.push(...readTurns(p, output, `mc-call-${i}`));
       }
@@ -6559,7 +6559,7 @@ describe('Gemini Client (client.ts)', () => {
       const { clear, markReadEvictedFromHistory } = mockFileReadCacheStub();
       installHistoryChat(
         Array.from({ length: 6 }, (_, i) =>
-          readTurns(join(mcTmpDir, `${i}.ts`), `content of ${i}`),
+          readTurns(join(mcTmpDir, `${i}.ts`), `content of ${i}`.repeat(3)),
         ).flat(),
       );
       client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;
@@ -6580,7 +6580,7 @@ describe('Gemini Client (client.ts)', () => {
         Array.from({ length: 6 }, (_, i) =>
           readTurns(
             join(mcTmpDir, `ghost-${i}.ts`),
-            `content of ${i}`,
+            `content of ${i}`.repeat(3),
             `mc-missing-${i}`,
           ),
         ).flat(),
@@ -6616,7 +6616,7 @@ describe('Gemini Client (client.ts)', () => {
             : join(mcTmpDir, `mixed-keep-${i}.ts`);
       installHistoryChat(
         Array.from({ length: 7 }, (_, i) =>
-          readTurns(pathAt(i), `content of ${i}`, `mc-mixed-${i}`),
+          readTurns(pathAt(i), `content of ${i}`.repeat(3), `mc-mixed-${i}`),
         ).flat(),
       );
       client['lastApiCompletionTimestamp'] = Date.now() - IDLE_MS;

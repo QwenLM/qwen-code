@@ -303,7 +303,7 @@ function readFileHistory(): Content[] {
       functionResponse: {
         name: 'read_file',
         id: `call_${i}`,
-        response: { output: `content of f${i}` },
+        response: { output: `content of f${i}`.repeat(3) },
       },
     }),
   ]).flat();
@@ -1166,7 +1166,7 @@ describe('MemoryPressureMonitor', () => {
             functionResponse: {
               name: 'read_file',
               id: `call_${i}`,
-              response: { output: `content of f${i}` },
+              response: { output: `content of f${i}`.repeat(3) },
             },
           }),
         );
@@ -1218,7 +1218,7 @@ describe('MemoryPressureMonitor', () => {
         .flatMap((entry) => entry.parts ?? [])
         .find((part) => part.functionResponse?.id === 'call_0');
       expect(memoryResult?.functionResponse?.response?.['output']).toBe(
-        'content of f0',
+        'content of f0'.repeat(3),
       );
     });
 

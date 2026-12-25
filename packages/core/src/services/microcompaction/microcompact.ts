@@ -717,12 +717,9 @@ function getPart(history: Content[], ref: PartRef): Part | undefined {
 }
 
 /**
- * The text output of a tool result this module may clear, and whether it is a
- * persisted-output stub. `persisted` separates a stub the truncation path
- * already paid to make small from an ordinary result: only the former is worth
- * protecting from clearing on the idle path, because no `keepRecent` slot is
- * reserved for it. Both kinds report their full resident length, so `chars` is
- * only safe to read as "reclaimable" when `persisted` is false.
+ * Report resident output length, including persisted stubs and short text.
+ * Clearing decisions also depend on the recovery handle, placeholder length
+ * and whether the result carries media.
  */
 function getClearableToolOutput(
   part: Part | undefined,
@@ -936,7 +933,7 @@ function planSizeBasedClearing(
     if (chars <= 0) continue;
     // A persisted-output stub occupies the prompt like any other result, so it
     // joins the total the trigger reads; it just never joins `charsByRef`,
-    // which is the set the clearing loop can spend.
+    // which tracks ordinary results for recent protection and clearing.
     totalChars += chars;
     if (!persisted) {
       charsByRef.set(refKey(ref), chars);
@@ -960,9 +957,8 @@ function planSizeBasedClearing(
   const compactableToolRefs = tool.filter(
     (ref) => !preservedToolRefs.has(refKey(ref)),
   );
-  // keepRecent protects the most-recent committed results that are
-  // actually at risk of clearing — refs present in charsByRef (positive,
-  // successful, uncleared output). Zero-char refs (errors, prior
+  // keepRecent protects the most recent committed results in charsByRef,
+  // including short outputs. Zero-char refs (errors, prior
   // placeholders, empty output) are never cleared, so letting them absorb
   // protection slots would strand real recent outputs unprotected.
   // Pending refs are excluded entirely: they are uncleared by
@@ -989,6 +985,12 @@ function planSizeBasedClearing(
       keepToolRefs.has(key)
     ) {
       continue;
+    }
+
+    // Short results still count toward the threshold and keepRecent.
+    if (chars <= MICROCOMPACT_CLEARED_MESSAGE.length) {
+      const part = getPart(history, ref);
+      if (!part || !hasNestedMedia(part)) continue;
     }
 
     clearRefs.push(ref);
@@ -1397,18 +1399,15 @@ export function microcompactHistory(
       if (keepRefs.has(refKey(r))) return false;
       const part = getPart(history, r);
       // A persisted-output stub is resident but not reclaimable: clearing it
-      // would destroy the only reference to the saved bytes. Zero-character
-      // non-media tool refs are never clearable either (mirrors the size
-      // path's skip). Both are excluded from keepRecent candidates above, so
-      // without this guard they would be blanked here. The `hasNestedMedia`
-      // bypass keeps a stub whose media alone is reclaimable in the list; the
-      // clearing loop then drops the media and leaves the text untouched.
+      // would destroy the only reference to the saved bytes. Plain text must
+      // shrink when replaced, but stripping media can still save space.
+      // For stubs with media, the clearing loop preserves the text.
       if (toolKeys.has(refKey(r)) && !(part && hasNestedMedia(part))) {
         const { chars, persisted } = getClearableToolOutput(
           part,
           callIdentityById,
         );
-        if (chars === 0 || persisted) {
+        if (chars <= MICROCOMPACT_CLEARED_MESSAGE.length || persisted) {
           return false;
         }
       }
