@@ -46,7 +46,9 @@ import {
 } from './inbox-case-wake';
 import { InboxBriefingBar } from './InboxBriefingBar';
 import type { InboxBriefing } from './inbox-briefing';
+import { isInboxDeliveryBoundary } from './inbox-case-outcome';
 import { InboxCaseLayout } from './InboxCaseLayout';
+import { InboxCaseOutcomeCard } from './InboxCaseOutcomeCard';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
@@ -69,6 +71,25 @@ import {
   syncInboxDecisionCase,
   type InboxDecisionSnapshot,
 } from './use-inbox-decision-snapshot';
+
+const manualHistoryReasons = new Set([
+  'human_review',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'pr_merged_before_verification',
+  'pr_closed_before_verification',
+]);
+const manualResetReasons = new Set(['review_required', 'evidence']);
+function historyShowsManualAttention(
+  history: ReadonlyArray<{ reason: string }>,
+): boolean {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const reason = history[index]?.reason;
+    if (reason && manualHistoryReasons.has(reason)) return true;
+    if (reason && manualResetReasons.has(reason)) return false;
+  }
+  return false;
+}
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -182,16 +203,24 @@ function isPreferenceTrackingEnabled(
 const row = 'flex flex-wrap items-center gap-1';
 
 function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
+  let boundarySeen = false;
   for (let i = history.length - 1; i >= 0; i--) {
     const reason = history[i]?.reason;
+    if (reason === 'retry') return false;
+    if (isInboxDeliveryBoundary(reason)) {
+      boundarySeen = true;
+      continue;
+    }
     if (
       reason === 'not_delivered' ||
+      reason === 'dispatch_failed' ||
       reason === 'receipt' ||
       reason === 'bound' ||
       reason === 'late_receipt'
     )
       return false;
-    if (reason === 'intent' || reason === 'receipt_unknown') return true;
+    if (reason === 'receipt_unknown') return true;
+    if (reason === 'intent') return !boundarySeen;
   }
   return false;
 }
@@ -243,6 +272,8 @@ export function InboxScheduler({
   onDismissBriefing,
   onRetryDecisions,
   onRefreshSessions,
+  onOpenSession,
+  resolveOpenSessionCwd,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
@@ -257,6 +288,8 @@ export function InboxScheduler({
   onDismissBriefing?: () => void;
   onRetryDecisions?: () => void;
   onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
@@ -317,6 +350,10 @@ export function InboxScheduler({
   const settingsPanel = useRef<HTMLDivElement>(null);
   const selectionRef = useRef(0);
   const activeSelectionRef = useRef<number | null>(null);
+  const detailRef = useRef(detail);
+  detailRef.current = detail;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const decisionsRef = useRef(decisions);
   decisionsRef.current = decisions;
   const openRef = useRef(open);
@@ -353,11 +390,7 @@ export function InboxScheduler({
     item?.state === 'awaiting_user' &&
     !!proposal &&
     (rejected || proposal.caseRevision === item.revision);
-  const manualNotice =
-    !proposal &&
-    (lastReason === 'human_review' ||
-      lastReason === 'pr_ready_to_merge' ||
-      lastReason === 'pr_merged_cleanup');
+  const manualNotice = historyShowsManualAttention(detail?.history ?? []);
   const diagnosisReady =
     item?.state === 'awaiting_user' &&
     !proposal &&
@@ -801,6 +834,33 @@ export function InboxScheduler({
     });
   }
 
+  function recheckCase(workspaceId: string, id: string) {
+    const workspaceVisible = Boolean(
+      view?.settings.workspaceIds.includes(workspaceId),
+    );
+    void run(async (signal) => {
+      const selected = await client.getInboxCase(id, signal);
+      if (
+        signal.aborted ||
+        !workspaceVisible ||
+        !viewRef.current?.settings.workspaceIds.includes(workspaceId)
+      ) {
+        return;
+      }
+      const current = detailRef.current;
+      if (
+        !current ||
+        current.case.workspaceId !== workspaceId ||
+        current.case.id !== id
+      ) {
+        return;
+      }
+      syncInboxDecisionCase(client, selected.case);
+      setStaleDetail(false);
+      setDetail(selected);
+    });
+  }
+
   const handleLearningUnavailable = useCallback(() => {
     setLearningAvailable(false);
     setPendingProposalCount(0);
@@ -1058,6 +1118,13 @@ export function InboxScheduler({
         onClear={() =>
           clearCaseWake((wakeItem ?? detail.case).workspaceId, detail.case.id)
         }
+      />
+      <InboxCaseOutcomeCard
+        detail={detail}
+        busy={busy}
+        onRecheck={() => recheckCase(detail.case.workspaceId, detail.case.id)}
+        onOpenSession={onOpenSession}
+        resolveOpenSessionCwd={resolveOpenSessionCwd}
       />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>
