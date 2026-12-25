@@ -1002,23 +1002,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
-        post: operations["confirmWebShellExternalSessionReattach"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agent/web-shell/v1/sessions/export/query": {
         parameters: {
             query?: never;
@@ -1439,23 +1422,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/agent/web-shell/v1/model-health/query": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call. */
-        post: operations["queryManagedModelHealth"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/agent/web-shell/v1/session-resources/query": {
         parameters: {
             query?: never;
@@ -1858,6 +1824,142 @@ export interface paths {
         put?: never;
         /** @description Actor-private durable side query. Generation requires deployment opt-in, explicit Session model_config, execution authority and side-query/1. Reads revalidate visibility and query ownership. */
         post: operations["streamWebShellSessionSideQuery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/status/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tenant-scoped Service Status summary for the caller authorized workspaces. */
+        post: operations["queryManagedStatusSummary"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/status/sessions/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tenant-scoped Session status query with owner-only and workspace access filtering. */
+        post: operations["queryManagedStatusSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/status/incidents/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tenant-scoped status incident query. */
+        post: operations["queryManagedStatusIncidents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/status/channel-deliveries/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tenant-scoped bounded channel delivery retry with idempotency receipts. */
+        post: operations["retryManagedStatusChannelDeliveries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/status/usage/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tenant-scoped hourly usage rollup query with honest cache coverage. */
+        post: operations["queryManagedStatusUsage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/status/performance/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tenant-scoped performance and recovery SLO query. */
+        post: operations["queryManagedStatusPerformance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/model-health/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cross-session model performance and health read model aggregated from durable hosted_session_statistics projections across sessions visible to the authenticated actor (optionally narrowed to a single readable Workspace). Passive persisted read; never starts a Runtime, Harness, or model call. */
+        post: operations["queryManagedModelHealth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-recovery/confirm-reattach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description WebShell adapter for owner-confirmed loss declaration on a private external-workspace Session. Dual-gated by deployment external-owner-recovery-enabled and per-storage privateOwnerActorId + ownerSelfRecovery policy. Atomically fences READY bindings to RECOVERY_BLOCKED before checking active or unsettled tool executions and persists durable audit evidence in ma_operation. */
+        post: operations["confirmWebShellExternalSessionReattach"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3548,21 +3650,6 @@ export interface components {
             sessionId: string;
             turnId: string;
         };
-        WebShellConfirmExternalReattachRequest: {
-            sessionId: string;
-            idempotencyKey: string;
-            reason?: string;
-            requestId?: string;
-        };
-        ExternalReattachResult: {
-            operationId: string;
-            sessionId: string;
-            workspaceId: string;
-            clearedBindingIds: string[];
-            /** @enum {string} */
-            state: "reattached" | "already_clear";
-            replayed: boolean;
-        };
         WebShellLifecycleOperation: {
             operationId: string;
             /** @enum {string} */
@@ -4804,6 +4891,477 @@ export interface components {
         WebShellClientFilesRespondReceipt: {
             settled: boolean;
         };
+        ManagedStatusSummaryRequest: {
+            workspaceId?: string;
+        };
+        ManagedStatusSessionsQueryRequest: {
+            workspaceId?: string;
+            /** @enum {string} */
+            filter?: "all" | "approval" | "recovery" | "retry" | "queued";
+            state?: string;
+            cursor?: string;
+            limit?: number;
+        };
+        ManagedStatusIncidentsQueryRequest: {
+            workspaceId?: string;
+            kind?: string;
+            cursor?: string;
+            limit?: number;
+        };
+        ManagedStatusChannelRetryRequest: {
+            channelId: string;
+            deliveryId?: string;
+            deliveryIds?: string[];
+            idempotencyKey: string;
+        };
+        ManagedStatusUsageQueryRequest: {
+            workspaceId?: string;
+            range?: string;
+            /** Format: int64 */
+            fromMs?: number;
+            /** Format: int64 */
+            toMs?: number;
+            utcOffsetMinutes?: number;
+            sourceKind?: string;
+            modelKey?: string;
+            heatmapDays?: number;
+        };
+        ManagedStatusPerformanceQueryRequest: {
+            workspaceId?: string;
+            range?: string;
+            window?: string;
+            /** Format: int64 */
+            fromMs?: number;
+            /** Format: int64 */
+            toMs?: number;
+            utcOffsetMinutes?: number;
+            sourceKind?: string;
+            modelKey?: string;
+        };
+        ManagedStatusSummaryResponse: {
+            tenantId: string;
+            actorId: string;
+            /** Format: int64 */
+            generatedAt: number;
+            controlPlane: {
+                status: string;
+                serverVersion: string;
+                contractGeneration: number | null;
+            };
+            quota: {
+                activeSessions: {
+                    /** Format: int64 */
+                    used: number;
+                    /** Format: int64 */
+                    limit: number | null;
+                    state: string;
+                };
+                concurrentTurns: {
+                    /** Format: int64 */
+                    used: number;
+                    /** Format: int64 */
+                    limit: number | null;
+                    state: string;
+                };
+                workspaces: {
+                    /** Format: int64 */
+                    used: number;
+                    /** Format: int64 */
+                    limit: number | null;
+                    state: string;
+                };
+                storageBytes: {
+                    /** Format: int64 */
+                    used: number;
+                    /** Format: int64 */
+                    limit: number | null;
+                    state: string;
+                };
+            };
+            attention: {
+                pendingApprovals: number;
+                queuedMessages: number;
+                recoveryBlocked: number;
+                failedDeliveries: number;
+                failedSchedules: number;
+            };
+            sessions: {
+                total: number;
+                active: number;
+                runningTurns: number;
+                idle: number;
+                attentionRequired: number;
+            };
+            workspaces: {
+                workspaceId: string;
+                displayName: string;
+                role: string;
+                storageKind: string;
+                storageState: string;
+                runtimeState: string;
+                activeSessions: number;
+                runningTurns: number;
+                queuedMessages: number;
+                pendingApprovals: number;
+                failedDeliveries: number;
+                failedSchedules: number;
+                /** Format: int64 */
+                lastActiveAt?: number | null;
+                /** Format: int64 */
+                lastHealthAt?: number | null;
+                recoverySessionId?: string;
+                recoveryTurnId?: string;
+            }[];
+            channels: {
+                channelId: string;
+                platform: string;
+                workspaceId: string;
+                state: string;
+                pendingDeliveries: number;
+                failedDeliveries: number;
+                /** Format: int64 */
+                updatedAt: number;
+            }[];
+            automations: {
+                scheduleId: string;
+                workspaceId: string;
+                sessionId: string | null;
+                state: string;
+                enabled: boolean;
+                blocked: boolean;
+                lastOutcome: string | null;
+                recentFailures: number;
+                /** Format: int64 */
+                updatedAt: number;
+            }[];
+            clientFiles: {
+                sessionId: string;
+                workspaceId: string;
+                connected: boolean;
+                /** Format: int64 */
+                expiresAt: number | null;
+            }[];
+        };
+        ManagedStatusSessionsPage: {
+            items: {
+                sessionId: string;
+                workspaceId: string;
+                role: string;
+                title?: string;
+                status: string;
+                activeTurnId?: string;
+                activeTurnStatus?: string;
+                retryCount: number;
+                queuedMessages: number;
+                queuePaused: boolean;
+                pendingApprovals: number;
+                recoveryBlocked: boolean;
+                ownerOnly: boolean;
+                ownedByCaller: boolean;
+                /** Format: int64 */
+                lastActiveAt?: number | null;
+                /** Format: int64 */
+                updatedAt: number;
+            }[];
+            nextCursor?: string;
+            hasMore: boolean;
+        };
+        ManagedStatusIncidentsPage: {
+            items: {
+                incidentId: string;
+                kind: string;
+                severity: string;
+                workspaceId?: string;
+                sessionId?: string;
+                resourceId?: string;
+                channelId?: string;
+                deliveryId?: string;
+                scheduleId?: string;
+                state: string;
+                summaryCode: string;
+                retryable: boolean;
+                /** Format: int64 */
+                occurredAt: number;
+            }[];
+            nextCursor?: string;
+            hasMore: boolean;
+        };
+        ManagedStatusChannelRetryResult: {
+            channelId: string;
+            deliveryId?: string;
+            resentDeliveryId?: string;
+            state?: string;
+            acceptedCount: number;
+            skippedCount: number;
+            replayed: boolean;
+        };
+        ManagedStatusUsageQueryResult: {
+            schemaVersion: string;
+            range: string;
+            /** Format: int64 */
+            fromMs: number;
+            /** Format: int64 */
+            toMs: number;
+            utcOffsetMinutes: number;
+            workspaceScope: string;
+            authorizedWorkspaceCount: number;
+            totals: {
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsSuccess: number;
+                /** Format: int64 */
+                requestsError: number;
+                /** Format: int64 */
+                promptTokens: number;
+                /** Format: int64 */
+                outputTokens: number;
+                /** Format: int64 */
+                totalTokens: number;
+                /** Format: int64 */
+                cachedTokens: number;
+                /** Format: int64 */
+                cacheKnownPromptTokens: number;
+                /** Format: int64 */
+                unknownCachePromptTokens: number;
+                /** Format: int64 */
+                cacheKnownRequests: number;
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+            };
+            models: {
+                modelKey: string;
+                modelDisplayName: string;
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsSuccess: number;
+                /** Format: int64 */
+                requestsError: number;
+                /** Format: int64 */
+                promptTokens: number;
+                /** Format: int64 */
+                outputTokens: number;
+                /** Format: int64 */
+                totalTokens: number;
+                /** Format: int64 */
+                cachedTokens: number;
+                /** Format: int64 */
+                cacheKnownPromptTokens: number;
+                /** Format: int64 */
+                unknownCachePromptTokens: number;
+                /** Format: int64 */
+                cacheKnownRequests: number;
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+                tokenShare: number;
+            }[];
+            bySource: {
+                sourceKind: string;
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsSuccess: number;
+                /** Format: int64 */
+                requestsError: number;
+                /** Format: int64 */
+                promptTokens: number;
+                /** Format: int64 */
+                outputTokens: number;
+                /** Format: int64 */
+                totalTokens: number;
+                /** Format: int64 */
+                cachedTokens: number;
+                /** Format: int64 */
+                cacheKnownPromptTokens: number;
+                /** Format: int64 */
+                unknownCachePromptTokens: number;
+                /** Format: int64 */
+                cacheKnownRequests: number;
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+            }[];
+            byWorkspace: {
+                workspaceId: string;
+                displayName: string;
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsSuccess: number;
+                /** Format: int64 */
+                requestsError: number;
+                /** Format: int64 */
+                promptTokens: number;
+                /** Format: int64 */
+                outputTokens: number;
+                /** Format: int64 */
+                totalTokens: number;
+                /** Format: int64 */
+                cachedTokens: number;
+                /** Format: int64 */
+                cacheKnownPromptTokens: number;
+                /** Format: int64 */
+                unknownCachePromptTokens: number;
+                /** Format: int64 */
+                cacheKnownRequests: number;
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+            }[];
+            hourlySeries: {
+                /** Format: int64 */
+                bucketHourMs: number;
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsError: number;
+                /** Format: int64 */
+                promptTokens: number;
+                /** Format: int64 */
+                outputTokens: number;
+                /** Format: int64 */
+                totalTokens: number;
+                /** Format: int64 */
+                cachedTokens: number;
+                /** Format: int64 */
+                cacheKnownPromptTokens: number;
+                /** Format: int64 */
+                unknownCachePromptTokens: number;
+                /** Format: int64 */
+                cacheKnownRequests: number;
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+            }[];
+            dailySeries: components["schemas"]["ManagedStatusUsageDailySeries"];
+            heatmap: components["schemas"]["ManagedStatusUsageDailySeries"];
+        };
+        ManagedStatusUsageDailySeries: components["schemas"]["ManagedStatusUsageDailyPoint"][];
+        ManagedStatusUsageDailyPoint: {
+            date: string;
+            /** Format: int64 */
+            requestsTotal: number;
+            /** Format: int64 */
+            requestsError: number;
+            /** Format: int64 */
+            promptTokens: number;
+            /** Format: int64 */
+            outputTokens: number;
+            /** Format: int64 */
+            totalTokens: number;
+            /** Format: int64 */
+            cachedTokens: number;
+            /** Format: int64 */
+            cacheKnownPromptTokens: number;
+            /** Format: int64 */
+            unknownCachePromptTokens: number;
+            /** Format: int64 */
+            cacheKnownRequests: number;
+            cacheHitUnknown: boolean;
+            cacheHitRate: number | null;
+        };
+        ManagedStatusPerformanceQueryResult: {
+            schemaVersion: string;
+            range: string;
+            /** Format: int64 */
+            fromMs: number;
+            /** Format: int64 */
+            toMs: number;
+            utcOffsetMinutes: number;
+            workspaceScope: string;
+            authorizedWorkspaceCount: number;
+            summary: {
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsSuccess: number;
+                /** Format: int64 */
+                requestsError: number;
+                avgTtftMs: number | null;
+                avgGenerationMs: number | null;
+                effectiveOutputTokensPerSec: number | null;
+                errorRate: number | null;
+                retryRate: number | null;
+                /** Format: int64 */
+                backoffRetries: number;
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+            };
+            failures: {
+                /** Format: int64 */
+                rateLimit429: number;
+                /** Format: int64 */
+                provider5xx: number;
+                /** Format: int64 */
+                timeout: number;
+                /** Format: int64 */
+                other: number;
+                /** Format: int64 */
+                backoffRetries: number;
+            };
+            queueAndProvision: {
+                avgRuntimeProvisionMs: number | null;
+                /** Format: int64 */
+                runtimeProvisionSamples: number;
+                avgClaimWaitMs: number | null;
+                /** Format: int64 */
+                claimWaitSamples: number;
+            };
+            asyncWorkloads: {
+                /** Format: int64 */
+                activeSideQueries: number;
+                /** Format: int64 */
+                activeWorktrees: number;
+                /** Format: int64 */
+                activeOutputCaptures: number;
+            };
+            models: {
+                modelKey: string;
+                modelDisplayName: string;
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsSuccess: number;
+                /** Format: int64 */
+                requestsError: number;
+                avgTtftMs: number | null;
+                avgGenerationMs: number | null;
+                effectiveOutputTokensPerSec: number | null;
+                errorRate: number | null;
+                retryRate: number | null;
+                /** Format: int64 */
+                backoffRetries: number;
+                failures: {
+                    /** Format: int64 */
+                    rateLimit429: number;
+                    /** Format: int64 */
+                    provider5xx: number;
+                    /** Format: int64 */
+                    timeout: number;
+                    /** Format: int64 */
+                    other: number;
+                    /** Format: int64 */
+                    backoffRetries: number;
+                };
+                cacheHitUnknown: boolean;
+                cacheHitRate: number | null;
+            }[];
+            hourlySeries: {
+                /** Format: int64 */
+                bucketHourMs: number;
+                /** Format: int64 */
+                requestsTotal: number;
+                /** Format: int64 */
+                requestsError: number;
+                avgTtftMs: number | null;
+                avgGenerationMs: number | null;
+                effectiveOutputTokensPerSec: number | null;
+                errorRate: number | null;
+                retryRate: number | null;
+                /** Format: int64 */
+                backoffRetries: number;
+                avgRuntimeProvisionMs: number | null;
+                avgClaimWaitMs: number | null;
+            }[];
+        };
         WebShellModelHealthQueryRequest: {
             workspaceId?: string | null;
         };
@@ -4871,6 +5429,21 @@ export interface components {
             /** Format: int64 */
             activeSessionWindowMs: number;
             routes: components["schemas"]["ManagedModelRouteHealth"][];
+        };
+        WebShellConfirmExternalReattachRequest: {
+            sessionId: string;
+            idempotencyKey: string;
+            reason?: string;
+            requestId?: string;
+        };
+        ExternalReattachResult: {
+            operationId: string;
+            sessionId: string;
+            workspaceId: string;
+            clearedBindingIds: string[];
+            /** @enum {string} */
+            state: "reattached" | "already_clear";
+            replayed: boolean;
         };
     };
     responses: {
@@ -6964,37 +7537,6 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
-    confirmWebShellExternalSessionReattach: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["WebShellConfirmExternalReattachRequest"];
-            };
-        };
-        responses: {
-            /** @description External binding loss declared or replayed idempotently. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ExternalReattachResult"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            413: components["responses"]["PayloadTooLarge"];
-            503: components["responses"]["Unavailable"];
-        };
-    };
     webShellExportSession: {
         parameters: {
             query?: never;
@@ -7788,36 +8330,6 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
-    queryManagedModelHealth: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["WebShellModelHealthQueryRequest"];
-            };
-        };
-        responses: {
-            /** @description Cross-session model health snapshot aggregated across visible sessions. */
-            200: {
-                headers: {
-                    /** @description private, no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ManagedModelHealthSnapshot"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
     querySessionDiagnosticResources: {
         parameters: {
             query?: never;
@@ -8574,6 +9086,253 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedStatusSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ManagedStatusSummaryRequest"];
+            };
+        };
+        responses: {
+            /** @description Current tenant-scoped Service Status projection. */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedStatusSummaryResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedStatusSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ManagedStatusSessionsQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Current tenant-scoped Service Status projection. */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedStatusSessionsPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedStatusIncidents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ManagedStatusIncidentsQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Current tenant-scoped Service Status projection. */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedStatusIncidentsPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    retryManagedStatusChannelDeliveries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ManagedStatusChannelRetryRequest"];
+            };
+        };
+        responses: {
+            /** @description Current tenant-scoped Service Status projection. */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedStatusChannelRetryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedStatusUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ManagedStatusUsageQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Current tenant-scoped Service Status projection. */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedStatusUsageQueryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedStatusPerformance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ManagedStatusPerformanceQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Current tenant-scoped Service Status projection. */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedStatusPerformanceQueryResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryManagedModelHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellModelHealthQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Cross-session model health snapshot aggregated across visible sessions. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedModelHealthSnapshot"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    confirmWebShellExternalSessionReattach: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellConfirmExternalReattachRequest"];
+            };
+        };
+        responses: {
+            /** @description External binding loss declared or replayed idempotently. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalReattachResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }

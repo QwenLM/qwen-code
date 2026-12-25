@@ -37,6 +37,28 @@ import type {
   ManagedSideQueryCreate,
   ManagedSideQueryPage,
 } from './managed-side-query-types';
+import type {
+  ManagedStatusChannelRetryRequest,
+  ManagedStatusChannelRetryResult,
+  ManagedStatusIncidentsQuery,
+  ManagedStatusIncidentsResponse,
+  ManagedStatusPerformanceQuery,
+  ManagedStatusPerformanceResponse,
+  ManagedStatusSessionsQuery,
+  ManagedStatusSessionsResponse,
+  ManagedStatusSummary,
+  ManagedStatusSummaryQuery,
+  ManagedStatusUsageQuery,
+  ManagedStatusUsageResponse,
+} from './status/managed-status-types';
+import {
+  adaptManagedStatusChannelRetry,
+  adaptManagedStatusIncidents,
+  adaptManagedStatusPerformance,
+  adaptManagedStatusSessions,
+  adaptManagedStatusSummary,
+  adaptManagedStatusUsage,
+} from './status/managed-status-wire-adapter';
 import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
@@ -1561,6 +1583,108 @@ export class JavaManagedAgentClient {
     return this.post<
       import('./use-managed-user-messages').ManagedUserMessageSnapshot
     >('/user-messages/command', { sessionId, command, idempotencyKey }, signal);
+  }
+
+  async getStatusSummary(
+    query: ManagedStatusSummaryQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusSummary> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/summary',
+      query,
+      signal,
+    );
+    return adaptManagedStatusSummary(raw);
+  }
+
+  async queryStatusUsage(
+    query: ManagedStatusUsageQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusUsageResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/usage/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusUsage(raw, query.range, query.heatmapDays);
+  }
+
+  async queryStatusPerformance(
+    query: ManagedStatusPerformanceQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusPerformanceResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/performance/query',
+      { ...query, range: query.window },
+      signal,
+    );
+    return adaptManagedStatusPerformance(raw, query.window);
+  }
+
+  async queryStatusSessions(
+    query: ManagedStatusSessionsQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusSessionsResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/sessions/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusSessions(raw);
+  }
+
+  async queryStatusIncidents(
+    query: ManagedStatusIncidentsQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusIncidentsResponse> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/incidents/query',
+      query,
+      signal,
+    );
+    return adaptManagedStatusIncidents(raw);
+  }
+
+  async retryStatusChannelDeliveries(
+    request: ManagedStatusChannelRetryRequest & { idempotencyKey: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusChannelRetryResult> {
+    const raw = await this.postWithTimeout<unknown>(
+      '/status/channel-deliveries/retry',
+      request,
+      signal,
+    );
+    return adaptManagedStatusChannelRetry(raw);
+  }
+
+  private async postWithTimeout<T>(
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    const controller = new AbortController();
+    const onAbort = () =>
+      controller.abort(
+        signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+      );
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new DOMException('Status request timed out', 'TimeoutError'),
+        ),
+      timeoutMs,
+    );
+    try {
+      return await this.post<T>(path, body, controller.signal);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   private async post<T>(
