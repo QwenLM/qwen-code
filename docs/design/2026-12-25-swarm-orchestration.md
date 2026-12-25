@@ -17,11 +17,11 @@ For exploratory, cross-cutting, or multi-module engineering tasks (for example, 
 
 Swarm is **peer multi-agent orchestration**, not one-shot parent-child subagent delegation (`AgentHeadless`). To avoid duplicating or fragmenting multi-agent primitives, `experimental.swarm` occupies a distinct, non-overlapping boundary alongside the two existing experimental capabilities:
 
-| Surface | Runtime scope | Primary UX | Coordination model |
-| --- | --- | --- | --- |
-| `experimental.agentCollaboration` ([session-multi-agent design](2026-10-05-session-multi-agent.md), #13467 / #13583) | Daemon / Web Shell only | Inline `@agent` / `@squad` replies inside the main chat transcript | Pre-registered local/remote CLIs (Qwen, Claude, Codex) and Squads; explicitly declares separate boards and work-item state machines as non-goals |
-| `experimental.agentTeam` (`packages/core/src/agents/team/`, panel in #22225) | Core (CLI + Web Shell) | Explicit `team_create` + `SwarmTask` table | Task-board ownership (`blockedBy`) + point-to-point compacted `inboxes/*.json`; no ordered public board ledger or zero-token `@mention` wake engine |
-| `experimental.swarm` (this design, #22251 / #22378) | Core (CLI + Web Shell) | `/swarm <goal>` auto-coordinator + dedicated CLI/Web board outside the main chat | Dynamic ad-hoc persistent peer sessions + append-only `#seq` shared board (`board.jsonl`) + non-blocking `swarm_wait` and bidirectional `@mention` wake engine |
+| Surface                                                                                                              | Runtime scope           | Primary UX                                                                       | Coordination model                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------- | ----------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `experimental.agentCollaboration` ([session-multi-agent design](2026-10-05-session-multi-agent.md), #13467 / #13583) | Daemon / Web Shell only | Inline `@agent` / `@squad` replies inside the main chat transcript               | Pre-registered local/remote CLIs (Qwen, Claude, Codex) and Squads; explicitly declares separate boards and work-item state machines as non-goals               |
+| `experimental.agentTeam` (`packages/core/src/agents/team/`, panel in #22225)                                         | Core (CLI + Web Shell)  | Explicit `team_create` + `SwarmTask` table                                       | Task-board ownership (`blockedBy`) + point-to-point compacted `inboxes/*.json`; no ordered public board ledger or zero-token `@mention` wake engine            |
+| `experimental.swarm` (this design, #22251 / #22378)                                                                  | Core (CLI + Web Shell)  | `/swarm <goal>` auto-coordinator + dedicated CLI/Web board outside the main chat | Dynamic ad-hoc persistent peer sessions + append-only `#seq` shared board (`board.jsonl`) + non-blocking `swarm_wait` and bidirectional `@mention` wake engine |
 
 ### Reused Repository Primitives
 
@@ -115,7 +115,6 @@ All state lives under `~/.qwen/swarms/<sessionId>/<swarmId>/` (`0o700` dirs, `0o
      ts: number; // epoch ms
    }
    ```
-
    - Posting checks `requestId` first to make retries idempotent without emitting duplicate `seq` entries.
    - `board.jsonl` is never compacted while the swarm exists, ensuring deterministic `#seq` numbering for Phase 2 `Board <head>` and Phase 3 `#1..#k` `Replay`.
 
@@ -168,7 +167,10 @@ All state lives under `~/.qwen/swarms/<sessionId>/<swarmId>/` (`0o700` dirs, `0o
 4. **`plan.json` (UI/Overview workstream projection — NOT a blocking scheduler):**
 
    ```ts
-   export type SwarmSubmissionState = 'not_submitted' | 'submitted' | 'rejected';
+   export type SwarmSubmissionState =
+     | 'not_submitted'
+     | 'submitted'
+     | 'rejected';
    export type SwarmVerificationState =
      | 'unverified'
      | 'pending'
@@ -204,7 +206,6 @@ All state lives under `~/.qwen/swarms/<sessionId>/<swarmId>/` (`0o700` dirs, `0o
      updatedAt: number;
    }
    ```
-
    - Work items are deduplicated by `id`; items not referenced by any `thread` render under `Other` in Phase 2 `Overview`.
    - `submissionState` and `verificationState` are stored independently so a worker submitting code never automatically marks a work item verified.
    - If the Coordinator has not yet called `swarm_plan`, read-only snapshots still return valid `members` and `posts` (with `plan: null`) so Phase 2 UIs gracefully degrade from roster + brief posts rather than appearing blank.
@@ -322,6 +323,7 @@ Designed to power both Phase 2 Web Shell and CLI `/swarm board` from one contrac
 ### Prompt / Skill Eval & Live Smoke Acceptance
 
 Because Swarm quality depends heavily on Coordinator/Verifier prompting as well as runtime mechanics, Phase 1 acceptance includes live smoke runs covering:
+
 1. Parallel codebase investigation (`2–3` read-only workers reporting findings to `@coordinator`, Coordinator automatically woken to synthesize);
 2. Multi-writer code edit with `share` worktrees + independent `@verifier` handoff (implementer submits → `@verifier` catches a defect and `@implementer` fixes → `@verifier` passes → Coordinator automatically woken to integrate);
 3. Mid-run `kill` and cold-restart revival verifying persisted history and zero stale worktree leaks.

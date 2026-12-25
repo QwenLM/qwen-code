@@ -17,11 +17,11 @@ Qwen Code 目前提供了一次性子 Agent（`AgentHeadless`）、任务板型 
 
 Swarm 本质上是**平级多智能体编排（Multi-Agent）**，而非一次性父子委派的子 Agent（`AgentHeadless`）。为避免重复造轮子或造成能力碎片化，`experimental.swarm` 与现有两套实验性能力保持清晰、不重叠的边界：
 
-| 能力面 | 运行范围 | 核心交互形态 | 协作机制 |
-| --- | --- | --- | --- |
-| `experimental.agentCollaboration`（[会话多智能体协作设计](2026-10-05-session-multi-agent.zh-CN.md)，#13467 / #13583） | 仅 Daemon / Web Shell | 在主聊天流中**内联** `@agent` / `@squad` 回复 | 面向预注册的本地/远程异构 CLI（Qwen、Claude、Codex）与 Squad；明确将独立消息板和工作项状态机列为非目标 |
-| `experimental.agentTeam`（`packages/core/src/agents/team/`，面板见 #22225） | Core（CLI + Web Shell） | 显式 `team_create` + `SwarmTask` 任务表 | 任务所有权与 `blockedBy` 依赖 + 点对点且已读会压缩清理的 `inboxes/*.json`；无有序公共消息账本和零 token `@mention` 唤醒引擎 |
-| `experimental.swarm`（本设计，#22251 / #22378） | Core（CLI + Web Shell） | `/swarm <goal>` 自动协调 + 独立于主聊天的 CLI/Web 专属看板 | 动态临时持久化平级会话 + 追加写 `#seq` 共享消息板（`board.jsonl`）+ 非阻塞 `swarm_wait` 与双向 `@mention` 唤醒引擎 |
+| 能力面                                                                                                                | 运行范围                | 核心交互形态                                               | 协作机制                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------- | ----------------------- | ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `experimental.agentCollaboration`（[会话多智能体协作设计](2026-10-05-session-multi-agent.zh-CN.md)，#13467 / #13583） | 仅 Daemon / Web Shell   | 在主聊天流中**内联** `@agent` / `@squad` 回复              | 面向预注册的本地/远程异构 CLI（Qwen、Claude、Codex）与 Squad；明确将独立消息板和工作项状态机列为非目标                      |
+| `experimental.agentTeam`（`packages/core/src/agents/team/`，面板见 #22225）                                           | Core（CLI + Web Shell） | 显式 `team_create` + `SwarmTask` 任务表                    | 任务所有权与 `blockedBy` 依赖 + 点对点且已读会压缩清理的 `inboxes/*.json`；无有序公共消息账本和零 token `@mention` 唤醒引擎 |
+| `experimental.swarm`（本设计，#22251 / #22378）                                                                       | Core（CLI + Web Shell） | `/swarm <goal>` 自动协调 + 独立于主聊天的 CLI/Web 专属看板 | 动态临时持久化平级会话 + 追加写 `#seq` 共享消息板（`board.jsonl`）+ 非阻塞 `swarm_wait` 与双向 `@mention` 唤醒引擎          |
 
 ### 复用的仓库基础设施
 
@@ -115,7 +115,6 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
      ts: number; // 毫秒时间戳
    }
    ```
-
    - 发帖时优先检查 `requestId`，确保重试幂等、不会产生重复 `seq`。
    - Swarm 存续期间 `board.jsonl` 不做压缩裁剪，确保 Phase 2 `Board <head>` 和 Phase 3 `#1..#k` `Replay` 拥有稳定的序号基准。
 
@@ -168,7 +167,10 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 4. **`plan.json`（Overview 工作流投影 —— 非阻塞调度器）：**
 
    ```ts
-   export type SwarmSubmissionState = 'not_submitted' | 'submitted' | 'rejected';
+   export type SwarmSubmissionState =
+     | 'not_submitted'
+     | 'submitted'
+     | 'rejected';
    export type SwarmVerificationState =
      | 'unverified'
      | 'pending'
@@ -204,7 +206,6 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
      updatedAt: number;
    }
    ```
-
    - 工作项按 `id` 去重统计；未被任何 `thread` 引用的工作项在 Phase 2 `Overview` 中自动归入 `Other`。
    - `submissionState` 与 `verificationState` 独立存储，避免 Worker 提交成果时被直接当成验收通过。
    - 若 Coordinator 尚未调用 `swarm_plan`，只读快照仍正常返回 `members` 与 `posts`（`plan: null`），Phase 2 UI 据名册与 brief 帖平滑降级展示，不出现白屏。
@@ -321,6 +322,7 @@ Coordinator（CLI / ACP 根会话）◀──── 受保护 BackgroundNotifica
 ### Prompt / Skill 评测与真机冒烟验收
 
 由于 Swarm 实际效果同时依赖运行时与 Coordinator/Verifier 提示词策略，Phase 1 验收须包含 3 类端到端实跑验证：
+
 1. 并行代码库调研（`2–3` 名只读 Worker 回报 `@coordinator`，验证 Coordinator 自动醒来汇总）；
 2. 多写手 `share` worktree 并行改代码 + 独立 `@verifier` 交接（实现者提交 → `@verifier` 挑错打回 `@implementer` 修复 → `@verifier` 通过 → Coordinator 自动醒来集成）；
 3. 运行中 `kill` 与进程冷重启复活，验证历史上下文保留且无残留 worktree 泄漏。

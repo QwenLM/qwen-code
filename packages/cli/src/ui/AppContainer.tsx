@@ -2203,8 +2203,7 @@ export const AppContainer = (props: AppContainerProps) => {
     setIsSwarmBoardOpen(false);
   }, []);
 
-  const { currentApproval: forwardedSwarmApproval } =
-    useSwarmApprovals(config);
+  const { currentApproval: forwardedSwarmApproval } = useSwarmApprovals(config);
 
   // Skill-review dialog: confirms auto-generated skills before they enter the
   // skill library. This state is populated by the skill-review subscription

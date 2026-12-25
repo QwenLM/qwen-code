@@ -8143,7 +8143,9 @@ export const useLlmStream = (
   useEffect(() => {
     let detachWake: (() => void) | null = null;
     const handleSwarmManagerChange = (
-      manager: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
+      manager:
+        | import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager
+        | null,
     ) => {
       detachWake?.();
       detachWake = null;
@@ -8156,11 +8158,17 @@ export const useLlmStream = (
     const subscribe = (
       config as {
         onSwarmManagerChange?: (
-          cb: ((
-            m: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
-          ) => void) | null,
+          cb:
+            | ((
+                m:
+                  | import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager
+                  | null,
+              ) => void)
+            | null,
           prev?: (
-            m: import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager | null,
+            m:
+              | import('@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js').SwarmManager
+              | null,
           ) => void,
         ) => void;
       }

@@ -174,9 +174,11 @@ export const Composer = ({ footerRef }: ComposerProps) => {
         />
       )}
 
-      {showInput && !uiState.isStatusLineDialogOpen && !isScreenReaderEnabled && (
-        <SwarmStatusLine maxWidth={uiState.terminalWidth} />
-      )}
+      {showInput &&
+        !uiState.isStatusLineDialogOpen &&
+        !isScreenReaderEnabled && (
+          <SwarmStatusLine maxWidth={uiState.terminalWidth} />
+        )}
 
       {/* Exclusive area: only one component visible at a time */}
       {/* Hide footer when a confirmation dialog (e.g. ask_user_question) is active */}

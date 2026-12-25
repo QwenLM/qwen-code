@@ -638,10 +638,7 @@ export const DialogManager = ({
     return (
       <Box flexDirection="column" width={mainAreaWidth}>
         <Box paddingX={1}>
-          <Text
-            bold
-            color={approval.teammateColor ?? theme.text.accent}
-          >
+          <Text bold color={approval.teammateColor ?? theme.text.accent}>
             Swarm Worker Approval · @{approval.teammateName}
           </Text>
         </Box>
