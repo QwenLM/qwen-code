@@ -38,6 +38,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_AR } from './components/context-compres
 import { BACKGROUND_STATUS_MESSAGES_AR } from './components/background-status-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_AR } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs-s1-messages.js';
@@ -96,6 +97,7 @@ export const AR: Messages = {
   ...FONT_SCALE_MESSAGES_AR,
   ...CHAT_NOISE_MODE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
+  ...WORKING_FOLD_MESSAGES_AR,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
