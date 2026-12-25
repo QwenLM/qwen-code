@@ -2055,9 +2055,12 @@ export class HostedHookSession {
         }
         if (executionSignal.aborted && !cancelled) {
           response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
-          if (response.state === 'settled' || response.refused) break;
+          if (response.state === 'running') {
+            cancelled = true;
+            continue;
+          }
+          if (!response.unanswered) break;
           // An unanswered cancel may never have arrived, so it is due again.
-          cancelled = response.state === 'running';
         }
         await delay(100);
         response = await observe();
