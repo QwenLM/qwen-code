@@ -1351,7 +1351,9 @@ function stripCommentsAndMaskStrings(
         trimmedPrev.length > 0 &&
         !trimmedPrev.endsWith('<') &&
         !/(?:\+\+|--)$/.test(trimmedPrev) &&
-        !/(?:\.|\?\.)\s*(?:return|case|throw|in|of|else)$/.test(trimmedPrev) &&
+        !/(?:\.|\?\.|#)\s*(?:return|case|throw|in|of|else)$/.test(
+          trimmedPrev,
+        ) &&
         REGEX_START_PREV_RE.test(trimmedPrev)
       ) {
         const endIdx = findRegexLiteralEnd(src, i);

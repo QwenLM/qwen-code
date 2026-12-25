@@ -19,6 +19,7 @@ import {
   runPublish,
 } from '../../packages/serve/src/support/commands/autofix-ci/lifecycle.js';
 import type { CiGuardProvider } from '../../packages/serve/src/support/commands/autofix-ci/provider.js';
+import { prepareSourceLines } from '../../packages/serve/src/support/commands/autofix-ci/signature-test-calls.js';
 
 const ADD = 'export const add = (a, b) => a + b;\n';
 const SUB = 'export const add = (a, b) => a - b;\n';
@@ -176,5 +177,13 @@ describe('autofix-ci publish symlink guard', () => {
         provider,
       }),
     ).rejects.toMatchObject({ code: 'test_skip_detected' });
+  });
+
+  it('scans a hostile bracket-slash line in linear time', () => {
+    const hostile = 'x = ' + '[/]'.repeat(70_000);
+    const source = `import { test as foo } from 'vitest';\n${hostile}\nfoo.skip('x');`;
+    const started = performance.now();
+    expect(prepareSourceLines(source, new Set(['foo'])).length).toBe(3);
+    expect(performance.now() - started).toBeLessThan(4000);
   });
 });

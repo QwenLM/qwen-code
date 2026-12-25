@@ -136,25 +136,47 @@ function startsRegexAfterToken(token: string): boolean {
   return /^(?:=>|[([{:;,=!&|?+\-*%~^<>/])$/.test(token);
 }
 
-function hasRegexCloseOnLine(source: string, start: number): boolean {
+function buildLineCloserSuffix(source: string, base: number): Int32Array {
   // Regex literals cannot span lines; a `/` without a same-line closer is
-  // division or a JSX closing tag, not a regex opener.
-  let inClass = false;
-  for (let j = start + 1; j < source.length; j++) {
-    const c = source[j]!;
-    if (c === '\n') return false;
+  // division or a JSX closing tag, not a regex opener. One left-to-right walk
+  // records, for every unescaped `/` on the line, the earliest candidate
+  // offset it closes for (a `[` still open makes it close only for candidates
+  // after that bracket), and suffix minima answer every later candidate in
+  // O(1) instead of rescanning to end-of-line. `//` in code position ends the
+  // search: a comment slash never closes a regex opener.
+  let end = source.indexOf('\n', base);
+  if (end < 0) end = source.length;
+  const len = end - base;
+  const inf = len + 1;
+  const closers = new Int32Array(len + 1).fill(inf);
+  let lastBracket = -1;
+  let bracketOpen = false;
+  for (let off = 0; off < len; off++) {
+    const c = source[base + off]!;
     if (c === '\\') {
-      j++;
+      off++;
       continue;
     }
-    if (inClass) {
-      if (c === ']') inClass = false;
+    if (c === '[') {
+      lastBracket = off;
+      bracketOpen = true;
       continue;
     }
-    if (c === '[') inClass = true;
-    else if (c === '/') return true;
+    if (c === ']') {
+      lastBracket = off;
+      bracketOpen = false;
+      continue;
+    }
+    if (c === '/') {
+      if (!bracketOpen && source[base + off + 1] === '/') break;
+      closers[off] = bracketOpen ? lastBracket + 1 : 0;
+    }
   }
-  return false;
+  const suffix = new Int32Array(len + 2).fill(inf);
+  for (let k = len - 1; k >= 0; k--) {
+    suffix[k] = Math.min(suffix[k + 1]!, closers[k]!);
+  }
+  return suffix;
 }
 
 function maskForBraceScan(source: string): string {
@@ -169,12 +191,27 @@ function maskForBraceScan(source: string): string {
     | 'regex' = 'code';
   let lastToken = '';
   let regexClass = false;
+  let lineStart = 0;
+  let closerLine = -1;
+  let closerBase = -1;
+  let closerSuffix: Int32Array | null = null;
+  let ltAfterValue = false;
   for (let i = 0; i < source.length; i++) {
     const ch = source[i]!;
     const next = source[i + 1];
+    if (ch === '\n') {
+      lineStart = i + 1;
+      closerLine = -1;
+      closerSuffix = null;
+    }
     if (mode === 'regex') {
       if (ch === '\\') {
         out += next === '\n' ? ' \n' : '  ';
+        if (next === '\n') {
+          lineStart = i + 2;
+          closerLine = -1;
+          closerSuffix = null;
+        }
         i++;
       } else if (ch === '\n') {
         out += '\n';
@@ -205,12 +242,27 @@ function maskForBraceScan(source: string): string {
         mode = 'block';
       } else if (
         ch === '/' &&
-        startsRegexAfterToken(lastToken) &&
-        hasRegexCloseOnLine(source, i)
+        !(lastToken === '<' && !ltAfterValue) &&
+        startsRegexAfterToken(lastToken)
       ) {
-        out += ' ';
-        mode = 'regex';
-        regexClass = false;
+        if (closerLine !== lineStart) {
+          closerLine = lineStart;
+          closerBase = i;
+          closerSuffix = buildLineCloserSuffix(source, i);
+        }
+        const rel = i - closerBase;
+        if (
+          closerSuffix !== null &&
+          rel >= 0 &&
+          closerSuffix[rel + 1]! <= rel
+        ) {
+          out += ' ';
+          mode = 'regex';
+          regexClass = false;
+        } else {
+          out += ch;
+          lastToken = ch;
+        }
       } else if (ch === "'") {
         out += ' ';
         mode = 'single';
@@ -227,9 +279,12 @@ function maskForBraceScan(source: string): string {
         while (p >= 0 && /\s/.test(source[p]!)) p--;
         const prev = source[p] ?? '';
         // A reserved word used as a property name is a value, not a keyword:
-        // `obj.default / 2` is division, not a regex opener.
+        // `obj.default / 2` and `this.#default / 2` are division, not a
+        // regex opener.
         lastToken =
-          prev === '.' || (prev === '?' && source[p - 1] === '.')
+          prev === '.' ||
+          prev === '#' ||
+          (prev === '?' && source[p - 1] === '.')
             ? 'value'
             : match[0];
         i += match[0].length - 1;
@@ -239,7 +294,14 @@ function maskForBraceScan(source: string): string {
         lastToken = ch + ch;
       } else {
         out += ch;
-        if (!/\s/.test(ch)) lastToken = ch;
+        if (!/\s/.test(ch)) {
+          if (ch === '<') {
+            let p = i - 1;
+            while (p >= 0 && /\s/.test(source[p]!)) p--;
+            ltAfterValue = /[\w$)'"`\]]/.test(source[p] ?? '');
+          }
+          lastToken = ch;
+        }
       }
     } else if (mode === 'line') {
       if (ch === '\n') {
@@ -260,6 +322,11 @@ function maskForBraceScan(source: string): string {
       const quote = mode === 'single' ? "'" : mode === 'double' ? '"' : '`';
       if (ch === '\\') {
         out += next === '\n' ? ' \n' : '  ';
+        if (next === '\n') {
+          lineStart = i + 2;
+          closerLine = -1;
+          closerSuffix = null;
+        }
         i++;
       } else if (ch === quote) {
         out += ' ';
@@ -310,7 +377,7 @@ function frameKindBeforeBrace(
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
   // Braces inside generic constraints or heritage call arguments must not
   // hide the class keyword from the body classification.
-  let flat = before;
+  let flat = before.replace(/=>/g, '= ');
   for (let n = 0; n < 4; n++) {
     const next = flat
       .replace(/<[^<>]*(?:<[^<>]*>[^<>]*)*>/g, '')
@@ -319,12 +386,14 @@ function frameKindBeforeBrace(
     flat = next;
   }
   if (/\bclass\b[^{};]*$/.test(flat)) return 'class';
-  // Unquoted case/default labels open bare blocks, not object literals.
-  // `default:` is only a label outside an object body, where it is a property.
+  // Unquoted `case` labels open bare blocks, not object literals.
   if (/(?:^|[;{}\n])\s*case\b[^{};]*:\s*$/.test(before)) return 'other';
+  // A statement label (`loop: {`, `default: {`, `if (x) loop: {`) opens a
+  // bare block; `default:` is only a label outside an object body, where it
+  // is a property.
   if (
     parentKind !== 'object' &&
-    /(?:^|[;{}\n])\s*default\s*:\s*$/.test(before)
+    /(?:^|[;{}\n)])\s*[A-Za-z_$][\w$]*\s*:\s*$/.test(before)
   ) {
     return 'other';
   }
