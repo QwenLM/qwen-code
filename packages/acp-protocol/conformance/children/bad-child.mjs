@@ -21,8 +21,8 @@ const {
   BAD_CHILD_ANSWER,
   BAD_CHILD_DECLINES,
   BAD_CHILD_LAST_PROMPT,
+  BAD_CHILD_LAST_PROMPT_METHOD: LAST_PROMPT,
 } = process.env;
-const LAST_PROMPT = 'qwen/notify/session/last-user-prompt';
 const running = new Map();
 const tools = [{ type: 'function', function: { name: 'read' } }];
 

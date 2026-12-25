@@ -51,6 +51,7 @@ const badChild: ChildUnderTest = {
       BAD_CHILD_ANSWER: process.env['BAD_CHILD_ANSWER'] ?? 'not-found',
       BAD_CHILD_DECLINES: process.env['BAD_CHILD_DECLINES'] ?? '',
       BAD_CHILD_LAST_PROMPT: process.env['BAD_CHILD_LAST_PROMPT'] ?? '',
+      BAD_CHILD_LAST_PROMPT_METHOD: methods.CHILD_NOTIFICATIONS.lastUserPrompt,
     },
   }),
   toolCalls: {
