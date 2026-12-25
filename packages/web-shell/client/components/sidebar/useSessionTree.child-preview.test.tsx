@@ -35,11 +35,13 @@ function Harness({
   searchActive,
   activeSessionId,
   isTouchActions,
+  inputFor,
 }: {
   items: readonly DaemonSessionSummary[];
   searchActive: boolean;
   activeSessionId?: string;
   isTouchActions?: boolean;
+  inputFor?: string;
 }) {
   const tree = useSessionTree('ws-1', items, searchActive, {
     activeSessionId,
@@ -71,7 +73,9 @@ function Harness({
                 }
               : undefined
           }
-        />
+        >
+          {inputFor === row.session.sessionId && <input data-edit-input />}
+        </div>
       ))}
     </div>
   );
@@ -85,6 +89,7 @@ function treeView(
   searchActive = false,
   activeSessionId?: string,
   isTouchActions?: boolean,
+  inputFor?: string,
 ) {
   return (
     <I18nProvider language="en">
@@ -93,6 +98,7 @@ function treeView(
         searchActive={searchActive}
         activeSessionId={activeSessionId}
         isTouchActions={isTouchActions}
+        inputFor={inputFor}
       />
     </I18nProvider>
   );
@@ -103,9 +109,12 @@ function render(
   searchActive = false,
   activeSessionId?: string,
   isTouchActions?: boolean,
+  inputFor?: string,
 ) {
   act(() => {
-    root.render(treeView(items, searchActive, activeSessionId, isTouchActions));
+    root.render(
+      treeView(items, searchActive, activeSessionId, isTouchActions, inputFor),
+    );
   });
 }
 
@@ -216,9 +225,30 @@ describe('sidebar child session preview', () => {
     expect(document.activeElement).toBe(focused);
 
     act(() => focused.blur());
-    render(updated);
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+  });
+
+  it('recalculates the preview immediately when focus moves between children', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions);
+    act(() =>
+      container.querySelector<HTMLElement>('[data-row="child-4"]')!.focus(),
+    );
+    const updated = sessions.map((session) =>
+      session.sessionId === 'child-5'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated);
+    expect(childrenShown()).toContain('child-4');
+    const next = container.querySelector<HTMLElement>('[data-row="child-0"]')!;
+    act(() => next.focus());
+    expect(document.activeElement).toBe(next);
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
   });
 
   it('drops a focus pin when the focused element is removed without a blur event', () => {
@@ -280,6 +310,25 @@ describe('sidebar child session preview', () => {
         : session,
     );
     render(updated);
+    expect(childrenShown()).toHaveLength(5);
+    expect(childrenShown()).not.toContain('child-4');
+    expect(childrenShown()).toContain('child-5');
+  });
+
+  it('drops a focus pin removed by React in the same commit', () => {
+    writeSessionTreeExpanded('ws-1', new Set(['parent']));
+    render(sessions, false, undefined, undefined, 'child-4');
+    const input =
+      container.querySelector<HTMLInputElement>('[data-edit-input]')!;
+    act(() => input.focus());
+    expect(document.activeElement).toBe(input);
+    const updated = sessions.map((session) =>
+      session.sessionId === 'child-5'
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    render(updated);
+    expect(document.activeElement).toBe(document.body);
     expect(childrenShown()).toHaveLength(5);
     expect(childrenShown()).not.toContain('child-4');
     expect(childrenShown()).toContain('child-5');

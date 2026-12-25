@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   buildSessionTree,
@@ -15,6 +23,14 @@ import {
   type SessionTreeRow,
 } from './sessionTree';
 import { deriveSessionStacks } from './session-stack';
+
+function isFocusedElement(element: HTMLElement): boolean {
+  return (
+    element.isConnected &&
+    typeof document !== 'undefined' &&
+    element.contains(document.activeElement)
+  );
+}
 
 export interface SessionTreeControllers {
   toggleAll: (parentId: string) => void;
@@ -71,17 +87,29 @@ export function useSessionTree(
     sessionId: string;
     element: HTMLElement;
   } | null>(null);
+  const [, invalidateFocusedRow] = useReducer(
+    (version: number) => version + 1,
+    0,
+  );
   const focusChildRow = useCallback(
     (sessionId: string, element: HTMLElement) => {
+      const current = focusedChildRowRef.current;
+      if (current?.sessionId === sessionId && current.element === element) {
+        return;
+      }
       focusedChildRowRef.current = { sessionId, element };
+      invalidateFocusedRow();
     },
-    [],
+    [invalidateFocusedRow],
   );
-  const blurChildRow = useCallback((sessionId: string) => {
-    if (focusedChildRowRef.current?.sessionId === sessionId) {
+  const blurChildRow = useCallback(
+    (sessionId: string) => {
+      if (focusedChildRowRef.current?.sessionId !== sessionId) return;
       focusedChildRowRef.current = null;
-    }
-  }, []);
+      invalidateFocusedRow();
+    },
+    [invalidateFocusedRow],
+  );
   const toggleAll = useCallback((parentId: string) => {
     setShowAllParentIds((current) => {
       const next = new Set(current);
@@ -277,12 +305,15 @@ export function useSessionTree(
 
   const focusedRow = focusedChildRowRef.current;
   const focusedChildSessionId =
-    focusedRow &&
-    focusedRow.element.isConnected &&
-    typeof document !== 'undefined' &&
-    focusedRow.element.contains(document.activeElement)
+    focusedRow && isFocusedElement(focusedRow.element)
       ? focusedRow.sessionId
       : null;
+  useLayoutEffect(() => {
+    const current = focusedChildRowRef.current;
+    if (!current || isFocusedElement(current.element)) return;
+    focusedChildRowRef.current = null;
+    invalidateFocusedRow();
+  });
 
   // One derivation for the whole page, shared by every group section: a chain
   // must not break because a surface renders a subset of the rows.
