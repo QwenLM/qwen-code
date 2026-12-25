@@ -284,4 +284,34 @@ describe('completed-turn replay of background-turn chunks', () => {
       expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
     },
   );
+
+  it.each([
+    ['thought', makeThoughtChunk, makeTextChunk],
+    ['text', makeTextChunk, makeThoughtChunk],
+  ] as const)(
+    'keeps arrival order when the other kind switches the turn under one parent (%s first)',
+    (_kind, makeChunk, makeOther) => {
+      const replayed = replayCompletedTurn([
+        withBackgroundTurn(makeChunk(1, 'A'), backgroundTurn, 'tool-a'),
+        withBackgroundTurn(
+          makeOther(2, 'B'),
+          { ...backgroundTurn, taskId: 'task-b' },
+          'tool-a',
+        ),
+        withBackgroundTurn(makeChunk(3, 'C'), backgroundTurn, 'tool-a'),
+      ]);
+
+      expect(replayed.map((chunk) => chunk.text)).toEqual(['A', 'B', 'C']);
+    },
+  );
+
+  it('still merges the current turn across the other kind under one parent', () => {
+    const replayed = replayCompletedTurn([
+      withBackgroundTurn(makeThoughtChunk(1, 'A'), backgroundTurn, 'tool-a'),
+      withBackgroundTurn(makeTextChunk(2, 'B'), backgroundTurn, 'tool-a'),
+      withBackgroundTurn(makeThoughtChunk(3, 'C'), backgroundTurn, 'tool-a'),
+    ]);
+
+    expect(replayed.map((chunk) => chunk.text)).toEqual(['AC', 'B']);
+  });
 });

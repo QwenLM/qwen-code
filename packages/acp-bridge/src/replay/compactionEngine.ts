@@ -840,6 +840,26 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
     this.slots.push({ kind: 'misc', event });
   }
 
+  // A slot that starts for a background turn closes the parent's slots of
+  // other turns in both kinds, so a later chunk of an earlier turn cannot
+  // rejoin a slot that sits before the parent's own chunk of another turn.
+  private closeOtherTurnSlots(
+    parentToolCallId: string,
+    backgroundTurnIdentity: string | undefined,
+  ): void {
+    for (const kind of ['text', 'thought'] as const) {
+      const entries = this.textSlotIndex[kind].get(parentToolCallId);
+      if (entries) {
+        this.textSlotIndex[kind].set(
+          parentToolCallId,
+          entries.filter(
+            (entry) => entry.backgroundTurnIdentity === backgroundTurnIdentity,
+          ),
+        );
+      }
+    }
+  }
+
   private mergeTextSlot(
     kind: 'text' | 'thought',
     event: BridgeEvent,
@@ -873,12 +893,8 @@ export class TurnBoundaryCompactionEngine implements CompactionEngine {
         slot.lastTurn = captureTurnFields(event, slot.lastTurn);
         slot.lastSessionId = captureSessionId(event) ?? slot.lastSessionId;
       } else {
-        // A new slot closes the parent's slots of another background turn, so
-        // a later chunk cannot rejoin a slot that sits before the parent's own
-        // chunks of a different turn.
-        const open = entries.filter(
-          (entry) => entry.backgroundTurnIdentity === backgroundTurnIdentity,
-        );
+        this.closeOtherTurnSlots(parentToolCallId, backgroundTurnIdentity);
+        const open = this.textSlotIndex[kind].get(parentToolCallId) ?? [];
         open.push({
           sourceRecordIds,
           backgroundTurnIdentity,
