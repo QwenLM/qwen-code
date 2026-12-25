@@ -180,7 +180,7 @@ for (const target of ['draft', 'session'] as const) {
   });
 }
 
-test('hides the empty no-workspace group while keeping New session available @smoke', async ({
+test('hides the empty no-workspace group while keeping New session available', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -219,7 +219,7 @@ function standaloneCreates(
 }
 
 for (const entry of ['composer', 'sidebar'] as const) {
-  test(`lists a new standalone session before its first turn finishes from the ${entry} @smoke`, async ({
+  test(`lists a new standalone session before its first turn finishes from the ${entry}`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario({
@@ -386,7 +386,7 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
   ).toHaveLength(standaloneReadsBeforeCreate);
 });
 
-test('keeps workspace navigation reachable inside a standalone chat @smoke', async ({
+test('keeps workspace navigation reachable inside a standalone chat', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -430,7 +430,7 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   expect(requestBody(create)['cwd']).toBe(WORKSPACE_CWD);
 });
 
-test('hides the standalone entry point without the capability @smoke', async ({
+test('hides the standalone entry point without the capability', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -456,7 +456,7 @@ test('hides the standalone entry point without the capability @smoke', async ({
 });
 
 for (const isArchived of [false, true]) {
-  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried @smoke`, async ({
+  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario({
@@ -538,7 +538,7 @@ for (const isArchived of [false, true]) {
   });
 }
 
-test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
+test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently', async ({
   page,
 }, testInfo) => {
   // Four full app boots against the Vite dev server (initial load plus three
@@ -626,7 +626,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   );
 });
 
-test('no-workspace category matches peer header geometry and expansion affordances @smoke', async ({
+test('no-workspace category matches peer header geometry and expansion affordances', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -706,7 +706,7 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('standalone Recents keeps lifecycle actions on exact standalone routes @smoke', async ({
+test('standalone Recents keeps lifecycle actions on exact standalone routes', async ({
   page,
 }, testInfo) => {
   const currentSessionId = '11111111-1111-4111-8111-111111111111';

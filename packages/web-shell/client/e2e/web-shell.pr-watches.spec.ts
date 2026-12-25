@@ -349,7 +349,7 @@ test('inspects an active watch without leaving the session @smoke', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('lists the PR watches and stops one in the session that owns it @smoke', async ({
+test('lists the PR watches and stops one in the session that owns it', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
