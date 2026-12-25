@@ -43,9 +43,10 @@ security feedback loops:
   indicator yellow until daemon restart, while any new incident re-triggers
   immediately.
 - Display the existing `createdAt` and `lastSeenAt` timestamps on each active
-  session in `OAuthSessionCard`, and show a compact alert notice with an
-  acknowledge button in `OAuthSessionCard` only when mounted outside the full
-  `DaemonStatusDialog` (avoiding duplicate warnings).
+  session in `OAuthSessionCard`, and show a compact alert notice listing every
+  active alert message with an acknowledge button in `OAuthSessionCard` only
+  when mounted outside the full `DaemonStatusDialog` (avoiding duplicate
+  warnings).
 
 ## Non-goals
 
@@ -57,8 +58,9 @@ security feedback loops:
   behind a reverse proxy would mislead operators.
 - **No third-party PII in status or alert APIs**: Rejected external subjects,
   `unionId` values, emails, and raw user agents stay in host-side `0600`
-  `daemonLog` files and are never returned by `/daemon/status` or
-  `/auth/oauth/session`.
+  `daemonLog` files and are never returned by `/daemon/status` or the OAuth
+  alert snapshot. Active OAuth session rows keep the pre-existing sanitized
+  `userAgent` label returned by `/auth/oauth/session`.
 - **No duplication of existing diagnostics**: `--rate-limit` (`rate_limit_hits`)
   and remote-access cross-origin diagnostics (`rejectedOrigins`) remain
   unchanged.
@@ -73,12 +75,12 @@ Added in `packages/serve/src/remote-oauth/alert-monitor.ts` and owned by
 `RemoteOAuthRuntime` (shared between bootstrap and runtime status routes; not
 instantiated when `serve.oauth` is disabled).
 
-| Issue / alert code           | Trigger sources                                                                                                                                                                                         | Window | Threshold                                                  |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------- |
-| `oauth_unauthorized_attempt` | Callback fails with `not_authorized` (authenticated at IdP but not in allowlist)                                                                                                                        | 24h    | `>= 1`                                                     |
-| `oauth_probe_spike`          | OAuth callback/route probes (`invalid_state`, missing/conflicting callback params, unknown provider) **or** primary-listener auth rejections (HTTP 401, Cookie CSRF 403, WS host/origin/auth rejection) | 15m    | `>= 5` OAuth probes **or** `>= 20` primary auth rejections |
-| `oauth_provider_error`       | Upstream IdP failures (`provider_error`, `session_unavailable`, or login authorization URL creation failure). Excludes user-initiated `access_denied`.                                                  | 24h    | `>= 1`                                                     |
-| `oauth_session_evicted`      | Passive session loss: LRU eviction when hitting `maxSessions`, or failure of an active WS/SSE revocation disconnect listener. Excludes operator-initiated logout/revocation.                            | 24h    | `>= 1`                                                     |
+| Issue / alert code           | Trigger sources                                                                                                                                                                                                              | Window | Threshold                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------- |
+| `oauth_unauthorized_attempt` | Callback fails with `not_authorized` (authenticated at IdP but not in allowlist)                                                                                                                                             | 24h    | `>= 1`                                                     |
+| `oauth_probe_spike`          | OAuth callback/route probes (`invalid_state`, missing/conflicting callback params, unknown provider) **or** primary-listener auth rejections (HTTP 401 on non-health routes, Cookie CSRF 403, WS host/origin/auth rejection) | 15m    | `>= 5` OAuth probes **or** `>= 20` primary auth rejections |
+| `oauth_provider_error`       | Upstream IdP failures (`provider_error`, `session_unavailable`, or login authorization URL creation failure). Excludes user-initiated `access_denied`.                                                                       | 24h    | `>= 1`                                                     |
+| `oauth_session_evicted`      | Passive session loss: LRU eviction when hitting `maxSessions`, or failure of an active WS/SSE revocation disconnect listener. Excludes operator-initiated logout/revocation.                                                 | 24h    | `>= 1`                                                     |
 
 #### Memory bounds and acknowledgement semantics
 
@@ -98,7 +100,9 @@ instantiated when `serve.oauth` is disabled).
   `recordAuthRejection()` hook on `BrowserSessionAuthenticator` /
   `ListenerScopedCredentials`. `CredentialStore` forwards only
   `listener.kind === 'primary'` rejections, preserving listener isolation and
-  incurring zero work when OAuth is disabled.
+  incurring zero work when OAuth is disabled. Unauthenticated `GET`/`HEAD`
+  liveness probes on `/health` are excluded from HTTP 401 rejection counting so
+  ordinary health checks do not pin deployments in a warning state.
 
 ### 2. Route ownership and API contract
 
@@ -151,9 +155,10 @@ instantiated when `serve.oauth` is disabled).
     (`oauthSession.lastSeenAt`) alongside `expiresAt` on each active session
     row.
   - When `showAlerts !== false` (e.g. `Settings -> Connections`) and
-    `alerts.alerts.length > 0`, renders a compact single-row warning strip with
-    an inline Acknowledge button; renders zero DOM when there are no active
-    alerts.
+    `alerts.alerts.length > 0`, renders a compact warning strip that lists
+    every active alert message with natural wrapping (no hover-only `title`
+    truncation) plus an inline Acknowledge button; renders zero DOM when there
+    are no active alerts.
 - **Bundle budget**: All new i18n keys live in `oauth-session-messages.ts`
   across all 6 locales (`en`, `ja`, `zh-CN`, `zh-TW`, `ru`, `ar`), which is
   already paired in `TRANSCRIPT_STUBS` (`0` bytes added to HTML export).

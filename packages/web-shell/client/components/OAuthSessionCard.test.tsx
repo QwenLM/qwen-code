@@ -596,7 +596,17 @@ describe('OAuthSessionCard', () => {
         message:
           '2 unauthorized OAuth sign-in attempt(s) blocked (providers: dingtalk). Check the daemon log for details.',
       },
+      {
+        code: 'oauth_provider_error',
+        severity: 'warning' as const,
+        count: 1,
+        lastOccurredAt: now - 500,
+        providers: ['dingtalk'],
+        message:
+          '1 upstream OAuth provider error(s) occurred (providers: dingtalk). Check the daemon log for details.',
+      },
     ];
+    const ackBodies: Array<string | undefined> = [];
 
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -613,6 +623,7 @@ describe('OAuthSessionCard', () => {
           });
         }
         if (url.endsWith('/auth/oauth/alerts/ack') && method === 'POST') {
+          ackBodies.push(init?.body as string | undefined);
           activeAlerts = [];
           return jsonResponse({
             acknowledgedAt: now,
@@ -652,8 +663,11 @@ describe('OAuthSessionCard', () => {
     });
     const banner = container.querySelector('[data-oauth-security-alerts]');
     expect(banner).not.toBeNull();
-    expect(banner?.textContent).toContain('1 条 OAuth 安全告警');
-    expect(banner?.textContent).toContain('unauthorized OAuth');
+    expect(banner?.textContent).toContain('2 条 OAuth 安全告警');
+    expect(banner?.textContent).toContain('2 unauthorized OAuth');
+    expect(banner?.textContent).toContain('1 upstream OAuth provider error');
+    // Every active alert message must be readable without hover-only title text.
+    expect(banner?.querySelector('[title]')).toBeNull();
 
     const ackBtn = container.querySelector<HTMLButtonElement>(
       '[data-oauth-alerts-ack="all"]',
@@ -665,6 +679,86 @@ describe('OAuthSessionCard', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
+    expect(ackBodies).toEqual(['{}']);
     expect(container.querySelector('[data-oauth-security-alerts]')).toBeNull();
+  });
+
+  it('shows the localized ack failure message and keeps alerts visible when acknowledging fails', async () => {
+    const now = Date.now();
+    const session: OAuthSessionItem = {
+      id: 'sess-1',
+      providerId: 'dingtalk',
+      providerType: 'dingtalk',
+      subject: 'union-alice',
+      displayName: 'Alice Ding',
+      createdAt: now - 60_000,
+      lastSeenAt: now - 5_000,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+      current: true,
+    };
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+          return jsonResponse({
+            enabled: true,
+            allowBearer: false,
+            authenticatedVia: 'oauth',
+            currentSession: session,
+            sessions: [session],
+            alerts: {
+              alerts: [
+                {
+                  code: 'oauth_unauthorized_attempt',
+                  severity: 'warning',
+                  count: 1,
+                  lastOccurredAt: now - 1_000,
+                  providers: ['dingtalk'],
+                  message:
+                    '1 unauthorized OAuth sign-in attempt(s) blocked (providers: dingtalk). Check the daemon log for details.',
+                },
+              ],
+              acknowledgedAt: null,
+            },
+          });
+        }
+        if (url.endsWith('/auth/oauth/alerts/ack') && method === 'POST') {
+          return jsonResponse({ error: 'Server error' }, 500);
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const ackBtn = container.querySelector<HTMLButtonElement>(
+      '[data-oauth-alerts-ack="all"]',
+    );
+    expect(ackBtn).not.toBeNull();
+    await act(async () => {
+      ackBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      '确认告警失败',
+    );
+    expect(
+      container.querySelector('[data-oauth-security-alerts]'),
+    ).not.toBeNull();
+    expect(ackBtn!.disabled).toBe(false);
   });
 });

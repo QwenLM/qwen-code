@@ -18,13 +18,13 @@
 - 为远程 OAuth 完整生命周期补齐结构化 `daemonLog` 安全日志（登录成功/失败/取消、登出、单条/批量吊销、`maxSessions` 淘汰、撤销断连失败、确认消警），且绝不记录密钥或原始 Cookie。
 - 通过现有 `DaemonStatus.issues` 通道透出高信噪比、内存有界、零陌生人 PII 的 OAuth 安全预警，自动接入顶层 Daemon 健康指示器、`DaemonStatusDialog` 全局问题区与 Daemon Inbox，并保证**正常态零额外 UI 占位**。
 - 同时支持滑动时间窗自动衰减与操作员手动确认消警（`POST /auth/oauth/alerts/ack`），避免一次探测导致黄灯常亮到重启；确认后若有新异常发生立即重新触发。
-- 在 `OAuthSessionCard` 活跃会话行顺手展示后端已返回的 `createdAt` 和 `lastSeenAt`，并仅在独立于完整 `DaemonStatusDialog` 挂载时（如 `Settings -> Connections`）按需渲染单行紧凑异常提醒与确认按钮，避免同屏重复展示。
+- 在 `OAuthSessionCard` 活跃会话行顺手展示后端已返回的 `createdAt` 和 `lastSeenAt`，并仅在独立于完整 `DaemonStatusDialog` 挂载时（如 `Settings -> Connections`）按需渲染紧凑异常提醒（逐条展示全部活跃告警文案）与确认按钮，避免同屏重复展示。
 
 ## 非目标
 
 - **不在 Web Shell 中新增「登录历史/审计流水页」**：单操作员场景下正常自助登录流水信息价值低，内存流水重启即清会制造虚假安全感，完整合规审计应由前置反向代理和 IdP 承担。
 - **不解析反向代理 IP 或归属地**：`qwen serve` 默认绝不信任 `X-Forwarded-For` / `X-Real-IP`，在反代后展示回环 `remoteAddress` 反而会误导判断。
-- **不在状态或告警接口中暴露第三方 PII**：被拒外部账号的 `subject`/`unionId`、邮箱和原始 User-Agent 只保留在宿主机 `0600` 权限的 `daemonLog` 文件中，绝不经 `/daemon/status` 或 `/auth/oauth/session` 返回。
+- **不在状态或告警接口中暴露第三方 PII**：被拒外部账号的 `subject`/`unionId`、邮箱和原始 User-Agent 只保留在宿主机 `0600` 权限的 `daemonLog` 文件中，绝不经 `/daemon/status` 或 OAuth 告警快照返回；活跃 OAuth 会话行仍保留 `/auth/oauth/session` 既有的已清洗 `userAgent` 标签。
 - **不重复既有诊断能力**：`--rate-limit`（`rate_limit_hits`）和远程访问跨源诊断（`rejectedOrigins`）保持原样，不重复造轮子。
 - **不捆绑 `/web-shell/devices`**：配对设备元数据与持久化问题单独评估。
 
@@ -34,19 +34,19 @@
 
 新增于 `packages/serve/src/remote-oauth/alert-monitor.ts`，由 `RemoteOAuthRuntime` 持有（在 bootstrap 与 runtime 状态路由之间共享同一实例；未启用 `serve.oauth` 时不创建）。
 
-| 告警 / issue 编码            | 触发来源                                                                                                                                                | 滑动窗口 | 触发阈值                                        |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------- |
-| `oauth_unauthorized_attempt` | 回调因 `not_authorized` 被拒（已通过第三方 IdP 认证但不在白名单内）                                                                                     | 24 小时  | `>= 1`                                          |
-| `oauth_probe_spike`          | OAuth 回调/路由探测（`invalid_state`、缺失或冲突回调参数、未知 provider）**或**主监听器认证拒绝突发（HTTP 401、Cookie CSRF 403、WS Host/来源/鉴权拒连） | 15 分钟  | OAuth 探测 `>= 5` **或** 主监听认证拒绝 `>= 20` |
-| `oauth_provider_error`       | 上游身份提供商异常（`provider_error`、`session_unavailable` 或登录发起阶段上游失败）。排除用户主动取消的 `access_denied`。                              | 24 小时  | `>= 1`                                          |
-| `oauth_session_evicted`      | 被动会话异常失效：触发 `maxSessions` 上限的 LRU 淘汰，或活跃 WS/SSE 撤销断连监听器抛错。排除操作员主动登出与主动吊销。                                  | 24 小时  | `>= 1`                                          |
+| 告警 / issue 编码            | 触发来源                                                                                                                                                                    | 滑动窗口 | 触发阈值                                        |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------- |
+| `oauth_unauthorized_attempt` | 回调因 `not_authorized` 被拒（已通过第三方 IdP 认证但不在白名单内）                                                                                                         | 24 小时  | `>= 1`                                          |
+| `oauth_probe_spike`          | OAuth 回调/路由探测（`invalid_state`、缺失或冲突回调参数、未知 provider）**或**主监听器认证拒绝突发（非 `/health` 路由的 HTTP 401、Cookie CSRF 403、WS Host/来源/鉴权拒连） | 15 分钟  | OAuth 探测 `>= 5` **或** 主监听认证拒绝 `>= 20` |
+| `oauth_provider_error`       | 上游身份提供商异常（`provider_error`、`session_unavailable` 或登录发起阶段上游失败）。排除用户主动取消的 `access_denied`。                                                  | 24 小时  | `>= 1`                                          |
+| `oauth_session_evicted`      | 被动会话异常失效：触发 `maxSessions` 上限的 LRU 淘汰，或活跃 WS/SSE 撤销断连监听器抛错。排除操作员主动登出与主动吊销。                                                      | 24 小时  | `>= 1`                                          |
 
 #### 内存边界与确认消警语义
 
 - 每个子计数通道仅保留滑动窗口内最近 `MAX_RETAINED_TIMESTAMPS = 512` 条时间戳。遭遇洪泛攻击时丢弃最旧时间戳并标记 `capped: true`（文案展示为 `512+`），保证严格 O(1) 常量内存；当旧记录自然滑出窗口使计数低于上限时 `capped` 自动清除，并在窗口期满后精准归零，不留僵尸计数。
 - `providers` 字段只记录已配置的 provider ID，来自探测请求的未知路径参数绝不原样回显。
 - 调用 `acknowledge(code)` 清空该编码对应的活跃滑动窗口并记录最新 `acknowledgedAt` 时间戳；不传 `code` 时清空全部四类告警。确认后任何新事件（即便发生在同一毫秒）都会立即重新累计，并在达到阈值时重新告警。
-- 主监听器 HTTP/WS 拒绝信号通过 `BrowserSessionAuthenticator` / `ListenerScopedCredentials` 的可选 `recordAuthRejection()` 回调接入。`CredentialStore` 严格只转发 `listener.kind === 'primary'` 的拒绝，维持监听器隔离，且在未启用 OAuth 时零额外开销。
+- 主监听器 HTTP/WS 拒绝信号通过 `BrowserSessionAuthenticator` / `ListenerScopedCredentials` 的可选 `recordAuthRejection()` 回调接入。`CredentialStore` 严格只转发 `listener.kind === 'primary'` 的拒绝，维持监听器隔离，且在未启用 OAuth 时零额外开销。未认证的 `GET`/`HEAD /health` 探活请求不计入 HTTP 401 拒绝统计，避免常规健康检查让部署长期停留在告警状态。
 
 ### 2. 路由归属与接口契约
 
@@ -85,7 +85,7 @@
   - 在 Overview 页给 `<OAuthSessionCard showAlerts={false} />` 关闭重复告警条，避免与顶部全局 Issues 卡片同屏重复。
 - **`OAuthSessionCard`**：
   - 在每条活跃会话中补充展示 `createdAt`（`oauthSession.signedInAt`）与 `lastSeenAt`（`oauthSession.lastSeenAt`）。
-  - 仅在 `showAlerts !== false`（如 `Settings -> Connections`）且存在未确认告警时，于卡片顶部渲染单行紧凑警告提醒与「确认」按钮；无异常时零 DOM。
+  - 仅在 `showAlerts !== false`（如 `Settings -> Connections`）且存在未确认告警时，于卡片顶部渲染紧凑警告区，逐条展示全部活跃告警文案（自然换行，不依赖 hover `title` 截断）并提供「确认」按钮；无异常时零 DOM。
 - **导出体积预算**：所有新增多语言文案均写入 `oauth-session-messages.ts` 覆盖全部 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`），该模块已在 `TRANSCRIPT_STUBS` 中配对，对 HTML 导出体积净增 **0 字节**。
 
 ## 约束与风险

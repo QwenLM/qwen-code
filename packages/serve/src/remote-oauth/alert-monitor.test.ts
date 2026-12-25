@@ -175,4 +175,36 @@ describe('OAuthAlertMonitor', () => {
     expect(ackAll.alerts.alerts).toEqual([]);
     expect(ackAll.alerts.acknowledgedAt).toBe(now);
   });
+
+  it('acknowledging oauth_probe_spike clears both callback and auth-rejection windows', () => {
+    const now = 1_700_000_000_000;
+    const monitor = new OAuthAlertMonitor({ now: () => now });
+
+    for (let i = 0; i < OAUTH_CALLBACK_PROBE_SPIKE_THRESHOLD; i += 1) {
+      monitor.recordCallbackProbe();
+    }
+    for (let i = 0; i < OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD; i += 1) {
+      monitor.recordAuthRejection();
+    }
+    expect(monitor.getSnapshot().alerts.map((a) => a.code)).toEqual([
+      'oauth_probe_spike',
+    ]);
+
+    const ack = monitor.acknowledge('oauth_probe_spike');
+    expect(ack.alerts.alerts).toEqual([]);
+
+    // A single auth rejection would immediately re-trigger if the auth window
+    // were left intact, and four callback probes stay below the callback
+    // threshold only if the callback window was also cleared.
+    monitor.recordAuthRejection();
+    for (let i = 0; i < OAUTH_CALLBACK_PROBE_SPIKE_THRESHOLD - 1; i += 1) {
+      monitor.recordCallbackProbe();
+    }
+    expect(monitor.getSnapshot().alerts).toEqual([]);
+
+    monitor.recordCallbackProbe();
+    expect(monitor.getSnapshot().alerts.map((a) => a.code)).toEqual([
+      'oauth_probe_spike',
+    ]);
+  });
 });

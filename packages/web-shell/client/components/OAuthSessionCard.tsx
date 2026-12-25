@@ -300,31 +300,32 @@ export function OAuthSessionCard({
         <div
           role="status"
           data-oauth-security-alerts="true"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+          className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
         >
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-foreground">
               {t('oauthSession.alertsSummary', { count: activeAlerts.length })}
             </span>
-            <span
-              className="truncate text-muted-foreground"
-              title={activeAlerts.map((item) => item.message).join(' ')}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              data-oauth-alerts-ack="all"
+              onClick={() => void handleAcknowledgeAlerts()}
             >
-              {activeAlerts[0]?.message}
-            </span>
+              {acknowledging
+                ? t('oauthSession.acknowledging')
+                : t('oauthSession.acknowledgeAlert')}
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            data-oauth-alerts-ack="all"
-            onClick={() => void handleAcknowledgeAlerts()}
-          >
-            {acknowledging
-              ? t('oauthSession.acknowledging')
-              : t('oauthSession.acknowledgeAlert')}
-          </Button>
+          <ul className="flex flex-col gap-1 text-muted-foreground">
+            {activeAlerts.map((item) => (
+              <li key={item.code} className="break-words">
+                {item.message}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

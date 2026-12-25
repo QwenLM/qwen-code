@@ -54,9 +54,15 @@ async function startFakeGitHubProvider(mode: {
   subject: string;
   login: string;
   failToken?: boolean;
+  tokenAccessDenied?: boolean;
 }): Promise<{ baseUrl: string; close: () => Promise<void> }> {
   const server = http.createServer((req, res) => {
     if (req.url === '/login/oauth/access_token' && req.method === 'POST') {
+      if (mode.tokenAccessDenied) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'access_denied' }));
+        return;
+      }
       if (mode.failToken) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'upstream_down' }));
@@ -192,6 +198,9 @@ function mountOAuthApp(params: {
   app.get('/protected', (_req, res) => {
     res.json({ ok: true });
   });
+  app.get('/health', (_req, res) => {
+    res.json({ status: 'ok' });
+  });
 
   return {
     app,
@@ -305,6 +314,25 @@ describe('remote OAuth security alerts and structured logging', () => {
       'oauth_unauthorized_attempt',
       'oauth_provider_error',
     ]);
+    const failedLogs = records.filter(
+      (r) => r.context?.['event'] === 'oauth.login.failed',
+    );
+    expect(
+      failedLogs.some(
+        (r) =>
+          r.level === 'warn' &&
+          r.context?.['providerId'] === 'github' &&
+          r.context?.['code'] === 'not_authorized',
+      ),
+    ).toBe(true);
+    expect(
+      failedLogs.some(
+        (r) =>
+          r.level === 'warn' &&
+          r.context?.['providerId'] === 'github' &&
+          r.context?.['code'] === 'provider_error',
+      ),
+    ).toBe(true);
 
     // 4. Acknowledge single code via authenticated same-origin cookie POST.
     const ackOne = await request(app)
@@ -349,10 +377,11 @@ describe('remote OAuth security alerts and structured logging', () => {
     ).toBe(true);
   });
 
-  it('does not raise alerts when a user cancels OAuth (including WeChat empty-code cancel)', async () => {
+  it('does not raise alerts when a user cancels OAuth (including token-exchange access_denied and WeChat empty-code cancel)', async () => {
     const fakeProvider = await startFakeGitHubProvider({
       subject: '42',
       login: 'alice',
+      tokenAccessDenied: true,
     });
     providerClose = fakeProvider.close;
     const { app, runtime, records } = mountOAuthApp({
@@ -370,6 +399,20 @@ describe('remote OAuth security alerts and structured logging', () => {
     expect(ghCancel.status).toBe(302);
     expect(ghCancel.headers['location']).toContain('oauth_error=access_denied');
 
+    // Token exchange itself returning access_denied is also a user
+    // cancellation, not an upstream provider failure.
+    const ghTokenLogin = await request(app).get('/auth/oauth/login/github');
+    const ghTokenTx = extractTxCookieAndState(ghTokenLogin);
+    const ghTokenCancel = await request(app)
+      .get(
+        `/auth/oauth/callback/github?state=${ghTokenTx.state}&code=denied-code`,
+      )
+      .set('Cookie', ghTokenTx.txCookie);
+    expect(ghTokenCancel.status).toBe(302);
+    expect(ghTokenCancel.headers['location']).toContain(
+      'oauth_error=access_denied',
+    );
+
     const wxLogin = await request(app).get('/auth/oauth/login/wechat');
     const wxTx = extractTxCookieAndState(wxLogin);
     const wxCancel = await request(app)
@@ -381,7 +424,7 @@ describe('remote OAuth security alerts and structured logging', () => {
     expect(runtime.alertMonitor.getSnapshot().alerts).toEqual([]);
     expect(
       records.filter((r) => r.context?.['event'] === 'oauth.login.cancelled'),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     expect(records.filter((r) => r.level === 'warn')).toEqual([]);
   });
 
@@ -625,5 +668,101 @@ describe('remote OAuth security alerts and structured logging', () => {
     const cleared = await buildDaemonStatusResponse('health', baseStatusInput);
     expect(cleared.status).toBe('ok');
     expect(cleared.issues).toEqual([]);
+  });
+
+  it('excludes GET/HEAD /health liveness probes from primary auth-rejection counting', async () => {
+    const fakeProvider = await startFakeGitHubProvider({
+      subject: '42',
+      login: 'alice',
+    });
+    providerClose = fakeProvider.close;
+    const { app, runtime } = mountOAuthApp({
+      providerBaseUrl: fakeProvider.baseUrl,
+    });
+
+    for (let i = 0; i < OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD + 2; i += 1) {
+      expect((await request(app).get('/health')).status).toBe(401);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      expect((await request(app).head('/health')).status).toBe(401);
+    }
+    expect(runtime.alertMonitor.getSnapshot().alerts).toEqual([]);
+
+    // Non-health unauthenticated 401s on the primary listener still count
+    // and trigger at the exact threshold.
+    for (let i = 0; i < OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD; i += 1) {
+      expect((await request(app).get('/protected')).status).toBe(401);
+    }
+    const alerts = runtime.alertMonitor.getSnapshot().alerts;
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.code).toBe('oauth_probe_spike');
+    expect(alerts[0]!.count).toBe(OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD);
+  });
+
+  it('counts disallowed bearer, non-Bearer scheme, and wrong-bearer rejections toward oauth_probe_spike', async () => {
+    const fakeProvider = await startFakeGitHubProvider({
+      subject: '42',
+      login: 'alice',
+    });
+    providerClose = fakeProvider.close;
+
+    // allowBearer=false rejects presented bearer credentials.
+    const noBearer = mountOAuthApp({
+      providerBaseUrl: fakeProvider.baseUrl,
+      allowBearer: false,
+    });
+    for (let i = 0; i < OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD; i += 1) {
+      const res = await request(noBearer.app)
+        .get('/protected')
+        .set('Authorization', 'Bearer daemon-token');
+      expect(res.status).toBe(401);
+    }
+    expect(noBearer.runtime.alertMonitor.getSnapshot().alerts).toHaveLength(1);
+    expect(noBearer.runtime.alertMonitor.getSnapshot().alerts[0]).toMatchObject(
+      {
+        code: 'oauth_probe_spike',
+        count: OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
+      },
+    );
+
+    // Non-Bearer authorization schemes are rejected and counted.
+    const nonBearerScheme = mountOAuthApp({
+      providerBaseUrl: fakeProvider.baseUrl,
+    });
+    for (let i = 0; i < OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD; i += 1) {
+      const res = await request(nonBearerScheme.app)
+        .get('/protected')
+        .set('Authorization', 'Basic dXNlcjpwYXNz');
+      expect(res.status).toBe(401);
+    }
+    expect(
+      nonBearerScheme.runtime.alertMonitor.getSnapshot().alerts,
+    ).toHaveLength(1);
+    expect(
+      nonBearerScheme.runtime.alertMonitor.getSnapshot().alerts[0],
+    ).toMatchObject({
+      code: 'oauth_probe_spike',
+      count: OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
+    });
+
+    // Wrong bearer credentials are rejected and counted.
+    const wrongBearer = mountOAuthApp({
+      providerBaseUrl: fakeProvider.baseUrl,
+    });
+    for (let i = 0; i < OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD; i += 1) {
+      const res = await request(wrongBearer.app)
+        .get('/protected')
+        .set('Authorization', 'Bearer wrong-token');
+      expect(res.status).toBe(401);
+    }
+    expect(wrongBearer.runtime.alertMonitor.getSnapshot().alerts).toHaveLength(
+      1,
+    );
+    expect(
+      wrongBearer.runtime.alertMonitor.getSnapshot().alerts[0],
+    ).toMatchObject({
+      code: 'oauth_probe_spike',
+      count: OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
+    });
   });
 });
