@@ -37,6 +37,7 @@ import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
@@ -5186,6 +5187,12 @@ export const ZH: Messages = {
   'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
   'changeOverview.emptyUncommitted':
     '修改工作区文件后，刷新即可查看未提交的变更。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': '本轮',
+        'changes.unifiedDescription': '查看本轮差异、未提交变更与 PR。',
+      }),
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
   'sessionsOverview.noData': '没有匹配的会话',
@@ -5938,6 +5945,7 @@ export const ZH: Messages = {
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
+  ...WORKING_FOLD_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,

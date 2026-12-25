@@ -29,8 +29,18 @@ entering RELEASING, another replica may retry against the same Worker.
 Explicit lifecycle drain and the in-process mount-claim handback retain their
 existing semantics.
 
-When another Broker holds the binding's recovery claim, a cold request still
-gets the existing retryable `runtime_reconcile_in_progress` response.
+When another request holds the binding's recovery claim, on this Broker or on
+another one, a cold request still gets the existing retryable
+`runtime_reconcile_in_progress` response. The Broker answers it before it
+forwards the request to the Worker, so the refusal proves that the request
+started nothing. The Hosted Harness therefore repeats the same request within
+its 30-second request budget, as it already does for `tenant_guard_contended`.
+This covers a Hook dispatch and the status reads of a running Hook (#22295). If
+the claim is still held when the budget runs out, the caller gets the refusal.
+Cancelling a Hook ends the repeats of its dispatch, and a dispatch refused until
+then is recorded as cancelled and never started. A request already in flight is
+still awaited, because it may have started the Hook. A lost reply is still
+ambiguous and is never answered by a second dispatch.
 
 ## Verification
 
@@ -38,8 +48,11 @@ Force acquire and file-history bind onto separate Broker replicas sharing one
 database. Split file-history prepare, Tool v2 reservation and start, result
 polling, and release across replicas. Check that file work uses the original
 Worker with one execution receipt and that foreign, released, or unverified
-Sessions cannot reach it. In the Hangzhou acceptance run, verify exact file
-bytes, the original Turn's terminal event, and Session cleanup.
+Sessions cannot reach it. Hold a recovery claim while a Hook arrives on the
+same replica and on another one: neither reaches the Worker, and each runs once
+when it is repeated after the recovery. Cancel a Hook between two repeats: it
+never reaches the Worker. In the Hangzhou acceptance run, verify
+exact file bytes, the original Turn's terminal event, and Session cleanup.
 
 ## Revision 2: All external placements and remaining post-acquire routes
 
@@ -65,3 +78,66 @@ registry now route through the same cold-adoption lookup:
 - `installPublisher` when `writerGeneration` is omitted;
 - prepared provider cancellation confirmation retries on a cold external
   replica.
+
+## Revision 3: Ownership checks while another replica recovers the binding
+
+### Failure
+
+In #22358, one replica already served a Session when another replica adopted
+the same binding. The first replica then answered a `hook-status` with a
+non-retryable `409 workspace_close_identity_unverified`, and the Hosted Turn
+stopped with its Hook outcome unknown. The Worker and its lease had not changed.
+
+An ownership check reads the binding without a lock and reads it again under
+the row lock. It refused any difference, including the operation claim and the
+attestation generation. A recovery changes those fields in three commits: it
+takes the claim, attests the same Worker again, and releases the claim. Each of
+them could fall between the two reads. The same check guards Hook execution,
+tool dispatch, acquire, and routine release.
+
+A replica that died during a recovery made this permanent. Its lapsed claim
+stayed on the row and failed every check, even on a fresh read, until some
+replica claimed the binding again.
+
+### Decision
+
+The locked read decides. It must still show the original Worker in the state
+that the caller read: the same request, seed, generation, resource handle,
+lease, binding state, and drain flag. Storage ownership, Session membership,
+Harness admission, and the Workspace grant for new work are checked as before.
+
+The claim and the attestation generation are compared only once a drain has
+been requested. A drain and a retirement act under their own claim, so a
+replaced or lapsed claim must stop them. Shared storage retirement also admits
+an already deleted Session on the strength of that live claim. Before a drain,
+the claim belongs to whichever replica is recovering the binding and says
+nothing about the caller.
+
+A check that passes while another replica recovers the binding is not new: a
+caller that read the binding after the claim was taken already passed.
+
+### Alternatives
+
+- Never compare the claim. A retirement whose claim was replaced could then
+  still acknowledge the results of a deleted Session.
+- Answer the difference with a retryable `503`. A tool dispatch records the
+  refusal as its result, and the final check of an acquire turns it into a
+  failure that is not retryable, so neither would be repeated. A lapsed claim
+  could outlast every retry.
+- Repeat the `409` in the Harness. The Harness cannot tell it from a Worker
+  that did change.
+
+### Limits
+
+A status read can still be refused when a drain starts, or when its claim is
+replaced, between the two reads. Turns that are already blocked stay blocked.
+The Harness still records an unknown outcome when a status read fails for
+another reason, such as a timeout.
+
+### Verification
+
+On H2 and MySQL, with a session-isolated and a shared binding, change the row
+between the two reads: take the claim, attest the Worker again, release the
+claim, and leave a lapsed claim behind. The original Session must stay held each
+time, and a `hook-status` must reach the Worker. A drain request, a change to
+DRAINING, a replaced drain claim, and another endpoint must still be refused.
