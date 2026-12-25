@@ -46,6 +46,7 @@ function workspaceConfig(
   model: string,
   baseUrl: string,
   models: ModelRoute[],
+  extra: Partial<ConfigParameters> = {},
 ): Config {
   return new Config({
     sessionId: 'workspace-reasoning-switch',
@@ -58,6 +59,7 @@ function workspaceConfig(
     modelPreferences: {},
     initialModelRegistryBaseUrl: baseUrl,
     modelProvidersConfig: { [authType]: models },
+    ...extra,
   });
 }
 
@@ -117,6 +119,43 @@ describe('Config workspace reasoning preference on model switch', () => {
     expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
   });
 
+  it.each<{
+    legacy: 'low' | 'medium';
+    targetDefault: 'low';
+    expected: 'low' | 'medium';
+  }>([
+    { legacy: 'low', targetDefault: 'low', expected: 'low' },
+    { legacy: 'medium', targetDefault: 'low', expected: 'medium' },
+  ])(
+    'uses the target default or legacy fallback on a full-refresh switch (legacy=$legacy, target=$targetDefault)',
+    async ({ legacy, targetDefault, expected }) => {
+      const baseUrl = 'https://workspace.example.com/v1';
+      const config = workspaceConfig(
+        AuthType.USE_OPENAI,
+        'model-a',
+        baseUrl,
+        [
+          route('model-a', baseUrl, 'API_KEY_A', {
+            generationConfig: { reasoning: { effort: 'xhigh' } },
+          }),
+          route('model-b', baseUrl, 'API_KEY_B', {
+            generationConfig: { reasoning: { effort: targetDefault } },
+          }),
+        ],
+        { modelPreferenceDefaultEffort: legacy },
+      );
+      stubResolver(baseUrl);
+
+      await config.refreshAuth(AuthType.USE_OPENAI);
+      expect(config.getReasoningEffort()).toBe('xhigh');
+
+      await config.switchModel(AuthType.USE_OPENAI, 'model-b');
+
+      expect(config.getContentGeneratorConfig().model).toBe('model-b');
+      expect(config.getReasoningEffort()).toBe(expected);
+    },
+  );
+
   it('uses the target model default on the OAuth hot switch with empty preferences', async () => {
     let resolved: ContentGeneratorConfig = {
       authType: AuthType.QWEN_OAUTH,
@@ -142,6 +181,56 @@ describe('Config workspace reasoning preference on model switch', () => {
       model: 'model-a',
       workspaceModelPreferences: true,
       modelPreferences: {},
+    });
+
+    await config.refreshAuth(AuthType.QWEN_OAUTH);
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    resolved = {
+      authType: AuthType.QWEN_OAUTH,
+      model: 'model-b',
+      apiKey: 'test-key',
+      reasoning: { effort: 'low' },
+    };
+    await (
+      config as unknown as {
+        handleModelChange(
+          authType: AuthType,
+          requiresRefresh: boolean,
+        ): Promise<void>;
+      }
+    ).handleModelChange(AuthType.QWEN_OAUTH, false);
+
+    expect(config.getContentGeneratorConfig().model).toBe('model-b');
+    expect(config.getReasoningEffort()).toBe('low');
+  });
+
+  it('uses the target default on the OAuth hot switch when a legacy global effort exists', async () => {
+    let resolved: ContentGeneratorConfig = {
+      authType: AuthType.QWEN_OAUTH,
+      model: 'model-a',
+      apiKey: 'test-key',
+      reasoning: { effort: 'xhigh' },
+    };
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_config, authType, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          ...resolved,
+          authType,
+        } as ContentGeneratorConfig,
+        sources: { ...sources },
+      }),
+    );
+    const config = new Config({
+      sessionId: 'workspace-reasoning-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'model-a',
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      modelPreferenceDefaultEffort: 'low',
     });
 
     await config.refreshAuth(AuthType.QWEN_OAUTH);
@@ -237,5 +326,85 @@ describe('Config workspace reasoning preference on model switch', () => {
     expect(config.getContentGeneratorConfig().model).toBe(DEFAULT_QWEN_MODEL);
     expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
     expect(config.getReasoningEffort()).toBeUndefined();
+  });
+
+  it('clears the previous effort when switching back to a runtime snapshot without reasoning', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = new Config({
+      sessionId: 'workspace-reasoning-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'raw-model',
+      authType: AuthType.USE_OPENAI,
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      generationConfig: {
+        model: 'raw-model',
+        baseUrl,
+        apiKey: 'raw-key',
+      },
+      modelProvidersConfig: {
+        [AuthType.USE_OPENAI]: [
+          route('model-b', baseUrl, 'API_KEY_B', {
+            generationConfig: { reasoning: { effort: 'xhigh' } },
+          }),
+        ],
+      },
+    });
+    const snapshotId = config.getModelsConfig().detectAndCaptureRuntimeModel();
+    expect(snapshotId).toBe('$runtime|openai|raw-model');
+    stubResolver(baseUrl);
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBeUndefined();
+
+    await config.switchModel(AuthType.USE_OPENAI, 'model-b');
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    await config.switchModel(AuthType.USE_OPENAI, snapshotId!);
+
+    expect(config.getContentGeneratorConfig().model).toBe('raw-model');
+    expect(config.getReasoningEffort()).toBeUndefined();
+  });
+
+  it('preserves a runtime snapshot own reasoning across a registry round-trip', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = new Config({
+      sessionId: 'workspace-reasoning-switch',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'raw-model',
+      authType: AuthType.USE_OPENAI,
+      modelPreferences: {},
+      generationConfig: {
+        model: 'raw-model',
+        baseUrl,
+        apiKey: 'raw-key',
+        reasoning: { effort: 'high' },
+      },
+      modelProvidersConfig: {
+        [AuthType.USE_OPENAI]: [
+          route('model-b', baseUrl, 'API_KEY_B', {
+            generationConfig: { reasoning: { effort: 'xhigh' } },
+          }),
+        ],
+      },
+    });
+    const snapshotId = config.getModelsConfig().detectAndCaptureRuntimeModel();
+    expect(snapshotId).toBe('$runtime|openai|raw-model');
+    stubResolver(baseUrl);
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBe('high');
+
+    await config.switchModel(AuthType.USE_OPENAI, 'model-b');
+    expect(config.getReasoningEffort()).toBe('xhigh');
+
+    await config.switchModel(AuthType.USE_OPENAI, snapshotId!);
+
+    expect(config.getContentGeneratorConfig().model).toBe('raw-model');
+    expect(config.getReasoningEffort()).toBe('high');
   });
 });

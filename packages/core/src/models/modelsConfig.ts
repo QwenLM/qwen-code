@@ -1580,6 +1580,9 @@ export class ModelsConfig {
       this.currentRegistryBaseUrl = undefined;
       // Preserve existing credentials, just update authType and modelId if provided
       if (modelId) {
+        if (modelId !== this._generationConfig.model) {
+          this.clearRawModelReasoning();
+        }
         this._generationConfig.model = modelId;
         if (!this.generationConfigSources['model']) {
           this.generationConfigSources['model'] = {
@@ -1605,6 +1608,9 @@ export class ModelsConfig {
     // resolveContentGeneratorConfigWithSources will throw exceptions as expected
     if (modelId) {
       this.currentRegistryBaseUrl = undefined;
+      if (modelId !== this._generationConfig.model || isAuthTypeChange) {
+        this.clearRawModelReasoning();
+      }
       this._generationConfig.model = modelId;
       if (!this.generationConfigSources['model']) {
         this.generationConfigSources['model'] = {
@@ -1771,6 +1777,7 @@ export class ModelsConfig {
       }
 
       // Apply generation config
+      this.clearRawModelReasoning();
       if (runtimeModelSnapshot.generationConfig) {
         Object.assign(
           this._generationConfig,

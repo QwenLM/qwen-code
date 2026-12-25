@@ -7910,8 +7910,7 @@ export class Config {
         this.workspaceModelPreferences &&
         routeChanged &&
         preferenceDefaults?.key !== undefined &&
-        !this.modelPreferences?.[preferenceDefaults.key]?.reasoning &&
-        this.modelPreferenceDefaultEffort === undefined;
+        !this.modelPreferences?.[preferenceDefaults.key]?.reasoning;
       this.modelPreferenceDefaults = preferenceDefaults;
       if (preferenceDefaults) {
         const applyReasoning =
@@ -8034,9 +8033,22 @@ export class Config {
           this.contentGeneratorConfig?.authType !== priorAuthType;
     const resetToTargetDefault =
       this.workspaceModelPreferences &&
+      this.modelPreferences !== undefined &&
       routeChanged &&
-      !this.hasWorkspaceModelReasoningPreference() &&
-      this.modelPreferenceDefaultEffort === undefined;
+      !this.hasWorkspaceModelReasoningPreference();
+    if (
+      resetToTargetDefault &&
+      this.contentGeneratorConfig &&
+      this.contentGeneratorConfigSources &&
+      this.modelPreferenceDefaults
+    ) {
+      this.applyModelPreferences(
+        this.contentGeneratorConfig,
+        this.contentGeneratorConfigSources,
+        this.modelPreferenceDefaults,
+        { contextWindow: false, reasoning: true },
+      );
+    }
     if (
       priorReasoningEffort &&
       !resetToTargetDefault &&

@@ -1564,6 +1564,42 @@ describe('ModelsConfig', () => {
     expect(modelsConfig.getGenerationConfig().model).toBe('model-a');
   });
 
+  it('clears reasoning when a credential-preserving auth refresh changes the raw model id', () => {
+    const modelsConfig = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      generationConfig: {
+        model: 'raw-model-a',
+        apiKey: 'manual-key',
+        baseUrl: API_URL,
+        reasoning: { effort: 'xhigh' },
+      },
+      generationConfigSources: testSources(),
+    });
+
+    modelsConfig.syncAfterAuthRefresh(AuthType.USE_OPENAI, 'raw-model-b');
+
+    expect(modelsConfig.getModel()).toBe('raw-model-b');
+    expect(modelsConfig.getGenerationConfig().reasoning).toBeUndefined();
+  });
+
+  it('clears reasoning when an auth refresh falls through to a raw model id', () => {
+    const modelsConfig = new ModelsConfig({
+      initialAuthType: AuthType.QWEN_OAUTH,
+      generationConfig: {
+        model: 'oauth-model',
+        apiKey: 'oauth-key',
+        baseUrl: 'https://oauth.example.com/v1',
+        reasoning: { effort: 'xhigh' },
+      },
+      generationConfigSources: testSources(),
+    });
+
+    modelsConfig.syncAfterAuthRefresh(AuthType.USE_OPENAI, 'raw-model-b');
+
+    expect(modelsConfig.getModel()).toBe('raw-model-b');
+    expect(modelsConfig.getGenerationConfig().reasoning).toBeUndefined();
+  });
+
   it('should use explicit provider baseUrl when syncing after provider install', () => {
     const modelsConfig = openaiConfig(
       [
