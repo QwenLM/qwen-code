@@ -1111,6 +1111,10 @@ describe('PrPanelView', () => {
     });
     await flush();
     expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    await clickId('pr-panel-review-btn');
+    expect(
+      document.body.querySelector('[data-testid="pr-review-body-input"]'),
+    ).not.toBeNull();
     await act(async () => {
       rejectDiscussion(REPO_CHANGED_ERROR);
       await Promise.resolve();
@@ -1126,6 +1130,9 @@ describe('PrPanelView', () => {
     expect(container.textContent).toContain('Other PR title');
     expect(container.textContent).toContain('Other PR body.');
     expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="pr-review-body-input"]'),
+    ).toBeNull();
   });
   it('pauses writes and reconfirms the target when initial decision and discussion disagree', async () => {
     let resolveDiscussion!: (value: unknown) => void;
@@ -1165,5 +1172,60 @@ describe('PrPanelView', () => {
     expect(container.textContent).toContain('Other PR title');
     expect(container.textContent).toContain('Other PR body.');
     expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+  });
+  it('invalidates stale state when an older-comments page mismatches or reports a repository change', async () => {
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce(decisionB());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(makeSampleDiscussionResponse())
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          url: TARGET_B,
+          comments: [
+            {
+              id: 'IC_B_OLD',
+              kind: 'issue_comment',
+              author: 'alice',
+              createdAt: new Date(0).toISOString(),
+              body: 'Older B comment.',
+            },
+          ],
+          commentsHasMore: false,
+        }),
+      )
+      .mockResolvedValueOnce(discussionB())
+      .mockRejectedValueOnce(REPO_CHANGED_ERROR);
+    mount({
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+    });
+    await flush();
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'draft on A',
+      ),
+    );
+    await clickId('pr-discussion-load-older');
+    expect(byId('pr-panel-decision-error')?.textContent).toContain(
+      'repository changed',
+    );
+    expect(byId('pr-discussion-composer-submit')).toBeNull();
+    expect(container.textContent).not.toContain('Older B comment.');
+    expect(container.textContent).not.toContain('Full S2');
+    await clickId('pr-panel-decision-retry');
+    await flush();
+    expect(container.textContent).toContain('Other PR title');
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')!.value,
+    ).toBe('');
+    await clickId('pr-discussion-load-older');
+    expect(byId('pr-panel-decision-error')?.textContent).toContain(
+      'repository changed',
+    );
+    expect(byId('pr-discussion-composer-submit')).toBeNull();
   });
 });

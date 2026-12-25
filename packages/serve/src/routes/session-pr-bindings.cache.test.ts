@@ -10,14 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import * as sessionPrService from '@qwen-code/qwen-code-core/services/session-pr-service.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
-import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   resetBindingsScanCacheForTesting,
   SCAN_FAILURE_WARN_COOLDOWN_MS,
   scanWorkspaceBindings,
   type SessionPrBindingSummary,
 } from './session-pr-bindings.js';
+import { makeRuntime as makeBaseRuntime } from './workspace-github-pr-decision.test-helper.js';
 const watchMocks = vi.hoisted(() => ({
   collectActivePrWatches: vi.fn(),
 }));
@@ -31,21 +30,8 @@ vi.mock('./session-pr-watches.js', async (importOriginal) => {
 });
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
 const SESSION_B = '22222222-2222-4222-8222-222222222222';
-function makeRuntime(workspaceCwd: string): WorkspaceRuntime {
-  return {
-    workspaceId: workspaceCwd,
-    workspaceCwd,
-    primary: true,
-    trusted: true,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-    },
-    bridge: {
-      listWorkspaceSessions: () => [],
-    } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
+const makeRuntime = (workspaceCwd: string) =>
+  makeBaseRuntime(workspaceCwd, { workspaceId: workspaceCwd });
 describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throttling', () => {
   let tmpRoot: string;
   let workspaceCwd: string;

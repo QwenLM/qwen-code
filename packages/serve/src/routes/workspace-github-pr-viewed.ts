@@ -509,15 +509,19 @@ export function registerWorkspaceGitHubPrViewedRoutes(
       const implicitReads = legacyReads.filter((read) =>
         isImplicitScope(read.repoScope),
       );
+      const implicitRead =
+        repoScope?.startsWith('unresolved:') === true
+          ? implicitReads[implicitReads.length - 1]
+          : implicitReads.find((read) =>
+              repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
+            );
       const legacyRead =
         expectedPrNodeId !== undefined || canonicalRepo !== undefined
           ? undefined
           : repoScope?.startsWith('unresolved:') === true
-            ? latestRead
+            ? (implicitRead ?? latestRead)
             : implicitReads.length > 0
-              ? (implicitReads.find((read) =>
-                  repositoryScopeResolvesSameRepo(read.repoScope, repoScope),
-                ) ?? implicitReads[implicitReads.length - 1])
+              ? (implicitRead ?? implicitReads[implicitReads.length - 1])
               : (legacyReads.find((read) => read.repoScope === repoScope) ??
                 legacyReads.find(
                   (read) =>

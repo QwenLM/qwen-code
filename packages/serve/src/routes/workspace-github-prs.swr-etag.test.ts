@@ -15,7 +15,6 @@ import {
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   WorkspaceGenerationClosedError,
@@ -23,7 +22,6 @@ import {
   createWorkspaceRegistry,
   type WorkspaceGenerationGuard,
   type WorkspaceRegistry,
-  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
   registerWorkspaceQualifiedGitHubPrsRoutes,
@@ -31,6 +29,11 @@ import {
   resolveWorkspacePrRepositoryScope,
 } from './workspace-github-prs.js';
 import { registerWorkspaceGitHubPrViewedRoutes } from './workspace-github-pr-viewed.js';
+import {
+  makeRuntime as makeBaseRuntime,
+  passthroughMutate,
+  samplePullRequest as PR_V1,
+} from './workspace-github-pr-decision.test-helper.js';
 vi.mock(
   '@qwen-code/qwen-code-core/utils/github-prs.js',
   async (importOriginal) => ({
@@ -43,19 +46,6 @@ vi.mock(
 );
 const fetchPrsMock = vi.mocked(fetchGitHubPullRequests);
 const fetchFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
-const passthroughMutate = () =>
-  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
-const PR_V1 = {
-  number: 42,
-  title: 'PR v1',
-  url: 'https://github.com/o/r/pull/42',
-  author: 'octocat',
-  headRefName: 'feat/v1',
-  state: 'open' as const,
-  reviewDecision: 'approved' as const,
-  checks: 'passing' as const,
-  updatedAt: 1_800_000_000,
-};
 const PR_V2 = { ...PR_V1, title: 'PR v2', updatedAt: 1_800_000_100 };
 const makeFilesResult = (
   headSha: string,
@@ -77,7 +67,7 @@ const unavailableViewedFiles = vi.fn().mockResolvedValue({
   reason: 'failed' as const,
   message: 'unavailable',
 });
-function makeRuntime(
+const makeRuntime = (
   workspaceId: string,
   workspaceCwd: string,
   options: {
@@ -85,23 +75,18 @@ function makeRuntime(
     effectiveEnv?: Record<string, string | undefined>;
     trusted?: boolean;
   } = {},
-): WorkspaceRuntime {
-  return {
+) =>
+  makeBaseRuntime(workspaceCwd, {
     workspaceId,
-    workspaceCwd,
     primary: workspaceId === 'primary',
     trusted: options.trusted ?? true,
-    generationGuard: options.generationGuard,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      ...(options.effectiveEnv !== undefined
-        ? { effectiveEnv: options.effectiveEnv }
-        : {}),
-    },
-    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
+    ...(options.generationGuard !== undefined
+      ? { generationGuard: options.generationGuard }
+      : {}),
+    ...(options.effectiveEnv !== undefined
+      ? { env: options.effectiveEnv }
+      : {}),
+  });
 type PrsRouteDeps = Parameters<
   typeof registerWorkspaceQualifiedGitHubPrsRoutes
 >[1];

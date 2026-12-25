@@ -41,6 +41,7 @@ export function createRuntimeWithDirs(
   const bridge = {
     markSessionCatalogChanged: vi.fn(),
     publishWorkspaceEvent: vi.fn(),
+    listWorkspaceSessions: () => [],
   } as unknown as AcpSessionBridge;
   const generationGuard = createWorkspaceGenerationGuard();
   if (generationClosed) generationGuard.close();
@@ -147,6 +148,18 @@ export function okDecision(overrides: Partial<GitHubPullRequestDecision> = {}) {
   };
 }
 
+export const samplePullRequest = {
+  number: 42,
+  title: 'PR v1',
+  url: 'https://github.com/o/r/pull/42',
+  author: 'octocat',
+  headRefName: 'feat/v1',
+  state: 'open' as const,
+  reviewDecision: 'approved' as const,
+  checks: 'passing' as const,
+  updatedAt: 1_800_000_000,
+};
+
 export function makeRuntime(
   workspaceCwd: string,
   options: {
@@ -168,6 +181,9 @@ export function makeRuntime(
       overlayKeys: [],
       ...(options.env !== undefined ? { effectiveEnv: options.env } : {}),
     },
-    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
+    bridge: {
+      publishWorkspaceEvent: vi.fn(),
+      listWorkspaceSessions: () => [],
+    } as unknown as AcpSessionBridge,
   } as unknown as WorkspaceRuntime;
 }

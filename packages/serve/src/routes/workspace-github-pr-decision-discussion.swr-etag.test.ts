@@ -505,121 +505,99 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(registry.beginReplacement(entry, revision)).toBe(true);
     registry.activateReplacement(entry, makeRuntime(tmpDir), revision);
   };
-  it('does not reuse decision cache entries or in-flight loads from a replaced runtime', async () => {
-    let now = 10_000;
-    let resolveOld!: (v: FetchGitHubPullRequestDecisionResult) => void;
-    const fetchWorkspaceDecision = vi
-      .fn()
-      .mockResolvedValueOnce(okDecision({ title: 'gen1' }))
-      .mockResolvedValueOnce(okDecision({ title: 'gen2' }))
-      .mockImplementationOnce(
-        () =>
-          new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
-            resolveOld = resolve;
+  it('does not reuse cache entries or in-flight loads from a replaced runtime', async () => {
+    const variants = [
+      {
+        kind: 'decision' as const,
+        now: 10_000,
+        make: (tag: string) =>
+          okDecision({
+            ...(tag === 'gen3' ? { number: 43 } : {}),
+            title: tag,
           }),
-      )
-      .mockResolvedValueOnce(okDecision({ number: 43, title: 'gen3' }));
-    const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = newApp();
-    mountDecision(app, {
-      workspaceRegistry: registry,
-      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
-      now: () => now,
-    });
-    const first = await getDecision(app);
-    expect(first.status).toBe(200);
-    expect(first.body.decision.title).toBe('gen1');
-    expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(1);
-    replacePrimaryRuntime(registry, 'rev-2');
-    now += 1_000;
-    const second = await getDecision(app);
-    expect(second.status).toBe(200);
-    expect(second.body.decision.title).toBe('gen2');
-    expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2);
-    const oldPromise = request(app)
-      .get('/workspaces/primary/github/prs/43/decision')
-      .then((res) => res)
-      .catch(() => undefined);
-    await vi.waitFor(() =>
-      expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(3),
-    );
-    replacePrimaryRuntime(registry, 'rev-3');
-    const freshPromise = request(app)
-      .get('/workspaces/primary/github/prs/43/decision')
-      .then((res) => res);
-    const releaseOld = () =>
-      resolveOld(okDecision({ number: 43, title: 'gen2-slow' }));
-    try {
-      await vi.waitFor(
-        () => expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(4),
-        { timeout: 2000 },
-      );
-      releaseOld();
-      const fresh = await freshPromise;
-      expect(fresh.status).toBe(200);
-      expect(fresh.body.decision.title).toBe('gen3');
-      expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(4);
-    } finally {
-      releaseOld();
-      await Promise.allSettled([oldPromise, freshPromise]);
-    }
-  });
-  it('does not reuse discussion cache entries or in-flight loads from a replaced runtime', async () => {
-    let now = 20_000;
-    let resolveOld!: (v: FetchGitHubPullRequestDiscussionResult) => void;
-    const fetchWorkspaceDiscussion = vi
-      .fn()
-      .mockResolvedValueOnce(sampleDiscussion('gen1'))
-      .mockResolvedValueOnce(sampleDiscussion('gen2'))
-      .mockImplementationOnce(
-        () =>
-          new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
-            resolveOld = resolve;
-          }),
-      )
-      .mockResolvedValueOnce(sampleDiscussion('gen3'));
-    const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = newApp();
-    mountDiscussion(app, {
-      workspaceRegistry: registry,
-      fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
-      now: () => now,
-    });
-    const first = await getDiscussion(app);
-    expect(first.status).toBe(200);
-    expect(first.body.discussion.comments[0].body).toBe('gen1');
-    expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1);
-    replacePrimaryRuntime(registry, 'rev-2');
-    now += 1_000;
-    const second = await getDiscussion(app);
-    expect(second.status).toBe(200);
-    expect(second.body.discussion.comments[0].body).toBe('gen2');
-    expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(2);
-    const oldPromise = request(app)
-      .get('/workspaces/primary/github/prs/43/discussion')
-      .then((res) => res)
-      .catch(() => undefined);
-    await vi.waitFor(() =>
-      expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(3),
-    );
-    replacePrimaryRuntime(registry, 'rev-3');
-    const freshPromise = request(app)
-      .get('/workspaces/primary/github/prs/43/discussion')
-      .then((res) => res);
-    const releaseOld = () => resolveOld(sampleDiscussion('gen2-slow'));
-    try {
-      await vi.waitFor(
-        () => expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(4),
-        { timeout: 2000 },
-      );
-      releaseOld();
-      const fresh = await freshPromise;
-      expect(fresh.status).toBe(200);
-      expect(fresh.body.discussion.comments[0].body).toBe('gen3');
-      expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(4);
-    } finally {
-      releaseOld();
-      await Promise.allSettled([oldPromise, freshPromise]);
+      },
+      {
+        kind: 'discussion' as const,
+        now: 20_000,
+        make: (tag: string) => sampleDiscussion(tag),
+      },
+    ];
+    for (const { kind, now: initialNow, make } of variants) {
+      let now = initialNow;
+      let resolveOld!: (
+        value:
+          | FetchGitHubPullRequestDecisionResult
+          | FetchGitHubPullRequestDiscussionResult,
+      ) => void;
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(make('gen1'))
+        .mockResolvedValueOnce(make('gen2'))
+        .mockImplementationOnce(
+          () =>
+            new Promise<
+              | FetchGitHubPullRequestDecisionResult
+              | FetchGitHubPullRequestDiscussionResult
+            >((resolve) => {
+              resolveOld = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(make('gen3'));
+      const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
+      const app = newApp();
+      if (kind === 'decision') {
+        mountDecision(app, {
+          workspaceRegistry: registry,
+          fetchWorkspaceDecision: fetchMock as never,
+          now: () => now,
+        });
+      } else {
+        mountDiscussion(app, {
+          workspaceRegistry: registry,
+          fetchWorkspaceDiscussion: fetchMock as never,
+          now: () => now,
+        });
+      }
+      const path = `/workspaces/primary/github/prs/42/${kind}`;
+      const text = (res: request.Response) =>
+        String(
+          kind === 'decision'
+            ? res.body.decision?.title
+            : res.body.discussion?.comments?.[0]?.body,
+        );
+      const first = await request(app).get(path);
+      expect(first.status).toBe(200);
+      expect(text(first)).toBe('gen1');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      replacePrimaryRuntime(registry, 'rev-2');
+      now += 1_000;
+      const second = await request(app).get(path);
+      expect(second.status).toBe(200);
+      expect(text(second)).toBe('gen2');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const oldPromise = request(app)
+        .get(path.replace('/42/', '/43/'))
+        .then((res) => res)
+        .catch(() => undefined);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+      replacePrimaryRuntime(registry, 'rev-3');
+      const freshPromise = request(app)
+        .get(path.replace('/42/', '/43/'))
+        .then((res) => res);
+      const releaseOld = () => resolveOld(make('gen2-slow'));
+      try {
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4), {
+          timeout: 2000,
+        });
+        releaseOld();
+        const fresh = await freshPromise;
+        expect(fresh.status).toBe(200);
+        expect(text(fresh)).toBe('gen3');
+        expect(fetchMock).toHaveBeenCalledTimes(4);
+      } finally {
+        releaseOld();
+        await Promise.allSettled([oldPromise, freshPromise]);
+      }
     }
   });
   it('scopes decision and discussion caches across a remote switch and discards mid-request results', async () => {

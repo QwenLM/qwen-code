@@ -365,30 +365,38 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       baseUrl: 'http://daemon',
       fetch: fetchImpl,
     });
+    const write = (
+      ws: ReturnType<typeof client.workspaceByCwd>,
+      pr: number,
+      extra: { expectedPrNodeId?: string; repo?: string } = {},
+      options?: { repo?: string },
+    ) =>
+      ws.workspaceGitHubSetPullRequestFileViewed(
+        pr,
+        { path: 'a.ts', viewed: true, ...extra },
+        options,
+      );
     const ws1 = client.workspaceByCwd('/repo');
     const ws2 = client.workspaceByCwd('/repo');
     await ws1.workspaceGitHubPullRequestFiles(12);
     await ws2.workspaceGitHubPullRequestFiles(12);
-    await ws1.workspaceGitHubSetPullRequestFileViewed(12, {
-      path: 'a.ts',
-      viewed: true,
-    });
+    await write(ws1, 12);
     expect(bodies[0]).toMatchObject({ expectedPrNodeId: 'PR_A' });
     const ws3 = client.workspaceByCwd('/repo');
     await ws3.workspaceGitHubPullRequestFiles(13);
     await ws3.workspaceGitHubPullRequestFiles(13);
-    await ws3.workspaceGitHubSetPullRequestFileViewed(13, {
-      path: 'a.ts',
-      viewed: true,
-    });
-    expect(bodies[1]).not.toHaveProperty('expectedPrNodeId');
+    const conflict = await write(ws3, 13).catch((err: unknown) => err);
+    expect(conflict).toBeInstanceOf(Error);
+    expect((conflict as Error).message).toContain(
+      'Multiple pull request targets',
+    );
+    expect(bodies).toHaveLength(1);
+    await write(ws3, 13, { expectedPrNodeId: 'PR_B' });
+    expect(bodies[1]).toMatchObject({ expectedPrNodeId: 'PR_B' });
     const ws4 = client.workspaceByCwd('/repo');
     await ws4.workspaceGitHubPullRequestFiles(81);
     await ws4.workspaceGitHubPullRequestFiles(81, '/repo/nested');
-    await ws4.workspaceGitHubSetPullRequestFileViewed(81, {
-      path: 'a.ts',
-      viewed: true,
-    });
+    await write(ws4, 81);
     expect(bodies[2]).toMatchObject({ expectedPrNodeId: 'PR_A' });
     const ws5 = client.workspaceByCwd('/repo');
     await ws5.workspaceGitHubPullRequestFiles(11);
@@ -398,21 +406,19 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       undefined,
       'github.com/org/b',
     );
-    await ws5.workspaceGitHubSetPullRequestFileViewed(
-      11,
-      { path: 'a.ts', viewed: true },
-      { repo: 'github.com/org/b' },
-    );
+    await write(ws5, 11, {}, { repo: 'github.com/org/b' });
     expect(bodies[3]).toMatchObject({ expectedPrNodeId: 'PR_B' });
     const ws6 = client.workspaceByCwd('/repo');
     await ws6.workspaceGitHubPullRequestFiles(84);
     await ws6.workspaceGitHubPullRequestFiles(84);
     await ws6.workspaceGitHubPullRequestFiles(84);
-    await ws6.workspaceGitHubSetPullRequestFileViewed(84, {
-      path: 'a.ts',
-      viewed: true,
-    });
-    expect(bodies[4]).not.toHaveProperty('expectedPrNodeId');
+    const unavailableConflict = await write(ws6, 84).catch(
+      (err: unknown) => err,
+    );
+    expect(unavailableConflict).toBeInstanceOf(Error);
+    expect(bodies).toHaveLength(4);
+    await write(ws6, 84, { expectedPrNodeId: 'PR_B' });
+    expect(bodies[4]).toMatchObject({ expectedPrNodeId: 'PR_B' });
     const ws7 = client.workspaceByCwd('/repo');
     await ws7.workspaceGitHubPullRequestFiles(85);
     await ws7.workspaceGitHubPullRequestFiles(
@@ -421,11 +427,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       undefined,
       'github.com/org/b',
     );
-    await ws7.workspaceGitHubSetPullRequestFileViewed(
-      85,
-      { path: 'a.ts', viewed: true, repo: '' },
-      { repo: 'github.com/org/b' },
-    );
+    await write(ws7, 85, { repo: '' }, { repo: 'github.com/org/b' });
     expect(bodies[5]).toMatchObject({
       repo: 'github.com/org/b',
       expectedPrNodeId: 'PR_B',

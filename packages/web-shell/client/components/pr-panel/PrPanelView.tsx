@@ -583,15 +583,32 @@ export function PrPanelView({
     setLoadingOlder(false);
   }, []);
 
+  const clearTargetDialogs = useCallback(() => {
+    setReviewDialogOpen(false);
+    setMergeDialogOpen(false);
+    setDismissDialogOpen(false);
+    setConfirmCloseOpen(false);
+    setLabelsEditorOpen(false);
+    setNewLabelInput('');
+  }, []);
+
   const invalidateStaleRepositoryState = useCallback(() => {
     decisionAbortRef.current?.abort();
     decisionHeadShaRef.current = null;
     decisionResponseRef.current = null;
     setDecisionResponse(null);
-    setLabelsEditorOpen(false);
-    setConfirmCloseOpen(false);
+    clearTargetDialogs();
     resetDiscussion();
-  }, [resetDiscussion]);
+  }, [clearTargetDialogs, resetDiscussion]);
+
+  const handleRepositoryChanged = useCallback(
+    (message: string = REPOSITORY_CHANGED_MESSAGE) => {
+      invalidateStaleRepositoryState();
+      setDecisionError(message);
+      if (!decisionSupported) setDiscussionError(message);
+    },
+    [decisionSupported, invalidateStaleRepositoryState],
+  );
 
   const activateConversationTarget = useCallback(
     (url: string, source: 'decision' | 'discussion'): boolean => {
@@ -601,7 +618,7 @@ export function PrPanelView({
       if (previous === normalized) return false;
       conversationTargetRef.current = normalized;
       setConversationTarget(normalized);
-      setConfirmCloseOpen(false);
+      clearTargetDialogs();
       if (previous === '') return false;
       discussionResetSeqRef.current += 1;
       postedCommentsRef.current = [];
@@ -627,7 +644,7 @@ export function PrPanelView({
       }
       return false;
     },
-    [],
+    [clearTargetDialogs],
   );
 
   const rememberConfirmedViewedState = useCallback(
@@ -695,8 +712,7 @@ export function PrPanelView({
           currentTarget !== targetAtStart
         ) {
           if (targetAtStart === '') {
-            invalidateStaleRepositoryState();
-            setDecisionError(REPOSITORY_CHANGED_MESSAGE);
+            handleRepositoryChanged();
           }
           return;
         }
@@ -733,9 +749,10 @@ export function PrPanelView({
       } catch (err) {
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
         if (getDaemonErrorCode(err) === 'github_repository_changed') {
-          invalidateStaleRepositoryState();
+          handleRepositoryChanged(extractPrActionErrorMessage(err));
+        } else {
+          setDecisionError(extractPrActionErrorMessage(err));
         }
-        setDecisionError(extractPrActionErrorMessage(err));
       } finally {
         if (decisionGenRef.current === gen && aliveRef.current) {
           setDecisionLoading(false);
@@ -749,7 +766,7 @@ export function PrPanelView({
       prNumber,
       selector,
       clearPendingViewedMutations,
-      invalidateStaleRepositoryState,
+      handleRepositoryChanged,
       activateConversationTarget,
     ],
   );
@@ -788,8 +805,7 @@ export function PrPanelView({
           currentTarget !== targetAtStart
         ) {
           if (targetAtStart === '') {
-            invalidateStaleRepositoryState();
-            setDecisionError(REPOSITORY_CHANGED_MESSAGE);
+            handleRepositoryChanged();
           }
           return;
         }
@@ -832,9 +848,7 @@ export function PrPanelView({
         }
         const message = extractPrActionErrorMessage(err);
         if (getDaemonErrorCode(err) === 'github_repository_changed') {
-          invalidateStaleRepositoryState();
-          setDecisionError(message);
-          if (!decisionSupported) setDiscussionError(message);
+          handleRepositoryChanged(message);
           return;
         }
         setDiscussionError(message);
@@ -848,7 +862,7 @@ export function PrPanelView({
       discussionSupported,
       decisionSupported,
       hasDiscussionFetcher,
-      invalidateStaleRepositoryState,
+      handleRepositoryChanged,
       activateConversationTarget,
       loadDecision,
     ],
@@ -1304,6 +1318,14 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
+        const fetchedTarget = normalizeGitHubPrUrl(res.discussion.url);
+        const expectedTarget =
+          conversationTargetRef.current ||
+          normalizeGitHubPrUrl(discussionRef.current?.url);
+        if (fetchedTarget !== expectedTarget) {
+          handleRepositoryChanged();
+          return;
+        }
         const prev = discussionRef.current;
         const next = prev
           ? {
@@ -1325,7 +1347,12 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussionError(extractPrActionErrorMessage(err));
+        const message = extractPrActionErrorMessage(err);
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(message);
+          return;
+        }
+        setDiscussionError(message);
       })
       .finally(() => {
         if (discussionGenRef.current === gen && aliveRef.current) {
@@ -1333,7 +1360,7 @@ export function PrPanelView({
           setLoadingOlder(false);
         }
       });
-  }, [discussionSupported, discussion]);
+  }, [discussionSupported, discussion, handleRepositoryChanged]);
 
   const handleCreateComment = useCallback(
     async (body: string) => {

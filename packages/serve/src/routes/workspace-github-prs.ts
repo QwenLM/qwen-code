@@ -1941,7 +1941,16 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     const key = `${rootKey}\u0000${number}`;
     lastFilesReadScopes.delete(key);
     lastFilesReadScopes.set(key, info);
-    const scopeKey = `${rootKey}\u0000${number}\u0000${repoScope ?? ''}`;
+    const identityKey =
+      identity?.target !== undefined
+        ? `${canonicalGhRepoHost(identity.target.host)}/${identity.target.owner.toLowerCase()}/${identity.target.repo.toLowerCase()}#${identity.target.number}|${identity.prNodeId ?? ''}`
+        : identity?.prNodeId !== undefined
+          ? `node:${identity.prNodeId}`
+          : undefined;
+    const scopeKey =
+      repoScope?.startsWith('unresolved:') === true && identityKey !== undefined
+        ? `${rootKey}\u0000${number}\u0000read:${identityKey}`
+        : `${rootKey}\u0000${number}\u0000${repoScope ?? ''}`;
     filesReadsByScope.delete(scopeKey);
     filesReadsByScope.set(scopeKey, { rootKey, number, info });
     while (lastFilesReadScopes.size > maxCacheEntries) {

@@ -10337,6 +10337,15 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     const expectedPrNodeId =
       request.expectedPrNodeId ??
       this.prViewedNodeIds.expectedPrNodeId(number, repo);
+    if (
+      request.expectedPrNodeId === undefined &&
+      repo === undefined &&
+      this.prViewedNodeIds.hasConflict(number, repo)
+    ) {
+      throw new Error(
+        'Multiple pull request targets were read for this workspace; pass `repo` or `expectedPrNodeId` to choose one.',
+      );
+    }
     return requestWorkspaceGitHubPrFileViewed(
       this.client,
       this.workspaceSelector,

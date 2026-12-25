@@ -4,13 +4,14 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
-import {
-  createWorkspaceRegistry,
-  type WorkspaceRuntime,
-} from '../workspace-registry.js';
+import { createWorkspaceRegistry } from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrRoutesBundle } from './workspace-github-pr-bundle.js';
+import {
+  makeRuntime as makeBaseRuntime,
+  okDecision,
+  passthroughMutate,
+} from './workspace-github-pr-decision.test-helper.js';
 const mocks = vi.hoisted(() => ({
   fetchDecision: vi.fn(),
   fetchReports: vi.fn(),
@@ -49,40 +50,20 @@ vi.mock('../server/pr-watch-gh-hosts.js', async (importOriginal) => {
     isAllowedPrSelectorHost: vi.fn(async () => true),
   };
 });
-const DECISION = {
-  number: 42,
-  url: 'https://github.com/org/repo/pull/42',
-  headSha: 'a'.repeat(40),
-  title: 'Example PR',
-  state: 'open',
-  checks: { state: 'passing', total: 0, failed: 0, pending: 0 },
-  reviewDecision: 'review_required',
-};
-const passthroughMutate = () =>
-  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
-function makeRuntime(workspaceCwd: string, trusted: boolean): WorkspaceRuntime {
-  return {
-    workspaceId: 'primary',
-    workspaceCwd,
-    primary: true,
-    trusted,
-    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
-    bridge: {
-      publishWorkspaceEvent: vi.fn(),
-      listWorkspaceSessions: () => [],
-    } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
+const makeRuntime = (workspaceCwd: string, trusted: boolean) =>
+  makeBaseRuntime(workspaceCwd, { trusted, env: {} });
 describe('workspace GitHub PR bundle report cache runtime isolation', () => {
   let tmpDir: string;
   beforeEach(() => {
     vi.restoreAllMocks();
     mocks.fetchDecision.mockReset();
     mocks.fetchReports.mockReset();
-    mocks.fetchDecision.mockResolvedValue({
-      kind: 'ok',
-      decision: DECISION,
-    });
+    mocks.fetchDecision.mockResolvedValue(
+      okDecision({
+        url: 'https://github.com/org/repo/pull/42',
+        title: 'Example PR',
+      }),
+    );
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-bundle-report-'));
   });
   afterEach(() => {

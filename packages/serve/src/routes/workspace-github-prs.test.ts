@@ -31,7 +31,11 @@ import {
 } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
-import { makeRuntime as makeBaseRuntime } from './workspace-github-pr-decision.test-helper.js';
+import {
+  makeRuntime as makeBaseRuntime,
+  passthroughMutate,
+  samplePullRequest as PR,
+} from './workspace-github-pr-decision.test-helper.js';
 vi.mock(
   '@qwen-code/qwen-code-core/utils/github-prs.js',
   async (importOriginal) => ({
@@ -63,8 +67,6 @@ const readGitHubPullRequestTemplateMock = vi.mocked(
 );
 const fetchPullRequestByReferenceMock = vi.mocked(fetchPullRequestByReference);
 const fetchRemoteWebUrlMock = vi.mocked(fetchRemoteWebUrl);
-const passthroughMutate = () =>
-  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
 const runtime = (
   workspaceId: string,
   workspaceCwd: string,
@@ -90,17 +92,6 @@ function mount(deps: { cacheTtlMs?: number; filesCacheTtlMs?: number } = {}) {
   });
   return app;
 }
-const PR = {
-  number: 42,
-  title: 'Add a thing',
-  url: 'https://github.com/o/r/pull/42',
-  author: 'octocat',
-  headRefName: 'feat/thing',
-  state: 'open' as const,
-  reviewDecision: 'approved' as const,
-  checks: 'passing' as const,
-  updatedAt: 1_800_000_000,
-};
 describe('workspace GitHub PR routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
