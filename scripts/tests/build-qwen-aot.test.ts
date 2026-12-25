@@ -6,6 +6,7 @@
 
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -13,7 +14,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBuildArgs, resolveTarget } from '../build-qwen-aot.ts';
 import {
   collectAssets,
@@ -21,6 +22,7 @@ import {
   isHarnessSource,
   patchOnce,
 } from '../lib/qwen-aot-compile.ts';
+import { packageOf, thirdPartyNotices } from '../lib/qwen-aot-notices.ts';
 
 const harness = path.resolve(__dirname, '../../packages/harness');
 
@@ -49,6 +51,78 @@ describe('build-qwen-aot', () => {
     ['linux', 'x64', false],
   ])('refuses %s-%s with glibc %s', (platform, arch, isGlibc) => {
     expect(() => resolveTarget(platform, arch, isGlibc)).toThrow(/support/);
+  });
+});
+
+describe('qwen-aot-notices', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-aot-notices-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const install = (name: string, license: string, files = {}) => {
+    const target = path.join(dir, 'node_modules', name);
+    mkdirSync(target, { recursive: true });
+    const manifest = JSON.stringify({ name, version: '1.0.0', license });
+    const all = { 'package.json': manifest, 'index.js': '', ...files };
+    for (const [file, contents] of Object.entries(all)) {
+      writeFileSync(path.join(target, file), contents);
+    }
+    return path.join(target, 'index.js');
+  };
+
+  it('finds the package a file belongs to', () => {
+    expect(packageOf('/a/node_modules/b/lib/c.js')).toBe('/a/node_modules/b');
+    expect(packageOf('/a/node_modules/b/node_modules/@c/d/e.js')).toBe(
+      '/a/node_modules/b/node_modules/@c/d',
+    );
+    expect(packageOf('/a/src/b.js')).toBeUndefined();
+  });
+
+  it('collects the license of each package once, and of what is no package', () => {
+    const files = [
+      install('b', 'MIT', { LICENSE: 'license of b', 'NOTICE.txt': 'notice' }),
+      install('a', 'ISC', { 'license.md': 'license of a' }),
+      install('saxes', 'ISC'),
+    ];
+    const text = thirdPartyNotices([...files, ...files, '/x/y.js'], '1.5.0');
+    const title = /^={80}\n(Bun|ripgrep|PDFium|Ink|Web Shell|\S+@1\.0\.0)\b/gm;
+    expect([...text.matchAll(title)].map((match) => match[1])).toEqual([
+      ...['Bun', 'ripgrep', 'PDFium', 'Ink'],
+      ...['a@1.0.0', 'b@1.0.0', 'saxes@1.0.0', 'Web Shell'],
+    ]);
+    expect(text).toContain('license of b\n\nnotice');
+    expect(text).toContain('Copyright (c) Louis-Dominique Dubeau');
+  });
+
+  it('fails for a package without a license file that is not known', () => {
+    expect(() => thirdPartyNotices([install('c', 'MIT')], '1.5.0')).toThrow(
+      'c@1.0.0 (MIT) has no license file',
+    );
+    // Known, but under another license.
+    expect(() => thirdPartyNotices([install('saxes', 'MIT')], '1.5.0')).toThrow(
+      'saxes@1.0.0 (MIT) has no license file',
+    );
+  });
+
+  it('adds the LGPL to libvips, which only names it', () => {
+    const file = install('@img/sharp-libvips-linux-x64', 'LGPL-3.0-or-later', {
+      'README.md': 'linked libraries',
+    });
+    const text = thirdPartyNotices([file], '1.5.0');
+    expect(text).toContain('linked libraries');
+    expect(text).toContain('GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3');
+  });
+
+  it('has the license of the pinned Bun', () => {
+    const script = readFileSync(
+      path.join(__dirname, '../build-qwen-aot.ts'),
+      'utf8',
+    );
+    const [, version] = /BUN_VERSION = '([^']+)'/.exec(script)!;
+    expect(thirdPartyNotices([], version!)).toContain('JavaScriptCore');
   });
 });
 

@@ -1,0 +1,260 @@
+#!/usr/bin/env sh
+# Install a beta of the new Qwen Code CLI, a single executable, into a
+# directory of its own: DIR/current is the installed version and DIR/previous
+# the one before it. Does not touch PATH, shell profiles or an existing `qwen`.
+#
+# Usage:
+#   install-qwen-next.sh --tag qwen-next-v1.0.0-beta.1 [--dir DIR]
+#   install-qwen-next.sh --archive FILE --sha256 HEX [--dir DIR]
+#   install-qwen-next.sh --rollback [--dir DIR]
+
+set -eu
+
+REPO="QwenLM/qwen-code"
+
+fail() {
+    printf 'error: %s\n' "$1" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'EOF'
+Install a beta of the new Qwen Code CLI into a separate directory, without
+modifying PATH, shell profiles or an existing `qwen`.
+
+Options:
+  --tag TAG        Release to download, e.g. qwen-next-v1.0.0-beta.1. It is
+                   checked against the SHA256SUMS of the release.
+  --archive FILE   Install a local archive instead. Needs --sha256.
+  --sha256 HEX     SHA-256 of the archive.
+  --dir DIR        Install directory. Defaults to ~/.qwen-next.
+  --rollback       Swap the installed version with the previous one.
+  -h, --help       Show this help.
+
+Platforms: macOS arm64; Linux x64 and arm64 with glibc.
+Stop a running `qwen daemon` or `qwen serve` before you upgrade or roll back.
+EOF
+}
+
+tag=""
+archive=""
+sha256=""
+dir=""
+rollback=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --tag | --archive | --sha256 | --dir)
+            [ $# -ge 2 ] && [ -n "$2" ] || fail "$1 requires a value"
+            case "$1" in
+                --tag) tag="$2" ;;
+                --archive) archive="$2" ;;
+                --sha256) sha256="$2" ;;
+                --dir) dir="$2" ;;
+            esac
+            shift 2
+            ;;
+        --rollback)
+            rollback=1
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            usage >&2
+            fail "unknown argument: $1"
+            ;;
+    esac
+done
+
+# Newlines count as text: grep alone would accept any one matching line.
+matches() { printf '%s' "$1" | tr '\n' ' ' | LC_ALL=C grep -qE -- "$2"; }
+VERSION_SHAPE='1\.0\.0-beta\.(0|[1-9][0-9]*)'
+
+expected_version=""
+if [ "${rollback}" -eq 1 ]; then
+    [ -z "${tag}${archive}${sha256}" ] ||
+        fail "--rollback can only be combined with --dir"
+elif [ -n "${tag}" ]; then
+    [ -z "${archive}${sha256}" ] ||
+        fail "--tag cannot be combined with --archive or --sha256"
+    matches "${tag}" "^qwen-next-v${VERSION_SHAPE}\$" ||
+        fail "--tag must look like qwen-next-v1.0.0-beta.1"
+    expected_version="${tag#qwen-next-v}"
+elif [ -n "${archive}" ]; then
+    [ -n "${sha256}" ] || fail "--archive requires --sha256"
+    matches "${sha256}" '^[0-9a-fA-F]{64}$' ||
+        fail "--sha256 must be a 64-character hex digest"
+    [ -f "${archive}" ] || fail "--archive file not found: ${archive}"
+else
+    usage >&2
+    fail "pass --tag, --archive or --rollback"
+fi
+
+if [ -z "${dir}" ]; then
+    dir="${HOME:?HOME is not set; pass --dir}/.qwen-next"
+fi
+
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="darwin-arm64" ;;
+    "Linux x86_64" | "Linux amd64") target="linux-x64" ;;
+    "Linux aarch64" | "Linux arm64") target="linux-arm64" ;;
+    *) fail "unsupported platform: $(uname -s) $(uname -m) (supported: macOS arm64, Linux x64 and arm64)" ;;
+esac
+if [ "$(uname -s)" = "Linux" ] &&
+    ! getconf GNU_LIBC_VERSION 2>/dev/null | grep -q '^glibc' &&
+    ! ldd --version 2>&1 | grep -qiE 'glibc|gnu libc'; then
+    fail "glibc is required; musl is not supported"
+fi
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        fail "neither sha256sum nor shasum is available"
+    fi
+}
+
+fetch() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --max-time 1800 "$1" -o "$2"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q "$1" -O "$2"
+    else
+        fail "neither curl nor wget is available"
+    fi
+}
+
+# Sets `version` to what the executable reports. It unpacks its native files to
+# TMPDIR, so it gets one that is removed afterwards.
+check_version() {
+    rm -rf "${work}/home"
+    mkdir "${work}/home"
+    limit=""
+    if command -v timeout >/dev/null 2>&1; then limit="timeout 60"; fi
+    # shellcheck disable=SC2086 # empty or two words
+    version=$(${limit} env -i HOME="${work}/home" TMPDIR="${work}/home" \
+        PATH=/usr/bin:/bin "$1" --version 2>"${work}/version.err") || {
+        printf 'error: %s --version failed\n' "$1" >&2
+        cat "${work}/version.err" >&2
+        return 1
+    }
+    if [ -n "$2" ] && [ "${version}" != "$2" ]; then
+        printf 'error: %s --version printed "%s", expected "%s"\n' "$1" "${version}" "$2" >&2
+        return 1
+    fi
+    matches "${version}" "^${VERSION_SHAPE}\$" || {
+        printf 'error: %s --version printed "%s"\n' "$1" "${version}" >&2
+        return 1
+    }
+}
+
+work=$(mktemp -d)
+stage=""
+lock=""
+keep_stage=0
+cleanup() {
+    status=$?
+    trap - EXIT
+    rm -rf "${work}"
+    if [ -n "${stage}" ] && [ "${keep_stage}" -eq 0 ]; then rm -rf "${stage}"; fi
+    if [ -n "${lock}" ]; then rmdir "${lock}"; fi
+    exit "${status}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [ "${rollback}" -eq 0 ]; then
+    if [ -n "${tag}" ]; then
+        name="qwen-${target}.tar.gz"
+        url="https://github.com/${REPO}/releases/download/${tag}"
+        archive="${work}/${name}"
+        printf 'downloading %s/%s\n' "${url}" "${name}"
+        fetch "${url}/SHA256SUMS" "${work}/SHA256SUMS" ||
+            fail "download failed: ${url}/SHA256SUMS"
+        sha256=$(awk -v n="${name}" '$2 == n || $2 == "*" n { print $1 }' "${work}/SHA256SUMS")
+        matches "${sha256}" '^[0-9a-fA-F]{64}$' ||
+            fail "SHA256SUMS of ${tag} does not list ${name} exactly once"
+        fetch "${url}/${name}" "${archive}" ||
+            fail "download failed: ${url}/${name}"
+    fi
+    actual=$(sha256_of "${archive}")
+    wanted=$(printf '%s' "${sha256}" | tr 'A-F' 'a-f')
+    [ "${actual}" = "${wanted}" ] ||
+        fail "SHA256 mismatch for ${archive}: expected ${wanted}, got ${actual:-none}"
+
+    tar -tzf "${archive}" >"${work}/entries" || fail "cannot read ${archive}"
+    [ "$(LC_ALL=C sort "${work}/entries" | tr '\n' ' ')" = "LICENSE THIRD_PARTY_NOTICES.txt qwen " ] ||
+        fail "unexpected contents in ${archive}"
+    tar -tvzf "${archive}" | awk 'substr($0, 1, 1) != "-" { exit 1 }' ||
+        fail "${archive} contains something other than regular files"
+fi
+
+mkdir -p "${dir}"
+dir=$(cd "${dir}" && pwd)
+mkdir "${dir}/.lock" 2>/dev/null ||
+    fail "another installation is running in ${dir}; if none is, remove ${dir}/.lock"
+lock="${dir}/.lock"
+for slot in current previous; do
+    if [ -e "${dir}/${slot}" ] || [ -L "${dir}/${slot}" ]; then
+        [ ! -L "${dir}/${slot}" ] && [ -f "${dir}/${slot}/qwen" ] ||
+            fail "${dir}/${slot} was not created by this script; choose another --dir"
+    fi
+done
+stage=$(mktemp -d "${dir}/.stage.XXXXXX")
+incoming="${stage}/incoming"
+
+if [ "${rollback}" -eq 1 ]; then
+    [ -d "${dir}/previous" ] || fail "there is no previous version in ${dir}"
+    incoming="${stage}/previous"
+    check_version "${dir}/previous/qwen" "" ||
+        fail "the previous version does not run; nothing was changed"
+else
+    mkdir "${incoming}"
+    tar -xzf "${archive}" -C "${incoming}" || fail "cannot extract ${archive}"
+    check_version "${incoming}/qwen" "${expected_version}" ||
+        fail "the new version does not run; nothing was changed"
+fi
+expected_version="${version}"
+
+# The installed version moves to `previous` before the new one takes its place,
+# so after a crash in between, --rollback brings it back.
+trap '' INT TERM
+restore() {
+    keep_stage=1
+    if [ -n "${activated}" ]; then
+        mv "${dir}/current" "${incoming}" || fail "$1; could not undo it, see ${dir}"
+    fi
+    if [ -n "${had_current}" ]; then
+        mv "${dir}/previous" "${dir}/current" || fail "$1; could not undo it, see ${dir}"
+    fi
+    if [ -d "${stage}/previous" ]; then
+        mv "${stage}/previous" "${dir}/previous" || fail "$1; could not undo it, see ${stage}"
+    fi
+    keep_stage=0
+    fail "$1; everything was put back"
+}
+
+had_current=""
+activated=""
+if [ -d "${dir}/previous" ]; then
+    mv "${dir}/previous" "${stage}/previous" || fail "cannot move ${dir}/previous"
+fi
+if [ -d "${dir}/current" ]; then
+    mv "${dir}/current" "${dir}/previous" || restore "cannot move ${dir}/current"
+    had_current=1
+fi
+mv "${incoming}" "${dir}/current" || restore "cannot activate ${expected_version}"
+activated=1
+check_version "${dir}/current/qwen" "${expected_version}" ||
+    restore "${expected_version} does not run from ${dir}/current"
+
+printf 'installed %s; run: %s\n' "${expected_version}" "${dir}/current/qwen"
+if [ -d "${dir}/previous" ]; then
+    printf 'the version before it is in %s; --rollback brings it back\n' "${dir}/previous"
+fi

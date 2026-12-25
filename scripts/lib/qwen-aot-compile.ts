@@ -5,7 +5,8 @@
  */
 
 // Compiles packages/qwen into one executable. scripts/build-qwen-aot.ts runs
-// this file with the pinned Bun: `bun qwen-aot-compile.ts <version> <outfile>`.
+// this file with the pinned Bun:
+// `bun qwen-aot-compile.ts <version> <outfile> [<notices>]`.
 
 import { createHash } from 'node:crypto';
 import {
@@ -14,10 +15,12 @@ import {
   readFileSync,
   realpathSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { thirdPartyNotices } from './qwen-aot-notices.ts';
 
 interface LoadArgs {
   path: string;
@@ -403,13 +406,20 @@ function createPlugin(replacements: Map<string, string>, loaded: Set<string>) {
         ),
         namespace: 'wasm-binary',
       }));
-      build.onLoad({ filter: /.*/, namespace: 'wasm-binary' }, (args) => ({
-        contents: `export default new Uint8Array(Buffer.from("${readFileSync(
-          args.path,
-          'base64',
-        )}", "base64"));`,
-        loader: 'js',
-      }));
+      build.onLoad({ filter: /.*/, namespace: 'wasm-binary' }, (args) => {
+        loaded.add(args.path);
+        return {
+          contents: `export default new Uint8Array(Buffer.from("${readFileSync(
+            args.path,
+            'base64',
+          )}", "base64"));`,
+          loader: 'js',
+        };
+      });
+      build.onLoad({ filter: /[\\/]node_modules[\\/]/ }, (args) => {
+        loaded.add(args.path);
+        return undefined;
+      });
       const patchable = /[\\/]packages[\\/](harness|core[\\/]src)[\\/]/;
       build.onLoad({ filter: patchable }, (args) => {
         if (isHarnessSource(args.path)) {
@@ -427,7 +437,11 @@ function createPlugin(replacements: Map<string, string>, loaded: Set<string>) {
   };
 }
 
-async function compile(version: string, outfile: string): Promise<void> {
+async function compile(
+  version: string,
+  outfile: string,
+  notices?: string,
+): Promise<void> {
   const natives = collectNatives(`${process.platform}-${process.arch}`);
   const assets = collectAssets();
   const replacements = createReplacements(version, natives, assets);
@@ -487,9 +501,16 @@ async function compile(version: string, outfile: string): Promise<void> {
   if (unused.length > 0) {
     throw new Error(`Replaced but not in the executable: ${unused.join(', ')}`);
   }
+  if (notices) {
+    const embedded = [...natives.values()].map(({ source }) => source);
+    writeFileSync(
+      notices,
+      thirdPartyNotices([...loaded, ...embedded], process.versions['bun']!),
+    );
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [version, outfile] = process.argv.slice(2);
-  await compile(version!, outfile!);
+  const [version, outfile, notices] = process.argv.slice(2);
+  await compile(version!, outfile!, notices);
 }

@@ -2,7 +2,7 @@
 
 [English](2026-12-25-qwen-next-beta.md) | [简体中文](2026-12-25-qwen-next-beta.zh-CN.md)
 
-Status: parts 1 and 2 of 3 are implemented. Part 3 is a proposal; its pull request updates this document.
+Status: implemented. The first run of the release workflow on all three platforms, and the first notarization, are still to come.
 
 ## Problem
 
@@ -150,18 +150,63 @@ It is not supported in the executable. `--managed` already refuses Bun. The exec
 
 The terminal of Web Shell loads the native addon of node-pty itself, in the version of `packages/core`, whose files are laid out differently from the older one the kernel depends on. The executable embeds that one. The build points the daemon at the unpacked addon and ripgrep in two modules of `packages/core`, in the same way it changes the kernel. Otherwise the terminal does not open, and Web Shell asks the user to install ripgrep.
 
+## Part 3: design
+
+The steps for a maintainer are in [the release guide](../developers/development/qwen-next-release.md), those for a user in [the installation guide](../users/qwen-next-beta.md).
+
+### Workflow
+
+`release-qwen-next.yml` only starts by hand, on `main` of this repository. It takes a version, `1.0.0-beta.N`, and is a dry run unless told otherwise. It is a workflow of its own rather than a mode of the 0.x ones, so those cannot change.
+
+1. **Check the version.** Outside a dry run, neither the tag nor a release may exist. A lookup that fails counts as an error, not as "does not exist".
+2. **Build on three machines**, the runners of the 0.x AOT preview: compile, sign on macOS, run the e2e suite with the executable, package, and install the package with the install script in an empty `HOME`, without Node or Bun on `PATH`. Signing comes before the tests, so the tests run the file that is released.
+3. **Create a draft prerelease**, only when all three succeeded. The job expects exactly the three archives, writes `SHA256SUMS`, and pins the release to the commit that was built. It checks for an existing release again, because drafts are only visible to a token that may write, and GitHub accepts a second draft for one tag.
+
+Only the last job may write to the repository. Only the notarization step sees the signing keys. A dry run reaches neither. A person publishes the draft.
+
+An archive is `qwen-<platform>-<arch>.tar.gz` with `qwen`, `LICENSE` and `THIRD_PARTY_NOTICES.txt`.
+
+### Signing on macOS
+
+`sign-bun-aot-macos.sh` gets `--executable`, which signs one file in place; `--archive` works as before. Both use the same entitlements, Hardened Runtime and notarization.
+
+The native modules, libvips, ripgrep and the terminal helper are data inside the executable, so `codesign` does not sign them. They keep the ad hoc signature their packages come with, which is what arm64 needs to run them, and `disable-library-validation` lets the process load libraries that another team signed. The e2e suite passes with an executable signed this way. A notarization ticket cannot be attached to a bare executable; macOS looks it up online.
+
+### Third-party notices
+
+The compiler records every npm package it reads a module from, and the notices are made from that list and the embedded native packages, so they follow the contents of the executable. Bun, ripgrep, PDFium, Ink and the notices of Web Shell are added.
+
+About a dozen packages are published without a license file. Their text is in `scripts/lib/qwen-aot-notices.ts`, next to the license their `package.json` declares. A package that is not listed, or whose declared license changes, fails the build. libvips is under the LGPL and only names it, so the text is added.
+
+`@tencent-connect/qqbot-connector`, which comes in with the QQ channel, declares `UNLICENSED`. The notices say so. Channels do not work in the executable; whether the package may be distributed in it has to be settled before the first beta is published.
+
+### Install script
+
+`install-qwen-next.sh` installs to `~/.qwen-next`, with the installed version in `current` and the one before in `previous`. It does not change `PATH`, shell profiles or an existing `qwen`.
+
+- A checksum is required, from the `SHA256SUMS` of the release or with `--sha256`. The archive may only contain the three files.
+- The new version is started once before the switch and once after it. If the second start fails, both directories are put back.
+- The old version moves to `previous` before the new one takes its place. If the script is killed in between, `--rollback` brings it back.
+- `--rollback` swaps the two, so it can be undone.
+
+There is no automatic update in the beta: the updater of the 0.x AOT preview only knows its own tags, and the one of the kernel has no release address.
+
+### Effect on other workflows
+
+A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the workflows that listen to releases, and each of them skips it. A test pins the list of listeners. Most of them share one concurrency group per workflow, where a new run cancels one that is waiting, so the release guide asks to publish only when none is running or waiting.
+
 ## Known limits
 
 - The first start of a version writes the native modules to the temporary directory. If that directory does not allow execution, images, the clipboard and the embedded ripgrep do not work.
 - On a Linux X11 desktop, `/copy` needs `xsel` to be installed. On Node, a copy that comes with a dependency is used; it is not embedded.
 - `fn.toString()` returns `[native code]`, because function sources are left out to save space.
 - The executable contains the absolute paths of the machine that built it. Released files must come from CI.
-- It does not update itself, because no release address is configured. Part 3 decides on this.
+- It does not update itself. Users run the install script again.
+- A daemon that runs during an upgrade or a rollback starts its next sessions with the other version. It should be stopped first.
 - The first start of `qwen serve` in a version writes about 1,300 files, which takes a second or two, and longer on a slow or busy disk. A running daemon does not repair them; its next start does.
 - The Web Shell files of earlier versions, about 56 MB each, stay in `~/.qwen/cache`, because an older daemon may still use them. They can be deleted when none runs.
 - Managed mode, channels and restricted Inbox threads are not supported.
 - The skills list of Web Shell shows no built-in skills. On Node it shows those of the 0.x CLI, which the sessions of this CLI do not have.
-- Until part 3, the macOS executable only has the ad hoc signature Bun gives it, and third-party notices are not shipped with it.
 
 ## Left to upstream
 
@@ -181,3 +226,9 @@ For part 2, under the same conditions:
 - `qwen daemon` starts, shows, logs, restarts and stops the daemon. No process is left, and no command line names a path in `/$bunfs/`.
 - Two `qwen serve` that start at once share the unpacked files, and a deleted file is back after the next start.
 - What is not supported says so.
+
+For part 3:
+
+- On darwin-arm64: compile, sign ad hoc, package, install, start, upgrade and roll back.
+- After the merge, a dry run of the workflow succeeds on all three platforms. It is the first build on linux-x64.
+- Before the first beta is published, the draft is checked as the release guide says, including the notarization.
