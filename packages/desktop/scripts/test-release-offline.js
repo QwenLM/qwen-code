@@ -1014,6 +1014,49 @@ export function testOfflineRuntimePreparation(fixture) {
   } finally {
     fs.renameSync(renamed, stagedTarballs[0]);
   }
+  // A tarball that disappears during the build window: the list is checked
+  // again where it is used, so the run still names the entry. npm's raw
+  // ENOENT would say which file it missed — not that a
+  // QWEN_DESKTOP_PTY_TARBALLS entry went missing between gate and install.
+  // (The npm stub removes the tarball when the first build call runs; later
+  // build calls run the same hook, so the removal tolerates its own work.)
+  {
+    const vanishedTarball = stagedTarballs[1];
+    const tarballBytes = fs.readFileSync(vanishedTarball);
+    const removesStagedTarball = path.join(
+      directory,
+      'removes-staged-tarball.mjs',
+    );
+    fs.writeFileSync(
+      removesStagedTarball,
+      `import fs from 'node:fs';\nfs.rmSync(${JSON.stringify(vanishedTarball)}, { force: true });\n`,
+    );
+    try {
+      const vanishedEnv = {
+        ...offlineBase,
+        QWEN_DESKTOP_PTY_TARBALLS: stagedTarballs.join(path.delimiter),
+        QWEN_TEST_NPM_HOOK: removesStagedTarball,
+      };
+      delete vanishedEnv.QWEN_DESKTOP_SKIP_BUILD;
+      const offlineVanished = spawnSync(process.execPath, [testScript], {
+        encoding: 'utf8',
+        env: vanishedEnv,
+      });
+      assert.equal(offlineVanished.status, 1, offlineVanished.stderr);
+      assert.match(
+        offlineVanished.stderr,
+        /QWEN_DESKTOP_PTY_TARBALLS\[1\] points at a missing file/,
+      );
+      assert.doesNotMatch(
+        offlineVanished.stderr,
+        /Could not read/,
+        'a tarball vanished after the gate must be named by the re-check, not by npm',
+      );
+      assertNoStagingLeft('a vanished tarball must not leave staging behind');
+    } finally {
+      fs.writeFileSync(vanishedTarball, tarballBytes);
+    }
+  }
 
   // A temp directory that cannot hold the install directory must surface its
   // own error: the cleanup must not mask it behind a TypeError about a

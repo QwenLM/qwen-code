@@ -90,13 +90,16 @@ const NODE_PTY_PREBUILD_PACKAGE = new Map([
   ['win32-x64', '@lydell/node-pty-win32-x64'],
 ]);
 
-// The offline gate's second half: validate the PTY tarball list before the
-// build stage runs (the cache-dir requirement is checked at the top of the
-// file). Same checks and messages the staging used to run after npm — a
-// sandboxed build must not pay for a build the gate is about to refuse. The
-// missing-pin degrade is left to stageNodePty: without a full pin pair there
-// is nothing to validate a list against.
-if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
+// The offline PTY-tarball gate (the cache-dir requirement is checked at the
+// top of the file). Runs before the build stage — a sandboxed build must not
+// pay for a build the gate is about to refuse — and again in stageNodePty
+// right before npm install: the build takes minutes, and the tarballs live
+// on a disk that can change underneath it, so a vanished entry is still
+// named by its index instead of failing inside npm with a raw ENOENT. Same
+// checks and messages the staging used to run after npm. The missing-pin
+// degrade is left to stageNodePty: without a full pin pair there is nothing
+// to validate a list against.
+function assertOfflinePtyTarballs(target) {
   const gatePrebuild = NODE_PTY_PREBUILD_PACKAGE.get(target);
   const gateNames = ['@lydell/node-pty', gatePrebuild];
   const gateSpecs = nodePtyPackageSpecs(gateNames);
@@ -192,6 +195,10 @@ if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
       }
     }
   }
+}
+
+if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
+  assertOfflinePtyTarballs(target);
   // The offline gate's third half: the running Node must match .nvmrc, and
   // the named cache must actually serve it — checksum list, archive, and an
   // archive that matches its listed checksum — before the build stage pays
@@ -715,14 +722,18 @@ function stageNodePty(desktopTarget) {
   // manifest points QWEN_DESKTOP_PTY_TARBALLS at the exact versions the
   // lockfile pins) and installed as local files — same flags, no network
   // access. path.delimiter keeps the variable portable across platforms.
-  // The list is validated at the top of the script, before the build stage;
-  // this function only stages what that gate has accepted.
+  // The list is validated before the build stage and — because the build
+  // takes minutes — once more here, right before the install: this function
+  // stages only what that re-check still accepts.
   const offlineTarballs =
     process.env.QWEN_DESKTOP_OFFLINE === '1'
       ? (process.env.QWEN_DESKTOP_PTY_TARBALLS ?? '')
           .split(path.delimiter)
           .filter(Boolean)
       : null;
+  if (offlineTarballs) {
+    assertOfflinePtyTarballs(desktopTarget);
+  }
   try {
     // created after the offline preconditions at the top of the script: a
     // bad QWEN_DESKTOP_PTY_TARBALLS must not leave an empty throwaway
