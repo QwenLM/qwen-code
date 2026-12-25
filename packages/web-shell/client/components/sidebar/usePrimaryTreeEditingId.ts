@@ -66,9 +66,19 @@ export function usePrimaryTreeEditingId(options: {
       editingSession.workspaceCwd !== primaryWorkspaceCwd)
       ? undefined
       : editingSession?.sessionId;
+  const editingSessionIdForSections =
+    pinnedSectionHostsEditing || editingRecent
+      ? undefined
+      : editingSession?.sessionId;
+  const editingSessionWorkspaceCwdForSections =
+    pinnedSectionHostsEditing || editingRecent
+      ? undefined
+      : editingSession?.workspaceCwd;
   return {
     pinnedSectionVisible,
     pinnedSectionHostsEditing,
     editingSessionIdForPrimaryTree,
+    editingSessionIdForSections,
+    editingSessionWorkspaceCwdForSections,
   };
 }

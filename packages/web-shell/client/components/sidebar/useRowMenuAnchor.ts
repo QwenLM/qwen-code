@@ -7,30 +7,45 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { SessionTreeRenderOptions } from './sessionTree';
 
+type RowMenuAnchorOwner = 'row-menu' | 'action-sheet';
+
+interface FollowUpTarget {
+  session: { sessionId: string };
+}
+
+interface RowMenuAnchorEntry {
+  id: number;
+  sessionId: string;
+  owner: RowMenuAnchorOwner;
+  release: () => void;
+}
+
 export function useRowMenuAnchor(
   groupMenuOpeningRef: { current: boolean },
-  groupMenu: unknown,
-  detailsDialogTarget: unknown,
-  actionSheetTarget: unknown,
+  groupMenuOpeningSessionRef: { current: string | null },
+  groupMenu: FollowUpTarget | null,
+  detailsDialogTarget: FollowUpTarget | null,
+  actionSheetTarget: FollowUpTarget | null,
 ) {
   const stateRef = useRef({
     groupMenuOpeningRef,
+    groupMenuOpeningSessionRef,
     groupMenu,
     detailsDialogTarget,
     actionSheetTarget,
   });
   stateRef.current = {
     groupMenuOpeningRef,
+    groupMenuOpeningSessionRef,
     groupMenu,
     detailsDialogTarget,
     actionSheetTarget,
   };
-  const anchorRef = useRef<{ sessionId: string; release: () => void } | null>(
-    null,
-  );
-  const groupMenuWasOpenRef = useRef(false);
-  const dialogWasOpenRef = useRef(false);
-  const actionSheetWasOpenRef = useRef(false);
+  const anchorRef = useRef<RowMenuAnchorEntry | null>(null);
+  const nextIdRef = useRef(0);
+  const groupMenuAnchorRef = useRef<number | null>(null);
+  const dialogAnchorRef = useRef<number | null>(null);
+  const actionSheetAnchorRef = useRef<number | null>(null);
 
   const releaseCurrent = useCallback(() => {
     const anchor = anchorRef.current;
@@ -38,23 +53,33 @@ export function useRowMenuAnchor(
     anchor?.release();
   }, []);
 
+  const releaseIfCurrent = useCallback(
+    (id: number | null) => {
+      if (id !== null && anchorRef.current?.id === id) releaseCurrent();
+    },
+    [releaseCurrent],
+  );
+
   useEffect(() => {
     if (groupMenu) {
-      groupMenuWasOpenRef.current = true;
-    } else if (groupMenuWasOpenRef.current) {
-      groupMenuWasOpenRef.current = false;
-      releaseCurrent();
+      groupMenuAnchorRef.current = anchorRef.current?.id ?? null;
+    } else if (groupMenuAnchorRef.current !== null) {
+      const id = groupMenuAnchorRef.current;
+      groupMenuAnchorRef.current = null;
+      releaseIfCurrent(id);
     }
     if (detailsDialogTarget) {
-      dialogWasOpenRef.current = true;
-    } else if (dialogWasOpenRef.current) {
-      dialogWasOpenRef.current = false;
-      releaseCurrent();
+      dialogAnchorRef.current = anchorRef.current?.id ?? null;
+    } else if (dialogAnchorRef.current !== null) {
+      const id = dialogAnchorRef.current;
+      dialogAnchorRef.current = null;
+      releaseIfCurrent(id);
     }
     if (actionSheetTarget) {
-      actionSheetWasOpenRef.current = true;
-    } else if (actionSheetWasOpenRef.current) {
-      actionSheetWasOpenRef.current = false;
+      actionSheetAnchorRef.current = anchorRef.current?.id ?? null;
+    } else if (actionSheetAnchorRef.current !== null) {
+      const id = actionSheetAnchorRef.current;
+      actionSheetAnchorRef.current = null;
       window.setTimeout(() => {
         const current = stateRef.current;
         if (
@@ -62,48 +87,74 @@ export function useRowMenuAnchor(
           !current.detailsDialogTarget &&
           !current.groupMenu
         ) {
-          releaseCurrent();
+          releaseIfCurrent(id);
         }
       }, 0);
     }
-  }, [actionSheetTarget, detailsDialogTarget, groupMenu, releaseCurrent]);
+  }, [actionSheetTarget, detailsDialogTarget, groupMenu, releaseIfCurrent]);
 
   return useMemo(
     () => ({
-      open(sessionId: string, tree?: SessionTreeRenderOptions) {
+      open(
+        sessionId: string,
+        tree: SessionTreeRenderOptions | undefined,
+        owner: RowMenuAnchorOwner,
+      ) {
         releaseCurrent();
         const onRowMenuOpenChange = tree?.onRowMenuOpenChange;
         if (!onRowMenuOpenChange) return;
-        onRowMenuOpenChange(true);
+        const id = nextIdRef.current + 1;
+        nextIdRef.current = id;
         anchorRef.current = {
+          id,
           sessionId,
+          owner,
           release: () => onRowMenuOpenChange(false),
         };
+        onRowMenuOpenChange(true);
       },
-      close(sessionId: string, tree?: SessionTreeRenderOptions) {
-        const current = stateRef.current;
+      close(sessionId: string) {
+        const anchor = anchorRef.current;
         if (
-          current.groupMenuOpeningRef.current ||
-          current.groupMenu !== null ||
-          current.detailsDialogTarget !== null
+          !anchor ||
+          anchor.owner !== 'row-menu' ||
+          anchor.sessionId !== sessionId
         ) {
           return;
         }
-        if (anchorRef.current?.sessionId === sessionId) {
-          anchorRef.current = null;
+        const current = stateRef.current;
+        if (
+          current.groupMenuOpeningSessionRef.current === sessionId ||
+          current.groupMenu?.session.sessionId === sessionId ||
+          current.detailsDialogTarget?.session.sessionId === sessionId
+        ) {
+          return;
         }
-        tree?.onRowMenuOpenChange?.(false);
+        anchorRef.current = null;
+        anchor.release();
       },
-      unmount(sessionId: string, tree?: SessionTreeRenderOptions) {
-        if (anchorRef.current?.sessionId === sessionId) {
-          anchorRef.current = null;
+      unmount(sessionId: string) {
+        const anchor = anchorRef.current;
+        if (
+          !anchor ||
+          anchor.owner !== 'row-menu' ||
+          anchor.sessionId !== sessionId
+        ) {
+          return;
         }
-        tree?.onRowMenuOpenChange?.(false);
+        anchorRef.current = null;
+        anchor.release();
       },
-      release(sessionId: string) {
-        if (anchorRef.current?.sessionId === sessionId) releaseCurrent();
+      capture(sessionId: string): number | null {
+        const anchor = anchorRef.current;
+        return anchor?.owner === 'row-menu' && anchor.sessionId === sessionId
+          ? anchor.id
+          : null;
+      },
+      releaseToken(token: number | null) {
+        releaseIfCurrent(token);
       },
     }),
-    [releaseCurrent],
+    [releaseCurrent, releaseIfCurrent],
   );
 }
