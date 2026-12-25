@@ -60,10 +60,12 @@ conformance.childToDaemonRequest(
     );
     // The bridge answers a drain for any other prompt with an empty queue.
     expect([promptId, undefined]).toContain(params['promptId']);
-    // After the tool ran, the model reads what was queued meanwhile.
-    expect(JSON.stringify(model.requests(marker)[1]?.messages)).toContain(
-      queued,
-    );
+    // After the tool ran, and not before, the model reads what was queued.
+    const [before, after] = model
+      .requests(marker)
+      .map(({ messages }) => JSON.stringify(messages));
+    expect(before).not.toContain(queued);
+    expect(after).toContain(queued);
   },
 );
 
