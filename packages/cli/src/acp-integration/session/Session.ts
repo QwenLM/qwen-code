@@ -354,21 +354,7 @@ import {
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
-import { SwarmActivation } from '@qwen-code/qwen-code-core/tools/swarm-activation.js';
-import type {
-  SwarmApprovalRequestEvent,
-  SwarmCoordinatorWakeEvent,
-} from '@qwen-code/qwen-code-core/agents/swarm/types.js';
-import type { SwarmManager } from '@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js';
-import {
-  bindSwarmManagerToSession,
-  buildSwarmWakeNotification,
-  coalescePendingSwarmWake,
-  emitSwarmUpdatedExtNotification,
-  mergeSwarmWakeEvents,
-  routeSwarmApprovalRequest,
-  type SwarmWakeNotificationMeta,
-} from './swarm-session-bridge.js';
+import { SwarmSessionController } from './swarm-session-bridge.js';
 import * as tt from './session-turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
@@ -1521,7 +1507,7 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;
   peer?: { sessionId: string; delivery: PeerQueuedDelivery };
-  swarmWake?: SwarmWakeNotificationMeta;
+  swarmWake?: import('./swarm-session-bridge.js').SwarmWakeNotificationMeta;
 }
 
 /**
@@ -2318,14 +2304,7 @@ export class Session implements SessionContext {
   #monitorStatusChangeCallback: (() => void) | undefined;
   readonly #noticeGate = new InterimNoticeGate();
   private readonly workflowApprovalAbortController = new AbortController();
-  private swarmApprovalAbortController = new AbortController();
-  private swarmManagerChangeListener?: (manager: SwarmManager | null) => void;
-  private unbindSwarmManagerEvents?: () => void;
-  private boundSwarmManager: SwarmManager | null = null;
-  private readonly inflightSwarmWakes = new Map<
-    string,
-    SwarmCoordinatorWakeEvent
-  >();
+  private readonly swarmController: SwarmSessionController;
   private activeTodoPlanRevision?: {
     planId: string;
     sourceCallId: string;
@@ -2594,11 +2573,19 @@ export class Session implements SessionContext {
       .setApprovalRequestCallback((entry, approval, rawArgs, signal) =>
         this.#requestWorkflowApproval(entry, approval, rawArgs, signal),
       );
-    this.#bindSwarmManager(this.config.getSwarmManager?.() ?? null);
-    this.swarmManagerChangeListener = (manager) => {
-      this.#bindSwarmManager(manager);
-    };
-    this.config.onSwarmManagerChange?.(this.swarmManagerChangeListener);
+    this.swarmController = new SwarmSessionController(this, {
+      client: this.client,
+      toolCallEmitter: this.toolCallEmitter,
+      isDisposed: () => this.disposed || this.closing,
+      getQueue: () => this.notificationQueue,
+      enqueueLocal: (item) => this.#enqueueBackgroundNotification(item),
+      kickDrain: () => {
+        this.#activeWorkChanged();
+        void this.#drainNotificationQueue();
+      },
+      requestPermission: (p, s, a) => this.#requestPermissionQueued(p, s, a),
+      finishApproval: (t, ok) => this.#finishWorkflowApprovalToolCall(t, ok),
+    });
   }
 
   #bindGoalRuntime(): void {
@@ -3380,144 +3367,8 @@ export class Session implements SessionContext {
     }
   }
 
-  /**
-   * Auto-reattaches a persisted Swarm on ACP `/resume` / `loadSession` when
-   * `experimental.swarm` is enabled, refreshing live `LlmChat` tool
-   * declarations without restarting the session.
-   */
-  async maybeReactivateSwarmOnResume(): Promise<boolean> {
-    if (this.disposed || this.closing) return false;
-    if (!this.config.isSwarmEnabled?.()) return false;
-    try {
-      const result = await SwarmActivation.maybeReactivateOnResume(
-        this.config,
-        this.config.getSessionId(),
-      );
-      if (result.activated) {
-        this.#bindSwarmManager(
-          result.manager ?? this.config.getSwarmManager?.() ?? null,
-        );
-        await this.config.getLlmClient?.()?.setTools?.();
-        return true;
-      }
-    } catch (error) {
-      debugLogger.warn(
-        `Failed to reactivate Swarm on session resume [${this.sessionId}]: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-    return false;
-  }
-
-  #bindSwarmManager(manager: SwarmManager | null): void {
-    if (this.boundSwarmManager === manager) {
-      return;
-    }
-    this.unbindSwarmManagerEvents?.();
-    this.unbindSwarmManagerEvents = undefined;
-    if (this.boundSwarmManager) {
-      this.swarmApprovalAbortController.abort(SESSION_DISPOSE_ABORT_REASON);
-      this.swarmApprovalAbortController = new AbortController();
-    }
-    this.boundSwarmManager = manager;
-    if (!manager || this.disposed || this.closing) {
-      return;
-    }
-    this.unbindSwarmManagerEvents = bindSwarmManagerToSession(manager, {
-      sessionId: this.sessionId,
-      isDisposed: () => this.disposed || this.closing,
-      sendSwarmUpdatedNotification: (payload) => {
-        emitSwarmUpdatedExtNotification(this.client, payload, (error) => {
-          debugLogger.warn(
-            `Failed to emit swarm_updated notification [${this.sessionId}]:`,
-            error,
-          );
-        });
-      },
-      onApprovalRequest: (event) => {
-        void this.#requestSwarmApproval(event);
-      },
-      onCoordinatorWake: (event) => {
-        void this.#enqueueSwarmCoordinatorWake(event);
-      },
-    });
-  }
-
-  async #enqueueSwarmCoordinatorWake(
-    event: SwarmCoordinatorWakeEvent,
-  ): Promise<void> {
-    if (this.disposed || this.closing) return;
-    if (coalescePendingSwarmWake(this.notificationQueue, event)) {
-      this.#activeWorkChanged();
-      void this.#drainNotificationQueue();
-      return;
-    }
-    const inflight = this.inflightSwarmWakes.get(event.swarmId);
-    if (inflight) {
-      this.inflightSwarmWakes.set(
-        event.swarmId,
-        mergeSwarmWakeEvents(inflight, event),
-      );
-      return;
-    }
-    this.inflightSwarmWakes.set(event.swarmId, event);
-    try {
-      const built = buildSwarmWakeNotification(event);
-      const { swarmWake, ...queueItem } = built;
-      const result = await this.enqueueBackgroundNotification(queueItem);
-      const latest = this.inflightSwarmWakes.get(event.swarmId) ?? event;
-      if (result.accepted) {
-        const queued = this.notificationQueue.find(
-          (entry) => entry.taskId === queueItem.taskId,
-        );
-        if (queued) {
-          queued.swarmWake = swarmWake;
-          if (latest !== event) {
-            coalescePendingSwarmWake(this.notificationQueue, latest);
-          }
-        }
-        return;
-      }
-      if (
-        !this.disposed &&
-        !this.closing &&
-        !this.config.getChatRecordingService()
-      ) {
-        if (!coalescePendingSwarmWake(this.notificationQueue, latest)) {
-          this.#enqueueBackgroundNotification(
-            buildSwarmWakeNotification(latest),
-          );
-        }
-      }
-    } finally {
-      this.inflightSwarmWakes.delete(event.swarmId);
-    }
-  }
-
-  async #requestSwarmApproval(event: SwarmApprovalRequestEvent): Promise<void> {
-    if (this.disposed || this.closing) {
-      await Promise.resolve(event.respond(ToolConfirmationOutcome.Cancel));
-      return;
-    }
-    await routeSwarmApprovalRequest(event, {
-      sessionId: this.sessionId,
-      configSessionId: this.config.getSessionId(),
-      signal: this.swarmApprovalAbortController.signal,
-      resolveToolMetadata: (toolName, rawArgs) =>
-        this.toolCallEmitter.resolveToolMetadata(toolName, rawArgs),
-      toPermissionOptions: (details, allowAlways) =>
-        toPermissionOptions(details, allowAlways),
-      buildPermissionRequestContent: (details) =>
-        buildPermissionRequestContent(details),
-      resolvePermissionOutcome: (response, options, details) =>
-        resolvePermissionOutcome(response, options, details),
-      requestPermissionQueued: (params, signal, agentId) =>
-        this.#requestPermissionQueued(params, signal, agentId),
-      finishApprovalToolCall: (toolCall, approved) =>
-        this.#finishWorkflowApprovalToolCall(toolCall, approved),
-      logError: (message, error) => debugLogger.error(message, error),
-    });
+  maybeReactivateSwarmOnResume(): Promise<boolean> {
+    return this.swarmController.maybeReactivateOnResume();
   }
 
   async #finishWorkflowApprovalToolCall(
@@ -5082,15 +4933,7 @@ export class Session implements SessionContext {
       .getWorkflowRunRegistry?.()
       .setApprovalRequestCallback(undefined);
     this.workflowApprovalAbortController.abort(SESSION_DISPOSE_ABORT_REASON);
-    if (this.swarmManagerChangeListener) {
-      this.config.onSwarmManagerChange?.(null, this.swarmManagerChangeListener);
-      this.swarmManagerChangeListener = undefined;
-    }
-    this.unbindSwarmManagerEvents?.();
-    this.unbindSwarmManagerEvents = undefined;
-    this.boundSwarmManager = null;
-    this.inflightSwarmWakes.clear();
-    this.swarmApprovalAbortController.abort(SESSION_DISPOSE_ABORT_REASON);
+    this.swarmController.dispose();
   }
 
   /**
@@ -7208,9 +7051,7 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
-                    this.#bindSwarmManager(
-                      this.config.getSwarmManager?.() ?? null,
-                    );
+                    this.swarmController.syncFromConfig();
                   },
                   ...(!channelTurn && this.setCommandReasoningEffort
                     ? { setReasoningEffort: this.setCommandReasoningEffort }
@@ -7245,16 +7086,7 @@ export class Session implements SessionContext {
               }
               // `/clear` gave the Config a new session id.
               await this.mods?.syncSession();
-              if (
-                slashCommandName === 'swarm' &&
-                this.config.isSwarmEnabled?.()
-              ) {
-                const activeSwarm = this.config.getSwarmManager?.() ?? null;
-                this.#bindSwarmManager(activeSwarm);
-                if (activeSwarm) {
-                  await this.config.getLlmClient?.()?.setTools?.();
-                }
-              }
+              await this.swarmController.afterSlashCommand(slashCommandName);
 
               if (
                 deferSlashRecording &&

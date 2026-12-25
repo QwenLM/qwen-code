@@ -8,6 +8,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
 
+vi.mock('@qwen-code/qwen-code-core/tools/swarm-activation.js', () => ({
+  SwarmActivation: {
+    maybeReactivateOnResume: vi.fn().mockResolvedValue({
+      activated: false,
+      reason: 'no_persisted_swarm',
+      manager: null,
+      toolsRegistered: [],
+    }),
+  },
+}));
+
 vi.mock('@qwen-code/qwen-code-core/agents/swarm/types.js', () => ({
   SwarmEventType: {
     SWARM_UPDATED: 'swarm_updated',
