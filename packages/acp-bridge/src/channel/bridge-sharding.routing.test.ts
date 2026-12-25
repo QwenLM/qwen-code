@@ -172,11 +172,11 @@ describe('ACP child session sharding routing and fail-closed follow-ups', () => 
     // Primary enters mid-kill; insertion order of remaining live shards is
     // [ch2 (unhealthy), ch3 (healthy)]. liveChannelInfo must prefer ch3.
     infos[0]!.isDying = true;
-    const status = await bridge.invokeWorkspaceCommand<{ shard: string }>(
+    const status = await bridge.invokeWorkspaceCommand(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
       { cwd: WS_A },
     );
-    expect(status.shard).toBe('ch3');
+    expect(status).toMatchObject({ shard: 'ch3' });
   });
 
   it('fails closed and retires a sibling that rejects settings workspaceReload (R2-16)', async () => {
