@@ -1280,7 +1280,9 @@ export class AgentCore {
         // captured first because the text and the usage listeners both run
         // synchronously, and an answer that arrived in time stays accepted
         // whatever they do to the clock. The usage is counted even when the
-        // round's answer ends the run, because the request was answered.
+        // round's answer ends the run, because the request was answered. A
+        // round with tool calls, accepted the same way, runs its batch; the
+        // check before the next round is what ends the run past the limit.
         const finishModelRound = (
           text: string,
           thoughtText: string,

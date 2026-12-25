@@ -14,9 +14,11 @@ import {
 import { AgentTerminateMode } from './agent-types.js';
 import { ApprovalMode } from '../../config/config.js';
 import type { LlmChat } from '../../core/llm-chat.js';
-import { ToolRegistry } from '../../tools/tool-registry.js';
+import { Kind } from '../../tools/tools.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
+import { MockTool } from '../../test-utils/mock-tool.js';
 import { modelChunk } from '../../test-utils/model-fixtures.js';
+import { ToolRegistry } from '../../tools/tool-registry.js';
 
 const USAGE = {
   promptTokenCount: 100,
@@ -181,6 +183,77 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
         totalTokens: 150,
       });
       expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// A tool-calling round that arrived in time is accepted like any other: its
+// tool batch runs, and the check before the next round is what ends the run.
+describe('AgentCore time limit of a tool-calling round', () => {
+  it('runs the tool batch of a round that arrived in time, then ends with TIMEOUT', async () => {
+    vi.useFakeTimers();
+    try {
+      const config = makeFakeConfig({ approvalMode: ApprovalMode.YOLO });
+      const registry = new ToolRegistry(config);
+      vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+      const order: string[] = [];
+      registry.registerTool(
+        new MockTool({
+          name: 'note',
+          kind: Kind.Read,
+          execute: async () => {
+            order.push('tool');
+            return { llmContent: 'noted', returnDisplay: 'noted' };
+          },
+        }),
+      );
+      const emitter = new AgentEventEmitter();
+      const core = new AgentCore(
+        'probe',
+        config,
+        { systemPrompt: 'test' },
+        { model: 'test-model' },
+        {},
+        { tools: ['note'] },
+        emitter,
+      );
+      // The call arrives 10 ms before the limit; a listener on the round's
+      // text event moves the clock 11 ms further.
+      emitter.on(AgentEventType.ROUND_TEXT, () =>
+        vi.setSystemTime(Date.now() + 11),
+      );
+      const chat = {
+        sendMessageStream: async () =>
+          (async function* () {
+            await new Promise((resolve) => setTimeout(resolve, 59_990));
+            order.push('model');
+            const call = { id: 'call-1', name: 'note', args: {} };
+            yield {
+              type: 'chunk',
+              value: {
+                ...modelChunk([{ functionCall: call }], 'STOP', USAGE),
+                functionCalls: [call],
+              },
+            };
+          })(),
+        getHistoryToolCallFingerprints: () => [],
+        addHistory: vi.fn(),
+      } as unknown as LlmChat;
+
+      const run = core.runReasoningLoop(
+        chat,
+        [{ role: 'user', parts: [{ text: 'Take a note.' }] }],
+        await core.prepareTools(),
+        new AbortController(),
+        { maxTurns: 5, maxTimeMinutes: 1 },
+      );
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      const result = await run;
+
+      expect(order).toEqual(['model', 'tool']);
+      expect(result.terminateMode).toBe(AgentTerminateMode.TIMEOUT);
     } finally {
       vi.useRealTimers();
     }
