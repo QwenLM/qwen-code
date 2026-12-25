@@ -465,7 +465,10 @@ export const isActionSupported = (
     (a !== 'archive_session' || s.session.archive === 'on_completion')) ||
   (a === 'dispatch_playbook' &&
     playbooks.some((pb) => ALLOWED_PLAYBOOKS.has(pb))) ||
-  (a === 'create_session' && s.session.allowCreate && !s.session.useWorktree);
+  (a === 'create_session' &&
+    s.executionModelServiceId === undefined &&
+    s.session.allowCreate &&
+    !s.session.useWorktree);
 export function hasAutoGrant(
   settings: InboxAgentSettings,
   ws: string,
@@ -518,6 +521,7 @@ export interface AssertDraftPolicyNoEscalationInput {
     'allowedActions' | 'allowedPlaybooks'
   >;
   requireEffectiveActions?: boolean;
+  requireEpisodeMatch?: boolean;
   episodes?: readonly InboxEpisode[];
 }
 function deny(cond: boolean, msg: string): void {
@@ -535,6 +539,7 @@ export function assertDraftPolicyNoEscalation(
     targetPolicy: t,
     retainedPolicy,
     requireEffectiveActions = true,
+    requireEpisodeMatch = true,
     episodes,
   } = input;
   deny(
@@ -575,37 +580,33 @@ export function assertDraftPolicyNoEscalation(
     d.mode === 'automatic' && !hasAutoGrant(cur, ws, d),
     'Draft policy cannot escalate mode above assist without prior automatic grant',
   );
-  if (kind !== 'tighten_policy') {
-    const retained =
-      kind === 'create_policy' ? undefined : (retainedPolicy ?? t);
-    const retainedActions = new Set(retained?.allowedActions ?? []);
-    const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
-    const draftInactive = !d.enabled || d.mode === 'off';
-    for (const a of d.allowedActions) {
-      const settingsDependent =
-        a === 'create_session' || a === 'archive_session';
-      const currentlySupported =
-        a === 'archive_session'
-          ? cur.session.archive === 'on_completion'
-          : isActionSupported(a, cur, d.allowedPlaybooks);
-      const retainedAllowed =
-        retainedActions.has(a) &&
-        (draftInactive || !(settingsDependent && !currentlySupported)) &&
-        (a !== 'dispatch_playbook' ||
-          d.allowedPlaybooks.some(
-            (pb) => ALLOWED_PLAYBOOKS.has(pb) || retainedPlaybooks.has(pb),
-          ));
-      deny(
-        !currentlySupported && !retainedAllowed,
-        `Draft policy action is not permitted: ${a}`,
-      );
-    }
-    for (const pb of d.allowedPlaybooks) {
-      deny(
-        !ALLOWED_PLAYBOOKS.has(pb) && !retainedPlaybooks.has(pb),
-        `Draft policy playbook is not permitted: ${pb}`,
-      );
-    }
+  const retained = kind === 'create_policy' ? undefined : (retainedPolicy ?? t);
+  const retainedActions = new Set(retained?.allowedActions ?? []);
+  const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
+  const draftInactive = !d.enabled || d.mode === 'off';
+  for (const a of d.allowedActions) {
+    const settingsDependent = a === 'create_session' || a === 'archive_session';
+    const currentlySupported =
+      a === 'archive_session'
+        ? cur.session.archive === 'on_completion'
+        : isActionSupported(a, cur, d.allowedPlaybooks);
+    const retainedAllowed =
+      retainedActions.has(a) &&
+      (draftInactive || !(settingsDependent && !currentlySupported)) &&
+      (a !== 'dispatch_playbook' ||
+        d.allowedPlaybooks.some(
+          (pb) => ALLOWED_PLAYBOOKS.has(pb) || retainedPlaybooks.has(pb),
+        ));
+    deny(
+      !currentlySupported && !retainedAllowed,
+      `Draft policy action is not permitted: ${a}`,
+    );
+  }
+  for (const pb of d.allowedPlaybooks) {
+    deny(
+      !ALLOWED_PLAYBOOKS.has(pb) && !retainedPlaybooks.has(pb),
+      `Draft policy playbook is not permitted: ${pb}`,
+    );
   }
   if (kind === 'tighten_policy') {
     deny(!t, 'Tighten policy proposal requires an existing target policy');
@@ -657,6 +658,7 @@ export function assertDraftPolicyNoEscalation(
       t,
       undefined,
       episodes,
+      { requireMatchedEpisode: requireEpisodeMatch },
     )
   ) {
     deny(
@@ -700,6 +702,7 @@ function actionApplicableToEpisode(
     case 'create_session':
       return (
         actionablePr &&
+        settings.executionModelServiceId === undefined &&
         settings.session.allowCreate &&
         settings.session.useWorktree === false &&
         strategy !== 'existing_only' &&

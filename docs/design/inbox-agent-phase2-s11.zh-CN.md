@@ -24,7 +24,7 @@
 
 - 无策略命中时为 `off` 和 `unmatched`，不从空交集隐式获得授权。不同的非空指令导致 `conflict` 并阻止执行。未知事件、`permission_requested`、`question_asked`、`pr_ready_to_merge`、`daemon_issue` 与存在活跃监视的样本均不具备资格。
 - `dismiss_event` 要求 `turn_completed` 或 `sub_session_completed`。`complete_case` 要求结果为 `completed`。`archive_session` 要求 `on_completion`、`agent_private`，并且为 `pr_merged_cleanup` 或结果为 `completed`。
-- `create_session` 要求可行动且不含 `behind` 的 PR 提醒、`allowCreate: true`、`useWorktree: false`、策略非 `existing_only` 且归属为 `none`（`new_per_case` 时也允许 `developer`）。
+- `create_session` 要求可行动且不含 `behind` 的 PR 提醒、`allowCreate: true`、`useWorktree: false`、未设置 `executionModelServiceId` 覆盖、策略非 `existing_only` 且归属为 `none`（`new_per_case` 时也允许 `developer`）。
 - 只有**纯内存**模拟可在同样的 PR 信号限制下，为 `agent_private` 会话模拟 `dispatch_playbook` 派发 `diagnose_pr_readonly`。`INBOX_REPLAY_READONLY_PLAYBOOK_ID` 是协议字符串，不是已注册剧本。回放排除修改型剧本与 `resume_session`。不依赖生产诊断实现，不修改词表。
 - 只有 `assist` 和 `automatic` 可允许执行。若候选允许执行而历史选择为 `reject`、`cancel`、`undo` 或 `none`，计为 `false_positive`。仅有 `defer` 或 `escalate_human` 不算执行。
 

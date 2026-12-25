@@ -21,6 +21,7 @@ import { isReplayActionableEpisode } from './policy-replay.js';
 interface PolicyScope {
   eventKind: InboxAgentEventKind;
   signals: readonly InboxAgentPrSignal[];
+  refreshSignals: readonly InboxAgentPrSignal[];
 }
 
 interface EffectiveAccess {
@@ -167,7 +168,7 @@ function broadensAccess(
     [...after.playbooks].some(
       (playbook) =>
         !before.playbooks.has(playbook) &&
-        (scope.eventKind !== 'pr_attention' || actionablePrSignal(scope)) &&
+        (scope.eventKind !== 'pr_attention' || refreshActionable(scope)) &&
         after.actions.has('dispatch_playbook') &&
         playbookAppliesToScope(playbook, scope),
     ) ||
@@ -179,19 +180,58 @@ function broadensAccess(
 const PENDING_PR_SIGNALS = INBOX_AGENT_PR_SIGNALS.filter(
   (signal) => signal !== 'mergeReady' && signal !== 'merged',
 );
+const PRIMARY_PR_SIGNAL_ORDER: readonly InboxAgentPrSignal[] = [
+  'failingCi',
+  'conflict',
+  'behind',
+  'changesRequested',
+  'unresolvedThreads',
+];
+
+function prScopeVariants(
+  signals: readonly InboxAgentPrSignal[],
+): PolicyScope[] {
+  const variants: Array<readonly InboxAgentPrSignal[]> = [];
+  const add = (refresh: readonly InboxAgentPrSignal[]) => {
+    if (
+      !variants.some(
+        (variant) =>
+          variant.length === refresh.length &&
+          variant.every((signal) => refresh.includes(signal)),
+      )
+    )
+      variants.push([...refresh]);
+  };
+  add(signals);
+  add([]);
+  const earliest = PRIMARY_PR_SIGNAL_ORDER.find((signal) =>
+    signals.includes(signal),
+  );
+  if (earliest && earliest !== 'behind') {
+    add([earliest]);
+    if (signals.includes('behind'))
+      add(signals.filter((signal) => signal !== 'behind'));
+  }
+  return variants.map((refreshSignals) => ({
+    eventKind: 'pr_attention' as const,
+    signals,
+    refreshSignals,
+  }));
+}
 
 function targetScopes(policy: InboxAgentPolicy): PolicyScope[] {
   const scopes: PolicyScope[] = [];
   for (const eventKind of new Set(policy.eventKinds)) {
     if (eventKind !== 'pr_attention') {
-      scopes.push({ eventKind, signals: [] });
+      scopes.push({ eventKind, signals: [], refreshSignals: [] });
       continue;
     }
     for (let mask = 1; mask < 1 << PENDING_PR_SIGNALS.length; mask++) {
-      scopes.push({
-        eventKind,
-        signals: PENDING_PR_SIGNALS.filter((_, i) => mask & (1 << i)),
-      });
+      scopes.push(
+        ...prScopeVariants(
+          PENDING_PR_SIGNALS.filter((_, i) => mask & (1 << i)),
+        ),
+      );
     }
   }
   return scopes;
@@ -208,9 +248,12 @@ export function policyScopeCovers(
   actions: readonly string[],
   playbooks: readonly string[],
 ): boolean {
+  const scopeSignals =
+    scope.eventKind === 'pr_attention' ? scope.prSignals : [];
   const access = scopeAccess(settings, settings.policies, workspaceId, {
     eventKind: scope.eventKind,
-    signals: scope.eventKind === 'pr_attention' ? scope.prSignals : [],
+    signals: scopeSignals,
+    refreshSignals: scopeSignals,
   });
   return (
     !access.conflicted &&
@@ -232,6 +275,14 @@ const ACTIONABLE_SIGNALS = new Set([
   'changesRequested',
   'unresolvedThreads',
 ]);
+function refreshActionable(scope: PolicyScope): boolean {
+  return (
+    scope.eventKind === 'pr_attention' &&
+    !!scope.refreshSignals.length &&
+    !scope.refreshSignals.includes('behind') &&
+    scope.refreshSignals.some((signal) => ACTIONABLE_SIGNALS.has(signal))
+  );
+}
 function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
   if (playbook === 'retry_transient_error')
     return (
@@ -245,27 +296,26 @@ function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
   if (scope.eventKind !== 'pr_attention') return false;
   switch (playbook) {
     case 'investigate_pr_ci':
-      return scope.signals.length === 1 && scope.signals.includes('failingCi');
+      return (
+        scope.refreshSignals.length === 1 &&
+        scope.refreshSignals.includes('failingCi')
+      );
     case 'address_pr_review':
       return (
-        scope.signals.length === 1 &&
-        (scope.signals.includes('changesRequested') ||
-          scope.signals.includes('unresolvedThreads'))
+        scope.refreshSignals.length === 1 &&
+        (scope.refreshSignals.includes('changesRequested') ||
+          scope.refreshSignals.includes('unresolvedThreads'))
       );
     case 'resolve_pr_conflict':
-      return scope.signals.length === 1 && scope.signals.includes('conflict');
+      return (
+        scope.refreshSignals.length === 1 &&
+        scope.refreshSignals.includes('conflict')
+      );
     case 'maintain_pr':
-      return scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal));
+      return refreshActionable(scope);
     default:
       return false;
   }
-}
-function actionablePrSignal(scope: PolicyScope): boolean {
-  return (
-    scope.eventKind === 'pr_attention' &&
-    !scope.signals.includes('behind') &&
-    scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal))
-  );
 }
 
 function scopeActionApplicable(
@@ -295,14 +345,15 @@ function scopeActionApplicable(
       );
     case 'create_session':
       return (
-        actionablePrSignal(scope) &&
+        refreshActionable(scope) &&
+        settings.executionModelServiceId === undefined &&
         session?.allowCreate === true &&
         session.useWorktree === false &&
         (session.strategy ?? 'prefer_existing') !== 'existing_only'
       );
     case 'dispatch_playbook':
       return (
-        (scope.eventKind !== 'pr_attention' || actionablePrSignal(scope)) &&
+        (scope.eventKind !== 'pr_attention' || refreshActionable(scope)) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
@@ -335,9 +386,11 @@ function accessHasRuntimeAction(
 }
 
 function episodeScope(episode: InboxEpisode): PolicyScope {
+  const signals = episode.eventKind === 'pr_attention' ? episode.prSignals : [];
   return {
     eventKind: episode.eventKind,
-    signals: episode.eventKind === 'pr_attention' ? episode.prSignals : [],
+    signals,
+    refreshSignals: signals,
   };
 }
 
@@ -349,7 +402,7 @@ function episodeActionApplicable(
 ): boolean {
   const session = settings.session;
   const scope = episodeScope(episode);
-  const actionablePr = actionablePrSignal(scope);
+  const actionablePr = refreshActionable(scope);
   switch (action) {
     case 'defer':
     case 'escalate_human':
@@ -375,6 +428,7 @@ function episodeActionApplicable(
     case 'create_session':
       return (
         actionablePr &&
+        settings.executionModelServiceId === undefined &&
         session?.allowCreate === true &&
         session.useWorktree === false &&
         (session.strategy ?? 'prefer_existing') !== 'existing_only' &&
@@ -425,6 +479,7 @@ export function candidatePolicyActionsAreEffective(
     playbooks: readonly InboxAgentPlaybook[];
   },
   episodes?: readonly InboxEpisode[],
+  options?: { requireMatchedEpisode?: boolean },
 ): boolean {
   const targetExists =
     targetPolicy !== undefined &&
@@ -477,24 +532,33 @@ export function candidatePolicyActionsAreEffective(
     action: string,
     access: EffectiveAccess,
     scope: PolicyScope,
+    includeCompleteCase: boolean,
   ) =>
     scopeActionApplicable(action, access, scope, settings) ||
     (action === 'complete_case' &&
-      retainedCompleteCase &&
+      includeCompleteCase &&
       scopeActionRuntimeApplicable(action, access, scope, settings));
-  const usable = (item: EffectiveAccess, scope: PolicyScope) => {
+  const usable = (
+    item: EffectiveAccess,
+    scope: PolicyScope,
+    includeCompleteCase: boolean,
+  ) => {
     if (item.conflicted || item.mode <= modeRank('off')) return false;
     return [...item.actions].some((action) =>
-      actionUsable(action, item, scope),
+      actionUsable(action, item, scope, includeCompleteCase),
     );
   };
   const applicableEventKinds = new Set<InboxAgentEventKind>();
   const scopesOk = relevantScopes.every((scope) => {
     const before = scopeAccess(settings, settings.policies, workspaceId, scope);
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
-    if (kind === 'tighten_policy') {
-      return !usable(before, scope) || usable(access, scope);
-    }
+    const beforeUsable = usable(
+      before,
+      scope,
+      before.actions.has('complete_case'),
+    );
+    const afterUsable = usable(access, scope, retainedCompleteCase);
+    if (kind === 'tighten_policy') return !beforeUsable || afterUsable;
     const requiredModeRank = access.uncovered
       ? Math.min(modeRank(candidate.mode), modeRank('assist'))
       : modeRank(candidate.mode);
@@ -505,13 +569,14 @@ export function candidatePolicyActionsAreEffective(
       !requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) ||
       candidate.allowedActions.length === 0 ||
       !candidate.allowedActions.some((action) => access.actions.has(action)) ||
-      (usable(before, scope) && !usable(access, scope))
+      (beforeUsable && !afterUsable)
     )
       return false;
     if (
       candidate.allowedActions.some(
         (action) =>
-          access.actions.has(action) && actionUsable(action, access, scope),
+          access.actions.has(action) &&
+          actionUsable(action, access, scope, retainedCompleteCase),
       )
     )
       applicableEventKinds.add(scope.eventKind);
@@ -566,7 +631,7 @@ export function candidatePolicyActionsAreEffective(
     if (before && !after) return false;
     if (after) anyEpisodeUsable = true;
   }
-  return anyEpisodeUsable;
+  return options?.requireMatchedEpisode === false ? true : anyEpisodeUsable;
 }
 
 export function hasEffectiveAccessEscalation(

@@ -2108,10 +2108,6 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       }),
     ).toThrowError(expect.objectContaining({ status: 403 }));
     const [archiveProposal] = (await ha.service.mine()).created;
-    expect(archiveProposal!.kind).toBe('tighten_policy');
-    expect(archiveProposal!.draftPolicy?.mode).toBe('observe');
-    expect(archiveProposal!.draftPolicy?.allowedActions).toContain(
-      'dismiss_event',
-    );
+    expect(archiveProposal!.kind).toBe('experience_candidate');
   });
 });

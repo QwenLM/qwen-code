@@ -1153,21 +1153,55 @@ export function createInboxPolicyProposalService(
       let staleSuperseded = false;
       for (const proposal of rows.values()) {
         if (
-          proposal.kind !== 'experience_candidate' ||
           (proposal.status !== 'pending' && proposal.status !== 'snoozed') ||
           !scopedWorkspaces.includes(proposal.workspaceId)
         )
           continue;
-        const ids = proposal.draftExperience
-          ? experienceEvidenceIds(
-              proposal.draftExperience,
-              proposal.evidenceEpisodeIds,
-            )
-          : proposal.evidenceEpisodeIds;
-        const live = new Set(
-          episodesFor(proposal.workspaceId).map((episode) => episode.id),
-        );
-        if (ids.length === 0 || ids.some((id) => !live.has(id))) {
+        const kind = proposal.kind;
+        let stale = false;
+        if (kind === 'experience_candidate') {
+          const ids = proposal.draftExperience
+            ? experienceEvidenceIds(
+                proposal.draftExperience,
+                proposal.evidenceEpisodeIds,
+              )
+            : proposal.evidenceEpisodeIds;
+          const live = new Set(
+            episodesFor(proposal.workspaceId).map((episode) => episode.id),
+          );
+          stale = ids.length === 0 || ids.some((id) => !live.has(id));
+        } else if (proposal.draftPolicy) {
+          const episodes = episodesFor(proposal.workspaceId);
+          const live = new Set(episodes.map((episode) => episode.id));
+          stale =
+            proposal.evidenceEpisodeIds.length === 0 ||
+            proposal.evidenceEpisodeIds.some((id) => !live.has(id));
+          if (!stale) {
+            const targetPolicy =
+              kind === 'create_policy'
+                ? undefined
+                : view.settings.policies.find(
+                    (policy) => policy.id === proposal.targetPolicyId,
+                  );
+            if (kind !== 'create_policy' && !targetPolicy) stale = true;
+            else {
+              try {
+                assertDraftPolicyNoEscalation({
+                  kind,
+                  workspaceId: proposal.workspaceId,
+                  draftPolicy: proposal.draftPolicy,
+                  currentSettings: view.settings,
+                  isWorkspaceVisible: deps.isWorkspaceVisible,
+                  targetPolicy,
+                  episodes,
+                });
+              } catch {
+                stale = true;
+              }
+            }
+          }
+        }
+        if (stale) {
           const { snoozeUntil: _s, ...rest } = proposal;
           cleaned.set(proposal.id, {
             ...rest,
@@ -1763,6 +1797,18 @@ export function createInboxPolicyProposalService(
         throw new InboxProposalError(
           409,
           'Proposal replay changed; review and confirm again',
+        );
+      }
+      const liveEpisodeIds = new Set(
+        validationEpisodes.map((episode) => episode.id),
+      );
+      if (
+        existing.evidenceEpisodeIds.length === 0 ||
+        existing.evidenceEpisodeIds.some((id) => !liveEpisodeIds.has(id))
+      ) {
+        throw new InboxProposalError(
+          409,
+          'Proposal evidence is no longer available',
         );
       }
       if (req.editedPolicy === undefined) assertCandidate();

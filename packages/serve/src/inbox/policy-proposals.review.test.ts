@@ -875,6 +875,7 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
           ...DEFAULT_INBOX_AGENT_SETTINGS.session,
           allowCreate: true,
           useWorktree: false,
+          strategy: 'new_per_case',
         },
       }),
     });
@@ -882,7 +883,7 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
       ...dismissTurn,
       eventKind: 'pr_attention',
       prSignals: ['failingCi'],
-      sessionOwnership: 'none',
+      sessionOwnership: 'developer',
       proposedAction: 'create_session',
       humanAction: 'accept',
       outcome: 'completed',
@@ -891,16 +892,14 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     expect(proposal?.kind).toBe('create_policy');
     expect(proposal?.draftPolicy?.allowedActions).toEqual(['create_session']);
     const staleReplayId = proposal!.replaySummary.id!;
-    h.episodeStore.clear('ws-a');
-    h.addEpisodes(1, {
-      ...dismissTurn,
-      eventKind: 'pr_attention',
-      prSignals: ['failingCi', 'behind'],
-      sessionOwnership: 'none',
-      proposedAction: 'create_session',
-      humanAction: 'accept',
-      outcome: 'completed',
-    });
+    h.state.settings = {
+      ...h.state.settings,
+      session: {
+        ...h.state.settings.session,
+        strategy: 'prefer_existing',
+      },
+    };
+    h.state.revision++;
     expectStatus(
       () =>
         h.service.decide(proposal!.id, {

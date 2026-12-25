@@ -29,7 +29,7 @@
 - `rollback_policy` 仅在当前目标仍匹配已采纳草案时撤销策略。删除新建策略按停用该策略校验有效权限；恢复旧策略须通过当前授权、模式、automatic 既有授权、能力与有效权限校验，包括恢复曾被收紧到低于原授权、被已采纳草案停用或从 `off` 恢复的策略；新提议动作必须即时生效仅约束创建/更新提案。
 - `update_experience` 新增或编辑经验，不得迁移工作区。省略 `prSignals` 会保留已有信号筛选；显式 `null` 则清除该筛选。每个引用样本在预览与确认时都必须在目标工作区可见，包括沿用的引用。期间经验被修改则预览失效；若编辑目标在模型输入截断前属于授权范围、预览前已消失则返回 `409`，未指定 ID 的新增仍允许。
 
-策略校验逐工作区复用 S10 `assertDraftPolicyNoEscalation`，包括全局模式上限及 `automatic` 既有匹配授权。启用且非 `off` 的策略必须至少保留一个有效动作；显式停用和 `off` 模式仍然有效。仅当草稿仍包含 `pr_attention` 时收紧校验才比较 `prSignals`；停用、回滚与通配候选检查仅枚举运行时 5 种待处理 PR 信号的非空组合（不含独立事件类型使用的 `mergeReady`/`merged`）。禁止 `resume_session` 和写剧本。`create_session` 要求已允许 `allowCreate` 且未启用 `useWorktree`。`dispatch_playbook` 必须指定 `SUPPORTED_PROPOSAL_PLAYBOOKS` 中的剧本，即实际注册词表与 S11 只读模拟 ID 的交集。交集为空时不得分发，仅有模拟 ID 不构成授权。
+策略校验逐工作区复用 S10 `assertDraftPolicyNoEscalation`，包括全局模式上限及 `automatic` 既有匹配授权。启用且非 `off` 的策略必须至少保留一个有效动作；显式停用和 `off` 模式仍然有效。仅当草稿仍包含 `pr_attention` 时收紧校验才比较 `prSignals`；停用、回滚与通配候选检查仅枚举运行时 5 种待处理 PR 信号的非空组合（不含独立事件类型使用的 `mergeReady`/`merged`）。禁止 `resume_session` 和写剧本。`create_session` 要求已允许 `allowCreate`、未启用 `useWorktree` 且未设置 `executionModelServiceId` 覆盖。信号匹配按本地记录信号与刷新快照信号的并集计算，动作与剧本可用性按可行的刷新后状态（含 `behind` 消失、无信号通过态、原样保留态与单信号刷新态）评估；停用、收紧、重叠与回滚共用该模型。手工新建规则会按受影响的既有实时样本校验（不要求存在匹配历史），修改前有效交集中已有的 `complete_case` 计为可用，启用且非 `off` 的收紧草案不得保留当前设置已不支持的动作。`dispatch_playbook` 必须指定 `SUPPORTED_PROPOSAL_PLAYBOOKS` 中的剧本，即实际注册词表与 S11 只读模拟 ID 的交集。交集为空时不得分发，仅有模拟 ID 不构成授权。
 
 ## 确认与失败处理
 

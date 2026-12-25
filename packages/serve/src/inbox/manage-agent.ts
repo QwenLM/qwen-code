@@ -401,6 +401,7 @@ const isActionSupported = (action: string, cur: InboxAgentSettings) =>
   BASE_ACTIONS.has(action) ||
   action === 'dispatch_playbook' ||
   (action === 'create_session' &&
+    cur.executionModelServiceId === undefined &&
     cur.session.allowCreate &&
     !cur.session.useWorktree);
 
@@ -492,6 +493,7 @@ function validatePolicyNoEscalation(
   existing: InboxAgentPolicy | undefined,
   reqWs?: string,
   episodes?: readonly InboxEpisode[],
+  requireEpisodeMatch = true,
 ): void {
   const uniqueWs = uniqSorted(policy.workspaceIds);
   bad(
@@ -520,6 +522,7 @@ function validatePolicyNoEscalation(
         isWorkspaceVisible: isVisible,
         targetPolicy: existing,
         episodes,
+        requireEpisodeMatch,
       });
     }
   } catch (error) {
@@ -1406,9 +1409,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           deps.isWorkspaceVisible,
           existing,
           reqWs,
-          existing !== undefined
-            ? loadAllEpisodes(nextPolicy.workspaceIds, episodeCache)
-            : undefined,
+          loadAllEpisodes(nextPolicy.workspaceIds, episodeCache),
+          existing !== undefined,
         );
         const candidate = replacePolicies(cur, nextPolicy, existing?.id);
         bad(
@@ -2047,9 +2049,8 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               deps.isWorkspaceVisible,
               existing,
               undefined,
-              existing !== undefined
-                ? loadAllEpisodes(policy.workspaceIds, episodeCache)
-                : undefined,
+              loadAllEpisodes(policy.workspaceIds, episodeCache),
+              existing !== undefined,
             );
             return commitSettings(next);
           }
