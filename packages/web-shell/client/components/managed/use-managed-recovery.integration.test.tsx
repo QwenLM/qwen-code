@@ -591,4 +591,134 @@ describe('useManagedRecovery with useManagedSession', () => {
     expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
     expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
   });
+
+  it('does not let a pre-confirmation summary clear the confirmation block after a discarded read', async () => {
+    const initial = { ...summary(true), updatedAt: 20, lastSequence: 2 };
+    let resolveR1!: (value: ManagedAgentSessionSummary) => void;
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveR1 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ...summary(false),
+        updatedAt: 10,
+        lastSequence: 1,
+      });
+    const provider = {
+      storageKey: 'tenant:actor',
+      getSession,
+      getTranscript: vi.fn().mockResolvedValue({ events: [], lastEventId: 0 }),
+      async *subscribeEvents(_id: string, options: { signal: AbortSignal }) {
+        await new Promise((resolve) =>
+          options.signal.addEventListener('abort', resolve),
+        );
+        yield* [];
+      },
+    } as unknown as ManagedAgentProvider;
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={provider} />);
+    });
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+
+    const r1 = latest!.session.refreshSummary();
+    await act(async () => {
+      latest!.recovery.invalidateActions();
+    });
+    const r2 = latest!.session.refreshSummary();
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(false);
+
+    await act(async () => {
+      await r2;
+    });
+    await act(async () => {
+      resolveR1({ ...summary(true), updatedAt: 25, lastSequence: 3 });
+      await r1;
+    });
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(false);
+  });
+
+  it('keeps a newer turn confirmation when an older turn query returns without confirmation', async () => {
+    let resolveQ!: (value: ManagedSessionRecovery) => void;
+    const nextTurn = {
+      ...blockedSummary(true),
+      activeTurnId: 't2',
+      phase: 'completed' as const,
+      updatedAt: 5,
+      lastSequence: 3,
+      recovery: {
+        state: 'ready' as const,
+        reasonCode: 'ready',
+        turnId: 't2',
+        nextTurnAllowed: true,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+          confirmReattach: true,
+        },
+      },
+    };
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(blockedSummary(true))
+      .mockResolvedValueOnce(nextTurn)
+      .mockRejectedValue(new Error('503'));
+    const query = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<ManagedSessionRecovery>((resolve) => {
+          resolveQ = resolve;
+        }),
+    );
+    const provider = {
+      storageKey: 'tenant:actor',
+      getSession,
+      getTranscript: vi.fn().mockResolvedValue({ events: [], lastEventId: 0 }),
+      async *subscribeEvents(_id: string, options: { signal: AbortSignal }) {
+        await new Promise((resolve) =>
+          options.signal.addEventListener('abort', resolve),
+        );
+        yield* [];
+      },
+      recovery: { query, recheck: vi.fn() },
+    } as unknown as ManagedAgentProvider;
+    root = createRoot(document.createElement('div'));
+    await act(async () => {
+      root!.render(<Probe provider={provider} />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await latest!.session.refreshSummary();
+    });
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+
+    await act(async () => {
+      resolveQ({
+        state: 'operator_required',
+        reasonCode: 'turn_active',
+        turnId: 't1',
+        nextTurnAllowed: false,
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: false,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+    expect(latest!.recovery.error).toBeUndefined();
+  });
 });

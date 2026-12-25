@@ -73,6 +73,11 @@ export function ManagedExternalReattachBanner({
     if (canConfirmReattach) setSuccessNotice(undefined);
   }, [canConfirmReattach]);
   useEffect(() => {
+    if (recovery?.reasonCode === 'session_not_active') {
+      setSuccessNotice(undefined);
+    }
+  }, [recovery?.reasonCode]);
+  useEffect(() => {
     if (
       successNotice &&
       runningTurnKey !== undefined &&

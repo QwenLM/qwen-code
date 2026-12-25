@@ -358,6 +358,7 @@ export function useManagedRecovery(
     const querySeq = clock.next();
     latestIssuedQuerySeqRef.current = querySeq;
     const startedSummaryRevision = summaryRevisionRef.current;
+    const startedScope = latestAcceptedScopeRef.current;
     try {
       const next = await api.query(sessionId, {
         clientId,
@@ -369,9 +370,12 @@ export function useManagedRecovery(
         queryScope !== 'closed' &&
         next.turnId !== summaryRef.current?.activeTurnId
       ) {
-        invalidateIfLatestQueryLacksConfirmation(querySeq, next);
-        await refreshRef.current();
-        return;
+        const currentScope = latestAcceptedScopeRef.current;
+        if (currentScope === startedScope || queryScope === currentScope) {
+          invalidateIfLatestQueryLacksConfirmation(querySeq, next);
+          await refreshRef.current();
+          return;
+        }
       }
       if (
         !hasSummaryRequestSeq &&

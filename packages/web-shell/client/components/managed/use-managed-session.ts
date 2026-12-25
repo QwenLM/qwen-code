@@ -84,6 +84,27 @@ function disableSummaryActions(
   };
 }
 
+function restrictCapabilitiesForWorktree(
+  summary: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  if (!summary.worktree || summary.worktree.state === 'ready') return summary;
+  return {
+    ...summary,
+    planModeSupported: false,
+    capabilities: {
+      ...summary.capabilities,
+      canSend: false,
+      canRename: false,
+      workspaceTurns: false,
+      childAgents: false,
+      modelChange: false,
+      contextCompression: false,
+      approvalModeChange: false,
+      inputAttachments: false,
+    },
+  };
+}
+
 function itemId(event: ManagedAgentSessionEvent): string | undefined {
   if (!event.data || typeof event.data !== 'object') return undefined;
   const id = (event.data as Record<string, unknown>)['itemId'];
@@ -221,6 +242,7 @@ interface ManagedSessionState {
   sessionId?: string;
   summary?: ManagedAgentSessionSummary;
   summaryRequestSeq?: number;
+  summaryTurnConflict?: boolean;
   events: ManagedAgentSessionEvent[];
   olderCursor?: string;
   loading: boolean;
@@ -259,7 +281,8 @@ export function useManagedSession(
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
   const appliedSummaryRequestSeqRef = useRef(0);
-  const acceptedSummaryOrderRef = useRef(0);
+  const acceptedSummaryRequestSeqRef = useRef(0);
+  const summaryTurnConflictRef = useRef(false);
   const summaryConflictSignatureRef = useRef<string | undefined>(undefined);
   const refreshSummaryRef = useRef<
     (() => Promise<ManagedAgentSessionSummary | undefined>) | undefined
@@ -351,29 +374,13 @@ export function useManagedSession(
         previous?.sessionId === incoming.sessionId &&
         (previous.worktree?.revision ?? 0) > (incoming.worktree?.revision ?? 0)
       ) {
-        next = {
+        next = restrictCapabilitiesForWorktree({
           ...next,
           worktree: previous.worktree,
           workspace: next.workspace
             ? { ...next.workspace, state: previous.workspace?.state }
             : previous.workspace,
-          ...(previous.worktree?.state === 'ready'
-            ? {}
-            : {
-                planModeSupported: false,
-                capabilities: {
-                  ...next.capabilities,
-                  canSend: false,
-                  canRename: false,
-                  workspaceTurns: false,
-                  childAgents: false,
-                  modelChange: false,
-                  contextCompression: false,
-                  approvalModeChange: false,
-                  inputAttachments: false,
-                },
-              }),
-        };
+        });
       }
       summaryRef.current = next;
       return next;
@@ -396,6 +403,7 @@ export function useManagedSession(
       let summary = retained;
       let extraSeq = 0;
       let keptPreviousOrder = false;
+      let turnConflict = summaryTurnConflictRef.current;
       if (previous?.sessionId === retained.sessionId) {
         const previousClosed = isSummaryClosed(previous);
         const incomingClosed = isSummaryClosed(read.summary);
@@ -404,22 +412,21 @@ export function useManagedSession(
             ...retained,
             ...liveSummaryFields(previous),
           };
-          summaryRef.current = summary;
           keptPreviousOrder = true;
         } else if (!previousClosed && incomingClosed) {
           summary = {
             ...retained,
             ...liveSummaryFields(read.summary),
           };
-          summaryRef.current = summary;
+          turnConflict = false;
         } else if (previousClosed && incomingClosed) {
           const freshness = compareSummaryFreshness(read.summary, previous);
           summary = {
             ...retained,
             ...liveSummaryFields(freshness > 0 ? read.summary : previous),
           };
-          summaryRef.current = summary;
           keptPreviousOrder = freshness <= 0;
+          if (freshness > 0) turnConflict = false;
         } else {
           const freshness = compareSummaryFreshness(read.summary, previous);
           if (freshness > 0) {
@@ -427,13 +434,12 @@ export function useManagedSession(
               ...retained,
               ...liveSummaryFields(read.summary),
             };
-            summaryRef.current = summary;
+            turnConflict = false;
           } else if (freshness < 0) {
             summary = {
               ...retained,
               ...liveSummaryFields(previous),
             };
-            summaryRef.current = summary;
             keptPreviousOrder = true;
           } else if (
             summaryTurnIdentity(previous) !== summaryTurnIdentity(read.summary)
@@ -443,14 +449,14 @@ export function useManagedSession(
                 ...retained,
                 ...liveSummaryFields(read.summary),
               };
-              summaryRef.current = summary;
+              turnConflict = false;
             } else {
               extraSeq = clock.next();
               summary = {
                 ...retained,
                 ...liveSummaryFields(disableSummaryActions(previous)),
               };
-              summaryRef.current = summary;
+              turnConflict = true;
               const signature = `${summaryTurnIdentity(previous) ?? ''}->${summaryTurnIdentity(read.summary) ?? ''}@${previous.updatedAt}:${read.summary.updatedAt}:${previous.lastSequence ?? ''}:${read.summary.lastSequence ?? ''}`;
               if (summaryConflictSignatureRef.current !== signature) {
                 summaryConflictSignatureRef.current = signature;
@@ -478,21 +484,29 @@ export function useManagedSession(
                 runtimeState: previous.runtimeState,
                 failure: previous.failure,
               };
-              summaryRef.current = summary;
               keptPreviousOrder = true;
             }
+          } else {
+            turnConflict = false;
           }
         }
+      } else {
+        turnConflict = false;
       }
+      summary = restrictCapabilitiesForWorktree(summary);
+      summaryRef.current = summary;
       const requestSeq = keptPreviousOrder
-        ? acceptedSummaryOrderRef.current
-        : Math.max(appliedSummaryRequestSeqRef.current, extraSeq);
+        ? acceptedSummaryRequestSeqRef.current
+        : extraSeq || read.requestSeq;
       appliedSummaryRequestSeqRef.current = Math.max(
         appliedSummaryRequestSeqRef.current,
-        requestSeq,
+        extraSeq,
       );
-      if (!keptPreviousOrder) acceptedSummaryOrderRef.current = requestSeq;
-      return { summary, requestSeq };
+      if (!keptPreviousOrder) {
+        acceptedSummaryRequestSeqRef.current = requestSeq;
+      }
+      summaryTurnConflictRef.current = turnConflict;
+      return { summary, requestSeq, turnConflict };
     },
     [clock, retainSummary],
   );
@@ -511,6 +525,7 @@ export function useManagedSession(
         ...current,
         summary: retained.summary,
         summaryRequestSeq: retained.requestSeq,
+        summaryTurnConflict: retained.turnConflict,
       }));
       return retained.summary;
     },
@@ -550,7 +565,8 @@ export function useManagedSession(
     lifetime.current = abort;
     summaryRef.current = undefined;
     appliedSummaryRequestSeqRef.current = 0;
-    acceptedSummaryOrderRef.current = 0;
+    acceptedSummaryRequestSeqRef.current = 0;
+    summaryTurnConflictRef.current = false;
     summaryConflictSignatureRef.current = undefined;
     cursorRef.current = undefined;
     itemPagesRef.current = false;
@@ -909,6 +925,7 @@ export function useManagedSession(
       const retained = acceptSummaryRead(sessionRead.value);
       const summary = retained.summary;
       const summaryRequestSeq = retained.requestSeq;
+      const summaryTurnConflict = retained.turnConflict;
       const transcript = transcriptRead.value;
       if (abort.signal.aborted) return transcript.lastEventId;
       itemPagesRef.current = transcript.history === 'items';
@@ -924,6 +941,7 @@ export function useManagedSession(
           ...current,
           summary,
           summaryRequestSeq,
+          summaryTurnConflict,
           events: mergeManagedEvents(
             current.events.filter(
               (event) =>
@@ -1008,6 +1026,7 @@ export function useManagedSession(
             ...current,
             summary,
             summaryRequestSeq,
+            summaryTurnConflict,
             events: mergeManagedEvents(kept, transcript.events),
             olderCursor: nextCursor,
             loading: false,
@@ -1021,6 +1040,7 @@ export function useManagedSession(
         update({
           summary,
           summaryRequestSeq,
+          summaryTurnConflict,
           events: transcript.events,
           olderCursor: transcript.olderCursor,
           loading: false,
@@ -1276,6 +1296,7 @@ export function useManagedSession(
               update({
                 summary: retained.summary,
                 summaryRequestSeq: retained.requestSeq,
+                summaryTurnConflict: retained.turnConflict,
               });
               retire('session');
             } catch (error) {
@@ -1323,6 +1344,7 @@ export function useManagedSession(
           update({
             summary: retained.summary,
             summaryRequestSeq: retained.requestSeq,
+            summaryTurnConflict: retained.turnConflict,
           });
           retire('session');
           failures = 0;
@@ -1492,9 +1514,10 @@ export function useManagedSession(
       },
     };
     summaryRef.current = closed;
+    summaryTurnConflictRef.current = false;
     setState((state) =>
       state.summary?.sessionId === current.sessionId
-        ? { ...state, summary: closed }
+        ? { ...state, summary: closed, summaryTurnConflict: false }
         : state,
     );
   }, []);
@@ -1505,6 +1528,7 @@ export function useManagedSession(
           events: [],
           loading: Boolean(sessionId),
           summaryRequestSeq: undefined,
+          summaryTurnConflict: false,
         };
   const entries = Object.values(visible.signals ?? {});
   // The displayed sticky is the standing verdict of the most specific

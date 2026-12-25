@@ -286,6 +286,60 @@ describe('ManagedExternalReattachBanner resilience', () => {
     ).toBeNull();
   });
 
+  it('clears a success notice when the session becomes inactive', async () => {
+    const onConfirmReattach = vi.fn().mockResolvedValue({
+      operationId: 'op-success',
+      sessionId: 'sess-1',
+      workspaceId: 'ws-1',
+      clearedBindingIds: ['b-1'],
+      state: 'reattached',
+      replayed: false,
+    });
+    const onRefreshRecovery = vi.fn(() => new Promise<void>(() => undefined));
+    await renderBanner({
+      recovery: makeRecovery(),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-trigger]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      portalContainer
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-external-reattach-confirm]',
+        )!
+        .click();
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).not.toBeNull();
+
+    await renderBanner({
+      recovery: makeRecovery({
+        reasonCode: 'session_not_active',
+        actions: {
+          recheck: false,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach: false,
+        },
+      }),
+      onConfirmReattach,
+      onRefreshRecovery,
+    });
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-success]'),
+    ).toBeNull();
+    expect(
+      host.querySelector('[data-web-shell-external-reattach-container]'),
+    ).toBeNull();
+  });
+
   it('falls back to session focus when the trigger is gone and Escape closes the dialog', async () => {
     const onConfirmReattach = vi.fn();
     const onFocusFallback = vi.fn();

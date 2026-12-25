@@ -293,6 +293,39 @@
   }
 }
 
+/* Short portrait with the reattach banner: keep a readable transcript and
+   keep the search trigger off the banner by collapsing static workspace
+   chrome and the composer hint until there is room again. */
+@media (max-width: 640px) and (orientation: portrait) and (max-height: 640px) {
+  .standalonePane:has([data-web-shell-external-reattach-container])
+    .standaloneMetaRow,
+  .standalonePane:has([data-web-shell-external-reattach-container])
+    .standaloneSecondaryChrome,
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    .composerFixedHint {
+    display: none;
+  }
+
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    .chatTranscript {
+    min-height: 48px;
+  }
+
+  .chatSurface:has([data-web-shell-external-reattach-container])
+    :global([data-web-shell-mobile-composer])
+    :global([data-web-shell-composer-surface]) {
+    --chat-editor-composer-cap: min(480px, max(140px, calc(100dvh - 540px)));
+    --chat-editor-max-height: var(--chat-editor-composer-cap);
+  }
+
+  .chatSurface:has([data-web-shell-external-reattach-success])
+    :global([data-web-shell-mobile-composer])
+    :global([data-web-shell-composer-surface]) {
+    --chat-editor-composer-cap: min(480px, max(140px, calc(100dvh - 560px)));
+    --chat-editor-max-height: var(--chat-editor-composer-cap);
+  }
+}
+
 @media (max-height: 520px) {
   .chatSurface:has([data-web-shell-external-reattach-container])
     .chatTranscript {

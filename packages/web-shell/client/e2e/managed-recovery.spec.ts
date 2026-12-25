@@ -1,8 +1,44 @@
-import { expect, test, type Page } from './utils/test';
+import { expect, test, type Page, type Route } from './utils/test';
 import type {
   JavaAgentEvent,
   JavaAgentSession,
 } from '../components/managed/java-managed-agent-client';
+
+function boxesOverlap(
+  left: { x: number; y: number; width: number; height: number },
+  right: { x: number; y: number; width: number; height: number },
+): boolean {
+  return !(
+    left.x + left.width <= right.x ||
+    right.x + right.width <= left.x ||
+    left.y + left.height <= right.y ||
+    right.y + right.height <= left.y
+  );
+}
+
+async function expectTranscriptReadable(page: Page): Promise<void> {
+  const metrics = await page
+    .locator('[class*="chatTranscript"]')
+    .evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const hasVisibleText = [...el.querySelectorAll('*')].some((node) => {
+        const child = node.getBoundingClientRect();
+        return (
+          node.children.length === 0 &&
+          (node.textContent ?? '').trim().length > 0 &&
+          child.width > 0 &&
+          child.height > 0 &&
+          child.top >= rect.top &&
+          child.bottom <= rect.bottom &&
+          child.left >= rect.left &&
+          child.right <= rect.right
+        );
+      });
+      return { height: el.clientHeight, hasVisibleText };
+    });
+  expect(metrics.height).toBeGreaterThanOrEqual(40);
+  expect(metrics.hasVisibleText).toBe(true);
+}
 
 async function installRecovery(
   page: Page,
@@ -13,6 +49,7 @@ async function installRecovery(
     theme?: 'light' | 'dark';
     reattach?: boolean;
     rejectSessionEnded?: boolean;
+    onSummaryGet?: (route: Route) => Promise<boolean> | boolean;
   } = {},
 ) {
   const errors: string[] = [];
@@ -151,7 +188,10 @@ async function installRecovery(
       return route.fulfill({ json: { supported: false, data: [] } });
     if (path.endsWith('/sessions/query'))
       return route.fulfill({ json: { data: [summary], hasMore: false } });
-    if (path.endsWith('/sessions/get')) return route.fulfill({ json: summary });
+    if (path.endsWith('/sessions/get')) {
+      if (await options.onSummaryGet?.(route)) return;
+      return route.fulfill({ json: summary });
+    }
     if (path.endsWith('/workspaces/query'))
       return route.fulfill({
         json: {
@@ -492,10 +532,27 @@ test.describe('reattach Russian narrow touch layout', () => {
     expect(triggerBox!.x).toBeGreaterThanOrEqual(0);
     expect(triggerBox!.x + triggerBox!.width).toBeLessThanOrEqual(320);
 
+    await expectTranscriptReadable(page);
+    const banner = page.locator('[data-web-shell-external-reattach-container]');
+    const searchBox = await page
+      .locator('[data-managed-conversation-search-trigger]')
+      .boundingBox();
+    const narrowBannerBox = await banner.boundingBox();
+    expect(searchBox).not.toBeNull();
+    expect(narrowBannerBox).not.toBeNull();
+    expect(boxesOverlap(searchBox!, narrowBannerBox!)).toBe(false);
+    expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    const narrowSubmitBox = await submit.boundingBox();
+    expect(narrowSubmitBox).not.toBeNull();
+    expect(narrowSubmitBox!.y + narrowSubmitBox!.height).toBeLessThanOrEqual(
+      568,
+    );
+    await expect(submit).toBeInViewport({ ratio: 1 });
+
     await page.setViewportSize({ width: 360, height: 640 });
     const textarea = page.locator('textarea[data-web-shell-composer-editor]');
     await textarea.fill('Первая строка\nВторая строка');
-    const submit = page.locator('[data-web-shell-composer-submit]');
     await expect(submit).toBeEnabled();
     const bannerBox = await submit.boundingBox();
     expect(bannerBox).not.toBeNull();
@@ -518,6 +575,121 @@ test.describe('reattach Russian narrow touch layout', () => {
     await submit.click({ trial: true });
     expect(scenario.errors).toEqual([]);
   });
+});
+
+test.describe('reattach on a short portrait touch viewport with history', () => {
+  test.use({
+    viewport: { width: 360, height: 600 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test('keeps history readable and the search trigger clear of the banner @smoke', async ({
+    page,
+  }) => {
+    const scenario = await installRecovery(page, false, { reattach: true });
+    await expectTranscriptReadable(page);
+    const banner = page.locator('[data-web-shell-external-reattach-container]');
+    const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
+    await expect(banner).toBeVisible();
+    const searchBox = await page
+      .locator('[data-managed-conversation-search-trigger]')
+      .boundingBox();
+    const bannerBox = await banner.boundingBox();
+    const triggerBox = await trigger.boundingBox();
+    expect(searchBox).not.toBeNull();
+    expect(bannerBox).not.toBeNull();
+    expect(triggerBox).not.toBeNull();
+    expect(boxesOverlap(searchBox!, bannerBox!)).toBe(false);
+    expect(boxesOverlap(searchBox!, triggerBox!)).toBe(false);
+    const submit = page.locator('[data-web-shell-composer-submit]');
+    const submitBox = await submit.boundingBox();
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(600);
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    expect(scenario.errors).toEqual([]);
+  });
+});
+
+test('unresolved turn conflict blocks sending even when the message queue is available @smoke', async ({
+  page,
+}) => {
+  let pollStartedResolve!: () => void;
+  const pollStarted = new Promise<void>((resolve) => {
+    pollStartedResolve = resolve;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>((resolve) => {
+    releasePoll = resolve;
+  });
+  let summaryGets = 0;
+  let resyncCalls = 0;
+  const scenario = await installRecovery(page, false, {
+    reattach: true,
+    onSummaryGet: async (route) => {
+      summaryGets += 1;
+      if (summaryGets === 1) return false;
+      if (summaryGets === 2) {
+        pollStartedResolve();
+        await pollGate;
+        await route.fulfill({
+          status: 200,
+          json: {
+            ...scenario.summary,
+            activeTurn: {
+              sessionId: 'source',
+              turnId: 't3',
+              status: 'running',
+              submittedAt: 2,
+            },
+            recovery: undefined,
+          },
+        });
+        return true;
+      }
+      if (summaryGets === 3) return false;
+      resyncCalls += 1;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: 'unavailable', message: 'unavailable' } },
+      });
+      return true;
+    },
+  });
+  await page.evaluate(() => {
+    const setVisibility = (state: string) => {
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => state,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    setVisibility('hidden');
+    setVisibility('visible');
+  });
+  await pollStarted;
+  await page.locator('[data-web-shell-external-reattach-trigger]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-dialog]'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-external-reattach-confirm]').click();
+  await expect(
+    page.locator('[data-web-shell-external-reattach-success]'),
+  ).toBeVisible();
+  releasePoll();
+  await expect.poll(() => resyncCalls).toBeGreaterThan(0);
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const send = page.getByRole('button', {
+    name: 'Send message',
+    exact: true,
+  });
+  await expect(send).toBeDisabled();
+  await expect(editor).toHaveAttribute('contenteditable', 'false');
+  expect(
+    scenario.writes.some((write) => write.path.endsWith('/turns/submit')),
+  ).toBe(false);
+  expect(scenario.errors).toEqual([]);
 });
 
 test('marks the session closed after a 409 session_not_active rejection and cannot reopen @smoke', async ({

@@ -986,6 +986,7 @@ function ManagedSessionsContent({
   const sendsBlocked = Boolean(
     sessionId &&
       (sessionEnded ||
+        detail.summaryTurnConflict === true ||
         ((!recoveryCanSend || recovery.value?.nextTurnAllowed === false) &&
           !userMessages.supported)),
   );
