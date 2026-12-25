@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -30,8 +31,10 @@ import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -86,6 +89,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     // A held poll may belong to a process that has since crashed, and a claim made on it would wait out its
     // reservation. Only a poll's first check, or a check this soon after the poll arrived, reserves claims.
+    // A Harness waits this out before it exits (CLAIM_WINDOW_MS in hosted-harness-work-poll.ts).
     private static final long CLAIM_FRESH_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
@@ -109,6 +113,8 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private final ConcurrentMap<String, BootRenewal> bootRenewals = new ConcurrentHashMap<>();
     // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
     private final ReentrantLock claiming = new ReentrantLock();
+    // Tenants waiting for a claim, the longest unserved first; guarded by claiming.
+    private final Set<String> rotation = new LinkedHashSet<>();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
     private final AtomicBoolean running = new AtomicBoolean(true);
@@ -116,6 +122,12 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private int ticks;
     private volatile PackagePreparationLinks links;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+    private volatile ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
@@ -643,7 +655,10 @@ public class HarnessWorkPoll implements SmartLifecycle {
     }
 
     private Offers offers(Poll poll, boolean fresh) {
-        boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+        ManagedOpsAuditPort audit = this.opsAuditPort;
+        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
+        boolean acceptsNew = !operatorDraining
+                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:
@@ -677,21 +692,30 @@ public class HarnessWorkPoll implements SmartLifecycle {
             }
         }
         try {
-            for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
-                if (offers.size() >= poll.freeSlots()) {
-                    break;
+            List<Candidate> candidates = placements.findClaimCandidates(MAX_SLOTS);
+            if (!fresh) {
+                // A crashed process never polls again, so nothing is reserved for it.
+                return candidates.stream().anyMatch(candidate -> serves(next(poll, candidate), candidate))
+                        ? Offers.HAND_BACK : new Offers(offers, answer);
+            }
+            Map<String, Deque<Candidate>> waiting = new LinkedHashMap<>();
+            candidates.forEach(candidate -> waiting.computeIfAbsent(candidate.placement().tenantId(),
+                    tenant -> new ArrayDeque<>()).add(candidate));
+            // A tenant that starts waiting joins behind those already waiting, so none is passed over for good.
+            rotation.retainAll(waiting.keySet());
+            rotation.addAll(waiting.keySet());
+            while (!waiting.isEmpty() && offers.size() < poll.freeSlots()) {
+                String tenant = rotation.stream().filter(waiting::containsKey).findFirst().orElseThrow();
+                ClaimOffer offer = claim(poll, waiting.get(tenant).remove());
+                if (waiting.get(tenant).isEmpty()) {
+                    waiting.remove(tenant);
                 }
-                if (!fresh) {
-                    // A crashed process never polls again, so nothing is reserved for it.
-                    if (serves(next(poll, candidate), candidate)) {
-                        return Offers.HAND_BACK;
-                    }
-                    continue;
-                }
-                ClaimOffer offer = claim(poll, candidate);
                 if (offer != null) {
                     offers.add(offer);
                     answer = true;
+                    // Only a claim uses up the tenant's place.
+                    rotation.remove(tenant);
+                    rotation.add(tenant);
                 }
             }
         } finally {

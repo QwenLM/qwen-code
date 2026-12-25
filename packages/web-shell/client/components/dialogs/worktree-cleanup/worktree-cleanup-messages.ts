@@ -23,6 +23,20 @@ export const WORKTREE_CLEANUP_MESSAGES_EN: Record<string, MessageEntry> = {
     `Confirm force removal (${v?.['count'] ?? 0})`,
   'worktreeOps.wizard.statForced': (v) => `Force-removed: ${v?.['count'] ?? 0}`,
 };
+export const WORKTREE_CLEANUP_MESSAGES_JA: Record<string, MessageEntry> = {
+  'worktreeOps.action.forceRemove': (v) => `強制削除 (${v?.['count'] ?? 0})`,
+  'worktreeOps.action.forceRemoveHint':
+    'ダーティ、ロック済み、または利用不可のステータスチェックによりブロックされた回収可能なワークツリー',
+  'worktreeOps.wizard.forceSectionTitle': (v) =>
+    `強制削除可能なワークツリー (${v?.['count'] ?? 0})`,
+  'worktreeOps.wizard.forceNotice':
+    '強制削除はダーティ、ロック、未マージ、およびステータスのチェックをスキップします。これらのワークツリーの未コミットの変更は完全に破棄されます。',
+  'worktreeOps.wizard.forceOptIn': (v) =>
+    `強制削除 ${v?.['count'] ?? 0} 件の対象 worktree`,
+  'worktreeOps.wizard.confirmForceRemove': (v) =>
+    `強制削除の確認 (${v?.['count'] ?? 0})`,
+  'worktreeOps.wizard.statForced': (v) => `強制削除済み: ${v?.['count'] ?? 0}`,
+};
 
 export const WORKTREE_CLEANUP_MESSAGES_ZH: Record<string, MessageEntry> = {
   'worktreeOps.action.forceRemove': (v) => `强制清理 (${v?.['count'] ?? 0})`,

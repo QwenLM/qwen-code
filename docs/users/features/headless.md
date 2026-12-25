@@ -339,6 +339,15 @@ Key command-line options for headless usage:
 
 For complete details on all available configuration options, settings files, and environment variables, see the [Configuration Guide](../configuration/settings).
 
+### Tool approval in one-shot runs
+
+A `qwen -p` run without `--input-format stream-json` has nobody to ask, so a call that needs approval is declined. Allow such calls with rules in [`permissions.allow`](../configuration/settings.md#permissions) or `--allowed-tools`.
+
+- **Subagents** start without a rule and always use the mode of the run, whatever their definition names. Each call of an in-process subagent is checked like a call of the main agent, while an external executor handles its own tool approvals. A definition with an external `executor`, `mcpServers` or `hooks` starts programs, so it needs a rule such as `Agent(name)`. Creating a Git worktree with `isolation: worktree` or launching in another worktree with `working_dir` also needs approval.
+- **Skills** load without a rule if they have neither `allowedTools` nor `hooks`. Others need a rule such as `Skill(name)`, and so do custom commands and MCP prompts that the model calls.
+- **Auto-Edit** approves file edits only. Web fetches and searches, reading files outside the workspace, scheduled tasks and messages to other agents need a rule, as in Ask Permissions.
+- In **Auto**, the classifier judges the calls that need a rule here, and in **YOLO** they are approved.
+
 ### Tool schemas in small context windows
 
 `--max-tool-calls 0` limits tool execution; it does not remove tool schemas from

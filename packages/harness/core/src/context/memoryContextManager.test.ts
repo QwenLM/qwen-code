@@ -6,6 +6,15 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { truncateIndexContent } from '../memory/memory-index.js';
+import {
+  createStartupMemoryContext,
+  getStartupMemoryEntries,
+  renderUserContextText,
+} from '../prompts/context-injection.js';
 import { MemoryContextManager } from './memoryContextManager.js';
 import * as memoryDiscovery from '../utils/memoryDiscovery.js';
 import * as agentsMdSize from '../utils/agentsMdSize.js';
@@ -15,6 +24,11 @@ import { ENV_REMOTE_WORKER } from '../config/brand.js';
 import type { Config } from '../config/config.js';
 import { coreEvents, CoreEvent } from '../utils/events.js';
 import { CONFIG_DIR } from '../utils/paths.js';
+import {
+  PROJECT_INSTRUCTION_LIMITS,
+  formatInstructionReadHint,
+  getProjectInstructionBytes,
+} from '../utils/projectInstructionBudget.js';
 
 // Mock memoryDiscovery module
 vi.mock('../utils/memoryDiscovery.js', async (importOriginal) => {
@@ -78,24 +92,169 @@ describe('MemoryContextManager', () => {
     }));
   });
 
-  it('keeps the startup date stable when the user-context cache is rebuilt', () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date(2026, 8, 3, 12, 0, 0));
-      expect(memoryContextManager.getUserContext()['currentDate']).toBe(
-        "Today's date is 2026-09-03.",
-      );
+  it('keeps the request date out of the startup memory prefix', () => {
+    expect(memoryContextManager.getUserContext()).not.toHaveProperty(
+      'currentDate',
+    );
+  });
 
-      vi.setSystemTime(new Date(2026, 8, 15, 12, 0, 0));
-      memoryContextManager.clearUserContextCache();
+  describe('rendered memory usage metadata', () => {
+    it.each([false, true])('publishes context and metadata together during refresh (failure=%s)', async (fail) => {
+      const root = '/app/AGENTS.md';
+      vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([]);
+      vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({ project: [root], local: [] });
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValue([{ filePath: root, content: 'old rules' }]);
+      await memoryContextManager.refresh();
+      const previousContext = memoryContextManager.getUserContext();
+      const previousEntries = memoryContextManager.getContextUsageMemoryEntries();
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValue([{ filePath: root, content: 'new rules' }]);
+      let enter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => { enter = resolve; });
+      const blocked = new Promise<void>((resolve) => { release = resolve; });
+      const refresh = memoryContextManager.refresh('compact', {
+        observeOperation: async (name, action) => {
+          if (name === 'memory.load_rule_index') {
+            enter();
+            await blocked;
+            if (fail) throw new Error('refresh failed');
+          }
+          return action();
+        },
+      });
+      await entered;
+      expect(memoryContextManager.getUserContext()).toBe(previousContext);
+      expect(memoryContextManager.getContextUsageMemoryEntries()).toEqual(previousEntries);
+      release();
+      if (fail) {
+        await expect(refresh).rejects.toThrow('refresh failed');
+        expect(memoryContextManager.getUserContext()).toBe(previousContext);
+        expect(memoryContextManager.getContextUsageMemoryEntries()).toEqual(previousEntries);
+      } else {
+        await refresh;
+        expect(memoryContextManager.getUserContext()['agentsMd']).toContain('new rules');
+        expect(memoryContextManager.getContextUsageMemoryEntries()[0].renderedText).toContain('new rules');
+      }
+    });
 
-      expect(memoryContextManager.getStartupDate()).toBe('2026-09-03');
-      expect(memoryContextManager.getUserContext()['currentDate']).toBe(
-        "Today's date is 2026-09-03.",
-      );
-    } finally {
-      vi.useRealTimers();
-    }
+    it('keeps only top-level processed blocks, including approved external imports on refresh', async () => {
+      const root = '/app/AGENTS.md';
+      const child = '/external/import.md';
+      vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([]);
+      vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({ project: [root], local: [] });
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValueOnce([{
+        filePath: root,
+        content: 'before import approval',
+        blockedExternalImports: [{ importPath: child, resolvedPath: child, sourceFile: root }],
+      }]);
+      await memoryContextManager.refresh();
+      const before = memoryContextManager.getContextUsageMemoryEntries();
+      expect(before).toEqual([{
+        label: 'AGENTS.md', path: root, fileType: 'instruction', scope: 'project',
+        renderedText: memoryDiscovery.concatenateInstructions([{ filePath: root, content: 'before import approval' }], 'project'),
+      }]);
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValueOnce([{
+        filePath: root,
+        content: 'parent\n# Imported heading\nprocessed child contents',
+        resolvedImportPaths: [child],
+      }]);
+      await memoryContextManager.resolveExternalImports();
+      expect(memoryContextManager.getLoadedPaths()).toContain(child);
+      const after = memoryContextManager.getContextUsageMemoryEntries();
+      expect(after).toHaveLength(1);
+      expect(after[0].path).toBe(root);
+      expect(after[0].renderedText).toContain('processed child contents');
+      expect(memoryContextManager.getUserContext()['agentsMd']).toContain(after[0].renderedText);
+      expect(before[0].renderedText).not.toContain('processed child contents');
+    });
+
+    it.each([
+      { trusted: false, sources: undefined },
+      { trusted: true, sources: ['user'] as const },
+    ])('respects source and trust filtering ($trusted, $sources)', async ({ trusted, sources }) => {
+      vi.mocked(mockConfig.isTrustedFolder).mockReturnValue(trusted);
+      vi.mocked(mockConfig.getAllowedAgentSources).mockReturnValue(sources ? [...sources] : undefined);
+      vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue(['/user/AGENTS.md']);
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValue([
+        { filePath: '/user/AGENTS.md', content: 'user rules' },
+      ]);
+      await memoryContextManager.refresh();
+      expect(memoryContextManager.getContextUsageMemoryEntries()).toEqual([
+        expect.objectContaining({ path: '/user/AGENTS.md', fileType: 'instruction', scope: 'user' }),
+      ]);
+      expect(memoryDiscovery.getEnvironmentMemoryPaths).not.toHaveBeenCalled();
+      expect(memoryDiscovery.getEnvironmentModelDecisionRuleEntries).not.toHaveBeenCalled();
+    });
+
+    it('renders the four rule triggers and auto-memory from actual loaded bytes', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rendered-memory-'));
+      try {
+        const rules = path.join(dir, CONFIG_DIR, 'rules');
+        const memory = path.join(dir, 'memory');
+        await fs.mkdir(rules, { recursive: true });
+        await fs.mkdir(memory);
+        await fs.mkdir(path.join(dir, '.git'));
+        const rawIndex = Array.from({ length: 205 }, (_, i) => `memory line ${i}`).join('\n');
+        await Promise.all([
+          fs.writeFile(path.join(rules, 'always.md'), '---\ntrigger: always_on\n---\nEager body\n\n<!-- hidden -->'),
+          fs.writeFile(path.join(rules, 'glob.md'), '---\ntrigger: glob\nglob: src/**/*.ts\n---\nGlob body'),
+          fs.writeFile(path.join(rules, 'manual.md'), '---\ntrigger: manual\n---\nManual body'),
+          fs.writeFile(path.join(rules, 'decision.md'), '---\ntrigger: model_decision\ndescription: API review\n---\nDecision body'),
+          fs.writeFile(path.join(memory, 'MEMORY.md'), rawIndex),
+        ]);
+        Object.assign(mockConfig, {
+          getTargetDir: () => dir,
+          getWorkspaceContext: () => ({ getDirectories: () => [dir] }),
+          getMemoryContextManager: () => memoryContextManager,
+          isAutoMemoryConsumptionEnabled: () => true,
+          isAutoMemoryProjectScopeEnabled: () => true,
+          isAutoMemoryUserScopeEnabled: () => false,
+          storage: { getProjectMemoryTempDir: () => memory },
+        });
+        const actual = await vi.importActual<typeof memoryDiscovery>('../utils/memoryDiscovery.js');
+        vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([]);
+        vi.mocked(memoryDiscovery.getUserModelDecisionRuleEntries).mockResolvedValue([]);
+        vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockImplementationOnce(actual.getEnvironmentMemoryPaths);
+        vi.mocked(memoryDiscovery.getEnvironmentModelDecisionRuleEntries).mockImplementationOnce(actual.getEnvironmentModelDecisionRuleEntries);
+        vi.mocked(memoryDiscovery.readMemoryMdFiles).mockImplementationOnce(actual.readMemoryMdFiles);
+        await memoryContextManager.refresh();
+        const entries = memoryContextManager.getContextUsageMemoryEntries();
+        expect(entries.map((entry) => [entry.fileType, entry.scope])).toEqual([
+          ['instruction', 'project'],
+          ['auto_memory', 'project'],
+        ]);
+        expect(entries[0].renderedText).toContain('Eager body');
+        expect(entries[0].renderedText).not.toContain('hidden');
+        expect(entries[1].renderedText).toContain(truncateIndexContent(rawIndex));
+        expect(entries[1].renderedText).not.toContain('memory line 200');
+        expect(memoryContextManager.getAutoMemoryIndexFileStates()[0].content).toBe(rawIndex);
+        const context = createStartupMemoryContext(mockConfig)!;
+        const text = renderUserContextText(context);
+        expect(text).not.toContain('Glob body');
+        expect(text).not.toContain('Manual body');
+        expect(text).not.toContain('Decision body');
+        expect(text).toContain('When a description matches the task');
+        expect(getStartupMemoryEntries(mockConfig)).toEqual(entries);
+
+        const previousContext = memoryContextManager.getUserContext();
+        vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({ project: [], local: [] });
+        vi.mocked(memoryDiscovery.getEnvironmentModelDecisionRuleEntries).mockResolvedValue([]);
+        await fs.writeFile(path.join(memory, 'MEMORY.md'), 'new auto memory');
+        await expect(memoryContextManager.refresh('compact', {
+          observeOperation: async (name, action) => {
+            const result = await action();
+            if (name === 'memory.load_auto_memory_index') throw new Error('late refresh failure');
+            return result;
+          },
+        })).rejects.toThrow('late refresh failure');
+        expect(memoryContextManager.getContextUsageMemoryEntries()).toEqual(entries);
+        expect(memoryContextManager.getUserContext()).toBe(previousContext);
+        memoryContextManager.clearAutoMemoryIndex();
+        expect(memoryContextManager.getContextUsageMemoryEntries().some((entry) => entry.fileType === 'auto_memory')).toBe(false);
+      } finally {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('refresh', () => {
@@ -319,7 +478,7 @@ describe('MemoryContextManager', () => {
       }
     });
 
-    it('shares startup/refresh/QCS evaluations, retains full content and disposes the policy listener', async () => {
+    it('shares startup/refresh/QCS evaluations, applies the startup cap and disposes the policy listener', async () => {
       const raw: agentsMdSize.AgentsMdSizeMeasurement = {
         files: [{ path: '/app/AGENTS.md', bytes: 50_000, depth: 0 }],
         totalBytes: 50_000,
@@ -361,7 +520,16 @@ describe('MemoryContextManager', () => {
           thresholdReached: true,
           totalBytes: 50_000,
         });
-        expect(manager.getEnvironmentMemory()).toContain('x'.repeat(50_000));
+        expect(manager.getEnvironmentMemory()).toContain(
+          'x'.repeat(PROJECT_INSTRUCTION_LIMITS.agentsMd.fileBytes),
+        );
+        expect(manager.getEnvironmentMemory()).not.toContain(
+          'x'.repeat(50_000),
+        );
+        expect(manager.getProjectInstructionBytes()).toEqual({
+          agentsMd: PROJECT_INSTRUCTION_LIMITS.agentsMd.fileBytes,
+          rules: 0,
+        });
         await manager.refresh();
         expect(manager.getAgentsMdSizeSnapshot()).toMatchObject({
           reason: 'refresh',
@@ -377,6 +545,10 @@ describe('MemoryContextManager', () => {
           }),
         );
         expect(measure).toHaveBeenCalledTimes(2);
+        expect(manager.getProjectInstructionBytes()).toEqual({
+          agentsMd: PROJECT_INSTRUCTION_LIMITS.agentsMd.fileBytes,
+          rules: 0,
+        });
 
         update({ projectDocMaxBytes: 32768, source: 'qcs' });
         await vi.waitFor(() =>
@@ -399,34 +571,291 @@ describe('MemoryContextManager', () => {
       expect(unsubscribe).toHaveBeenCalledOnce();
     });
 
+    it('independently caps project docs and Rules by file and total UTF-8 bytes', async () => {
+      const directory = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'project-instructions-'),
+      );
+      try {
+        const projectDir = path.join(directory, 'project');
+        const globalDoc = path.join(directory, 'AGENTS.md');
+        const rootDoc = path.join(projectDir, 'AGENTS.md');
+        const nestedDoc = path.join(projectDir, '.nested', 'AGENTS.md');
+        const omittedDoc = path.join(
+          projectDir,
+          '.nested',
+          'deep',
+          'AGENTS.md',
+        );
+        const globalRule = path.join(directory, CONFIG_DIR, 'rules', 'user.md');
+        const projectRule = path.join(
+          projectDir,
+          CONFIG_DIR,
+          'rules',
+          'project.md',
+        );
+        const omittedRules = Array.from({ length: 7 }, (_, index) =>
+          path.join(projectDir, CONFIG_DIR, 'rules', `omitted-${index}.md`),
+        );
+        const localDoc = path.join(projectDir, 'AGENTS.local.md');
+        const { agentsMd, rules } = PROJECT_INSTRUCTION_LIMITS;
+        const globalBody = 'user instructions';
+        const rootPrefix = 'x'.repeat(agentsMd.fileBytes);
+        const rootBody = `${rootPrefix}root doc tail`;
+        const nestedPrefix = `${'n'.repeat(agentsMd.totalBytes - agentsMd.fileBytes - 8)}界😀`;
+        const nestedBody = `${nestedPrefix}稍`;
+        const globalRulePrefix = `${'g'.repeat(rules.fileBytes - 7)}界😀`;
+        const globalRuleBody = `${globalRulePrefix}截`;
+        const projectRulePrefix = 'p'.repeat(rules.fileBytes);
+        const projectRuleBody = `${projectRulePrefix}project rule tail`;
+        const omittedDocBody = '省略的项目说明';
+        const omittedRuleBody = 'rule body omitted';
+        const localBody = 'local companion';
+        const files = new Map([
+          [globalDoc, globalBody],
+          [rootDoc, rootBody],
+          [nestedDoc, nestedBody],
+          [omittedDoc, omittedDocBody],
+          [globalRule, globalRuleBody],
+          [projectRule, projectRuleBody],
+          ...omittedRules.map((rule) => [rule, omittedRuleBody] as const),
+          [localDoc, localBody],
+        ]);
+        await Promise.all(
+          [...files].map(async ([filePath, content]) => {
+            await fs.mkdir(path.dirname(filePath), { recursive: true });
+            await fs.writeFile(filePath, content);
+          }),
+        );
+        const readFiles = async (paths: string[]) =>
+          paths.map((filePath) => ({
+            filePath,
+            content: files.get(filePath) ?? null,
+          }));
+        vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([
+          globalDoc,
+          globalRule,
+        ]);
+        vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({
+          project: [
+            omittedDoc,
+            nestedDoc,
+            projectRule,
+            rootDoc,
+            ...omittedRules,
+          ],
+          local: [localDoc],
+        });
+        vi.mocked(memoryDiscovery.readMemoryMdFiles)
+          .mockImplementationOnce(readFiles)
+          .mockImplementationOnce(readFiles);
+
+        await memoryContextManager.refresh();
+
+        const budget = {
+          agentsMd: agentsMd.totalBytes - 1,
+          rules: rules.totalBytes,
+        };
+        expect(memoryContextManager.getProjectInstructionBytes()).toEqual(
+          budget,
+        );
+        expect(
+          getProjectInstructionBytes(memoryContextManager.getUserContext()),
+        ).toEqual(budget);
+        const project = memoryContextManager.getEnvironmentMemory();
+        expect(project).toContain(`\n${rootPrefix}\n`);
+        expect(project).toContain(`\n${nestedPrefix}\n`);
+        expect(project).not.toContain('root doc tail');
+        expect(project).not.toContain('稍');
+        expect(project).not.toContain('\uFFFD');
+        expect(project).toContain(`\n${projectRulePrefix}\n`);
+        expect(project).not.toContain('project rule tail');
+        expect(project).not.toContain(omittedDocBody);
+        expect(project).not.toContain(omittedRuleBody);
+        expect(project).toContain(formatInstructionReadHint(nestedDoc, true));
+        expect(project).toContain('Use Read');
+        expect(project).toContain(omittedDoc);
+        expect(project).toContain(omittedRules[0]);
+        expect(project).not.toContain(omittedRules[6]);
+        expect(project).toContain('Additional omitted files: 3.');
+        expect(project).not.toContain(`Context from: ${omittedDoc}`);
+        expect(project.indexOf(nestedDoc)).toBeLessThan(
+          project.indexOf(rootDoc),
+        );
+        expect(memoryContextManager.getGlobalMemory()).toContain(globalBody);
+        expect(memoryContextManager.getGlobalMemory()).toContain(
+          `\n${globalRulePrefix}\n`,
+        );
+        expect(memoryContextManager.getGlobalMemory()).not.toContain(
+          globalRuleBody,
+        );
+        expect(memoryContextManager.getLocalMemory()).toContain(localBody);
+        expect(memoryContextManager.getRuleFileStates()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              rulePath: globalRule,
+              content: globalRuleBody,
+              isPartialView: true,
+            }),
+            expect.objectContaining({
+              rulePath: projectRule,
+              content: projectRuleBody,
+              isPartialView: true,
+            }),
+            expect.objectContaining({
+              rulePath: omittedRules[6],
+              content: omittedRuleBody,
+              isPartialView: true,
+            }),
+          ]),
+        );
+        expect(memoryContextManager.getStaticMemoryFileStates()).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              filePath: nestedDoc,
+              content: nestedBody,
+              isPartialView: true,
+            }),
+            expect.objectContaining({
+              filePath: omittedDoc,
+              content: omittedDocBody,
+              isPartialView: true,
+            }),
+            expect.objectContaining({
+              filePath: globalDoc,
+              content: globalBody,
+              isPartialView: false,
+            }),
+          ]),
+        );
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    });
+
+    it('reapplies the project instruction budget in the same order after approving external imports', async () => {
+      const root = '/app/AGENTS.md';
+      const nested = '/app/nested/AGENTS.md';
+      const { agentsMd } = PROJECT_INSTRUCTION_LIMITS;
+      const rootBody = 'x'.repeat(agentsMd.fileBytes);
+      const nestedBody = 'b'.repeat(
+        agentsMd.totalBytes - agentsMd.fileBytes - 2,
+      );
+      const approvedBody = `${nestedBody}Current approved import`;
+      const blocked = {
+        importPath: '../../outside.md',
+        resolvedPath: '/outside.md',
+        sourceFile: nested,
+      };
+      vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([]);
+      vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({
+        project: [root, nested],
+        local: [],
+      });
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValueOnce([
+        { filePath: root, content: rootBody },
+        {
+          filePath: nested,
+          content: nestedBody,
+          blockedExternalImports: [blocked],
+        },
+      ]);
+      await memoryContextManager.refresh();
+      const previousContext = memoryContextManager.getUserContext();
+      expect(memoryContextManager.getProjectInstructionBytes()).toEqual({
+        agentsMd: agentsMd.totalBytes - 2,
+        rules: 0,
+      });
+
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValueOnce([
+        { filePath: nested, content: approvedBody },
+      ]);
+      vi.mocked(
+        memoryDiscovery.deduplicatePathsByFileIdentity,
+      ).mockRejectedValueOnce(new Error('reload failed'));
+      await expect(
+        memoryContextManager.resolveExternalImports(),
+      ).rejects.toThrow('reload failed');
+      expect(memoryContextManager.getUserContext()).toBe(previousContext);
+      expect(memoryContextManager.getProjectInstructionBytes()).toEqual({
+        agentsMd: agentsMd.totalBytes - 2,
+        rules: 0,
+      });
+      expect(memoryContextManager.getPendingExternalImports()).toEqual([
+        blocked,
+      ]);
+
+      vi.mocked(memoryDiscovery.readMemoryMdFiles)
+        .mockResolvedValueOnce([{ filePath: nested, content: approvedBody }])
+        .mockResolvedValueOnce([{ filePath: root, content: rootBody }]);
+      await memoryContextManager.resolveExternalImports();
+
+      const project = memoryContextManager.getEnvironmentMemory();
+      expect(project).toContain(rootBody);
+      expect(project).toContain(`\n${nestedBody}Cu\n`);
+      expect(project).not.toContain('Current approved import');
+      expect(memoryContextManager.getProjectInstructionBytes()).toEqual({
+        agentsMd: agentsMd.totalBytes,
+        rules: 0,
+      });
+      expect(memoryContextManager.getPendingExternalImports()).toEqual([]);
+    });
+
     it('restores the previous state when a refresh fails after loading new memory', async () => {
       vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([
         '/app/old-memory.md',
       ]);
       vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({
-        project: [],
+        project: ['/app/AGENTS.md'],
         local: [],
       });
-      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValue([
-        { filePath: '/app/old-memory.md', content: 'Old content' },
-      ]);
+      vi.mocked(memoryDiscovery.readMemoryMdFiles)
+        .mockResolvedValueOnce([
+          { filePath: '/app/old-memory.md', content: 'Old content' },
+        ])
+        .mockResolvedValueOnce([
+          { filePath: '/app/AGENTS.md', content: 'Old project content' },
+        ]);
 
       await memoryContextManager.refresh();
       const previousContext = memoryContextManager.getUserContext();
+      const previousBytes = memoryContextManager.getProjectInstructionBytes();
+      const previousEntries =
+        memoryContextManager.getContextUsageMemoryEntries();
 
       vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([
         '/app/new-memory.md',
       ]);
-      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockResolvedValue([
-        { filePath: '/app/new-memory.md', content: 'New content' },
-      ]);
+      vi.mocked(memoryDiscovery.readMemoryMdFiles)
+        .mockResolvedValueOnce([
+          { filePath: '/app/new-memory.md', content: 'New content' },
+        ])
+        .mockResolvedValueOnce([
+          {
+            filePath: '/app/AGENTS.md',
+            content: 'n'.repeat(
+              PROJECT_INSTRUCTION_LIMITS.agentsMd.fileBytes + 1,
+            ),
+          },
+        ]);
       vi.mocked(
         memoryDiscovery.getUserModelDecisionRuleEntries,
       ).mockRejectedValueOnce(new Error('rule index failed'));
 
-      await expect(memoryContextManager.refresh()).rejects.toThrow(
-        'rule index failed',
-      );
+      await expect(
+        memoryContextManager.refresh('session_start', {
+          observeOperation: (name, action) => {
+            if (name === 'memory.load_static_state') {
+              expect(memoryContextManager.getUserContext()).toEqual(
+                previousContext,
+              );
+              expect(memoryContextManager.getProjectInstructionBytes()).toBe(
+                previousBytes,
+              );
+            }
+            return action();
+          },
+        }),
+      ).rejects.toThrow('rule index failed');
 
       expect(memoryContextManager.getGlobalMemory()).toContain('Old content');
       expect(memoryContextManager.getGlobalMemory()).not.toContain(
@@ -434,8 +863,28 @@ describe('MemoryContextManager', () => {
       );
       expect([...memoryContextManager.getLoadedPaths()]).toEqual([
         '/app/old-memory.md',
+        '/app/AGENTS.md',
       ]);
       expect(memoryContextManager.getUserContext()).toBe(previousContext);
+      expect(memoryContextManager.getProjectInstructionBytes()).toBe(
+        previousBytes,
+      );
+      expect(memoryContextManager.getContextUsageMemoryEntries()).toEqual(
+        previousEntries,
+      );
+
+      vi.mocked(memoryDiscovery.readMemoryMdFiles)
+        .mockResolvedValueOnce([
+          { filePath: '/app/new-memory.md', content: 'New content' },
+        ])
+        .mockResolvedValueOnce([
+          { filePath: '/app/AGENTS.md', content: 'Compacted project content' },
+        ]);
+      await memoryContextManager.refresh('compact');
+      expect(memoryContextManager.getProjectInstructionBytes()).toEqual({
+        agentsMd: Buffer.byteLength('Compacted project content'),
+        rules: 0,
+      });
     });
 
     it('applies JIT discovery after a failed refresh rollback', async () => {
@@ -531,6 +980,7 @@ describe('MemoryContextManager', () => {
         ['.git'],
         true, // always allow external for global paths
         ['AGENTS.md'],
+        [],
       );
       expect(memoryDiscovery.readMemoryMdFiles).toHaveBeenCalledWith(
         envPaths,
@@ -652,6 +1102,7 @@ describe('MemoryContextManager', () => {
         ['.git'],
         true,
         ['AGENTS.md'],
+        [],
       );
       expect(memoryDiscovery.readMemoryMdFiles).toHaveBeenCalledWith(
         ['/app/gemini.md'],
@@ -734,8 +1185,11 @@ describe('MemoryContextManager', () => {
         expect.any(Set),
         ['.git'],
         false,
+        { sources: [], metadata: new Map() },
       );
-      expect(result).toMatch(/--- Context from: \/app\/src\/GEMINI\.md ---/);
+      expect(result).toContain(
+        'Contents of /app/src/GEMINI.md (project instructions, checked into the codebase):',
+      );
       expect(result).toContain('Src Content');
       expect(memoryContextManager.getLoadedPaths()).toContain(
         '/app/src/GEMINI.md',
@@ -787,6 +1241,7 @@ describe('MemoryContextManager', () => {
         expect.any(Set),
         customMarkers,
         false,
+        { sources: [], metadata: new Map() },
       );
     });
   });
@@ -1435,6 +1890,36 @@ describe('MemoryContextManager', () => {
       await memoryContextManager.refresh();
 
       expect(coreEvents.emitFeedback).not.toHaveBeenCalled();
+    });
+
+    it('renders agentsMd with flat Contents of headers and no loaded_context wrapper', async () => {
+      vi.mocked(memoryDiscovery.getGlobalMemoryPaths).mockResolvedValue([
+        '/Users/test/.qoder/AGENTS.md',
+      ]);
+      vi.mocked(memoryDiscovery.getEnvironmentMemoryPaths).mockResolvedValue({
+        project: ['/Users/test/repo/AGENTS.md'],
+        local: ['/Users/test/repo/AGENTS.local.md'],
+      });
+      vi.mocked(memoryDiscovery.readMemoryMdFiles).mockImplementation(
+        async (paths) =>
+          paths.map((filePath) => ({
+            filePath,
+            content: `Rules from ${filePath}`,
+          })),
+      );
+
+      await memoryContextManager.refresh();
+      const agentsMd = memoryContextManager.getUserContext()['agentsMd'];
+
+      expect(agentsMd).toBe(
+        [
+          "Contents of /Users/test/.qoder/AGENTS.md (user's private global instructions for all projects):\n\nRules from /Users/test/.qoder/AGENTS.md",
+          'Contents of /Users/test/repo/AGENTS.md (project instructions, checked into the codebase):\n\nRules from /Users/test/repo/AGENTS.md',
+          "Contents of /Users/test/repo/AGENTS.local.md (user's private project instructions, not checked into the codebase):\n\nRules from /Users/test/repo/AGENTS.local.md",
+        ].join('\n\n'),
+      );
+      expect(agentsMd).not.toContain('<loaded_context>');
+      expect(agentsMd).not.toContain('--- Context from:');
     });
   });
 });

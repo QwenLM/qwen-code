@@ -260,11 +260,13 @@ public class JdbcHarnessPlacementStore
         // Only Sessions reserveClaim would admit, so demand no claim can satisfy never holds a place in the
         // batch: no head, a sealed release, or a lapsed writer whose activation is known and settled; and a
         // Session pending close, archive or delete only while its operation's claim lasts.
+        // The head is joined by its unique key, which holds the same id as session_id. Joined by session_id, MySQL
+        // with outdated statistics matched only the tenant and read all of its heads for each candidate.
         return jdbc.query("SELECT " + JOIN_COLUMNS + ", CASE WHEN h.session_id IS NULL OR m.status <> 'ACTIVE'"
                 + " THEN 0 ELSE 1 END, o.operation_id, o.operation_kind, o.claim_generation, o.claim_owner,"
                 + " o.lifecycle_protocol_version"
                 + " FROM ma_session m LEFT JOIN ma_session_head h"
-                + " ON h.tenant_id = m.tenant_id AND h.session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
+                + " ON h.tenant_id = m.tenant_id AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
                 + " LEFT JOIN ma_operation o ON o.tenant_id = m.tenant_id AND o.session_id = m.session_id"
                 + " AND o.operation_kind = CASE m.status WHEN 'CLOSING' THEN 'CLOSE' WHEN 'ARCHIVING'"
                 + " THEN 'ARCHIVE' WHEN 'DELETING' THEN 'DELETE' END AND o.delivery_state = 'LEASED'"
@@ -279,7 +281,10 @@ public class JdbcHarnessPlacementStore
                 + " AND (m.status = 'ACTIVE' OR o.operation_id IS NOT NULL)"
                 + " AND m.deleted_at IS NULL AND m.retired_at IS NULL"
                 + " AND (m.session_kind = 'PUBLIC' OR m.workspace_id IS NOT NULL)"
-                + " ORDER BY m.harness_claim_requested_at, m.tenant_id, m.session_id LIMIT ?",
+                // Every tenant's oldest demand comes before any tenant's second, so a backlog cannot fill the batch.
+                + " ORDER BY ROW_NUMBER() OVER (PARTITION BY m.tenant_id"
+                + " ORDER BY m.harness_claim_requested_at, m.session_id),"
+                + " m.harness_claim_requested_at, m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Candidate(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getInt(8) == 1,
                         row.getString(9) != null ? new LifecycleClaim(row.getString(9), row.getString(10),
@@ -296,6 +301,9 @@ public class JdbcHarnessPlacementStore
                 + " AND h.head_kind = 'MANAGED_SESSION') THEN 1 ELSE 0 END FROM ma_session m"
                 + " WHERE m.harness_instance_id = ? AND m.harness_owner_boot_id = ? AND m.harness_placement_state = 'ACTIVE'"
                 + " AND m.harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW
+                // A claim keeps its demand until its writer acquires, so without it the Turn that wanted the claim
+                // ended first and the claim must not count against the poller's slots.
+                + " AND (m.harness_claim_requested_at IS NOT NULL OR m.status <> 'ACTIVE')"
                 + " ORDER BY m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Claim(new Placement(row.getString(1), row.getString(2), row.getString(3),
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getLong(8),
@@ -308,15 +316,14 @@ public class JdbcHarnessPlacementStore
         Set<SessionKey> held = new HashSet<>();
         for (int from = 0; from < all.size(); from += BATCH) {
             List<SessionKey> batch = all.subList(from, Math.min(all.size(), from + BATCH));
-            List<Object> arguments = new ArrayList<>(batch.size() * 2);
-            batch.forEach(session -> {
-                arguments.add(session.tenantId());
-                arguments.add(session.sessionId());
-            });
-            // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
+            Map<String, List<String>> ids = new HashMap<>();
+            batch.forEach(session -> ids.computeIfAbsent(session.tenantId(), tenant -> new ArrayList<>())
+                    .add(session.sessionId()));
+            List<Object> arguments = new ArrayList<>(batch.size() + ids.size());
+            // Per-tenant IN lists keep the optimizer on the business key; a wide row-constructor IN may not.
             jdbc.query("SELECT m.tenant_id, m.session_id FROM ma_session m WHERE m.is_harness_pull_held = 1"
-                    + " AND m.harness_placement_state <> 'RELEASED' AND " + LIVE + " = 1 AND ("
-                    + String.join(" OR ", Collections.nCopies(batch.size(), "(m.tenant_id = ? AND m.session_id = ?)")) + ")",
+                    + " AND m.harness_placement_state <> 'RELEASED' AND " + LIVE + " = 1 AND "
+                    + AgentStoreRows.keysByTenant("m.tenant_id", "m.session_id", ids, arguments),
                     (RowCallbackHandler) row -> held.add(new SessionKey(row.getString(1), row.getString(2))),
                     arguments.toArray());
         }
@@ -441,6 +448,10 @@ public class JdbcHarnessPlacementStore
         Placement current = locked.placement();
         if (!sameOwner(current, expected)) {
             throw blocked("harness_placement_changed");
+        }
+        // The Turn that wanted this claim can end after the poller read its candidates.
+        if (lifecycle == null && !locked.demanded()) {
+            throw blocked("harness_placement_not_admitted");
         }
         if (current.instanceId() == null) {
             requireUnambiguous(session);
@@ -569,7 +580,8 @@ public class JdbcHarnessPlacementStore
         }
     }
 
-    private record LockedSession(Placement placement, String status, String sessionKind, Long reservedUntil) {
+    private record LockedSession(Placement placement, String status, String sessionKind, Long reservedUntil,
+            boolean demanded) {
     }
 
     private LockedSession lockEligible(String tenant, String session, LifecycleClaim lifecycle) {
@@ -582,12 +594,13 @@ public class JdbcHarnessPlacementStore
                     JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         }
         var rows = jdbc.query("SELECT " + COLUMNS
-                        + ", status, session_kind, harness_claim_reserved_until FROM ma_session"
+                        + ", status, session_kind, harness_claim_reserved_until,"
+                        + " harness_claim_requested_at IS NOT NULL FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
                 (row, index) -> new LockedSession(
                         new Placement(row.getString(1), row.getString(2), row.getString(3),
                                 row.getString(4), row.getString(5), row.getLong(6), row.getString(7)),
-                        row.getString(8), row.getString(9), row.getObject(10, Long.class)),
+                        row.getString(8), row.getString(9), row.getObject(10, Long.class), row.getBoolean(11)),
                 tenant, session);
         if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "The Session does not exist.");

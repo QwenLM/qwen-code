@@ -152,12 +152,14 @@ export async function createNonInteractiveCliTestFixture() {
   const mockBackgroundTaskRegistry: {
     setNotificationCallback: ReturnType<typeof vi.fn>;
     setRegisterCallback: ReturnType<typeof vi.fn>;
+    setInlineApprovalCallback: ReturnType<typeof vi.fn>;
     getAll: ReturnType<typeof vi.fn>;
     hasUnfinalizedTasks: ReturnType<typeof vi.fn>;
     abortAll: ReturnType<typeof vi.fn>;
   } = {
     setNotificationCallback: vi.fn(),
     setRegisterCallback: vi.fn(),
+    setInlineApprovalCallback: vi.fn(),
     getAll: vi.fn().mockReturnValue([]),
     hasUnfinalizedTasks: vi.fn().mockReturnValue(false),
     abortAll: vi.fn(),

@@ -518,6 +518,7 @@
   opacity: 1;
 }
 
+/* Keep in sync with COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX in UserMessage.tsx. */
 .chatContentCollapsed {
   max-height: 400px;
   overflow: hidden;
