@@ -466,7 +466,9 @@ describe('selectAffectedTests', () => {
           'void entries;',
           '',
         ].join('\n'),
-        'packages/web-shell/README.md': '# Web Shell\n',
+        // Not README.md: the classify-profile gate flags any tracked
+        // lightweight Markdown a test names by path, and this tree is synthetic.
+        'packages/web-shell/NOTICES.txt': 'Web Shell notices\n',
       }),
       (root) => {
         // Unmapped SKILL.md -> fail closed for owning workspace only
@@ -511,13 +513,13 @@ describe('selectAffectedTests', () => {
           'full-workspace',
         );
 
-        // Inert workspace root README.md -> does not fail closed
-        const readmeRes = selectAffectedTests(
-          ['packages/web-shell/README.md'],
+        // Inert workspace root doc -> does not fail closed
+        const noticesRes = selectAffectedTests(
+          ['packages/web-shell/NOTICES.txt'],
           root,
         );
-        assert.equal(readmeRes.mode, 'scoped');
-        assert.equal(readmeRes.stats.selectedTests, 0);
+        assert.equal(noticesRes.mode, 'scoped');
+        assert.equal(noticesRes.stats.selectedTests, 0);
       },
     );
   });
