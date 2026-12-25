@@ -133,7 +133,7 @@ function Preferences({
     return () => controller.abort();
   }, [api, workspaceId, retry]);
 
-  if (status === 'unsupported' || snapshot?.models.length === 0) {
+  if (status === 'unsupported') {
     return (
       <Card>
         <CardContent className="space-y-1 p-4 text-sm">
@@ -145,6 +145,7 @@ function Preferences({
       </Card>
     );
   }
+  const noModels = snapshot?.models.length === 0;
   const local = workspaceId ? snapshot?.workspace : snapshot?.user;
   const effective = local ?? snapshot?.user;
   const selected = draft ?? effective;
@@ -216,8 +217,10 @@ function Preferences({
             {t('settings.modelPreferences.retry')}
           </Button>
         )}
-        {snapshot && (
-          <>
+        {snapshot &&
+          (noModels ? (
+            <p className="text-xs text-muted-foreground">{t('model.none')}</p>
+          ) : (
             <FieldGroup className="gap-0 divide-y">
               <SettingsRow
                 title={t('settings.label.serve.newSessionModel')}
@@ -278,14 +281,22 @@ function Preferences({
                 />
               )}
             </FieldGroup>
-            {workspaceId && !local && !draft && snapshot.user && (
-              <p className="text-xs text-muted-foreground">
-                {t('settings.source.inherited', {
-                  scope: t('settings.scope.user'),
-                })}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
+          ))}
+        {snapshot &&
+          !noModels &&
+          workspaceId &&
+          !local &&
+          !draft &&
+          snapshot.user && (
+            <p className="text-xs text-muted-foreground">
+              {t('settings.source.inherited', {
+                scope: t('settings.scope.user'),
+              })}
+            </p>
+          )}
+        {snapshot && (!noModels || local) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {!noModels && (
               <Button
                 type="button"
                 size="sm"
@@ -294,27 +305,27 @@ function Preferences({
               >
                 {t('settings.action.save')}
               </Button>
-              {local && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={saving}
-                  onClick={() => void save()}
-                >
-                  {t('settings.modelPreferences.inherit')}
-                </Button>
-              )}
-              {status === 'saved' && (
-                <span role="status">{t('settings.models.saved')}</span>
-              )}
-              {status === 'error' && (
-                <span role="alert">
-                  {t('settings.modelPreferences.saveFailed')}
-                </span>
-              )}
-            </div>
-          </>
+            )}
+            {local && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={() => void save()}
+              >
+                {t('settings.modelPreferences.inherit')}
+              </Button>
+            )}
+            {status === 'saved' && (
+              <span role="status">{t('settings.models.saved')}</span>
+            )}
+            {status === 'error' && (
+              <span role="alert">
+                {t('settings.modelPreferences.saveFailed')}
+              </span>
+            )}
+          </div>
         )}
       </CardContent>
     </Card>

@@ -157,3 +157,89 @@ it('shows an unavailable notice when no models are configured', async () => {
   expect(container.textContent).toContain('No models available');
   expect(container.querySelectorAll('[role=combobox]')).toHaveLength(0);
 });
+
+it('keeps a reset entry when the catalog is empty but a saved layer exists', async () => {
+  const writes: unknown[] = [];
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({ data: [] });
+    if (String(url).endsWith('/model-preferences/update')) {
+      writes.push(JSON.parse(String(init?.body)));
+      return Response.json({ models: [] });
+    }
+    return Response.json({ models: [], user });
+  });
+  expect(container.textContent).toContain('No models available');
+  expect(container.querySelectorAll('[role=combobox]')).toHaveLength(0);
+  expect(
+    Array.from(container.querySelectorAll('button')).some(
+      (button) => button.textContent === 'Save',
+    ),
+  ).toBe(false);
+  const reset = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Reset to inherited',
+  );
+  expect(reset).toBeDefined();
+  await act(async () => reset!.click());
+  expect(writes).toEqual([{}]);
+});
+
+it('treats an early workspace 404 during the initial load as unsupported', async () => {
+  const pendingUser = Promise.withResolvers<Response>();
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [
+          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+        ],
+      });
+    if (JSON.parse(String(init?.body)).workspaceId)
+      return Response.json({}, { status: 404 });
+    return pendingUser.promise;
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await choose(0, 'Workspace · Project');
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(container.textContent).toContain('No models available');
+  expect(container.textContent).not.toContain(
+    'Could not load available models.',
+  );
+  await act(async () => {
+    pendingUser.resolve(Response.json({ models, user }));
+  });
+});
+
+it('treats a workspace 404 after a successful query as a failure', async () => {
+  await mount(async (url, init) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [
+          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+        ],
+      });
+    if (JSON.parse(String(init?.body)).workspaceId)
+      return Response.json({}, { status: 404 });
+    return Response.json({ models, user });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(container.textContent).toContain('Alpha');
+  await choose(0, 'Workspace · Project');
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(container.textContent).toContain('Could not load available models.');
+  expect(container.textContent).not.toContain('No models available');
+  expect(
+    Array.from(container.querySelectorAll('button')).some(
+      (button) => button.textContent === 'Retry',
+    ),
+  ).toBe(true);
+});

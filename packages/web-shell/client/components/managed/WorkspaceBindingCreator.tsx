@@ -4,7 +4,10 @@ import {
 } from './managed-creation-skills';
 import { useManagedFileReferences } from './use-managed-file-references';
 import { useManagedSkills } from './use-managed-skills';
-import { useManagedCreationModel } from './use-managed-creation-model';
+import {
+  managedModelKey,
+  useManagedCreationModel,
+} from './use-managed-creation-model';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
 import {
   useCallback,
@@ -435,6 +438,9 @@ export function WorkspaceBindingCreator({
     setSelectedModel,
     reasoningEffort,
     loading: modelLoading,
+    failed: modelPreferencesFailed,
+    retryRequired: modelPreferencesRetryRequired,
+    retry: retryModelPreferences,
   } = useManagedCreationModel(
     interactive &&
       !creationOnly &&
@@ -770,6 +776,7 @@ export function WorkspaceBindingCreator({
   );
   const approvalReady =
     !modelLoading &&
+    !modelPreferencesRetryRequired &&
     (!supportsApprovalModeSelection ||
       (!optionsLoading && Boolean(currentOptions))) &&
     (modelId === undefined || currentOptions?.modelSelectionSupported === true);
@@ -778,8 +785,39 @@ export function WorkspaceBindingCreator({
     : supportsApprovalModeSelection
       ? currentOptions?.approvalMode
       : undefined;
-  const composerFooterModel =
-    pending?.modelId ?? pending?.agentId ?? selectedModel;
+  const pendingModelKey = pending ? managedModelKey(pending) : undefined;
+  const composerFooterModel = pending
+    ? pendingModelKey &&
+      availableModels.some((item) => item.key === pendingModelKey)
+      ? pendingModelKey
+      : (pending.modelId ?? pending.agentId)
+    : selectedModel;
+  const selectionModelHealthById = modelHealthById
+    ? new Map([
+        ...modelHealthById.entries(),
+        ...availableModels.flatMap((item) => {
+          if (!item.modelId) return [];
+          const health = modelHealthById.get(item.modelId);
+          return health ? [[item.key, health] as const] : [];
+        }),
+      ])
+    : undefined;
+  const modelPreferencesNotice = modelPreferencesFailed ? (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
+    >
+      <span>{t('managed.model.optionsError')}</span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={retryModelPreferences}
+      >
+        {t('managed.model.reload')}
+      </Button>
+    </div>
+  ) : null;
   // Background list/options/@-file fetches stay soft: hard-disabling the
   // editor during them would drop keystrokes (createOrRead does not gate on
   // these flags). Only the creation request itself is "processing" work for
@@ -1730,10 +1768,7 @@ export function WorkspaceBindingCreator({
                 </SelectTrigger>
                 <SelectContent>
                   {availableModels.map((item) => (
-                    <SelectItem
-                      key={item.modelId ?? item.agentId}
-                      value={item.modelId ?? item.agentId}
-                    >
+                    <SelectItem key={item.key} value={item.key}>
                       {item.label}
                     </SelectItem>
                   ))}
@@ -1744,6 +1779,7 @@ export function WorkspaceBindingCreator({
               </p>
             </>
           )}
+          {modelPreferencesNotice}
           <label className="block text-sm" htmlFor="managed-workspace-select">
             {t('managed.workspaceLabel')}
           </label>
@@ -1880,6 +1916,7 @@ export function WorkspaceBindingCreator({
           </div>
           <div className={shellStyles.footer}>
             {fileReferences.error && <p role="alert">{fileReferences.error}</p>}
+            {modelPreferencesNotice}
             <ChatEditor
               ref={editor}
               commands={skills.commands}
@@ -1987,10 +2024,10 @@ export function WorkspaceBindingCreator({
                 }
               }}
               availableModels={availableModels.map((item) => ({
-                id: item.modelId ?? item.agentId,
+                id: item.key,
                 label: item.label,
               }))}
-              modelHealthById={modelHealthById}
+              modelHealthById={selectionModelHealthById}
               onRefreshModelHealth={onRefreshModelHealth}
               onSelectModel={(id) => {
                 if (!busy && !encoding.current && !pendingRef.current)

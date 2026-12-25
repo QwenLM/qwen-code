@@ -5,6 +5,32 @@ import type {
   ManagedModelPreset,
 } from './managed-agent-provider';
 
+export type ManagedCreationModelOption = ManagedModelPreset & { key: string };
+
+export function managedModelKey(item: {
+  agentId: string;
+  modelId?: string;
+}): string {
+  return item.modelId === undefined
+    ? `agent:${item.agentId}`
+    : `model:${item.agentId}:${item.modelId}`;
+}
+
+function isUnsupportedPreferencesError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) {
+    return false;
+  }
+  const status = (error as { status?: unknown }).status;
+  return status === 404 || status === 405 || status === 501;
+}
+
+type LoadState = {
+  preferences: ManagedAgentProvider['modelPreferences'];
+  workspaceId: string;
+  status: 'loading' | 'ready' | 'failed' | 'unsupported';
+  value?: ManagedModelPreferencesSnapshot;
+};
+
 export function useManagedCreationModel(
   preferences: ManagedAgentProvider['modelPreferences'],
   workspaceId: string,
@@ -14,14 +40,15 @@ export function useManagedCreationModel(
   handoffAgent?: string,
 ) {
   const [explicit, select] = useState<string>();
-  const [result, setResult] = useState<{
-    preferences: typeof preferences;
-    workspaceId: string;
-    value?: ManagedModelPreferencesSnapshot;
+  const [state, setState] = useState<LoadState>();
+  const [known, setKnown] = useState<{
+    preferences: NonNullable<typeof preferences>;
+    value: ManagedModelPreferencesSnapshot;
   }>();
+  const [retryCount, setRetryCount] = useState(0);
   useEffect(() => {
     if (!preferences || !workspaceId) {
-      setResult(undefined);
+      setState(undefined);
       return;
     }
     let request: AbortController;
@@ -29,47 +56,104 @@ export function useManagedCreationModel(
       request?.abort();
       request = new AbortController();
       const { signal } = request;
-      setResult(undefined);
+      setState((previous) => {
+        const retained =
+          previous?.preferences === preferences &&
+          previous.workspaceId === workspaceId
+            ? previous.value
+            : undefined;
+        return {
+          preferences,
+          workspaceId,
+          status: 'loading',
+          ...(retained ? { value: retained } : {}),
+        };
+      });
       void preferences
         .query({ workspaceId }, { signal })
-        .catch(() => undefined)
         .then((value) => {
-          if (!signal.aborted) setResult({ preferences, workspaceId, value });
+          if (signal.aborted) return;
+          setKnown({ preferences, value });
+          setState({ preferences, workspaceId, status: 'ready', value });
+        })
+        .catch((error: unknown) => {
+          if (signal.aborted) return;
+          setState((previous) => {
+            const unsupported = isUnsupportedPreferencesError(error);
+            const retained =
+              !unsupported &&
+              previous?.preferences === preferences &&
+              previous.workspaceId === workspaceId
+                ? previous.value
+                : undefined;
+            return {
+              preferences,
+              workspaceId,
+              status: unsupported ? 'unsupported' : 'failed',
+              ...(retained ? { value: retained } : {}),
+            };
+          });
         });
     };
     refresh();
     const unsubscribe = preferences.subscribe?.(refresh);
     return () => {
       unsubscribe?.();
-      request.abort();
+      request?.abort();
     };
-  }, [preferences, workspaceId]);
+  }, [preferences, workspaceId, retryCount]);
 
   const current =
-    result?.preferences === preferences && result?.workspaceId === workspaceId
-      ? result
+    state &&
+    state.preferences === preferences &&
+    state.workspaceId === workspaceId
+      ? state
       : undefined;
-  const snapshot = current?.value;
+  const loading = Boolean(
+    preferences && workspaceId && (!current || current.status === 'loading'),
+  );
+  const failed = current?.status === 'failed';
+  const knownValue =
+    known && known.preferences === preferences ? known.value : undefined;
+  const snapshot =
+    current?.status === 'ready'
+      ? current.value
+      : failed
+        ? (current.value ??
+          (knownValue
+            ? { models: knownValue.models, user: knownValue.user }
+            : undefined))
+        : undefined;
   const catalog = new Map(
     snapshot?.models.map((model) => [model.modelId, model]),
   );
-  const models = presets.filter(
-    (item) =>
-      !snapshot ||
-      !item.modelId ||
-      item.agentId !== fallback.agentId ||
-      catalog.has(item.modelId),
-  );
-  if (!models.length) models.push(fallback);
+  const fallbackOption: ManagedCreationModelOption = {
+    ...fallback,
+    key: managedModelKey(fallback),
+  };
+  const models: ManagedCreationModelOption[] = presets
+    .filter(
+      (item) =>
+        !snapshot ||
+        !item.modelId ||
+        item.agentId !== fallback.agentId ||
+        catalog.has(item.modelId),
+    )
+    .map((item) => ({ ...item, key: managedModelKey(item) }));
+  if (!models.length) models.push(fallbackOption);
   for (const model of snapshot?.models ?? []) {
     if (
-      !models.some((item) => (item.modelId ?? item.agentId) === model.modelId)
+      !models.some(
+        (item) =>
+          item.modelId === model.modelId && item.agentId === fallback.agentId,
+      )
     ) {
-      models.push({
+      const option = {
         agentId: fallback.agentId,
         modelId: model.modelId,
         label: model.label,
-      });
+      };
+      models.push({ ...option, key: managedModelKey(option) });
     }
   }
   const preferred =
@@ -90,24 +174,29 @@ export function useManagedCreationModel(
     );
   const handoff =
     models.find((item) => item.agentId === handoffAgent) ??
-    (handoffAgent === fallback.agentId ? fallback : undefined);
-  const manual = models.find(
-    (item) => (item.modelId ?? item.agentId) === explicit,
-  );
+    (handoffAgent === fallback.agentId ? fallbackOption : undefined);
+  const manual = models.find((item) => item.key === explicit);
   const inherited = manual || handoff ? undefined : preferred;
   const selectedPreset =
     manual ??
     handoff ??
-    (inherited && models.find((item) => item.modelId === inherited.modelId)) ??
+    (inherited &&
+      models.find(
+        (item) =>
+          item.modelId === inherited.modelId &&
+          item.agentId === fallback.agentId,
+      )) ??
     models.find((item) => item.agentId === fallback.agentId) ??
     models[0]!;
-  const selectedModel = selectedPreset.modelId ?? selectedPreset.agentId;
   return {
     availableModels: models,
     selectedPreset,
-    selectedModel,
+    selectedModel: selectedPreset.key,
     setSelectedModel: select,
     reasoningEffort: inherited?.reasoningEffort,
-    loading: Boolean(preferences && workspaceId && !current),
+    loading,
+    failed,
+    retryRequired: failed && !manual && !current?.value,
+    retry: () => setRetryCount((count) => count + 1),
   };
 }

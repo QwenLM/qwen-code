@@ -507,6 +507,10 @@ class ManagedModelSelectionTest {
         assertCode(() -> controller.update(other, scoped), "workspace_not_found");
         grant("other", "OWNER");
         assertThat(controller.query(other, scope).getBody()).containsOnlyKeys("models");
+        var viewer = new TenantContext(tenant, "viewer");
+        grant("viewer", "READER");
+        assertCode(() -> controller.query(viewer, scope), "workspace_forbidden");
+        assertCode(() -> controller.update(viewer, scoped), "workspace_forbidden");
         assertThat(controller.query(new TenantContext("different", "actor"), empty).getBody()).containsOnlyKeys("models");
         var missing = json.readTree("{\"selection\":{\"modelId\":\"missing\"}}");
         var wrongEffort = json.readTree("{\"selection\":{\"modelId\":\"b\",\"reasoningEffort\":\"low\"}}");
