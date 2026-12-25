@@ -176,6 +176,9 @@ public class ManagedLocalConfiguration {
             dataSource.setInitialSize(1);
             dataSource.setMinIdle(1);
             dataSource.setKeepAlive(true);
+            if (properties.getTelemetry().isMetricsExportEnabled()) {
+                dataSource.getProxyFilters().add(new ManagedLocalDbDiagnostics(directory.resolve("database/managed.mv.db")));
+            }
         }
         return dataSource;
     }
