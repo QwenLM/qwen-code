@@ -9,7 +9,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -111,25 +115,64 @@ class ManagedOpsConsoleControllerTest {
     }
 
     @Test
-    void consoleThemeTokensKeepWcagAaContrastForPrimaryAndPurplePills() throws Exception {
+    void consoleThemeRulesKeepWcagAaContrastForPrimaryAndPurplePills() throws Exception {
         String css = mvc.perform(get(BASE + "/styles.css"))
                 .andExpect(status().isOk())
                 .andReturn()
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
-        assertThat(css).contains(
-                "--accent: #4f8cff;",
-                "--on-accent: #0b1220;",
-                "--purple: #a78bfa;",
-                "--on-purple: #0b1220;",
-                "--accent: #2563eb;",
-                "--on-accent: #fff;",
-                "--purple: #6d28d9;",
-                "--on-purple: #fff;");
-        assertThat(contrastRatio("#4f8cff", "#0b1220")).isGreaterThanOrEqualTo(4.5);
-        assertThat(contrastRatio("#a78bfa", "#0b1220")).isGreaterThanOrEqualTo(4.5);
-        assertThat(contrastRatio("#2563eb", "#ffffff")).isGreaterThanOrEqualTo(4.5);
-        assertThat(contrastRatio("#6d28d9", "#ffffff")).isGreaterThanOrEqualTo(4.5);
+        Map<String, String> dark = themeTokens(css, ":root");
+        Map<String, String> light = themeTokens(css, "html[data-theme='light']");
+        assertRuleContrast(css, dark, ".ops-btn-primary");
+        assertRuleContrast(css, dark, ".ops-pill-purple");
+        assertRuleContrast(css, light, ".ops-btn-primary");
+        assertRuleContrast(css, light, ".ops-pill-purple");
+    }
+
+    private static void assertRuleContrast(
+            String css, Map<String, String> tokens, String selector) {
+        String background = resolveColor(ruleDeclaration(css, selector, "background"), tokens);
+        String foreground = resolveColor(ruleDeclaration(css, selector, "color"), tokens);
+        assertThat(background).as("%s background", selector).isNotNull();
+        assertThat(foreground).as("%s color", selector).isNotNull();
+        assertThat(contrastRatio(background, foreground))
+                .as("%s contrast", selector)
+                .isGreaterThanOrEqualTo(4.5);
+    }
+
+    private static Map<String, String> themeTokens(String css, String selector) {
+        Matcher block = Pattern.compile(
+                        "(?s)" + Pattern.quote(selector) + "\\s*\\{([^}]*)}")
+                .matcher(css);
+        assertThat(block.find()).as("theme block %s", selector).isTrue();
+        Map<String, String> tokens = new LinkedHashMap<>();
+        Matcher token = Pattern.compile("(--[a-z0-9-]+)\\s*:\\s*([^;]+);")
+                .matcher(block.group(1));
+        while (token.find()) {
+            tokens.put(token.group(1), token.group(2).trim());
+        }
+        return tokens;
+    }
+
+    private static String ruleDeclaration(String css, String selector, String property) {
+        Matcher block = Pattern.compile(
+                        "(?s)" + Pattern.quote(selector) + "\\s*\\{([^}]*)}")
+                .matcher(css);
+        if (!block.find()) {
+            return null;
+        }
+        Matcher declaration = Pattern.compile(
+                        "(?m)(?:^|;)\\s*" + Pattern.quote(property) + "\\s*:\\s*([^;]+);")
+                .matcher(block.group(1));
+        return declaration.find() ? declaration.group(1).trim() : null;
+    }
+
+    private static String resolveColor(String value, Map<String, String> tokens) {
+        if (value == null) {
+            return null;
+        }
+        Matcher variable = Pattern.compile("var\\((--[a-z0-9-]+)\\)").matcher(value);
+        return variable.matches() ? tokens.get(variable.group(1)) : value.trim();
     }
 
     private static double contrastRatio(String first, String second) {
@@ -139,7 +182,13 @@ class ManagedOpsConsoleControllerTest {
     }
 
     private static double relativeLuminance(String hex) {
-        int rgb = Integer.parseInt(hex.substring(1), 16);
+        String value = hex.startsWith("#") ? hex.substring(1) : hex;
+        if (value.length() == 3) {
+            value = "" + value.charAt(0) + value.charAt(0)
+                    + value.charAt(1) + value.charAt(1)
+                    + value.charAt(2) + value.charAt(2);
+        }
+        int rgb = Integer.parseInt(value, 16);
         double[] channels = {
                 ((rgb >> 16) & 255) / 255.0,
                 ((rgb >> 8) & 255) / 255.0,

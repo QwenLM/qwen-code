@@ -119,6 +119,61 @@ class ManagedStatusRetryReceiptTest {
     }
 
     @Test
+    void replaysCompletedReceiptByParsingStoredResultJson() {
+        String tenantId = "tenant-replay";
+        String actorId = "operator-replay";
+        String channelId = "ch-replay";
+        String deliveryId = "delivery-replay";
+        String workspaceId = "ws-replay";
+        String idempotencyKey = "retry-replay";
+        String requestDigest = ManagedSchemaKeys.key(
+                "status-delivery-retry", tenantId, channelId, deliveryId);
+        String storedResult = "{\"channelId\":\"ch-replay\",\"deliveryId\":\"delivery-replay\","
+                + "\"resentDeliveryId\":\"delivery-replay:resent\","
+                + "\"state\":\"resending\",\"replayed\":false}";
+
+        StatusQueryStore store = mock(StatusQueryStore.class);
+        when(store.listReadableWorkspaces(tenantId, actorId, workspaceId))
+                .thenReturn(List.of(new ReadableWorkspaceRow(
+                        workspaceId, "Replay WS", "ACTIVE", "LOCAL", "REGISTERED",
+                        WorkspaceAccess.OPERATOR)));
+        when(store.findChannelTarget(tenantId, channelId))
+                .thenReturn(Optional.of(new ChannelTargetRow(channelId, workspaceId, "CONNECTED")));
+        when(store.findChannelDelivery(tenantId, channelId, deliveryId))
+                .thenReturn(Optional.of(new ChannelDeliveryRow(
+                        channelId, deliveryId, "sess-replay", "seg-0", 0, 1,
+                        "rejected", "{}", 123L)));
+        when(store.isSessionHiddenByOwnerOnly(tenantId, "sess-replay", actorId))
+                .thenReturn(false);
+        when(store.findDeliveryRetryReceipt(tenantId, channelId, idempotencyKey))
+                .thenReturn(Optional.of(new DeliveryRetryReceipt(
+                        requestDigest, storedResult, "COMPLETED", actorId)));
+
+        ManagedAgentSettings settings = mock(ManagedAgentSettings.class);
+        ManagedAgentSettings.Harness harness = mock(ManagedAgentSettings.Harness.class);
+        when(settings.getHarness()).thenReturn(harness);
+        when(harness.isEnabled()).thenReturn(true);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ManagedChannelService> provider = mock(ObjectProvider.class);
+        ManagedChannelService channelService = mock(ManagedChannelService.class);
+        when(provider.getIfAvailable()).thenReturn(channelService);
+
+        ManagedStatusService service = new ManagedStatusService(
+                store, mock(TenantQuotaStore.class), settings, provider);
+
+        ChannelDeliveryRetryResult replayed = service.retryChannelDelivery(
+                new TenantContext(tenantId, actorId), channelId, deliveryId, idempotencyKey);
+        assertThat(replayed.channelId()).isEqualTo(channelId);
+        assertThat(replayed.deliveryId()).isEqualTo(deliveryId);
+        assertThat(replayed.resentDeliveryId()).isEqualTo("delivery-replay:resent");
+        assertThat(replayed.state()).isEqualTo("resending");
+        assertThat(replayed.replayed()).isTrue();
+        verify(channelService, never()).resend(anyString(), anyString(), anyString(), anyString());
+        verify(store, never()).completeDeliveryRetryReceipt(
+                anyString(), anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
     void keepsPendingReceiptForUncertainHostedFailureAndRecoversAfterLateDelivery() {
         String tenantId = "tenant-uncertain";
         String actorId = "operator-uncertain";
