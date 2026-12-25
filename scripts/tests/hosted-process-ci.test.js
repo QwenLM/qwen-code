@@ -429,7 +429,9 @@ describe('Hosted real-process gates', () => {
   it('keeps Hosted MySQL separate from the non-Hosted MySQL slice and fails on missing tests', () => {
     const job = java.jobs['hosted-harness-mysql'];
     expect(job.services).toBeUndefined();
-    expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    expect(job.if).toBe(
+      "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}",
+    );
     const shards = Object.keys(hostedRoster);
     expect(shards).toHaveLength(4);
     expect(hostedRoster['public-workspace']).toEqual([
@@ -438,7 +440,9 @@ describe('Hosted real-process gates', () => {
     ]);
     expect(job.strategy).toEqual({
       'fail-fast': false,
-      matrix: { shard: shards },
+      matrix: {
+        shard: `\${{ fromJSON(inputs.hosted_shards || '${JSON.stringify(shards)}') }}`,
+      },
     });
     expect(job.name).toContain('${{ matrix.shard }}');
     expect(job.env.MYSQL_CONTAINER).toBe(
@@ -470,7 +474,8 @@ describe('Hosted real-process gates', () => {
     // Hosted*IT executes only in the separate Hosted lane.
     const nonHostedLane = java.jobs['mysql-integration'];
     expect(nonHostedLane.strategy.matrix.suite).toEqual([
-      'unit',
+      'unit-1',
+      'unit-2',
       'integration',
       'persistence',
     ]);
@@ -664,7 +669,7 @@ describe('Hosted real-process gates', () => {
       'node scripts/check-failsafe-reports.js non-hosted packages/managed-agent-server',
     );
     expect(mysqlCheck.if).toBe(
-      "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}",
+      "${{ !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}",
     );
     expect(mysqlCheck['continue-on-error']).toBeUndefined();
     expect(job.steps[job.steps.indexOf(run) + 1]).toBe(coverage);
@@ -1021,8 +1026,10 @@ describe('Hosted real-process gates', () => {
     ).toEqual([]);
     expect(hosted.env?.QWEN_E2E_REGISTER_STORAGE).toBeUndefined();
     expect(job.needs).toBeUndefined();
-    // Its only condition is the fast-tier skip the Hosted MySQL job has.
-    expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    // Runs on every non-fast invocation unless explicitly scoped out on a PR.
+    expect(job.if).toBe(
+      "${{ inputs.tier != 'fast' && inputs.hosted_failover != 'skip' }}",
+    );
     expect(job.services).toBeUndefined();
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
