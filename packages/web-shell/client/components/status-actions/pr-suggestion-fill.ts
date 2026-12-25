@@ -330,8 +330,8 @@ export function isDerivedFromPrSuggestionFill(
         mentionsOther || bareNumbers.some((n) => n !== recordNumber);
     }
     // Replacing the PR target line itself with a different PR number retargets
-    // the prompt. Positional lookup also catches whole-line and %url%-only
-    // replacements; incidental issue mentions never clear mentionsRecord.
+    // the prompt. Prefix and positional candidates cover %url% / %pr% / bare
+    // #N forms; incidental issue mentions never clear mentionsRecord.
     const recordLines = record.prompt
       .split('\n')
       .map((line) => line.trim())
@@ -346,11 +346,20 @@ export function isDerivedFromPrSuggestionFill(
     }
     const recordTargetLine =
       targetIdx >= 0 ? recordLines[targetIdx] : undefined;
-    const targetPrefix = recordTargetLine?.includes(record.prUrl!)
-      ? recordTargetLine
+    const prefixes = new Set<string>();
+    if (recordTargetLine) {
+      if (recordTargetLine.includes(record.prUrl!)) {
+        const p = recordTargetLine
           .slice(0, recordTargetLine.indexOf(record.prUrl!))
-          .trim()
-      : '';
+          .trimEnd();
+        if (p) prefixes.add(p);
+      }
+      const numPos = recordTargetLine.indexOf(`#${recordNumber}`);
+      if (numPos >= 0) {
+        const p = recordTargetLine.slice(0, numPos + 1);
+        if (p.trim()) prefixes.add(p);
+      }
+    }
     const subLines = submittedText
       .split('\n')
       .map((line) => line.trim())
@@ -359,15 +368,28 @@ export function isDerivedFromPrSuggestionFill(
     if (targetIdx >= 0 && subLines[targetIdx]) {
       candidates.add(subLines[targetIdx]);
     }
-    if (targetPrefix) {
-      for (const line of subLines) {
-        if (line.includes(targetPrefix)) candidates.add(line);
+    for (const line of subLines) {
+      for (const prefix of prefixes) {
+        if (line.includes(prefix)) candidates.add(line);
       }
     }
     for (const line of candidates) {
       if (mentionsPrUrl(line, record.prUrl!)) continue;
-      const first = /#(\d+)|\bpull\/(\d+)/.exec(line);
-      if (first && Number(first[1] ?? first[2]) !== recordNumber) {
+      let num: number | undefined;
+      for (const prefix of prefixes) {
+        const pos = line.indexOf(prefix);
+        if (pos < 0) continue;
+        const m = /^\s*#?\s*(\d+)/.exec(line.slice(pos + prefix.length));
+        if (m) {
+          num = Number(m[1]);
+          break;
+        }
+      }
+      if (num === undefined) {
+        const first = /#(\d+)|\bpull\/(\d+)/.exec(line);
+        if (first) num = Number(first[1] ?? first[2]);
+      }
+      if (num !== undefined && num !== recordNumber) {
         mentionsOther = true;
         break;
       }

@@ -397,6 +397,13 @@ describe('isDerivedFromPrSuggestionFill', () => {
         prTokenRecord,
       ),
     ).toBe(false);
+    // Bare number after the target prefix is also a target replacement.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, '99'),
+        fixCiRecord,
+      ),
+    ).toBe(false);
     // Same PR number with trailing issue mention on the target line still matches.
     expect(
       isDerivedFromPrSuggestionFill(
