@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTranscriptReplayMachine } from './transcript-replay.js';
 import {
   assistantWithToolCall,
@@ -14,11 +14,11 @@ import {
 } from './transcript-replay.test-helpers.js';
 
 describe('transcript replay result correlation', () => {
-  function recordedResult(uuid: string, id: string) {
+  function recordedResult(uuid: string, id: string, name = 'glob') {
     return record(uuid, 'tool_result', {
       message: {
         role: 'user',
-        parts: [{ functionResponse: { id, name: 'glob', response: {} } }],
+        parts: [{ functionResponse: { id, name, response: {} } }],
       },
     });
   }
@@ -42,7 +42,11 @@ describe('transcript replay result correlation', () => {
   });
 
   it('does not close a rewritten call on a literal suffix or guess between owners', () => {
-    const machine = timingMachine();
+    const onDiagnostic = vi.fn();
+    const machine = createTranscriptReplayMachine({
+      onDiagnostic,
+      includeTiming: true,
+    });
     updates(machine, assistantWithToolCall('a', 'same'));
     updates(machine, recordedResult('first', 'same'));
     updates(machine, assistantWithToolCall('b', 'same'));
@@ -51,9 +55,61 @@ describe('transcript replay result correlation', () => {
       updates(machine, recordedResult('literal-result', 'same:2'))[0],
     ).toMatchObject({ toolCallId: 'same:2:2' });
     updates(machine, assistantWithToolCall('c', 'same'));
-    updates(machine, recordedResult('ambiguous', 'same'));
+    expect(
+      updates(machine, recordedResult('ambiguous', 'same'))[0],
+    ).toMatchObject({
+      toolCallId: 'same:4',
+    });
+    expect(onDiagnostic).toHaveBeenCalledTimes(1);
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'ambiguous_tool_call_correlation',
+        recordId: 'ambiguous',
+        affectsCompleteness: true,
+      }),
+    );
     expect(
       machine.snapshot().pendingToolCalls.map((call) => call.callId),
     ).toEqual(['same:2', 'same:3']);
+  });
+
+  it('does not flag standalone results or double-report a missing tool name', () => {
+    const onDiagnostic = vi.fn();
+    const machine = createTranscriptReplayMachine({ onDiagnostic });
+    updates(machine, recordedResult('standalone', 'other'));
+    for (const uuid of ['a', 'b', 'c']) {
+      updates(machine, assistantWithToolCall(uuid, 'same'));
+    }
+    updates(machine, recordedResult('first', 'same'));
+    updates(machine, recordedResult('unnamed', 'same', ''));
+    expect(onDiagnostic).toHaveBeenCalledTimes(1);
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'malformed_part', recordId: 'unnamed' }),
+    );
+  });
+
+  it('keeps a mismatched result incomplete even if the right result later closes the call', () => {
+    const onDiagnostic = vi.fn();
+    const machine = createTranscriptReplayMachine({ onDiagnostic });
+    updates(machine, assistantWithToolCall('a', 'same'));
+    updates(machine, recordedResult('first', 'same'));
+    updates(machine, assistantWithToolCall('b', 'same'));
+    expect(
+      updates(machine, recordedResult('wrong', 'same', 'read_file'))[0],
+    ).toMatchObject({
+      toolCallId: 'same:3',
+    });
+    expect(updates(machine, recordedResult('right', 'same'))[0]).toMatchObject({
+      toolCallId: 'same:2',
+    });
+    expect([...machine.finalize()]).toEqual([]);
+    expect(onDiagnostic).toHaveBeenCalledTimes(1);
+    expect(onDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'ambiguous_tool_call_correlation',
+        recordId: 'wrong',
+        affectsCompleteness: true,
+      }),
+    );
   });
 });

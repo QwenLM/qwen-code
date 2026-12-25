@@ -1856,7 +1856,7 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     }
     const explicitCallId = extractToolResultCallId(record, result);
     const callId = explicitCallId
-      ? this.resolveResultCallId(explicitCallId, toolName)
+      ? this.resolveResultCallId(explicitCallId, toolName, record.uuid)
       : this.correlateResultCallId(toolName, record.uuid);
     this.pendingToolCalls.delete(callId);
 
@@ -2233,7 +2233,11 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
     return this.allocateToolCallId(`qwen-replay-tool:${recordId}:result`);
   }
 
-  private resolveResultCallId(recordedId: string, toolName: string): string {
+  private resolveResultCallId(
+    recordedId: string,
+    toolName: string,
+    recordId: string,
+  ): string {
     // A result names the recorded ID. Keep the original allocation first,
     // then match a rewritten call only if there is a single pending owner.
     const direct = this.pendingToolCalls.get(recordedId);
@@ -2249,6 +2253,15 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
         match.resolvedToolName === toolName)
     )
       return match.callId;
+    // A later valid result can drain the pending calls, so finalize() may
+    // never report this orphan. Missing tool names were already diagnosed.
+    if (matches.length > 0 && toolName) {
+      this.report(
+        'ambiguous_tool_call_correlation',
+        'A tool result could not be matched to exactly one pending tool call.',
+        recordId,
+      );
+    }
     return this.allocateToolCallId(recordedId);
   }
 
