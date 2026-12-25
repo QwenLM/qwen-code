@@ -592,6 +592,7 @@ export function PrPanelView({
     prNodeId?: string;
   } | null>(null);
   const filesHeadShaRef = useRef<string | null>(null);
+  const filesRepositoryChangePausedRef = useRef(false);
   const headMismatchLatchedRef = useRef(false);
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
@@ -625,23 +626,39 @@ export function PrPanelView({
     if (aliveRef.current) setPendingViewedPaths(new Set());
   }, []);
 
-  const invalidateFilesForRepositoryChange = useCallback(() => {
-    filesGenRef.current += 1;
-    filesHeadShaRef.current = null;
-    readyFilesGenRef.current = 0;
-    headMismatchLatchedRef.current = false;
-    mismatchDecisionHeadRef.current = undefined;
+  const invalidateFilesForRepositoryChange = useCallback(
+    (detail: string | null = REPOSITORY_CHANGED_MESSAGE) => {
+      filesGenRef.current += 1;
+      filesHeadShaRef.current = null;
+      readyFilesGenRef.current = 0;
+      headMismatchLatchedRef.current = false;
+      mismatchDecisionHeadRef.current = undefined;
+      filesRepositoryChangePausedRef.current = true;
+      const nextState: FilesLoadState = {
+        kind: 'error',
+        cliUnavailable: false,
+        detail,
+      };
+      filesStateRef.current = nextState;
+      setFilesState(nextState);
+      setFilesEpoch((n) => n + 1);
+      activeFilesHeadShaRef.current = '';
+      activeFilesFetchGenRef.current = null;
+      clearPendingViewedMutations();
+      lastKnownViewedByHeadRef.current = null;
+      setDiffHeadMismatch(false);
+      setPendingServerDiffRefresh(false);
+      setFileFilterQuery('');
+    },
+    [clearPendingViewedMutations],
+  );
+
+  const resumeFilesAfterTargetConfirmed = useCallback(() => {
+    if (!filesRepositoryChangePausedRef.current) return;
+    filesRepositoryChangePausedRef.current = false;
     filesStateRef.current = { kind: 'idle' };
     setFilesState({ kind: 'idle' });
-    setFilesEpoch((n) => n + 1);
-    activeFilesHeadShaRef.current = '';
-    activeFilesFetchGenRef.current = null;
-    clearPendingViewedMutations();
-    lastKnownViewedByHeadRef.current = null;
-    setDiffHeadMismatch(false);
-    setPendingServerDiffRefresh(false);
-    setFileFilterQuery('');
-  }, [clearPendingViewedMutations]);
+  }, []);
 
   const resetDiscussion = useCallback(() => {
     discussionAbortRef.current?.abort();
@@ -669,19 +686,22 @@ export function PrPanelView({
     setNewLabelInput('');
   }, []);
 
-  const invalidateStaleRepositoryState = useCallback(() => {
-    decisionAbortRef.current?.abort();
-    decisionHeadShaRef.current = null;
-    decisionResponseRef.current = null;
-    setDecisionResponse(null);
-    clearTargetDialogs();
-    invalidateFilesForRepositoryChange();
-    resetDiscussion();
-  }, [clearTargetDialogs, invalidateFilesForRepositoryChange, resetDiscussion]);
+  const invalidateStaleRepositoryState = useCallback(
+    (detail: string | null = REPOSITORY_CHANGED_MESSAGE) => {
+      decisionAbortRef.current?.abort();
+      decisionHeadShaRef.current = null;
+      decisionResponseRef.current = null;
+      setDecisionResponse(null);
+      clearTargetDialogs();
+      invalidateFilesForRepositoryChange(detail);
+      resetDiscussion();
+    },
+    [clearTargetDialogs, invalidateFilesForRepositoryChange, resetDiscussion],
+  );
 
   const handleRepositoryChanged = useCallback(
     (message: string = REPOSITORY_CHANGED_MESSAGE) => {
-      invalidateStaleRepositoryState();
+      invalidateStaleRepositoryState(message);
       setDecisionError(message);
       if (!decisionSupported) setDiscussionError(message);
     },
@@ -819,6 +839,7 @@ export function PrPanelView({
         }
         decisionResponseRef.current = data;
         setDecisionResponse(data);
+        resumeFilesAfterTargetConfirmed();
         onMetadataLoadedRef.current?.({
           title: data.decision.title,
           state: data.decision.state,
@@ -846,6 +867,7 @@ export function PrPanelView({
       selector,
       clearPendingViewedMutations,
       handleRepositoryChanged,
+      resumeFilesAfterTargetConfirmed,
       activateConversationTarget,
     ],
   );
@@ -925,6 +947,7 @@ export function PrPanelView({
         discussionActionLedgerRef.current = reconciled.nextLedger;
         discussionRef.current = reconciled.discussion;
         setDiscussion(reconciled.discussion);
+        if (!decisionSupported) resumeFilesAfterTargetConfirmed();
         if (invalidatedDecision && decisionSupported) {
           void loadDecision(true);
         }
@@ -952,6 +975,7 @@ export function PrPanelView({
       decisionSupported,
       hasDiscussionFetcher,
       handleRepositoryChanged,
+      resumeFilesAfterTargetConfirmed,
       activateConversationTarget,
       loadDecision,
     ],
@@ -959,6 +983,7 @@ export function PrPanelView({
 
   const loadFiles = useCallback(
     async (refresh = false) => {
+      if (filesRepositoryChangePausedRef.current) return;
       const gen = ++filesGenRef.current;
       filesHeadShaRef.current = null;
       activeFilesFetchGenRef.current = gen;
@@ -1178,6 +1203,7 @@ export function PrPanelView({
 
   useEffect(() => {
     filesGenRef.current += 1;
+    filesRepositoryChangePausedRef.current = false;
     olderAbortRef.current?.abort();
     loadingOlderRef.current = false;
     setLoadingOlder(false);
@@ -1522,12 +1548,15 @@ export function PrPanelView({
 
   const handleCreateComment = useCallback(
     async (body: string) => {
-      if (!createComment || !canSubmitCommentRef.current) return;
+      if (!createComment) return;
+      if (!canSubmitCommentRef.current) {
+        throw new Error(t('prPanel.discussion.composer.failed'));
+      }
       const resetSeq = discussionResetSeqRef.current;
       const prKey = activePrKeyRef.current;
       const result = await createComment(body);
       if (discussionResetSeqRef.current !== resetSeq) {
-        return;
+        throw new Error(t('prPanel.discussion.composer.failed'));
       }
       const postedAtSeq = allocateDiscussionActionSeq();
       const appended: PrDiscussionComment = {
@@ -1560,7 +1589,13 @@ export function PrPanelView({
         void loadDiscussion(true);
       }
     },
-    [createComment, deliverCommentSuccess, loadDiscussion],
+    [
+      createComment,
+      deliverCommentSuccess,
+      discussionResetSeqRef,
+      loadDiscussion,
+      t,
+    ],
   );
 
   const {
@@ -1740,7 +1775,10 @@ export function PrPanelView({
     // can otherwise become true and submission would stay blocked forever.
     if (activeSection === 'changes' || headMismatchLatchedRef.current) {
       void loadFiles(true);
-    } else if (filesState.kind !== 'idle') {
+    } else if (
+      filesState.kind !== 'idle' &&
+      !filesRepositoryChangePausedRef.current
+    ) {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;
       activeFilesFetchGenRef.current = null;
@@ -2780,6 +2818,7 @@ export function PrPanelView({
             canComment={Boolean(
               discussionSupported && createComment && canShowCommentComposer,
             )}
+            canSubmitComment={canSubmitComment}
             onSubmitComment={
               discussionSupported && createComment && canShowCommentComposer
                 ? handleCreateComment

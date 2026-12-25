@@ -116,6 +116,7 @@ function makeApp(overrides?: {
       filesStaleTtlMs: overrides?.filesStaleTtlMs,
       now: overrides?.now,
       isAllowedHost: overrides?.deps?.isAllowedHost,
+      resolvePullRequestUrl: overrides?.deps?.resolvePullRequestUrl,
       onViewedFilesResolved: (entry) => {
         prNodeIdCache.set(
           entry.rootKey,
@@ -1195,6 +1196,151 @@ describe('workspace GitHub PR viewed files routes', () => {
       setFileViewedState.mockClear();
       expect((await post(undefined, 43)).status).toBe(409);
       expect(setFileViewedState).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+  it('rechecks the repository when files or viewed-state reads fail after a switch', async () => {
+    const repoDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-query-failure-')),
+    );
+    try {
+      const configPath = path.join(repoDir, '.git', 'config');
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      const origin = (name: string) =>
+        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n`;
+      const makeQueryApp = (
+        fetchViewedFiles: ReturnType<typeof vi.fn>,
+        viewedFilesEnrichmentBudgetMs?: number,
+      ) =>
+        makeApp({
+          runtimes: [makeRuntime('primary', repoDir, true)],
+          fetchViewedFiles: fetchViewedFiles as never,
+          viewedFilesEnrichmentBudgetMs,
+        }).app;
+      fetchGitHubPullRequestFilesMock.mockReset();
+      fetchGitHubPullRequestFilesMock.mockResolvedValue(
+        singleFileFilesResult('https://github.com/org/a/pull/42'),
+      );
+      fs.writeFileSync(configPath, origin('a'));
+      const failed = await getWorkspaceFiles(
+        makeQueryApp(
+          vi.fn(async () => {
+            fs.writeFileSync(configPath, origin('b'));
+            return {
+              kind: 'error' as const,
+              reason: 'failed' as const,
+              message: 'boom',
+            };
+          }),
+        ),
+      );
+      expect(failed.status).toBe(409);
+      expect(failed.body.code).toBe('github_repository_changed');
+      fs.writeFileSync(configPath, origin('a'));
+      const degraded = await getWorkspaceFiles(
+        makeQueryApp(
+          vi.fn().mockResolvedValue({
+            kind: 'error' as const,
+            reason: 'failed' as const,
+            message: 'boom',
+          }),
+        ),
+      );
+      expect(degraded.status).toBe(200);
+      expect(degraded.body.viewedStateStatus).toBe('unavailable');
+      fs.writeFileSync(configPath, origin('a'));
+      const timedOut = await getWorkspaceFiles(
+        makeQueryApp(
+          vi.fn(() => {
+            fs.writeFileSync(configPath, origin('b'));
+            return new Promise(() => {});
+          }),
+          25,
+        ),
+      );
+      expect(timedOut.status).toBe(409);
+      expect(timedOut.body.code).toBe('github_repository_changed');
+      fs.writeFileSync(configPath, origin('a'));
+      fetchGitHubPullRequestFilesMock.mockImplementationOnce(async () => {
+        fs.writeFileSync(configPath, origin('b'));
+        return { kind: 'failed' as const, message: 'boom', gitRoot: repoDir };
+      });
+      const baseFailed = await getWorkspaceFiles(makeQueryApp(vi.fn()));
+      expect(baseFailed.status).toBe(409);
+      expect(baseFailed.body.code).toBe('github_repository_changed');
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+  it('rechecks hidden-config include scopes through gh on files reads', async () => {
+    const repoDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'pr-viewed-hidden-query-')),
+    );
+    try {
+      const configPath = path.join(repoDir, '.git', 'config');
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      const hidden = (name: string) =>
+        `[remote "origin"]\n\turl = https://github.com/org/${name}.git\n[include]\n\tpath = extra.inc\n`;
+      const resolvePullRequestUrl = vi.fn(async () => {
+        const name = /org\/([a-z]+)\.git/.exec(
+          fs.readFileSync(configPath, 'utf8'),
+        )![1]!;
+        return {
+          kind: 'ok' as const,
+          url: `https://github.com/org/${name}/pull/42`,
+          host: 'github.com',
+          number: 42,
+          state: 'open' as const,
+        };
+      });
+      const makeHiddenApp = (
+        fetchViewedFiles = vi.fn().mockResolvedValue({
+          kind: 'error' as const,
+          reason: 'failed' as const,
+          message: 'unavailable',
+        }),
+        viewedFilesEnrichmentBudgetMs?: number,
+      ) =>
+        makeApp({
+          runtimes: [makeRuntime('primary', repoDir, true)],
+          fetchViewedFiles,
+          viewedFilesEnrichmentBudgetMs,
+          deps: { resolvePullRequestUrl },
+        }).app;
+      const fileA = singleFileFilesResult('https://github.com/org/a/pull/42');
+      const viewedA = viewedFilesResult(
+        'PR_A',
+        'https://github.com/org/a/pull/42',
+      );
+      fetchGitHubPullRequestFilesMock.mockReset();
+      fs.writeFileSync(configPath, hidden('a'));
+      fetchGitHubPullRequestFilesMock.mockResolvedValue(fileA);
+      const okRes = await getWorkspaceFiles(makeHiddenApp());
+      expect(okRes.status).toBe(200);
+      expect(okRes.body.viewedStateStatus).toBe('unavailable');
+      const baseSwitch = await getWorkspaceFiles(
+        (() => {
+          fetchGitHubPullRequestFilesMock.mockImplementationOnce(async () => {
+            fs.writeFileSync(configPath, hidden('b'));
+            return fileA;
+          });
+          return makeHiddenApp(undefined, 0);
+        })(),
+      );
+      expect(baseSwitch.status).toBe(409);
+      expect(baseSwitch.body.code).toBe('github_repository_changed');
+      fs.writeFileSync(configPath, hidden('a'));
+      const viewedSwitch = await getWorkspaceFiles(
+        makeHiddenApp(
+          vi.fn(async () => {
+            fs.writeFileSync(configPath, hidden('b'));
+            return viewedA;
+          }),
+        ),
+      );
+      expect(viewedSwitch.status).toBe(409);
+      expect(viewedSwitch.body.code).toBe('github_repository_changed');
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }

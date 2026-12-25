@@ -325,6 +325,63 @@ describe('PrPanelView', () => {
     ).toBe('draft survives canonical URL casing');
   });
 
+  it('keeps the draft and blocks submit until the decision target is confirmed', async () => {
+    let resolveDecision!: (value: unknown) => void;
+    workspaceJsonRequest.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveDecision = resolve;
+      }),
+    );
+    const createComment = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      prNumber: 108,
+      comment: {
+        id: 'IC_AFTER_DECISION',
+        author: 'wenshao',
+        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
+        body: 'comment before decision',
+        url: `${SAMPLE_PR_URL}#issuecomment-555`,
+      },
+    });
+    mount({
+      discussionSupported: true,
+      fetchDiscussion: vi
+        .fn()
+        .mockResolvedValue(makeSampleDiscussionResponse()),
+      createComment,
+    });
+    await flush();
+    setDraft('comment before decision');
+    expect(
+      byId<HTMLButtonElement>('pr-discussion-composer-submit')!.disabled,
+    ).toBe(true);
+    await act(async () => {
+      byId('pr-discussion-composer-input')!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+        }),
+      );
+    });
+    await flush();
+    expect(createComment).not.toHaveBeenCalled();
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')!.value,
+    ).toBe('comment before decision');
+    await act(async () => {
+      resolveDecision(makeSampleDecisionResponse());
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      byId<HTMLButtonElement>('pr-discussion-composer-submit')!.disabled,
+    ).toBe(false);
+    await clickId('pr-discussion-composer-submit');
+    expect(createComment).toHaveBeenCalledWith('comment before decision');
+  });
+
   it('forwards draftStore keyed by stable PR identity across remounts', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     const fetchDiscussion = vi
@@ -1773,9 +1830,14 @@ describe('PrPanelView', () => {
     await run(true);
     await run(false);
   });
-  it('clears stale drafts and files when a files request reports a repository change', async () => {
+  it('pauses files in a visible error state after a 409 without auto-retrying', async () => {
     workspaceJsonRequest.mockResolvedValueOnce(makeSampleDecisionResponse());
-    workspaceGitHubPullRequestFiles.mockRejectedValueOnce(REPO_CHANGED_ERROR);
+    let rejectFiles!: (error: unknown) => void;
+    workspaceGitHubPullRequestFiles.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectFiles = reject;
+      }),
+    );
     mount({
       discussionSupported: true,
       fetchDiscussion: vi
@@ -1787,8 +1849,23 @@ describe('PrPanelView', () => {
     await flush();
     setDraft('draft on A');
     await clickId('pr-panel-tab-changes');
+    expect(byId('pr-panel-files-loading')).not.toBeNull();
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      rejectFiles(REPO_CHANGED_ERROR);
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-panel-files-error')?.textContent).toContain(
+      'repository changed',
+    );
     expect(byId('pr-panel-files-list')).toBeNull();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
+    await clickId('pr-panel-files-retry');
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
     await clickId('pr-panel-tab-summary');
     expect(byId('pr-panel-decision-error')?.textContent).toContain(
       'repository changed',

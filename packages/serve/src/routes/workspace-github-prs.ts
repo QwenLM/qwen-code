@@ -15,6 +15,7 @@ import {
   type GitHubPullRequestTarget,
 } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
 import { resolveLocalGitHubRepoFromConfig } from '@qwen-code/qwen-code-core/utils/github-pr-local-repo.js';
+import { resolveWorkspacePullRequestUrl } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
 import {
   fetchWorkspaceGitHubPullRequestViewedFiles,
   mergeGitHubPullRequestViewedFiles,
@@ -345,6 +346,24 @@ export function repositoryScopeMatchesTarget(
   return false;
 }
 
+function sameGitHubPrUrlTarget(
+  expectedUrl: string,
+  actualUrl: string,
+  prNumber: number,
+): boolean {
+  const expected = parseGitHubPullRequestTarget(expectedUrl);
+  const actual = parseGitHubPullRequestTarget(actualUrl);
+  return Boolean(
+    expected &&
+      actual &&
+      expected.number === prNumber &&
+      actual.number === prNumber &&
+      canonicalGhRepoHost(expected.host) === canonicalGhRepoHost(actual.host) &&
+      expected.owner.toLowerCase() === actual.owner.toLowerCase() &&
+      expected.repo.toLowerCase() === actual.repo.toLowerCase(),
+  );
+}
+
 export async function repositoryScopeStillCurrent(
   cwd: string,
   expectedScope: string | undefined,
@@ -549,6 +568,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     viewedFilesEnrichmentBudgetMs?: number;
     /** Optional override for PR selector host allowlist checks in tests. */
     isAllowedHost?: typeof isAllowedPrSelectorHost;
+    /** Optional override for re-resolving an implicit PR target when local config is unresolved. */
+    resolvePullRequestUrl?: typeof resolveWorkspacePullRequestUrl;
     /** Callback invoked when viewed-file enrichment resolves a verified PR node ID. */
     onViewedFilesResolved?: (entry: {
       rootKey: string;
@@ -597,6 +618,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     deps.viewedFilesEnrichmentBudgetMs ?? VIEWED_FILES_ENRICHMENT_BUDGET_MS,
   );
   const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
+  const resolvePullRequestUrl =
+    deps.resolvePullRequestUrl ?? resolveWorkspacePullRequestUrl;
 
   // Closure-scoped, git-root-normalized, per-query PR cache with fresh TTL +
   // stale-while-revalidate (SWR). Normalizing the workspace key via
@@ -992,6 +1015,32 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     let observedTarget:
       | Pick<GitHubPullRequestTarget, 'host' | 'owner' | 'repo' | 'number'>
       | undefined;
+    const repositoryChangedResult: FetchGitHubPullRequestFilesResult = {
+      kind: 'failed',
+      message: REPOSITORY_CHANGED_MESSAGE,
+      reason: 'repository_changed',
+      gitRoot: cwd,
+    };
+    const repositoryChangedSinceRead = async (
+      actualUrl: string | undefined,
+    ): Promise<boolean> => {
+      if (repo !== undefined) return false;
+      if (repoScope?.startsWith('unresolved:') === true) {
+        if (actualUrl === undefined || !canCommit()) return false;
+        try {
+          const resolved = await resolvePullRequestUrl(cwd, number, {
+            ...(env !== undefined ? { env } : {}),
+          });
+          return (
+            resolved.kind === 'ok' &&
+            !sameGitHubPrUrlTarget(actualUrl, resolved.url, number)
+          );
+        } catch {
+          return false;
+        }
+      }
+      return !(await repositoryScopeStillCurrent(cwd, repoScope, env));
+    };
     let rawPromise: Promise<{
       result: FetchGitHubPullRequestFilesResult;
       viewedResolution?: ViewedFilesResolution;
@@ -1000,7 +1049,13 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       rawPromise = (async () => {
         const startedAt = Date.now();
         const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
-        if (base.kind !== 'ok') return { result: base };
+        if (base.kind !== 'ok') {
+          return {
+            result: (await repositoryChangedSinceRead(undefined))
+              ? repositoryChangedResult
+              : base,
+          };
+        }
         const { prUrl: rawPrUrl, ...publicFiles } = base.files;
         const rawTarget = rawPrUrl
           ? parseGitHubPullRequestTarget(rawPrUrl)
@@ -1013,18 +1068,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
               number: rawTarget.number,
             }
           : undefined;
-        if (
-          repo === undefined &&
-          !(await repositoryScopeStillCurrent(cwd, repoScope, env))
-        ) {
-          return {
-            result: {
-              kind: 'failed' as const,
-              message: REPOSITORY_CHANGED_MESSAGE,
-              reason: 'repository_changed' as const,
-              gitRoot: cwd,
-            },
-          };
+        if (await repositoryChangedSinceRead(rawPrUrl)) {
+          return { result: repositoryChangedResult };
         }
         if (publicFiles.viewedStateStatus !== undefined) {
           return {
@@ -1077,6 +1122,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           });
         }, remainingMs);
         timer.unref?.();
+        let viewed: FetchGitHubPullRequestViewedFilesResult | undefined;
         try {
           const viewedPromise = Promise.resolve().then(() =>
             fetchViewedFiles(cwd, number, {
@@ -1088,54 +1134,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             }),
           );
           void viewedPromise.catch(() => undefined);
-          const viewed = await Promise.race([viewedPromise, timeoutPromise]);
-          if (viewed.kind === 'ok') {
-            const merged = mergeGitHubPullRequestViewedFiles(
-              publicFiles,
-              viewed.snapshot,
-            );
-            if (
-              repo === undefined &&
-              !(await repositoryScopeStillCurrent(cwd, repoScope, env))
-            ) {
-              return {
-                result: {
-                  kind: 'failed' as const,
-                  message: REPOSITORY_CHANGED_MESSAGE,
-                  reason: 'repository_changed' as const,
-                  gitRoot: cwd,
-                },
-              };
-            }
-            const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
-            if (target) {
-              observedTarget = {
-                host: target.host,
-                owner: target.owner,
-                repo: target.repo,
-                number: target.number,
-              };
-            }
-            const viewedResolution: ViewedFilesResolution | undefined = target
-              ? {
-                  rootKey,
-                  envFingerprint: envFingerprintForGh(env),
-                  repo: repoScope,
-                  prNumber: number,
-                  url: viewed.snapshot.url,
-                  host: target.host,
-                  prNodeId: viewed.snapshot.prNodeId,
-                }
-              : undefined;
-            return {
-              result: { kind: 'ok' as const, files: merged },
-              ...(viewedResolution !== undefined ? { viewedResolution } : {}),
-            };
-          }
-          debugLogger.debug('PR viewed-files lookup unavailable', {
-            prNumber: number,
-            reason: viewed.reason,
-          });
+          viewed = await Promise.race([viewedPromise, timeoutPromise]);
         } catch (err) {
           debugLogger.debug('PR viewed-files lookup threw', {
             prNumber: number,
@@ -1143,6 +1142,47 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           });
         } finally {
           clearTimeout(timer);
+        }
+        const viewedUrl =
+          viewed?.kind === 'ok' ? viewed.snapshot.url : undefined;
+        if (await repositoryChangedSinceRead(rawPrUrl ?? viewedUrl)) {
+          return { result: repositoryChangedResult };
+        }
+        if (viewed?.kind === 'ok') {
+          const merged = mergeGitHubPullRequestViewedFiles(
+            publicFiles,
+            viewed.snapshot,
+          );
+          const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
+          if (target) {
+            observedTarget = {
+              host: target.host,
+              owner: target.owner,
+              repo: target.repo,
+              number: target.number,
+            };
+          }
+          const viewedResolution: ViewedFilesResolution | undefined = target
+            ? {
+                rootKey,
+                envFingerprint: envFingerprintForGh(env),
+                repo: repoScope,
+                prNumber: number,
+                url: viewed.snapshot.url,
+                host: target.host,
+                prNodeId: viewed.snapshot.prNodeId,
+              }
+            : undefined;
+          return {
+            result: { kind: 'ok' as const, files: merged },
+            ...(viewedResolution !== undefined ? { viewedResolution } : {}),
+          };
+        }
+        if (viewed) {
+          debugLogger.debug('PR viewed-files lookup unavailable', {
+            prNumber: number,
+            reason: viewed.reason,
+          });
         }
         return {
           result: {
