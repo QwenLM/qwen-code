@@ -4614,6 +4614,15 @@ class QwenAgent implements Agent {
     );
   }
 
+  private async reconnectMissingMcpServer(serverName: string): Promise<void> {
+    const finish = this.mcpPool?.beginManualReconnect(serverName);
+    try {
+      await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+    } finally {
+      finish?.();
+    }
+  }
+
   private enqueueWorkspaceMcpDiscovery(
     label: string,
     run: () => Promise<void>,
@@ -4876,10 +4885,7 @@ class QwenAgent implements Agent {
             }),
           );
         } else {
-          await this.reconcileMcpServerAcrossLiveConfigs(
-            serverName,
-            'discover',
-          );
+          await this.reconnectMissingMcpServer(serverName);
         }
       } catch (error) {
         errors.push(error);
@@ -12521,7 +12527,7 @@ class QwenAgent implements Agent {
           );
         }
         const start = Date.now();
-        await this.reconcileMcpServerAcrossLiveConfigs(serverName, 'discover');
+        await this.reconnectMissingMcpServer(serverName);
         const disconnectedRuntime = this.getLiveMcpConfigs(serverName).find(
           (liveConfig) =>
             this.getMcpServerStatus(liveConfig, serverName) !==

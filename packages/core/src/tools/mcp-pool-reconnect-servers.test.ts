@@ -1,0 +1,538 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Which failures of a real server end the attempts to connect it again, and
+// which leave a connection usable: the real pool and the real MCP SDK against
+// local servers.
+
+import { once } from 'node:events';
+import {
+  createServer,
+  STATUS_CODES,
+  type Server,
+  type ServerResponse,
+} from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Config, MCPServerConfig } from '../config/config.js';
+import { PromptRegistry } from '../prompts/prompt-registry.js';
+import { ResourceRegistry } from '../resources/resource-registry.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import type { WorkspaceContext } from '../utils/workspaceContext.js';
+import { MCPServerStatus, type McpClient } from './mcp-client.js';
+import { defaultPoolEntryOptions } from './mcp-pool-entry.js';
+import { removeMCPServerStatus } from './mcp-status.js';
+import { McpTransportPool } from './mcp-transport-pool.js';
+import { ToolRegistry } from './tool-registry.js';
+
+const tokens = vi.hoisted(() => ({
+  credentials: null as unknown,
+  valid: null as string | null,
+  failure: undefined as 'transient' | 'revoked' | undefined,
+}));
+vi.mock('../mcp/oauth-token-storage.js', () => ({
+  MCPOAuthTokenStorage: vi.fn(() => ({
+    getCredentials: async () => tokens.credentials,
+    isTokenExpired: () => false,
+  })),
+}));
+vi.mock('../mcp/oauth-provider.js', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  MCPOAuthProvider: vi.fn(() => ({
+    getValidToken: async (
+      _name: string,
+      _config: unknown,
+      options?: { onRefreshFailure?: (kind: string) => void },
+    ) => {
+      if (tokens.failure) options?.onRefreshFailure?.(tokens.failure);
+      return tokens.valid;
+    },
+  })),
+}));
+
+const DELAY = 20;
+const LISTS: Record<string, object> = {
+  'tools/list': { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] },
+  'prompts/list': { prompts: [] },
+  'resources/list': { resources: [{ uri: 'x://y', name: 'y' }] },
+};
+const cleanups: Array<() => Promise<unknown>> = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  removeMCPServerStatus('srv');
+  Object.assign(tokens, { credentials: null, valid: null, failure: undefined });
+  vi.restoreAllMocks();
+});
+
+type Refusal = number | { status: number; headers: Record<string, string> };
+
+/** An MCP server on the 2025 or the 2026-07-28 protocol. */
+async function serve(era: '2025' | '2026') {
+  const state = {
+    /** Connections that were opened. */
+    opened: 0,
+    requests: [] as string[],
+    /** Override the response to a POSTed MCP method or the HEAD probe. */
+    refuse: (_method: string, _authorization?: string): Refusal | undefined =>
+      undefined,
+  };
+  const reply = (response: ServerResponse, id: unknown, body: object) =>
+    response
+      .writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
+  const server: Server = createServer(async (request, response) => {
+    const authorization = request.headers.authorization;
+    if (request.method === 'HEAD') {
+      const refusal = state.refuse('HEAD', authorization);
+      const status = typeof refusal === 'number' ? refusal : refusal?.status;
+      response.writeHead(status ?? 405).end();
+      return;
+    }
+    if (request.method !== 'POST') {
+      response.writeHead(request.method === 'DELETE' ? 200 : 405).end();
+      return;
+    }
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const { id, method } = JSON.parse(body) as { id?: number; method: string };
+    state.requests.push(method);
+    const first = era === '2025' ? 'initialize' : 'server/discover';
+    if (method === first) state.opened += 1;
+    const refusal = state.refuse(method, authorization);
+    if (refusal !== undefined) {
+      const { status, headers } =
+        typeof refusal === 'number'
+          ? { status: refusal, headers: {} }
+          : refusal;
+      response
+        .writeHead(status, headers)
+        .end(`${status} ${STATUS_CODES[status]}`);
+    } else if (id === undefined) response.writeHead(202).end();
+    else if (method === first) {
+      const capabilities = { tools: {}, resources: {} };
+      reply(response, id, {
+        result:
+          era === '2025'
+            ? {
+                protocolVersion: '2025-06-18',
+                capabilities,
+                serverInfo: { name: 'test', version: '1' },
+              }
+            : {
+                resultType: 'complete',
+                supportedVersions: ['2026-07-28'],
+                capabilities,
+                ttlMs: 0,
+                cacheScope: 'private',
+              },
+      });
+    } else if (LISTS[method]) {
+      reply(response, id, {
+        result: {
+          ...LISTS[method],
+          ...(era === '2026' && {
+            resultType: 'complete',
+            ttlMs: 0,
+            cacheScope: 'private',
+          }),
+        },
+      });
+    } else {
+      reply(response, id, {
+        error: { code: -32601, message: 'Method not found' },
+      });
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  cleanups.push(async () => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const { port } = server.address() as AddressInfo;
+  return { state, url: `http://127.0.0.1:${port}/mcp` };
+}
+
+function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
+  const pool = new McpTransportPool(
+    { isTrustedFolder: () => true } as unknown as Config,
+    {
+      workspaceContext: {
+        getDirectories: () => [],
+        onDirectoriesChanged: () => () => {},
+      } as unknown as WorkspaceContext,
+      debugMode: false,
+      entryOptions: (transport) => ({
+        ...defaultPoolEntryOptions(transport),
+        reconnectStrategy: { kind: 'fixed', delayMs },
+      }),
+    },
+  );
+  cleanups.push(() => pool.drainAll({ force: true }));
+  return openSession(server, pool, 's');
+}
+
+function openSession(
+  server: Partial<MCPServerConfig>,
+  pool: McpTransportPool,
+  sessionId: string,
+) {
+  const config = makeFakeConfig({
+    mcpServers: { srv: server as MCPServerConfig },
+    sessionId,
+  });
+  config.setMcpTransportPool(pool);
+  const registry = new ToolRegistry(config, undefined, vi.fn());
+  vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+  vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+  vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+    new ResourceRegistry(),
+  );
+  const manager = registry.getMcpClientManager();
+  cleanups.push(() => manager.stop());
+  return {
+    pool,
+    connect: () => manager.discoverAllMcpToolsIncremental(config),
+    readResource: () => registry.readMcpResource('srv', 'x://y'),
+    status: () => manager.getServerStatus('srv'),
+    tools: () => registry.getAllTools().map((tool) => tool.name),
+    /** Ends the connection as a lost network does. */
+    lose: async () => {
+      const [entry] = (
+        pool as unknown as { entries: Map<string, { client: unknown }> }
+      ).entries.values();
+      const connection = (entry!.client as McpClient).getDirectClient();
+      connection.onerror?.(new Error('ECONNRESET'));
+      // A 2026-07-28 connection ends when its transport closes.
+      await connection.close();
+    },
+  };
+}
+
+const attempts = () => new Promise((resolve) => setTimeout(resolve, 8 * DELAY));
+const CONNECTED = MCPServerStatus.CONNECTED;
+
+describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
+  const configOf = (url: string) =>
+    ({
+      httpUrl: url,
+      ...(era === '2026' && { versionNegotiation: 'auto' }),
+    }) as MCPServerConfig;
+
+  it('retries a temporary error with a valid login even if the HEAD probe is refused', async () => {
+    const { state, url } = await serve(era);
+    Object.assign(tokens, {
+      credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
+      valid: 't',
+    });
+    const refuse = vi.fn((method: string, authorization?: string) =>
+      method === 'HEAD' || authorization !== 'Bearer t' ? 401 : 503,
+    );
+    state.refuse = refuse;
+    const s = session({ ...configOf(url), oauth: { enabled: true } });
+    await s.connect();
+
+    expect(refuse).toHaveBeenCalledWith(
+      era === '2025' ? 'initialize' : 'server/discover',
+      'Bearer t',
+    );
+    expect(refuse).toHaveBeenCalledWith('HEAD', undefined);
+    state.refuse = (method, authorization) =>
+      method === 'HEAD' || authorization !== 'Bearer t' ? 401 : undefined;
+
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']));
+  });
+
+  it.each([
+    ['on a live entry', 401, false],
+    ['on a live entry', 403, false],
+    ['during backoff', 401, true],
+    ['during backoff', 403, true],
+  ] as const)(
+    'stops automatic attempts after Reconnect %s receives %s',
+    async (_, status, lost) => {
+      const { state, url } = await serve(era);
+      const s = session(configOf(url), 100);
+      await s.connect();
+      if (lost) await s.lose();
+
+      state.refuse = (method) => (method === 'HEAD' ? undefined : status);
+      if (lost) await s.connect();
+      else {
+        await expect(s.pool.restartByName('srv')).resolves.toMatchObject([
+          { restarted: false },
+        ]);
+      }
+      expect(s.tools()).toEqual([]);
+      expect(state.opened).toBe(2);
+
+      state.refuse = () => undefined;
+      await attempts();
+      expect(state.opened).toBe(2);
+      expect(s.tools()).toEqual([]);
+
+      await s.connect();
+      expect(s.tools()).toEqual(['mcp__srv__ping']);
+    },
+  );
+
+  it.each([401, 403])(
+    'keeps another session waiting when a live resource read returns %s',
+    async (status) => {
+      const { state, url } = await serve(era);
+      const config = configOf(url);
+      const live = session(config, 600);
+      const waiting = openSession(config, live.pool, 'waiting');
+      await live.connect();
+
+      const first = era === '2025' ? 'initialize' : 'server/discover';
+      state.refuse = (method) => {
+        if (method === first && state.opened === 2) return 503;
+        if (method === 'resources/read') return status;
+        return undefined;
+      };
+      const reconnects = vi.spyOn(live.pool, 'reconnectLater');
+      await waiting.connect();
+      const pending = reconnects.mock.results[0]?.value;
+      expect(pending?.waiting).toBe(true);
+      expect(waiting.tools()).toEqual([]);
+
+      await expect(live.readResource()).rejects.toThrow();
+
+      expect(pending?.waiting).toBe(true);
+      await vi.waitFor(() => {
+        expect(live.tools()).toEqual(['mcp__srv__ping']);
+        expect(waiting.tools()).toEqual(['mcp__srv__ping']);
+      }, 5000);
+      expect(
+        state.requests.filter((method) => method === 'resources/read'),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each<[string, string, Refusal]>([
+    ['any request with a 401', '*', 401],
+    ['any request with a 403', '*', 403],
+    ['only its tool list with a 403', 'tools/list', 403],
+    [
+      'only its tool list for want of a scope',
+      'tools/list',
+      {
+        status: 403,
+        headers: {
+          'www-authenticate': 'Bearer error="insufficient_scope", scope="read"',
+        },
+      },
+    ],
+  ])('that refuses %s is tried once more', async (_, method, refusal) => {
+    const { state, url } = await serve(era);
+    const s = session(configOf(url));
+    await s.connect();
+    expect(s.tools()).toEqual(['mcp__srv__ping']);
+
+    state.refuse = (asked) =>
+      method === '*' || asked === method || asked === 'resources/list'
+        ? refusal
+        : undefined;
+    state.requests.length = 0;
+    await s.lose();
+    await vi.waitFor(() => expect(state.requests).not.toEqual([]), 5000);
+    await attempts();
+    const asked = state.requests.length;
+    await attempts();
+
+    expect(state.requests).toHaveLength(asked);
+    expect(s.tools()).toEqual([]);
+  });
+
+  it('that answers 503 for a while is connected afterwards', async () => {
+    const { state, url } = await serve(era);
+    const s = session(configOf(url));
+    await s.connect();
+
+    state.refuse = () => 503;
+    await s.lose();
+    await attempts();
+    expect(s.tools()).toEqual([]);
+    state.refuse = () => undefined;
+
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 5000);
+    expect(s.status()).toBe(CONNECTED);
+  });
+
+  it('that refuses only its resources keeps its tools, also when it reconnects', async () => {
+    const { state, url } = await serve(era);
+    state.refuse = (method) => (method === 'resources/list' ? 403 : undefined);
+    const s = session(configOf(url));
+    await s.connect();
+    expect(s.tools()).toEqual(['mcp__srv__ping']);
+
+    await s.lose();
+    expect(s.tools()).toEqual([]);
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 5000);
+  });
+
+  it('that fails one request during a restart by hand keeps its tools', async () => {
+    const { state, url } = await serve(era);
+    const s = session(configOf(url));
+    await s.connect();
+
+    let failures = 1;
+    state.refuse = (method) =>
+      method === 'tools/list' && failures-- > 0 ? 503 : undefined;
+    const [result] = await s.pool.restartByName('srv');
+
+    expect(result).toMatchObject({ restarted: true });
+    expect(s.tools()).toEqual(['mcp__srv__ping']);
+  });
+});
+
+describe('a server with a stored login', () => {
+  it('for another address is not tried again', async () => {
+    const { state, url } = await serve('2025');
+    const token = { accessToken: 't' };
+    const login = { credentials: { mcpServerUrl: url, token }, valid: 't' };
+    Object.assign(tokens, login);
+    const s = session({ httpUrl: url, oauth: { enabled: true } });
+    await s.connect();
+    expect(s.tools()).toEqual(['mcp__srv__ping']);
+
+    tokens.credentials = { mcpServerUrl: 'http://elsewhere.test/mcp', token };
+    await s.lose();
+    await attempts();
+    expect(state.opened).toBe(1);
+
+    Object.assign(tokens, login);
+    await attempts();
+    expect(s.tools()).toEqual([]);
+  });
+
+  it.each([
+    ['transient', true],
+    ['revoked', false],
+  ] as const)(
+    'whose token cannot be refreshed (%s) is tried again: %s',
+    async (failure, again) => {
+      const { state, url } = await serve('2025');
+      for (const oauth of [{ enabled: true }, undefined]) {
+        Object.assign(tokens, {
+          credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
+          valid: null,
+          failure: undefined,
+        });
+        state.refuse = () => undefined;
+        const s = session({ httpUrl: url, ...(oauth && { oauth }) });
+        if (oauth) tokens.valid = 't';
+        await s.connect();
+        expect(s.tools()).toEqual(['mcp__srv__ping']);
+
+        Object.assign(tokens, { valid: null, failure });
+        state.refuse = () => 401;
+        await s.lose();
+        await attempts();
+        expect(s.tools()).toEqual([]);
+
+        Object.assign(tokens, { valid: 't', failure: undefined });
+        state.refuse = () => undefined;
+        if (again) {
+          await vi.waitFor(
+            () => expect(s.tools()).toEqual(['mcp__srv__ping']),
+            5000,
+          );
+        }
+        await attempts();
+        expect(s.tools()).toEqual(again ? ['mcp__srv__ping'] : []);
+      }
+    },
+  );
+
+  it('whose token cannot be refreshed when a session starts is connected later', async () => {
+    const { state, url } = await serve('2025');
+    Object.assign(tokens, {
+      credentials: { mcpServerUrl: url, token: { accessToken: 't' } },
+      valid: null,
+      failure: 'transient',
+    });
+    state.refuse = () => 401;
+    const s = session({ httpUrl: url });
+    await s.connect();
+    await attempts();
+    expect(s.tools()).toEqual([]);
+
+    Object.assign(tokens, { valid: 't', failure: undefined });
+    state.refuse = () => undefined;
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 5000);
+  });
+});
+
+/**
+ * A process on the 2025 protocol that also writes a line which is no message
+ * while it is asked for its lists. The one that finds the marker file sends
+ * its tools and exits while the other lists are still open.
+ */
+const STDIO_SERVER = `
+  import { existsSync, unlinkSync } from 'node:fs';
+  import { createInterface } from 'node:readline';
+  const lists = ${JSON.stringify(LISTS)};
+  const marker = process.argv[1];
+  const exits = existsSync(marker);
+  if (exits) unlinkSync(marker);
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) continue;
+    if (exits && method !== 'initialize' && method !== 'tools/list') continue;
+    const result = method === 'initialize'
+      ? {
+          protocolVersion: '2025-06-18',
+          capabilities: { tools: {}, resources: {} },
+          serverInfo: { name: 'test', version: '1' },
+        }
+      : lists[method];
+    if (method === 'tools/list') process.stdout.write('{"listing":"tools"}\\n');
+    process.stdout.write(
+      JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n',
+      () => {
+        if (exits && method === 'tools/list') setTimeout(() => process.exit(0), 50);
+      },
+    );
+  }
+`;
+
+describe('a local server on the 2025 protocol', () => {
+  it('is started again when it is killed, and when it exits while it lists', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mcp-reconnect-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const marker = join(dir, 'exits');
+    const s = session({
+      command: process.execPath,
+      args: ['--input-type=module', '--eval', STDIO_SERVER, marker],
+    });
+    await s.connect();
+    expect(s.tools()).toEqual(['mcp__srv__ping']);
+    const pid = () => {
+      const [entry] = (
+        s.pool as unknown as {
+          entries: Map<string, { client: { getTransportPid(): number } }>;
+        }
+      ).entries.values();
+      return entry?.client.getTransportPid();
+    };
+    const first = pid()!;
+
+    await writeFile(marker, '');
+    process.kill(first);
+    await vi.waitFor(() => expect(s.tools()).toEqual([]), 5000);
+    await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 9000);
+
+    expect(s.status()).toBe(CONNECTED);
+    expect(pid()).not.toBe(first);
+    expect(() => process.kill(pid()!, 0)).not.toThrow();
+  }, 20_000);
+});

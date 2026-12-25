@@ -7,6 +7,7 @@
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  hasNetworkTransport,
   MCPServerStatus,
   McpClient,
   type SendSdkMcpMessage,
@@ -18,6 +19,11 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import {
+  McpPoolReconnects,
+  type PendingReconnect,
+} from './mcp-pool-reconnects.js';
+import { isAuthError } from './mcp-retry.js';
 import {
   getMCPServerStatus,
   redactMcpServerError,
@@ -65,6 +71,7 @@ type PoolSessionToolRegistry = SessionToolRegistry &
 interface PoolAcquireOptions {
   bundledGeneratedUi?: boolean;
   signal?: AbortSignal;
+  reconnectOwner?: object;
   /** A resource reader can still use the transport after a listing failure. */
   needsResourceConnection?: () => boolean;
 }
@@ -142,6 +149,16 @@ export class McpTransportPool {
    * of entries the pool has already given up. `drainAll` waits for them.
    */
   private readonly settling = new Set<Promise<unknown>>();
+  /** What the attempt of a per-session entry ended with: its error, if any. */
+  private readonly attempts = new WeakMap<PoolEntry, Promise<unknown>>();
+  // Another attempt changes neither missing access nor a full budget.
+  private readonly reconnects = new McpPoolReconnects(
+    (error) => error instanceof BudgetExhaustedError || isAuthError(error),
+  );
+  private readonly manualReconnects = new Map<
+    string,
+    { active: number; refused: Set<ConnectionId> }
+  >();
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -280,7 +297,7 @@ export class McpTransportPool {
         if (existing.catalogFailure && !options?.needsResourceConnection) {
           throw existing.catalogFailure.error;
         }
-        return this.lease(existing, sessionId, view);
+        return this.lease(existing, sessionId, view, options?.reconnectOwner);
       }
       // Terminal but not yet evicted by its own `onClosed` (the tail of
       // `forceShutdown` is async): evict now and spawn a fresh entry.
@@ -337,7 +354,55 @@ export class McpTransportPool {
       if (waited.waiters === 0) this.closeIfIdle(entry);
       throw entry.catalogFailure.error;
     }
-    return this.lease(entry, sessionId, view);
+    return this.lease(entry, sessionId, view, options?.reconnectOwner);
+  }
+
+  /**
+   * Has `connect` called after a delay, and again until it resolves, the
+   * attempts are used up or the caller cancels. Sessions that wait for the
+   * same connection identity share the attempts.
+   */
+  reconnectLater(
+    id: ConnectionId,
+    cfg: MCPServerConfig,
+    sessionId: string,
+    connect: () => Promise<void>,
+    owner?: object,
+  ): PendingReconnect {
+    const operation = this.manualReconnects.get(
+      parseConnectionId(id).serverName,
+    );
+    if (operation?.refused.has(id)) return { waiting: false, cancel: () => {} };
+    // Without a URL a configuration starts its command, whatever else it sets.
+    const transport = hasNetworkTransport(cfg) ? mcpTransportOf(cfg) : 'stdio';
+    return this.reconnects.add(
+      id,
+      this.opts.entryOptions(transport),
+      sessionId,
+      connect,
+      owner,
+    );
+  }
+
+  cancelReconnects(id: ConnectionId): void {
+    this.manualReconnects
+      .get(parseConnectionId(id).serverName)
+      ?.refused.add(id);
+    this.reconnects.cancel(id);
+  }
+
+  /** Keep a refusal in effect while the same Reconnect is reaching other sessions. */
+  beginManualReconnect(serverName: string): () => void {
+    const operation = this.manualReconnects.get(serverName) ?? {
+      active: 0,
+      refused: new Set<ConnectionId>(),
+    };
+    this.manualReconnects.set(serverName, operation);
+    operation.active += 1;
+    return () => {
+      operation.active -= 1;
+      if (operation.active === 0) this.manualReconnects.delete(serverName);
+    };
   }
 
   /**
@@ -349,11 +414,12 @@ export class McpTransportPool {
   }
 
   /**
-   * Release everything `sessionId` holds and end the acquires it is still
-   * waiting on. The id itself stays usable: a session loaded again under the
-   * same id acquires as usual.
+   * Release everything `sessionId` holds and end the acquires and reconnects
+   * it is still waiting on. The id itself stays usable: a session loaded
+   * again under the same id acquires as usual.
    */
   releaseSession(sessionId: string): void {
+    this.reconnects.releaseSession(sessionId);
     for (const wait of [...(this.sessionWaits.get(sessionId) ?? [])]) {
       wait.abort();
     }
@@ -395,20 +461,26 @@ export class McpTransportPool {
         (opts?.entryIndex === undefined || e.entryIndex === opts.entryIndex),
     );
     if (matching.length === 0) return [];
+    const finish = this.beginManualReconnect(serverName);
     return Promise.all(
       matching.map(async (entry) => {
         const started = Date.now();
         try {
           // An entry that is still connecting has nothing to restart, and
-          // a second connect on its client would outlive both.
+          // a second connect on its client would outlive both. Its attempt
+          // tells whether the server can be reached.
           if (entry.currentState === 'spawning') {
-            return {
-              entryIndex: entry.entryIndex,
-              restarted: false,
-              reason: 'the server is still connecting',
-            };
+            const error = await this.attempts.get(entry);
+            if (error) throw error;
+          } else {
+            await entry.restart();
+            if (
+              entry.getLocalStatus() === MCPServerStatus.CONNECTED &&
+              !entry.catalogFailure
+            ) {
+              this.reconnects.connected(entry.transportId);
+            }
           }
-          await entry.restart();
           //
           // re-arm the drain timer if the restarted entry has no
           // subscribers. `doRestart` unconditionally cancels both
@@ -434,6 +506,7 @@ export class McpTransportPool {
             durationMs: Date.now() - started,
           };
         } catch (err) {
+          if (isAuthError(err)) this.cancelReconnects(entry.transportId);
           return {
             entryIndex: entry.entryIndex,
             restarted: false,
@@ -444,7 +517,7 @@ export class McpTransportPool {
           };
         }
       }),
-    );
+    ).finally(finish);
   }
 
   // the pool-level
@@ -608,6 +681,7 @@ export class McpTransportPool {
     // attempting to attach mid-drain doesn't end up holding a handle
     // to an entry that's about to be force-closed.
     this.draining = true;
+    this.reconnects.stop();
     const deadline = Date.now() + timeoutMs;
 
     // Wait for in-flight spawn promises to settle BEFORE taking the
@@ -731,6 +805,7 @@ export class McpTransportPool {
     entry: PoolEntry,
     sessionId: string,
     view: SessionMcpView,
+    reconnectOwner?: object,
   ): PooledConnection {
     const lease: PooledConnection = entry.attach(sessionId, view, {
       release: () => {
@@ -746,6 +821,8 @@ export class McpTransportPool {
       this.sessionLeases.set(sessionId, leases);
     }
     leases.add(lease);
+    if (!entry.catalogFailure)
+      this.reconnects.connected(entry.transportId, reconnectOwner);
     return lease;
   }
 
@@ -959,6 +1036,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      true,
     );
 
     // The callback resolves the entry at fire time: it does not exist yet
@@ -1117,6 +1195,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      true,
     );
     const entryRef: { current: PoolEntry | undefined } = {
       current: undefined,
@@ -1142,8 +1221,10 @@ export class McpTransportPool {
     this.entries.set(id, entry);
     this.unpooledIds.add(id);
     // Until the attempt has connected, or has closed what it opened.
-    let settled: () => void = () => {};
-    this.track(new Promise<void>((resolve) => (settled = resolve)));
+    let settled: (error?: unknown) => void = () => {};
+    const attempt = new Promise<unknown>((resolve) => (settled = resolve));
+    this.attempts.set(entry, attempt);
+    this.track(attempt);
 
     const wait = this.trackWait(sessionId, options?.signal);
     // Gone from the pool and the budget within the abort itself.
@@ -1168,13 +1249,13 @@ export class McpTransportPool {
       // Status listeners run inside `markActive` and may give the server up.
       if (wait.signal.aborted) throw acquireAborted(serverName);
       settled();
-      return this.lease(entry, sessionId, view);
+      return this.lease(entry, sessionId, view, options?.reconnectOwner);
     } catch (err) {
       // `forceShutdown` also removes the status listener the entry's
       // constructor registered, and evicts the entry through `onClosed`.
       this.evictEntry(id, entry);
       const closed = closeAttempt(entry, client, transport, handshake).then(
-        settled,
+        () => settled(err),
       );
       // Whoever gave the attempt up is told at once; nothing it holds
       // depends on the client having closed.

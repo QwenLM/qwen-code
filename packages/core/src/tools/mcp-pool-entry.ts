@@ -18,6 +18,7 @@ import {
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
 import { redactMcpServerError } from './mcp-status.js';
+import { isAuthError } from './mcp-retry.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -49,7 +50,7 @@ export interface PoolEntryOptions {
    * acquire/release flap. Defense against thrashing clients. Default 5min.
    */
   maxIdleMs: number;
-  /** Reconnect attempt cap before transitioning to `failed`. Default 3 for stdio/ws, 5 for http/sse. */
+  /** How often a lost connection is tried again. Default 3 for stdio, no limit for remote transports. */
   maxReconnectAttempts: number;
   /** Reconnect delay strategy. */
   reconnectStrategy:
@@ -72,21 +73,14 @@ export function defaultPoolEntryOptions(
   // timeout). Pre-fix websocket got remote-style discovery timing
   // (5s) but local-style reconnect timing (3 attempts, fixed 5s
   // delay).
-  // NOTE: `maxReconnectAttempts` and `reconnectStrategy` are
-  // currently unconsumed by any pool code path (pool mode has no
-  // health monitor — see `mcp-client-manager.ts:1383-1386`); the
-  // classification alignment is forward-looking for when the
-  // health monitor lands. Keeping the field populated rather than
-  // removing it because the design doc declares both as part of
-  // the entry-options contract.
   const isRemote =
     transport === 'http' || transport === 'sse' || transport === 'websocket';
   return {
     drainDelayMs: 30_000,
     maxIdleMs: 5 * 60_000,
-    maxReconnectAttempts: isRemote ? 5 : 3,
+    maxReconnectAttempts: isRemote ? Infinity : 3,
     reconnectStrategy: isRemote
-      ? { kind: 'exponential', baseMs: 1_000, capMs: 16_000 }
+      ? { kind: 'exponential', baseMs: 1_000, capMs: 30_000 }
       : { kind: 'fixed', delayMs: 5_000 },
   };
 }
@@ -310,12 +304,9 @@ export class PoolEntry {
       // fast-path (`mcp-transport-pool.ts:226-249`), `existing.attach`
       // only rejected on closed/failed, so it attached to the zombie
       // entry, replayed the stale snapshot, and the new session's
-      // tool calls all failed on the dead transport. Pool mode has
-      // no health monitor (`mcp-client-manager.ts:1383-1386`) so
-      // there was no auto-recovery — operator had to manually
-      // `POST /workspace/mcp/<name>/restart`. Now: emit `failed`
+      // tool calls all failed on the dead transport. Now: emit `failed`
       // synchronously so each session's binding lets go of the dead
-      // lease, AND set `state='failed'` so the
+      // lease and waits for a new connection, AND set `state='failed'` so the
       // next fast-path `acquire` short-circuits to a fresh spawn via
       // `attach`'s state guard. `localStatus = DISCONNECTED` was
       // already set above; mirrors the sync ordering invariant.
@@ -360,9 +351,7 @@ export class PoolEntry {
         //   - `pool.entries.get(id)` STILL returned this entry →
         //     next acquire fast-path hit `existing.attach()` which
         //     rejects on terminal state → "Cannot attach to PoolEntry
-        //     in state failed" surfaced to caller, no self-heal. Pool
-        //     mode has no health monitor, so the only recovery path
-        //     was operator-triggered `/restart`. With `onClosed`
+        //     in state failed" surfaced to caller, no self-heal. With `onClosed`
         //     wired below, the pool drops the entry from `entries`
         //     and the next acquire falls through to a fresh spawn.
         if (this.maxIdleTimer) {
@@ -401,6 +390,8 @@ export class PoolEntry {
         // Preserves the literal `"silent transport drop"` substring so
         // any operator log-grep tooling that targets the pre-fix marker
         // keeps matching post-fix.
+        // An established transport can report a refusal for one request.
+        // A fresh connection attempt decides whether access was refused.
         const upstreamError = this.client.getLastTransportError();
         this.emit({
           kind: 'failed',
@@ -1114,6 +1105,7 @@ export class PoolEntry {
           this.serverName,
           err instanceof Error ? err.message : String(err),
         ),
+        ...(isAuthError(err) ? { authRefused: true } : {}),
       });
       // Detach all subscribers since the entry is terminal — they'll
       // get the `failed` event above and remove this server's tools

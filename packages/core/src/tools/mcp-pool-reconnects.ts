@@ -1,0 +1,245 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createDebugLogger } from '../utils/debugLogger.js';
+import type { PoolEntryOptions } from './mcp-pool-entry.js';
+import type { ConnectionId } from './mcp-pool-events.js';
+
+const debugLogger = createDebugLogger('McpPool:Reconnects');
+
+/** A connection lost this long after the last attempt starts a new count. */
+export const SETTLED_AFTER_MS = 30_000;
+
+type Backoff = Pick<
+  PoolEntryOptions,
+  'maxReconnectAttempts' | 'reconnectStrategy'
+>;
+
+/** A session that waits until a server can be connected again. */
+export interface PendingReconnect {
+  /** False once it has ended: connected, cancelled or given up. */
+  readonly waiting: boolean;
+  cancel(): void;
+}
+
+interface Waiter {
+  readonly sessionId: string;
+  /** A session can have more than one registry binding for this server. */
+  readonly owner: object;
+  /**
+   * Connects the session if it still wants the server, and resolves either
+   * way. Rejects when connecting failed.
+   */
+  readonly connect: () => Promise<void>;
+}
+
+interface LostConnection {
+  readonly backoff: Backoff;
+  /** In the order in which they lead an attempt. */
+  readonly waiters: Set<Waiter>;
+  readonly followers: Set<Waiter>;
+  attempts: number;
+  lastAttemptAt: number;
+  leader?: Waiter;
+  /** Another session can follow if the leader's own attempt still fails. */
+  reached: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Tries again to connect MCP servers that sessions lost or could not reach.
+ * There is one timer per connection identity, however many sessions wait.
+ */
+export class McpPoolReconnects {
+  private readonly lost = new Map<ConnectionId, LostConnection>();
+  private stopped = false;
+
+  /** @param isFinal Tells which errors another attempt cannot change. */
+  constructor(private readonly isFinal: (error: unknown) => boolean) {}
+
+  add(
+    id: ConnectionId,
+    backoff: Backoff,
+    sessionId: string,
+    connect: () => Promise<void>,
+    owner: object = {},
+  ): PendingReconnect {
+    this.forgetSettled();
+    let lost = this.lost.get(id);
+    if (!lost) {
+      lost = {
+        backoff,
+        waiters: new Set(),
+        followers: new Set(),
+        attempts: 0,
+        lastAttemptAt: 0,
+        reached: false,
+      };
+      this.lost.set(id, lost);
+    }
+    const { waiters } = lost;
+    const waiter: Waiter = { sessionId, owner, connect };
+    if (!this.stopped) waiters.add(waiter);
+    this.schedule(id, lost);
+    return {
+      get waiting() {
+        return waiters.has(waiter);
+      },
+      cancel: () => this.remove(lost, waiter),
+    };
+  }
+
+  /**
+   * A session has a connection to `id`. The others follow without waiting for
+   * their turn: an event subscription gives up soon after its server is
+   * connected for another session only.
+   */
+  connected(id: ConnectionId, owner?: object): void {
+    const lost = this.lost.get(id);
+    if (!lost) return;
+    // A follower is already using the confirmation that started it.
+    if (
+      [...lost.followers].some(
+        (waiter) => waiter.owner === owner && lost.waiters.has(waiter),
+      )
+    )
+      return;
+
+    lost.reached = true;
+    for (const waiter of [...lost.waiters]) {
+      if (
+        waiter !== lost.leader &&
+        waiter.owner !== owner &&
+        !lost.followers.has(waiter)
+      ) {
+        this.follow(id, lost, waiter);
+      }
+    }
+  }
+
+  cancel(id: ConnectionId): void {
+    const lost = this.lost.get(id);
+    if (!lost) return;
+    this.clearTimer(lost);
+    lost.waiters.clear();
+  }
+
+  releaseSession(sessionId: string): void {
+    for (const lost of this.lost.values()) {
+      for (const waiter of lost.waiters) {
+        if (waiter.sessionId === sessionId) this.remove(lost, waiter);
+      }
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const id of this.lost.keys()) this.cancel(id);
+    this.lost.clear();
+  }
+
+  private remove(lost: LostConnection, waiter: Waiter): void {
+    lost.waiters.delete(waiter);
+    if (!lost.waiters.size) this.clearTimer(lost);
+  }
+
+  private clearTimer(lost: LostConnection): void {
+    clearTimeout(lost.timer);
+    lost.timer = undefined;
+  }
+
+  private forgetSettled(): void {
+    for (const [id, lost] of this.lost) {
+      if (
+        !lost.waiters.size &&
+        !lost.leader &&
+        !lost.followers.size &&
+        Date.now() - lost.lastAttemptAt >= SETTLED_AFTER_MS
+      ) {
+        this.lost.delete(id);
+      }
+    }
+  }
+
+  private schedule(id: ConnectionId, lost: LostConnection): void {
+    if (
+      this.stopped ||
+      lost.leader ||
+      lost.followers.size ||
+      !lost.waiters.size ||
+      lost.timer
+    )
+      return;
+    const { maxReconnectAttempts, reconnectStrategy: strategy } = lost.backoff;
+    if (lost.attempts >= maxReconnectAttempts) {
+      debugLogger.warn(`Gave up on ${id} after ${lost.attempts} attempts.`);
+      lost.waiters.clear();
+      return;
+    }
+    lost.timer = setTimeout(
+      () => {
+        lost.timer = undefined;
+        void this.attempt(id, lost);
+      },
+      strategy.kind === 'fixed'
+        ? strategy.delayMs
+        : Math.min(strategy.baseMs * 2 ** lost.attempts, strategy.capMs),
+    );
+    lost.timer.unref();
+  }
+
+  private async attempt(id: ConnectionId, lost: LostConnection): Promise<void> {
+    const { waiters } = lost;
+    lost.attempts += 1;
+    lost.reached = false;
+    // One session goes first: while the server is down, the others would only
+    // repeat the failure. The next attempt is led by another one, because
+    // sessions can differ in how long they wait for the server.
+    for (const waiter of waiters) {
+      lost.leader = waiter;
+      waiters.delete(waiter);
+      waiters.add(waiter);
+      if (!(await this.connect(id, lost, waiter)) || lost.reached) break;
+    }
+    const leader = lost.leader;
+    lost.leader = undefined;
+    if (leader && lost.reached && waiters.has(leader))
+      this.follow(id, lost, leader);
+    this.finish(id, lost);
+  }
+
+  private follow(id: ConnectionId, lost: LostConnection, waiter: Waiter): void {
+    this.clearTimer(lost);
+    lost.followers.add(waiter);
+    void this.connect(id, lost, waiter).then(() => {
+      lost.followers.delete(waiter);
+      this.finish(id, lost);
+    });
+  }
+
+  private async connect(
+    id: ConnectionId,
+    lost: LostConnection,
+    waiter: Waiter,
+  ): Promise<boolean> {
+    if (!lost.waiters.has(waiter)) return true;
+    try {
+      await waiter.connect();
+      lost.waiters.delete(waiter);
+      return true;
+    } catch (error) {
+      debugLogger.debug(`Could not reconnect ${id} for ${waiter.sessionId}.`);
+      if (lost.waiters.has(waiter) && this.isFinal(error)) this.cancel(id);
+      return false;
+    }
+  }
+
+  private finish(id: ConnectionId, lost: LostConnection): void {
+    if (lost.leader || lost.followers.size) return;
+    lost.lastAttemptAt = Date.now();
+    this.schedule(id, lost);
+  }
+}
