@@ -189,7 +189,7 @@ export const swarmCommand: SlashCommand = {
 
     syncSwarmEnabledFromSettings(config, settings);
 
-    if (!config.isSwarmEnabled?.()) {
+    if (parsed.kind === 'start' && !config.isSwarmEnabled?.()) {
       return errorMessage(SWARM_DISABLED_MESSAGE);
     }
 

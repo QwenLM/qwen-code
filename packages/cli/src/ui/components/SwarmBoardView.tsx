@@ -664,18 +664,23 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
               const isSelected = idx === clampedMemberIdx;
               const isFiltered = memberFilter === member.name;
               return (
-                <Box key={member.name} justifyContent="space-between">
-                  <Text
-                    color={isSelected ? theme.text.accent : theme.text.primary}
-                    bold={isSelected}
-                    wrap="truncate-end"
-                  >
-                    {isSelected ? '› ' : '  '}
-                    <Text color={badge.color}>{badge.symbol}</Text>{' '}
-                    {member.name}
-                    {isFiltered ? ' *' : ''}
-                  </Text>
+                <Box key={member.name} flexDirection="row">
+                  <Box flexGrow={1}>
+                    <Text
+                      color={
+                        isSelected ? theme.text.accent : theme.text.primary
+                      }
+                      bold={isSelected}
+                      wrap="truncate-end"
+                    >
+                      {isSelected ? '› ' : '  '}
+                      <Text color={badge.color}>{badge.symbol}</Text>{' '}
+                      {member.name}
+                      {isFiltered ? ' *' : ''}
+                    </Text>
+                  </Box>
                   <Text color={theme.text.secondary}>
+                    {' '}
                     {badge.label} ({member.postsCount})
                   </Text>
                 </Box>
