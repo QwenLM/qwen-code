@@ -109,6 +109,8 @@ export function useBrowserAppearance() {
       importLegacyMode,
       choosePreset,
       customize,
+      setShowMobileBrandName: (showMobileBrandName: boolean) =>
+        save({ ...appearance, showMobileBrandName }),
     }),
     [
       mode,
@@ -118,6 +120,7 @@ export function useBrowserAppearance() {
       importLegacyMode,
       choosePreset,
       customize,
+      save,
     ],
   );
 }

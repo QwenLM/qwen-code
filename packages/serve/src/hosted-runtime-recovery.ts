@@ -569,7 +569,7 @@ async function recoveredShellCancellationReceipt(input: {
     if (!settled) return undefined;
     const capture = settled.result.capture;
     if (
-      settled.result.executionStatus !== 'cancelled' ||
+      settled.result.executionStatus === 'not_started' ||
       capture?.deliveryStatus !== 'blocked' ||
       (!capture.manifest &&
         (capture.captureStatus !== 'unavailable' ||
@@ -588,7 +588,7 @@ async function recoveredShellCancellationReceipt(input: {
     input.shell.resources,
   );
   const key = authority.sessionHeader.sessionKey;
-  const receipt = await admission.acceptRecoveredCancelled(
+  const receipt = await admission.acceptRecovered(
     {
       reference: {
         sessionId: broker.runtimeSessionId,

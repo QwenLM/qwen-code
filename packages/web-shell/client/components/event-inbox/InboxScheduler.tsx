@@ -72,6 +72,25 @@ import {
   type InboxDecisionSnapshot,
 } from './use-inbox-decision-snapshot';
 
+const manualHistoryReasons = new Set([
+  'human_review',
+  'pr_ready_to_merge',
+  'pr_merged_cleanup',
+  'pr_merged_before_verification',
+  'pr_closed_before_verification',
+]);
+const manualResetReasons = new Set(['review_required', 'evidence']);
+function historyShowsManualAttention(
+  history: ReadonlyArray<{ reason: string }>,
+): boolean {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const reason = history[index]?.reason;
+    if (reason && manualHistoryReasons.has(reason)) return true;
+    if (reason && manualResetReasons.has(reason)) return false;
+  }
+  return false;
+}
+
 const buckets = {
   decisions: ['awaiting_user'],
   processing: [
@@ -371,11 +390,7 @@ export function InboxScheduler({
     item?.state === 'awaiting_user' &&
     !!proposal &&
     (rejected || proposal.caseRevision === item.revision);
-  const manualNotice =
-    !proposal &&
-    (lastReason === 'human_review' ||
-      lastReason === 'pr_ready_to_merge' ||
-      lastReason === 'pr_merged_cleanup');
+  const manualNotice = historyShowsManualAttention(detail?.history ?? []);
   const diagnosisReady =
     item?.state === 'awaiting_user' &&
     !proposal &&

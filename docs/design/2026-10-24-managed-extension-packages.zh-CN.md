@@ -63,6 +63,14 @@ Workspace OPERATOR 授权仍为必要条件。Runtime 执行还需选择平台�
 子 Session 只接受原 bootstrap 操作的继续或显式恢复，operator 不能替换其包选择。
 冷启动管理加载保持被动，让失败初始化可修复，同时继续阻止推理。
 
+首次 Turn 与 bootstrap 可以按任意顺序到达，也可以来自不同副本。
+精确的初始 `apply` 处于 `committed`、尚未 `active` 时，没有任何 Turn 的 Session 会准入首个 Turn，
+不再返回 `session_config_recovery_required`；准入阶段不做等待。
+第二个 Turn、`recovery_required`、恢复之前内容、后续重新配置，以及与 receipt 不一致的命令仍被拒绝。
+安装未落定时，Turn 不能被标记为已提交给 Harness，因此激活期间丢失 owner 后，原操作仍可对账。
+Session 从未绑定 Harness 且另一副本仍在打开它时，派发会用几秒钟轮询等待该次打开，
+期间响应取消和租约丢失，之后才消耗普通重试次数。
+
 SSH 子执行要求新创建时持久化的 public-child 合同及已开启的 extension 执行 profile，
 修改部署不会提升旧 Session。父子保留各自 Runtime owner 和凭据；包 agent 启动在锁内核验
 父配置的原 READY binding、generation 和 active slot。远程 worktree 与 snapshot 子任务仍不可用。

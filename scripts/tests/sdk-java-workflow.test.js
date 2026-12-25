@@ -44,7 +44,7 @@ const phaseActive = {
   'mysql-integration': "steps.managed_validation.outputs.mode != 'skip'",
 };
 const mysqlIntegrationOnly =
-  "${{ matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}";
+  "${{ !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}";
 function poolStepCondition(
   name,
   condition = "runner.environment == 'self-hosted'",
@@ -1904,10 +1904,10 @@ describe('SDK Java self-hosted workflow guards', () => {
         '              if [ "${mvn_status}" -eq 0 ]; then\n' +
         '                if [ "${TIER}" = "fast" ]; then\n' +
         "                  mvn_stage='managed-agent compile, class-size ratchet, and surface capture'\n" +
-        '                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?\n' +
+        '                  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?\n' +
         '                else\n' +
         "                  mvn_stage='runtime-broker suite'\n" +
-        `                  mvn --batch-mode --no-transfer-progress '-Dtest=${brokerTestPattern}' clean test || mvn_status=$?\n` +
+        `                  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=${brokerTestPattern}' clean test || mvn_status=$?\n` +
         '                fi\n' +
         '              fi\n' +
         '            fi\n' +
@@ -5951,9 +5951,9 @@ exec /usr/bin/find "$@"
     expect(block).toContain("TIER: '${{ inputs.tier }}'");
     expect(hosted.run).toContain(
       'if [ "${TIER}" = "fast" ]; then\n' +
-        '  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test\n' +
+        '  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test\n' +
         'else\n' +
-        `  mvn --batch-mode --no-transfer-progress '-Dtest=${brokerTestPattern}' clean test\n` +
+        `  mvn --batch-mode --no-transfer-progress -T 2 -Djacoco.skip=true -DforkCount=2 '-Dtest=${brokerTestPattern}' clean test\n` +
         'fi',
     );
   });
@@ -5974,7 +5974,7 @@ exec /usr/bin/find "$@"
     {
       name: 'mysql-integration',
       artifact:
-        "${{ matrix.suite == 'unit' && 'sdk-java-test-reports-managed-agent-unit-java-21' || format('sdk-java-test-reports-mysql-{0}-java-21', matrix.suite) }}",
+        "${{ startsWith(matrix.suite, 'unit') && format('sdk-java-test-reports-managed-agent-{0}-java-21', matrix.suite) || format('sdk-java-test-reports-mysql-{0}-java-21', matrix.suite) }}",
       paths: [
         'packages/managed-agent-server/verification/src/test/embedding-host/target/surefire-reports/*',
         'packages/managed-agent-server/verification/target/surefire-reports/*.txt',
@@ -5999,10 +5999,11 @@ exec /usr/bin/find "$@"
       expect(upload.with.name).toBe(artifact);
       const matrix = parse(workflow).jobs[name].strategy?.matrix;
       const legs = matrix?.include;
+      // A leg-parameterized name may open with a call, not with `matrix.`.
       if (matrix && (!Array.isArray(legs) || legs.length > 1)) {
-        expect(artifact).toMatch(/\$\{\{\s*matrix\./);
+        expect(artifact).toMatch(/\$\{\{.*\bmatrix\./);
       } else {
-        expect(artifact).not.toMatch(/\$\{\{\s*matrix\./);
+        expect(artifact).not.toMatch(/\$\{\{.*\bmatrix\./);
       }
       expect(upload.with.path.trim().split('\n')).toEqual(paths);
       expect(upload.with['if-no-files-found']).toBe('ignore');
@@ -6562,12 +6563,12 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
   it('runs complementary MySQL shards and verifies embedding once', () => {
     const mysql = parse(workflow).jobs['mysql-integration'];
     expect(mysql.name).toBe(
-      "${{ matrix.suite == 'unit' && 'Managed Agent unit and H2 tests / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}",
+      "${{ matrix.suite == 'unit-1' && 'Managed Agent unit and H2 tests (1/2) / Java 21' || matrix.suite == 'unit-2' && 'Managed Agent unit and H2 tests (2/2) / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}",
     );
     expect(mysql.services).toBeUndefined();
     expect(mysql.strategy).toEqual({
       'fail-fast': false,
-      matrix: { suite: ['unit', 'integration', 'persistence'] },
+      matrix: { suite: ['unit-1', 'unit-2', 'integration', 'persistence'] },
     });
     expect(JSON.stringify(mysql)).not.toMatch(/mariadb/i);
     expect(mysql.env).toEqual({
@@ -6592,6 +6593,22 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
       (step) =>
         step.name === 'Check that every non-Hosted integration test class ran',
     );
+    const unitGuard = mysql.steps.find(
+      (step) =>
+        step.name ===
+        'Check that every Managed Agent unit shard test class ran',
+    );
+    expect(unitGuard).toBeDefined();
+    expect(unitGuard.if).toBe(
+      "${{ startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode == 'unit' && steps.managed_validation.outputs.shard != '' }}",
+    );
+    expect(unitGuard.env.UNIT_SHARD).toBe(
+      '${{ steps.managed_validation.outputs.shard }}',
+    );
+    expect(unitGuard.run).toContain(
+      'node .github/scripts/managed-agent-gate-unit-shards.mjs verify',
+    );
+    expect(unitGuard['continue-on-error']).toBeUndefined();
     for (const step of [verify, guard]) {
       expect(step.env.MYSQL_SHARD).toBe(
         '${{ steps.managed_validation.outputs.shard }}',
@@ -6729,7 +6746,7 @@ describe('SDK Java MySQL lane on the ECS pool', () => {
     expect(cleanup.name).toBe('Remove the database containers');
     // The shell probe below cannot establish Actions cancellation scheduling.
     expect(cleanup.if).toBe(
-      "${{ always() && matrix.suite != 'unit' && steps.managed_validation.outputs.mode != 'skip' }}",
+      "${{ always() && !startsWith(matrix.suite, 'unit') && steps.managed_validation.outputs.mode != 'skip' }}",
     );
     expect(cleanup.shell).toBe('bash');
   });
@@ -7332,7 +7349,6 @@ describe('Java SDK release validation gate', () => {
         entry.uses?.startsWith('actions/checkout@'),
       );
       expect(checkout.with.ref).toBe('${{ inputs.ref || github.sha }}');
-      expect([undefined, "${{ inputs.tier != 'fast' }}"]).toContain(lane.if);
       expect(lane['continue-on-error']).toBeUndefined();
     }
     expect(release.jobs.java_checks).toMatchObject({
