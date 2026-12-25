@@ -8,6 +8,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes.js';
 import type { WebShellComposerTag } from '../customization.js';
 import { markPastedImagesSubmitted } from '../hooks/pasted-image-uploads.js';
+import { startsWithShellBang } from '../components/composer/shell-mode-input.js';
 
 export interface EarlyPromptDraftEditor {
   hasInput(): boolean;
@@ -34,6 +35,8 @@ export function createEarlyPromptCommit(params: {
   retry?: boolean;
   overloadPaused?: boolean;
   managedMode?: boolean;
+  shellCommandEnabled?: boolean;
+  shellMode?: boolean;
   text: string;
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
@@ -49,6 +52,10 @@ export function createEarlyPromptCommit(params: {
   onRestored?: () => void;
 }): EarlyPromptCommit {
   const trimmed = params.text.trimStart();
+  const isShellCommand =
+    params.shellCommandEnabled !== false &&
+    startsWithShellBang(trimmed) &&
+    (params.shellMode === true || !/[\r\n]/.test(trimmed));
   const committed =
     params.startedWithoutSession &&
     !params.deferred &&
@@ -58,7 +65,7 @@ export function createEarlyPromptCommit(params: {
     !params.overloadPaused &&
     !params.managedMode &&
     !trimmed.startsWith('/') &&
-    !trimmed.startsWith('!');
+    !isShellCommand;
   if (committed) {
     markPastedImagesSubmitted(params.images);
     params.commit?.();

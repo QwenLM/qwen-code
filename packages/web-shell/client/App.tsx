@@ -527,7 +527,10 @@ import {
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import { CollapsedComposerBar } from './components/composer/CollapsedComposerBar';
-import { startsWithShellBang } from './components/composer/shell-mode-input';
+import {
+  isCommandPrefix,
+  startsWithShellBang,
+} from './components/composer/shell-mode-input';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -23150,6 +23153,8 @@ export function App({
           retry: opts?.retry,
           overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           managedMode: managedModeRef.current,
+          shellCommandEnabled,
+          shellMode: metadata?.shellMode === true,
           text: promptText,
           draftText: metadata?.draftText,
           draftTags: metadata?.draftTags,
@@ -24795,7 +24800,7 @@ export function App({
       metadata?: ComposerSubmitMetadata,
     ) => {
       const resolvedText = resolveComposerSubmission(text, metadata).text;
-      if (/^[!/]/.test(resolvedText.trimStart())) promptLinkAttribution.clear();
+      if (isCommandPrefix(resolvedText)) promptLinkAttribution.clear();
       const accepted = handleSubmitRef.current(
         text,
         images,
