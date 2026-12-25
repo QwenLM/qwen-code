@@ -1,0 +1,496 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { reportInterruptedShells } from './interrupted-shells.js';
+import {
+  mockChatRecordingService as recorder,
+  mockConfig,
+  session,
+  setupSessionTests,
+} from './__tests__/session-test-fixture.js';
+
+describe('interrupted shell bridging and ownership', () => {
+  setupSessionTests();
+  let temp: string;
+  let dir: string;
+  beforeEach(async () => {
+    temp = await mkdtemp(join(tmpdir(), 'shell-bridging-'));
+    mockConfig.storage.getProjectTempDir = () => temp;
+    dir = join(temp, 'background-shells', mockConfig.getSessionId());
+    await mkdir(dir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  async function seed(
+    id: string,
+    status: string,
+    interruptedBy?: string,
+    extra: Record<string, unknown> = {},
+  ) {
+    await writeFile(
+      join(dir, `shell-${id}.status`),
+      JSON.stringify({
+        id,
+        status,
+        interruptedBy,
+        command: 'build',
+        cwd: temp,
+        startTime: 100,
+        endTime: 200,
+        ...extra,
+      }),
+    );
+  }
+
+  it('anchors tool_call-bridged shell launches by outer call id', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_outer_receipt',
+    });
+    await seed('bg_aaaa0002', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_outer_pending',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_outer_pending',
+                name: 'tool_call',
+                args: {
+                  name: 'run_shell_command',
+                  arguments: { command: 'sleep 60', is_background: true },
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_outer_receipt' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_outer_receipt',
+                name: 'tool_call',
+                response: {
+                  output:
+                    'Background shell started.\nid: bg_aaaa0001\npid: 123',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    const reportedIds = recorder.recordBackgroundTaskCompleted.mock.calls.map(
+      ([payload]) =>
+        (payload as { backgroundTask?: { taskId: string } }).backgroundTask
+          ?.taskId,
+    );
+    expect(reportedIds.sort()).toEqual(['bg_aaaa0001', 'bg_aaaa0002']);
+  });
+
+  it('ignores tool_call-bridged non-shell receipts after rewind', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_rewound',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_rewound',
+                name: 'tool_call',
+                args: { name: 'read_file', arguments: { file_path: 'a.txt' } },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_rewound' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_rewound',
+                name: 'tool_call',
+                response: {
+                  output:
+                    'Background shell started.\nid: bg_aaaa0001\npid: 123',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('anchors case-variant bridged shell launches', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_variant',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_variant',
+                name: 'tool_call',
+                args: {
+                  name: 'Run_Shell_Command',
+                  arguments: { command: 'sleep 60', is_background: true },
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_variant' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_variant',
+                name: 'tool_call',
+                response: {
+                  output:
+                    'Background shell started.\nid: bg_aaaa0001\npid: 123',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not anchor a rewound shell through a pending foreground call', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_qwen_1',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_qwen_1',
+                name: 'run_shell_command',
+                args: { command: 'sleep 5', is_background: false },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('does not carry a prompt id into a prompt-less turn when call id is reused', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        subtype: 'cron',
+        message: { parts: [{ text: 'scheduled turn' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('anchors a bridged shell that reuses an earlier non-shell call id', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_reuse',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_reuse',
+                name: 'tool_call',
+                args: { name: 'read_file', arguments: { file_path: 'a.txt' } },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_reuse' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_reuse',
+                name: 'tool_call',
+                response: { output: 'file contents' },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_reuse',
+                name: 'tool_call',
+                args: {
+                  name: 'run_shell_command',
+                  arguments: { command: 'sleep 60', is_background: true },
+                },
+              },
+            },
+          ],
+        },
+      },
+      {
+        type: 'tool_result',
+        toolCallResult: { callId: 'call_reuse' },
+        message: {
+          parts: [
+            {
+              functionResponse: {
+                id: 'call_reuse',
+                name: 'tool_call',
+                response: {
+                  output:
+                    'Background shell started.\nid: bg_aaaa0001\npid: 123',
+                },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the turn prompt id across an in-turn notification record', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'user',
+        subtype: 'notification',
+        message: { parts: [{ text: 'background task finished' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets the prompt id on a delivered notification turn', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'user',
+        subtype: 'notification',
+        deliveredTurn: true,
+        message: { parts: [{ text: 'wakeup turn' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+
+  it('anchors a workflow subagent shell through its workflow call', async () => {
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId: 'workflow-call_workflow-a1',
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_workflow',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'run workflow' }] },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_workflow',
+                name: 'workflow',
+                args: { script: 'return agent("sleep 60")' },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets the prompt id when a pre-persisted notification turn is delivered', async () => {
+    const ownerAgentId = 'general-purpose-call_agent';
+    await seed('bg_aaaa0001', 'cancelled', 'daemon_shutdown', {
+      toolUseId: 'call_shell',
+      ownerAgentId,
+      ownerPromptId: `${mockConfig.getSessionId()}########2`,
+      ownerCallId: 'call_agent',
+    });
+    recorder.readActiveTranscriptChain.mockResolvedValueOnce([
+      {
+        type: 'user',
+        promptId: `${mockConfig.getSessionId()}########2`,
+        message: { parts: [{ text: 'delegate' }] },
+      },
+      {
+        type: 'user',
+        subtype: 'notification',
+        notificationAwaitingDelivery: true,
+        message: { parts: [{ text: 'background notification' }] },
+      },
+      {
+        type: 'system',
+        subtype: 'background_notification_delivery',
+        systemPayload: { taskId: 'bg_aaaa0002', deliveredTurn: true },
+      },
+      {
+        type: 'assistant',
+        message: {
+          parts: [
+            {
+              functionCall: {
+                id: 'call_agent',
+                name: 'tool_call',
+                args: { name: 'agent', arguments: {} },
+              },
+            },
+          ],
+        },
+      },
+    ]);
+    await reportInterruptedShells(mockConfig, session);
+    expect(recorder.recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+  });
+});

@@ -10,16 +10,44 @@ import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { readEvictedShellTaskFromDisk } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
+import { canonicalToolName } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { Session } from './Session.js';
 
 const logger = createDebugLogger('ACP_SHELL_RESTORE');
 const SHELL_TOOL_NAME = 'run_shell_command';
 const AGENT_TOOL_NAME = 'agent';
+const WORKFLOW_TOOL_NAME = 'workflow';
 const TOOL_CALL_TOOL_NAME = 'tool_call';
 const SHELL_STATUS_PATTERN = /^shell-(bg_[0-9a-f]{8})\.status$/;
 const SHELL_REPORTED_PATTERN = /^shell-(bg_[0-9a-f]{8})\.reported$/;
 const SHELL_ID_PATTERN = /^bg_[0-9a-f]{8}$/;
+
+function normalizedToolName(name: unknown): string | undefined {
+  if (typeof name !== 'string' || !name) return undefined;
+  return canonicalToolName(name).toLowerCase();
+}
+
+function toolCallArgs(
+  functionCall:
+    | {
+        name?: unknown;
+        args?: unknown;
+        arguments?: unknown;
+      }
+    | undefined,
+): Record<string, unknown> | undefined {
+  if (!functionCall) return undefined;
+  const raw = functionCall.args ?? functionCall.arguments;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  if (normalizedToolName(functionCall.name) === TOOL_CALL_TOOL_NAME) {
+    const inner = (raw as { arguments?: unknown }).arguments;
+    return inner && typeof inner === 'object' && !Array.isArray(inner)
+      ? (inner as Record<string, unknown>)
+      : undefined;
+  }
+  return raw as Record<string, unknown>;
+}
 
 function callsToolNamed(
   functionCall:
@@ -32,11 +60,33 @@ function callsToolNamed(
   toolName: string,
 ): boolean {
   if (!functionCall) return false;
-  if (functionCall.name === toolName) return true;
-  if (functionCall.name !== TOOL_CALL_TOOL_NAME) return false;
+  if (normalizedToolName(functionCall.name) === toolName) return true;
+  if (normalizedToolName(functionCall.name) !== TOOL_CALL_TOOL_NAME) {
+    return false;
+  }
   const raw = functionCall.args ?? functionCall.arguments;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  return (raw as { name?: unknown }).name === toolName;
+  return normalizedToolName((raw as { name?: unknown }).name) === toolName;
+}
+
+function preservesTurnPromptId(record: {
+  subtype?: unknown;
+  deliveredTurn?: unknown;
+  teammateTurn?: unknown;
+}): boolean {
+  if (
+    record.subtype === 'mid_turn_user_message' ||
+    record.subtype === 'agent_mention' ||
+    record.subtype === 'agent_message' ||
+    record.subtype === 'realtime_message'
+  ) {
+    return true;
+  }
+  return (
+    record.subtype === 'notification' &&
+    record.deliveredTurn !== true &&
+    record.teammateTurn !== true
+  );
 }
 
 function launchedShellIdFromDisplay(display: unknown): string | undefined {
@@ -155,7 +205,7 @@ export async function collectInterruptedShells(
     let launchReceipts: Map<string, Set<string>> | undefined;
     let resultCallIds: Set<string> | undefined;
     let calledShellIds: Set<string> | undefined;
-    let nonShellToolCallIds: Set<string> | undefined;
+    let toolCallIsShell: Map<string, boolean> | undefined;
     let calledAgentIds: Map<string, string | undefined> | undefined;
     for (const name of statusNames) {
       const id = SHELL_STATUS_PATTERN.exec(name)![1]!;
@@ -169,7 +219,7 @@ export async function collectInterruptedShells(
         launchReceipts = new Map();
         resultCallIds = new Set();
         calledShellIds = new Set();
-        nonShellToolCallIds = new Set();
+        toolCallIsShell = new Map();
         calledAgentIds = new Map();
         const addReceipt = (taskId: string, callIds: string[]) => {
           const calls = launchReceipts!.get(taskId) ?? new Set<string>();
@@ -179,8 +229,21 @@ export async function collectInterruptedShells(
         let activePromptId: string | undefined;
         for (const record of await recorder.readActiveTranscriptChain()) {
           if (record.type === 'user') {
-            activePromptId =
-              typeof record.promptId === 'string' ? record.promptId : undefined;
+            if (typeof record.promptId === 'string') {
+              activePromptId = record.promptId;
+            } else if (!preservesTurnPromptId(record)) {
+              activePromptId = undefined;
+            }
+          }
+          const deliveryPayload = record.systemPayload as
+            | { deliveredTurn?: unknown }
+            | undefined;
+          if (
+            record.type === 'system' &&
+            record.subtype === 'background_notification_delivery' &&
+            deliveryPayload?.deliveredTurn === true
+          ) {
+            activePromptId = undefined;
           }
           if (
             record.subtype === 'background_task_completed' ||
@@ -212,12 +275,15 @@ export async function collectInterruptedShells(
                 ...(typeof resultCallId === 'string' ? [resultCallId] : []),
               ];
               for (const callId of partCallIds) resultCallIds.add(callId);
+              const responseName = normalizedToolName(response.name);
               const bridgedNonShell =
-                response.name === TOOL_CALL_TOOL_NAME &&
-                partCallIds.some((callId) => nonShellToolCallIds?.has(callId));
+                responseName === TOOL_CALL_TOOL_NAME &&
+                partCallIds.some(
+                  (callId) => toolCallIsShell?.get(callId) === false,
+                );
               if (
-                response.name !== SHELL_TOOL_NAME &&
-                (response.name !== TOOL_CALL_TOOL_NAME || bridgedNonShell)
+                responseName !== SHELL_TOOL_NAME &&
+                (responseName !== TOOL_CALL_TOOL_NAME || bridgedNonShell)
               )
                 continue;
               const output = (
@@ -239,14 +305,22 @@ export async function collectInterruptedShells(
               const callId = functionCall?.id;
               if (typeof callId !== 'string') continue;
               if (callsToolNamed(functionCall, SHELL_TOOL_NAME)) {
-                calledShellIds.add(callId);
-              } else {
-                if (callsToolNamed(functionCall, AGENT_TOOL_NAME)) {
-                  calledAgentIds.set(callId, promptId);
+                if (toolCallArgs(functionCall)?.['is_background'] === true) {
+                  calledShellIds.add(callId);
                 }
-                if (functionCall?.name === TOOL_CALL_TOOL_NAME) {
-                  nonShellToolCallIds?.add(callId);
-                }
+              } else if (
+                callsToolNamed(functionCall, AGENT_TOOL_NAME) ||
+                callsToolNamed(functionCall, WORKFLOW_TOOL_NAME)
+              ) {
+                calledAgentIds.set(callId, promptId);
+              }
+              if (
+                normalizedToolName(functionCall?.name) === TOOL_CALL_TOOL_NAME
+              ) {
+                toolCallIsShell?.set(
+                  callId,
+                  callsToolNamed(functionCall, SHELL_TOOL_NAME),
+                );
               }
             }
           }
