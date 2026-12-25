@@ -47,10 +47,10 @@ const FULL_SCOPE = Object.freeze({
 
 // Paths outside Java and the bundled CLI runtime that can safely be ignored
 // when computing sub-module narrowing for a mixed PR. Anything touching core,
-// cli, serve, acp-*, build manifests, or scripts fails closed below.
+// cli, serve, web-shell, acp-*, build manifests, or scripts fails closed below.
 const NON_JAVA_IGNORED_IN_MIXED_PR = [
   /^docs\//,
-  /^packages\/(web-shell|vscode-ide-companion|desktop|mobile-shell|sdk-python)\//,
+  /^packages\/(vscode-ide-companion|desktop|mobile-shell|sdk-python)\//,
 ];
 
 // Strictly isolated scopes whose code has zero dependency on RocketMQ

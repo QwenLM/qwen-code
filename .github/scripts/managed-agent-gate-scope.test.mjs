@@ -91,7 +91,7 @@ test('isolated runtime and control-plane sub-modules select exact minimal safe l
   assert.deepEqual(
     managedAgentFullScope([
       'packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/channel/Channel.java',
-      'packages/web-shell/client/App.tsx',
+      'packages/desktop/src/App.tsx',
     ]),
     {
       eventTransport: 'skip',
@@ -190,6 +190,7 @@ test('shared core, POMs, migrations, EventTransport prod, workflows, and unknown
     'packages/sdk-java/qwencode/src/main/java/com/alibaba/qwen/code/daemon/DaemonSessionClient.java',
     'packages/serve/src/server.ts',
     'packages/sdk-typescript/src/daemon/DaemonClient.ts',
+    'packages/web-shell/client/App.tsx',
     'packages/core/src/managed-runtime/runtime.ts',
     '.github/workflows/sdk-java.yml',
     '.github/workflows/managed-agent-gate.yml',
@@ -209,13 +210,9 @@ test('shared core, POMs, migrations, EventTransport prod, workflows, and unknown
       `mixed with ${file}`,
     );
   }
-  // Empty, markdown-only, ignored-only, or missing roster fail closed.
+  // Empty, markdown-only, or missing roster fail closed.
   assert.deepEqual(managedAgentFullScope([]), full);
   assert.deepEqual(managedAgentFullScope(['README.md']), full);
-  assert.deepEqual(
-    managedAgentFullScope(['packages/web-shell/client/App.tsx']),
-    full,
-  );
   assert.deepEqual(
     managedAgentFullScope(
       [
