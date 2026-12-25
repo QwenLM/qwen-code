@@ -1274,18 +1274,21 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text and the round count, then the
-        // time limit is captured, any reported usage is recorded, and the
-        // captured decision is returned. The usage is counted even when the
-        // round's answer ends the run, because the request was answered; the
-        // limit is captured first because recording runs the usage listeners
+        // After the round's stream: the time limit is captured, then the
+        // round's text and count are published, any reported usage is
+        // recorded, and the captured decision is returned. The limit is
+        // captured first because the text and the usage listeners both run
         // synchronously, and an answer that arrived in time stays accepted
-        // whatever they do to the clock.
+        // whatever they do to the clock. The usage is counted even when the
+        // round's answer ends the run, because the request was answered.
         const finishModelRound = (
           text: string,
           thoughtText: string,
           usage: GenerateContentResponseUsageMetadata | undefined,
         ): boolean => {
+          const minutes = (Date.now() - startTime) / (1000 * 60);
+          const reachedTimeLimit =
+            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (text || thoughtText || usage) {
             this.eventEmitter?.emit(AgentEventType.ROUND_TEXT, {
               subagentId: this.subagentId,
@@ -1300,9 +1303,6 @@ export class AgentCore {
           const cumulativeRounds = (options?.roundOffset ?? 0) + turnCounter;
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
-          const minutes = (Date.now() - startTime) / (1000 * 60);
-          const reachedTimeLimit =
-            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (usage) {
             this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
           }

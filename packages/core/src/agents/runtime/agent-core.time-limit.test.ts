@@ -53,6 +53,7 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
     chat: LlmChat,
     maxTimeMinutes: number,
     onUsage: (event: AgentUsageEvent) => void = () => {},
+    onRoundText: () => void = () => {},
   ) {
     const config = makeFakeConfig({ approvalMode: ApprovalMode.YOLO });
     const registry = new ToolRegistry(config);
@@ -71,6 +72,9 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
     emitter.on(AgentEventType.USAGE_METADATA, (event) => {
       usageEvents.push(event);
       onUsage(event);
+    });
+    emitter.on(AgentEventType.ROUND_TEXT, () => {
+      onRoundText();
     });
 
     const run = core.runReasoningLoop(
@@ -140,6 +144,32 @@ describe('AgentCore usage of a round that outlived the time limit', () => {
       const { core, usageEvents, result } = await runWithTimeLimit(
         chatAnswering(59_990, 59_999),
         1,
+        () => vi.setSystemTime(Date.now() + 2),
+      );
+
+      expect(result.terminateMode).toBeNull();
+      expect(result.text).toBe('Done.');
+      expect(core.getExecutionSummary()).toMatchObject({
+        inputTokens: 100,
+        outputTokens: 50,
+        totalTokens: 150,
+      });
+      expect(usageEvents).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an answer that arrived in time accepted when a round-text listener moves the clock past the limit', async () => {
+    vi.useFakeTimers();
+    try {
+      // Same timing; this time a listener on the round's text, which is
+      // emitted before the usage and also runs synchronously, moves the
+      // clock.
+      const { core, usageEvents, result } = await runWithTimeLimit(
+        chatAnswering(59_990, 59_999),
+        1,
+        () => {},
         () => vi.setSystemTime(Date.now() + 2),
       );
 
