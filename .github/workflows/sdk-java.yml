@@ -771,32 +771,16 @@ jobs:
       - name: 'Check Flyway migration versions are unique'
         run: 'node scripts/check-flyway-migrations.js packages/managed-agent-server packages/sdk-java/qwencode'
 
-  mysql-integration:
-    name: "${{ matrix.suite == 'unit-1' && 'Managed Agent unit and H2 tests (1/2) / Java 21' || matrix.suite == 'unit-2' && 'Managed Agent unit and H2 tests (2/2) / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}"
+  # Build workspace dists and dist/cli.js once per full run instead of repeating
+  # full monorepo `prepare` builds across every mysql-integration, Hosted MySQL,
+  # Hosted failover, and EventTransport multi-node execution.
+  build-cli-bundle:
+    name: 'Build CLI bundle and workspace outputs'
     if: "${{ inputs.tier != 'fast' }}"
-    # Pool routing per the flyway job (#13245): hosted queue starvation fails
-    # a zero-step job outright (#13623), the pool does not. The job is
-    # pool-safe: each fork has a container on a random host port,
-    # both Maven runs use a job-local repository, and only the shared cache
-    # write-back holds the test job's per-host sdk-java lock.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    # On the pool this job takes the per-host sdk-java lock only for its
-    # shared Maven cache write-back: both Maven runs resolve from a job-local
-    # repository, so holding the lock across the whole integration suite
-    # serialized the fast tier behind a multi-hour hold (run 39628985638 held
-    # it 15:54-18:57 while run 39627609266's fast-tier job burned its full
-    # 90-minute wait). The ceiling absorbs that wait, the ~3-hour Maven run,
-    # the 5-minute write-back backstop and 30 minutes of uncapped setup: 310.
-    # Hosted lanes never take the lock and inherit this ceiling as a bound,
-    # not as an expected duration.
-    timeout-minutes: 310
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: ['unit-1', 'unit-2', 'integration', 'persistence']
+    timeout-minutes: 30
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
-      MYSQL_CONTAINER: 'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.suite }}'
     steps:
       - &sdk_java_restore_workspace
         name: 'Restore workspace ownership'
@@ -906,6 +890,176 @@ jobs:
                   fi
                 done || true
           fi
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+
+      - name: 'Checkout'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ inputs.ref || github.sha }}'
+
+      - name: 'Disk floor gate (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
+
+      - name: 'Set up Node.js 22 (hosted)'
+        if: "${{ runner.environment == 'github-hosted' }}"
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: 'Use pre-installed Node.js (self-hosted)'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        uses: './.github/actions/self-hosted-node'
+
+      - name: 'Install Node dependencies'
+        env:
+          QWEN_SKIP_PREPARE: '1'
+        run: &sdk_java_install_deps_skip_prepare_run |-
+          for attempt in 1 2 3; do
+            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
+              if [[ "${attempt}" != "1" ]]; then
+                echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step skips prepare's build, so check the failure class before counting it toward #11726."
+              fi
+              break
+            fi
+            if [[ "${attempt}" == "3" ]]; then
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+
+      - name: 'Hash the build inputs'
+        id: 'build_key'
+        run: |-
+          if [ -f .github/scripts/ci/build-cache-key.sh ] && [ -f scripts/ci-build-cache.mjs ]; then
+            bash .github/scripts/ci/build-cache-key.sh
+            echo 'has_cache=true' >> "${GITHUB_OUTPUT}"
+          else
+            echo 'has_cache=false' >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: 'Restore cached core outputs'
+        id: 'cache_core'
+        if: "${{ steps.build_key.outputs.parts != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: 'packages/core/dist'
+          key: 'qwen-dist-v1-${{ runner.os }}-core-${{ fromJSON(steps.build_key.outputs.parts).core }}'
+
+      - name: 'Restore cached CLI outputs'
+        id: 'cache_cli'
+        if: "${{ steps.build_key.outputs.parts != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: 'packages/cli/dist'
+          key: 'qwen-dist-v1-${{ runner.os }}-cli-${{ fromJSON(steps.build_key.outputs.parts).cli }}'
+
+      - name: 'Restore cached web-shell outputs'
+        id: 'cache_web'
+        if: "${{ steps.build_key.outputs.parts != '' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: 'packages/web-shell/dist'
+          key: "qwen-dist-v1-${{ runner.os }}-web-shell-${{ fromJSON(steps.build_key.outputs.parts)['web-shell'] }}"
+
+      - name: 'Restore the build cache'
+        id: 'build_cache'
+        if: "${{ steps.build_key.outputs.has_cache == 'true' }}"
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: '.qwen-build-cache'
+          key: '${{ steps.build_key.outputs.key }}'
+          restore-keys: '${{ steps.build_key.outputs.fallback }}'
+
+      - name: 'Build and bundle CLI'
+        env:
+          HAS_BUILD_CACHE: '${{ steps.build_key.outputs.has_cache }}'
+          QWEN_CI_TREE_RESTORED: "${{ steps.build_cache.outcome == 'success' && steps.build_cache.outputs.cache-matched-key != '' }}"
+          QWEN_CI_DIST_HITS: "${{ steps.cache_core.outputs.cache-hit == 'true' && 'core' || '' }} ${{ steps.cache_cli.outputs.cache-hit == 'true' && 'cli' || '' }} ${{ steps.cache_web.outputs.cache-hit == 'true' && 'web-shell' || '' }}"
+        run: |-
+          set -euo pipefail
+          if [ "${HAS_BUILD_CACHE}" = 'true' ]; then
+            node scripts/ci-build-cache.mjs build .qwen-build-cache
+          else
+            npm run build
+            npm run bundle
+          fi
+
+      - name: 'Archive the built tree'
+        run: |-
+          set -euo pipefail
+          rm -rf -- .qwen-build-cache
+          test -s dist/cli.js
+          artifact="${RUNNER_TEMP}/sdk-java-built-tree.tar.xz"
+          if [ -f scripts/ci-build-cache.mjs ]; then
+            node scripts/ci-build-cache.mjs paths
+          else
+            git ls-files -z --others --ignored --exclude-standard --directory \
+              | tr '\0' '\n' \
+              | grep -v -E '(^|/)node_modules/$|^packages/vscode-ide-companion/dist/$' \
+              | tr '\n' '\0'
+          fi | XZ_OPT='-3 -T2' tar --exclude='*.tsbuildinfo' \
+            --exclude=packages/{cli/dist/src,core/dist/src,serve/dist}/'*.test.'{js,js.map,d.ts,d.ts.map} \
+            --null -T - -cJf "$artifact"
+          du -h "$artifact"
+
+      - name: 'Upload the built tree'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'sdk-java-built-tree'
+          path: '${{ runner.temp }}/sdk-java-built-tree.tar.xz'
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+  mysql-integration:
+    name: "${{ matrix.suite == 'unit-1' && 'Managed Agent unit and H2 tests (1/2) / Java 21' || matrix.suite == 'unit-2' && 'Managed Agent unit and H2 tests (2/2) / Java 21' || matrix.suite == 'persistence' && 'Managed Agent persistence MySQL / Java 21' || 'Runtime Broker and Managed Agent MySQL / Java 21' }}"
+    needs: ['build-cli-bundle']
+    if: "${{ inputs.tier != 'fast' }}"
+    # Pool routing per the flyway job (#13245): hosted queue starvation fails
+    # a zero-step job outright (#13623), the pool does not. The job is
+    # pool-safe: each fork has a container on a random host port,
+    # both Maven runs use a job-local repository, and only the shared cache
+    # write-back holds the test job's per-host sdk-java lock.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # On the pool this job takes the per-host sdk-java lock only for its
+    # shared Maven cache write-back: both Maven runs resolve from a job-local
+    # repository, so holding the lock across the whole integration suite
+    # serialized the fast tier behind a multi-hour hold (run 39628985638 held
+    # it 15:54-18:57 while run 39627609266's fast-tier job burned its full
+    # 90-minute wait). The ceiling absorbs that wait, the ~3-hour Maven run,
+    # the 5-minute write-back backstop and 30 minutes of uncapped setup: 310.
+    # Hosted lanes never take the lock and inherit this ceiling as a bound,
+    # not as an expected duration.
+    timeout-minutes: 310
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ['unit-1', 'unit-2', 'integration', 'persistence']
+    env:
+      DISK_FLOOR_MIN_FREE_KB: '8388608'
+      MYSQL_CONTAINER: 'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.suite }}'
+    steps:
+      - *sdk_java_restore_workspace
+
+      # ci.yml's pre-checkout sweep, byte-identical to the ci.yml copies
+      # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
+      # review/autofix jobs on the shared ECS pool fails actions/checkout's
+      # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
+      - *sdk_java_clean_stale_qwen
 
       # Deliberately the default merge-ref checkout on all legs — the
       # flyway guard's stance, not the build lanes' head-ref checkout: this
@@ -1076,21 +1230,26 @@ jobs:
           fi
           echo "Using pre-installed Node $(node -v) / npm $(npm -v)"
 
-      - name: 'Build native producer prerequisites'
+      - name: 'Install native producer dependencies'
         if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
-        run: |-
-          for attempt in 1 2 3; do
-            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
-              if [[ "${attempt}" != "1" ]]; then
-                echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step also runs prepare's build, so check the failure class before counting it toward #11726."
-              fi
-              break
-            fi
-            if [[ "${attempt}" == "3" ]]; then
-              exit 1
-            fi
-            sleep $((attempt * 15))
-          done
+        env:
+          QWEN_SKIP_PREPARE: '1'
+        run: *sdk_java_install_deps_skip_prepare_run
+
+      - name: 'Download the built tree'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-java-built-tree'
+          path: '${{ runner.temp }}/sdk-java-built-tree'
+
+      - name: 'Unpack the built tree'
+        if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
+        run: &sdk_java_unpack_built_tree_run |-
+          set -euo pipefail
+          tar -xJf "${RUNNER_TEMP}/sdk-java-built-tree/sdk-java-built-tree.tar.xz"
+          rm -rf -- "${RUNNER_TEMP}/sdk-java-built-tree"
+          test -s dist/cli.js
 
       - name: 'Install and verify Managed Agent dependencies, tests, Checkstyle, and MySQL integration'
         if: "${{ steps.managed_validation.outputs.mode != 'skip' }}"
@@ -1394,6 +1553,7 @@ jobs:
 
   hosted-harness-mysql:
     name: 'Hosted process fault gates (${{ matrix.shard }}) / MySQL 8.4 / Java 21'
+    needs: ['build-cli-bundle']
     if: "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The step ceilings today (232 + 20 + 50 + 20 = 322 — the FG8 letters
@@ -1664,21 +1824,20 @@ jobs:
           else
             corepack enable
           fi
-      - name: 'Install, build and bundle CLI'
+      - name: 'Install Node dependencies'
         if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
-        run: |-
-          for attempt in 1 2 3; do
-            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
-              if [[ "${attempt}" != "1" ]]; then
-                echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step also runs prepare's build, so check the failure class before counting it toward #11726."
-              fi
-              break
-            fi
-            if [[ "${attempt}" == "3" ]]; then
-              exit 1
-            fi
-            sleep $((attempt * 15))
-          done
+        env:
+          QWEN_SKIP_PREPARE: '1'
+        run: *sdk_java_install_deps_skip_prepare_run
+      - name: 'Download the built tree'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-java-built-tree'
+          path: '${{ runner.temp }}/sdk-java-built-tree'
+      - name: 'Unpack the built tree'
+        if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
+        run: *sdk_java_unpack_built_tree_run
       - name: 'Install Managed Agent dependencies'
         id: 'managed_dependencies'
         if: "${{ steps.hosted_shard.outputs.active == 'true' }}"
@@ -1896,6 +2055,7 @@ jobs:
 
   hosted-failover-e2e:
     name: 'Hosted failover E2E / Java 21'
+    needs: ['build-cli-bundle']
     if: "${{ inputs.tier != 'fast' && inputs.hosted_failover != 'skip' }}"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request'' && github.event_name != ''pull_request_review'' || github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # The packaged-stack deterministic E2E arms, apart from the Hosted MySQL
@@ -1979,20 +2139,17 @@ jobs:
         run: *sdk_java_seed_hosted_maven_cache
       - name: 'Enable Corepack'
         run: *sdk_java_enable_hosted_corepack
-      - name: 'Install, build and bundle CLI'
-        run: |-
-          for attempt in 1 2 3; do
-            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
-              if [[ "${attempt}" != "1" ]]; then
-                echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step also runs prepare's build, so check the failure class before counting it toward #11726."
-              fi
-              break
-            fi
-            if [[ "${attempt}" == "3" ]]; then
-              exit 1
-            fi
-            sleep $((attempt * 15))
-          done
+      - name: 'Install Node dependencies'
+        env:
+          QWEN_SKIP_PREPARE: '1'
+        run: *sdk_java_install_deps_skip_prepare_run
+      - name: 'Download the built tree'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-java-built-tree'
+          path: '${{ runner.temp }}/sdk-java-built-tree'
+      - name: 'Unpack the built tree'
+        run: *sdk_java_unpack_built_tree_run
       - name: 'Install Managed Agent dependencies'
         env:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
@@ -2570,6 +2727,7 @@ jobs:
 
   event-transport-multi-node:
     name: 'EventTransport multi-node gates / RocketMQ 5.5.1 + MySQL 8.4 / Java 21'
+    needs: ['build-cli-bundle']
     if: "${{ inputs.tier != 'fast' && inputs.event_transport != 'skip' }}"
     # Pool routing per the mysql-integration lane. Pool-safe: the cluster
     # binds this job's own ports, the control-plane nodes take free ports,
@@ -2746,20 +2904,13 @@ jobs:
       - name: 'Use pre-installed Node.js (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
-      - name: 'Install, build and bundle CLI'
-        run: |-
-          for attempt in 1 2 3; do
-            if corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only; then
-              if [[ "${attempt}" != "1" ]]; then
-                echo "::warning::corepack pnpm install failed $((attempt - 1)) time(s) before the retry absorbed it — this step also runs prepare's build, so check the failure class before counting it toward #11726."
-              fi
-              break
-            fi
-            if [[ "${attempt}" == "3" ]]; then
-              exit 1
-            fi
-            sleep $((attempt * 15))
-          done
+      - name: 'Download the built tree'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-java-built-tree'
+          path: '${{ runner.temp }}/sdk-java-built-tree'
+      - name: 'Unpack the built tree'
+        run: *sdk_java_unpack_built_tree_run
       - name: 'Install Managed Agent dependencies'
         env:
           # Job-local repo, shared with the verify step (the mysql-integration

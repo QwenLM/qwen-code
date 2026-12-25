@@ -2440,6 +2440,7 @@ describe('idle suspension', () => {
         call.requestDigest,
         managedToolDigest(input),
         PROMPT_ID,
+        expect.any(AbortSignal),
       );
       expect(mocks.execute).toHaveBeenCalledOnce();
     } else {
@@ -2450,6 +2451,7 @@ describe('idle suspension', () => {
         call.requestDigest,
         call.publicationId,
         PROMPT_ID,
+        expect.any(AbortSignal),
       );
       expect(mocks.executeV3).toHaveBeenCalledOnce();
     }
@@ -2963,6 +2965,7 @@ describe('idle suspension', () => {
           call.requestDigest,
           call.publicationId,
           PROMPT_ID,
+          expect.any(AbortSignal),
         );
         expect(executeV3).toHaveBeenCalledOnce();
         expect(
