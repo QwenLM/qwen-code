@@ -3922,7 +3922,9 @@ export class HostedWorkspaceToolTurn {
         HookEventName.PermissionRequest,
         occurrence,
       );
-      if (permissionRequestDecision(permission?.output).allowed)
+      if (
+        permissionRequestDecision(permission?.output, request.question).allowed
+      )
         this.hookAllowed.add(request.call.callId);
     }
   }

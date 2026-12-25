@@ -71,8 +71,8 @@ describe('questions in Sessions with Hooks or MCP', () => {
     ],
   };
 
-  /** Records each Hook run, and answers PermissionRequest with `permission`. */
-  function mockHooks(permission?: HookOutput) {
+  /** Records each Hook run, and answers the event that `output` names with it. */
+  function mockHooks(output?: HookOutput) {
     const executions: Array<{ event: unknown; input: unknown; owner: string }> =
       [];
     vi.spyOn(
@@ -120,8 +120,8 @@ describe('questions in Sessions with Hooks or MCP', () => {
             success: true,
             outcome: 'success',
             duration: 0,
-            ...(event === HookEventName.PermissionRequest && permission
-              ? { output: permission }
+            ...(output && event === output.hookSpecificOutput?.['hookEventName']
+              ? { output }
               : {}),
           },
         };
@@ -324,12 +324,25 @@ describe('questions in Sessions with Hooks or MCP', () => {
     },
   );
 
-  it('does not ask a question that a PermissionRequest Hook denies', async () => {
-    const executions = mockHooks({
-      hookSpecificOutput: {
-        hookEventName: HookEventName.PermissionRequest,
-        decision: { behavior: 'deny' },
+  it.each([
+    {
+      event: HookEventName.PreToolUse,
+      output: {
+        permissionDecision: 'deny',
+        permissionDecisionReason: 'Do not ask now.',
       },
+      runs: [HookEventName.PreToolUse],
+      refusal: 'Do not ask now.',
+    },
+    {
+      event: HookEventName.PermissionRequest,
+      output: { decision: { behavior: 'deny' } },
+      runs: [HookEventName.PreToolUse, HookEventName.PermissionRequest],
+      refusal: 'PermissionRequest Hook denied the call.',
+    },
+  ])('does not ask a question that a $event Hook denies', async (row) => {
+    const executions = mockHooks({
+      hookSpecificOutput: { hookEventName: row.event, ...row.output },
     });
     mockApprovalTurn();
     const { results } = mockModelQuestion();
@@ -344,13 +357,8 @@ describe('questions in Sessions with Hooks or MCP', () => {
         ).toBe(true),
       { timeout: 5000 },
     );
-    expect(JSON.stringify(results)).toContain(
-      'PermissionRequest Hook denied the call.',
-    );
-    expect(executions.map(({ event }) => event)).toEqual([
-      HookEventName.PreToolUse,
-      HookEventName.PermissionRequest,
-    ]);
+    expect(JSON.stringify(results)).toContain(row.refusal);
+    expect(executions.map(({ event }) => event)).toEqual(row.runs);
     expect(
       (await readJournal()).filter((event) => event.kind === 'action.changed'),
     ).toEqual([]);
