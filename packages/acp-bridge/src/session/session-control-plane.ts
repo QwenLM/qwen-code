@@ -110,7 +110,10 @@ import {
   resolveMetadataPrSource,
   seedSessionPrList,
 } from './session-pr-merge.js';
-import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
+import {
+  SessionSourceError,
+  validateSessionSourceInput,
+} from '@qwen-code/qwen-code-core/services/session-sources.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   DAEMON_TRACEPARENT_META_KEY,
@@ -11013,7 +11016,7 @@ export function createSessionControlPlane(
     },
   });
   const bridgeApi: AcpSessionBridge = {
-    reservePrivateSession: isolated.reserve,
+    ...(executionEngines ? {} : { reservePrivateSession: isolated.reserve }),
     // Derived once from the frozen overrides and the configured channel
     // factory; immutable for the bridge's lifetime.
     mandatoryLeaseAttested,
@@ -14522,6 +14525,31 @@ export function createSessionControlPlane(
       return statusCache.read(sessionId, 'sources', () =>
         requestSessionSources(sessionId, SESSION_SOURCES_METHODS.list),
       );
+    },
+
+    async registerSessionSource(sessionId, input) {
+      const entry = resolveSessionSourcesEntry(sessionId, undefined, false);
+      const validated = validateSessionSourceInput(input);
+      if (
+        validated.locator.type !== 'session' ||
+        validated.locator.scope === 'external'
+      ) {
+        throw new SessionSourceError(
+          'invalid_source',
+          'Expected a delegated session',
+        );
+      }
+      // The last client may detach while the accepted task is being recorded.
+      entry.pendingAgentNotificationCount++;
+      try {
+        await requestSessionSources(sessionId, SESSION_SOURCES_METHODS.upsert, {
+          input: validated,
+        });
+      } finally {
+        entry.pendingAgentNotificationCount--;
+        void maybeCloseIdleSession(entry, 'agent_notification_settled');
+        drainQuarantinedChannelFor(entry);
+      }
     },
 
     async upsertSessionSource(sessionId, input, context) {

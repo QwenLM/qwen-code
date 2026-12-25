@@ -948,6 +948,7 @@ describe('createServeApp', () => {
           cwd: WS_BOUND,
           primary: true,
           trusted: true,
+          codexDiagnostics: true,
           workflowsEnabled: false,
         },
       ]);
@@ -966,6 +967,76 @@ describe('createServeApp', () => {
       expect(after.status).toBe(200);
       expect(after.body.features).toContain('multi_workspace_sessions');
       expect(after.body.workspaces).toHaveLength(2);
+    });
+
+    it('does not reuse cached capabilities across codex diagnostics eligibility', async () => {
+      const bridge = fakeBridge();
+      const generationGuard = createWorkspaceGenerationGuard();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard,
+        }),
+      ]);
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+
+      const eligible = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(eligible.status).toBe(200);
+      expect(eligible.body.workspaces[0].codexDiagnostics).toBe(true);
+
+      generationGuard.close();
+      const ineligible = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(ineligible.status).toBe(200);
+      expect(ineligible.body.workspaces[0]).toMatchObject({
+        id: 'primary-id',
+        trusted: true,
+      });
+      expect(ineligible.body.workspaces[0]).not.toHaveProperty(
+        'codexDiagnostics',
+      );
+      expect(ineligible.headers.etag).not.toBe(eligible.headers.etag);
+    });
+
+    it('does not expose Codex diagnostics on a non-loopback daemon', async () => {
+      const bridge = fakeBridge();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp(nonTrustedEmbedOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+
+      const capabilities = await request(app).get('/capabilities');
+      expect(capabilities.status).toBe(200);
+      expect(capabilities.body.workspaces[0]).not.toHaveProperty(
+        'codexDiagnostics',
+      );
+
+      await request(app)
+        .post('/workspaces/primary-id/codex/diagnostics')
+        .expect(404);
     });
 
     it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {

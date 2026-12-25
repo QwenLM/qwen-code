@@ -736,6 +736,9 @@ test.describe('enhanced table fullscreen', () => {
     expect(
       await chart.evaluate((node) => node.getRootNode() instanceof ShadowRoot),
     ).toBe(true);
+    await expect(chart.locator('[data-web-shell-analysis-open]')).toHaveCount(
+      0,
+    );
     await chart.getByRole('region').focus();
     await page.keyboard.press('Tab');
     await expect(
