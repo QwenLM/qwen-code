@@ -392,26 +392,28 @@ it('does not deliver collapsed direct send to another scope in the same session'
   expect(ref.current!.getText()).toBe('other draft');
 });
 
-it('holds a collapsed direct send with a hidden draft for review', async () => {
+it('holds a collapsed direct send when a hidden draft arrives while waiting', async () => {
   const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
     true,
     false,
-    'hidden',
+    '',
     true,
   );
+  act(() => ref.current!.setText('hidden'));
   await finish();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(ref.current!.getText()).toBe('hidden transcript ');
   expect(onTranscriptInserted).toHaveBeenCalledOnce();
 });
 
-it('holds a collapsed direct send with a whitespace-only hidden draft', async () => {
+it('holds a collapsed direct send when a whitespace-only draft arrives while waiting', async () => {
   const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
     true,
     false,
-    '   ',
+    '',
     true,
   );
+  act(() => ref.current!.setText('   '));
   await finish();
   expect(onSubmit).not.toHaveBeenCalled();
   expect(ref.current!.getText()).toBe('   transcript ');
@@ -428,14 +430,15 @@ it('reveals a collapsed transcript when submit becomes blocked while waiting', a
   expect(onTranscriptInserted).toHaveBeenCalledOnce();
 });
 
-it('holds a collapsed direct send with an attachment for review', async () => {
+it('holds a collapsed direct send when an attachment arrives while waiting', async () => {
   const { ref, onSubmit, finish, onTranscriptInserted } = await startSend(
     true,
     false,
     '',
     true,
-    (handle) =>
-      handle.restoreImages([{ data: 'sent', media_type: 'image/png' }]),
+  );
+  act(() =>
+    ref.current!.restoreImages([{ data: 'sent', media_type: 'image/png' }]),
   );
   await finish();
   expect(onSubmit).not.toHaveBeenCalled();
