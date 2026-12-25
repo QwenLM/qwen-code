@@ -240,7 +240,6 @@ function SessionChildDisclosure({
   const toggleRequestedRef = useRef(false);
   const scrollStateRef = useRef<{
     top: number;
-    height: number;
     visible: boolean | null;
     contentTop: number | null;
   } | null>(null);
@@ -259,7 +258,6 @@ function SessionChildDisclosure({
       ? measureDisclosureInScroller(button, scroller)
       : null;
     const top = scroller?.scrollTop ?? 0;
-    const height = scroller?.scrollHeight ?? 0;
     const visible = measured ? measured.visible : null;
     const contentTop = measured ? measured.contentTop : null;
     const previous = scrollStateRef.current;
@@ -276,14 +274,13 @@ function SessionChildDisclosure({
           contentDelta !== 0 &&
           Math.sign(contentDelta) === Math.sign(scrollDelta) &&
           Math.abs(contentDelta) > Math.abs(scrollDelta)));
-    scrollStateRef.current = { top, height, visible, contentTop };
+    scrollStateRef.current = { top, visible, contentTop };
     if (!toggled && !layoutPush) return;
     button.scrollIntoView?.({ block: 'nearest' });
     if (scroller) {
       const after = measureDisclosureInScroller(button, scroller);
       scrollStateRef.current = {
         top: scroller.scrollTop,
-        height: scroller.scrollHeight,
         visible: after ? after.visible : null,
         contentTop: after ? after.contentTop : null,
       };

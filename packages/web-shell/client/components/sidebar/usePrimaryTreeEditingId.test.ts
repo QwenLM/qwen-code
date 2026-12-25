@@ -81,6 +81,21 @@ describe('usePrimaryTreeEditingId', () => {
     );
   });
 
+  it('drops every pin when no session is being edited', () => {
+    const { result } = renderHook(() =>
+      usePrimaryTreeEditingId({
+        ...base,
+        editingSession: null,
+        primaryWorkspaceCwd: '/tmp/project',
+      }),
+    );
+    expect(result.current.editingSessionIdForPrimaryTree).toBeUndefined();
+    expect(result.current.editingSessionIdForSections).toBeUndefined();
+    expect(
+      result.current.editingSessionWorkspaceCwdForSections,
+    ).toBeUndefined();
+  });
+
   it('drops every pin when the pinned section hosts the editor', () => {
     const { result } = renderHook(() =>
       usePrimaryTreeEditingId({

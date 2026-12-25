@@ -441,7 +441,7 @@ describe('sidebar child session preview', () => {
     }
   });
 
-  it('only restores a focused disclosure pushed out by layout, not user scrolling', () => {
+  it('only restores a focused disclosure pushed out by layout, not user scrolling', async () => {
     const box = (top: number, height: number) =>
       ({
         top,
@@ -454,8 +454,8 @@ describe('sidebar child session preview', () => {
         y: top,
         toJSON: () => ({}),
       }) as DOMRect;
-    const scrollerTop = 100;
-    const scrollerHeight = 200;
+    let scrollerTop = 100;
+    let scrollerHeight = 200;
     const buttonHeight = 20;
     let contentTop = 750;
     let scrollTop = 600;
@@ -571,14 +571,68 @@ describe('sidebar child session preview', () => {
       render([...sessions]);
       expect(scrollIntoView).not.toHaveBeenCalled();
       expect(scrollTop).toBe(500);
+      expect(buttonVisible()).toBe(false);
 
-      // An unfocused button pushed out of view is left alone.
+      // Scrolling the button back into view records it as visible.
+      scrollHeight = 3000;
+      scrollTop = 1700;
+      render([...sessions]);
+      expect(buttonVisible()).toBe(true);
+
+      // A same-direction layout shift smaller than the user's scroll still
+      // leaves the scroll in charge.
+      scrollIntoView.mockClear();
+      scrollTop = 2200;
+      contentTop = 1900;
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(scrollTop).toBe(2200);
+
+      // A shrinking layout shift larger than an upward user scroll restores
+      // the focused button (negative-direction magnitude).
+      scrollHeight = 3000;
+      scrollTop = 600;
+      contentTop = 640;
+      render([...sessions]);
+      expect(buttonVisible()).toBe(true);
+      scrollIntoView.mockClear();
+      contentTop = 340;
+      scrollTop = 400;
+      render([...sessions]);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollTop).toBe(340);
+      expect(buttonVisible()).toBe(true);
+
+      // Moving and shrinking the scroller itself while the user scrolls must
+      // not look like content movement.
+      scrollIntoView.mockClear();
+      scrollTop = 1700;
+      contentTop = 1800;
+      render([...sessions]);
+      expect(buttonVisible()).toBe(true);
+      scrollerTop = 140;
+      scrollerHeight = 80;
+      scrollTop = 1710;
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(scrollTop).toBe(1710);
+      scrollerTop = 100;
+      scrollerHeight = 200;
+
+      // Losing focus resets the tracked state: a later layout shift while
+      // unfocused and a fresh focus do not scroll.
+      scrollTop = 1700;
+      contentTop = 1800;
+      render([...sessions]);
+      expect(buttonVisible()).toBe(true);
       act(() => button.blur());
+      await flushTimers();
       render([...sessions]);
       scrollIntoView.mockClear();
-      contentTop = 1300;
-      scrollHeight = 2000;
+      contentTop = 2500;
       render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      act(() => button.focus());
       expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       if (descriptor) {
