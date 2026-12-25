@@ -9,6 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import {
   Glob,
   Ignore as GlobIgnore,
@@ -105,6 +106,9 @@ async function materializeLazyWorktreeInput(
   const [dir, trees, slug] = path.relative(workspace, absolute).split(path.sep);
   if (dir === '.qwen' && trees === 'worktrees' && slug) {
     await materializeLazyWorktree(path.join(workspace, dir, trees, slug));
+    generationGuard?.assertOpen();
+  } else if (await isLazyWorktree(workspace)) {
+    await materializeLazyWorktree(workspace);
     generationGuard?.assertOpen();
   }
 }

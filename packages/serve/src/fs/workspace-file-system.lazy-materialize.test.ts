@@ -129,5 +129,24 @@ describe.runIf(process.platform === 'linux')(
         await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
       ).toBe('updated');
     });
+
+    it('materializes when fileScope uses the worktree itself as root', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const scoped = h.factory.forFileScope?.(h.worktree);
+      expect(scoped).toBeDefined();
+      const fs = scoped!.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      expect(await fs.resolve('README.md', 'read')).toBe(
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('readme');
+    });
   },
 );
