@@ -67,6 +67,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationArtifactReader;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
@@ -192,6 +193,7 @@ class ManagedAgentApiContractTest {
                     entry(com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService.Inspection.class, List.of("WebShellSessionWorktreeInspection")),
                     entry(SessionWorktreeStore.Descriptor.class, List.of("WebShellSessionWorktree")),
                     entry(ApiModels.PublicSessionWorktree.class, List.of("SessionWorktree")),
+                    entry(ManagedUserMessageStore.Receipt.class, List.of("UserMessageReceipt")),
                     entry(ApiModels.WebShellLifecycleOperation.class, List.of("WebShellLifecycleOperation")),
                     entry(ApiModels.WebShellExportRequest.class, List.of("WebShellExportRequest")),
                     entry(ApiModels.WebShellExportPage.class, List.of("WebShellExportPage")),
@@ -275,6 +277,9 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.SessionRecoveryActions.class, List.of("SessionRecoveryActions")),
                     entry(ApiModels.RecoveryRecheckRequest.class, List.of("RecoveryRecheckRequest")),
                     entry(ApiModels.WebShellRecoveryRecheckRequest.class, List.of("WebShellRecoveryRecheckRequest")),
+                    entry(ApiModels.ConfirmExternalReattachRequest.class, List.of("ConfirmExternalReattachRequest")),
+                    entry(ApiModels.WebShellConfirmExternalReattachRequest.class, List.of("WebShellConfirmExternalReattachRequest")),
+                    entry(ApiModels.ExternalReattachResult.class, List.of("ExternalReattachResult")),
                     entry(PublicCommandOperation.class,
                             List.of("PublicCommandOperation")),
                     entry(ApiModels.PublicSessionCloseProof.class,
@@ -313,6 +318,14 @@ class ManagedAgentApiContractTest {
                     entry(PublicItemList.class, List.of("PublicItemList")),
                     entry(WebShellListRequest.class,
                             List.of("WebShellListRequest")),
+                    entry(ApiModels.WebShellSessionSearchRequest.class,
+                            List.of("WebShellSessionSearchRequest")),
+                    entry(ApiModels.WebShellSessionSearchMatch.class,
+                            List.of("WebShellSessionSearchMatch")),
+                    entry(ApiModels.WebShellSessionSearchHit.class,
+                            List.of("WebShellSessionSearchHit")),
+                    entry(ApiModels.WebShellSessionSearchResponse.class,
+                            List.of("WebShellSessionSearchResponse")),
                     entry(WebShellSessionRequest.class,
                             List.of("WebShellSessionRequest")),
                     entry(ApiModels.WebShellTerminalTicketRequest.class,
@@ -398,6 +411,18 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellDiagnosticStatsRequest")),
                     entry(ApiModels.WebShellDiagnosticTraceRequest.class,
                             List.of("WebShellDiagnosticTraceRequest")),
+                    entry(ApiModels.WebShellTurnTimingsQueryRequest.class,
+                            List.of("WebShellTurnTimingsQueryRequest")),
+                    entry(ApiModels.WebShellComponentTimingPhase.class,
+                            List.of("WebShellComponentTimingPhase")),
+                    entry(ApiModels.WebShellComponentTimingGroup.class,
+                            List.of("WebShellComponentTimingGroup")),
+                    entry(ApiModels.WebShellComponentTimingSlowCall.class,
+                            List.of("WebShellComponentTimingSlowCall")),
+                    entry(ApiModels.WebShellComponentTimingTurn.class,
+                            List.of("WebShellComponentTimingTurn")),
+                    entry(ApiModels.WebShellSessionComponentTimings.class,
+                            List.of("WebShellSessionComponentTimings")),
                     entry(WebShellTaskGetRequest.class,
                             List.of("WebShellTaskGetRequest")),
                     entry(WebShellTaskEventQueryRequest.class,
@@ -705,6 +730,36 @@ class ManagedAgentApiContractTest {
     }
 
     @Test
+    void contextCompactedOutcomeSurvivesTranscriptMaterializationWithoutATurn() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String sessionId = json(mvc.perform(post(WEB_SHELL + "/sessions/create")
+                .principal(actor(tenant)).header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                        "idempotencyKey", UUID.randomUUID().toString(), "agentId", "qwen-code", "input", List.of()))))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString())
+                .path("sessionId").asText();
+        store.appendPublicEventIfAbsent(tenant, sessionId, null, "context.compacted",
+                Map.of("compactionRevision", 7L, "contextCompression", Map.of(
+                        "phase", "done", "originalTokenCount", 200, "newTokenCount", 80,
+                        "originalTokenCountIsEstimated", false, "newTokenCountIsEstimated", true)),
+                false, "context.compacted:7");
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            JsonNode transcript = json(mvc.perform(post(WEB_SHELL + "/transcript/query")
+                    .principal(actor(tenant)).header(TENANT, tenant).contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"sessionId\":\"%s\"}".formatted(sessionId)))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+            assertThat(transcript.path("items").size()).isEqualTo(1);
+            JsonNode outcome = transcript.path("items").get(0);
+            assertThat(outcome.path("itemId").asText()).isEqualTo("context_compaction_7");
+            assertThat(outcome.path("turnId").asText()).isEmpty();
+            assertThat(outcome.path("type").asText()).isEqualTo("context_compaction");
+            assertThat(outcome.path("attributes").path("compactionRevision").asLong()).isEqualTo(7L);
+            assertThat(outcome.path("attributes").path("contextCompression")
+                    .path("newTokenCount").asInt()).isEqualTo(80);
+        });
+    }
+
+    @Test
     void mappedRoutesMatchTheSpec() {
         Map<String, String> statuses = new TreeMap<>();
         for (Operation operation : CONTRACT.operations()) {
@@ -956,6 +1011,9 @@ class ManagedAgentApiContractTest {
                  "input":[{"type":"input_text","text":"hello"}]}
                 """)).get("id").asText();
         legacyState(tenant, sessionId);
+        exchange(drift, "retryInitialWorkspaceRuntime", 409,
+                post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
+                null);
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -967,6 +1025,14 @@ class ManagedAgentApiContractTest {
         exchange(drift, "recheckWebShellSessionRecovery", 409,
                 post(WEB_SHELL + "/session-recovery/recheck").header(TENANT, tenant),
                 "{\"sessionId\":\"" + sessionId + "\",\"turnId\":\"turn_stale\"}");
+        exchange(drift, "confirmExternalSessionReattach", 409,
+                post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TENANT, tenant).header("Idempotency-Key", "contract-confirm-reattach-1"),
+                "{\"reason\":\"contract probe\"}");
+        exchange(drift, "confirmWebShellExternalSessionReattach", 409,
+                post(WEB_SHELL + "/session-recovery/confirm-reattach").header(TENANT, tenant),
+                "{\"sessionId\":\"" + sessionId
+                        + "\",\"idempotencyKey\":\"contract-ws-confirm-reattach-1\",\"reason\":\"contract probe\"}");
         JsonNode createdDeliverable = objectMapper.readTree(exchange(drift, "createDeliverable", 200,
                 post("/v1/agents/sessions/{id}/deliverables", sessionId).header(TENANT, tenant),
                 "{\"title\":\"Contract Deliverable\",\"storage\":\"external_url\","
@@ -1419,6 +1485,16 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellListSessions", 403,
                 post(WEB_SHELL + "/sessions/query").header(TENANT, tenant)
                         .principal(actor(otherTenant)), "{}");
+        exchange(drift, "webShellSearchSessions", 200,
+                post(WEB_SHELL + "/sessions/search").header(TENANT, tenant),
+                "{\"query\":\"contract\",\"limit\":20}");
+        exchange(drift, "webShellSearchSessions", 400,
+                post(WEB_SHELL + "/sessions/search").header(TENANT, tenant),
+                "{\"query\":\"   \"}");
+        exchange(drift, "webShellSearchSessions", 403,
+                post(WEB_SHELL + "/sessions/search").header(TENANT, tenant)
+                        .principal(actor(otherTenant)),
+                "{\"query\":\"contract\"}");
         exchange(drift, "webShellCreateSession", 401,
                 post(WEB_SHELL + "/sessions/create").header(TENANT, tenant),
                 """
@@ -1754,6 +1830,16 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWorkspace", 200,
                 get("/v1/agents/workspaces/ws-default")
                         .header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 1, instructions_source = 'IMPORTED',"
+                        + " instructions_text = '--- Context from: QWEN.md ---\nroot\n--- End of Context from: QWEN.md ---',"
+                        + " instructions_files = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?",
+                "{\"revision\":1,\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
+                        + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
+                workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceInstructions", 200,
+                get("/v1/agents/workspaces/ws-a/instructions")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "getWorkspaceInstructions", 200,
                 get("/v1/agents/workspaces/ws-default/instructions")
                         .header(TENANT, workspaceTenant).principal(actor), null);
@@ -1985,6 +2071,45 @@ class ManagedAgentApiContractTest {
         exchangeWorkspaceRegistration(drift, tenant);
         exchange(drift, "queryUserMessages", 404,
                 get("/v1/agents/sessions/missing/user-messages").header(TENANT, tenant).principal(actor(tenant)), null);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                        + " actor_id, input_json, state, turn_id, prompt_id, consumed_sequence)"
+                        + " VALUES (?, ?, 'umsg_contract_consumed', 1, 2, ?, '[]', 'consumed', 'turn_contract', 'prompt_contract', 9)",
+                workspaceTenant, publicBoundId, actor.actorId());
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                        + " actor_id, input_json, state)"
+                        + " VALUES (?, ?, 'umsg_contract_withdrawn', 2, 2, ?, '[]', 'withdrawn')",
+                workspaceTenant, publicBoundId, actor.actorId());
+        JsonNode consumedReceipt = json(exchange(drift, "getUserMessage", 200,
+                get("/v1/agents/sessions/{id}/user-messages/{msg}", publicBoundId, "umsg_contract_consumed")
+                        .header(TENANT, workspaceTenant).principal(actor), null));
+        assertThat(consumedReceipt.path("state").asText()).isEqualTo("consumed");
+        assertThat(consumedReceipt.path("revision").asLong()).isEqualTo(2L);
+        assertThat(consumedReceipt.path("turnId").asText()).isEqualTo("turn_contract");
+        assertThat(consumedReceipt.path("consumedSequence").asLong()).isEqualTo(9L);
+        assertThat(consumedReceipt.has("input")).isFalse();
+        JsonNode withdrawnReceipt = json(exchange(drift, "getUserMessage", 200,
+                get("/v1/agents/sessions/{id}/user-messages/{msg}", publicBoundId, "umsg_contract_withdrawn")
+                        .header(TENANT, workspaceTenant).principal(actor), null));
+        assertThat(withdrawnReceipt.path("state").asText()).isEqualTo("withdrawn");
+        assertThat(withdrawnReceipt.path("revision").asLong()).isEqualTo(2L);
+        assertThat(withdrawnReceipt.path("turnId").isNull()).isTrue();
+        assertThat(withdrawnReceipt.path("consumedSequence").isNull()).isTrue();
+        assertThat(withdrawnReceipt.has("input")).isFalse();
+        exchange(drift, "getUserMessage", 404,
+                get("/v1/agents/sessions/{id}/user-messages/{msg}", publicBoundId, "umsg_missing")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "getUserMessage", 404,
+                get("/v1/agents/sessions/missing/user-messages/umsg_missing")
+                        .header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "getUserMessage", 401,
+                get("/v1/agents/sessions/{id}/user-messages/{msg}", publicBoundId, "umsg_contract_consumed")
+                        .header(TENANT, workspaceTenant), null);
+        exchange(drift, "getUserMessage", 403,
+                get("/v1/agents/sessions/{id}/user-messages/{msg}", publicBoundId, "umsg_contract_consumed")
+                        .header(TENANT, workspaceTenant).principal(actor(otherTenant)), null);
+        exchange(drift, "getUserMessage", 400,
+                get("/v1/agents/sessions/{id}/user-messages/{msg}", publicBoundId, "m".repeat(65))
+                        .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "commandUserMessages", 404,
                 post("/v1/agents/sessions/missing/user-messages").header(TENANT, tenant).principal(actor(tenant)).header(IDEMPOTENCY_KEY, "queue-missing"),
                 "{\"action\":\"resume\"}");
@@ -2073,6 +2198,24 @@ class ManagedAgentApiContractTest {
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
         exchange(drift, "deleteAcpConnection", 404, delete("/acp").header(TENANT, tenant)
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
+        exchange(drift, "queryManagedStatusSummary", 200,
+                post(WEB_SHELL + "/status/summary").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusSessions", 200,
+                post(WEB_SHELL + "/status/sessions/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusIncidents", 200,
+                post(WEB_SHELL + "/status/incidents/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "retryManagedStatusChannelDeliveries", 404,
+                post(WEB_SHELL + "/status/channel-deliveries/retry").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"channelId\":\"missing-channel\",\"deliveryId\":\"missing-delivery\",\"idempotencyKey\":\"contract-retry\"}");
+        exchange(drift, "queryManagedStatusUsage", 200,
+                post(WEB_SHELL + "/status/usage/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"range\":\"today\",\"heatmapDays\":365}");
+        exchange(drift, "queryManagedStatusPerformance", 200,
+                post(WEB_SHELL + "/status/performance/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"window\":\"1h\"}");
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(
@@ -2102,7 +2245,8 @@ class ManagedAgentApiContractTest {
                 {"context-usage", "session-context-usage", "ContextUsage"},
                 {"stats", "session-stats", "ModelStatistics"},
                 {"resources", "session-resources", "Resources"},
-                {"agent-trace", "session-agent-trace", "AgentTrace"}
+                {"agent-trace", "session-agent-trace", "AgentTrace"},
+                {"turn-timings", "session-turn-timings", "TurnTimings"}
         };
         for (String[] route : routes) {
             String path = "/v1/agents/sessions/{id}/" + route[0];
@@ -2122,7 +2266,7 @@ class ManagedAgentApiContractTest {
             exchange(drift, webOperation, 401, post(webPath).header(TENANT, tenant), body);
             exchange(drift, webOperation, 400,
                     post(webPath).header(TENANT, tenant).principal(principal), "{}");
-            if ("AgentTrace".equals(route[2])) {
+            if ("AgentTrace".equals(route[2]) || "TurnTimings".equals(route[2])) {
                 for (String extra : List.of("\"unexpected\":true", "\"limit\":0", "\"limit\":101",
                         "\"cursor\":\"" + "a".repeat(257) + "\"")) {
                     exchange(drift, webOperation, 400,
@@ -2130,7 +2274,67 @@ class ManagedAgentApiContractTest {
                             body.substring(0, body.length() - 1) + "," + extra + "}");
                 }
             }
+            if ("TurnTimings".equals(route[2])) {
+                exchange(drift, operation, 200,
+                        get(path, session).header(TENANT, tenant).principal(principal)
+                                .param("turn_id", "turn-missing"), null);
+                exchange(drift, webOperation, 200,
+                        post(webPath).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"turn-missing\"]}");
+                exchange(drift, webOperation, 400,
+                        post(webPath).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"\"]}");
+            }
         }
+        JsonNode timingsPublic = json(exchange(drift, "getSessionComponentTimings", 200,
+                get("/v1/agents/sessions/{id}/component-timings", session)
+                        .header(TENANT, tenant).principal(principal), null));
+        assertThat(timingsPublic.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timingsPublic.path("scope").asText()).isEqualTo("process_memory");
+        exchange(drift, "getSessionComponentTimings", 401,
+                get("/v1/agents/sessions/{id}/component-timings", session).header(TENANT, tenant), null);
+        exchange(drift, "getSessionComponentTimings", 404,
+                get("/v1/agents/sessions/{id}/component-timings", session)
+                        .header(TENANT, otherTenant).principal(actor(otherTenant)), null);
+        String timingsBody = "{\"sessionId\":\"" + session + "\"}";
+        JsonNode timingsWeb = json(exchange(drift, "queryWebShellSessionComponentTimings", 200,
+                post(WEB_SHELL + "/session-component-timings/query")
+                        .header(TENANT, tenant).principal(principal), timingsBody));
+        assertThat(timingsWeb.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timingsWeb.path("scope").asText()).isEqualTo("process_memory");
+        exchange(drift, "queryWebShellSessionComponentTimings", 401,
+                post(WEB_SHELL + "/session-component-timings/query").header(TENANT, tenant), timingsBody);
+        exchange(drift, "queryWebShellSessionComponentTimings", 400,
+                post(WEB_SHELL + "/session-component-timings/query")
+                        .header(TENANT, tenant).principal(principal), "{}");
+        exchange(drift, "queryWebShellSessionComponentTimings", 400,
+                post(WEB_SHELL + "/session-component-timings/query")
+                        .header(TENANT, tenant).principal(principal),
+                "{\"sessionId\":\"" + session + "\",\"unexpected\":true}");
+        JsonNode timelinePublic = json(exchange(drift, "getSessionTurnTimeline", 200,
+                get("/v1/agents/sessions/{id}/turn-timeline", session)
+                        .header(TENANT, tenant).principal(principal), null));
+        assertThat(timelinePublic.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timelinePublic.path("sessionId").asText()).isEqualTo(session);
+        exchange(drift, "getSessionTurnTimeline", 401,
+                get("/v1/agents/sessions/{id}/turn-timeline", session).header(TENANT, tenant), null);
+        exchange(drift, "getSessionTurnTimeline", 404,
+                get("/v1/agents/sessions/{id}/turn-timeline", session)
+                        .header(TENANT, otherTenant).principal(actor(otherTenant)), null);
+        JsonNode timelineWeb = json(exchange(drift, "queryWebShellSessionTurnTimeline", 200,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal), timingsBody));
+        assertThat(timelineWeb.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timelineWeb.path("sessionId").asText()).isEqualTo(session);
+        exchange(drift, "queryWebShellSessionTurnTimeline", 401,
+                post(WEB_SHELL + "/session-turn-timeline/query").header(TENANT, tenant), timingsBody);
+        exchange(drift, "queryWebShellSessionTurnTimeline", 400,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal), "{}");
+        exchange(drift, "queryWebShellSessionTurnTimeline", 400,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal),
+                "{\"sessionId\":\"" + session + "\",\"unexpected\":true}");
         for (String suffix : List.of("activity-stats", "activity")) {
             boolean statistics = "activity-stats".equals(suffix);
             String operation = statistics ? "SessionActivityStatistics" : "SessionActivity";
@@ -2189,6 +2393,35 @@ class ManagedAgentApiContractTest {
                     post(web).header(TENANT, tenant).principal(principal),
                     "{\"sessionId\":\"" + session + "\",\"unexpected\":1}");
         }
+        JsonNode publicHealth = json(exchange(drift, "getManagedModelHealth", 200,
+                get("/v1/agents/model-health").header(TENANT, tenant).principal(principal), null));
+        assertThat(publicHealth.path("v").asInt()).isEqualTo(1);
+        assertThat(publicHealth.path("routes").isArray()).isTrue();
+        exchange(drift, "getManagedModelHealth", 401,
+                get("/v1/agents/model-health").header(TENANT, tenant), null);
+        exchange(drift, "getManagedModelHealth", 400,
+                get("/v1/agents/model-health").header(TENANT, tenant).principal(principal)
+                        .param("workspace_id", "   "), null);
+        exchange(drift, "getManagedModelHealth", 404,
+                get("/v1/agents/model-health").header(TENANT, tenant).principal(principal)
+                        .param("workspace_id", "missing-workspace"), null);
+        JsonNode webHealth = json(exchange(drift, "queryManagedModelHealth", 200,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal), "{}"));
+        assertThat(webHealth.path("v").asInt()).isEqualTo(1);
+        assertThat(webHealth.path("routes").isArray()).isTrue();
+        exchange(drift, "queryManagedModelHealth", 200,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal), null);
+        exchange(drift, "queryManagedModelHealth", 401,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant), "{}");
+        exchange(drift, "queryManagedModelHealth", 400,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal),
+                "{\"workspaceId\":\"   \"}");
+        exchange(drift, "queryManagedModelHealth", 400,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal),
+                "{\"unexpected\":true}");
+        exchange(drift, "queryManagedModelHealth", 404,
+                post(WEB_SHELL + "/model-health/query").header(TENANT, tenant).principal(principal),
+                "{\"workspaceId\":\"missing-workspace\"}");
     }
 
     private void exchangeWorkspaceRegistration(Map<String, String> drift, String tenant) throws Exception {

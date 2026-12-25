@@ -20,6 +20,7 @@ import {
 import { useSessionCatalogQueries } from '../session-catalog/session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  resolveSessionCatalogRouteKind,
   type SessionCatalogQuery,
 } from '../session-catalog/session-catalog-store';
 
@@ -72,17 +73,31 @@ export function useOtherWorkspaceSessions(
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
+  // The daemon answers an internal Live workspace only on an exact
+  // `sourceType=default` catalog request; every other source gets a permanent
+  // 400 workspace_mismatch, so only the default fan-out may target one.
+  const liveCatalogReadable = sourceType === WEB_SHELL_SESSION_SOURCE_TYPE;
   const targetsKey = JSON.stringify(
     enabled
       ? (workspace.capabilities?.workspaces ?? [])
-          .filter((entry) => !entry.primary && entry.trusted)
+          .filter(
+            (entry) =>
+              !entry.primary &&
+              entry.trusted &&
+              (liveCatalogReadable || entry.kind !== 'live'),
+          )
           .map((entry) => entry.cwd)
       : [],
   );
+  const capabilities = workspace.capabilities;
   const queries = useMemo<SessionCatalogQuery[]>(
     () =>
       (JSON.parse(targetsKey) as string[]).map((workspaceCwd) => ({
-        routeKind: 'legacy',
+        routeKind: resolveSessionCatalogRouteKind(
+          client,
+          capabilities,
+          workspaceCwd,
+        ),
         workspaceCwd,
         options: {
           pageSize: SESSION_LIST_PAGE_SIZE,
@@ -90,7 +105,7 @@ export function useOtherWorkspaceSessions(
           sourceType,
         },
       })),
-    [sourceType, targetsKey],
+    [capabilities, client, sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,

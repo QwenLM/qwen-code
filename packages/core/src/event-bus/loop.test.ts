@@ -28,8 +28,7 @@ import type { Config } from '../config/config.js';
 import type { LlmClient } from '../core/client.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 
-// The finalizer is a shared dependency of both loop paths; stubbing it here
-// keeps the two paths identical while avoiding its telemetry/config surface.
+// Stubbing the finalizer keeps its telemetry/config surface out of these tests.
 vi.mock('../tools/tool-response-finalizer.js', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
@@ -167,100 +166,111 @@ function options(
   };
 }
 
-async function bothPaths(
+async function runLoop(
   rounds: ServerLlmStreamEvent[][],
   extra: Partial<AgentLoopOptions> = {},
   endOnResult = false,
 ) {
-  const procedural = makeHost(endOnResult);
-  const bus = makeHost(endOnResult);
-  const proceduralResult = await runAgentLoop(
-    options(rounds, procedural.host, extra),
-  );
-  const busResult = await runAgentLoop({
-    ...options(rounds, bus.host, extra),
-    useEventBus: true,
-  });
-  return { proceduralResult, busResult, procedural, bus };
+  const { host, log } = makeHost(endOnResult);
+  const result = await runAgentLoop(options(rounds, host, extra));
+  return { result, log };
 }
+
+/** The `read_file` result part `makeExecutor` answers a call with. */
+function ok(id: string): Part {
+  return {
+    functionResponse: { id, name: 'read_file', response: { output: 'ok' } },
+  };
+}
+
+/** A round whose one call `c1` ran. */
+const ONE_TOOL_ROUND = [
+  'start:0:p0',
+  'model:tool_call_request:0',
+  'end:0',
+  'tool:c1:executed',
+];
+
+/** The results of a batch that ran `c1`. */
+const C1_RESULTS = {
+  parts: [ok('c1')],
+  responses: [{ callId: 'c1', parts: [ok('c1')] }],
+};
 
 const content: ServerLlmStreamEvent = {
   type: LlmEventType.Content,
   value: 'hello',
 } as ServerLlmStreamEvent;
 
-describe('runAgentLoop event-bus parity', () => {
-  it('matches on a completed round with no tools', async () => {
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths([
-      [content],
-    ]);
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('completed');
-    expect(bus.log).toEqual(procedural.log);
-    expect(bus.log).toEqual(['start:0:p0', 'model:content:0', 'end:0']);
+describe('runAgentLoop', () => {
+  it('completes a round with no tools', async () => {
+    const { result, log } = await runLoop([[content]]);
+    expect(result).toEqual({ reason: 'completed', rounds: 1, turn: {} });
+    expect(log).toEqual(['start:0:p0', 'model:content:0', 'end:0']);
   });
 
-  it('matches on a terminal stop event', async () => {
+  it('stops on a terminal stop event', async () => {
     const stop = {
       type: LlmEventType.MaxSessionTurns,
     } as ServerLlmStreamEvent;
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths([
-      [stop],
+    const { result, log } = await runLoop([[stop]]);
+    expect(result).toEqual({
+      reason: 'max_session_turns',
+      rounds: 1,
+      turn: {},
+    });
+    expect(log).toEqual(['start:0:p0', 'model:max_session_turns:0', 'end:0']);
+  });
+
+  it('runs a tool loop that then completes', async () => {
+    const toolCall = {
+      type: LlmEventType.ToolCallRequest,
+      value: call('c1'),
+    } as ServerLlmStreamEvent;
+    const { result, log } = await runLoop([[toolCall], [content]]);
+    expect(result).toEqual({ reason: 'completed', rounds: 2, turn: {} });
+    // onRoundEnd of round 0 precedes the tool result.
+    expect(log).toEqual([
+      ...ONE_TOOL_ROUND,
+      'start:1:p0',
+      'model:content:0',
+      'end:1',
     ]);
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('max_session_turns');
-    expect(bus.log).toEqual(procedural.log);
   });
 
-  it('matches on a tool loop that then completes', async () => {
+  it('returns the batch results when maxRounds stops after a tool batch', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
     } as ServerLlmStreamEvent;
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths([
-      [toolCall],
-      [content],
-    ]);
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('completed');
-    expect(busResult.rounds).toBe(2);
-    expect(bus.log).toEqual(procedural.log);
-    expect(bus.log).toContain('tool:c1:executed');
-    // onRoundEnd of round 0 precedes the tool result, as in the procedural loop.
-    expect(bus.log.indexOf('end:0')).toBeLessThan(
-      bus.log.indexOf('tool:c1:executed'),
-    );
+    const { result, log } = await runLoop([[toolCall]], { maxRounds: 1 });
+    expect(result).toEqual({
+      reason: 'next_round',
+      rounds: 1,
+      turn: {},
+      ...C1_RESULTS,
+    });
+    expect(log).toEqual(ONE_TOOL_ROUND);
   });
 
-  it('matches when maxRounds stops after a tool batch', async () => {
+  it('ends the turn when a tool result does', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
     } as ServerLlmStreamEvent;
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths(
-      [[toolCall]],
-      { maxRounds: 1 },
-    );
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('next_round');
-    expect(bus.log).toEqual(procedural.log);
+    const { result, log } = await runLoop([[toolCall]], {
+      executor: makeExecutor(true),
+    });
+    expect(result).toEqual({
+      reason: 'tool_ended_turn',
+      rounds: 1,
+      turn: {},
+      ...C1_RESULTS,
+    });
+    expect(log).toEqual(ONE_TOOL_ROUND);
   });
 
-  it('matches when a tool result ends the turn', async () => {
-    const toolCall = {
-      type: LlmEventType.ToolCallRequest,
-      value: call('c1'),
-    } as ServerLlmStreamEvent;
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths(
-      [[toolCall]],
-      { executor: makeExecutor(true) },
-    );
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('tool_ended_turn');
-    expect(bus.log).toEqual(procedural.log);
-  });
-
-  it('matches when a tool hook ends the turn', async () => {
+  it('ends the turn when a tool hook does', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
@@ -277,88 +287,82 @@ describe('runAgentLoop event-bus parity', () => {
           };
         }),
     };
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths(
-      [[toolCall]],
-      { executor },
-    );
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('hook_stopped');
-    expect(busResult.hookStopReason).toBe('halt');
-    expect(bus.log).toEqual(procedural.log);
+    const { result, log } = await runLoop([[toolCall]], { executor });
+    expect(result).toEqual({
+      reason: 'hook_stopped',
+      rounds: 1,
+      turn: {},
+      ...C1_RESULTS,
+      hookStopReason: 'halt',
+    });
+    expect(log).toEqual(ONE_TOOL_ROUND);
   });
 
-  it('matches when a surface callback ends the loop', async () => {
+  it('ends the loop when a surface callback does', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
     } as ServerLlmStreamEvent;
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths(
-      [[toolCall]],
-      {},
-      true,
-    );
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('surface_ended');
-    expect(bus.log).toEqual(procedural.log);
+    const { result, log } = await runLoop([[toolCall]], {}, true);
+    expect(result).toEqual({
+      reason: 'surface_ended',
+      rounds: 1,
+      turn: {},
+      ...C1_RESULTS,
+    });
+    expect(log).toEqual(ONE_TOOL_ROUND);
   });
 
-  it('matches when the signal is already aborted', async () => {
+  it('cancels when the signal is already aborted', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
     } as ServerLlmStreamEvent;
     const aborted = new AbortController();
     aborted.abort();
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths(
-      [[toolCall]],
-      { signal: aborted.signal },
-    );
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('cancelled');
-    expect(bus.log).toEqual(procedural.log);
+    const { result, log } = await runLoop([[toolCall]], {
+      signal: aborted.signal,
+    });
+    expect(result).toEqual({
+      reason: 'cancelled',
+      rounds: 1,
+      turn: {},
+      parts: [],
+    });
+    expect(log).toEqual(ONE_TOOL_ROUND);
   });
 
-  it('rejects identically when a host callback throws', async () => {
-    const rounds = [[content]];
-    const throwingHost = (): AgentLoopHost => ({
+  it('rejects when a host callback throws', async () => {
+    const throwingHost: AgentLoopHost = {
       onModelEvent: () => {
         throw new Error('boom');
       },
-    });
-    const procedural = runAgentLoop(options(rounds, throwingHost()));
-    const bus = runAgentLoop({
-      ...options(rounds, throwingHost()),
-      useEventBus: true,
-    });
-    await expect(procedural).rejects.toThrow('boom');
-    await expect(bus).rejects.toThrow('boom');
+    };
+    await expect(
+      runAgentLoop(options([[content]], throwingHost)),
+    ).rejects.toThrow('boom');
   });
 
-  async function expectSameRejection(value: unknown): Promise<void> {
-    const rounds = [[content]];
-    const throwingHost = (): AgentLoopHost => ({
+  async function expectRejection(value: unknown): Promise<void> {
+    const throwingHost: AgentLoopHost = {
       onModelEvent: () => {
         throw value;
       },
-    });
-    const procedural = runAgentLoop(options(rounds, throwingHost()));
-    const bus = runAgentLoop({
-      ...options(rounds, throwingHost()),
-      useEventBus: true,
-    });
-    await expect(procedural).rejects.toBe(value);
-    await expect(bus).rejects.toBe(value);
+    };
+    await expect(runAgentLoop(options([[content]], throwingHost))).rejects.toBe(
+      value,
+    );
   }
 
   it('rejects with the original structured error value', async () => {
-    await expectSameRejection({ code: 'E_LIMIT', message: 'quota' });
+    await expectRejection({ code: 'E_LIMIT', message: 'quota' });
   });
 
   it('rejects with a null-prototype value without hanging', async () => {
-    await expectSameRejection(Object.create(null));
+    await expectRejection(Object.create(null));
   });
 
-  it('matches when the host supplies the next round', async () => {
+  it('sends the round the host supplies next', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
@@ -369,21 +373,18 @@ describe('runAgentLoop event-bus parity', () => {
       promptId: 'custom-prompt',
       options: { type: SendMessageType.ToolResult },
     });
-    const procedural = makeHost(false, nextRound);
-    const bus = makeHost(false, nextRound);
-    const proceduralResult = await runAgentLoop(
-      options(rounds, procedural.host),
-    );
-    const busResult = await runAgentLoop({
-      ...options(rounds, bus.host),
-      useEventBus: true,
-    });
-    expect(busResult).toEqual(proceduralResult);
-    expect(bus.log).toEqual(procedural.log);
-    expect(bus.log).toContain('start:1:custom-prompt');
+    const { host, log } = makeHost(false, nextRound);
+    const result = await runAgentLoop(options(rounds, host));
+    expect(result).toEqual({ reason: 'completed', rounds: 2, turn: {} });
+    expect(log).toEqual([
+      ...ONE_TOOL_ROUND,
+      'start:1:custom-prompt',
+      'model:content:0',
+      'end:1',
+    ]);
   });
 
-  it('matches on a batch with multiple tool calls', async () => {
+  it('runs a batch with multiple tool calls', async () => {
     const tc1 = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
@@ -392,44 +393,47 @@ describe('runAgentLoop event-bus parity', () => {
       type: LlmEventType.ToolCallRequest,
       value: call('c2'),
     } as ServerLlmStreamEvent;
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths([
-      [tc1, tc2],
-      [content],
+    const { result, log } = await runLoop([[tc1, tc2], [content]]);
+    expect(result).toEqual({ reason: 'completed', rounds: 2, turn: {} });
+    expect(log).toEqual([
+      'start:0:p0',
+      'model:tool_call_request:0',
+      'model:tool_call_request:0',
+      'end:0',
+      'tool:c1:executed',
+      'tool:c2:executed',
+      'start:1:p0',
+      'model:content:0',
+      'end:1',
     ]);
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('completed');
-    expect(bus.log).toEqual(procedural.log);
-    expect(bus.log).toContain('tool:c1:executed');
-    expect(bus.log).toContain('tool:c2:executed');
   });
 
-  it('matches with the default executor and duplicates when no tools run', async () => {
-    const rounds = [[content]];
-    const procedural = makeHost();
-    const bus = makeHost();
-    const proceduralOptions = options(rounds, procedural.host);
-    delete proceduralOptions.executor;
-    const busOptions = { ...options(rounds, bus.host), useEventBus: true };
-    delete busOptions.executor;
-    const proceduralResult = await runAgentLoop(proceduralOptions);
-    const busResult = await runAgentLoop(busOptions);
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('completed');
-    expect(bus.log).toEqual(procedural.log);
+  it('completes with the default executor and duplicates when no tools run', async () => {
+    const { host, log } = makeHost();
+    const defaults = options([[content]], host);
+    delete defaults.executor;
+    const result = await runAgentLoop(defaults);
+    expect(result).toEqual({ reason: 'completed', rounds: 1, turn: {} });
+    expect(log).toEqual(['start:0:p0', 'model:content:0', 'end:0']);
   });
 
-  it('matches when a terminal stop and tool calls share a round (stop wins)', async () => {
+  it('lets a terminal stop win over the tool calls of its round', async () => {
     const round = [
       { type: LlmEventType.ToolCallRequest, value: call('c1') },
       { type: LlmEventType.MaxSessionTurns },
     ] as ServerLlmStreamEvent[];
-    const { proceduralResult, busResult, procedural, bus } = await bothPaths([
-      round,
+    const { result, log } = await runLoop([round]);
+    expect(result).toEqual({
+      reason: 'max_session_turns',
+      rounds: 1,
+      turn: {},
+    });
+    expect(log).toEqual([
+      'start:0:p0',
+      'model:tool_call_request:0',
+      'model:max_session_turns:0',
+      'end:0',
     ]);
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('max_session_turns');
-    expect(bus.log).toEqual(procedural.log);
-    expect(bus.log).not.toContain('tool:c1:executed');
   });
 
   it('passes a distinct toolSignal through to the executor', async () => {
@@ -454,13 +458,12 @@ describe('runAgentLoop event-bus parity', () => {
         });
       },
     };
-    await runAgentLoop({
-      ...options([[toolCall], [content]], makeHost().host, {
+    await runAgentLoop(
+      options([[toolCall], [content]], makeHost().host, {
         toolSignal: toolAbort.signal,
         executor,
       }),
-      useEventBus: true,
-    });
+    );
     expect(seen[0]).toBe(toolAbort.signal);
   });
 
@@ -473,10 +476,9 @@ describe('runAgentLoop event-bus parity', () => {
       handled: new Map<string, string>(),
       responded: new Set<string>(),
     };
-    await runAgentLoop({
-      ...options([[toolCall], [content]], makeHost().host, { duplicates }),
-      useEventBus: true,
-    });
+    await runAgentLoop(
+      options([[toolCall], [content]], makeHost().host, { duplicates }),
+    );
     expect(duplicates.handled.has('c1')).toBe(true);
   });
 
@@ -487,10 +489,9 @@ describe('runAgentLoop event-bus parity', () => {
     } as ServerLlmStreamEvent;
     const rounds = [[toolCall], [content]];
     const sink: unknown[] = [];
-    await runAgentLoop({
-      ...options(rounds, makeHost().host, { client: makeClient(rounds, sink) }),
-      useEventBus: true,
-    });
+    await runAgentLoop(
+      options(rounds, makeHost().host, { client: makeClient(rounds, sink) }),
+    );
     expect(sink).toHaveLength(2);
     expect(sink[0]).toBe('hi');
     expect(sink[1]).not.toBe('hi');
@@ -507,18 +508,12 @@ describe('runAgentLoop event-bus parity', () => {
         throw new Error('toolboom');
       },
     });
-    const procedural = runAgentLoop(
-      options([[toolCall], [content]], throwingHost()),
-    );
-    const bus = runAgentLoop({
-      ...options([[toolCall], [content]], throwingHost()),
-      useEventBus: true,
-    });
-    await expect(procedural).rejects.toThrow('toolboom');
-    await expect(bus).rejects.toThrow('toolboom');
+    await expect(
+      runAgentLoop(options([[toolCall], [content]], throwingHost())),
+    ).rejects.toThrow('toolboom');
   });
 
-  it('matches when onRoundEnd stops the loop before the tool batch', async () => {
+  it('stops before the tool batch when onRoundEnd does', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
@@ -531,22 +526,13 @@ describe('runAgentLoop event-bus parity', () => {
       };
       return fixture;
     };
-    const procedural = stopping();
-    const bus = stopping();
-    const proceduralResult = await runAgentLoop(
-      options([[toolCall]], procedural.host),
-    );
-    const busResult = await runAgentLoop({
-      ...options([[toolCall]], bus.host),
-      useEventBus: true,
-    });
-    expect(busResult).toEqual(proceduralResult);
-    expect(busResult.reason).toBe('surface_ended');
-    expect(bus.log).toEqual(procedural.log);
-    expect(bus.log).not.toContain('tool:c1:executed');
+    const { host, log } = stopping();
+    const result = await runAgentLoop(options([[toolCall]], host));
+    expect(result).toEqual({ reason: 'surface_ended', rounds: 1, turn: {} });
+    expect(log).toEqual(['start:0:p0', 'model:tool_call_request:0', 'end:0']);
   });
 
-  it("gives onRoundEnd the round's calls and stop on both paths", async () => {
+  it("gives onRoundEnd the round's calls and stop", async () => {
     const rounds = [
       [{ type: LlmEventType.ToolCallRequest, value: call('c1') }],
       [
@@ -554,26 +540,19 @@ describe('runAgentLoop event-bus parity', () => {
         { type: LlmEventType.MaxSessionTurns },
       ],
     ] as ServerLlmStreamEvent[][];
-    const run = async (useEventBus: boolean) => {
-      const seen: unknown[] = [];
-      const result = await runAgentLoop({
-        ...options(rounds, {
-          onRoundEnd: (round, model) => {
-            seen.push({
-              round,
-              calls: model.calls.map(({ callId }) => callId),
-              stop: model.stop,
-            });
-          },
-        }),
-        useEventBus,
-      });
-      return { seen, reason: result.reason };
-    };
-    const procedural = await run(false);
-    const bus = await run(true);
-    expect(bus).toEqual(procedural);
-    expect(bus).toEqual({
+    const seen: unknown[] = [];
+    const result = await runAgentLoop(
+      options(rounds, {
+        onRoundEnd: (round, model) => {
+          seen.push({
+            round,
+            calls: model.calls.map(({ callId }) => callId),
+            stop: model.stop,
+          });
+        },
+      }),
+    );
+    expect({ seen, reason: result.reason }).toEqual({
       seen: [
         { round: 0, calls: ['c1'], stop: undefined },
         { round: 1, calls: ['c2'], stop: 'max_session_turns' },
@@ -582,26 +561,113 @@ describe('runAgentLoop event-bus parity', () => {
     });
   });
 
-  it('matches on the batch options and returns each call result', async () => {
+  it('applies the batch options and returns each call result', async () => {
     const calls = [call('c1'), call('c2')];
     const round = calls.map((value) => ({
       type: LlmEventType.ToolCallRequest,
       value,
     })) as ServerLlmStreamEvent[];
-    const run = async (useEventBus: boolean) => {
-      const recorded: string[] = [];
-      const abort = new AbortController();
-      const isolated = {
-        handled: new Map<string, string>(),
-        responded: new Set<string>(),
+    const recorded: string[] = [];
+    const abort = new AbortController();
+    const isolated = {
+      handled: new Map<string, string>(),
+      responded: new Set<string>(),
+    };
+    const shared = {
+      handled: new Map<string, string>(),
+      responded: new Set<string>(),
+    };
+    const { host, log } = makeHost();
+    const result = await runAgentLoop(
+      options([round, [content]], host, {
+        config: {
+          getChatRecordingService: () => ({
+            recordToolResult: (
+              _parts: Part[],
+              { callId }: { callId: string },
+            ) => recorded.push(callId),
+          }),
+        } as unknown as Config,
+        signal: abort.signal,
+        duplicates: shared,
+        duplicateStateForCall: (request) =>
+          request.callId === 'c2' ? isolated : shared,
+        executor: {
+          run: async (requests, _signal, hooks) => {
+            abort.abort();
+            return requests.map((request) => {
+              hooks.beforeLaunch(request, []);
+              return {
+                request,
+                response: response(request),
+                status: 'success' as const,
+              };
+            });
+          },
+        },
+        keepCancelledResults: true,
+        deferRecording: true,
+      }),
+    );
+    const recordedBefore = [...recorded];
+    for (const entry of result.responses ?? []) entry.record?.();
+    const outcome = {
+      reason: result.reason,
+      parts: result.parts,
+      responses: result.responses?.map(({ callId, parts }) => ({
+        callId,
+        parts,
+      })),
+      recordedBefore,
+      recorded,
+      handled: [...shared.handled.keys(), ...isolated.handled.keys()],
+      isolated: [...isolated.handled.keys()],
+      log,
+    };
+    // The aborted batch keeps its results, unrecorded until the caller records them.
+    expect(outcome).toEqual({
+      reason: 'cancelled',
+      parts: [ok('c1'), ok('c2')],
+      responses: [
+        { callId: 'c1', parts: [ok('c1')] },
+        { callId: 'c2', parts: [ok('c2')] },
+      ],
+      recordedBefore: [],
+      recorded: ['c1', 'c2'],
+      handled: ['c1', 'c2'],
+      isolated: ['c2'],
+      log: [
+        'start:0:p0',
+        'model:tool_call_request:0',
+        'model:tool_call_request:0',
+        'end:0',
+        'tool:c1:executed',
+        'tool:c2:executed',
+      ],
+    });
+  });
+
+  it('exposes deferred recordings before the next round', async () => {
+    const recorded: string[] = [];
+    const nextRound: AgentLoopHost['nextRound'] = (round, parts, responses) => {
+      expect(recorded).toHaveLength(round - 1);
+      expect(responses).toHaveLength(1);
+      responses?.[0]?.record?.();
+      return {
+        parts,
+        promptId: 'p0',
+        options: { type: SendMessageType.ToolResult },
       };
-      const shared = {
-        handled: new Map<string, string>(),
-        responded: new Set<string>(),
-      };
-      const { host, log } = makeHost();
-      const result = await runAgentLoop({
-        ...options([round, [content]], host, {
+    };
+    const result = await runAgentLoop(
+      options(
+        [
+          [{ type: LlmEventType.ToolCallRequest, value: call('c1') }],
+          [{ type: LlmEventType.ToolCallRequest, value: call('c2') }],
+          [content],
+        ],
+        { nextRound },
+        {
           config: {
             getChatRecordingService: () => ({
               recordToolResult: (
@@ -610,161 +676,66 @@ describe('runAgentLoop event-bus parity', () => {
               ) => recorded.push(callId),
             }),
           } as unknown as Config,
-          signal: abort.signal,
-          duplicates: shared,
-          duplicateStateForCall: (request) =>
-            request.callId === 'c2' ? isolated : shared,
-          executor: {
-            run: async (requests, _signal, hooks) => {
-              abort.abort();
-              return requests.map((request) => {
-                hooks.beforeLaunch(request, []);
-                return {
-                  request,
-                  response: response(request),
-                  status: 'success' as const,
-                };
-              });
-            },
-          },
-          keepCancelledResults: true,
           deferRecording: true,
-        }),
-        useEventBus,
-      });
-      const recordedBefore = [...recorded];
-      for (const entry of result.responses ?? []) entry.record?.();
-      return {
-        reason: result.reason,
-        parts: result.parts,
-        responses: result.responses?.map(({ callId, parts }) => ({
-          callId,
-          parts,
-        })),
-        recordedBefore,
-        recorded,
-        handled: [...shared.handled.keys(), ...isolated.handled.keys()],
-        isolated: [...isolated.handled.keys()],
-        log,
-      };
-    };
-    const procedural = await run(false);
-    const bus = await run(true);
-    expect(bus).toEqual(procedural);
-    // The aborted batch keeps its results, unrecorded until the caller records them.
-    expect(bus.reason).toBe('cancelled');
-    expect(bus.responses?.map(({ callId }) => callId)).toEqual(['c1', 'c2']);
-    expect(bus.recordedBefore).toEqual([]);
-    expect(bus.recorded).toEqual(['c1', 'c2']);
-    expect(bus.isolated).toEqual(['c2']);
+        },
+      ),
+    );
+    expect(result).toMatchObject({ reason: 'completed', rounds: 3 });
+    expect(recorded).toEqual(['c1', 'c2']);
   });
 
-  it.each([false, true])(
-    'exposes deferred recordings before the next round (event bus: %s)',
-    async (useEventBus) => {
-      const recorded: string[] = [];
-      const nextRound: AgentLoopHost['nextRound'] = (
-        round,
-        parts,
-        responses,
-      ) => {
-        expect(recorded).toHaveLength(round - 1);
-        expect(responses).toHaveLength(1);
-        responses?.[0]?.record?.();
-        return {
-          parts,
-          promptId: 'p0',
-          options: { type: SendMessageType.ToolResult },
-        };
-      };
-      const result = await runAgentLoop({
-        ...options(
-          [
-            [{ type: LlmEventType.ToolCallRequest, value: call('c1') }],
-            [{ type: LlmEventType.ToolCallRequest, value: call('c2') }],
-            [content],
-          ],
-          { nextRound },
-          {
-            config: {
-              getChatRecordingService: () => ({
-                recordToolResult: (
-                  _parts: Part[],
-                  { callId }: { callId: string },
-                ) => recorded.push(callId),
-              }),
-            } as unknown as Config,
-            deferRecording: true,
-          },
-        ),
-        useEventBus,
-      });
-      expect(result).toMatchObject({ reason: 'completed', rounds: 3 });
-      expect(recorded).toEqual(['c1', 'c2']);
-    },
-  );
-
-  it('matches on a round source and counts no calls toward a client', async () => {
+  it('runs on a round source and counts no calls toward a client', async () => {
     const toolCall = {
       type: LlmEventType.ToolCallRequest,
       value: call('c1'),
     } as ServerLlmStreamEvent;
-    const run = async (useEventBus: boolean) => {
-      const rounds = [[toolCall], [content]];
-      let index = 0;
-      const sent: unknown[] = [];
-      const client: ModelRoundSource = {
-        async *sendRound(round) {
-          sent.push(round.parts);
-          for (const event of rounds[index++] ?? []) yield event;
-          return undefined;
-        },
-      };
-      const { host, log } = makeHost();
-      const result = await runAgentLoop({
-        ...options([], host, {
-          client,
-          executor: {
-            run: async (requests, _signal, hooks) =>
-              requests.map((request) => {
-                hooks.beforeLaunch(request, []);
-                return {
-                  request,
-                  response: response(request),
-                  status: 'success' as const,
-                };
-              }),
-          },
-        }),
-        useEventBus,
-      });
-      return { result, log, sent };
+    const rounds = [[toolCall], [content]];
+    let index = 0;
+    const sent: unknown[] = [];
+    const client: ModelRoundSource = {
+      async *sendRound(round) {
+        sent.push(round.parts);
+        for (const event of rounds[index++] ?? []) yield event;
+        return undefined;
+      },
     };
-    const procedural = await run(false);
-    const bus = await run(true);
-    expect(bus).toEqual(procedural);
-    expect(bus.result.reason).toBe('completed');
-    expect(bus.result.rounds).toBe(2);
-    expect(bus.log).toContain('tool:c1:executed');
+    const { host, log } = makeHost();
+    const result = await runAgentLoop(
+      options([], host, {
+        client,
+        executor: {
+          run: async (requests, _signal, hooks) =>
+            requests.map((request) => {
+              hooks.beforeLaunch(request, []);
+              return {
+                request,
+                response: response(request),
+                status: 'success' as const,
+              };
+            }),
+        },
+      }),
+    );
+    expect(result).toEqual({ reason: 'completed', rounds: 2 });
+    expect(log).toEqual([
+      ...ONE_TOOL_ROUND,
+      'start:1:p0',
+      'model:content:0',
+      'end:1',
+    ]);
+    expect(sent).toEqual(['hi', [ok('c1')]]);
   });
 
-  it('proves the bus path runs by its event sequence, and the flag-off run publishes nothing', async () => {
+  it('publishes the declared event sequence for a no-tool round', async () => {
     const spy = vi.spyOn(LoopEventBus.prototype, 'publish');
     try {
-      await runAgentLoop({
-        ...options([[content]], makeHost().host),
-        useEventBus: true,
-      });
-      // The declared sequence for a no-tool round; deleting the dispatch turns this red.
+      await runAgentLoop(options([[content]], makeHost().host));
       expect(spy.mock.calls.map((call) => call[0].type)).toEqual([
         'loop.started',
         'llm.request',
         'llm.settled',
         'loop.finished',
       ]);
-      spy.mockClear();
-      await runAgentLoop(options([[content]], makeHost().host));
-      expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }
@@ -772,7 +743,7 @@ describe('runAgentLoop event-bus parity', () => {
 });
 
 describe('runAgentLoop default executor wiring', () => {
-  it('forwards scheduler options and runtimeView to the default executor on the bus path', async () => {
+  it('forwards scheduler options and runtimeView to the default executor', async () => {
     const scheduler = { onAllToolCallsComplete: vi.fn() };
     const runtimeView = {
       contentGenerator: {},
@@ -787,7 +758,6 @@ describe('runAgentLoop default executor wiring', () => {
         executor: undefined,
         scheduler,
         runtimeView,
-        useEventBus: true,
       });
       expect(spy).toHaveBeenCalledWith(config, scheduler, runtimeView);
     } finally {
@@ -798,10 +768,7 @@ describe('runAgentLoop default executor wiring', () => {
   it('does not create a default executor when one is injected', async () => {
     const spy = vi.spyOn(agentLoop, 'createSchedulerExecutor');
     try {
-      await runAgentLoop({
-        ...options([[content]], makeHost().host),
-        useEventBus: true,
-      });
+      await runAgentLoop(options([[content]], makeHost().host));
       expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
@@ -841,33 +808,29 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
     return { executor, started, settle: () => settle() };
   }
 
-  it('publishes loop.cancelled and decides as the procedural loop, keeping the results of the batch it cut off', async () => {
+  it('publishes loop.cancelled and keeps the results of the batch it cut off', async () => {
     const publish = vi.spyOn(LoopEventBus.prototype, 'publish');
-    const run = async (useEventBus: boolean) => {
+    try {
       const abort = new AbortController();
       const held = heldExecutor();
       const { host, log } = makeHost();
-      const running = runAgentLoop({
-        ...options([[toolCall], [content]], host, {
+      const running = runAgentLoop(
+        options([[toolCall], [content]], host, {
           signal: abort.signal,
           executor: held.executor,
           keepCancelledResults: true,
         }),
-        useEventBus,
-      });
+      );
       await held.started;
       abort.abort();
       held.settle();
-      const result = await running;
-      return { result, log };
-    };
-    try {
-      const procedural = await run(false);
-      publish.mockClear();
-      const bus = await run(true);
-      expect(bus).toEqual(procedural);
-      expect(bus.result.reason).toBe('cancelled');
-      expect(bus.result.responses?.map(({ callId }) => callId)).toEqual(['c1']);
+      expect(await running).toEqual({
+        reason: 'cancelled',
+        rounds: 1,
+        turn: {},
+        ...C1_RESULTS,
+      });
+      expect(log).toEqual(ONE_TOOL_ROUND);
       expect(
         publish.mock.calls.filter(([event]) => event.type === 'loop.cancelled'),
       ).toHaveLength(1);
@@ -883,14 +846,13 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
       const added = vi.spyOn(abort.signal, 'addEventListener');
       const removed = vi.spyOn(abort.signal, 'removeEventListener');
       const held = heldExecutor();
-      const running = runAgentLoop({
-        ...options([[toolCall], [content]], makeHost().host, {
+      const running = runAgentLoop(
+        options([[toolCall], [content]], makeHost().host, {
           signal: abort.signal,
           executor: held.executor,
           keepCancelledResults: true,
         }),
-        useEventBus: true,
-      });
+      );
       await held.started;
       abort.abort();
       // The cancellation reaches Conversation before the batch settles.
@@ -912,8 +874,8 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
     try {
       const abort = new AbortController();
       const held = heldExecutor();
-      const running = runAgentLoop({
-        ...options(
+      const running = runAgentLoop(
+        options(
           [[toolCall], [content]],
           {
             onToolResult: () => {
@@ -926,8 +888,7 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
             keepCancelledResults: true,
           },
         ),
-        useEventBus: true,
-      });
+      );
       await held.started;
       abort.abort();
       await vi.advanceTimersByTimeAsync(0);
@@ -954,7 +915,6 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
           executor: held.executor,
           keepCancelledResults: true,
         }),
-        useEventBus: true,
         getPendingToolSettlement: () => (pendingAtCap ? pending : undefined),
       });
       try {
@@ -1008,7 +968,6 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
             },
             { signal: abort.signal, executor },
           ),
-          useEventBus: true,
           ...settlementOptions,
         });
         await roundEnded;
@@ -1039,14 +998,13 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
       const held = heldExecutor();
       const { host, log } = makeHost();
       let settled: unknown;
-      const running = runAgentLoop({
-        ...options([[toolCall], [content]], host, {
+      const running = runAgentLoop(
+        options([[toolCall], [content]], host, {
           signal: abort.signal,
           executor: held.executor,
           keepCancelledResults: true,
         }),
-        useEventBus: true,
-      }).then((result) => (settled = result));
+      ).then((result) => (settled = result));
       await held.started;
       abort.abort();
       await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS - 1);
@@ -1091,14 +1049,13 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
           recordCompletedToolCall: () => {},
         } as unknown as LlmClient;
         const { host, log } = makeHost();
-        const running = runAgentLoop({
-          ...options([], host, {
+        const running = runAgentLoop(
+          options([], host, {
             client,
             host: withHost ? host : undefined,
             signal: abort.signal,
           }),
-          useEventBus: true,
-        });
+        );
         await vi.advanceTimersByTimeAsync(0);
         abort.abort();
         await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
@@ -1129,8 +1086,8 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
       const client = makeClient([[toolCall]]);
       client.recordCompletedToolCall = vi.fn();
       const nextLaunch = vi.fn();
-      const running = runAgentLoop({
-        ...options(
+      const running = runAgentLoop(
+        options(
           [],
           { outputHandler: () => onProgress },
           {
@@ -1155,8 +1112,7 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
             },
           },
         ),
-        useEventBus: true,
-      });
+      );
       await started;
       abort.abort();
       await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
@@ -1177,10 +1133,7 @@ describe('runAgentLoop on the event bus when its signal aborts', () => {
       expect(this).toBe(host);
     });
     const host = Object.freeze({ onModelEvent });
-    const result = await runAgentLoop({
-      ...options([[content]], host),
-      useEventBus: true,
-    });
+    const result = await runAgentLoop(options([[content]], host));
     expect(result.reason).toBe('completed');
     expect(onModelEvent).toHaveBeenCalledOnce();
   });

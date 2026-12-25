@@ -28,8 +28,6 @@ export function caseTimings(output?: string): Reporter[] {
           os: process.platform,
           shard: process.env['QWEN_E2E_SHARD'],
           sandbox: process.env['QWEN_SANDBOX'],
-          unified: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
-          kernel: process.env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'],
           invocation,
           file: relative(root, test.module.moduleId),
           name: test.fullName,

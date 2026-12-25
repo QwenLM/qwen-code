@@ -28,13 +28,13 @@ import {
   type SettingsSchema,
 } from './settingsSchema.js';
 import { DAEMON_APPROVAL_MODES } from '@qwen-code/sdk/daemon';
-import { advertisedMaxSessions } from '../serve/server/serve-features.js';
+import { advertisedMaxSessions } from '@qwen-code/serve/server/serve-features.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import {
   MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER,
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_TRACKED_SPAWNED_SESSIONS,
-} from '../serve/create-sub-session.js';
+} from '@qwen-code/serve/create-sub-session.js';
 
 describe('SettingsSchema', () => {
   it('bounds dialog numeric settings that previously lacked schema limits', () => {
@@ -908,6 +908,17 @@ describe('SettingsSchema', () => {
       });
     });
 
+    it('keeps Goal Stages Workflow opt-in and restart-scoped', () => {
+      expect(
+        getSettingsSchema().experimental.properties.goalStages,
+      ).toMatchObject({
+        type: 'boolean',
+        default: false,
+        requiresRestart: true,
+        showInDialog: true,
+      });
+    });
+
     it('should have showInDialog property configured', () => {
       // Check that user-facing settings are marked for dialog display
       expect(getSettingsSchema().general.properties.vimMode.showInDialog).toBe(
@@ -1102,6 +1113,18 @@ describe('SettingsSchema', () => {
       expect(audit.auditTimeoutMs.default).toBe(900_000);
       expect(audit.auditTimeoutMs.minimum).toBe(60_000);
       expect(audit.auditTimeoutMs.maximum).toBe(3_600_000);
+      const repair = serve.autofixPr.properties.repair.properties;
+      expect(repair.modelServiceId.default).toBe('');
+      expect(repair.fallbackModelServiceIds.jsonSchemaOverride.maxItems).toBe(
+        8,
+      );
+      expect(repair.escalationModelServiceId.default).toBe('');
+      expect(repair.escalateAfterConsecutiveFailures.default).toBe(2);
+      expect(repair.escalateAfterConsecutiveFailures.minimum).toBe(1);
+      expect(repair.escalateAfterConsecutiveFailures.maximum).toBe(10);
+      expect(repair.cooldownMs.default).toBe(120_000);
+      expect(repair.cooldownMs.minimum).toBe(5_000);
+      expect(repair.cooldownMs.maximum).toBe(3_600_000);
     });
 
     it('should infer Settings type correctly', () => {

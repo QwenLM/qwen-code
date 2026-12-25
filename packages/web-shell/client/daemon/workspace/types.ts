@@ -120,6 +120,7 @@ import type {
   DaemonStatusReportDetail,
   DaemonStatusRequestOptions,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
   DaemonWriteMemoryResult,
@@ -160,6 +161,7 @@ export interface DaemonInitialCapabilities {
 }
 
 export interface DaemonWorkspaceProviderProps {
+  clientType?: 'web' | 'desktop' | 'vscode';
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
@@ -176,6 +178,12 @@ export interface DaemonWorkspaceProviderProps {
    * omitted the client uses the default REST+SSE transport.
    */
   transport?: import('@qwen-code/sdk/daemon').DaemonTransport;
+  /**
+   * Custom `fetch` implementation used for daemon HTTP, SSE, and health-probe
+   * requests when the embedding host relays traffic instead of letting the
+   * browser reach the daemon directly.
+   */
+  fetch?: typeof globalThis.fetch;
   children: ReactNode;
 }
 
@@ -560,13 +568,10 @@ export interface DaemonPrWatchDiagnosticEntry {
   key: string;
   observedAt?: string;
   detailObservedAt?: string;
-  state?: 'open' | 'merged' | 'closed';
-  checks?: 'passing' | 'failing' | 'pending' | 'none';
   eval?: {
-    awaitingBaseline?: 'all' | 'checks';
+    awaitingBaseline?: 'checks';
     checksPending?: boolean;
     checksAwaitedSince?: string | null;
-    conflicting?: boolean;
   };
   ended: boolean;
   pendingCount: number;
@@ -771,6 +776,9 @@ export interface DaemonWorkspaceActions
     heatmapDays?: number;
     refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
+  loadUsageDashboardProgress?(opts?: {
+    signal?: AbortSignal;
+  }): Promise<DaemonUsageDashboardProgressResponse>;
 
   // Skills
   loadSkillsStatus(): Promise<DaemonWorkspaceSkillsStatus>;
@@ -915,9 +923,13 @@ export interface DaemonWorkspaceActions
       sessionId: string;
       kind: 'binding' | 'verify';
       role?: 'review' | 'verify' | 'fix';
-      activity?: DaemonSessionPrActivity;
+      activity?: Omit<
+        DaemonSessionPrActivity,
+        'unresolvedReviewThreadsTruncated'
+      > & { unresolvedReviewThreadsTruncated?: boolean };
     }>;
     partial: boolean;
+    bindingsPartial?: boolean;
     journal?: DaemonChannelEventsSnapshot;
   }>;
 
@@ -1062,6 +1074,7 @@ export interface DaemonWorkspaceActions
     workspaceSelector: string,
     update: DaemonWorkspaceUpdate,
   ): Promise<DaemonWorkspaceCapability>;
+  testCodexConnection?(workspaceId: string): Promise<unknown>;
   listWorkspaceDirectories(
     workspaceSelector: string,
   ): Promise<DaemonWorkspaceDirectories>;

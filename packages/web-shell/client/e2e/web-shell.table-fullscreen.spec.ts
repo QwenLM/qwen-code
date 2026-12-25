@@ -247,6 +247,7 @@ test.describe('enhanced table fullscreen', () => {
   test('selects or opens a data cell covered by a tooltip @smoke', async ({
     page,
   }, testInfo) => {
+    await page.clock.install();
     await openFixture(page, testInfo, {
       width: 1000,
       markdown: tooltipFixture,
@@ -279,6 +280,9 @@ test.describe('enhanced table fullscreen', () => {
     await openCoveringTooltip();
     await clickAtCenter(page, covered);
     await expect(covered).toHaveClass(/selectedCell/);
+    await expect(tooltip).toHaveCount(0);
+    // The revealed cell must not open its own tooltip under a stationary pointer.
+    await page.clock.runFor(500);
     await expect(tooltip).toHaveCount(0);
 
     await openCoveringTooltip();
@@ -574,6 +578,9 @@ test.describe('enhanced table fullscreen', () => {
         await page.setViewportSize({ width, height: 844 });
         await toolbar.scrollIntoViewIfNeeded();
         await expect(
+          toolbar.getByRole('button', { name: 'Add to chat', exact: true }),
+        ).toBeInViewport({ ratio: 1 });
+        await expect(
           toolbar.getByText('Selected 1', { exact: true }),
         ).toBeInViewport({ ratio: 1 });
         await expect(
@@ -653,8 +660,13 @@ test.describe('enhanced table fullscreen', () => {
       name: 'Numeric selection statistics',
     });
     const expectActionsInView = async () => {
-      await expect(table.getByText('Numeric 1', { exact: true })).toBeVisible();
+      const numeric = table.getByText('Numeric 1', { exact: true });
+      await expect(numeric).toBeVisible();
+      expect(
+        await numeric.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
       for (const name of [
+        'Add to chat',
         'Copy text',
         'Table density',
         'Custom columns',
@@ -689,6 +701,86 @@ test.describe('enhanced table fullscreen', () => {
         exact: true,
       }),
     ).toBeVisible();
+  });
+
+  test('adds a chart point from a fullscreen shadow portal without sending', async ({
+    page,
+  }, testInfo) => {
+    test.skip(process.env.TABLE_FULLSCREEN_BUILT === '1', 'No test harnesses.');
+    const { daemon } = await openFixture(page, testInfo, {
+      shadow: true,
+      markdown:
+        '## Fullscreen table acceptance\n\n| Team | Units | Note |\n|---|---:|---|\n| East | 5 | first |\n| East | 0 | second |',
+    });
+    const editor = page
+      .locator('[data-web-shell-composer-editor] .cm-content')
+      .first();
+    await editor.focus();
+    await page.keyboard.insertText('Check this');
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const viewer = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await viewer.locator('[tabindex="0"][aria-description]').focus();
+    for (const key of [
+      'Enter',
+      'Shift+ArrowDown',
+      'Shift+ArrowRight',
+      'Shift+ArrowRight',
+    ])
+      await page.keyboard.press(key);
+    const launch = viewer.getByRole('button', { name: 'Chart', exact: true });
+    await launch.click();
+    const chart = page.getByRole('dialog', { name: 'Chart', exact: true });
+    expect(
+      await chart.evaluate((node) => node.getRootNode() instanceof ShadowRoot),
+    ).toBe(true);
+    await expect(chart.locator('[data-web-shell-analysis-open]')).toHaveCount(
+      0,
+    );
+    await chart.getByRole('region').focus();
+    await page.keyboard.press('Tab');
+    await expect(
+      chart.locator('[data-web-shell-chart-point="0"]'),
+    ).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const zero = chart.locator('[data-web-shell-chart-point="1"]');
+    await expect(zero).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(chart.getByRole('button', { name: 'Close' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(zero).toBeFocused();
+    await expect(chart.locator('details')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(zero).toHaveAttribute('aria-pressed', 'true');
+    const colors = () =>
+      zero.evaluate((el) => [
+        getComputedStyle(el).backgroundColor,
+        getComputedStyle(el).color,
+      ]);
+    await page.mouse.move(1, 1);
+    const selectedColors = await colors();
+    await zero.hover();
+    expect(await colors()).toEqual(selectedColors);
+    await chart.locator('summary').click();
+    await expect(chart.locator('dd')).toHaveText(['East', '0', 'second']);
+    await expect(page.locator('[data-web-shell-composer-tag]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(launch).toBeFocused();
+    await launch.click();
+    await chart.locator('svg [data-source-row="2"] circle').click();
+    await chart.getByRole('button', { name: 'Add point to draft' }).click();
+    await expect(
+      page.locator('[data-web-shell-table-chart-dialog]'),
+    ).toHaveCount(0);
+    await expect(viewer).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveText('Check this');
+    await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+      'A2, B2',
+    );
+    expect(daemon.promptRequests()).toHaveLength(0);
   });
 
   test('keeps narrow-screen controls and Shadow DOM portals usable', async ({

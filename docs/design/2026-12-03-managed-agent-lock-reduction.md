@@ -234,3 +234,31 @@ Option (c) was chosen on 2026-12-17. While a Turn runs, Web Shell shows the time
 
 - A read-side `recencyAt` for Managed Sessions, so a long-running Turn sorts by its latest output (deferred).
 - Whether to describe the `updatedAt` meaning in the OpenAPI contract. That is a contract file change and needs the Web Shell types regenerated.
+
+## Follow-up: writer re-acquisition without the tenant guards (`#20962` candidate 2)
+
+**Status: implemented. MySQL races cover re-acquisition against Session retirement in both orders and against external Workspace membership; the W4 rerun is still pending.** The [audit](https://github.com/QwenLM/qwen-code/issues/20962#issuecomment-7900115797) reads `main` at `a4ec243455`.
+
+### Problem
+
+Every `writers:acquire` locked the tenant's placement and publication guard rows until it committed, so idle-released Sessions of one tenant that wake together queue on two rows. The 2026-12-18 lab rerun measured a single-tenant acquire p99 5.9–10.6× that of the multi-tenant control at the same K in W4, where every input had a SEALED head.
+
+### Decision
+
+An acquisition skips both guards when it has no lifecycle authority, the Session already has a `MANAGED_SESSION` head, and the Session's storage is not EXTERNAL or EPHEMERAL. Every other acquisition keeps the guards before the Session root, as before.
+
+- **Why the head check can run before any lock.** No path deletes a head row, and `head_kind` only changes from `HARNESS` to `MANAGED_SESSION`, inside `acquire` itself.
+- **Why the guards' old reasons no longer apply.** The transaction runs at READ COMMITTED, so the drain check takes no gap lock and needs no snapshot pinned after a guard wait. A head-missing acquisition keeps the publication guard, which is still its only ordering point against an in-flight delete.
+- **What orders a guard-free re-acquisition.** Lifecycle operations, retirement and delete lock the Session root or head before they read or change writer ownership. The migration fence is a column on the `ma_storage` alias row that the acquisition share-locks; maintenance writes the owner row it share-locks. External Workspace retirement share-locks every member's Session row.
+- **Why external storage keeps the guards.** External Workspace execution membership (`JdbcWorkspaceExecutionStore.external`) takes placement, locks the `ma_storage_owner` row exclusively, then share-locks the Session row. A guard-free acquisition holds the Session row and share-locks the same owner row, so the two deadlock on one Session. No such path was found for LOCAL storage or Sessions without storage.
+
+### Risks
+
+- **A deeper lock-order inversion the audit missed.** Mitigated by the MySQL races below and the deadlock counter in the W4 rerun.
+- **Queue order behind a retirement.** A queued re-acquisition and a queued retirement now both wait on the Session root rather than on a guard. Either order commits one serial outcome: a retired Session refuses the writer, or a live writer refuses the retirement.
+- **A storage-kind change between the pre-lock read and the locks** can at worst cause a deadlock that InnoDB detects; rows, not the guards, provide the ordering.
+
+### Validation and acceptance
+
+- **Pinned by.** `WriterReacquisitionGuardsMySqlIT`: `reacquisitionQueuedBehindARetirementIsRefused`, `retirementQueuedBehindAReacquisitionSeesTheWriter`, and `externalStorageReacquisitionWaitsForMembershipInsteadOfDeadlocking`, which deadlocks on the owner row when the storage exclusion is removed. `ManagedSessionGuardConvoyIT.heldTenantGuardsDoNotWedgeUnrelatedSessions`: a re-acquisition completes while both guards are held, and a first acquisition still answers `tenant_guard_contended`. `writerAcquisitionOrdersPlacementBeforeTheDrainFence` now runs its held-placement step on a first acquisition.
+- **W4 rerun, pending.** Single-tenant and K-tenant cold wakes at K = 20, 50, 100 and 200: the acquire p99 ratio falls below the 2× gate, with zero deadlocks and zero `tenant_guard_contended`; record each Session's storage kind.

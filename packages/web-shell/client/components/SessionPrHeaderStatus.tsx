@@ -16,8 +16,11 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import { ExternalLinkIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import {
+  acknowledgePrAttention,
   derivePrAttention,
   ensurePrAttentionBaseline,
   getPrAttentionAckVersion,
@@ -31,6 +34,7 @@ import {
   orderSessionPrsForDisplay,
   PrAttentionSignals,
   selectPrimaryPrAttentionItem,
+  usePrConsoleOpener,
   type PrAttentionTone,
 } from './SessionPrBadge';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
@@ -42,6 +46,7 @@ import {
   SessionDetailsTooltip,
   type SessionDetailsContentProps,
 } from './sidebar/SessionDetailsTooltip';
+import { dismissSessionDetailsHover } from './sidebar/sidebar-hover-suppression';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
 import {
   createSessionPrWorkspaceBindings,
@@ -333,6 +338,8 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
   prDetails,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
+  const contextOpenPrConsole = usePrConsoleOpener();
   const autofixPr = useAutofixPrOptional();
   const [openForCompact, setOpenForCompact] = useState<boolean | null>(null);
   const [summaryElement, setSummaryElement] =
@@ -438,6 +445,44 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
     setOpenForCompact(nextOpen ? compact : null);
     if (nextOpen) onOpen();
   };
+  const openPrExternally = () => {
+    const openedByShell = openExternalLink(undefined, primary.url, {
+      onOpened: () => acknowledgePrAttention(session.sessionId, primary),
+    });
+    if (openedByShell) return;
+    window.open(primary.url, '_blank', 'noopener,noreferrer');
+    acknowledgePrAttention(session.sessionId, primary);
+  };
+  const resolvedOpenPrConsole = contextOpenPrConsole
+    ? (pr: DaemonSessionPrInfo) =>
+        contextOpenPrConsole({
+          number: pr.number,
+          url: pr.url,
+          workspaceCwd: session.workspaceCwd,
+        })
+    : undefined;
+  const handleSummaryClick = (event: {
+    metaKey: boolean;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+  }) => {
+    if (!resolvedOpenPrConsole || compact) {
+      handleOpenChange(!detailsOpen);
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      openPrExternally();
+      return;
+    }
+    const handled = resolvedOpenPrConsole(primary);
+    if (handled === false) {
+      openPrExternally();
+      return;
+    }
+    dismissSessionDetailsHover();
+    acknowledgePrAttention(session.sessionId, primary);
+  };
 
   const compactDot =
     compact && primaryItem
@@ -458,13 +503,19 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         .filter(Boolean)
         .join(' ')}
       data-web-shell-session-pr-summary=""
+      data-has-autofix-badge={watch?.signal ? 'true' : undefined}
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}
       title={titleLabel}
       aria-haspopup="dialog"
       aria-expanded={detailsOpen}
-      onClick={() => handleOpenChange(!detailsOpen)}
+      onClick={handleSummaryClick}
+      onAuxClick={(event) => {
+        if (!resolvedOpenPrConsole || event.button !== 1) return;
+        event.preventDefault();
+        openPrExternally();
+      }}
     >
       <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />
       {watch?.signal}
@@ -484,6 +535,90 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         />
       ) : null}
     </button>
+  ) : resolvedOpenPrConsole ? (
+    <SessionDetailsTooltip
+      session={session}
+      label={label}
+      time=""
+      completedUnread={false}
+      readOnly={readOnly}
+      onRefreshPr={onRefreshPr}
+      prActions={prActions}
+      onOpenPrConsole={resolvedOpenPrConsole}
+      details={readOnly ? undefined : prDetails}
+      open={detailsOpen}
+      onOpenChange={handleOpenChange}
+      side="bottom"
+    >
+      <span className="inline-flex items-center gap-1">
+        <button
+          type="button"
+          className={[
+            styles.summary,
+            isTerminal ? styles.summaryTerminal : undefined,
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          data-web-shell-session-pr-summary=""
+          data-web-shell-pr-open-console=""
+          data-pr-summary-terminal={isTerminal ? '' : undefined}
+          aria-label={ariaLabel}
+          aria-haspopup="dialog"
+          aria-expanded={detailsOpen}
+          onClick={handleSummaryClick}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            openPrExternally();
+          }}
+        >
+          <SessionPrStateIcon
+            state={primary.state}
+            isDraft={attention.isDraft}
+          />
+          <span className={styles.number}>
+            #{primary.number}
+            {openable.length > 1 ? ` +${openable.length - 1}` : ''}
+          </span>
+          {watch?.signal}
+          {primaryLabel ? (
+            <span className={styles.primaryLabel} data-pr-summary-status="">
+              {primaryLabel}
+            </span>
+          ) : null}
+          <PrAttentionSignals attention={attention} />
+        </button>
+        <a
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+          href={primary.url}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={t('sidebar.sessionPrOpenExternal', {
+            number: primary.number,
+          })}
+          title={t('sidebar.sessionPrOpenExternal', {
+            number: primary.number,
+          })}
+          data-web-shell-pr-open-external={primary.number}
+          onClick={(event) => {
+            event.stopPropagation();
+            const openedByShell = openExternalLink(event, primary.url, {
+              onOpened: () =>
+                acknowledgePrAttention(session.sessionId, primary),
+            });
+            if (!openedByShell)
+              acknowledgePrAttention(session.sessionId, primary);
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.stopPropagation();
+            acknowledgePrAttention(session.sessionId, primary);
+          }}
+        >
+          <ExternalLinkIcon size={13} aria-hidden="true" />
+        </a>
+      </span>
+    </SessionDetailsTooltip>
   ) : (
     <SessionDetailsTooltip
       session={session}

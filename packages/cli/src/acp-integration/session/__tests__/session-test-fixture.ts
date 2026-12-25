@@ -58,8 +58,6 @@ const agentTelemetry = vi.hoisted(() => ({
     writeToSpan: ReturnType<typeof vi.fn>;
   }>,
 }));
-const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
 // Records every LoopTickResolver construction's deps so a test can assert what
 // Session computed (e.g. the home confinement root) without a private-field peek.
 const loopTickResolverDepsSpy = vi.hoisted(() => vi.fn());
@@ -533,6 +531,7 @@ let mockToolRegistry: {
 };
 let mockWorkflowRunRegistry: {
   hasRunningEntries: ReturnType<typeof vi.fn>;
+  hasRunningBackgroundEntries: ReturnType<typeof vi.fn>;
   setCompletionCallback: ReturnType<typeof vi.fn>;
   setStatusChangeCallback: ReturnType<typeof vi.fn>;
   setSnapshotPersistedCallback: ReturnType<typeof vi.fn>;
@@ -581,7 +580,16 @@ function mockConfirmingTool(
         title: name,
         questions:
           type === 'ask_user_question'
-            ? [{ header: 'Continue?', question: 'Continue?' }]
+            ? [
+                {
+                  header: 'Continue?',
+                  question: 'Continue?',
+                  options: [
+                    { label: 'Yes', description: 'Continue' },
+                    { label: 'No', description: 'Stop' },
+                  ],
+                },
+              ]
             : undefined,
         onConfirm,
       }),
@@ -896,7 +904,6 @@ export {
   deleteWorkflowSnapshotSpy,
   listWorkflowSnapshotsSpy,
   agentTelemetry,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   loopTickResolverDepsSpy,
   structuredErrorCauses,
   runAcpToolBatchSpy,
@@ -1038,6 +1045,7 @@ export function setupSessionTests() {
       ),
       getGenerationConfig: vi.fn(),
       getLastPromptTokenCount: vi.fn(),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       getLastRequestMaxOutputTokens: vi.fn(),
       getUserContentPushCount: vi.fn(),
       maybeIncludeSchemaDepthContext: vi.fn(),
@@ -1146,6 +1154,7 @@ export function setupSessionTests() {
     };
     mockWorkflowRunRegistry = {
       hasRunningEntries: vi.fn().mockReturnValue(false),
+      hasRunningBackgroundEntries: vi.fn().mockReturnValue(false),
       setCompletionCallback: vi.fn(),
       setStatusChangeCallback: vi.fn(),
       setSnapshotPersistedCallback: vi.fn(),
@@ -1361,6 +1370,9 @@ export function setupSessionTests() {
       getAllConfiguredModels: vi.fn().mockReturnValue([]),
       reloadModelProvidersConfig: vi.fn(),
       setImageModel: vi.fn(),
+      setFastModel: vi.fn(),
+      setCompactionModel: vi.fn(),
+      setVisionModel: vi.fn(),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getStopHookBlockingCap: vi.fn().mockReturnValue(8),
@@ -1411,9 +1423,6 @@ export function setupSessionTests() {
       // Threaded into resolveDeferredToolCall so the ACP bridge applies the
       // same depth-gated AgentTool re-admission as the terminal scheduler.
       getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-      // Keep the production loop defaults when teardown restores mocks.
-      isUnifiedAgentLoopEnabled: vi.fn(() => true),
-      isEventBusAgentLoopEnabled: vi.fn(() => true),
       // Read by the real LlmClient; each reads as an unset setting.
       applyReasoningOverrides: vi.fn(),
       getAdvisorModel: vi.fn(),
@@ -1471,13 +1480,9 @@ export function setupSessionTests() {
       unstable_createElicitation: vi.fn().mockResolvedValue({
         action: 'decline',
       }),
-      extMethod: vi
-        .fn()
-        .mockImplementation(async (method: string) =>
-          method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD
-            ? { claimed: true, hasQueuedPrompt: false }
-            : { messages: [], hasQueuedPrompt: false },
-        ),
+      extMethod: vi.fn().mockImplementation(async () => ({
+        messages: [],
+      })),
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;
 
@@ -1508,6 +1513,14 @@ export function setupSessionTests() {
       mockConfig,
       mockClient,
       mockSettings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { _meta: { 'qwen.structuredQuestions': true } },
     );
   });
 

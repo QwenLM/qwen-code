@@ -72,6 +72,7 @@ export { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
 export {
   CHANNEL_PROACTIVE_DELIVERY_ERROR_CODE,
   ChannelProactiveDeliveryError,
+  ChannelProactiveDeliverySizeError,
   isChannelProactiveDeliveryError,
 } from './ChannelProactiveDeliveryError.js';
 export type { ChannelProactiveDeliveryDisposition } from './ChannelProactiveDeliveryError.js';
@@ -257,6 +258,10 @@ export type {
   ManagedReceipt,
   ManagedChannelControlPlane,
 } from './managed-channel.js';
+export type {
+  ManagedChannelAdapterContext,
+  ManagedChannelRuntime,
+} from './types.js';
 export {
   MANAGED_OUTBOUND_LIMIT,
   validManagedReceipt,
@@ -268,6 +273,7 @@ export {
 // module-local so the barrel does not carry API no caller reads.
 export {
   ManagedLedgerStore,
+  acquireManagedChannelLock,
   countUnsettledManagedOutbound,
   isManagedLegacyLedgerShape,
   managedChannelEntryDir,

@@ -25,6 +25,7 @@ import type {
 import {
   addCronTask,
   annotateCronRunSession,
+  cronTaskAutoRemovalId,
   cronTaskSessionDeletionId,
   cronTaskLegacyDeletionId,
   isCronTaskDeletionObservationIntact,
@@ -152,6 +153,14 @@ export interface CronJob {
    * unattended. Never persisted — a reloaded task relies on rules or mode.
    */
   gateApproved?: boolean;
+  /**
+   * In-memory only: attached to fires of jobs that stay active after firing
+   * (e.g. recurring jobs). Aborted when the job is explicitly deleted,
+   * cancelled, or disabled so queued-but-undelivered prompts are dropped.
+   * Absent on one-shots, final fires of expired jobs, missed carriers, and
+   * wakeups (which are removed as they fire and must still deliver).
+   */
+  cancelSignal?: AbortSignal;
 }
 
 /**
@@ -471,6 +480,16 @@ export class CronScheduler {
   /** See {@link setGateSkippedListener}. */
   private gateSkippedListener: (() => void) | null = null;
 
+  /**
+   * Per-job cancellation controllers for live jobs that have fired at least
+   * once. Keyed by `runtimeJobKey(job)`. Aborted and deleted on explicit
+   * deletion/cancellation/disable; deleted without aborting on natural expiry.
+   */
+  private readonly jobCancelControllers = new Map<string, AbortController>();
+
+  /** See {@link setJobCancelledListener}. */
+  private jobCancelledListener: (() => void) | null = null;
+
   /** Gates confirmed for tasks not loaded yet, by task id. See
    * {@link approveGate}. */
   private readonly pendingGateApprovals = new Map<string, string>();
@@ -752,6 +771,7 @@ export class CronScheduler {
     this.consumedPerRunOneShots.delete(key);
     this.consumedPerRunRemovalGenerations.delete(key);
     this.armedDurableOneShots.delete(key);
+    this.abortJobFires(key);
     return true;
   }
 
@@ -761,7 +781,11 @@ export class CronScheduler {
     this.pendingGateApprovals.delete(id);
     const job = this.jobs.get(id);
     if (!job || job.durable) return false;
-    return this.jobs.delete(id);
+    const deleted = this.jobs.delete(id);
+    if (deleted) {
+      this.abortJobFires(id);
+    }
+    return deleted;
   }
 
   /**
@@ -807,6 +831,11 @@ export class CronScheduler {
    */
   get hasPendingWakeups(): boolean {
     return this.wakeups.size > 0;
+  }
+
+  /** The work chain that armed the pending wakeup; a session holds only one. */
+  get pendingWakeupWorkChainId(): string | undefined {
+    return this.wakeups.values().next().value?.todoWorkChainId;
   }
 
   /**
@@ -1143,6 +1172,8 @@ export class CronScheduler {
         // second time before the on-disk removal propagates back
         // through the watcher reload.
         this.jobs.delete(key);
+        // Natural completion (missed/final) — release without aborting prior fires.
+        this.jobCancelControllers.delete(key);
       }
     }
 
@@ -1169,6 +1200,7 @@ export class CronScheduler {
         // daemon's task controls): the running gate is cancelled like
         // delete() cancels it, not left to finish and be dropped.
         this.abortGate(key);
+        this.abortJobFires(key);
       }
     }
     for (const id of this.pendingRemoval) {
@@ -1482,16 +1514,21 @@ export class CronScheduler {
     const selected = delivered.map(
       (task) => [task.id, task.sessionId] as const,
     );
+    const deletionIds: string[] = [];
     this.trackPersist(
-      updateCronTasks(this.projectRoot, (tasks) =>
-        tasks.filter(
-          (task) =>
-            !selected.some(
+      updateCronTasks(
+        this.projectRoot,
+        (tasks) =>
+          tasks.filter((task) => {
+            const isRemoved = selected.some(
               ([id, sessionId]) =>
                 task.id === id &&
                 (task.sessionId ?? null) === (sessionId ?? null),
-            ),
-        ),
+            );
+            if (isRemoved) deletionIds.push(...cronTaskAutoRemovalId(task));
+            return !isRemoved;
+          }),
+        { deletionIds },
       ),
     );
   }
@@ -1573,6 +1610,44 @@ export class CronScheduler {
     this.gateSkippedListener = listener;
   }
 
+  /**
+   * Installs a listener called after a live job's queued fires are cancelled
+   * (via `delete()`, `cancelSessionCron()`, `removeDurable()`, durable disk
+   * deletion/disable, `disable()`, or `destroy()`). Consumers use this to
+   * prune cancelled cron items immediately so they neither deliver nor hold
+   * queue slots. Replaces any previous listener; null removes.
+   */
+  setJobCancelledListener(listener: (() => void) | null): void {
+    this.jobCancelledListener = listener;
+  }
+
+  private getJobCancelSignal(key: string): AbortSignal {
+    let controller = this.jobCancelControllers.get(key);
+    if (!controller) {
+      controller = new AbortController();
+      this.jobCancelControllers.set(key, controller);
+    }
+    return controller.signal;
+  }
+
+  private abortJobFires(key: string): void {
+    const controller = this.jobCancelControllers.get(key);
+    if (!controller) return;
+    this.jobCancelControllers.delete(key);
+    controller.abort();
+    this.jobCancelledListener?.();
+  }
+
+  private abortAllJobFires(): void {
+    if (this.jobCancelControllers.size === 0) return;
+    const controllers = [...this.jobCancelControllers.values()];
+    this.jobCancelControllers.clear();
+    for (const controller of controllers) {
+      controller.abort();
+    }
+    this.jobCancelledListener?.();
+  }
+
   /** Removes a durable task from disk whether or not this scheduler has
    * loaded it yet, as for a task another component just wrote. */
   async removeDurable(
@@ -1594,6 +1669,7 @@ export class CronScheduler {
           ),
         { deletionIds: [key] },
       );
+      this.abortJobFires(key);
     }
   }
 
@@ -1646,23 +1722,27 @@ export class CronScheduler {
     onFire: (job: CronJob) => void,
     kind: 'scheduled' | 'catch-up' = 'scheduled',
   ): void {
+    const key = runtimeJobKey(job);
     job.runId = job.durable ? generateId() : undefined;
-    const restorable = this.restorablePerRunOneShots.get(runtimeJobKey(job));
+    const restorable = this.restorablePerRunOneShots.get(key);
     if (restorable) restorable.runId = job.runId;
+    // One-shots and final fires were removed from the map before this call;
+    // they deliver even though the job is gone. A recurring job that is gone
+    // later was deleted or disabled meanwhile and delivers nothing.
+    const expectLive = this.jobs.get(key) === job;
     if (!job.gate) {
-      onFire(job);
+      if (expectLive) {
+        onFire({ ...job, cancelSignal: this.getJobCancelSignal(key) });
+      } else {
+        onFire(job);
+      }
       return;
     }
     // The slot the fire belongs to (minute-aligned like `lastFiredAt`), not
     // the wall clock: the run record and the status share one timestamp.
     const firedAt = new Date(job.lastFiredAt ?? Date.now());
-    // One-shots and final fires were removed from the map before this call;
-    // they deliver even though the job is gone. A recurring job that is gone
-    // when the gate settles was deleted or disabled meanwhile and delivers
-    // nothing.
-    const expectLive = this.jobs.get(runtimeJobKey(job)) === job;
     const ac = new AbortController();
-    this.gatesInFlight.set(runtimeJobKey(job), { controller: ac, job });
+    this.gatesInFlight.set(key, { controller: ac, job });
     const run: Promise<CronGateResult> = this.runGate
       ? this.runGate(job.gate, {
           signal: ac.signal,
@@ -1714,6 +1794,7 @@ export class CronScheduler {
             result,
             firedAt,
             kind,
+            expectLive && Boolean(live),
           );
         }
         if (!delivered) this.gateSkippedListener?.();
@@ -1728,6 +1809,7 @@ export class CronScheduler {
     result: CronGateResult,
     firedAt: Date,
     kind: 'scheduled' | 'catch-up',
+    attachCancelSignal: boolean,
   ): boolean {
     const previous = job.gateStatus;
     const outcome: CronGateStatus['lastOutcome'] =
@@ -1794,7 +1876,16 @@ export class CronScheduler {
     }
     if (text === null) return false;
     // The consumer annotates the run by this stamp (a per-run session).
-    onFire({ ...job, lastFiredAt: at, prompt: text, taskPrompt: job.prompt });
+    const cancelSignal = attachCancelSignal
+      ? this.getJobCancelSignal(runtimeJobKey(job))
+      : undefined;
+    onFire({
+      ...job,
+      lastFiredAt: at,
+      prompt: text,
+      taskPrompt: job.prompt,
+      ...(cancelSignal ? { cancelSignal } : {}),
+    });
     return true;
   }
 
@@ -2138,6 +2229,7 @@ export class CronScheduler {
    */
   disable(): void {
     this._disabled = true;
+    this.abortAllJobFires();
     this.stop();
   }
 
@@ -2221,6 +2313,7 @@ export class CronScheduler {
         this.armedDurableOneShots.delete(id);
       }
       const removed = new Set(removedIds);
+      const deletionIds: string[] = [];
       const removedByFire = new Set<string>();
       let removalGenerations: ReadonlyMap<string, number> = new Map();
       let removalHistory: CronTaskDeletionHistory | undefined;
@@ -2266,6 +2359,7 @@ export class CronScheduler {
                 const key = durableTaskKey(t.id, t.sessionId);
                 if (!removed.has(key)) return true;
                 removedByFire.add(key);
+                deletionIds.push(...cronTaskAutoRemovalId(t));
                 const snapshot = this.restorablePerRunOneShots.get(key);
                 if (snapshot) {
                   snapshot.task = {
@@ -2330,6 +2424,7 @@ export class CronScheduler {
                 };
               }),
           {
+            deletionIds,
             observeDeletionIds: (tasks) => [
               ...removedIds,
               ...tasks.flatMap((task) => {
@@ -2441,7 +2536,11 @@ export class CronScheduler {
     const expired = job.recurring && currentMs >= job.expiresAt;
 
     if (!job.recurring || expired) {
-      this.jobs.delete(runtimeJobKey(job));
+      const key = runtimeJobKey(job);
+      this.jobs.delete(key);
+      // Natural completion (one-shot or final expired fire) — release any
+      // prior cancellation controller without aborting already-queued fires.
+      this.jobCancelControllers.delete(key);
     }
 
     if (!job.recurring && job.durable && job.sessionMode === 'per_run') {
@@ -2492,6 +2591,7 @@ export class CronScheduler {
    * Clears all jobs and stops the scheduler.
    */
   destroy(): void {
+    this.abortAllJobFires();
     this.stop();
     this.jobs.clear();
     this.wakeups.clear();

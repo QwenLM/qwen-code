@@ -63,7 +63,7 @@ A dedicated `WeakMap`-backed helper (`createSessionAttachFastPath`) keeps `sessi
 3. **Short-TTL `generatedUi` Refresh Cache (`refreshGeneratedUi`)**:
    - Configured via `BridgeOptions.generatedUiRefreshCacheTtlMs`: defaults to `0` for direct bridge embedders (preserving strict per-attach re-query semantics in `generated-ui.test.ts`), while `runQwenServe` enables `DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS = 15_000` (15 s).
    - **Invalidation**: Observing `statusCache.invalidate` (whenever `'context'` or all kinds are invalidated—covering `workspaceReload` including `generatedUiOnly: true`, MCP mutations, extension/skill/model reloads, permission updates, and prompt lifecycle), `statusCache.delete`, and `statusCache.onEvent` (settings/MCP/extension/config/lifecycle events) bumps a per-session `contextSeq` and deletes the cached entry immediately.
-   - **Fail-closed & race safety**: Never caches an `undefined`/failed/cleared receipt. Verifies exact `+1` pre-await and `+1` post-await `contextSeq` transitions matching `refreshGeneratedUiStatus`'s two `setGeneratedUiStatus` calls plus unchanged `generatedUiRefreshGeneration`; any overlapping external invalidation during an in-flight RPC skips caching.
+   - **Fail-closed & race safety**: Never caches an `undefined`/failed/cleared receipt. Verifies the net `seqAfterEnd === seqBefore + 2` transition matching `refreshGeneratedUiStatus`'s two `setGeneratedUiStatus` calls (clear before RPC, write validated receipt after RPC) alongside a non-undefined receipt and unchanged `generatedUiRefreshGeneration`; any overlapping external invalidation during an in-flight RPC skips caching.
 
 ### 3.3 Copy-on-Write SDK Surface Redaction (`packages/cli/src/serve/server/session-replay-redaction.ts`)
 

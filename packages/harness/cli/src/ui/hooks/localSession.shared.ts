@@ -20,6 +20,7 @@ import type {
   PermissionMode,
   CommandMode,
   QueuedCommand,
+  QueryParams,
   UserShellCommandOutcome,
   ConversationRewindPlan,
   CancelOrigin,
@@ -37,7 +38,7 @@ import type {
   TrackedWaitingToolCall,
 } from './useToolScheduler.js';
 
-export interface SubmitQueryOptions {
+export interface SubmitQueryOptions extends Pick<QueryParams, 'extraHeaders'> {
   /** Internal attribution for a new query woken by a background result. */
   backgroundWakeBusinessId?: string;
   hideFromDisplay?: boolean;
@@ -73,7 +74,7 @@ export interface SubmitQueryOptions {
 export interface SubmitUserInputOptions
   extends Pick<
     SubmitQueryOptions,
-    'hideFromDisplay' | 'userMessage' | 'contentBlocks'
+    'hideFromDisplay' | 'userMessage' | 'contentBlocks' | 'extraHeaders'
   > {
   pastedContents?: Record<number, PastedContent>;
   commandMode?: CommandMode;
@@ -258,7 +259,9 @@ export interface LocalTuiSessionOrchestratorResult {
   recordSupplementaryHistoryItem: (item: HistoryItemWithoutId) => Promise<void>;
   recordMessage: (message: Message) => Promise<void>;
   runManualCompress: RunManualCompress;
-  ensurePromptBuildResult: () => Promise<PromptBuildResult | undefined>;
+  ensurePromptBuildResult: (options?: {
+    fresh?: boolean;
+  }) => Promise<PromptBuildResult | undefined>;
   refreshContextTokenCount: () => Promise<void>;
   toolRegistry: import('@qwen-code/core').ToolRegistry;
   clearAssemblerCache: () => void;

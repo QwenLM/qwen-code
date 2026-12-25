@@ -49,9 +49,9 @@ export function boolSetting(): DaemonSettingDescriptor {
 
 export function unsetBoolSetting(): DaemonSettingDescriptor {
   return {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.testUnsetFlag',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Test Unset Flag',
     category: 'Experimental',
     requiresRestart: true,
     default: undefined,
@@ -257,6 +257,7 @@ export function settingsPanel(
     archivedSessions: ReactNode;
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
+    codexDiagnostics: ReactNode;
     workspaceSettingsWritable: boolean;
     embedded: boolean;
   }> = {},
@@ -285,6 +286,7 @@ export function settingsPanel(
         archivedSessions={overrides.archivedSessions}
         workspaceDirectoriesSection={overrides.workspaceDirectoriesSection}
         desktopConversationsSection={overrides.desktopConversationsSection}
+        codexDiagnostics={overrides.codexDiagnostics}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
     </I18nProvider>

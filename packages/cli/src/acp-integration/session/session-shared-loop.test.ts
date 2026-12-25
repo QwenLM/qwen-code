@@ -7,7 +7,6 @@
 import {
   setupSessionTests,
   agentTelemetry,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   structuredErrorCauses,
   runAcpToolBatchSpy,
   createEmptyStream,
@@ -25,7 +24,6 @@ import {
   mockBackgroundShellRegistry,
   mockToolRegistry,
   channelWorkflowOrigin,
-  setTestSession,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -35,7 +33,6 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Session } from './Session.js';
 import { type runAcpToolBatch } from './acp-tool-batch.js';
 
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
@@ -44,8 +41,6 @@ import { StreamInactivityTimeoutError } from '@qwen-code/qwen-code-core/core/str
 import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
-
-import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 
@@ -69,7 +64,7 @@ import { SPEAK_TO_USER_TOOL_NAME } from '../live/live-speak-to-user.js';
 describe('Session', () => {
   setupSessionTests();
 
-  describe.each([false, true])('shared loop round (kernel=%s)', (kernel) => {
+  describe('shared loop round', () => {
     type RoundEvent = core.ServerLlmStreamEvent;
 
     beforeEach(() => {
@@ -77,16 +72,14 @@ describe('Session', () => {
     });
 
     afterEach(() => {
-      // Each round ran in its own `runAgentLoop` call, on the kernel when on.
+      // Each round ran in its own `runAgentLoop` call.
       for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-        expect(options).toMatchObject({ maxRounds: 1, useEventBus: kernel });
+        expect(options).toMatchObject({ maxRounds: 1 });
       }
     });
 
     /** Streams each round's events from LlmClient, then empty rounds. */
     function useSharedRounds(...rounds: RoundEvent[][]) {
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
-      mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(kernel);
       agentTelemetry.getActiveInteractionSpan.mockReturnValue(
         agentTelemetry.span,
       );
@@ -485,13 +478,6 @@ describe('Session', () => {
       expect(result.stopReason).toBe('end_turn');
       expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
       expect(send).toHaveBeenCalledOnce();
-      // The kernel getter's ACP reads must pass 'acp', so a wrong label
-      // at any of the three ACP kernel sites is caught.
-      const kernelCalls = (
-        mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
-      ).mock.calls;
-      expect(kernelCalls.length).toBeGreaterThan(0);
-      expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
       expect(send.mock.calls[0][3]).toMatchObject({
         type: core.SendMessageType.UserQuery,
         userTurn: {
@@ -576,70 +562,33 @@ describe('Session', () => {
       },
     );
 
-    it.each([
-      ['the Stop hook reached its cap', 'cap'],
-      ['the guard gave way to a queued prompt', 'queued'],
-      ['the guard gave way to a queued prompt in plan mode', 'plan-queued'],
-      ['the guard was exhausted', 'exhausted'],
-    ] as const)(
-      'does not start the Goal a turn proposed once %s',
-      async (_label, way) => {
-        mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
-        mockConfig.takePendingGoalProposal = vi.fn().mockReturnValue({
-          objective: 'make the tests pass',
-          turnKey: 'test-session-id########1',
-        });
-        const internals = session as unknown as {
-          todoStopGuardQueuedPromptPriority: boolean;
-          todoStopGuard: { decide: () => unknown };
-        };
-        if (way === 'exhausted') {
-          vi.spyOn(internals.todoStopGuard, 'decide').mockReturnValue({
-            kind: 'exhausted',
-            attempt: 2,
-            maxAttempts: 2,
-            unfinishedCount: 1,
-          });
-        }
-        const send = useSharedRounds();
-        send.mockImplementationOnce(
-          (
-            _parts: unknown,
-            signal: AbortSignal,
-            promptId: string,
-            options: { stopPolicies: core.StopPolicy[] },
-          ) =>
-            (async function* () {
-              yield text('Proposed a Goal.');
-              yield finished();
-              const [policy] = options.stopPolicies;
-              if (way === 'cap') {
-                policy!.onStopHookCap?.();
-                return;
-              }
-              if (way === 'queued' || way === 'plan-queued') {
-                internals.todoStopGuardQueuedPromptPriority = true;
-              }
-              if (way === 'plan-queued') {
-                vi.mocked(mockConfig.getApprovalMode).mockReturnValue(
-                  ApprovalMode.PLAN,
-                );
-              }
-              expect(await policy!.continueAt({ promptId, signal })).toBe(
-                undefined,
-              );
-            })(),
-        );
+    it('does not start the Goal a turn proposed once the Stop hook reached its cap', async () => {
+      mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
+      mockConfig.takePendingGoalProposal = vi.fn().mockReturnValue({
+        objective: 'make the tests pass',
+        turnKey: 'test-session-id########1',
+      });
+      const send = useSharedRounds();
+      send.mockImplementationOnce(
+        (
+          _parts: unknown,
+          _signal: AbortSignal,
+          _promptId: string,
+          options: { stopPolicies: core.StopPolicy[] },
+        ) =>
+          (async function* () {
+            yield text('Proposed a Goal.');
+            yield finished();
+            options.stopPolicies[0]!.onStopHookCap?.();
+          })(),
+      );
 
-        await prompt({ _meta: { 'qwen.goalProposalApproval': true } });
+      await prompt({ _meta: { 'qwen.goalProposalApproval': true } });
 
-        expect(send).toHaveBeenCalledOnce();
-        expect(agentText()).toContainEqual(
-          expect.stringContaining('/goal set'),
-        );
-        expect(mockConfig.getGoalRuntimeReady).not.toHaveBeenCalled();
-      },
-    );
+      expect(send).toHaveBeenCalledOnce();
+      expect(agentText()).toContainEqual(expect.stringContaining('/goal set'));
+      expect(mockConfig.getGoalRuntimeReady).not.toHaveBeenCalled();
+    });
 
     it('starts the Goal a turn proposed when its stop point lets it stop', async () => {
       mockConfig.getGoalProposalHostSupported = vi.fn().mockReturnValue(true);
@@ -1388,7 +1337,6 @@ describe('Session', () => {
           drained = true;
           return {
             messages: ['use plan B instead', 'block this message'],
-            hasQueuedPrompt: false,
           };
         }
         return { messages: [] };
@@ -1492,7 +1440,7 @@ describe('Session', () => {
       );
       vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
         method === 'craft/drainMidTurnQueue'
-          ? { messages: ['keep this steering message'], hasQueuedPrompt: false }
+          ? { messages: ['keep this steering message'] }
           : {},
       );
       const send = useSharedRounds([
@@ -1631,7 +1579,7 @@ describe('Session', () => {
     const stopRequests = (request: ReturnType<typeof vi.fn>) =>
       request.mock.calls.filter(([message]) => message.eventName === 'Stop');
 
-    it('leaves the Stop hook to the client, with the Todo Stop Guard as its stop policy', async () => {
+    it('leaves the Stop hook to the client, with one stop policy', async () => {
       const send = useSharedRounds([text('done'), finished()]);
       const request = useStopHook([]);
 
@@ -1782,56 +1730,51 @@ describe('Session', () => {
       },
     );
 
-    it.each(['Stop hook', 'Todo Stop Guard'])(
-      'records only the final answer after a %s continuation',
-      async (continuation) => {
-        const send = useSharedRounds();
-        let pushes = 0;
-        Object.assign(mockChat, {
-          getUserContentPushCount: vi.fn(() => pushes),
-        });
-        send.mockImplementationOnce(() =>
-          (async function* () {
-            pushes++;
-            yield text('Superseded answer.');
-            yield finished();
-            if (continuation === 'Stop hook') {
-              yield {
-                type: core.LlmEventType.StopHookLoop,
-                value: {
-                  iterationCount: 1,
-                  reasons: ['Finish the requested work'],
-                  stopHookCount: 1,
-                },
-              };
-            }
-            pushes++;
-            yield text('Final answer.');
-            yield finished();
-          })(),
-        );
+    it('records only the final answer after a Stop hook continuation', async () => {
+      const send = useSharedRounds();
+      let pushes = 0;
+      Object.assign(mockChat, {
+        getUserContentPushCount: vi.fn(() => pushes),
+      });
+      send.mockImplementationOnce(() =>
+        (async function* () {
+          pushes++;
+          yield text('Superseded answer.');
+          yield finished();
+          yield {
+            type: core.LlmEventType.StopHookLoop,
+            value: {
+              iterationCount: 1,
+              reasons: ['Finish the requested work'],
+              stopHookCount: 1,
+            },
+          };
+          pushes++;
+          yield text('Final answer.');
+          yield finished();
+        })(),
+      );
 
-        await session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'finish the work' }],
-          },
-          {
-            version: 1,
-            sessionId: 'test-session-id',
-            promptId: 'daemon-stop-continuation',
-          },
-        );
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'finish the work' }],
+        },
+        {
+          version: 1,
+          sessionId: 'test-session-id',
+          promptId: 'daemon-stop-continuation',
+        },
+      );
 
-        expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledWith(
-          expect.objectContaining({
-            state: 'completed',
-            resultText: 'Final answer.',
-          }),
-          'test-session-id########1',
-        );
-      },
-    );
+      expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledWith(
+        expect.objectContaining({
+          state: 'completed',
+          resultText: 'Final answer.',
+        }),
+        'test-session-id########1',
+      );
+    });
 
     it('gives a Stop hook continuation a fresh tool budget with Live tools on the shared batch', async () => {
       const execute = useTool(core.Kind.Read, 'read_file');
@@ -1917,95 +1860,6 @@ describe('Session', () => {
         type: core.SendMessageType.Notification,
       });
       expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-    });
-
-    describe('the Todo Stop Guard as a stop policy', () => {
-      const pendingTodos = {
-        type: 'todo_list',
-        todos: [{ id: 'task-1', content: 'finish task', status: 'pending' }],
-      };
-
-      /** A session whose guard is on, with a way to arm it. */
-      function useGuardSession() {
-        session.dispose();
-        (
-          mockSettings as unknown as { merged: Record<string, unknown> }
-        ).merged = {
-          experimental: { todoStopGuard: true },
-          tools: { todoWrite: { enabled: true } },
-        };
-        mockConfig.getBareMode = vi.fn().mockReturnValue(false);
-        mockConfig.isSafeMode = vi.fn().mockReturnValue(false);
-        setTestSession(
-          new Session('test-session-id', mockConfig, mockClient, mockSettings),
-        );
-        const send = useSharedRounds([text('done'), finished()]);
-        const guard = (
-          session as unknown as {
-            todoStopGuard: {
-              observeTodoWrite(display: unknown, allowArm: boolean): boolean;
-            };
-          }
-        ).todoStopGuard;
-        return { send, arm: () => guard.observeTodoWrite(pendingTodos, true) };
-      }
-
-      /** The policy the round handed the client. */
-      const policyOf = (send: ReturnType<typeof vi.fn>) =>
-        send.mock.calls[0][3].stopPolicies[0] as core.StopPolicy;
-      const stop = () => ({
-        promptId: 'test-session-id########1',
-        signal: new AbortController().signal,
-      });
-
-      it('continues while todos remain, then stops once its attempts are spent', async () => {
-        const { send, arm } = useGuardSession();
-        await prompt();
-        const policy = policyOf(send);
-        arm();
-
-        const first = await policy.continueAt(stop());
-        const second = await policy.continueAt(stop());
-        const third = await policy.continueAt(stop());
-
-        expect(first?.[0]?.text).toContain('[Todo Stop Guard] 1 todo item(s)');
-        expect(second?.[0]?.text).toContain('final automatic continuation');
-        expect(third).toBeUndefined();
-        expect(agentText()).toEqual(
-          expect.arrayContaining([
-            expect.stringContaining('Automatic continuation 1/2 started'),
-            expect.stringContaining('Automatic continuation stopped after 2'),
-          ]),
-        );
-      });
-
-      it('yields to a prompt the host has queued', async () => {
-        const { send, arm } = useGuardSession();
-        await prompt();
-        const policy = policyOf(send);
-        arm();
-        mockClient.extMethod = vi.fn().mockResolvedValue({
-          claimed: false,
-          hasQueuedPrompt: true,
-        });
-
-        expect(await policy.continueAt(stop())).toBeUndefined();
-        expect(mockClient.extMethod).toHaveBeenCalledWith(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          expect.anything(),
-        );
-      });
-
-      it('stops for good when the Stop hook cap ends the turn', async () => {
-        const { send, arm } = useGuardSession();
-        await prompt();
-        const policy = policyOf(send);
-        arm();
-
-        policy.onStopHookCap?.();
-
-        expect(await policy.continueAt(stop())).toBeUndefined();
-      });
     });
 
     it('shows the calls of a round the loop guard stopped as skipped', async () => {
@@ -2458,8 +2312,6 @@ describe('Session', () => {
           [Part[], AbortSignal, string, Record<string, unknown>]
         > = [];
         let pushCount = 0;
-        mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
-        mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(kernel);
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
           agentTelemetry.span,
         );
@@ -2522,7 +2374,6 @@ describe('Session', () => {
           );
 
       it('runs a cron fire as a Cron round and records its prompt once sent', async () => {
-        const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
         fireCron('nightly report');
         const sends = automaticRounds((index) =>
           index === 1 ? [text('cron result'), finished()] : [finished()],
@@ -2547,18 +2398,6 @@ describe('Session', () => {
         );
         await vi.waitFor(() => expect(agentText()).toContain('cron result'));
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        // The kernel getter's ACP reads must pass 'acp', so a wrong label
-        // at any of the three ACP kernel sites is caught.
-        const kernelCalls = (
-          mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
-        ).mock.calls;
-        expect(kernelCalls.length).toBeGreaterThan(0);
-        expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
-        // Both the primary prompt and the cron turn must log the acp entry
-        // marker; deleting the cron-tick site drops this from 2 to 1.
-        expect(entrySpy).toHaveBeenCalledTimes(2);
-        expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-        entrySpy.mockRestore();
       });
 
       it('records a cron prompt before the response its round records', async () => {
@@ -2793,7 +2632,6 @@ describe('Session', () => {
       });
 
       it('runs a background notification as a Notification round and shows its response once', async () => {
-        const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
         const sends = automaticRounds(() => [
           text('agent '),
           text('done'),
@@ -2842,18 +2680,6 @@ describe('Session', () => {
         ).toEqual(['agent done', '']);
         // Not streamed piece by piece as a prompt's response is.
         expect(agentText()).not.toContain('agent ');
-        // The kernel getter's ACP reads must pass 'acp', so a wrong label
-        // at any of the three ACP kernel sites is caught.
-        const kernelCalls = (
-          mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
-        ).mock.calls;
-        expect(kernelCalls.length).toBeGreaterThan(0);
-        expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
-        // Only the notification turn runs here (no primary prompt), so the
-        // entry marker fires exactly once — at the notification site.
-        expect(entrySpy).toHaveBeenCalledTimes(1);
-        expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-        entrySpy.mockRestore();
       });
 
       it('ends a notification turn that loop protection stopped as partial', async () => {
@@ -2914,9 +2740,7 @@ describe('Session', () => {
           .mockImplementation(async (method: string) =>
             method === 'qwen/control/live/capture-screen-context'
               ? liveCapture()
-              : method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD
-                ? { claimed: true, hasQueuedPrompt: false }
-                : { messages: [], hasQueuedPrompt: false },
+              : { messages: [] },
           );
         await session.enableLiveScreenContext();
         const permissionManager = {

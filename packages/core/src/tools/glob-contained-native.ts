@@ -254,15 +254,28 @@ function buildContainedWalkPlan(
   }
 
   // Without containmentRoot, `glob-search.ts` passes `requestedSearchDir`
-  // directly to `globStream(..., { follow: false })`, which does not traverse
-  // a search root that is itself a symlink. Fall back to JS to keep parity.
+  // directly to `globStream(..., { follow: false })` and keeps its lexical
+  // spelling for ignore filtering. A symlink anywhere in the search root's
+  // ancestry would make the canonical native walk resolve outside the lexical
+  // project root and skip that filtering, so fall back to JS.
   if (canonicalRoot === undefined) {
-    try {
-      if (fs.lstatSync(requestedSearchDir).isSymbolicLink()) {
-        return null;
+    const resolvedSearchDir = path.resolve(requestedSearchDir);
+    const { root } = path.parse(resolvedSearchDir);
+    let ancestor = root;
+    for (const segment of path
+      .relative(root, resolvedSearchDir)
+      .split(path.sep)) {
+      if (!segment) {
+        continue;
       }
-    } catch {
-      return { shortCircuitEmpty: true, reason: 'missing_search_dir' };
+      ancestor = path.join(ancestor, segment);
+      try {
+        if (fs.lstatSync(ancestor).isSymbolicLink()) {
+          return null;
+        }
+      } catch {
+        return { shortCircuitEmpty: true, reason: 'missing_search_dir' };
+      }
     }
   }
 

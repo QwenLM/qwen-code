@@ -34,6 +34,32 @@ export const FONT_SCALE_MESSAGES_EN: Record<string, MessageEntry> = {
   'fontScale.quick.cycle': (v) =>
     `Font size: ${v?.['label'] ?? ''} (${v?.['percent'] ?? '100%'}). Click to switch to ${v?.['next'] ?? ''}`,
 };
+export const FONT_SCALE_MESSAGES_JA: Record<string, MessageEntry> = {
+  'settings.label.ui.fontSize': 'フォントサイズ',
+  'settings.description.ui.fontSize':
+    'ページ全体をズームせずに、メッセージ、入力欄、サイドバー、ターミナルの文字サイズを調整します。',
+  'fontScale.groupLabel': 'フォントサイズのオプション',
+  'fontScale.option.system': 'システム',
+  'fontScale.option.system.detail': 'ブラウザーに従う',
+  'fontScale.option.standard': '標準',
+  'fontScale.option.large': '大',
+  'fontScale.option.xlarge': '特大',
+  'fontScale.option.xxlarge': '最大',
+  'fontScale.embeddedSystemHint':
+    '埋め込みビューはホストページのフォントサイズを読み取りません。システムは 100% のままです。',
+  'fontScale.preview.label': 'ライブプレビュー',
+  'fontScale.preview.heading': '読みやすい会話見出し',
+  'fontScale.preview.body':
+    '本文と行間は連動して調整されるため、長い返信も見やすく読みやすいまま保たれます。',
+  'fontScale.preview.meta': 'たった今更新 · セカンダリキャプション',
+  'fontScale.quick.label': '文字サイズ',
+  'fontScale.quick.decrease': 'フォントサイズを小さくする',
+  'fontScale.quick.increase': '文字サイズを大きくする',
+  'fontScale.quick.current': (v) =>
+    `現在のフォントサイズ: ${v?.['label'] ?? ''} (${v?.['percent'] ?? '100%'})`,
+  'fontScale.quick.cycle': (v) =>
+    `フォントサイズ: ${v?.['label'] ?? ''} (${v?.['percent'] ?? '100%'}）。クリックして切り替え: ${v?.['next'] ?? ''}`,
+};
 
 export const FONT_SCALE_MESSAGES_ZH: Record<string, MessageEntry> = {
   'settings.label.ui.fontSize': '字号大小',

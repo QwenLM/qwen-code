@@ -99,16 +99,11 @@ function normalizePrWatchDiagnosticEntry(
   const rec = raw as Record<string, unknown>;
   const key = typeof rec['key'] === 'string' ? rec['key'].trim() : '';
   if (!key) return null;
-  const stateRaw = rec['state'];
-  const checksRaw = rec['checks'];
   let evalOut: DaemonPrWatchDiagnosticEntry['eval'];
   const evalRaw = rec['eval'];
   if (evalRaw && typeof evalRaw === 'object' && !Array.isArray(evalRaw)) {
     const e = evalRaw as Record<string, unknown>;
-    const awaiting =
-      e['awaitingBaseline'] === 'all' || e['awaitingBaseline'] === 'checks'
-        ? e['awaitingBaseline']
-        : undefined;
+    const awaiting = e['awaitingBaseline'] === 'checks' ? 'checks' : undefined;
     const checksPending =
       typeof e['checksPending'] === 'boolean' ? e['checksPending'] : undefined;
     const since =
@@ -116,19 +111,15 @@ function normalizePrWatchDiagnosticEntry(
       typeof e['checksAwaitedSince'] === 'string'
         ? (e['checksAwaitedSince'] as string | null)
         : undefined;
-    const conflicting =
-      typeof e['conflicting'] === 'boolean' ? e['conflicting'] : undefined;
     if (
       awaiting !== undefined ||
       checksPending !== undefined ||
-      since !== undefined ||
-      conflicting !== undefined
+      since !== undefined
     ) {
       evalOut = {
         ...(awaiting !== undefined ? { awaitingBaseline: awaiting } : {}),
         ...(checksPending !== undefined ? { checksPending } : {}),
         ...(since !== undefined ? { checksAwaitedSince: since } : {}),
-        ...(conflicting !== undefined ? { conflicting } : {}),
       };
     }
   }
@@ -139,15 +130,6 @@ function normalizePrWatchDiagnosticEntry(
       : {}),
     ...(typeof rec['detailObservedAt'] === 'string'
       ? { detailObservedAt: rec['detailObservedAt'] }
-      : {}),
-    ...(stateRaw === 'open' || stateRaw === 'merged' || stateRaw === 'closed'
-      ? { state: stateRaw }
-      : {}),
-    ...(checksRaw === 'passing' ||
-    checksRaw === 'failing' ||
-    checksRaw === 'pending' ||
-    checksRaw === 'none'
-      ? { checks: checksRaw }
       : {}),
     ...(evalOut ? { eval: evalOut } : {}),
     ended: rec['ended'] === true,
@@ -205,6 +187,7 @@ export interface CreateDaemonWorkspaceActionsArgs {
   onSettingSaved?: (client: DaemonClient, key: string) => void;
   baseUrl: string;
   token?: string;
+  restFetch?: typeof globalThis.fetch;
 }
 
 export function createDaemonWorkspaceActions({
@@ -213,12 +196,17 @@ export function createDaemonWorkspaceActions({
   onSettingSaved,
   baseUrl,
   token,
+  restFetch,
 }: CreateDaemonWorkspaceActionsArgs): DaemonWorkspaceActions {
   // Login cleanup must outlive disposal of the workspace transport.
   const subscriptionRequest = async <T>(
     run: (client: DaemonClient) => Promise<T>,
   ): Promise<T> => {
-    const client = new DaemonClient({ baseUrl, token });
+    const client = new DaemonClient({
+      baseUrl,
+      token,
+      ...(restFetch ? { fetch: restFetch } : {}),
+    });
     try {
       return await run(client);
     } finally {
@@ -818,6 +806,14 @@ export function createDaemonWorkspaceActions({
       return pending;
     },
 
+    async loadUsageDashboardProgress(opts) {
+      const client = requireClient(
+        getClient,
+        'Load usage dashboard progress failed',
+      );
+      return client.usageDashboardProgress(opts);
+    },
+
     async loadSkillsStatus() {
       const client = requireClient(getClient, 'Load skills failed');
       return withActionTimeout(
@@ -1323,6 +1319,7 @@ export function createDaemonWorkspaceActions({
       return {
         links,
         partial: partial || !journal,
+        bindingsPartial: partial === true,
         journal,
       };
     },
@@ -1924,6 +1921,21 @@ export function createDaemonWorkspaceActions({
         320_000,
       );
       return result as DaemonWorkspaceDirectoryPickerResult;
+    },
+
+    async testCodexConnection(workspaceId) {
+      requireClient(getClient, 'Codex unavailable');
+      const url = createDaemonRequestUrl(
+        baseUrl,
+        `/workspaces/${encodeURIComponent(workspaceId)}/codex/diagnostics`,
+      );
+      const response = await requestRest(url, {
+        method: 'POST',
+        headers: createDaemonHeaders(token),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (!response.ok) throw new Error('Codex unavailable');
+      return response.json();
     },
 
     async listWorkspaceDirectories(workspaceSelector) {
