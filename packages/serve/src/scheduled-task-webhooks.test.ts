@@ -44,6 +44,15 @@ function fakeReq(
     get: ((name: string) => lower.get(name.toLowerCase())) as Request['get'],
   };
 }
+const redactRaw = (input: string) =>
+  redactAndTruncatePayloadPreview(undefined, input);
+const redactNote = (note: string) =>
+  redactAndTruncatePayloadPreview({ note }, '');
+const expectRedactedPair = (input: string, secret: string) => {
+  const preview = redactRaw(input);
+  expect(preview).not.toContain(secret);
+  expect(preview).toContain('[REDACTED]');
+};
 describe('scheduled-task-webhooks core utilities', () => {
   let tmpRoot: string;
   let workspaceCwd: string;
@@ -269,6 +278,27 @@ describe('scheduled-task-webhooks core utilities', () => {
       { event: 'ignored' },
     );
     expect(eventType).toBe('workflow_run');
+    const secretEventType = extractWebhookEventType(fakeReq({}), {
+      event: 'Authorization: Bearer ghp_event-secret',
+    });
+    expect(secretEventType).not.toContain('ghp_event-secret');
+    expect(secretEventType).toContain('[REDACTED]');
+    const headerEventType = extractWebhookEventType(
+      fakeReq({ 'X-GitHub-Event': 'Bearer ghp_head-secret' }),
+      {},
+    );
+    expect(headerEventType).not.toContain('ghp_head-secret');
+    expect(headerEventType).toContain('[REDACTED]');
+    const filteredRecord = createWebhookDeliveryRecord({
+      eventType: 'token: ghp_rec-secret',
+      matched: false,
+      reason: 'Authorization: Basic Z2hwX3JlYXNvbg==',
+      status: 'filtered',
+      payloadPreview: '{}',
+    });
+    expect(JSON.stringify(filteredRecord)).not.toMatch(
+      /ghp_rec-secret|Z2hwX3JlYXNvbg==/,
+    );
     const preview = redactAndTruncatePayloadPreview(
       {
         action: 'opened',
@@ -305,8 +335,7 @@ describe('scheduled-task-webhooks core utilities', () => {
     expect(urlPreview).toContain('https://[REDACTED]@github.com/org/repo.git');
     expect(urlPreview).toContain('redis://:[REDACTED]@cache:6379/0');
     expect(urlPreview).toContain('https://example.com:8443/hook');
-    const emptyUserRawPreview = redactAndTruncatePayloadPreview(
-      undefined,
+    const emptyUserRawPreview = redactRaw(
       'https://:f11-raw-secret@host.example/x',
     );
     expect(emptyUserRawPreview).not.toContain('f11-raw-secret');
@@ -325,10 +354,7 @@ describe('scheduled-task-webhooks core utilities', () => {
         'f9-multiline-secret-tab',
       ],
     ] as const) {
-      const multilinePreview = redactAndTruncatePayloadPreview(
-        undefined,
-        input,
-      );
+      const multilinePreview = redactRaw(input);
       expect(multilinePreview).not.toContain(secret);
       expect(multilinePreview).not.toContain('f9-tab');
       expect(multilinePreview).toContain('[REDACTED]');
@@ -338,12 +364,9 @@ describe('scheduled-task-webhooks core utilities', () => {
       ['{"password": """f10-triple-secret-dq}', 'f10-triple-secret-dq'],
       ["{'password': '''f10-triple-secret-sq}", 'f10-triple-secret-sq'],
     ] as const) {
-      const triplePreview = redactAndTruncatePayloadPreview(undefined, input);
-      expect(triplePreview).not.toContain(secret);
-      expect(triplePreview).toContain('[REDACTED]');
+      expectRedactedPair(input, secret);
     }
-    const rawPreview = redactAndTruncatePayloadPreview(
-      undefined,
+    const rawPreview = redactRaw(
       'privateKey=raw-private password=raw-password',
     );
     expect(rawPreview).not.toMatch(/raw-private|raw-password/);
@@ -353,17 +376,11 @@ describe('scheduled-task-webhooks core utilities', () => {
       '{"password":"p5-secret',
       '{"nested":{"password":"p4-secret"},"ok":"visible"}',
     ]) {
-      const malformedPreview = redactAndTruncatePayloadPreview(
-        undefined,
-        malformed,
-      );
+      const malformedPreview = redactRaw(malformed);
       expect(malformedPreview).not.toMatch(/p[145]-secret/);
       expect(malformedPreview).toContain('[REDACTED]');
     }
-    const leafPreview = redactAndTruncatePayloadPreview(
-      { note: '{"password":"leaf-secret"}' },
-      '',
-    );
+    const leafPreview = redactNote('{"password":"leaf-secret"}');
     expect(leafPreview).toMatch(/^(?!.*leaf-secret).*\[REDACTED\]/);
     for (const quoteWrapped of [
       "password='p11-secret'",
@@ -376,17 +393,11 @@ describe('scheduled-task-webhooks core utilities', () => {
       `password='it\\'s secret-p18'`,
       'token: "with \\"escaped\\" p19-secret"',
     ]) {
-      const wrappedPreview = redactAndTruncatePayloadPreview(
-        undefined,
-        quoteWrapped,
-      );
+      const wrappedPreview = redactRaw(quoteWrapped);
       expect(wrappedPreview).not.toMatch(/p1[1-9]-secret/);
       expect(wrappedPreview).toContain('[REDACTED]');
     }
-    const wrappedLeaf = redactAndTruncatePayloadPreview(
-      { note: "password='leaf-p20-secret'" },
-      '',
-    );
+    const wrappedLeaf = redactNote("password='leaf-p20-secret'");
     expect(wrappedLeaf).toMatch(/^(?!.*leaf-p20-secret).*\[REDACTED\]/);
     for (const [input, secret] of [
       ['credential: "cred-secret"', 'cred-secret'],
@@ -399,14 +410,9 @@ describe('scheduled-task-webhooks core utilities', () => {
       ['{"credential": cred-plain}', 'cred-plain'],
       ["{'signature': sig-plain}", 'sig-plain'],
     ] as const) {
-      const f5Preview = redactAndTruncatePayloadPreview(undefined, input);
-      expect(f5Preview).not.toContain(secret);
-      expect(f5Preview).toContain('[REDACTED]');
+      expectRedactedPair(input, secret);
     }
-    const f5Leaf = redactAndTruncatePayloadPreview(
-      { note: '{"password": leaf-unquoted-secret}' },
-      '',
-    );
+    const f5Leaf = redactNote('{"password": leaf-unquoted-secret}');
     expect(f5Leaf).toMatch(/^(?!.*leaf-unquoted-secret).*\[REDACTED\]/);
     for (const [input, secret] of [
       ['{"password": http-semi;tail-secret}', 'tail-secret'],
@@ -427,20 +433,12 @@ describe('scheduled-task-webhooks core utilities', () => {
       ['cookie=session-cookie3-secret', 'session-cookie3-secret'],
       ['signature=sig3-secret', 'sig3-secret'],
     ] as const) {
-      const f6Preview = redactAndTruncatePayloadPreview(undefined, input);
-      expect(f6Preview).not.toContain(secret);
-      expect(f6Preview).toContain('[REDACTED]');
+      expectRedactedPair(input, secret);
     }
-    const f6Leaf = redactAndTruncatePayloadPreview(
-      { note: '{"password": leaf-semi-secret;tail}' },
-      '',
-    );
+    const f6Leaf = redactNote('{"password": leaf-semi-secret;tail}');
     expect(f6Leaf).not.toMatch(/leaf-semi-secret|;tail/);
     expect(f6Leaf).toContain('[REDACTED]');
-    const quotedPasswordPreview = redactAndTruncatePayloadPreview(
-      undefined,
-      '{"password": "visible-value"}',
-    );
+    const quotedPasswordPreview = redactRaw('{"password": "visible-value"}');
     expect(quotedPasswordPreview).toMatch(/^(?!.*visible-value).*\[REDACTED\]/);
     for (const benign of [
       'password manager: "keepass"',
@@ -455,27 +453,16 @@ describe('scheduled-task-webhooks core utilities', () => {
       'max_tokens=5',
       '{"action":"opened","ok":true}',
     ]) {
-      expect(redactAndTruncatePayloadPreview(undefined, benign)).toBe(benign);
+      expect(redactRaw(benign)).toBe(benign);
     }
-    expect(
-      redactAndTruncatePayloadPreview({ note: 'hello world' }, ''),
-    ).toContain('hello world');
-    expect(redactAndTruncatePayloadPreview(undefined, 'hello world')).toBe(
-      'hello world',
+    expect(redactNote('hello world')).toContain('hello world');
+    expect(redactRaw('hello world')).toBe('hello world');
+    expect(redactRaw('my_password_hint=visible')).toBe(
+      'my_password_hint=visible',
     );
-    expect(
-      redactAndTruncatePayloadPreview(undefined, 'my_password_hint=visible'),
-    ).toBe('my_password_hint=visible');
-    expect(
-      redactAndTruncatePayloadPreview(undefined, 'secretary: visible'),
-    ).toBe('secretary: visible');
-    expect(
-      redactAndTruncatePayloadPreview(undefined, '{"action":"opened",'),
-    ).toBe('{"action":"opened",');
-    const longPreview = redactAndTruncatePayloadPreview(
-      { text: 'x'.repeat(2000) },
-      '',
-    );
+    expect(redactRaw('secretary: visible')).toBe('secretary: visible');
+    expect(redactRaw('{"action":"opened",')).toBe('{"action":"opened",');
+    const longPreview = redactNote('x'.repeat(2000));
     expect(longPreview.length).toBeLessThanOrEqual(
       WEBHOOK_MAX_PAYLOAD_PREVIEW_CHARS,
     );

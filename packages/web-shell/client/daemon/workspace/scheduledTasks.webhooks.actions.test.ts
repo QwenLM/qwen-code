@@ -17,6 +17,23 @@ function makeActions(
     token,
   });
 }
+const webhookBody = (
+  secret: string,
+  secretPreview: string,
+  secretUpdatedAt: number,
+) => ({
+  webhook: {
+    taskId: 't1',
+    enabled: true,
+    authMode: 'bearer',
+    secret,
+    secretPreview,
+    triggerPath: '/workspaces/ws-2/scheduled-tasks/t1/webhook/trigger',
+    secretUpdatedAt,
+    createdAt: 1000,
+    updatedAt: secretUpdatedAt,
+  },
+});
 describe('scheduled-task webhook workspace actions', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   beforeEach(() => {
@@ -35,34 +52,10 @@ describe('scheduled-task webhook workspace actions', () => {
         ),
       )
       .mockResolvedValueOnce(
-        Response.json({
-          webhook: {
-            taskId: 't1',
-            enabled: true,
-            authMode: 'bearer',
-            secret: 'qwh_once',
-            secretPreview: 'qwh_once…',
-            triggerPath: '/workspaces/ws-2/scheduled-tasks/t1/webhook/trigger',
-            secretUpdatedAt: 1000,
-            createdAt: 1000,
-            updatedAt: 1000,
-          },
-        }),
+        Response.json(webhookBody('qwh_once', 'qwh_once…', 1000)),
       )
       .mockResolvedValueOnce(
-        Response.json({
-          webhook: {
-            taskId: 't1',
-            enabled: true,
-            authMode: 'bearer',
-            secret: 'qwh_rotated',
-            secretPreview: 'qwh_rota…ated',
-            triggerPath: '/workspaces/ws-2/scheduled-tasks/t1/webhook/trigger',
-            secretUpdatedAt: 2000,
-            createdAt: 1000,
-            updatedAt: 2000,
-          },
-        }),
+        Response.json(webhookBody('qwh_rotated', 'qwh_rota…ated', 2000)),
       )
       .mockResolvedValueOnce(
         Response.json({

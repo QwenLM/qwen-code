@@ -5,7 +5,7 @@
  */
 import { createHash, createHmac } from 'node:crypto';
 import express from 'express';
-import type { Request } from 'express';
+import type { Express, Request } from 'express';
 import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -45,56 +45,43 @@ import {
   getScheduledTaskWebhooksFilePath,
   listScheduledTaskWebhookDeliveryRecords,
   upsertScheduledTaskWebhookRecord,
+  withScheduledTaskWebhookTaskLock,
 } from '../scheduled-task-webhooks.js';
 import { createRateLimiter } from '../rate-limit.js';
 const AUTH = { Authorization: 'Bearer daemon-operator-token' };
-function postTask(app: express.Express, body: Record<string, unknown>) {
+function postTask(app: Express, body: Record<string, unknown>) {
   return request(app)
     .post('/scheduled-tasks')
     .set(AUTH)
     .send({ cron: '0 9 * * *', recurring: true, ...body })
-    .then((res) => res);
+    .then((res) => {
+      expect(res.status).toBe(201);
+      return res;
+    });
 }
-const delWebhook = (app: express.Express, id: string) =>
-  request(app)
-    .delete(`/scheduled-tasks/${id}/webhook`)
-    .set(AUTH)
-    .then((res) => res);
-const getDel = (app: express.Express, id: string) =>
-  request(app)
-    .get(`/scheduled-tasks/${id}/webhook/deliveries`)
-    .set(AUTH)
-    .then((r) => r);
-const rotWh = (app: express.Express, id: string) =>
-  request(app)
-    .post(`/scheduled-tasks/${id}/webhook/rotate-secret`)
-    .set(AUTH)
-    .then((r) => r);
-const patchT = (app: express.Express, id: string, body: string | object) =>
+const getDel = (app: Express, id: string) =>
+  request(app).get(`/scheduled-tasks/${id}/webhook/deliveries`).set(AUTH);
+const rotWh = (app: Express, id: string) =>
+  request(app).post(`/scheduled-tasks/${id}/webhook/rotate-secret`).set(AUTH);
+const patchT = (app: Express, id: string, body: string | object) =>
   request(app)
     .patch(`/scheduled-tasks/${id}`)
     .set(AUTH)
     .send(body)
     .then((r) => r);
-const delT = (app: express.Express, id: string) =>
-  request(app)
-    .delete(`/scheduled-tasks/${id}`)
-    .set(AUTH)
-    .then((r) => r);
-const getWebhook = (app: express.Express, id: string) =>
-  request(app)
-    .get(`/scheduled-tasks/${id}/webhook`)
-    .set(AUTH)
-    .then((r) => r);
+const delT = (app: Express, id: string) =>
+  request(app).delete(`/scheduled-tasks/${id}`).set(AUTH);
+const getWebhook = (app: Express, id: string) =>
+  request(app).get(`/scheduled-tasks/${id}/webhook`).set(AUTH);
 const putWebhook = (
-  app: express.Express,
+  app: Express,
   id: string,
   body: string | object = { enabled: true, authMode: 'bearer' },
-) =>
+) => request(app).put(`/scheduled-tasks/${id}/webhook`).set(AUTH).send(body);
+const delWebhook = (app: Express, id: string) =>
   request(app)
-    .put(`/scheduled-tasks/${id}/webhook`)
+    .delete(`/scheduled-tasks/${id}/webhook`)
     .set(AUTH)
-    .send(body)
     .then((r) => r);
 const pushDeliveryRow = () =>
   createWebhookDeliveryRecord({
@@ -109,7 +96,7 @@ function safeBody(req: Request): Record<string, unknown> {
     : {};
 }
 function triggerBearer(
-  app: express.Express,
+  app: Express,
   taskId: string,
   secret: string,
   body: string | object = { event: 'push' },
@@ -330,7 +317,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       name: 'PR Patrol',
       prompt: 'Check PR queue.',
     });
-    expect(createdTask.status).toBe(201);
     const taskId = createdTask.body.id as string;
     const missing = await request(app)
       .get(`/scheduled-tasks/${taskId}/webhook`)
@@ -406,7 +392,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       prompt: 'Inspect the incoming webhook event.',
       sessionMode: 'persistent',
     });
-    expect(persistentTask.status).toBe(201);
     const persistentId = persistentTask.body.id as string;
     const boundSessionId = persistentTask.body.sessionId as string;
     const whPut = await putWebhook(app, persistentId, {
@@ -497,7 +482,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       prompt: 'Run per-run check.',
       sessionMode: 'per_run',
     });
-    expect(perRunTask.status).toBe(201);
     const perRunId = perRunTask.body.id as string;
     const perRunWh = await putWebhook(app, perRunId);
     const perRunSecret = perRunWh.body.webhook.secret as string;
@@ -614,7 +598,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       prompt: 'Check.',
       sessionMode: 'persistent',
     });
-    expect(task.status).toBe(201);
     const wh = await putWebhook(app, task.body.id);
     primaryBridgeHarness.workspaceOverrides.set(
       task.body.sessionId as string,
@@ -660,7 +643,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       sessionMode: 'per_run',
       gate: 'test -f ready.txt',
     });
-    expect(gatedTask.status).toBe(201);
     const gatedWh = await putWebhook(app, gatedTask.body.id);
     const gatedTrigger = await request(app)
       .post(`/scheduled-tasks/${gatedTask.body.id}/webhook/trigger`)
@@ -684,7 +666,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       prompt: 'Run once.',
       recurring: false,
     });
-    expect(oneShotTask.status).toBe(201);
     const oneShotPut = await putWebhook(app, oneShotTask.body.id);
     expect(oneShotPut.status).toBe(409);
     expect(oneShotPut.body.code).toBe('webhook_requires_recurring');
@@ -819,8 +800,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       prompt: 'Check B.',
       sessionMode: 'persistent',
     });
-    expect(taskA.status).toBe(201);
-    expect(taskB.status).toBe(201);
     const putA = await putWebhook(app, taskA.body.id);
     expect(putA.status).toBe(200);
     const webhookPath = Storage.runWithResolvedRuntimeBaseDir(
@@ -848,7 +827,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       name: 'Unbound webhook task',
       prompt: 'Run later.',
     });
-    expect(created.status).toBe(201);
     expect(created.body.sessionId ?? null).toBeNull();
     const put = await putWebhook(app, created.body.id);
     expect(put.status).toBe(409);
@@ -881,7 +859,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     const { app } = buildApp();
     const taskA = await createWebhookTask(app);
     const taskB = await postTask(app, { name: 'B', prompt: 'B.' });
-    expect(taskB.status).toBe(201);
     const triggered = await triggerBearer(app, taskA.id, taskA.secret);
     expect(triggered.status).toBe(202);
     const { deliveriesPath } = webhookPaths();
@@ -909,7 +886,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       prompt: 'Run webhook task.',
       sessionMode: 'persistent',
     });
-    expect(task.status).toBe(201);
     const taskId = task.body.id as string;
     const taskSessionId = task.body.sessionId as string;
     const ownerQuery = `?expectedSessionId=${encodeURIComponent(taskSessionId)}`;
@@ -1113,7 +1089,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
         prompt: 'Run race task.',
         sessionMode: 'persistent',
       });
-      expect(created.status).toBe(201);
       const id = created.body.id as string;
       const [patchRes, putRes] = await Promise.all([
         request(app)
@@ -1320,7 +1295,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
         prompt: 'Delete race prompt.',
         sessionMode: 'persistent',
       });
-      expect(created.status).toBe(201);
       const id = created.body.id as string;
       const [deleteRes, putRes] = await Promise.all([
         request(app).delete(`/scheduled-tasks/${id}`).set(AUTH),
@@ -1340,7 +1314,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
     }
   });
   async function createWebhookTask(
-    app: express.Express,
+    app: Express,
     taskOverrides: Record<string, unknown> = {},
     webhookOverrides: Record<string, unknown> = {},
   ) {
@@ -1350,7 +1324,6 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
       sessionMode: 'persistent',
       ...taskOverrides,
     });
-    expect(created.status).toBe(201);
     const id = created.body.id as string;
     const put = await request(app)
       .put(`/scheduled-tasks/${id}/webhook`)
@@ -1371,7 +1344,7 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
         getScheduledTaskWebhookDeliveriesFilePath(primaryWorkspace),
     }));
   async function createWebhookTaskWithDelivery(
-    app: express.Express,
+    app: Express,
     overrides: Record<string, unknown> = {},
   ) {
     const task = await createWebhookTask(app, overrides);
@@ -1735,6 +1708,22 @@ describe('scheduled-tasks webhook management and trigger routes', () => {
   it('maps transition lock I/O errors to structured 500 on task PATCH and DELETE', async () => {
     const { app } = buildApp();
     const task = (await postTask(app, { prompt: 'Lock io' })).body;
+    const blocker = makeBlocker();
+    const holding = withScheduledTaskWebhookTaskLock(
+      primaryWorkspace,
+      task.id,
+      blocker.fn,
+    );
+    await blocker.startedP;
+    const waiting = delWebhook(app, task.id);
+    const raced = await Promise.race([
+      waiting.then(() => 'settled'),
+      new Promise((r) => setTimeout(() => r('pending'), 30)),
+    ]);
+    expect(raced).toBe('pending');
+    blocker.release();
+    await holding;
+    expect((await waiting).body.deleted).toBe(false);
     const key = `${path.resolve(primaryWorkspace)}\0${task.id}`;
     const hash = createHash('sha256').update(key).digest('hex').slice(0, 32);
     const lockPath = path.join(

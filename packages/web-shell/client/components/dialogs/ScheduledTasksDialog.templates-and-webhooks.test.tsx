@@ -82,6 +82,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => mockWorkspaceState,
   useWorkspaceActions: () => mockActions,
 }));
+const dm = listScheduledTaskWebhookDeliveries;
 const SAMPLE_TASK: DaemonScheduledTask = {
   id: 'task-1',
   name: 'Daily PR patrol',
@@ -136,13 +137,11 @@ async function openWebhookDialog() {
   await screen.findByText('Daily PR patrol');
   fireEvent.click(screen.getByRole('button', { name: /^webhook$/i }));
 }
-function defer<T = unknown>() {
+const defer = <T = unknown,>() => {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
+  const promise = new Promise<T>((r) => (resolve = r));
   return { promise, resolve };
-}
+};
 const deliveryRow = (id: string, eventType: string) => ({
   id,
   receivedAt: 1,
@@ -152,11 +151,10 @@ const deliveryRow = (id: string, eventType: string) => ({
 });
 const clickTab = (name: RegExp) =>
   fireEvent.click(screen.getByRole('tab', { name }));
-const settleList = async (d: ReturnType<typeof defer>, eventType: string) => {
-  await act(async () => {
+const settleList = (d: ReturnType<typeof defer>, eventType: string) =>
+  act(async () => {
     d.resolve({ deliveries: [deliveryRow('r', eventType)], total: 1 });
   });
-};
 describe('ScheduledTasksDialog templates and webhooks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -518,9 +516,7 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     await openWebhookDialog();
     await screen.findByRole('button', { name: /save webhook/i });
     const [d1, d2] = [defer(), defer()];
-    listScheduledTaskWebhookDeliveries
-      .mockReturnValueOnce(d1.promise)
-      .mockReturnValueOnce(d2.promise);
+    dm.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
     clickTab(/deliveries/i);
     clickTab(/^configuration$/i);
     clickTab(/deliveries/i);
@@ -531,29 +527,36 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
   });
   it('ignores stale initial-effect deliveries that resolve after a newer tab load', async () => {
     const [d0, d1] = [defer(), defer()];
-    listScheduledTaskWebhookDeliveries
-      .mockReturnValueOnce(d0.promise)
-      .mockReturnValueOnce(d1.promise);
+    dm.mockReturnValueOnce(d0.promise).mockReturnValueOnce(d1.promise);
     await openWebhookDialog();
-    await waitFor(() =>
-      expect(listScheduledTaskWebhookDeliveries).toHaveBeenCalledTimes(1),
-    );
+    await waitFor(() => expect(dm).toHaveBeenCalledTimes(1));
     clickTab(/deliveries/i);
-    await waitFor(() =>
-      expect(listScheduledTaskWebhookDeliveries).toHaveBeenCalledTimes(2),
-    );
+    await waitFor(() => expect(dm).toHaveBeenCalledTimes(2));
     await settleList(d1, 'fresh-after-tab');
     await settleList(d0, 'stale-initial-effect');
     await screen.findByText('fresh-after-tab');
     expect(screen.queryByText('stale-initial-effect')).toBeNull();
   });
+  it('ignores stale initial-effect delivery errors that settle after a newer tab load', async () => {
+    let reject0!: (err: unknown) => void;
+    const d0 = new Promise<never>((_, reject) => (reject0 = reject));
+    d0.catch(() => undefined);
+    const d1 = defer();
+    dm.mockReturnValueOnce(d0).mockReturnValueOnce(d1.promise);
+    await openWebhookDialog();
+    await waitFor(() => expect(dm).toHaveBeenCalledTimes(1));
+    clickTab(/deliveries/i);
+    await waitFor(() => expect(dm).toHaveBeenCalledTimes(2));
+    await settleList(d1, 'fresh-after-tab');
+    await act(async () => reject0(new Error('stale-err')));
+    await screen.findByText('fresh-after-tab');
+    expect(screen.queryByText('stale-err')).toBeNull();
+  });
   it('keeps loading state owned by the newest delivery load until it resolves', async () => {
     await openWebhookDialog();
     await screen.findByRole('button', { name: /save webhook/i });
     const [d1, d2] = [defer(), defer()];
-    listScheduledTaskWebhookDeliveries
-      .mockReturnValueOnce(d1.promise)
-      .mockReturnValueOnce(d2.promise);
+    dm.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
     clickTab(/deliveries/i);
     clickTab(/^configuration$/i);
     clickTab(/deliveries/i);
@@ -574,12 +577,11 @@ describe('ScheduledTasksDialog templates and webhooks', () => {
     await openWebhookDialog();
     const retry = await screen.findByRole('button', { name: /retry/i });
     const d1 = defer();
-    listScheduledTaskWebhookDeliveries.mockReturnValueOnce(d1.promise);
+    dm.mockReturnValueOnce(d1.promise);
     clickTab(/deliveries/i);
-    const listM = listScheduledTaskWebhookDeliveries;
-    await waitFor(() => expect(listM).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(dm).toHaveBeenCalledTimes(2));
     fireEvent.click(retry);
-    await waitFor(() => expect(listM).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(dm).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     await settleList(d1, 'pre-reset-stale-row');
     expect(screen.getByRole('tab', { name: /deliveries/i }).textContent).toBe(

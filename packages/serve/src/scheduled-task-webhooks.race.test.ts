@@ -25,6 +25,7 @@ import {
   deleteScheduledTaskWebhookRecord,
   getScheduledTaskWebhookDeliveriesFilePath,
   getScheduledTaskWebhooksFilePath,
+  listScheduledTaskWebhookDeliveryRecords,
   loadScheduledTaskWebhooks,
   reconcileScheduledTaskWebhooks,
   rotateScheduledTaskWebhookRecordSecret,
@@ -84,6 +85,11 @@ function task(over: Partial<DurableCronTask>): DurableCronTask {
     ...over,
   };
 }
+const lockDirOf = (ws: string) =>
+  path.join(
+    path.dirname(path.dirname(getCronFilePath(ws))),
+    'webhook-task-locks',
+  );
 describe('scheduled task webhook cleanup races', () => {
   let scratch: string;
   let workspace: string;
@@ -194,7 +200,10 @@ describe('scheduled task webhook cleanup races', () => {
     };
     await expect(
       deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-1'),
-    ).rejects.toThrow('EPERM injected');
+    ).rejects.toMatchObject({
+      code: 'webhook_store_unreadable',
+      message: expect.stringContaining('EPERM injected'),
+    });
     renameHook.intercept = null;
     expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
@@ -345,36 +354,55 @@ describe('scheduled task webhook cleanup races', () => {
     }
     expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+    await fsp.writeFile(`${deliveriesPath}.initialized`, '');
+    await fsp.rename(deliveriesPath, `${deliveriesPath}.bak`);
+    await expectUnreadable(
+      deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a', {
+        throwOnIndeterminateMissing: true,
+      }),
+    );
+    await expectUnreadable(
+      listScheduledTaskWebhookDeliveryRecords(workspace, 'a', 'sess-a'),
+    );
+    expect(
+      (await loadScheduledTaskWebhooks(workspace)).map((rec) => rec.taskId),
+    ).toEqual(['a', 'b']);
   });
   it('throws structured webhook_store_unreadable for lock write, read, and timeout errors', async () => {
     const lockFile = `${configPath}.lock`;
+    const badCode = 'webhook_store_unreadable';
     const eacces = () => Object.assign(new Error('denied'), { code: 'EACCES' });
+    type WErr = { code?: string; message?: string };
     const errOf = (p: Promise<unknown>) =>
       p.then(
         () => null,
-        (e: { code?: string; message?: string }) => e,
+        (e: WErr) => e,
       );
     readHook.write = (p) => (p === lockFile ? eacces() : null);
     try {
-      expect((await errOf(upsertRecord('w')))?.code).toBe(
-        'webhook_store_unreadable',
-      );
+      expect((await errOf(upsertRecord('w')))?.code).toBe(badCode);
       readHook.write = null;
       await fsp.writeFile(lockFile, `${process.pid}:owner`);
       readHook.intercept = (p) => (p === lockFile ? eacces() : null);
-      expect((await errOf(upsertRecord('r')))?.code).toBe(
-        'webhook_store_unreadable',
-      );
+      expect((await errOf(upsertRecord('r')))?.code).toBe(badCode);
       readHook.intercept = null;
-      const baseNow = Date.now();
-      let tick = 0;
+      let now = Date.now() - 25000;
       const spy = vi
         .spyOn(Date, 'now')
-        .mockImplementation(() => baseNow + tick++ * 25000);
+        .mockImplementation(() => (now += 25000));
       const timeoutErr = await errOf(upsertRecord('t'));
       spy.mockRestore();
-      expect(timeoutErr?.code).toBe('webhook_store_unreadable');
+      expect(timeoutErr?.code).toBe(badCode);
       expect(timeoutErr?.message).toMatch(/Timed out waiting for/);
+      await fsp.writeFile(lockDirOf(workspace), 'block');
+      expect(
+        (
+          await errOf(
+            withScheduledTaskWebhookTaskLock(workspace, 'm', async () => {}),
+          )
+        )?.code,
+      ).toBe(badCode);
+      await fsp.unlink(lockDirOf(workspace));
     } finally {
       readHook.write = null;
       readHook.intercept = null;
@@ -383,10 +411,7 @@ describe('scheduled task webhook cleanup races', () => {
   });
   it('holds a cross-process task transition lock file while the callback runs', async () => {
     const key = `${path.resolve(workspace)}\0task-1`;
-    const lockDir = path.join(
-      path.dirname(path.dirname(getCronFilePath(workspace))),
-      'webhook-task-locks',
-    );
+    const lockDir = lockDirOf(workspace);
     const lockPath = path.join(
       lockDir,
       `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.lock`,

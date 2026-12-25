@@ -223,7 +223,14 @@ interface FileLockLease {
 }
 
 async function acquireFileLock(lockPath: string): Promise<FileLockLease> {
-  await fs.mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  try {
+    await fs.mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
+  } catch (error) {
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to prepare scheduled task webhook store lock directory: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   const token = `${process.pid}:${randomUUID()}`;
   const deadline = Date.now() + FILE_LOCK_TIMEOUT_MS;
   for (;;) {
@@ -635,16 +642,20 @@ async function writePrivateJsonAtomic(
   payload: unknown,
 ): Promise<void> {
   const dir = path.dirname(filePath);
-  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     await fs.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
     await fs.chmod(tmpPath, 0o600).catch(() => {});
     await fs.rename(tmpPath, filePath);
   } catch (error) {
     await fs.unlink(tmpPath).catch(() => {});
-    throw error;
+    if (error instanceof ScheduledTaskWebhookStoreError) throw error;
+    throw new ScheduledTaskWebhookStoreError(
+      'webhook_store_unreadable',
+      `Failed to write ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
@@ -935,7 +946,7 @@ async function markDeliveriesStoreInitialized(
     .catch(() => {});
 }
 
-async function readDeliveriesFileForAppend(
+async function readDeliveriesFileFailClosed(
   workspaceCwd: string,
 ): Promise<Record<string, DaemonScheduledTaskWebhookDelivery[]>> {
   const filePath = getScheduledTaskWebhookDeliveriesFilePath(workspaceCwd);
@@ -1189,7 +1200,9 @@ export async function deleteScheduledTaskWebhookRecord(
       (entry) => !(entry.taskId === taskId && entry.sessionId === sessionId),
     );
     const removed = nextRecords.length !== records.length;
-    const byTask = await readDeliveriesFile(workspaceCwd);
+    const byTask = options.throwOnIndeterminateMissing
+      ? await readDeliveriesFileFailClosed(workspaceCwd)
+      : await readDeliveriesFile(workspaceCwd);
     const previousByTask = Object.fromEntries(
       Object.entries(byTask).map(([key, entries]) => [key, [...entries]]),
     ) as Record<string, DaemonScheduledTaskWebhookDelivery[]>;
@@ -1430,7 +1443,7 @@ export async function appendScheduledTaskWebhookDelivery(
     ) {
       return false;
     }
-    const byTask = await readDeliveriesFileForAppend(workspaceCwd);
+    const byTask = await readDeliveriesFileFailClosed(workspaceCwd);
     const key = webhookDeliveryStorageKey(current);
     const prev = Object.hasOwn(byTask, key) ? byTask[key]! : [];
     byTask[key] = [delivery, ...prev]
@@ -1462,7 +1475,7 @@ export async function listScheduledTaskWebhookDeliveryRecords(
   if (!current) {
     return { deliveries: [], total: 0 };
   }
-  const byTask = await readDeliveriesFile(workspaceCwd);
+  const byTask = await readDeliveriesFileFailClosed(workspaceCwd);
   const key = webhookDeliveryStorageKey(current);
   const all = (Object.hasOwn(byTask, key) ? byTask[key]! : []).toSorted(
     (left, right) => right.receivedAt - left.receivedAt,
@@ -1603,13 +1616,19 @@ export function extractWebhookEventType(
     typeof headerCandidate === 'string' &&
     headerCandidate.trim().length > 0
   ) {
-    return sanitizeInlineText(headerCandidate, WEBHOOK_MAX_EVENT_TYPE_LENGTH);
+    return sanitizeInlineText(
+      redactInlineSecretText(headerCandidate),
+      WEBHOOK_MAX_EVENT_TYPE_LENGTH,
+    );
   }
   if (isRecord(payload)) {
     for (const key of ['event', 'eventType', 'type']) {
       const value = payload[key];
       if (typeof value === 'string' && value.trim().length > 0) {
-        return sanitizeInlineText(value, WEBHOOK_MAX_EVENT_TYPE_LENGTH);
+        return sanitizeInlineText(
+          redactInlineSecretText(value),
+          WEBHOOK_MAX_EVENT_TYPE_LENGTH,
+        );
       }
     }
   }
@@ -1813,10 +1832,19 @@ export function createWebhookDeliveryRecord(input: {
   return {
     id: input.id ?? randomUUID(),
     receivedAt: input.receivedAt ?? Date.now(),
-    eventType: input.eventType,
+    eventType: input.eventType
+      ? sanitizeInlineText(
+          redactInlineSecretText(input.eventType),
+          WEBHOOK_MAX_EVENT_TYPE_LENGTH,
+        )
+      : null,
     matched: input.matched,
     status: input.status,
-    ...(input.reason ? { reason: sanitizeInlineText(input.reason, 200) } : {}),
+    ...(input.reason
+      ? {
+          reason: sanitizeInlineText(redactInlineSecretText(input.reason), 200),
+        }
+      : {}),
     ...(input.runSessionId ? { runSessionId: input.runSessionId } : {}),
     payloadPreview: truncateCodePointSafe(
       input.payloadPreview,
