@@ -68,12 +68,12 @@
 
 ## 风险与缓解
 
-| 风险                                                                        | 缓解措施                                                                                                                                                                                                                                  |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `release-sdk-java.yml` 检出的历史发布 tag 尚无 `scripts/ci-build-cache.mjs` | `build-cli-bundle` 先探测脚本存在性，不存在时回退为 `npm run build && npm run bundle` 及基于 `git ls-files` 的打包列表。                                                                                                                  |
-| `web-shell-managed-host.yml` 命中过期或损坏缓存导致跳过必要构建             | `restore-workspace-dists.mjs` 逐包比对传递依赖 SHA-256 哈希、拒绝危险归档路径、检查非空哨兵文件，遇异常一律 fail-closed 输出 `false`。                                                                                                    |
-| `hosted-harness-mysql` 失败阻塞 `hosted-failover-e2e`                       | `hosted-failover-e2e` 仅依赖 `build-cli-bundle`，不依赖 `hosted-harness-mysql`（已由 `scripts/tests/hosted-process-ci.test.js` 锁定）。                                                                                                   |
-| 触发工作流大小棘轮或 PR CI 预算门禁                                         | `sdk-java.yml` 增长 +6,833 B（177,512 → 184,345），超出棘轮 +4,096 B 裕量，因此本 PR 同步上调它在 `.size-baseline` 中的那一行；`harness-ci.yml`（+969 B）与 `web-shell-managed-host.yml`（+3,534 B）仍在裕量之内，`.ci-budget` 未作修改。 |
+| 风险                                                                        | 缓解措施                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release-sdk-java.yml` 检出的历史发布 tag 尚无 `scripts/ci-build-cache.mjs` | `build-cli-bundle` 先探测脚本存在性，不存在时回退为 `npm run build && npm run bundle` 及基于 `git ls-files` 的打包列表。                                                                                                                           |
+| `web-shell-managed-host.yml` 命中过期或损坏缓存导致跳过必要构建             | `restore-workspace-dists.mjs` 逐包比对传递依赖 SHA-256 哈希、拒绝危险归档路径、检查非空哨兵文件，遇异常一律 fail-closed 输出 `false`。                                                                                                             |
+| `hosted-harness-mysql` 失败阻塞 `hosted-failover-e2e`                       | `hosted-failover-e2e` 仅依赖 `build-cli-bundle`，不依赖 `hosted-harness-mysql`（已由 `scripts/tests/hosted-process-ci.test.js` 锁定）。                                                                                                            |
+| 触发工作流大小棘轮或 PR CI 预算门禁                                         | `sdk-java.yml` 超出其记录基线 6,833 B，越过棘轮 +4,096 B 裕量，因此本 PR 同步更新它在 `.size-baseline` 中的那一行（177,512 → 184,345）；`harness-ci.yml`（+969 B）与 `web-shell-managed-host.yml`（+3,534 B）仍在裕量之内，`.ci-budget` 未作修改。 |
 
 ## 验证计划与验收标准
 
