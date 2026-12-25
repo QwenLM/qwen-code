@@ -58,6 +58,10 @@ describe('LlmChat context usage snapshot', () => {
     } as ReturnType<Config['getContentGeneratorConfig']>);
     const chat = new LlmChat(config, {}, []);
 
+    // Until the first request the session's own route applies, and the send
+    // path compacts on it.
+    expect(chat.getContextUsageSnapshot().autoCompactionAvailable).toBe(true);
+
     // The session's own window is 200K; the request went to a 32K route.
     const requestRoute = 'route:vision-agent';
     await drain(
@@ -67,10 +71,13 @@ describe('LlmChat context usage snapshot', () => {
         'prompt-request-window',
       ),
     );
+    // An exact full-turn route is sent without auto-compaction, proactively
+    // and in the overflow recovery; the snapshot says so for the tool.
     expect(chat.getContextUsageSnapshot()).toMatchObject({
       contextWindowTokens: 32_768,
       promptTokens: 321,
       countsMatchRequestRoute: true,
+      autoCompactionAvailable: false,
     });
 
     // A later keyed read for another route moves the counters to that
@@ -81,6 +88,7 @@ describe('LlmChat context usage snapshot', () => {
       contextWindowTokens: 32_768,
       promptTokens: 0,
       countsMatchRequestRoute: false,
+      autoCompactionAvailable: false,
     });
     // Reading did not hand the counters back: the request route's count
     // is still where the keyed read for it left it.

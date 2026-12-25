@@ -417,6 +417,7 @@ export default {
   'toolDisplayName.ConvertImage': '이미지 변환',
   'toolDisplayName.TranscribeAudio': '오디오 전사',
   'toolDisplayName.RecallMediaMemory': '미디어 메모리 불러오기',
+  'toolDisplayName.GetContextRemaining': '남은 컨텍스트 확인',
   '[fixed-only: runs via media policies, not the model]':
     '[고정 전용: 미디어 정책으로 실행되며 모델이 호출하지 않음]',
   '↑ to manage attachments': '↑로 첨부 파일 관리',

@@ -2601,6 +2601,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'Llegeix recurs MCP',
   'toolDisplayName.McpEvents': 'Consulta esdeveniments MCP',
   'toolDisplayName.SubscribeMcpEvent': 'Subscriu-te a un esdeveniment MCP',
+  'toolDisplayName.GetContextRemaining': 'Consulta el context restant',
 
   // ============================================================================
   // Ordres noves i noves cadenes

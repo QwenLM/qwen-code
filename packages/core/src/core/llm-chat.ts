@@ -2405,6 +2405,7 @@ export class LlmChat {
    */
   private lastRequestRouteKey: string | undefined;
   private lastRequestContextWindowTokens: number | undefined;
+  private lastRequestAutoCompactionAvailable = true;
 
   /**
    * The live context-usage numbers behind `get_context_remaining`: the last
@@ -2426,6 +2427,13 @@ export class LlmChat {
      * as the request route's usage would certify a falsehood (#17320 R6-3).
      */
     countsMatchRequestRoute: boolean;
+    /**
+     * Whether the send path runs auto-compaction on the route of the most
+     * recent request. An exact full-turn route is sent without it, both
+     * proactively and in the overflow recovery, so nothing may advertise a
+     * compaction level there (#17320).
+     */
+    autoCompactionAvailable: boolean;
   } {
     // PURE read of the single-slot counters — no adoption, so the read
     // cannot mutate the slots, the retained per-route map, or telemetry.
@@ -2444,6 +2452,7 @@ export class LlmChat {
         requestRouteKey === undefined ||
         this.tokenCountsRouteKey === undefined ||
         this.tokenCountsRouteKey === requestRouteKey,
+      autoCompactionAvailable: this.lastRequestAutoCompactionAvailable,
     };
   }
 
@@ -3754,6 +3763,7 @@ export class LlmChat {
       cgConfigForThresholds?.contextWindowSize ?? DEFAULT_TOKEN_LIMIT;
     this.lastRequestRouteKey = requestRouteKey;
     this.lastRequestContextWindowTokens = contextWindowForClamp;
+    this.lastRequestAutoCompactionAvailable = !exactRoute;
     let promptTokensForClamp = 0;
 
     const previousGenerationConfig = options?.preparedRequest

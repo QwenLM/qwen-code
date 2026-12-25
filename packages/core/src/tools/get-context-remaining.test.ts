@@ -16,10 +16,12 @@ function configWithChat(
     outputTokens: number;
     contextWindowTokens: number;
     countsMatchRequestRoute?: boolean;
+    autoCompactionAvailable?: boolean;
   },
   options?: {
     sessionTokenLimit?: number;
     autoCompactThreshold?: number;
+    autoCompactTokenLimit?: number;
     throwOnClient?: boolean;
   },
 ) {
@@ -27,6 +29,7 @@ function configWithChat(
     ? {
         getContextUsageSnapshot: () => ({
           countsMatchRequestRoute: true,
+          autoCompactionAvailable: true,
           ...snapshot,
         }),
       }
@@ -43,6 +46,7 @@ function configWithChat(
       .fn()
       .mockReturnValue(options?.autoCompactThreshold),
     getSessionTokenLimit: vi.fn().mockReturnValue(options?.sessionTokenLimit),
+    autoCompactTokenLimit: options?.autoCompactTokenLimit,
   } as unknown as Config;
 }
 
@@ -131,6 +135,71 @@ describe('GetContextRemainingTool', () => {
       new AbortController().signal,
     );
     expect(result.llmContent).toContain('No active chat session.');
+  });
+
+  it('caps the auto-compaction level at the configured autoCompactTokenLimit', async () => {
+    // The send path hands the configured cap to the same ladder; without it
+    // the tool would report 95,000 and 45,000 tokens of headroom where the
+    // send path compacts at 60,000, 10,000 tokens ahead.
+    const text = await runTool(
+      configWithChat(
+        {
+          promptTokens: 46_000,
+          promptTokensIsEstimated: false,
+          outputTokens: 4_000,
+          contextWindowTokens: 128_000,
+        },
+        { autoCompactTokenLimit: 60_000 },
+      ),
+    );
+
+    expect(text).toContain('Auto-compaction level: 60000 tokens');
+    expect(text).toContain('10000 until auto-compaction');
+  });
+
+  it('withholds the compaction level and advice on a route that sends without auto-compaction', async () => {
+    // An exact full-turn route skips auto-compaction, proactively and in the
+    // overflow recovery, so a level and the advice built on it would promise
+    // a recovery that does not happen.
+    const text = await runTool(
+      configWithChat({
+        promptTokens: 46_000,
+        promptTokensIsEstimated: false,
+        outputTokens: 4_000,
+        contextWindowTokens: 128_000,
+        autoCompactionAvailable: false,
+      }),
+    );
+
+    expect(text).toContain('Context window: 128000 tokens');
+    expect(text).toContain('Used: 50000 tokens');
+    expect(text).toContain(
+      'Remaining window headroom: 78000 tokens (against the window)',
+    );
+    expect(text).toContain('none on this model route');
+    expect(text).not.toContain('Auto-compaction level: 95000 tokens');
+    expect(text).not.toContain('until auto-compaction');
+    expect(text).not.toContain('Auto-compaction fires when');
+  });
+
+  it('still names the session limit on a route that sends without auto-compaction', async () => {
+    const text = await runTool(
+      configWithChat(
+        {
+          promptTokens: 46_000,
+          promptTokensIsEstimated: false,
+          outputTokens: 4_000,
+          contextWindowTokens: 128_000,
+          autoCompactionAvailable: false,
+        },
+        { sessionTokenLimit: 60_000 },
+      ),
+    );
+
+    expect(text).toContain('10000 until the session token limit (60000)');
+    expect(text).toContain('Session token limit: 60000 tokens');
+    expect(text).toContain('none on this model route');
+    expect(text).not.toContain('Auto-compaction fires when');
   });
 
   it('degrades the same way when getLlmClient throws (R1-6 M5)', async () => {

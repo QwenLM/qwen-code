@@ -46,38 +46,47 @@ class GetContextRemainingInvocation extends BaseToolInvocation<
       };
     }
     const snapshot = chat.getContextUsageSnapshot();
+    // An exact full-turn route is sent without auto-compaction, so the send
+    // path has no level to report and no recovery to promise on it.
+    const autoCompactionAvailable = snapshot.autoCompactionAvailable !== false;
     const used = snapshot.promptTokens + snapshot.outputTokens;
     // Counts another route recorded do not describe the route the current
     // turn sends to, and presenting them as its usage would certify a
     // falsehood (#17320 R6-3) — treat them as unmeasured.
     const measured = snapshot.countsMatchRequestRoute && used > 0;
     const remaining = Math.max(0, snapshot.contextWindowTokens - used);
-    // The send path's own ladder, computed on the window the send layer last
-    // used — not a flat percentage: auto is
-    // min(pct * window, (window - SUMMARY_RESERVE) - AUTOCOMPACT_BUFFER),
-    // and the pct is user-overridable. Rounded so the model never sees a
-    // fractional token count (#17320 R4-4).
+    // The send path's own ladder, called the way the send path calls it — the
+    // window the send layer last used, the user's percentage and the
+    // configured token limit — not a flat percentage: auto is
+    // min(pct * window, (window - SUMMARY_RESERVE) - AUTOCOMPACT_BUFFER).
+    // Rounded so the model never sees a fractional token count (#17320 R4-4).
     const autoCompactAt = Math.round(
       Math.max(
         0,
         computeThresholds(
           snapshot.contextWindowTokens,
           this.config.getAutoCompactThreshold?.(),
+          this.config.autoCompactTokenLimit,
         ).auto,
       ),
     );
     // The session-token limit may be tighter than the ladder (#17320 R4-1
-    // round 3): the enforced bound is whichever fires first.
+    // round 3): the enforced bound is whichever fires first. Where
+    // auto-compaction does not run, it is the only bound.
     const sessionLimit = this.config.getSessionTokenLimit?.();
     const limitBinds =
       sessionLimit !== undefined &&
       sessionLimit > 0 &&
-      sessionLimit < autoCompactAt;
+      (!autoCompactionAvailable || sessionLimit < autoCompactAt);
     const bindingBound = limitBinds ? sessionLimit : autoCompactAt;
     const headroomToBound = Math.max(0, bindingBound - used);
     const bindingLabel = limitBinds
       ? `the session token limit (${sessionLimit})`
       : 'auto-compaction';
+    const headroomDetail =
+      autoCompactionAvailable || limitBinds
+        ? `(against the window; ${headroomToBound} until ${bindingLabel})`
+        : '(against the window)';
     const estimateNote = snapshot.promptTokensIsEstimated
       ? ' (estimated until the model reports real counts)'
       : '';
@@ -103,7 +112,7 @@ class GetContextRemainingInvocation extends BaseToolInvocation<
       // exact falsehood the send path refuses to commit (#17320 R6-2 —
       // the gate estimates from history instead of trusting zero counts).
       lines.push(
-        `Remaining window headroom: ${remaining} tokens (against the window; ${headroomToBound} until ${bindingLabel})`,
+        `Remaining window headroom: ${remaining} tokens ${headroomDetail}`,
       );
     } else if (used > 0) {
       lines.push(`Remaining window headroom: unmeasured on this model route.`);
@@ -112,16 +121,24 @@ class GetContextRemainingInvocation extends BaseToolInvocation<
         `Remaining window headroom: unmeasured — withheld until a response reports token counts for this route.`,
       );
     }
-    lines.push(`Auto-compaction level: ${autoCompactAt} tokens`);
+    if (autoCompactionAvailable) {
+      lines.push(`Auto-compaction level: ${autoCompactAt} tokens`);
+    } else {
+      lines.push(
+        'Auto-compaction level: none on this model route — requests here are sent without auto-compaction',
+      );
+    }
     if (sessionLimit !== undefined && sessionLimit > 0) {
       lines.push(
         `Session token limit: ${sessionLimit} tokens — the enforced bound, not the window`,
       );
     }
-    // The token ladder is not the only trigger (#17320 R4-5).
-    lines.push(
-      'Auto-compaction fires when Used approaches the level above; accumulated tool screenshots can also trigger it earlier. If a large task is coming and headroom is tight, wrap up current work first so auto-compaction\u2019s summary captures what matters.',
-    );
+    if (autoCompactionAvailable) {
+      // The token ladder is not the only trigger (#17320 R4-5).
+      lines.push(
+        'Auto-compaction fires when Used approaches the level above; accumulated tool screenshots can also trigger it earlier. If a large task is coming and headroom is tight, wrap up current work first so auto-compaction\u2019s summary captures what matters.',
+      );
+    }
     const message = lines.join('\n');
     return { llmContent: message, returnDisplay: message };
   }
@@ -140,9 +157,10 @@ export class GetContextRemainingTool extends BaseDeclarativeTool<
       'Check how much of the context window remains before auto-compaction fires. ' +
         'Use before starting a large sub-task (a long file read, a big refactor, ' +
         'many tool results) to decide whether to wrap up, start a sub-task, or proceed. Returns the window size, tokens used (flagged as an ' +
-        'estimate until the model reports real counts), tokens remaining, and ' +
-        'the level where auto-compaction will trigger, and the session-token ' +
-        'limit when one is configured.',
+        'estimate until the model reports real counts), tokens remaining, ' +
+        'the level where auto-compaction will trigger (or that the model route ' +
+        'is sent without auto-compaction), and the session-token limit when one ' +
+        'is configured.',
       Kind.Read,
       {
         type: 'object',
