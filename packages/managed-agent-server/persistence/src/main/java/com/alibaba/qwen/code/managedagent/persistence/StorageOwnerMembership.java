@@ -45,7 +45,8 @@ public final class StorageOwnerMembership {
                     return true;
                 }
                 long generation = rows.getLong("maintenance_generation");
-                return "LOCAL".equals(rows.getString("storage_kind")) && maintenance != null && generation > 0
+                return Set.of("LOCAL", "SSH_LOCAL").contains(rows.getString("storage_kind"))
+                        && maintenance != null && generation > 0
                         && maintenanceHolderKey(maintenance, generation).equals(holder)
                         && isWorktreePreparation(connection, key, maintenance, generation);
             }

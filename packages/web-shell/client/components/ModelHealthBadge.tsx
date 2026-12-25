@@ -244,6 +244,7 @@ export const ModelTriggerButton = forwardRef<
     icon: ReactNode;
     health: WebShellModelRouteHealth | undefined;
     language: string;
+    policyHint?: string;
   }
 >(function ModelTriggerButton(
   {
@@ -254,10 +255,13 @@ export const ModelTriggerButton = forwardRef<
     icon,
     health,
     language,
+    policyHint,
     ...rest
   },
   ref,
 ) {
+  const baseTitle = buildModelTriggerTitle(chipLabel, health, language);
+  const title = policyHint ? `${baseTitle}\n${policyHint}` : baseTitle;
   return (
     <button
       ref={ref}
@@ -265,7 +269,7 @@ export const ModelTriggerButton = forwardRef<
       data-web-shell-model-button
       data-web-shell-toolbar-popover-trigger
       aria-label={ariaLabel}
-      title={buildModelTriggerTitle(chipLabel, health, language)}
+      title={title}
     >
       <span className={styles.toolBtnModelIcon}>{icon}</span>
       <ModelTriggerHealthDot health={health} />

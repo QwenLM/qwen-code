@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonClient,
@@ -49,6 +56,8 @@ export interface ManagedLocalOpsCardProps {
    * derived Issues summary, and a Copy diagnostics button.
    */
   standalone?: boolean;
+  /** Optional update status row injected by standalone local gateways (`--managed-only`). */
+  updateSlot?: ReactNode;
 }
 
 const DEFAULT_TAIL_LINES = 200;
@@ -79,6 +88,7 @@ export function ManagedLocalOpsCard({
   refreshKey = 0,
   controller: externalController,
   standalone = false,
+  updateSlot,
 }: ManagedLocalOpsCardProps) {
   if (injectedRequest) {
     return (
@@ -87,6 +97,7 @@ export function ManagedLocalOpsCard({
         refreshKey={refreshKey}
         externalController={externalController}
         standalone={standalone}
+        updateSlot={updateSlot}
       />
     );
   }
@@ -95,6 +106,7 @@ export function ManagedLocalOpsCard({
       refreshKey={refreshKey}
       externalController={externalController}
       standalone={standalone}
+      updateSlot={updateSlot}
     />
   );
 }
@@ -103,10 +115,12 @@ function ManagedLocalOpsDaemonCard({
   refreshKey,
   externalController,
   standalone,
+  updateSlot,
 }: {
   refreshKey: number;
   externalController?: ManagedLocalOpsControllerState;
   standalone: boolean;
+  updateSlot?: ReactNode;
 }) {
   const workspace = useWorkspace();
   const daemonClient = (workspace as { client?: DaemonClient }).client;
@@ -125,6 +139,7 @@ function ManagedLocalOpsDaemonCard({
       refreshKey={refreshKey}
       externalController={externalController}
       standalone={standalone}
+      updateSlot={updateSlot}
     />
   );
 }
@@ -134,11 +149,13 @@ function ManagedLocalOpsCardBody({
   refreshKey,
   externalController,
   standalone,
+  updateSlot,
 }: {
   requester: (path: string, init?: RequestInit) => Promise<Response>;
   refreshKey: number;
   externalController?: ManagedLocalOpsControllerState;
   standalone: boolean;
+  updateSlot?: ReactNode;
 }) {
   const { t } = useI18n();
   const [paused, setPaused] = useState(false);
@@ -453,6 +470,10 @@ function ManagedLocalOpsCardBody({
         <div className={styles.errorBanner} role="alert">
           {t('managedLocalOps.loadFailed')}: {error}
         </div>
+      )}
+
+      {updateSlot && (
+        <div data-managed-local-ops-update="true">{updateSlot}</div>
       )}
 
       {standalone && standaloneIssues.length > 0 && (

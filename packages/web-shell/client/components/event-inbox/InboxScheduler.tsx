@@ -16,6 +16,7 @@ import {
 } from 'react';
 import type {
   DaemonClient,
+  DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
   DaemonInboxAgentStatus,
@@ -27,13 +28,47 @@ import type {
   DaemonInboxEvent,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { useDaemonTargetOptional } from '../../config/daemon-target';
+import { useOptionalDaemonWorkspace } from '../../daemon/workspace/DaemonWorkspaceProvider';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { groupInboxCases } from './inbox-case-groups';
+import {
+  caseWakeKey,
+  clearCaseWake,
+  clearResolvedCaseWakes,
+  evaluateCaseWake,
+  isCaseAtLeastAsNew,
+  partitionSnoozedCases,
+  setCaseWake,
+  useCaseWakeMap,
+  type CaseWakeContext,
+} from './inbox-case-wake';
+import { InboxBriefingBar } from './InboxBriefingBar';
+import type { InboxBriefing } from './inbox-briefing';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseProgress } from './InboxCaseProgress';
+import { InboxCaseWakePicker } from './InboxCaseWakePicker';
 import { InboxDecisionCard } from './InboxDecisionCard';
+import { InboxPreferenceSuggestionBar } from './InboxPreferenceSuggestionBar';
+import {
+  buildDraftPolicyFromSuggestion,
+  derivePreferenceSuggestions,
+  dismissPreferenceSuggestion,
+  isEligiblePreferenceApproval,
+  recordPreferenceApproval,
+  resolveApprovalEventKind,
+  usePreferenceStoreState,
+  type ApprovalEventKindSource,
+} from './inbox-preference-suggestions';
+import { InboxLearningPanel } from './InboxLearningPanel';
+import { InboxManageBar } from './InboxManageBar';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
-import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
+import { isNotFound } from './inbox-error-status';
+import {
+  syncInboxDecisionCase,
+  type InboxDecisionSnapshot,
+} from './use-inbox-decision-snapshot';
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -50,6 +85,7 @@ const buckets = {
 } satisfies Record<string, DaemonInboxCase['state'][]>;
 export type Bucket = keyof typeof buckets;
 type Filter = Bucket | DaemonInboxCase['state'];
+type SchedulerTab = 'cases' | 'settings' | 'learning';
 
 async function readPage(
   client: DaemonClient,
@@ -74,6 +110,73 @@ async function readPage(
     seen.add(page.nextCursor);
     cursor = page.nextCursor;
   }
+}
+
+function parseInboxEventSnapshot(
+  value: unknown,
+): ApprovalEventKindSource[] | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const events = (value as { events?: unknown }).events;
+  if (!Array.isArray(events)) return undefined;
+  const parsed: ApprovalEventKindSource[] = [];
+  for (const entry of events) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    const { id, version, kind, workspaceId } = record;
+    if (
+      typeof id !== 'string' ||
+      id.length === 0 ||
+      typeof version !== 'string' ||
+      version.length === 0 ||
+      typeof kind !== 'string' ||
+      kind.length === 0 ||
+      (workspaceId !== undefined && typeof workspaceId !== 'string')
+    ) {
+      continue;
+    }
+    parsed.push(
+      workspaceId === undefined
+        ? { id, version, kind }
+        : { id, version, kind, workspaceId },
+    );
+  }
+  if (events.length > 0 && parsed.length === 0) return undefined;
+  return parsed;
+}
+
+async function fetchInboxEventSnapshot(
+  client: DaemonClient,
+  signal?: AbortSignal,
+): Promise<ApprovalEventKindSource[] | undefined> {
+  if (typeof client.requestRest !== 'function') return undefined;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const response = await client.requestRest('/daemon/inbox', {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!response.ok) return undefined;
+    return parseInboxEventSnapshot(await response.json());
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+function isPreferenceTrackingEnabled(
+  view: DaemonInboxAgentSettingsView | undefined,
+): boolean {
+  return view !== undefined && view.settings.learning?.enabled !== false;
 }
 
 const row = 'flex flex-wrap items-center gap-1';
@@ -114,6 +217,7 @@ export function InboxViews({
           variant={active === key ? 'secondary' : 'ghost'}
           aria-pressed={active === key}
           disabled={key !== 'events' && busy}
+          data-testid={`event-inbox-view-${key}`}
           onClick={() => (key === 'events' ? onEvents() : onSelect(key))}
         >
           {key === 'done'
@@ -134,12 +238,28 @@ export function InboxScheduler({
   decisions,
   start = 'decisions',
   attention,
+  wakeContext,
+  briefing,
+  onDismissBriefing,
+  onRetryDecisions,
+  onRefreshSessions,
+  onSelectedCaseChange,
+  onViewContextChange,
+  onStatusChange,
   onDetailOpenChange,
   closeDetailRef,
 }: {
   start?: Bucket;
   decisions?: InboxDecisionSnapshot;
   attention?: ReactNode;
+  wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
+  onRefreshSessions?: () => void;
+  onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
+  onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -150,6 +270,11 @@ export function InboxScheduler({
 }) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.scheduler.${key}`);
+  const wakeMap = useCaseWakeMap();
+  const daemonTarget = useDaemonTargetOptional();
+  const daemonWorkspace = useOptionalDaemonWorkspace();
+  const daemonOrigin = daemonTarget?.activeOrigin ?? daemonWorkspace?.baseUrl;
+  const preferenceState = usePreferenceStoreState(open, daemonOrigin);
   const [view, setView] = useState<DaemonInboxAgentSettingsView>();
   const [status, setStatus] = useState<DaemonInboxAgentStatus>();
   const [page, setPage] = useState<DaemonInboxCasePage>();
@@ -157,12 +282,36 @@ export function InboxScheduler({
   const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
   const [staleDetail, setStaleDetail] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [pendingDraftPolicy, setPendingDraftPolicy] = useState<{
+    key: number;
+    revision: number;
+    policy: DaemonInboxAgentPolicy;
+  }>();
+  const [tab, setTab] = useState<SchedulerTab>('cases');
+  const [learningAvailable, setLearningAvailable] = useState(false);
+  const [pendingProposalCount, setPendingProposalCount] = useState(0);
+  const [learningRefreshToken, setLearningRefreshToken] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
     value: DaemonInboxAgentPreview;
   }>();
   const [notice, setNotice] = useState('');
+  const preferenceSettings = useMemo(() => {
+    const viewSettings = view?.settings;
+    const viewWorkspaceIds = view?.workspaceIds;
+    if (!viewSettings || !viewWorkspaceIds) return undefined;
+    const available = new Set(viewWorkspaceIds);
+    const workspaceIds = viewSettings.workspaceIds.filter((id) =>
+      available.has(id),
+    );
+    return workspaceIds.length === viewSettings.workspaceIds.length
+      ? viewSettings
+      : { ...viewSettings, workspaceIds };
+  }, [view?.settings, view?.workspaceIds]);
+  const preferenceSuggestions = useMemo(
+    () => derivePreferenceSuggestions(preferenceSettings, preferenceState),
+    [preferenceSettings, preferenceState],
+  );
   const [busy, setBusy] = useState(false);
   const controller = useRef<AbortController | null>(null);
   const settingsPanel = useRef<HTMLDivElement>(null);
@@ -172,6 +321,8 @@ export function InboxScheduler({
   decisionsRef.current = decisions;
   const openRef = useRef(open);
   openRef.current = open;
+  const preferenceTrackingEnabledRef = useRef(false);
+  preferenceTrackingEnabledRef.current = isPreferenceTrackingEnabled(view);
   const closeDetail = useCallback(() => {
     activeSelectionRef.current = null;
     setDetail(undefined);
@@ -226,30 +377,76 @@ export function InboxScheduler({
   const useSnapshotDecisions = Boolean(
     decisions?.available && bucket === 'decisions' && filter === 'decisions',
   );
+  const onSnapshotView =
+    bucket === 'decisions' && filter === 'decisions' && page === undefined;
   const snapshotUnavailable =
-    bucket === 'decisions' &&
-    filter === 'decisions' &&
-    decisions !== undefined &&
-    !decisions.available &&
-    page === undefined;
-  const snapshotFailed = snapshotUnavailable && decisions?.reason === 'failed';
+    onSnapshotView && decisions !== undefined && !decisions.available;
+  const snapshotFailed = onSnapshotView && decisions?.reason === 'failed';
   const snapshotBlocked =
     snapshotUnavailable &&
     decisions?.reason !== undefined &&
     decisions.reason !== 'failed';
   const hasListResult = useSnapshotDecisions || page !== undefined;
-  const groups = useMemo(
-    () =>
-      groupInboxCases(
-        useSnapshotDecisions ? (decisions?.cases ?? []) : (page?.items ?? []),
-      ),
-    [decisions?.cases, page?.items, useSnapshotDecisions],
-  );
+  const wakeItem = useMemo(() => {
+    if (!item) return undefined;
+    let latest = item;
+    const consider = (candidate: DaemonInboxCase) => {
+      if (isCaseAtLeastAsNew(candidate, latest)) latest = candidate;
+    };
+    if (decisions?.available) {
+      for (const candidate of decisions.cases) consider(candidate);
+    }
+    if (!useSnapshotDecisions) {
+      for (const candidate of page?.items ?? []) consider(candidate);
+    }
+    return latest;
+  }, [
+    decisions?.available,
+    decisions?.cases,
+    item,
+    page?.items,
+    useSnapshotDecisions,
+  ]);
+  const { groups, allGroups, snoozed, resolvedWakes } = useMemo(() => {
+    const raw = useSnapshotDecisions
+      ? (decisions?.cases ?? [])
+      : (page?.items ?? []);
+    if (bucket === 'decisions' && filter === 'decisions') {
+      const partitioned = partitionSnoozedCases(raw, wakeMap, wakeContext);
+      return {
+        groups: groupInboxCases(partitioned.active),
+        allGroups: groupInboxCases(raw),
+        snoozed: partitioned.snoozed,
+        resolvedWakes: partitioned.resolvedWakes,
+      };
+    }
+    const grouped = groupInboxCases(raw);
+    return {
+      groups: grouped,
+      allGroups: grouped,
+      snoozed: [],
+      resolvedWakes: [],
+    };
+  }, [
+    bucket,
+    decisions?.cases,
+    filter,
+    page?.items,
+    useSnapshotDecisions,
+    wakeContext,
+    wakeMap,
+  ]);
+
+  useEffect(() => {
+    if (resolvedWakes.length) {
+      clearResolvedCaseWakes(resolvedWakes);
+    }
+  }, [resolvedWakes]);
   const hasMore = !useSnapshotDecisions && Boolean(page?.nextCursor);
   const selectedGroup = useMemo(
     () =>
       item
-        ? groups.find((group) =>
+        ? allGroups.find((group) =>
             group.items.some(
               (member) =>
                 member.workspaceId === item.workspaceId &&
@@ -257,20 +454,55 @@ export function InboxScheduler({
             ),
           )
         : undefined,
-    [groups, item],
+    [allGroups, item],
+  );
+  const activeWakeEntry = useMemo(() => {
+    if (!wakeItem) return undefined;
+    const key = caseWakeKey(wakeItem.workspaceId, wakeItem.id);
+    const entry = Object.hasOwn(wakeMap, key) ? wakeMap[key] : undefined;
+    if (!entry) return undefined;
+    return evaluateCaseWake(wakeItem, entry, wakeContext).awake
+      ? undefined
+      : entry;
+  }, [wakeContext, wakeItem, wakeMap]);
+  const selectedSessionBusy = Boolean(
+    wakeItem?.sessionId &&
+      wakeContext?.getSessionStatus?.(
+        wakeItem.workspaceId,
+        wakeItem.sessionId,
+      ) === 'busy',
   );
 
   useEffect(() => {
     if (settingsPanel.current) settingsPanel.current.scrollTop = 0;
-  }, [editing, notice]);
+  }, [tab, notice]);
+
+  useEffect(() => {
+    onSelectedCaseChange?.(open && tab === 'cases' ? detail?.case : undefined);
+  }, [open, tab, detail, onSelectedCaseChange]);
+
+  useEffect(
+    () => () => {
+      onSelectedCaseChange?.(undefined);
+    },
+    [onSelectedCaseChange],
+  );
+
+  useEffect(() => {
+    onViewContextChange?.(bucket, groups.length);
+  }, [bucket, groups.length, onViewContextChange]);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   useLayoutEffect(() => {
-    const isOpen = open && !editing && Boolean(detail);
+    const isOpen = open && tab === 'cases' && Boolean(detail);
     onDetailOpenChange?.(isOpen);
     if (closeDetailRef) {
       closeDetailRef.current = isOpen ? closeDetail : null;
     }
-  }, [open, editing, detail, onDetailOpenChange, closeDetailRef, closeDetail]);
+  }, [open, tab, detail, onDetailOpenChange, closeDetailRef, closeDetail]);
 
   useLayoutEffect(
     () => () => {
@@ -288,6 +520,33 @@ export function InboxScheduler({
       current === 'staleManual' || current === 'staleEvents' ? '' : current,
     );
   }, [refKey]);
+
+  const probeLearning = useCallback(
+    async (signal: AbortSignal) => {
+      if (!client.inboxLearning) {
+        setLearningAvailable(false);
+        setPendingProposalCount(0);
+        return;
+      }
+      try {
+        const result = await client.inboxLearning.listInboxProposals(
+          { status: 'pending' },
+          signal,
+        );
+        if (signal.aborted) return;
+        setLearningAvailable(true);
+        setPendingProposalCount(result.items.length);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (isNotFound(error)) {
+          setLearningAvailable(false);
+          setPendingProposalCount(0);
+          setTab((current) => (current === 'learning' ? 'cases' : current));
+        }
+      }
+    },
+    [client],
+  );
 
   const load = useCallback(
     async (
@@ -310,13 +569,19 @@ export function InboxScheduler({
       setStatus(undefined);
       const snapshot = initial ?? (await client.getInboxAgentSettings(signal));
       if (signal.aborted) return;
+      preferenceTrackingEnabledRef.current =
+        isPreferenceTrackingEnabled(snapshot);
       setView(snapshot);
-      if (discover && snapshot.settings.mode === 'off') return;
+      if (discover && snapshot.settings.mode === 'off') {
+        await probeLearning(signal);
+        return;
+      }
       const [stats, cases] = await Promise.all([
         client.getInboxAgentStatus(signal),
         useSnapshot
           ? Promise.resolve(undefined)
           : readPage(client, signal, state),
+        probeLearning(signal),
       ]);
       if (signal.aborted) return;
       if (discover && stats.mode !== 'off') onOpen(true);
@@ -326,6 +591,7 @@ export function InboxScheduler({
         if (snapshot.settings.workspaceIds.includes(selected.workspaceId)) {
           const next = await client.getInboxCase(selected.id, signal);
           if (!signal.aborted && activeSelectionRef.current === selection) {
+            syncInboxDecisionCase(client, next.case);
             setStaleDetail(false);
             setDetail(next);
           }
@@ -336,12 +602,13 @@ export function InboxScheduler({
         }
       }
     },
-    [client, onOpen, closeDetail],
+    [client, onOpen, closeDetail, probeLearning],
   );
 
   useEffect(() => {
     const hasSnapshot = Boolean(decisionsRef.current?.available);
     const discover = !hasSnapshot && !openRef.current;
+    preferenceTrackingEnabledRef.current = false;
     setView(undefined);
     setPage(undefined);
     setStatus(undefined);
@@ -349,7 +616,10 @@ export function InboxScheduler({
     setNotice('');
     setBucket(start);
     setFilter(start);
-    setEditing(false);
+    setPendingDraftPolicy(undefined);
+    setTab('cases');
+    setLearningAvailable(false);
+    setPendingProposalCount(0);
     onOpen(hasSnapshot);
     if (!client.getInboxAgentSettings) return () => controller.current?.abort();
     controller.current = new AbortController();
@@ -401,6 +671,8 @@ export function InboxScheduler({
         conflict ? (reloadOnConflict ? 'conflict' : conflictNotice) : 'failed',
       );
       if (reloadOnError || (conflict && reloadOnConflict)) {
+        setPendingDraftPolicy(undefined);
+        preferenceTrackingEnabledRef.current = false;
         setView(undefined);
         try {
           await load(signal, filter, item);
@@ -424,7 +696,8 @@ export function InboxScheduler({
           signal,
         );
         if (signal.aborted) return;
-        setEditing(false);
+        setPendingDraftPolicy(undefined);
+        setTab('cases');
         setNotice('saved');
         await load(signal, filter, item, false, saved);
       },
@@ -436,11 +709,52 @@ export function InboxScheduler({
     if (!item) return;
     const selected = item;
     const { id, revision } = selected;
-    const submit = (request: DaemonInboxCaseChoice) => {
+    const submit = (
+      request: DaemonInboxCaseChoice,
+      approval?: {
+        item: DaemonInboxCase;
+        proposal: NonNullable<DaemonInboxCase['decision']>;
+      },
+    ) => {
       setStaleDetail(true);
+      const preferenceTrackingEnabled = isPreferenceTrackingEnabled(view);
       void run(
         async (signal) => {
+          const trackedApproval =
+            approval &&
+            preferenceTrackingEnabled &&
+            isEligiblePreferenceApproval(approval.proposal)
+              ? approval
+              : undefined;
+          const snapshotPromise = trackedApproval
+            ? fetchInboxEventSnapshot(client, signal)
+            : undefined;
           await client.decideInboxCase(id, request, signal);
+          if (snapshotPromise && trackedApproval) {
+            const fallbackEvents = events;
+            void snapshotPromise.then((snapshot) => {
+              if (signal.aborted || !preferenceTrackingEnabledRef.current) {
+                return;
+              }
+              const eventKind = resolveApprovalEventKind(
+                trackedApproval.item.workspaceId,
+                trackedApproval.item.eventRefs,
+                snapshot ?? fallbackEvents,
+              );
+              if (!eventKind) return;
+              recordPreferenceApproval(
+                {
+                  workspaceId: trackedApproval.item.workspaceId,
+                  caseId: trackedApproval.item.id,
+                  decisionId: trackedApproval.proposal.id,
+                  action: trackedApproval.proposal.action,
+                  playbookId: trackedApproval.proposal.playbookId,
+                  eventKind,
+                },
+                daemonOrigin,
+              );
+            });
+          }
           if (!signal.aborted) await load(signal, filter, selected);
         },
         { reloadOnError: true },
@@ -465,7 +779,12 @@ export function InboxScheduler({
       );
       return;
     }
-    if (proposal) submit({ revision, choice, decisionId: proposal.id });
+    if (proposal) {
+      submit(
+        { revision, choice, decisionId: proposal.id },
+        choice === 'accept' ? { item: selected, proposal } : undefined,
+      );
+    }
   }
 
   function openCase(id: string) {
@@ -475,17 +794,48 @@ export function InboxScheduler({
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
       if (!signal.aborted && activeSelectionRef.current === generation) {
+        syncInboxDecisionCase(client, selected.case);
         setStaleDetail(false);
         setDetail(selected);
       }
     });
   }
 
+  const handleLearningUnavailable = useCallback(() => {
+    setLearningAvailable(false);
+    setPendingProposalCount(0);
+    setTab((current) => (current === 'learning' ? 'cases' : current));
+  }, []);
+
+  const handleRefreshSettings = useCallback(
+    async (signal?: AbortSignal) => {
+      const snapshot = await client.getInboxAgentSettings(signal);
+      if (!signal?.aborted) {
+        preferenceTrackingEnabledRef.current =
+          isPreferenceTrackingEnabled(snapshot);
+        setView(snapshot);
+        decisionsRef.current?.refresh();
+      }
+      return snapshot;
+    },
+    [client],
+  );
+
+  const handleLearningSettingsUpdated = useCallback(
+    (updated: DaemonInboxAgentSettingsView) => {
+      preferenceTrackingEnabledRef.current =
+        isPreferenceTrackingEnabled(updated);
+      setView(updated);
+      decisionsRef.current?.refresh();
+    },
+    [],
+  );
+
   if (!open && !view && !notice) return null;
 
   const caseList = (
-    <div className="space-y-2">
-      {groups.length === 0 && hasListResult && (
+    <div className="space-y-2" data-testid="event-inbox-scheduler-list">
+      {groups.length === 0 && hasListResult && !snapshotFailed && (
         <p>{filter === bucket ? t('eventInbox.home.empty') : label('empty')}</p>
       )}
       {groups.length === 0 && snapshotFailed && (
@@ -495,7 +845,10 @@ export function InboxScheduler({
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() => decisions?.revalidate()}
+            data-testid="event-inbox-scheduler-retry"
+            onClick={() =>
+              onRetryDecisions ? onRetryDecisions() : decisions?.revalidate()
+            }
           >
             {label('retry')}
           </Button>
@@ -570,6 +923,63 @@ export function InboxScheduler({
           {label('more')}
         </Button>
       )}
+      {snoozed.length > 0 && (
+        <details
+          className="rounded-md border p-2"
+          data-testid="event-inbox-snoozed-cases"
+        >
+          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
+            {t('eventInbox.wake.snoozedSection')} · {snoozed.length}
+          </summary>
+          <div className="mt-2 space-y-2">
+            {snoozed.map(({ item: entry, entry: wakeEntry }) => {
+              const active =
+                item !== undefined &&
+                entry.workspaceId === item.workspaceId &&
+                entry.id === item.id;
+              return (
+                <div
+                  key={caseWakeKey(entry.workspaceId, entry.id)}
+                  className={`flex items-start justify-between gap-2 rounded-md border p-2 ${
+                    active ? 'border-primary bg-muted/60' : ''
+                  }`}
+                >
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]"
+                    disabled={busy}
+                    onClick={() => openCase(entry.id)}
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+                      <strong>{entry.title}</strong>
+                      {entry.workspaceId && (
+                        <span className="text-xs text-muted-foreground">
+                          · <bdi>{entry.workspaceId}</bdi>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {wakeEntry.condition.kind === 'until'
+                        ? t('eventInbox.wake.activeUntil')
+                        : wakeEntry.condition.kind === 'session_idle'
+                          ? t('eventInbox.wake.activeSessionIdle')
+                          : t('eventInbox.wake.activeCaseUpdated')}
+                    </p>
+                  </button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => clearCaseWake(entry.workspaceId, entry.id)}
+                  >
+                    {t('eventInbox.wake.wakeNow')}
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </details>
+      )}
     </div>
   );
 
@@ -640,6 +1050,15 @@ export function InboxScheduler({
           {label('unconfirmed')}
         </p>
       )}
+      <InboxCaseWakePicker
+        item={wakeItem ?? detail.case}
+        entry={activeWakeEntry}
+        sessionBusy={selectedSessionBusy}
+        onSet={(condition) => setCaseWake(wakeItem ?? detail.case, condition)}
+        onClear={() =>
+          clearCaseWake((wakeItem ?? detail.case).workspaceId, detail.case.id)
+        }
+      />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>
   ) : undefined;
@@ -648,13 +1067,14 @@ export function InboxScheduler({
     <>
       <div className={`${row} shrink-0`}>
         <InboxViews
-          active={open && !editing ? bucket : undefined}
+          active={open && tab === 'cases' ? bucket : undefined}
           busy={busy}
           onEvents={onEvents}
           onSelect={(key) => {
             onOpen(true);
             setPreview(undefined);
-            setEditing(false);
+            setPendingDraftPolicy(undefined);
+            setTab('cases');
             if (key !== bucket || (!useSnapshotDecisions && !page)) {
               setBucket(key);
               setFilter(key);
@@ -673,15 +1093,43 @@ export function InboxScheduler({
         />
         <Button
           size="sm"
-          variant={open && editing ? 'secondary' : 'ghost'}
+          variant={open && tab === 'settings' ? 'secondary' : 'ghost'}
           disabled={!view || busy}
           onClick={() => {
+            if (tab === 'settings') {
+              onOpen(true);
+              return;
+            }
+            setPendingDraftPolicy(undefined);
             onOpen(true);
-            setEditing(true);
+            setTab('settings');
           }}
         >
           {label('settings')}
         </Button>
+        {learningAvailable && (
+          <Button
+            size="sm"
+            variant={open && tab === 'learning' ? 'secondary' : 'ghost'}
+            disabled={!view || busy}
+            data-testid="inbox-scheduler-tab-learning"
+            onClick={() => {
+              onOpen(true);
+              setPreview(undefined);
+              setTab('learning');
+            }}
+          >
+            <span>{label('learning')}</span>
+            {pendingProposalCount > 0 && (
+              <Badge
+                variant="secondary"
+                className="ms-1 px-1.5 py-0 text-[10px]"
+              >
+                {pendingProposalCount}
+              </Badge>
+            )}
+          </Button>
+        )}
         <Button
           size="sm"
           variant={open ? 'ghost' : 'secondary'}
@@ -700,19 +1148,26 @@ export function InboxScheduler({
           className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden [overflow-wrap:anywhere]"
         >
           <div className={`${row} shrink-0 text-xs text-muted-foreground`}>
-            {status && (
-              <span>
-                {t(`eventInbox.schedulerSettings.${status.mode}`)} ·{' '}
-                {label('queued')} {status.queued} · {label('running')}{' '}
-                {status.running} · {label('calls')} {status.callsLastHour} ·{' '}
-                {label('created')} {status.createdLastDay}
+            {(view || status) && (
+              <span data-testid="inbox-scheduler-status">
+                {t(
+                  `eventInbox.schedulerSettings.${view?.settings.mode ?? status?.mode}`,
+                )}
+                {status && (
+                  <>
+                    {' '}
+                    · {label('queued')} {status.queued} · {label('running')}{' '}
+                    {status.running} · {label('calls')} {status.callsLastHour} ·{' '}
+                    {label('created')} {status.createdLastDay}
+                  </>
+                )}
               </span>
             )}
             {view && view.settings.mode !== 'off' && (
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy || editing}
+                disabled={busy || tab === 'settings'}
                 onClick={() => save({ ...view.settings, mode: 'off' })}
               >
                 {label('pause')}
@@ -723,6 +1178,8 @@ export function InboxScheduler({
               variant="ghost"
               disabled={busy}
               onClick={() => {
+                onRefreshSessions?.();
+                setLearningRefreshToken((n) => n + 1);
                 decisions?.refresh();
                 void run((signal) => load(signal, filter, item));
               }}
@@ -745,7 +1202,7 @@ export function InboxScheduler({
               {t('common.loading')}
             </p>
           )}
-          {editing && view ? (
+          {tab === 'settings' && view ? (
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
@@ -753,6 +1210,7 @@ export function InboxScheduler({
               <InboxSchedulerSettings
                 view={view}
                 busy={busy}
+                draftPolicy={pendingDraftPolicy}
                 refs={refs}
                 onSave={save}
                 onEdit={() => setPreview(undefined)}
@@ -790,8 +1248,58 @@ export function InboxScheduler({
                 </div>
               )}
             </div>
+          ) : tab === 'learning' && view && learningAvailable ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <InboxLearningPanel
+                client={client}
+                view={view}
+                onSettingsUpdated={handleLearningSettingsUpdated}
+                onRefreshSettings={handleRefreshSettings}
+                onUnavailable={handleLearningUnavailable}
+                onPendingCountChange={setPendingProposalCount}
+                refreshToken={learningRefreshToken}
+              />
+            </div>
           ) : (
             <>
+              {bucket === 'decisions' && briefing && onDismissBriefing && (
+                <InboxBriefingBar
+                  briefing={briefing}
+                  onSelectCase={openCase}
+                  onDismiss={onDismissBriefing}
+                  busy={busy}
+                />
+              )}
+              {bucket === 'decisions' &&
+                view &&
+                preferenceSuggestions.length > 0 && (
+                  <InboxPreferenceSuggestionBar
+                    suggestions={preferenceSuggestions}
+                    disabled={busy}
+                    onReviewDraft={(suggestion) => {
+                      if (busy) return;
+                      const policy = buildDraftPolicyFromSuggestion(
+                        suggestion,
+                        view.settings.policies.map((entry) => entry.id),
+                      );
+                      setPendingDraftPolicy((prev) => ({
+                        key: (prev?.key ?? 0) + 1,
+                        revision: view.revision,
+                        policy,
+                      }));
+                      setPreview(undefined);
+                      onOpen(true);
+                      setTab('settings');
+                    }}
+                    onDismiss={(patternKey) =>
+                      dismissPreferenceSuggestion(
+                        patternKey,
+                        Date.now(),
+                        daemonOrigin,
+                      )
+                    }
+                  />
+                )}
               {bucket === 'decisions' ? (
                 attention ? (
                   <div className="shrink-0">{attention}</div>
@@ -828,6 +1336,19 @@ export function InboxScheduler({
                 onBack={closeDetail}
               />
             </>
+          )}
+          {learningAvailable && view && (
+            <InboxManageBar
+              client={client}
+              view={view}
+              onSettingsUpdated={handleLearningSettingsUpdated}
+              onApplied={() => setLearningRefreshToken((n) => n + 1)}
+              onConflictRefresh={async (signal) => {
+                setLearningRefreshToken((n) => n + 1);
+                await handleRefreshSettings(signal);
+              }}
+              onUnavailable={handleLearningUnavailable}
+            />
           )}
         </div>
       )}

@@ -20,6 +20,7 @@ import {
   readImport,
   type ImportDeps,
 } from './import-session.js';
+import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import {
   check,
@@ -34,7 +35,7 @@ export interface PortabilityDeps extends ImportDeps {
   policy?: SessionPortabilityPolicy;
 }
 
-function portableRoute(
+export function portableRoute(
   action: (req: Request, res: Response) => Promise<void>,
 ): RequestHandler {
   return async (req, res) => {
@@ -56,7 +57,7 @@ function portableRoute(
   };
 }
 
-function supported(runtime: WorkspaceRuntime) {
+export function supported(runtime: WorkspaceRuntime) {
   return (
     runtime.trusted &&
     !!runtime.generationGuard &&
@@ -66,7 +67,7 @@ function supported(runtime: WorkspaceRuntime) {
   );
 }
 
-function portableContext(
+export function portableContext(
   deps: PortabilityDeps,
   id: string,
   generation?: unknown,
@@ -97,6 +98,17 @@ function portableContext(
   };
   assertCurrent();
   return { runtime, assertCurrent, policy: deps.policy };
+}
+
+// Reading a pending receipt can also roll back an interrupted restore.
+export function runImportOperation<T>(
+  runtime: WorkspaceRuntime,
+  run: () => Promise<T>,
+) {
+  const coordinator = getWorkspaceRuntimeCoordinatorIfSupported(runtime);
+  return runWithWorkspaceRuntimeStorage(runtime, () =>
+    coordinator ? coordinator.runManagementOperation(run) : run(),
+  );
 }
 
 export function registerPortableSessionRoutes(
@@ -174,7 +186,7 @@ export function registerPortableSessionRoutes(
           'Workspace has changed.',
           409,
         );
-        const result = await runWithWorkspaceRuntimeStorage(runtime, () =>
+        const result = await runImportOperation(runtime, () =>
           importSession(deps, ctx, {
             ...incoming,
             operationId,
@@ -192,7 +204,7 @@ export function registerPortableSessionRoutes(
     portableRoute(async (req, res) => {
       const ctx = portableContext(deps, req.params['workspace']!);
       const key = operationPath(ctx.runtime, req.params['operationId']!);
-      const receipt = await runWithWorkspaceRuntimeStorage(ctx.runtime, () =>
+      const receipt = await runImportOperation(ctx.runtime, () =>
         readImport(ctx, key),
       );
       check(receipt, 'operation_not_found', 'Unknown import operation.', 404);

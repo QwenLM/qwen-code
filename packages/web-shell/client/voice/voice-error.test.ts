@@ -30,6 +30,10 @@ const errors = [
     'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.',
     '麦克风需要安全上下文，请通过 localhost、127.0.0.1 或 HTTPS 打开 Web Shell。',
   ],
+  [
+    'Recording interrupted. Check your microphone and retry.',
+    '录音已中断，请检查麦克风后重试。',
+  ],
   ['Voice capture timed out while starting.', '语音采集启动超时，请重试。'],
   [
     'Voice capture buffer limit reached while starting.',

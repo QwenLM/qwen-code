@@ -43,7 +43,7 @@ Additionally, naively skipping the `covered_sequence < last_sequence` check on f
 Add immutable handoff models in `StoreModels`:
 
 - `UnprojectedTail(boolean truncated, Set<String> eventTypes, Set<String> turnIds)` with `UnprojectedTail.EMPTY`.
-- `MessageHandoffPage(List<ItemRecord> items, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`.
+- `MessageHandoffPage(List<ItemRecord> items, Map<String, Map<String, Object>> usage, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`.
 
 Add `findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit)` to `EventProjectionStore` and expose it on `ManagedAgentStore` under `@Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)`. Keep existing `findMessagePage(...)` methods unchanged.
 
@@ -69,7 +69,7 @@ Keep `AgentMessageProjection` within its `ClassSizeRatchetTest` ceiling (819 lin
 - **Fast path**: If every selected item satisfies `item.lastSequence() <= through`, returns the rows directly with zero extra queries. Because `projection_version` is unchanged and every mutation to `ma_message` advances `last_sequence`, no item with `last_sequence <= through` could have been altered after `through`.
 - **Bounded drifted-item reconstruction** (only when one or more rows on Page $k$ satisfy `item.lastSequence() > through`):
   - Bounds the drift span to `covered - through <= 1024` and fetches `(through, covered]` from `ma_public_event` via `uk_ma_public_event_business_key` (`LIMIT 1025`). Verifies contiguous sequence numbers `through + 1 .. covered` (no permanent gap and no `stream.reconciled`); otherwise fails closed with `409 message_projection_changed`.
-  - **Assistant `message` items** (`type = "message"`, `role = "assistant"`): walks matching `item.output_text.delta`, `item.reasoning.delta`, and turn-terminal events in `(through, covered]` in reverse order, verifying `part.text().endsWith(deltaText)` before stripping each delta, removing parts created after `through` once emptied (`part.firstSequence == event.sequence`), restoring `status = "in_progress"` if settled after `through`, and clamping `lastSequence` to `<= through`. `revision` and `updatedAt` keep their live values; ACP frames read neither. Works identically for inline `parts_json` and `>64 KiB` `ma_resource` bodies, part switches (`reasoning` → `output_text`), and `text → tool_call → text`.
+  - **Assistant `message` items** (`type = "message"`, `role = "assistant"`): walks matching `item.output_text.delta`, `item.reasoning.delta`, and turn-terminal events in `(through, covered]` in reverse order, verifying `part.text().endsWith(deltaText)` before stripping each delta, removing parts created after `through` once emptied (`part.firstSequence == event.sequence`), restoring `status = "in_progress"` if settled after `through`, and clamping `lastSequence` to `<= through`. `revision` and `updatedAt` keep their live values. ACP frames read only a text part's `updatedAt`, as the [message time](2026-12-24-managed-turn-usage-and-duration.md); a rewound part can show a later time until the event suffix delivers the text that set it. Works identically for inline `parts_json` and `>64 KiB` `ma_resource` bodies, part switches (`reasoning` → `output_text`), and `text → tool_call → text`.
   - **Non-assistant drifted items** (`tool_call`, user `message`): if `item.firstSequence() > replay_floor_sequence`, reads turn events in `[item.firstSequence(), through]` via `idx_ma_event_turn` (`LIMIT 1025`) and replays matching events in memory using the exact same projection rules as `AgentMessageProjection` (`materializeTool` / `materializeInput` / `settleTurnItems`).
   - **Fail-closed bound**: Any invariant failure (gap, `stream.reconciled`, suffix mismatch, event cap exceeded, unexpected event type, or non-assistant item with `firstSequence <= replay_floor_sequence`) throws `409 message_projection_changed`.
 
@@ -77,7 +77,7 @@ Keep `AgentMessageProjection` within its `ClassSizeRatchetTest` ceiling (819 lin
 
 Expose a Java-only service API without modifying `ApiModels`, OpenAPI, or existing HTTP routes:
 
-- `ManagedAgentService.PublicItemHandoffPage` record (`data`, `hasMore`, `nextCursor`, `coveredSequence`, `throughSequence`, `lastSequence`, `activeTurnId`, `unprojectedTail`).
+- `StoreModels.MessageHandoffPage` record (`items`, `usage`, `hasMore`, `nextCursor`, `coveredSequence`, `throughSequence`, `lastSequence`, `activeTurnId`, `unprojectedTail`).
 - `ManagedAgentService.listPublicItemsForHandoff(tenantId, actorId, sessionId, cursor, requestedLimit)`: enforces `requireReadableSession` and `limit(requestedLimit)` and delegates to `store.findMessageHandoffPage`.
 - Keep `listPublicItems` and `exportPage` completely unchanged.
 

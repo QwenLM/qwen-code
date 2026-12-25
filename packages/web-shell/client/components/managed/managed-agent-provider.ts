@@ -26,6 +26,8 @@ import type { ManagedComponentTimingsReader } from './managed-component-timings-
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 import { isInternalPromptId as isInternalTelemetryPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
+import type { ManagedStatusProvider } from './status/managed-status-types';
+export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -585,6 +587,7 @@ export type ManagedModelHealthSnapshot =
   components['schemas']['ManagedModelHealthSnapshot'];
 
 export interface ManagedAgentProvider {
+  readonly status?: ManagedStatusProvider;
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
   readonly userMessages?: {
