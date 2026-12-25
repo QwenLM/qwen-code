@@ -399,6 +399,7 @@ function collectWorkspaceCandidates(
   const baseExistingIds = new Set(existingPolicyIds);
   const excludedFps = new Set<string>();
   const knownTightenTargets = new Set(lockedTightenIds);
+  const replayCache = new Map<string, InboxReplayReport>();
   // Final revalidation drops must not influence earlier tightening choices.
   for (let pass = 0; pass < 16; pass++) {
     const out: CandidateEntry[] = [];
@@ -414,11 +415,14 @@ function collectWorkspaceCandidates(
       );
     };
     const push = (draft: CandidateDraft): boolean => {
-      if (excludedFps.has(proposalFingerprint(draft))) return false;
-      out.push({
-        draft,
-        replayReport: replayForCandidate(settings, draft, episodes, nowMs),
-      });
+      const fingerprint = proposalFingerprint(draft);
+      if (excludedFps.has(fingerprint)) return false;
+      let replayReport = replayCache.get(fingerprint);
+      if (!replayReport) {
+        replayReport = replayForCandidate(settings, draft, episodes, nowMs);
+        replayCache.set(fingerprint, replayReport);
+      }
+      out.push({ draft, replayReport });
       return true;
     };
     for (const g of groups) {
