@@ -966,6 +966,85 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     expect(only.created[0]!.kind).toBe('tighten_policy');
     expect(only.created[0]!.draftPolicy?.mode).toBe('observe');
   });
+  it.each(['accept', 'reject'] as const)(
+    'replans the vote and replay when users %s during polishing',
+    async (humanAction) => {
+      let added = false;
+      const h = createHarness({
+        polishRationale: async (input) => {
+          if (!added) {
+            added = true;
+            h.addEpisodes(
+              3,
+              {
+                ...dismissTurn,
+                humanAction,
+                outcome: humanAction === 'reject' ? 'escalated' : 'completed',
+              },
+              10_000,
+            );
+          }
+          return input.deterministicRationale;
+        },
+      });
+      h.addEpisodes(3, dismissTurn);
+      const result = await h.service.mine();
+      const rejected = humanAction === 'reject';
+      expect(result.created).toMatchObject([
+        {
+          kind: rejected ? 'experience_candidate' : 'create_policy',
+          agreementRate: rejected ? 0.5 : 1,
+          supportCount: rejected ? 3 : 6,
+          replaySummary: { sampleCount: 6 },
+        },
+      ]);
+      expect((await h.service.mine()).created).toEqual([]);
+      expect(h.service.list({ status: 'pending' }).items).toEqual(
+        result.created,
+      );
+    },
+  );
+  it('replaces a pending experience when its evidence is cleared and replaced during polishing', async () => {
+    let replace = false;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        if (replace) {
+          replace = false;
+          h.episodeStore.clear('ws-a');
+          h.addEpisodes(2, rejectCi, 10_000);
+        }
+        return input.deterministicRationale;
+      },
+    });
+    h.addEpisodes(2, rejectCi);
+    const [old] = (await h.service.mine()).created;
+    expect(old!.kind).toBe('experience_candidate');
+    replace = true;
+    const result = await h.service.mine();
+    expect(h.service.get(old!.id).status).toBe('superseded');
+    expect(result.created).toHaveLength(1);
+    const ids = h.episodeStore
+      .list({ workspaceId: 'ws-a' })
+      .items.map((ep) => ep.id);
+    expect(result.created[0]!.kind).toBe('experience_candidate');
+    expect(result.created[0]!.evidenceEpisodeIds.slice().sort()).toEqual(
+      ids.sort(),
+    );
+    expect((await h.service.mine()).created).toEqual([]);
+  });
+  it('stops without writing a stale proposal when every polish sees new samples', async () => {
+    let calls = 0;
+    const h = createHarness({
+      polishRationale: async (input) => {
+        h.addEpisodes(1, dismissTurn, ++calls * 10_000);
+        return input.deterministicRationale;
+      },
+    });
+    h.addEpisodes(3, dismissTurn);
+    expect((await h.service.mine()).created).toEqual([]);
+    expect(calls).toBe(3);
+    expect(h.service.list({ status: 'pending' }).items).toEqual([]);
+  });
   it('replans after polishing when another mine adds a pending proposal', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -1411,6 +1490,66 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
     const second = await reloaded.mine();
     expect(second.created).toHaveLength(0);
   });
+  it.each(['create', 'update', 'extend'] as const)(
+    'does not borrow a defer sample from another ownership group to %s a session policy',
+    async (kind) => {
+      const policy = makePolicy({
+        id: 'p',
+        prSignals: [kind === 'extend' ? 'conflict' : 'failingCi'],
+        allowedActions: [kind === 'extend' ? 'create_session' : 'defer'],
+        allowedPlaybooks: [],
+      });
+      const h = harnessWith(kind === 'create' ? [] : [policy], {
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          allowCreate: true,
+          useWorktree: false,
+          strategy: 'new_per_case',
+        },
+      });
+      h.addEpisodes(3, {
+        ...rejectCi,
+        sessionOwnership: 'developer',
+        proposedAction: 'create_session',
+        humanAction: 'accept',
+        outcome: 'completed',
+      });
+      h.addEpisodes(
+        1,
+        {
+          ...rejectCi,
+          sessionOwnership: 'none',
+          proposedAction: 'defer',
+          humanAction: 'defer',
+        },
+        10_000,
+      );
+      const [proposal] = (await h.service.mine()).created;
+      expect(proposal!.kind).toBe(
+        kind === 'create' ? 'create_policy' : 'update_policy',
+      );
+      expect(proposal!.supportCount).toBe(3);
+      h.settingsService.update({
+        revision: h.state.revision,
+        settings: {
+          ...h.state.settings,
+          session: { ...h.state.settings.session, strategy: 'prefer_existing' },
+        },
+      });
+      const accept = { choice: 'accept', settingsRevision: h.state.revision };
+      expectStatus(() => h.service.decide(proposal!.id, accept), 403);
+      expectStatus(
+        () =>
+          h.service.decide(proposal!.id, {
+            ...accept,
+            editedPolicy: { ...proposal!.draftPolicy!, name: 'Renamed' },
+          }),
+        403,
+      );
+      expect((await h.service.mine()).created).toEqual([]);
+      expect(h.service.get(proposal!.id).status).toBe('superseded');
+    },
+  );
   it('rejects update proposals whose newly added action loses all sample support', async () => {
     const p = makePolicy({
       id: 'p',
@@ -1502,6 +1641,16 @@ describe('Proposal review findings: batch planning, windows, usability, and expe
       humanAction: 'accept',
       outcome: 'completed',
     });
+    h2.addEpisodes(
+      1,
+      {
+        ...rejectCi,
+        sessionOwnership: 'none',
+        proposedAction: 'defer',
+        humanAction: 'defer',
+      },
+      10_000,
+    );
     const mined = await h2.service.mine();
     expect(mined.created).toHaveLength(0);
     expect(

@@ -249,7 +249,6 @@ export interface CandidateDraft {
   supportCount: number;
   agreementRate: number;
   contradictionCount: number;
-  positiveGroup?: Pick<EpisodeGroup, 'eventKind' | 'prSignals'>;
 }
 export function buildExperienceCandidate(
   g: EpisodeGroup,
@@ -1030,7 +1029,6 @@ export function buildPositiveCandidate(
     g.eventKind === 'pr_attention' && g.prSignals.length > 0
       ? ` [${g.prSignals.join(', ')}]`
       : '';
-  const positiveGroup = { eventKind: g.eventKind, prSignals: g.prSignals };
   for (const updatable of findUpdatablePolicies(
     settings,
     g,
@@ -1125,7 +1123,6 @@ export function buildPositiveCandidate(
       supportCount,
       agreementRate,
       contradictionCount,
-      positiveGroup,
     };
   }
   const id = derivePolicyId(
@@ -1188,7 +1185,6 @@ export function buildPositiveCandidate(
     supportCount,
     agreementRate,
     contradictionCount,
-    positiveGroup,
   };
 }
 export function findUpdatablePolicies(

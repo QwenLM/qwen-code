@@ -621,12 +621,20 @@ export function candidatePolicyActionsAreEffective(
     });
   }
   if (!candidate.enabled) return true;
+  const evidence = new Set(evidenceEpisodeIds);
+  let needsEvidence = modeUpgrade;
+  let hasUsableEvidence = false;
   let anyEpisodeUsable = false;
   const requiredUsableActions = new Set<InboxAgentAction>();
   const requiredUsablePlaybooks = new Set<InboxAgentPlaybook>();
   const usableAddedSignals = new Set<InboxAgentPrSignal>();
   for (const episode of episodes) {
     if (episode.workspaceId !== workspaceId) continue;
+    const vote = evidence.has(episode.id)
+      ? preferredEpisodeAction(episode)
+      : undefined;
+    // A different ownership group may allow the action without having voted for it.
+    if (vote && candidate.allowedActions.includes(vote)) needsEvidence = true;
     if (!isReplayActionableEpisode(episode)) continue;
     const scope = episodeScope(episode);
     if (!matchesScope(candidate, workspaceId, scope)) continue;
@@ -662,6 +670,12 @@ export function candidatePolicyActionsAreEffective(
       scope,
     );
     if (!accessAfter.conflicted && accessAfter.mode > modeRank('off')) {
+      if (
+        vote &&
+        accessAfter.actions.has(vote) &&
+        episodeActionApplicable(vote, accessAfter, episode, settings)
+      )
+        hasUsableEvidence = true;
       for (const action of requiredActions) {
         if (
           accessAfter.actions.has(action) &&
@@ -697,31 +711,7 @@ export function candidatePolicyActionsAreEffective(
     return false;
   if (addedSignals.some((signal) => !usableAddedSignals.has(signal)))
     return false;
-  if (modeUpgrade) {
-    const evidence = new Set(evidenceEpisodeIds ?? []);
-    const motivated = episodes.some((episode) => {
-      if (!evidence.has(episode.id)) return false;
-      if (episode.workspaceId !== workspaceId) return false;
-      if (!isReplayActionableEpisode(episode)) return false;
-      const scope = episodeScope(episode);
-      if (!matchesScope(candidate, workspaceId, scope)) return false;
-      const accessAfter = scopeAccess(
-        settings,
-        candidatePolicies,
-        workspaceId,
-        scope,
-      );
-      if (accessAfter.conflicted || accessAfter.mode <= modeRank('off'))
-        return false;
-      const action = preferredEpisodeAction(episode);
-      return (
-        action !== undefined &&
-        accessAfter.actions.has(action) &&
-        episodeActionApplicable(action, accessAfter, episode, settings)
-      );
-    });
-    if (!motivated) return false;
-  }
+  if (needsEvidence && !hasUsableEvidence) return false;
   return anyEpisodeUsable;
 }
 
