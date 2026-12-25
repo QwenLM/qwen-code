@@ -15,7 +15,6 @@ import {
   type FetchGitHubPullRequestFilesResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { FetchGitHubPullRequestViewedFilesResult } from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceGenerationGuard,
@@ -35,6 +34,7 @@ import {
   VIEWED_TEST_HEAD_SHA,
 } from './workspace-github-pr-viewed.test-helper.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
+import { makeRuntime as makeBaseRuntime } from './workspace-github-pr-decision.test-helper.js';
 vi.mock(
   '@qwen-code/qwen-code-core/utils/github-prs.js',
   async (importOriginal) => ({
@@ -54,7 +54,7 @@ const viewedOk = (prNodeId: string, path = 'src/a.ts') => ({
   viewedState: 'VIEWED' as const,
   prNodeId,
 });
-function makeRuntime(
+const makeRuntime = (
   workspaceId: string,
   workspaceCwd: string,
   trusted: boolean,
@@ -62,21 +62,14 @@ function makeRuntime(
     env?: Record<string, string | undefined>;
     generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
   },
-): WorkspaceRuntime {
-  return {
+) =>
+  makeBaseRuntime(workspaceCwd, {
     workspaceId,
-    workspaceCwd,
     primary: workspaceId === 'primary',
     trusted,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      effectiveEnv: options?.env ?? {},
-    },
-    generationGuard: options?.generationGuard,
-    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
+    ...options,
+    env: options?.env ?? {},
+  });
 function makeRegistry(runtimes: WorkspaceRuntime[]): WorkspaceRegistry {
   return createWorkspaceRegistry(runtimes);
 }

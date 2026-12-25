@@ -31,6 +31,7 @@ import {
 } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
+import { makeRuntime as makeBaseRuntime } from './workspace-github-pr-decision.test-helper.js';
 vi.mock(
   '@qwen-code/qwen-code-core/utils/github-prs.js',
   async (importOriginal) => ({
@@ -64,25 +65,18 @@ const fetchPullRequestByReferenceMock = vi.mocked(fetchPullRequestByReference);
 const fetchRemoteWebUrlMock = vi.mocked(fetchRemoteWebUrl);
 const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
-function runtime(
+const runtime = (
   workspaceId: string,
   workspaceCwd: string,
   trusted: boolean,
   effectiveEnv?: Record<string, string | undefined>,
-): WorkspaceRuntime {
-  return {
+) =>
+  makeBaseRuntime(workspaceCwd, {
     workspaceId,
-    workspaceCwd,
     primary: workspaceId === 'primary',
     trusted,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      ...(effectiveEnv !== undefined ? { effectiveEnv } : {}),
-    },
-    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
-  } as unknown as WorkspaceRuntime;
-}
+    ...(effectiveEnv !== undefined ? { env: effectiveEnv } : {}),
+  });
 function registry(runtimes: WorkspaceRuntime[]): WorkspaceRegistry {
   return createWorkspaceRegistry(runtimes);
 }

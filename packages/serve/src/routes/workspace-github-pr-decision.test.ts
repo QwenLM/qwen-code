@@ -13,10 +13,8 @@ import type {
   FetchGitHubPullRequestDecisionResult,
   GitHubPullRequestDecision,
 } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
-  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
@@ -28,83 +26,10 @@ import {
   registerWorkspaceGitHubPrDecisionRoutes,
   type WorkspaceGitHubPrDecisionRouteDeps,
 } from './workspace-github-pr-decision.js';
-function createRuntimeWithDirs(
-  rootDir: string,
-  name: string,
-  primary: boolean,
-  trusted: boolean,
-  generationClosed = false,
-): WorkspaceRuntime {
-  const workspaceCwd = path.join(rootDir, name, 'repo');
-  const runtimeBaseDir = path.join(rootDir, name, 'runtime');
-  fs.mkdirSync(workspaceCwd, { recursive: true });
-  fs.mkdirSync(runtimeBaseDir, { recursive: true });
-  const bridge = {
-    markSessionCatalogChanged: vi.fn(),
-  } as unknown as AcpSessionBridge;
-  const generationGuard = createWorkspaceGenerationGuard();
-  if (generationClosed) generationGuard.close();
-  return {
-    workspaceId: name,
-    workspaceCwd,
-    sessionRuntimeBaseDir: runtimeBaseDir,
-    primary,
-    trusted,
-    env: {
-      mode: 'parent-process',
-      overlayKeys: [],
-      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
-    },
-    bridge,
-    generationGuard,
-  } as unknown as WorkspaceRuntime;
-}
-function sampleDecision(
-  overrides: Partial<GitHubPullRequestDecision> = {},
-): GitHubPullRequestDecision {
-  return {
-    viewerPermission: 'write',
-    viewerLogin: 'wenshao',
-    viewerCanMergeAsAdmin: false,
-    number: 42,
-    url: 'https://github.com/QwenLM/qwen-code/pull/42',
-    title: 'Add PR decision console',
-    state: 'open',
-    isDraft: false,
-    author: 'octocat',
-    headSha: 'a'.repeat(40),
-    headRefName: 'feat/pr-decision',
-    baseRefName: 'main',
-    isCrossRepository: false,
-    additions: 10,
-    deletions: 2,
-    changedFiles: 3,
-    createdAt: '2026-12-16T00:00:00Z',
-    updatedAt: '2026-12-17T00:00:00Z',
-    labels: [{ name: 'enhancement', color: '0e8a16' }],
-    mergeable: 'mergeable',
-    mergeStateStatus: 'clean',
-    allowedMergeMethods: ['squash', 'merge'],
-    autoMergeAllowed: true,
-    autoMergeRequest: null,
-    checks: {
-      items: [],
-      overall: 'passing',
-      passingCount: 0,
-      failingCount: 0,
-      pendingCount: 0,
-      skippedCount: 0,
-      totalCount: 0,
-    },
-    reviewDecision: 'review_required',
-    approvedBy: [],
-    approvedByTotal: 0,
-    blockingReviews: [],
-    unresolvedReviewThreads: 0,
-    recentComments: [],
-    ...overrides,
-  };
-}
+import {
+  createRuntimeWithDirs,
+  sampleDecision,
+} from './workspace-github-pr-decision.test-helper.js';
 function okResult(
   decision: GitHubPullRequestDecision = sampleDecision(),
 ): FetchGitHubPullRequestDecisionResult {

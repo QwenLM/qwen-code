@@ -3,14 +3,19 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import express from 'express';
 import { vi } from 'vitest';
 import type { GitHubPullRequestDecision } from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
-import type { FetchGitHubPullRequestDiscussionResult } from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
-import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type {
+  FetchGitHubPullRequestDiscussionResult,
+  GitHubPullRequestDiscussion,
+} from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import {
   createWorkspaceGenerationGuard,
-  WorkspaceRuntime,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 
 export const passthroughMutate = () =>
@@ -22,9 +27,43 @@ export function newApp(): express.Express {
   return app;
 }
 
+export function createRuntimeWithDirs(
+  rootDir: string,
+  name: string,
+  primary: boolean,
+  trusted: boolean,
+  generationClosed = false,
+): WorkspaceRuntime {
+  const workspaceCwd = path.join(rootDir, name, 'repo');
+  const runtimeBaseDir = path.join(rootDir, name, 'runtime');
+  fs.mkdirSync(workspaceCwd, { recursive: true });
+  fs.mkdirSync(runtimeBaseDir, { recursive: true });
+  const bridge = {
+    markSessionCatalogChanged: vi.fn(),
+    publishWorkspaceEvent: vi.fn(),
+  } as unknown as AcpSessionBridge;
+  const generationGuard = createWorkspaceGenerationGuard();
+  if (generationClosed) generationGuard.close();
+  return {
+    workspaceId: name,
+    workspaceCwd,
+    sessionRuntimeBaseDir: runtimeBaseDir,
+    primary,
+    trusted,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
+    },
+    bridge,
+    generationGuard,
+  } as unknown as WorkspaceRuntime;
+}
+
 export function sampleDiscussion(
-  commentBody = 'First comment',
+  input: string | Partial<GitHubPullRequestDiscussion> = {},
 ): Extract<FetchGitHubPullRequestDiscussionResult, { kind: 'ok' }> {
+  const commentBody = typeof input === 'string' ? input : 'First comment';
   return {
     kind: 'ok',
     discussion: {
@@ -49,6 +88,7 @@ export function sampleDiscussion(
           url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
         },
       ],
+      ...(typeof input === 'string' ? {} : input),
     },
   };
 }
@@ -57,43 +97,42 @@ export function sampleDecision(
   overrides: Partial<GitHubPullRequestDecision> = {},
 ): GitHubPullRequestDecision {
   return {
+    viewerPermission: 'write',
+    viewerLogin: 'wenshao',
+    viewerCanMergeAsAdmin: false,
     number: 42,
     url: 'https://github.com/QwenLM/qwen-code/pull/42',
-    title: 'Initial title',
-    bodyExcerpt: 'Body',
-    bodyTruncated: false,
+    title: 'Add PR decision console',
     state: 'open',
     isDraft: false,
-    isCrossRepository: false,
     author: 'octocat',
-    headRefName: 'feat/swr',
     headSha: 'a'.repeat(40),
+    headRefName: 'feat/pr-decision',
     baseRefName: 'main',
-    createdAt: '2026-12-20T00:00:00Z',
-    updatedAt: '2026-12-21T00:00:00Z',
+    isCrossRepository: false,
     additions: 10,
     deletions: 2,
-    changedFiles: 1,
-    labels: [],
+    changedFiles: 3,
+    createdAt: '2026-12-16T00:00:00Z',
+    updatedAt: '2026-12-17T00:00:00Z',
+    labels: [{ name: 'enhancement', color: '0e8a16' }],
     mergeable: 'mergeable',
     mergeStateStatus: 'clean',
-    reviewDecision: 'approved',
-    viewerPermission: 'write',
-    allowedMergeMethods: ['merge', 'squash', 'rebase'],
-    autoMergeAllowed: false,
+    allowedMergeMethods: ['squash', 'merge'],
+    autoMergeAllowed: true,
     autoMergeRequest: null,
     checks: {
+      items: [],
       overall: 'passing',
-      totalCount: 1,
-      passingCount: 1,
+      passingCount: 0,
       failingCount: 0,
       pendingCount: 0,
       skippedCount: 0,
-      truncated: false,
-      items: [],
+      totalCount: 0,
     },
-    approvedBy: ['reviewer'],
-    approvedByTotal: 1,
+    reviewDecision: 'review_required',
+    approvedBy: [],
+    approvedByTotal: 0,
     blockingReviews: [],
     unresolvedReviewThreads: 0,
     recentComments: [],
@@ -115,6 +154,7 @@ export function makeRuntime(
     workspaceId?: string;
     primary?: boolean;
     trusted?: boolean;
+    env?: Record<string, string | undefined>;
   } = {},
 ): WorkspaceRuntime {
   return {
@@ -123,7 +163,11 @@ export function makeRuntime(
     primary: options.primary ?? true,
     trusted: options.trusted ?? true,
     generationGuard: options.generationGuard,
-    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      ...(options.env !== undefined ? { effectiveEnv: options.env } : {}),
+    },
     bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
   } as unknown as WorkspaceRuntime;
 }
