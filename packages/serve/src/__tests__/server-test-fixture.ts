@@ -857,8 +857,7 @@ const EXPECTED_REGISTERED_FEATURES = [
     if (feature === 'workspace_file_upload') {
       return [
         feature,
-        'turn_skill_file_snapshot',
-        'turn_skill_session_effects_check',
+        'turn_extension_lease_only',
         'turn_extension_store_lease',
         'session_retire_if_idle',
       ];
@@ -877,6 +876,7 @@ const EXPECTED_REGISTERED_FEATURES = [
         'workspace_artifact_library',
         'workspace_artifact_library_stream',
         'session_sources',
+        'session_source_sessions',
         'generated_ui_state',
       ];
     }
@@ -2788,7 +2788,12 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
         source: {
           ...input,
           id: 'source-1',
-          kind: input.locator.type === 'url' ? 'link' : 'file',
+          kind:
+            input.locator.type === 'url'
+              ? 'link'
+              : input.locator.type === 'session'
+                ? 'session'
+                : 'file',
           createdAt: '2026-09-07T00:00:00.000Z',
           updatedAt: '2026-09-07T00:00:00.000Z',
         },

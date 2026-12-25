@@ -12,6 +12,7 @@ import {
   advanceSessionArchiveGeneration,
 } from './session-archive-write-fence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import { cleanupTransferredSessionFiles } from './session-delete-cleanup.js';
 import {
   readSessionPrsDetailed,
   withSessionPrSidecarLock,
@@ -49,7 +50,7 @@ export async function assertSessionPrBindingsEmpty(file: string) {
 
 export function runTransferredSessionRemoval(params: {
   service: SessionService;
-  root: string;
+  storage: Storage;
   sessionId: string;
   assertCurrent: () => void;
   transfer: TransferTranscriptRemoval;
@@ -59,14 +60,13 @@ export function runTransferredSessionRemoval(params: {
     parent: SessionTranscriptParentIdentity,
     transfer: TransferTranscriptRemoval,
   ) => Promise<boolean>;
-  cleanup: (options: RemoveSessionOptions) => void;
 }): Promise<boolean> {
-  const { service, root, sessionId, assertCurrent, transfer, remove, cleanup } =
+  const { service, storage, sessionId, assertCurrent, transfer, remove } =
     params;
   const prFile = service.getPrSessionPathForArchiveState(sessionId, 'active');
   return withTransferCleanup(
     service,
-    root,
+    storage.getRuntimeBaseDir(),
     sessionId,
     assertCurrent,
     (options, parent) =>
@@ -88,7 +88,12 @@ export function runTransferredSessionRemoval(params: {
           return false;
         }
         transfer.assertMetadataUnchanged?.();
-        cleanup(options);
+        cleanupTransferredSessionFiles(
+          sessionId,
+          service.getChatsDirForArchiveState('active'),
+          storage.getRuntimeStatusPath(sessionId),
+          options.assertCleanupOwned ?? options.assertCanMutate,
+        );
         return true;
       }),
     { allowMissing: transfer.resume },

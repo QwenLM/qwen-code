@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sessionSourceSessionsEnabled } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
@@ -32,7 +33,6 @@ export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
   sessionTransferDisabled?: boolean;
   requireAuth?: boolean;
-  turnSkillFileSnapshotAvailable?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
   /**
@@ -173,12 +173,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
-    'turn_skill_file_snapshot',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
-  ],
-  [
-    'turn_skill_session_effects_check',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+    'turn_extension_lease_only',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
   ],
   [
     'turn_extension_store_lease',
@@ -259,6 +255,12 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'session_sources',
     (toggles) => toggles.sessionArtifactsPersistenceAvailable === true,
+  ],
+  [
+    'session_source_sessions',
+    (toggles) =>
+      toggles.sessionArtifactsPersistenceAvailable === true &&
+      sessionSourceSessionsEnabled(),
   ],
   [
     'generated_ui_state',
@@ -506,7 +508,6 @@ function applyExecutionSandboxFeatureToggles(
   if (toggles.executionSandboxEnabled !== true) return toggles;
   return {
     ...toggles,
-    turnSkillFileSnapshotAvailable: false,
     turnExtensionStoreLeaseAvailable: false,
     mcpPoolActive: false,
     externalToolGuardActive: false,

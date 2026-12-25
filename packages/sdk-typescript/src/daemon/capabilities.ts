@@ -130,6 +130,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_artifact_library: { since: 'v1' },
   workspace_artifact_library_stream: { since: 'v1' },
   session_sources: { since: 'v1' },
+  // Opt into delegated sessions on GET /session/:id/sources?includeSessions=true.
+  session_source_sessions: { since: 'v1' },
   generated_ui_state: { since: 'v1' },
   // Daemon emits `slow_client_warning` synthetic frames at 75% queue
   // fill and honors `?maxQueued=N` (range [16, 2048]) on
@@ -281,8 +283,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `workspace_file_read`). The advertised upload byte cap is surfaced via
   // `limits.maxWorkspaceFileUploadBytes`.
   workspace_file_upload: { since: 'v1' },
-  turn_skill_file_snapshot: { since: 'v1' },
-  turn_skill_session_effects_check: { since: 'v1' },
+  turn_extension_lease_only: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
   // Lossless compaction of a historical transcript that outgrew the index cap:
