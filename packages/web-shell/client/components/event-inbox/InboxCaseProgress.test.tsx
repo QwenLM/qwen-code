@@ -145,6 +145,22 @@ describe('InboxCaseProgress', () => {
       'Needs decision',
     );
     expect(screen.getByText('Not delivered')).toBeTruthy();
+    const failed = {
+      ...receipt,
+      state: 'awaiting_user' as const,
+      reason: 'dispatch_failed',
+      at: 9000,
+    };
+    rerender(
+      view({ revision: 9 }, [
+        { ...receipt, state: 'awaiting_user', reason: 'receipt_unknown' },
+        failed,
+      ]),
+    );
+    expect(container.querySelector('strong')?.textContent).toBe(
+      'Needs decision',
+    );
+    expect(screen.getByText('Dispatch failed')).toBeTruthy();
   });
 
   it.each(['intent', 'receipt_unknown'])(
