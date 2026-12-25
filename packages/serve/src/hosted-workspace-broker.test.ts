@@ -1159,6 +1159,41 @@ it('keeps the terminal fence when reconciliation reports the record abandoned', 
   });
 });
 
+it('reads the owner of an execution, or none when the Broker cannot name it', async () => {
+  const body = {
+    protocolVersion: 1,
+    harnessSessionId: 'session',
+    executionCallId: 'execution',
+    runtimeSessionId: 'hooks-activation-1',
+  };
+  let answer: { code?: number; body: unknown } = { body };
+  const broker = await fixture((path, fields) => {
+    expect(path).toMatch(/\/harness-sessions\/session\/executions\/execution$/);
+    expect(fields).toMatchObject({ harnessSessionId: 'session' });
+    return answer;
+  });
+  const owner = () => broker.executionOwner('execution');
+  await expect(owner()).resolves.toBe('hooks-activation-1');
+  for (const code of [
+    'runtime_execution_not_found',
+    // A Broker from before this route.
+    'runtime_broker_route_not_found',
+  ]) {
+    answer = { code: 404, body: { code, message: code } };
+    await expect(owner()).resolves.toBeUndefined();
+  }
+  answer = { code: 503, body: { code: 'unavailable', message: 'later' } };
+  await expect(owner()).rejects.toThrow();
+  for (const wrong of [
+    { executionCallId: 'other' },
+    { runtimeSessionId: undefined },
+    { runtimeSessionId: 'not/a/path' },
+  ]) {
+    answer = { body: { ...body, ...wrong } };
+    await expect(owner()).rejects.toThrow('owner is invalid');
+  }
+});
+
 it('asks for reconciliation only on a recovery status read', async () => {
   const queries: Array<Record<string, unknown>> = [];
   const broker = await fixture((_path, fields) => {
@@ -1331,6 +1366,18 @@ it('hands the mount back only under the claim its acquire recorded before the re
   // An answer that does not confirm the release never passes for one.
   mountReleased = undefined;
   await expect(broker.releaseMount(claim!)).rejects.toThrow('unconfirmed');
+});
+
+it('requires an affirmative drain response for the claimed Runtime', async () => {
+  let confirmed = false;
+  const broker = await fixture((path, body) => {
+    expect(path).toBe('/internal/runtime-broker/v1/tool-sessions/turn:drain');
+    expect(body).toMatchObject({ ...identity, mountClaimId: 'claim' });
+    return { body: { ...identity, drained: confirmed } };
+  });
+  await expect(broker.drain('claim')).rejects.toThrow('unconfirmed');
+  confirmed = true;
+  await expect(broker.drain('claim')).resolves.toBeUndefined();
 });
 
 it('retries a cancellation whose transport reply was lost without restarting', async () => {

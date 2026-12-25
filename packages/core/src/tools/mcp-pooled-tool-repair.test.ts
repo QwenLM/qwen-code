@@ -13,24 +13,30 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { removeMCPServerStatus } from './mcp-status.js';
-import type { DiscoveredMCPTool } from './mcp-tool.js';
+import {
+  createBundledGeneratedUiTool,
+  type DiscoveredMCPTool,
+} from './mcp-tool.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
 import { ToolRegistry } from './tool-registry.js';
 
 /** The server processes, oldest first. A call to a dead one fails. */
-const processes: Array<{ alive: boolean }> = [];
+const processes: Array<{ alive: boolean; target: string }> = [];
 const callTool = vi.fn();
+/** Called with the command, URL path or `sdk` a client connects to. */
 const connect = vi.fn();
 let notifyToolsChanged: () => void;
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
   Client: vi.fn(() => {
-    let server: { alive: boolean } | undefined;
+    let server: (typeof processes)[number] | undefined;
     return {
-      connect: vi.fn(async () => {
-        await connect();
-        server = { alive: true };
+      connect: vi.fn(async (transport: { target?: string; _url?: URL }) => {
+        const target =
+          transport.target ?? transport._url?.pathname.slice(1) ?? 'sdk';
+        await connect(target);
+        server = { alive: true, target };
         processes.push(server);
       }),
       close: vi.fn(async () => {
@@ -54,13 +60,21 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
           : { prompts: [{ name: 'hello' }] },
       callTool: async (...args: unknown[]) => {
         if (!server?.alive) throw new Error('Not connected');
-        return callTool(...args);
+        return callTool(...args, server.target);
       },
     };
   }),
 }));
 vi.mock('@modelcontextprotocol/client/stdio', () => ({
-  StdioClientTransport: vi.fn(() => ({ close: async () => {} })),
+  StdioClientTransport: vi.fn(
+    ({ command, args = [] }: { command: string; args?: string[] }) => ({
+      target: [command, ...args].join(' '),
+      close: async () => {},
+    }),
+  ),
+}));
+vi.mock('../mcp/oauth-token-storage.js', () => ({
+  MCPOAuthTokenStorage: vi.fn(() => ({ getCredentials: async () => null })),
 }));
 vi.mock('@google/genai', async (importOriginal) => ({
   ...(await importOriginal<typeof GenAiLib>()),
@@ -86,7 +100,7 @@ async function openSession(
     sessionId,
   });
   config.setMcpTransportPool(pool);
-  const registry = new ToolRegistry(config);
+  const registry = new ToolRegistry(config, undefined, vi.fn());
   const prompts = new PromptRegistry();
   const resources = new ResourceRegistry();
   Object.assign(config, {
@@ -98,8 +112,29 @@ async function openSession(
   const tool = () => registry.getTool('mcp__srv__ping') as DiscoveredMCPTool;
   const run = (on = tool()) =>
     on.build({}).execute(new AbortController().signal);
-  return { config, registry, prompts, resources, tool, run };
+  const manager = registry.getMcpClientManager();
+  return { config, registry, manager, prompts, resources, tool, run };
 }
+
+const stdio = (...args: string[]) =>
+  ({ command: 'node', args }) as unknown as MCPServerConfig;
+const http = { httpUrl: 'http://127.0.0.1:9/http' } as MCPServerConfig;
+const sdk = { type: 'sdk' } as unknown as MCPServerConfig;
+
+/** Holds the next call until `finish()` or `fail()`. */
+function holdCall() {
+  let finish: () => void = () => {};
+  let fail: (error: Error) => void = () => {};
+  const answer = new Promise((resolve, reject) => {
+    finish = () => resolve({ content: [{ type: 'text', text: 'held' }] });
+    fail = reject;
+  });
+  answer.catch(() => {});
+  callTool.mockImplementationOnce(() => answer);
+  return { finish, fail };
+}
+
+const pong = [{ text: 'pong' }];
 
 describe('a failed call of a pooled MCP tool', () => {
   let pool: McpTransportPool;
@@ -295,14 +330,23 @@ describe('a failed call of a pooled MCP tool', () => {
     },
   );
 
-  it('preserves a business session error without restarting stdio', async () => {
-    const a = await openSession(pool, 'a');
-    const error = new ProtocolError(-32603, 'Browser session expired');
-    callTool.mockRejectedValueOnce(error);
+  it.each([-32603, -32001])(
+    'passes on a session error %i of the application on a stdio server',
+    async (code) => {
+      const a = await openSession(pool, 'a');
+      const b = await openSession(pool, 'b');
+      const held = holdCall();
+      const busy = b.run();
+      const error = new ProtocolError(code, 'Browser session expired');
+      callTool.mockRejectedValueOnce(error);
 
-    await expect(a.run()).rejects.toBe(error);
-    expect(processes).toHaveLength(1);
-  });
+      await expect(a.run()).rejects.toBe(error);
+      held.finish();
+      expect((await busy).llmContent).toEqual([{ text: 'held' }]);
+      expect(processes).toHaveLength(1);
+      expect(processes[0].alive).toBe(true);
+    },
+  );
 
   it('keeps the shared process when the server itself reports the error', async () => {
     const a = await openSession(pool, 'a');
@@ -329,7 +373,6 @@ describe('a failed call of a pooled MCP tool', () => {
 
   it('leaves the connection of bundled Generated UI to its owner', async () => {
     const a = await openSession(pool, 'a');
-    vi.spyOn(a.config, 'isBundledGeneratedUiServer').mockReturnValue(true);
     vi.spyOn(a.config, 'getBundledGeneratedUiStatus').mockReturnValue({
       version: 1,
       enabled: true,
@@ -337,15 +380,31 @@ describe('a failed call of a pooled MCP tool', () => {
     const discover = vi
       .spyOn(a.registry, 'discoverToolsForServer')
       .mockResolvedValue();
-    callTool.mockRejectedValueOnce(new Error('Connection closed'));
+    // It connects on its own when it is called.
+    const bundled = createBundledGeneratedUiTool(a.config, stdio(), {
+      callTool: () => Promise.reject(new Error('Connection closed')),
+    })!;
 
-    await expect(a.run()).rejects.toThrow(notReplayed);
+    const call = bundled.build({
+      title: 'T',
+      summary: 'S',
+      html: '<p>x</p>',
+      css: '',
+      javascript: '',
+    });
+    await expect(call.execute(new AbortController().signal)).rejects.toThrow(
+      notReplayed,
+    );
 
-    expect(discover).toHaveBeenCalledExactlyOnceWith('srv', false);
+    expect(discover).toHaveBeenCalledExactlyOnceWith(bundled.serverName, false);
+    expect(processes).toHaveLength(1);
   });
 
-  it('opens a new session when the server answers that the old one expired', async () => {
+  it('opens a new session when an HTTP server answers that the old one is unknown', async () => {
     const a = await openSession(pool, 'a');
+    await a.manager.addRuntimeMcpServer('srv', http, 'client');
+    processes.length = 0;
+    processes.push({ alive: true, target: 'http' });
     callTool.mockRejectedValueOnce(
       new ProtocolError(-32001, 'Session not found'),
     );
@@ -367,6 +426,131 @@ describe('a failed call of a pooled MCP tool', () => {
 
     expect(processes).toHaveLength(2);
     await expect(a.run()).resolves.toBeDefined();
+  });
+
+  it('repairs a server that was added at runtime without a working directory', async () => {
+    const [a, b] = [await openSession(pool, 'a'), await openSession(pool, 'b')];
+    for (const { manager } of [a, b]) {
+      await manager.addRuntimeMcpServer('srv', stdio('runtime'), 'client');
+    }
+    const shared = processes.filter((p) => p.target === 'node runtime');
+    expect(shared).toHaveLength(1);
+    callTool.mockImplementationOnce(async () => {
+      shared[0].alive = false;
+      throw new Error('Connection closed');
+    });
+
+    await expect(a.run()).rejects.toThrow(notReplayed);
+
+    expect(processes.filter((p) => p.target === 'node runtime')).toHaveLength(
+      2,
+    );
+    expect((await a.run()).llmContent).toEqual(pong);
+    expect((await b.run()).llmContent).toEqual(pong);
+  });
+
+  it.each([false, true])(
+    'keeps the tools of a server that replaces one being repaired (already open: %s)',
+    async (warm) => {
+      const a = await openSession(pool, 'a');
+      const other = await openSession(pool, 'b', warm ? stdio('new') : {});
+      // The pool drops the entry, so the repair has to connect again.
+      connect.mockRejectedValueOnce(new Error('offline'));
+      const outdated = a.tool();
+      await pool.restartByName('srv', { entryIndex: 0 });
+      let connected: () => void = () => {};
+      connect.mockImplementationOnce(
+        () => new Promise<void>((resolve) => (connected = resolve)),
+      );
+      const connects = connect.mock.calls.length;
+      const failing = a.run(outdated);
+      failing.catch(() => {});
+      await vi.waitFor(() =>
+        expect(connect).toHaveBeenCalledTimes(connects + 1),
+      );
+
+      await a.manager.addRuntimeMcpServer('srv', stdio('new'), 'client');
+      connected();
+      await expect(failing).rejects.toThrow(notReplayed);
+
+      expect((await a.run()).llmContent).toEqual(pong);
+      expect(callTool.mock.lastCall?.at(-1)).toBe('node new');
+      expect(a.prompts.getAllPrompts()).toHaveLength(1);
+      await vi.waitFor(() =>
+        expect(processes.filter((p) => p.alive).map((p) => p.target)).toEqual([
+          'node new',
+        ]),
+      );
+      await other.registry.stop();
+    },
+  );
+
+  it.each(['reload running', 'reload not started'])(
+    'does not repeat a call of a tool that was excluded meanwhile (%s)',
+    async (reload) => {
+      const servers = (srv: Partial<MCPServerConfig> = {}) => ({
+        srv: { ...stdio(), trust: true, ...srv } as MCPServerConfig,
+        slow: stdio('slow'),
+      });
+      const a = await openSession(pool, 'a', { trust: true });
+      let finishSlow: () => void = () => {};
+      const slow = new Promise<void>((resolve) => (finishSlow = resolve));
+      connect.mockImplementation(async (target: string) => {
+        if (target === 'node slow') await slow;
+      });
+      let pass: Promise<void> | undefined;
+      callTool.mockImplementationOnce(async () => {
+        a.config.setMcpServers(servers({ excludeTools: ['ping'] }));
+        if (reload === 'reload running') {
+          pass = a.manager.discoverAllMcpToolsIncremental(a.config);
+        }
+        processes[0].alive = false;
+        throw new Error('Connection closed');
+      });
+
+      await expect(a.run()).rejects.toThrow('Connection closed');
+
+      expect(callTool).toHaveBeenCalledOnce();
+      expect(a.tool()).toBeUndefined();
+      // The server itself is repaired: the session still uses it.
+      expect(processes.map((p) => p.alive)).toEqual([false, true]);
+      finishSlow();
+      await pass;
+    },
+  );
+
+  it('does not touch the server that replaced one hosted by the client', async () => {
+    const a = await openSession(pool, 'a');
+    const b = await openSession(pool, 'b');
+    await a.manager.addRuntimeMcpServer('srv', sdk, 'client');
+    const pending = a.tool().build({});
+    await a.manager.removeRuntimeMcpServer('srv', 'client');
+    await a.manager.discoverAllMcpToolsIncremental(a.config);
+    const shared = processes.filter((p) => p.target === 'node');
+    expect(shared).toHaveLength(1);
+    const held = holdCall();
+    const busy = b.run();
+
+    await expect(
+      pending.execute(new AbortController().signal),
+    ).rejects.toThrow();
+
+    held.finish();
+    expect((await busy).llmContent).toEqual([{ text: 'held' }]);
+    expect(processes.filter((p) => p.target === 'node')).toEqual(shared);
+    expect(shared[0].alive).toBe(true);
+    expect((await a.run()).llmContent).toEqual(pong);
+  });
+
+  it('still reconnects a server hosted by the client', async () => {
+    const a = await openSession(pool, 'a');
+    await a.manager.addRuntimeMcpServer('srv', sdk, 'client');
+    processes.at(-1)!.alive = false;
+
+    await expect(a.run()).rejects.toThrow(notReplayed);
+
+    expect((await a.run()).llmContent).toEqual(pong);
+    expect(callTool.mock.lastCall?.at(-1)).toBe('sdk');
   });
 
   it('does not connect for a session that has ended', async () => {

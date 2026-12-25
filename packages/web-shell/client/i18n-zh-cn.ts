@@ -37,11 +37,13 @@ import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_ZH } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_ZH } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_ZH } from './components/artifacts/spreadsheet-messages.js';
@@ -62,7 +64,10 @@ import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-messages.js';
 import { PORTABLE_SESSION_MESSAGES_ZH } from './components/dialogs/portable-session-messages.js';
+import { GOAL_STAGES_MESSAGES_ZH } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_ZH } from './components/team/team-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_ZH } from './components/workspaces/workspace-removal-messages.js';
@@ -1374,6 +1379,32 @@ export const ZH: Messages = {
   'assistant.copyPlainText': '复制纯文本',
   'assistant.copyMarkdown': '复制 Markdown',
   'assistant.copyMarkdownSource': '复制 Markdown 源文',
+  'artifact.selectionPromptPlaceholder': '针对选中内容向 Qwen 提问…',
+  'artifact.selectionPromptLabel': '对选中文本的指令',
+  'artifact.selectionMenuLabel': '选区操作',
+  'artifact.selectionAddToChat': '添加到对话',
+  'artifact.selectionAddNote': '保存批注',
+  'artifact.selectionAddNoteHint': '先输入批注内容，再保存以便批量提交',
+  'artifact.selectionNotesCountOne': '1 条批注',
+  'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} 条批注`,
+  'artifact.selectionNotesShow': '展开批注',
+  'artifact.selectionNotesHide': '收起批注',
+  'artifact.selectionNotesInsertAll': '全部插入对话',
+  'artifact.selectionNotesClearAll': '清空全部',
+  'artifact.selectionNoteOutdated': '已变更',
+  'artifact.selectionNoteOutdatedTitle': '该段落在文档中已变更',
+  'artifact.selectionNoteLocate': '定位到段落',
+  'artifact.selectionNoteInsert': '插入对话',
+  'artifact.selectionNoteEdit': '编辑批注',
+  'artifact.selectionNoteSave': '保存',
+  'artifact.selectionNoteCancel': '取消',
+  'artifact.selectionNoteDelete': '删除批注',
+  'artifact.selectionActionRemove': '移除此段',
+  'artifact.selectionActionRemovePrefix': '移除这段内容：',
+  'artifact.selectionActionGoDeeper': '展开说明',
+  'artifact.selectionActionGoDeeperPrefix': '进一步展开说明：',
+  'artifact.selectionActionRephrase': '换种说法',
+  'artifact.selectionActionRephrasePrefix': '重新表述这段内容：',
   'assistant.dissatisfied': '不满意',
   'assistant.satisfied': '满意',
   'agentMessage.status.failed': '失败',
@@ -1420,6 +1451,10 @@ export const ZH: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : ({
+        'artifact.openWith': '打开方式',
+        'artifact.openFolder': '打开所在文件夹',
+        'artifact.saveAs': '另存为…',
+        'artifact.videoDecodeFailed': '浏览器无法播放此视频。',
         'composerMobile.expand': '展开编辑',
         'composerMobile.advancedMode': '切换至高级模式',
         'composerMobile.tapOrHold': '发消息或按住说话…',
@@ -1542,6 +1577,10 @@ export const ZH: Messages = {
   'restartRecovery.inFlight': '进程中断',
   'restartRecovery.daemonShutdown': 'Daemon 重启',
   'restartRecovery.interrupted': '已中断',
+  'restartRecovery.workspaceRemoved': '工作区已移除',
+  'restartRecovery.trustReconfigured': '工作区信任设置已更改',
+  'restartRecovery.circuitBroken':
+    '连续异常崩溃已触发熔断，自动续跑已暂停；请人工确认后再继续或忽略。',
   'restartRecovery.cancellationNeedsConversation': '请打开会话确认这次取消。',
   'restartRecovery.notContinuable': '该任务已不再等待恢复。',
   'restartRecovery.failed': '无法继续',
@@ -2046,7 +2085,7 @@ export const ZH: Messages = {
   'daemon.usage.loading': '加载用量中…',
   'daemon.usage.failed': '加载用量失败',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 天',
   'daemon.usage.rangeWordMonth': '30 天',
@@ -3144,6 +3183,20 @@ export const ZH: Messages = {
     : {
         'sidebar.deleteConfirmWorktreeHint':
           '干净的托管 worktree 会自动删除；有未提交改动的 worktree 会保留在磁盘上。',
+        'sidebar.deleteConfirmIncludeChildren': (v) =>
+          `同时删除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个子会话`,
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+          `同时删除 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个未选中的子会话`,
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          '同时删除子会话（发现未完成）',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+          `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个子会话仍在运行或等待输入；删除此会话后它们会继续运行，但结果将无法回传。`,
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+          `有 ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 个活跃或受保护的子会话将被跳过，不会被删除。`,
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          '包含当前正在查看的子会话，删除后将关闭该会话。',
+        'sidebar.deleteChildrenSkippedNotice': (v) =>
+          `已删除父会话，跳过 ${v?.count ?? 0} 个活跃或受保护的子会话。`,
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
@@ -4781,6 +4834,9 @@ export const ZH: Messages = {
   'sources.attachmentsLoadFailed': (v) =>
     `上传文件加载失败：${v?.error ?? '未知错误'}`,
   'sources.openOriginal': '打开原链接',
+  'sources.openSession': '打开会话',
+  'sources.displayOnly': '仅展示',
+  'sources.details': '来源详情',
   'sources.unavailable': '此引用在当前工作区中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '产物',
@@ -4858,6 +4914,7 @@ export const ZH: Messages = {
   'tasks.failed': '失败',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暂停',
+  'tasks.starting': '启动中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
   'tasks.kind.mcpEvents': 'MCP 事件',
@@ -5134,6 +5191,12 @@ export const ZH: Messages = {
   'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
   'changeOverview.emptyUncommitted':
     '修改工作区文件后，刷新即可查看未提交的变更。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': '本轮',
+        'changes.unifiedDescription': '查看本轮差异、未提交变更与 PR。',
+      }),
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
   'sessionsOverview.noData': '没有匹配的会话',
@@ -5886,11 +5949,13 @@ export const ZH: Messages = {
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
+  ...WORKING_FOLD_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
   ...DAEMON_CLEANUP_MESSAGES_ZH,
   ...FONT_SCALE_MESSAGES_ZH,
+  ...CHAT_NOISE_MODE_MESSAGES_ZH,
   ...WORKSPACE_HOOKS_MESSAGES_ZH,
   ...CARE_MODE_MESSAGES_ZH,
   ...SPREADSHEET_MESSAGES_ZH,
@@ -5911,7 +5976,10 @@ export const ZH: Messages = {
   ...WORKTREE_LOCK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
+  ...NEW_SESSION_POLICY_MESSAGES_ZH,
   ...PORTABLE_SESSION_MESSAGES_ZH,
+  ...GOAL_STAGES_MESSAGES_ZH,
+  ...TEAM_PANEL_MESSAGES_ZH,
   ...EVENT_INBOX_MESSAGES_ZH,
   ...CHANNELS_HUB_MESSAGES_ZH,
   ...WORKSPACE_REMOVAL_MESSAGES_ZH,

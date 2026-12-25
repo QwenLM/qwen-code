@@ -7,11 +7,6 @@
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { isSdkMcpServerConfig } from '../config/config.js';
 import type { ToolRegistry } from './tool-registry.js';
-import type {
-  SessionPromptRegistry,
-  SessionResourceRegistry,
-  SessionToolRegistry,
-} from './session-mcp-view.js';
 import {
   McpClient,
   type McpEventsConnection,
@@ -36,8 +31,8 @@ import {
 import {
   createBundledGeneratedUiTool,
   type McpDirectClient,
-  type McpToolConnection,
 } from './mcp-tool.js';
+import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -55,6 +50,7 @@ import type { ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 // runtime side effects, so a static value import is fine.
 import { connectionIdOf } from './mcp-pool-key.js';
 import type { ConnectionId } from './mcp-pool-events.js';
+import { McpPoolBindings, type McpBindOutcome } from './mcp-pool-bindings.js';
 import {
   collectExpandedMcpSecretValues,
   resolveProjectMcpServerEnvVars,
@@ -83,26 +79,6 @@ import {
 export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
 
 const debugLogger = createDebugLogger('MCP');
-
-// No-op session registries for the lazy bundled acquire: the pool's
-// `SessionMcpView` contract (plus the `mcpStatusIsolated` flag the unpooled
-// `McpClient` reads) is typed structurally, so a future view call to any other
-// registry method fails to compile instead of throwing at runtime.
-const NOOP_POOL_TOOL_REGISTRY: SessionToolRegistry &
-  Pick<ToolRegistry, 'mcpStatusIsolated'> = {
-  removeMcpToolsByServer() {},
-  registerTool() {},
-  replaceMcpToolsByServer() {},
-  mcpStatusIsolated: false,
-};
-const NOOP_POOL_PROMPT_REGISTRY: SessionPromptRegistry = {
-  removePromptsByServer() {},
-  registerPrompt() {},
-};
-const NOOP_POOL_RESOURCE_REGISTRY: SessionResourceRegistry = {
-  removeResourcesByServer() {},
-  registerResource() {},
-};
 
 /**
  * Configuration for MCP health monitoring
@@ -459,7 +435,7 @@ export class McpClientManager {
    * Per connected server, the single-session "connected config key" of the
    * config it was last connected with — see {@link singleSessionConnectedKeyOf}.
    * Single-session path only; pool mode tracks transport identity via
-   * `pooledConnections[].transportId` and its own `desiredIds` diff.
+   * the pool bindings.
    * Lets `discoverAllMcpToolsIncremental` detect an in-place config change to an
    * already-connected server and reconnect it, instead of leaving it on the
    * stale config. Unlike the transport-only `connectionIdOf`, this key also
@@ -591,34 +567,13 @@ export class McpClientManager {
    * `discoverMcpToolsForServer` keeps the legacy path for SDK MCP.
    */
   private readonly pool?: import('./mcp-transport-pool.js').McpTransportPool;
-  private readonly pooledConnections = new Map<
-    string,
-    import('./mcp-pool-entry.js').PooledConnection
-  >();
   /**
-   * re-entrancy guard
-   * for `discoverAllMcpToolsViaPool`. Two passes interleaving (full
-   * + incremental, or two incrementals) could see
-   * `pooledConnections.has(name) === false` simultaneously and both
-   * call `pool.acquire`, with the second `set(name, conn2)` silently
-   * overwriting the first → conn1 leaks (refcount never reaches 0,
-   * drain timer never fires). The mutex serializes passes; a second
-   * caller awaits the same promise and sees the resolved state.
+   * The pool connections of this session, one per server name. Undefined
+   * without a pool.
    */
-  private discoveryInFlight?: Promise<void>;
-  private readonly poolRestores = new Map<string, Promise<void>>();
-  private poolRestoresEnabled = true;
-
-  /**
-   * set true by
-   * `stop()` when its 5s shutdown-grace timer wins the race against
-   * `discoveryInFlight`. The in-flight discovery pass checks this
-   * flag before calling `pooledConnections.set(...)` so a late-
-   * resolving `pool.acquire` (whose 30s default timeout exceeds the
-   * shutdown cap) doesn't orphan an entry by re-populating the Map
-   * after `releaseAllPooledConnections` cleared it.
-   */
-  private stopTimedOut = false;
+  private readonly pooled?: McpPoolBindings;
+  /** Pool discovery passes in flight; they may overlap. */
+  private poolPasses = 0;
   private bundledLazyRegistered = false;
   private bundledStaticRegistered = false;
   private bundledLazyConfigKey?: string;
@@ -640,6 +595,18 @@ export class McpClientManager {
     this.cliConfig = config;
     this.toolRegistry = toolRegistry;
     this.pool = options.pool;
+    if (this.pool) {
+      this.pooled = new McpPoolBindings(
+        this.pool,
+        () => ({
+          sessionId: this.cliConfig.getSessionId(),
+          tools: this.toolRegistry,
+          prompts: this.cliConfig.getPromptRegistry(),
+          resources: this.cliConfig.getResourceRegistry(),
+        }),
+        () => this.eventEmitter?.emit('mcp-client-update', this.clients),
+      );
+    }
 
     this.eventEmitter = options.eventEmitter;
     this.sendSdkMcpMessage = options.sendSdkMcpMessage;
@@ -724,6 +691,70 @@ export class McpClientManager {
   }
 
   /**
+   * Drop this session's own client for `name`, and with it the workspace
+   * slot the client held. Every removal goes through here, so a slot never
+   * outlives its client.
+   */
+  private forgetClient(name: string): boolean {
+    this.pool?.getBudget()?.drop(name, this);
+    return this.clients.delete(name);
+  }
+
+  /**
+   * Reserve the workspace slot for a client of its own that this session is
+   * about to create for a server added at runtime. Servers from the
+   * session's configuration are counted by the session's own budget, as
+   * without a pool. Returns false when the workspace limit is full.
+   */
+  private holdWorkspaceSlot(name: string, config: MCPServerConfig): boolean {
+    const pool = this.pool;
+    const budget = pool?.getBudget();
+    if (
+      !pool ||
+      !budget ||
+      !Object.hasOwn(this.cliConfig.getRuntimeMcpServers(), name)
+    )
+      return true;
+    if (pool.holdBudgetSlot(name, this) !== 'refused') return true;
+    budget.recordRefusal(name, mcpTransportOf(config));
+    return false;
+  }
+
+  /**
+   * A failed runtime add has been rolled back, so the session wants what its
+   * configuration says for the name again: the server the add had shadowed.
+   */
+  private restoreConfigured(name: string): void {
+    this.restorePooledConnection(name).catch((error) => {
+      debugLogger.error(
+        `Restoring MCP server '${name}' after a failed add failed: ${redactMcpServerError(name, getErrorMessage(error))}`,
+      );
+    });
+  }
+
+  /**
+   * This session no longer has `name`. The status is shared by every
+   * session: it stays, as the connections the pool still has for the name
+   * report it, while another session uses the server.
+   */
+  dropServerStatus(name: string): void {
+    if (!this.pool?.publishStatus(name)) removeMCPServerStatus(name);
+  }
+
+  /**
+   * The configuration a discovery pass would connect `config` with: a local
+   * server without a working directory runs in the session's. A runtime add
+   * must ask for the same connection, or the next pass would replace it.
+   */
+  private asDiscovered(name: string, config: MCPServerConfig): MCPServerConfig {
+    return populateMcpServerCommand(
+      { [name]: config },
+      undefined,
+      this.cliConfig.getTargetDir(),
+    )[name];
+  }
+
+  /**
    * single release path for
    * `reservedSlots`. Delete + re-evaluate hysteresis on every
    * downward mutation so re-arming through the 37.5% boundary
@@ -770,7 +801,7 @@ export class McpClientManager {
       byTransport[transport] += 1;
       total += 1;
     };
-    for (const [name, conn] of this.pooledConnections) {
+    for (const [name, conn] of this.pooled?.connections() ?? []) {
       countIfConnected(name, conn.client.getStatus());
     }
     for (const [name, client] of this.clients) {
@@ -793,7 +824,7 @@ export class McpClientManager {
    */
   getMcpDirectClientCount(): number {
     const pooledConnected = new Set<string>();
-    for (const [name, conn] of this.pooledConnections) {
+    for (const [name, conn] of this.pooled?.connections() ?? []) {
       if (conn.client.getStatus() === MCPServerStatus.CONNECTED) {
         pooledConnected.add(name);
       }
@@ -812,7 +843,7 @@ export class McpClientManager {
    * process-wide compatibility status registry. */
   getServerStatus(serverName: string): MCPServerStatus {
     const live =
-      this.pooledConnections.get(serverName)?.client.getStatus() ??
+      this.pooled?.get(serverName)?.client.getStatus() ??
       this.clients.get(serverName)?.getStatus();
     if (live !== undefined) {
       return live;
@@ -834,7 +865,7 @@ export class McpClientManager {
    */
   getServerTransportState(serverName: string): 'live' | 'standby' | undefined {
     const live =
-      this.pooledConnections.get(serverName)?.client.getStatus() ??
+      this.pooled?.get(serverName)?.client.getStatus() ??
       this.clients.get(serverName)?.getStatus();
     if (live !== undefined) {
       return live === MCPServerStatus.CONNECTED ? 'live' : undefined;
@@ -1249,7 +1280,7 @@ export class McpClientManager {
    * pool. SDK MCP and HTTP/SSE (when not opt-in) fall back through
    * the pool's own `createUnpooledConnection` path so this manager
    * doesn't need to maintain a parallel SDK code path. Pool entries
-   * are tracked in `this.pooledConnections` for `disconnectServer` /
+   * are tracked in `this.pooled` for `disconnectServer` /
    * `stop` to release cleanly.
    */
   async discoverAllMcpTools(cliConfig: Config): Promise<void> {
@@ -1407,7 +1438,7 @@ export class McpClientManager {
               // best-effort transport cleanup
             }
             this.releaseSlotName(name);
-            this.clients.delete(name);
+            this.forgetClient(name);
             this.eventEmitter?.emit('mcp-client-update', this.clients);
             // Log the error but don't let a single failed server stop the others
             debugLogger.error(
@@ -1467,7 +1498,7 @@ export class McpClientManager {
         (this.bundledLazyRegistered ||
           this.bundledStaticRegistered ||
           this.clients.has(BUNDLED_GENERATED_UI_SERVER) ||
-          this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER))
+          this.pooled?.get(BUNDLED_GENERATED_UI_SERVER))
       ) {
         await this.releaseBundledGeneratedUiTransport(true);
         this.resetBundledGeneratedUiState(true);
@@ -1491,18 +1522,14 @@ export class McpClientManager {
       return;
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
-      if (reconnect && !this.canRestorePooledServer(serverName)) return;
-      const previous = this.pooledConnections.get(serverName);
-      if (reconnect && !previous) {
-        await this.restorePooledConnection(serverName);
-        return;
-      }
-      if (
-        !reconnect ||
-        previous?.transportId !== connectionIdOf(serverName, serverConfig)
-      ) {
-        await this.discoverAllMcpToolsViaPool(cliConfig);
-      } else {
+      const previous = this.pooled?.get(serverName);
+      // The caller removed this server's registrations before asking; a
+      // connection the pass keeps registers them again.
+      await this.discoverAllMcpToolsViaPool(cliConfig, {
+        incremental: true,
+        reproject: serverName,
+      });
+      if (reconnect && previous && this.pooled?.get(serverName) === previous) {
         const [result] = await this.pool.restartByName(serverName, {
           entryIndex: previous.entryIndex,
         });
@@ -1600,6 +1627,10 @@ export class McpClientManager {
       this.emitRefusedBatchIfAny();
       return;
     }
+    if (!this.holdWorkspaceSlot(serverName, serverConfig)) {
+      if (reservation === 'reserved') this.releaseSlotName(serverName);
+      return;
+    }
     // track whether THIS call
     // freshly reserved the slot. Used in the connect-failure catch
     // below — only the fresh-reserve case releases the slot; a true
@@ -1632,36 +1663,20 @@ export class McpClientManager {
 
     this.stopHealthCheck(serverName);
 
-    // Ensure we don't leak an existing connection for this server.
+    // The name belongs to this request's client before the client it
+    // replaces has closed: a request that arrives while that one closes
+    // replaces this client, not the other way round.
     const existingClient = this.clients.get(serverName);
     if (existingClient) {
-      try {
-        existingClient.clearOAuthState?.();
-        await existingClient.disconnect();
-      } catch (error) {
-        debugLogger.error(
-          `Error stopping client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
-        );
-      } finally {
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
-        // Purge the OLD config's tools/prompts before rediscovery. `discover()`
-        // only adds/overwrites by name and never purges, and `disconnect()`
-        // doesn't touch the registries — so when this path reconnects a server
-        // whose config CHANGED (the incremental fingerprint-diff branch), any
-        // tool the new config drops or renames would otherwise linger,
-        // selectable by the model but bound to the now-closed client. Clearing
-        // here also keeps the failure path clean (a rediscovery that throws
-        // leaves no stale entries behind). Mirrors `removeServer` /
-        // `addRuntimeMcpServer`'s replace branch. Same-config reconnects
-        // (`/mcp reconnect`, health monitor, OAuth) simply re-register the
-        // identical set immediately after.
-        this.purgeServerRegistries(serverName);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-      }
+      this.connectedConfigKeys.delete(serverName);
+      // Purge the OLD config's tools/prompts before rediscovery. `discover()`
+      // only adds/overwrites by name and never purges, and `disconnect()`
+      // doesn't touch the registries — so when this path reconnects a server
+      // whose config changed in place, tools the new config no longer
+      // exposes would otherwise linger, bound to the closed client.
+      this.purgeServerRegistries(serverName);
     }
 
-    // For SDK MCP servers, pass the sendSdkMcpMessage callback.
     const sdkCallback = isSdkMcpServerConfig(serverConfig)
       ? this.sendSdkMcpMessage
       : undefined;
@@ -1678,12 +1693,26 @@ export class McpClientManager {
 
     this.clients.set(serverName, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
+    const isCurrent = () => this.clients.get(serverName) === client;
+
+    if (existingClient) {
+      try {
+        existingClient.clearOAuthState?.();
+        await existingClient.disconnect();
+      } catch (error) {
+        debugLogger.error(
+          `Error stopping client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
+        );
+      }
+    }
 
     try {
+      if (!isCurrent()) throw replacedByNewerRequest(serverName);
       await client.connect();
       await client.discover(cliConfig, {
         discoveryStartedAt,
       });
+      if (!isCurrent()) throw replacedByNewerRequest(serverName);
       this.refreshToolsOnListChanged(serverName, client);
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
@@ -1733,13 +1762,24 @@ export class McpClientManager {
       // `discoverAllMcpTools` (bulk) catch and `readResource`
       // (lazy spawn) catch. All three paths now use the same
       // weReserved-driven cleanup.
-      if (weReservedSlot) {
+      if (!isCurrent()) {
+        // A newer request took the name while this one was connecting; the
+        // slot and whatever is registered under the name are its own now.
+        try {
+          await client.disconnect({ suppressStatusUpdate: true });
+        } catch {
+          // best-effort transport cleanup
+        }
+      } else if (weReservedSlot) {
+        this.releaseSlotName(serverName);
+        this.forgetClient(serverName);
+        this.connectedConfigKeys.delete(serverName);
         // transport
         // leak — when `connect()` succeeded (transport established)
         // but `discover()` later threw, deleting the client without
         // calling `disconnect()` left the stdio child process /
         // socket alive until Node exits. Best-effort disconnect
-        // here closes the transport before dropping our reference.
+        // here closes the transport after dropping our reference.
         // Errors from disconnect are intentionally swallowed
         // (we're already in a discovery-failure catch; double-
         // throwing would lose the original error context).
@@ -1748,9 +1788,6 @@ export class McpClientManager {
         } catch {
           // best-effort transport cleanup
         }
-        this.releaseSlotName(serverName);
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
       }
       // Log the error but don't throw: callers expect best-effort discovery.
       debugLogger.error(
@@ -1792,68 +1829,121 @@ export class McpClientManager {
    * only need to drop the manager's own pool refs because cross-
    * session pool entries still belong to the pool.
    */
-  private discoverAllMcpToolsViaPool(
+  private async discoverAllMcpToolsViaPool(
     cliConfig: Config,
-    options: { incremental?: boolean } = {},
+    {
+      incremental,
+      reproject,
+    }: { incremental?: boolean; reproject?: string } = {},
   ): Promise<void> {
-    // Re-entrancy guard : if a pass is in flight, return the
-    // same promise so the caller awaits the in-flight resolution
-    // instead of triggering a parallel pass that races on
-    // `pooledConnections`. Cleanup runs in `.finally` so the next
-    // call (after this pass completes) starts fresh.
-    if (this.discoveryInFlight) return this.discoveryInFlight;
-    this.discoveryInFlight = this.runDiscoverAllMcpToolsViaPool(
-      cliConfig,
-      options,
-    ).finally(() => {
-      this.discoveryInFlight = undefined;
-    });
-    return this.discoveryInFlight;
-  }
-
-  private async runDiscoverAllMcpToolsViaPool(
-    cliConfig: Config,
-    { incremental }: { incremental?: boolean },
-  ): Promise<void> {
-    if (!this.pool) return; // unreachable; caller already gates
-    // reset the
-    // shutdown-timeout flag at the START of every discovery pass. The
-    // flag is sticky — it persists across `stop()` calls until
-    // explicitly reset. Without this reset, a manager that survived
-    // one timed-out shutdown (e.g., a slow MCP server during SIGTERM
-    // exceeding the 5s grace cap) would then enter every subsequent
-    // discovery pass with the guard already true, silently calling
-    // `conn.release()` and skipping `pooledConnections.set(...)` for
-    // every server — the manager would appear to discover servers but
-    // none would be reachable for subsequent tool calls. A fresh
-    // discovery pass means we're past any prior shutdown phase.
-    this.stopTimedOut = false;
-    this.poolRestoresEnabled = true;
+    const pooled = this.pooled;
+    if (!pooled) return; // unreachable; caller already gates
+    this.poolPasses += 1;
     this.discoveryState = MCPDiscoveryState.IN_PROGRESS;
-    // also write the
-    // module-global `mcpDiscoveryState`. Pre-fix the pool path only
-    // updated `this.discoveryState` (manager-local) — `GET /workspace/mcp`
-    // and the MCP preflight cell read the GLOBAL via
-    // `getMCPDiscoveryState()` and reported `not_started` for a
-    // workspace whose pool discovery was running or already
-    // complete. Snapshot now reflects reality regardless of which
-    // discovery path (legacy per-session or pool) is active.
+    // `GET /workspace/mcp` and the MCP preflight cell read the module-global
+    // state, so the pool path writes it as well.
     setMCPDiscoveryState(MCPDiscoveryState.IN_PROGRESS);
-    // bracket the pass with the pool's budget
-    // bulk-pass scope so per-server BudgetExhaustedError refusals
-    // accumulate into ONE coalesced `refused_batch` event at end of
-    // pass — matches per-pass contract for the snapshot
-    // route AND the typed push event consumers depend on.
-    const poolBudget = this.pool.getBudget();
+    // Bracket the pass so per-server budget refusals accumulate into one
+    // coalesced `refused_batch` event at its end.
+    const poolBudget = this.pool?.getBudget();
     poolBudget?.beginBulkPass();
     try {
-      // A concurrent acquire for the same session can replace its own view.
-      if (this.poolRestores.size)
-        await Promise.allSettled(this.poolRestores.values());
-      const sessionId = this.cliConfig.getSessionId();
-      const promptRegistry = this.cliConfig.getPromptRegistry();
-      const resourceRegistry = this.cliConfig.getResourceRegistry();
       const servers = this.getEffectiveMcpServers();
+
+      // What this session wants from the pool, read from the config as it is
+      // now. The whole decision is applied before the first await: a
+      // connection that is no longer wanted is released, an attempt for it
+      // is cancelled, and a pass that starts later cannot be overtaken by
+      // this one. Surviving connections stay attached, without registry
+      // churn.
+      const wanted = new Map<string, ConnectionId>();
+      for (const [name, config] of Object.entries(servers)) {
+        if (cliConfig.isMcpServerDisabled(name)) continue;
+        // Trust boundary (#4615): a gated `.mcp.json`/workspace server
+        // pending user approval must neither keep nor get a connection.
+        if (cliConfig.isMcpServerPendingApproval?.(name)) continue;
+        if (isSdkMcpServerConfig(config)) continue;
+        wanted.set(name, connectionIdOf(name, config));
+      }
+      for (const [name, target] of pooled.targets()) {
+        if (wanted.get(name) !== target) pooled.unbind(name);
+      }
+      if (
+        (this.bundledLazyRegistered || this.bundledStaticRegistered) &&
+        (!wanted.has(BUNDLED_GENERATED_UI_SERVER) ||
+          !this.isLazyBundledGeneratedUi(
+            BUNDLED_GENERATED_UI_SERVER,
+            cliConfig,
+          ))
+      ) {
+        this.resetBundledGeneratedUiState(true);
+      }
+      const connects: Array<Promise<void>> = [];
+      const sdkServers: string[] = [];
+      for (const [name, config] of Object.entries(servers)) {
+        if (cliConfig.isMcpServerDisabled(name)) {
+          debugLogger.debug(
+            `Skipping disabled MCP server (pool mode): ${name}`,
+          );
+          continue;
+        }
+        if (cliConfig.isMcpServerPendingApproval?.(name)) {
+          debugLogger.debug(
+            `Skipping pending-approval MCP server (pool mode): ${name}`,
+          );
+          continue;
+        }
+        if (this.isLazyBundledGeneratedUi(name, cliConfig)) {
+          this.registerLazyBundledGeneratedUi(cliConfig, config);
+          continue;
+        }
+        if (isSdkMcpServerConfig(config)) {
+          sdkServers.push(name);
+          continue;
+        }
+        const kept = pooled.get(name);
+        let outcome: Promise<McpBindOutcome>;
+        try {
+          // A surviving transport still gets its per-session metadata
+          // refreshed; that is a no-op when nothing semantically changed.
+          outcome = pooled.bind(name, config).outcome;
+          // A full pass follows a registry wipe, and a single-server
+          // discovery a wipe of that server.
+          if (kept && (!incremental || reproject === name)) kept.project();
+        } catch (err) {
+          // Settings reconciliation is a bulk pass: one session-view
+          // refresh must not prevent sibling servers from refreshing or
+          // connecting.
+          debugLogger.error(
+            `Pool metadata refresh failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
+          );
+          continue;
+        }
+        connects.push(
+          outcome.then(async (result) => {
+            if (result.status !== 'failed') return;
+            // One server failing is non-fatal for its siblings. A budget
+            // refusal is deliberate, already recorded by the pool, and
+            // surfaces as a `refused_batch` event at the end of the pass.
+            if (result.error instanceof BudgetExhaustedError) {
+              debugLogger.debug(
+                `Pool refused acquire for ${name} (budget exhausted, ` +
+                  `budget=${result.error.budget}, reservedCount=${result.error.reservedCount})`,
+              );
+              return;
+            }
+            // The shared pool is injected by the ACP daemon, where opening
+            // a local browser is invalid. Record the OAuth requirement so a
+            // mediated client can authenticate, but do not auto-retry here.
+            await probeMcpServerForOAuth(name, config);
+            debugLogger.error(
+              `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(result.error))}`,
+            );
+          }),
+        );
+      }
+
+      // SDK servers keep a client of their own in this session.
       for (const name of [...this.clients.keys()]) {
         if (!cliConfig.isFirstPartyRuntimeMcpServer?.(name)) continue;
         const cfg = this.getDiscoverableServerConfig(name, cliConfig, servers);
@@ -1865,186 +1955,31 @@ export class McpClientManager {
           await this.removeServer(name);
         }
       }
-
-      // diff against the
-      // current `pooledConnections` instead of releasing all then
-      // re-acquiring everything. Pre-fix every incremental discovery
-      // pass (the default progressive-mode boot path also routes
-      // through here) was: `release-all` → `view.teardown` →
-      // `removeMcpToolsByServer` for every server, then
-      // `pool.acquire` → `view.applyTools` re-registers everything.
-      // That left a brief window with zero MCP tools registered AND
-      // bounced every pool entry's drain timer for no reason. Now:
-      //   1. Build the desired (name, fingerprint) set from current
-      //      transport config (skip disabled, skip SDK MCP).
-      //   2. Release stale pooled connections (server removed,
-      //      disabled, or fingerprint changed) — survivors stay
-      //      attached, no tool registry churn.
-      //   3. Refresh surviving session views, and acquire only desired
-      //      connections we don't already hold by transport identity.
-      const desiredIds = new Map<string, ConnectionId>();
-      for (const [name, config] of Object.entries(servers)) {
-        if (cliConfig.isMcpServerDisabled(name)) continue;
-        // Trust boundary (#4615): a gated `.mcp.json`/workspace server pending
-        // user approval must not be "desired" — otherwise the release loop
-        // below would keep (or a hot-reload would acquire) a pool connection
-        // before the user approves. The legacy path already skips pending; the
-        // pool path must match. Optional-chain is defensive for the daemon
-        // surface where `isMcpServerPendingApproval` may be absent.
-        if (cliConfig.isMcpServerPendingApproval?.(name)) continue;
-        if (isSdkMcpServerConfig(config)) continue;
-        desiredIds.set(name, connectionIdOf(name, config));
+      for (const name of sdkServers) {
+        const config = servers[name];
+        // SDK callbacks belong to this session. Full discovery must repopulate
+        // the tools cleared by ToolRegistry even when the binding is healthy.
+        const existingClient = this.clients.get(name);
+        if (
+          incremental &&
+          cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
+          existingClient &&
+          existingClient.getStatus() === MCPServerStatus.CONNECTED &&
+          this.connectedConfigKeys.get(name) ===
+            this.singleSessionConnectedKeyOf(name, config) &&
+          this.toolRegistry.getToolsByServer(name).length > 0
+        )
+          continue;
+        connects.push(this.discoverMcpToolsForServer(name, cliConfig));
       }
-      // Release connections that are stale (no longer wanted, or
-      // wanted but with a different fingerprint).
-      for (const [name, conn] of [...this.pooledConnections]) {
-        const desired = desiredIds.get(name);
-        if (desired === undefined || desired !== conn.transportId) {
-          try {
-            conn.release();
-          } catch (err) {
-            debugLogger.debug(
-              `Pool release error (ignored): ${redactMcpServerError(name, getErrorMessage(err))}`,
-            );
-          }
-          this.pooledConnections.delete(name);
-        }
-      }
-      if (
-        (this.bundledLazyRegistered || this.bundledStaticRegistered) &&
-        (!desiredIds.has(BUNDLED_GENERATED_UI_SERVER) ||
-          !this.isLazyBundledGeneratedUi(
-            BUNDLED_GENERATED_UI_SERVER,
-            cliConfig,
-          ))
-      ) {
-        this.resetBundledGeneratedUiState(true);
-      }
-      const acquirePromises = Object.entries(servers).map(
-        async ([name, config]) => {
-          if (cliConfig.isMcpServerDisabled(name)) {
-            debugLogger.debug(
-              `Skipping disabled MCP server (pool mode): ${name}`,
-            );
-            return;
-          }
-          // Trust boundary (#4615): never acquire a connection / spawn a
-          // process for a gated server still pending approval. Mirrors the
-          // legacy single-session path and the `desiredIds` filter above.
-          if (cliConfig.isMcpServerPendingApproval?.(name)) {
-            debugLogger.debug(
-              `Skipping pending-approval MCP server (pool mode): ${name}`,
-            );
-            return;
-          }
-          if (this.isLazyBundledGeneratedUi(name, cliConfig)) {
-            this.registerLazyBundledGeneratedUi(cliConfig, config);
-            return;
-          }
-          // SDK callbacks belong to this session. Full discovery must repopulate
-          // the tools cleared by ToolRegistry even when the binding is healthy.
-          if (isSdkMcpServerConfig(config)) {
-            const existingClient = this.clients.get(name);
-            if (
-              incremental &&
-              cliConfig.isFirstPartyRuntimeMcpServer?.(name) &&
-              existingClient &&
-              existingClient.getStatus() === MCPServerStatus.CONNECTED &&
-              this.connectedConfigKeys.get(name) ===
-                this.singleSessionConnectedKeyOf(name, config) &&
-              this.toolRegistry.getToolsByServer(name).length > 0
-            )
-              return;
-            await this.discoverMcpToolsForServer(name, cliConfig);
-            return;
-          }
-          // A surviving transport still needs its per-session metadata
-          // refreshed. `updateConfig` canonicalizes equivalent filters and
-          // becomes a no-op when nothing semantically changed, avoiding both
-          // transport and registry churn.
-          const existingConnection = this.pooledConnections.get(name);
-          if (existingConnection) {
-            try {
-              existingConnection.updateConfig(config);
-            } catch (err) {
-              // Settings reconciliation is a bulk pass: one session-view
-              // refresh must not prevent sibling servers from refreshing or
-              // connecting. Runtime add/replace keeps its stricter error
-              // propagation because that operation has a single caller-owned
-              // outcome.
-              debugLogger.error(
-                `Pool metadata refresh failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
-              );
-            }
-            return;
-          }
-          try {
-            const conn = await this.pool!.acquire(
-              name,
-              config,
-              sessionId,
-              this.toolRegistry,
-              promptRegistry,
-              resourceRegistry,
-            );
-            // skip
-            // the set if shutdown already passed its 5s grace cap and
-            // released pool connections. A late-resolving pool.acquire
-            // (whose own 30s stdio timeout exceeds the shutdown cap)
-            // would otherwise repopulate `pooledConnections` AFTER
-            // `releaseAllPooledConnections` cleared it — orphan entry
-            // (refcount never reaches 0, drain timer never fires).
-            // Release the just-acquired connection so the pool's
-            // refcount drops back to where it would have been if the
-            // acquire had been refused.
-            if (this.stopTimedOut) {
-              try {
-                conn.release();
-              } catch {
-                /* best effort — shutdown in progress */
-              }
-              return;
-            }
-            this.attachPooledConnectionLifecycle(name, conn);
-            this.pooledConnections.set(name, conn);
-          } catch (err) {
-            // Pool acquire failure for one server is non-fatal for
-            // siblings (matches the legacy `discoverMcpToolsForServer`
-            // catch behavior). Operator visibility through standard
-            // error logger; status snapshot reflects reality via the
-            // global `serverStatuses` Map (pool's
-            // `aggregateStatusByName` keeps it consistent).
-            //
-            // `BudgetExhaustedError` from the
-            // pool's pre-spawn budget gate is not a "failure" — the
-            // refusal was deliberate, already recorded by the pool's
-            // `recordRefusal`, and will surface as a `refused_batch`
-            // event at end of pass. Log at debug to avoid flooding
-            // operators with one error per refused server.
-            if (err instanceof BudgetExhaustedError) {
-              debugLogger.debug(
-                `Pool refused acquire for ${name} (budget exhausted, ` +
-                  `budget=${err.budget}, reservedCount=${err.reservedCount})`,
-              );
-            } else {
-              // The shared pool is injected by the ACP daemon, where opening
-              // a local browser is invalid. Record the OAuth requirement so a
-              // mediated client can authenticate, but do not auto-retry here.
-              await probeMcpServerForOAuth(name, config);
-              debugLogger.error(
-                `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(err))}`,
-              );
-            }
-          }
-        },
-      );
-      await Promise.all(acquirePromises);
+      await Promise.all(connects);
     } finally {
       poolBudget?.endBulkPass();
-      this.discoveryState = MCPDiscoveryState.COMPLETED;
-      // Same global update as the IN_PROGRESS write
-      // above; preflight cell + snapshot route both read the global.
-      setMCPDiscoveryState(MCPDiscoveryState.COMPLETED);
+      this.poolPasses -= 1;
+      if (this.poolPasses === 0) {
+        this.discoveryState = MCPDiscoveryState.COMPLETED;
+        setMCPDiscoveryState(MCPDiscoveryState.COMPLETED);
+      }
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     // Same settled-registry report as the per-session bulk pass (#12435).
@@ -2052,133 +1987,74 @@ export class McpClientManager {
     warnOnUnmatchedDisabledToolEntries(cliConfig);
   }
 
-  private canRestorePooledServer(name: string): boolean {
-    return (
-      this.poolRestoresEnabled &&
-      this.cliConfig.isTrustedFolder?.() !== false &&
-      !this.cliConfig.isMcpServerDisabled(name) &&
-      !this.cliConfig.isMcpServerPendingApproval?.(name) &&
-      !this.isLazyBundledGeneratedUi(name, this.cliConfig)
-    );
-  }
-
-  private restorableServer(name: string, expected?: ConnectionId) {
-    if (!this.canRestorePooledServer(name)) return undefined;
+  /** What this session should reach through the pool under `name` now. */
+  private wantedPoolServer(name: string): MCPServerConfig | undefined {
+    const config = this.cliConfig;
+    if (
+      !this.pooled ||
+      this.clients.has(name) ||
+      config.isTrustedFolder?.() === false ||
+      config.isMcpServerDisabled(name) ||
+      config.isMcpServerPendingApproval?.(name) ||
+      this.isLazyBundledGeneratedUi(name, config)
+    )
+      return undefined;
     const server = this.getEffectiveMcpServers()[name];
-    if (!server || isSdkMcpServerConfig(server)) return undefined;
-    if (expected && connectionIdOf(name, server) !== expected) return undefined;
-    return server;
-  }
-
-  async repairPooledToolConnection(
-    name: string,
-    failed: McpToolConnection,
-  ): Promise<McpToolConnection | undefined> {
-    // List changes replace tools without replacing the connection. A reload
-    // can also hide the failed tool while other sessions use a new target.
-    const held = this.pooledConnections.get(name);
-    if (!held) {
-      await this.restorePooledConnection(name, failed.transportId);
-    } else if (held.client.toolConnection === failed) {
-      if (!this.restorableServer(name, failed.transportId)) return undefined;
-      await this.discoverMcpToolsForServer(name, this.cliConfig, true);
-    }
-    const current = this.pooledConnections.get(name)?.client.toolConnection;
-    return current !== failed &&
-      current?.transportId === failed.transportId &&
-      this.restorableServer(name, failed.transportId)
-      ? current
-      : undefined;
+    return server && !isSdkMcpServerConfig(server) ? server : undefined;
   }
 
   // A restart only republishes the catalog to sessions still subscribed to
-  // the entry. Reacquire a missing handle without discovering unrelated servers.
-  async restorePooledConnection(
-    name: string,
-    expected?: ConnectionId,
-  ): Promise<void> {
-    if (!this.poolRestoresEnabled) return;
-    const pool = this.pool;
-    if (!pool || this.pooledConnections.has(name) || this.clients.has(name))
-      return;
-    const pending = this.poolRestores.get(name);
-    if (pending) return pending;
-
-    const config = this.cliConfig;
-    const task: Promise<void> = Promise.resolve(this.discoveryInFlight)
-      .then(async () => {
-        if (
-          this.poolRestores.get(name) !== task ||
-          this.pooledConnections.has(name) ||
-          this.clients.has(name)
-        )
-          return;
-        const server = this.restorableServer(name, expected);
-        if (!server) return;
-        const conn = await pool.acquire(
-          name,
-          server,
-          config.getSessionId(),
-          this.toolRegistry,
-          config.getPromptRegistry(),
-          config.getResourceRegistry(),
-        );
-        const current = this.restorableServer(name);
-        if (
-          this.poolRestores.get(name) !== task ||
-          !current ||
-          connectionIdOf(name, current) !== conn.transportId
-        ) {
-          conn.release();
-          return;
-        }
-        this.attachPooledConnectionLifecycle(name, conn);
-        this.pooledConnections.set(name, conn);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-      })
-      .finally(() => {
-        if (this.poolRestores.get(name) === task)
-          this.poolRestores.delete(name);
-      });
-    this.poolRestores.set(name, task);
-    return task;
+  // the entry. Reacquire a missing connection without discovering unrelated
+  // servers.
+  async restorePooledConnection(name: string): Promise<void> {
+    const pooled = this.pooled;
+    if (!pooled || pooled.get(name)) return;
+    const server = this.wantedPoolServer(name);
+    if (!server) return;
+    const result = await pooled.bind(name, server).outcome;
+    if (result.status === 'failed') throw result.error;
   }
 
-  private attachPooledConnectionLifecycle(
+  /** Whether a call that is not on a pool connection may act on `name`. */
+  reachesThroughPool(name: string): boolean {
+    return this.wantedPoolServer(name) !== undefined;
+  }
+
+  /**
+   * Gives the session a working connection to `name` after a call failed on
+   * `failed`: reconnects it unless that has happened since, or acquires the
+   * server again when the pool has dropped it. Returns false, and touches
+   * nothing, when the session no longer wants the server that call went to;
+   * the call must then not be repeated either.
+   */
+  async repairPooledConnection(
     name: string,
-    conn: import('./mcp-pool-entry.js').PooledConnection,
-  ): void {
-    // Keep a named listener so terminal 'failed' detaches immediately rather
-    // than pinning `this` and `conn` on the entry emitter until GC.
-    const onPoolEvent = (e: import('./mcp-pool-events.js').PoolEvent) => {
-      if (e.kind === 'failed') {
-        if (this.pooledConnections.get(name) === conn) {
-          this.pooledConnections.delete(name);
-          this.eventEmitter?.emit('mcp-client-update', this.clients);
-        }
-        conn.off?.('event', onPoolEvent);
-        return;
-      }
-      if (e.kind === 'reconnected') {
-        if (this.pooledConnections.get(name) === conn) {
-          this.eventEmitter?.emit('mcp-client-update', this.clients);
-        }
-      }
+    failed: McpCallConnection,
+  ): Promise<boolean> {
+    const { pool, pooled } = this;
+    if (!pool || !pooled) return false;
+    const wanted = () => {
+      const server = this.wantedPoolServer(name);
+      return server && connectionIdOf(name, server) === failed.transportId
+        ? server
+        : undefined;
     };
-    conn.on('event', onPoolEvent);
-  }
-
-  private releaseAllPooledConnections(): void {
-    for (const [name, conn] of this.pooledConnections) {
-      try {
-        conn.release();
-      } catch (err) {
-        debugLogger.debug(
-          `Pool release error (ignored): ${redactMcpServerError(name, getErrorMessage(err))}`,
-        );
-      }
-    }
-    this.pooledConnections.clear();
+    const server = wanted();
+    if (!server) return false;
+    const result = await pooled.bind(name, server).outcome;
+    if (result.status !== 'connected') return false;
+    if (
+      result.connection.client === failed.entry.client &&
+      !(await pool.reconnect(failed))
+    )
+      return false;
+    // The configuration may have changed in the meantime. Binding the held
+    // connection again applies the current filters and trust at once, before
+    // the caller looks for the tool to repeat the call with.
+    const current = wanted();
+    if (!current || !pooled.get(name)) return false;
+    pooled.bind(name, current);
+    return true;
   }
 
   /**
@@ -2186,97 +2062,30 @@ export class McpClientManager {
    * This is the cleanup method to be called on application exit.
    */
   async stop(): Promise<void> {
-    // A workspace restart can still see this session until teardown finishes.
-    this.poolRestoresEnabled = false;
     // Stop all health checks first
     this.stopAllHealthChecks();
     this.resetBundledGeneratedUiState(false);
-    this.poolRestores.clear();
+    // Releases every pool connection and cancels every attempt, for good: a
+    // workspace restart or a late discovery can still reach this session
+    // until its teardown finishes, and must not acquire for it again.
+    this.pooled?.close();
 
-    // drain
-    // the in-flight pool discovery pass BEFORE releasing pool refs.
-    // Pre-fix `stop()` called `releaseAllPooledConnections()` while a
-    // pool-mode `discoverAllMcpToolsViaPool` was still mid-flight (e.g.
-    // progressive discovery running during shutdown). The in-flight
-    // pass would subsequently call `pool.acquire(...)` and attach a
-    // fresh entry to `pooledConnections` AFTER the release loop had
-    // already cleared the Map — leaking pool refs that no caller now
-    // tracks.
-    //
-    // Hardening over plain `await`:
-    //   1. Outer 5s deadline via `Promise.race` — a single hung MCP
-    //      server should not block daemon SIGTERM indefinitely;
-    //      individual acquires are bounded by `runWithTimeout`
-    //      (stdio default 30s, remote 5s), but the aggregate
-    //      `discoveryInFlight` promise has no inherent cap. Matches
-    //      the pool's own `drainAll` shutdown-bounded contract.
-    //   2. Debug log on entry + on rejection — pre-fix the empty catch
-    //      silently swallowed rejections; an MCP-discovery hang during
-    //      shutdown left zero log trail. Now operators tailing
-    //      `--debug` see what `stop()` waited on AND whether the wait
-    //      ended via resolution / rejection / timeout.
-    //   3. Timer `unref()` so the grace timer doesn't hold the event
-    //      loop open if discovery actually resolves first.
-    if (this.discoveryInFlight) {
-      debugLogger.debug(
-        'stop(): awaiting in-flight pool discovery to drain (5s cap)',
-      );
-      const SHUTDOWN_DISCOVERY_GRACE_MS = 5_000;
-      // clear the
-      // grace timer in `finally` so its callback doesn't fire after
-      // discovery settles cleanly. Without this, every clean shutdown
-      // logs the false-positive "did not settle within 5s grace"
-      // debug line 5s later (whenever the event loop happens to still
-      // be alive). `t.unref()` only prevents the timer from holding
-      // the loop open — it does NOT prevent the callback from
-      // executing if other refs keep the loop alive.
-      let graceTimer: ReturnType<typeof setTimeout> | undefined;
-      // The `stopTimedOut` flag is set synchronously inside
-      // the grace-timer callback below — i.e. the instant the timer
-      // fires (when `Promise.race` resolves via the timeout branch)
-      // and BEFORE `stop()` proceeds to `releaseAllPooledConnections`.
-      // Any in-flight `pool.acquire` callback that resolves between
-      // the grace timeout firing and the release loop running sees
-      // the gate at line ~1572 and skips the `pooledConnections.set`,
-      // preventing the orphan-entry bug described below. Previously the
-      // comment said "set BEFORE the race" which misled readers into
-      // expecting a synchronous pre-set; the line citation `~1539`
-      // was also stale (the consumer guard is at ~1572).
-      // Pre-fix: a slow `pool.acquire` (stdio default 30s timeout)
-      // that resolved at 8s did `pooledConnections.set` AFTER the
-      // release loop had cleared the Map — orphan entry in the pool.
-      try {
-        await Promise.race([
-          this.discoveryInFlight,
-          new Promise<void>((resolve) => {
-            graceTimer = setTimeout(() => {
-              this.stopTimedOut = true;
-              debugLogger.debug(
-                'stop(): in-flight discovery did not settle within 5s grace; proceeding',
-              );
-              resolve();
-            }, SHUTDOWN_DISCOVERY_GRACE_MS);
-            graceTimer.unref?.();
-          }),
-        ]);
-      } catch (err) {
-        debugLogger.debug(
-          `stop(): in-flight discovery rejected (proceeding): ${getErrorMessage(
-            err,
-          )}`,
-        );
-      } finally {
-        if (graceTimer) clearTimeout(graceTimer);
-      }
+    // The clients leave the map before the first await: a request of theirs
+    // that is still connecting sees at once that the name is not its own any
+    // more, instead of connecting a client that nothing will ever close.
+    const stopping = Array.from(this.clients.entries());
+    this.clients.clear();
+    this.connectedConfigKeys.clear();
+    this.consecutiveFailures.clear();
+    this.isReconnecting.clear();
+    this.serverDiscoveryPromises.clear();
+    this.discoveryTimerStarts.clear();
+    const budget = this.pool?.getBudget();
+    for (const name of budget?.getReservedSlots() ?? []) {
+      budget?.drop(name, this);
     }
-
-    // release all pool refs this manager holds.
-    // Pool's drain timer kicks in for entries that hit refs=0; other
-    // sessions still referencing the same entry keep it alive.
-    this.releaseAllPooledConnections();
-
-    const disconnectionPromises = Array.from(this.clients.entries()).map(
-      async ([name, client]) => {
+    await Promise.all(
+      stopping.map(async ([name, client]) => {
         try {
           client.clearOAuthState?.();
           await client.disconnect();
@@ -2285,16 +2094,8 @@ export class McpClientManager {
             `Error stopping client '${name}': ${redactMcpServerError(name, getErrorMessage(error))}`,
           );
         }
-      },
+      }),
     );
-
-    await Promise.all(disconnectionPromises);
-    this.clients.clear();
-    this.connectedConfigKeys.clear();
-    this.consecutiveFailures.clear();
-    this.isReconnecting.clear();
-    this.serverDiscoveryPromises.clear();
-    this.discoveryTimerStarts.clear();
     // clean shutdown releases ALL budget slots. A subsequent
     // `discoverAllMcpTools*` (e.g. the `discoverAllMcpTools` call in
     // its own body line 90, which awaits `this.stop()` first) starts
@@ -2316,7 +2117,6 @@ export class McpClientManager {
    * @param serverName The name of the server to disconnect.
    */
   async disconnectServer(serverName: string): Promise<void> {
-    this.poolRestores.delete(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
@@ -2326,31 +2126,21 @@ export class McpClientManager {
     // release this server's pool reference if
     // we acquired one. Pool starts drain timer at refs=0; entry will
     // be force-closed unless another session re-acquires.
-    const pooled = this.pooledConnections.get(serverName);
-    if (pooled) {
-      pooled.release();
-      this.pooledConnections.delete(serverName);
-    }
+    const pooled = this.pooled?.unbind(serverName);
 
+    // Everything kept under the server's name is given up before the first
+    // await: a request that arrives while the old client closes owns the
+    // name, and must not find its state deleted when the close returns.
     const client = this.clients.get(serverName);
     if (client) {
-      try {
-        client.clearOAuthState?.();
-        await client.disconnect();
-      } catch (error) {
-        debugLogger.error(
-          `Error disconnecting client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
-        );
-      } finally {
-        this.clients.delete(serverName);
-        this.connectedConfigKeys.delete(serverName);
-        this.consecutiveFailures.delete(serverName);
-        this.isReconnecting.delete(serverName);
-        this.serverDiscoveryPromises.delete(serverName);
-        this.discoveryTimerStarts.delete(serverName);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-      }
-    } else if (pooled) {
+      this.forgetClient(serverName);
+      this.connectedConfigKeys.delete(serverName);
+      this.consecutiveFailures.delete(serverName);
+      this.isReconnecting.delete(serverName);
+      this.serverDiscoveryPromises.delete(serverName);
+      this.discoveryTimerStarts.delete(serverName);
+    }
+    if (client || pooled) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
     // explicit operator-driven disconnect releases the budget
@@ -2364,6 +2154,16 @@ export class McpClientManager {
     // method, so reconnect still doesn't release the slot.
     this.releaseSlotName(serverName);
     this.dropRefusalEntry(serverName);
+    if (client) {
+      try {
+        client.clearOAuthState?.();
+        await client.disconnect();
+      } catch (error) {
+        debugLogger.error(
+          `Error disconnecting client '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
+        );
+      }
+    }
   }
 
   getDiscoveryState(): MCPDiscoveryState {
@@ -2373,7 +2173,7 @@ export class McpClientManager {
   /** The MCP Events clients of this session's servers, by server name. */
   getEventsClients(): Map<string, McpEventsConnection> {
     const clients = new Map<string, McpEventsConnection>();
-    const pooled = [...this.pooledConnections].map(
+    const pooled = (this.pooled?.connections() ?? []).map(
       ([name, handle]) => [name, handle.client] as const,
     );
     for (const [name, client] of [...this.clients, ...pooled]) {
@@ -2410,7 +2210,7 @@ export class McpClientManager {
     for (const [serverName, client] of this.clients) {
       collect(serverName, client);
     }
-    for (const [serverName, conn] of this.pooledConnections) {
+    for (const [serverName, conn] of this.pooled?.connections() ?? []) {
       collect(serverName, conn.client);
     }
     return instructions;
@@ -2967,7 +2767,7 @@ export class McpClientManager {
         // loop; `startHealthCheck` early-returns when the client is
         // absent, so the trailing `finally`-block call becomes a no-op.
         this.stopHealthCheck(serverName);
-        this.clients.delete(serverName);
+        this.forgetClient(serverName);
         this.connectedConfigKeys.delete(serverName);
         // Release the budget slot ONLY if THIS in-flight
         // discoverMcpToolsForServerInternal call freshly reserved
@@ -3110,17 +2910,12 @@ export class McpClientManager {
       this.bundledStaticRegistered = false;
       this.resetBundledGeneratedUiState(false);
     }
+    // Everything kept under the server's name is given up before the first
+    // await: a request that arrives while the old client closes owns the
+    // name, and must not find its state deleted when the close returns.
     const client = this.clients.get(serverName);
     if (client) {
-      try {
-        client.clearOAuthState?.();
-        await client.disconnect();
-      } catch (error) {
-        debugLogger.error(
-          `Error disconnecting removed server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
-        );
-      }
-      this.clients.delete(serverName);
+      this.forgetClient(serverName);
       this.stopHealthCheck(serverName);
       this.consecutiveFailures.delete(serverName);
     }
@@ -3146,9 +2941,19 @@ export class McpClientManager {
 
     // The server has been removed from configuration, so drop it from the
     // global status registry too — the health pill should no longer count it.
-    removeMCPServerStatus(serverName);
+    this.dropServerStatus(serverName);
 
     this.eventEmitter?.emit('mcp-client-update', this.clients);
+    if (client) {
+      try {
+        client.clearOAuthState?.();
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch (error) {
+        debugLogger.error(
+          `Error disconnecting removed server '${serverName}': ${redactMcpServerError(serverName, getErrorMessage(error))}`,
+        );
+      }
+    }
   }
 
   async readResource(
@@ -3177,29 +2982,36 @@ export class McpClientManager {
         client.readResource(uri, options),
       );
     }
-    const pooled = this.pooledConnections.get(serverName);
+    const pooled = this.pooled?.get(serverName);
     if (pooled) {
-      // self-heal
-      // pre-call health check. There is a narrow window between a
-      // silent transport drop (/ flips entry to 'failed' +
-      // emits the 'failed' event) and the manager-side `onFailed`
-      // listener evicting the handle from `pooledConnections`. A
-      // `readResource` landing in that window pre-fix delegated to
-      // `pooled.client.readResource` on a dead transport and
-      // surfaced an opaque MCP `"Transport is closed"` error.
-      // Detect the dead handle, evict it inline (so the next call
-      // re-acquires through the legacy spawn path below), and throw
-      // a clear server-unavailable error the caller can surface.
-      // Mirrors the self-heal philosophy: the pool already
-      // owns the eviction, we just close the observability gap on
-      // the read path.
+      // The shared transport may be down for a moment, in a restart. The
+      // binding keeps the connection; say so instead of an opaque MCP
+      // "Transport is closed".
       if (pooled.client.getStatus() !== MCPServerStatus.CONNECTED) {
-        this.pooledConnections.delete(serverName);
         throw new Error(
           `MCP server '${serverName}' pool entry disconnected; retry after discovery.`,
         );
       }
       return pooled.client.readResource(uri, options);
+    }
+    if (
+      this.pooled &&
+      serverConfig &&
+      !isSdkMcpServerConfig(serverConfig) &&
+      !this.clients.has(serverName)
+    ) {
+      // A server of the pool that this session lost or never connected is
+      // reached through the pool again, not through a client of its own
+      // that the pool and the workspace limit would know nothing about.
+      if (this.cliConfig.isMcpServerPendingApproval?.(serverName)) {
+        throw new Error(`MCP server '${serverName}' is pending approval.`);
+      }
+      return this.pooled.withResourceConnection(
+        serverName,
+        serverConfig,
+        options?.signal,
+        (connection, signal) => connection.client.readResource(uri, { signal }),
+      );
     }
 
     let client = this.clients.get(serverName);
@@ -3280,6 +3092,10 @@ export class McpClientManager {
       // `tryReserveSlot` returns `'reserved'` in `off` mode WITHOUT
       // adding to the set. The `.has` guard ensures we only treat it
       // as a real reservation when the slot was actually taken.
+      if (!this.holdWorkspaceSlot(serverName, serverConfig)) {
+        if (reservation === 'reserved') this.releaseSlotName(serverName);
+        throw new McpBudgetWouldExceedError(serverName);
+      }
       weReservedSlot =
         reservation === 'reserved' && this.reservedSlots.has(serverName);
 
@@ -3428,7 +3244,7 @@ export class McpClientManager {
             // best-effort transport cleanup
           }
           this.releaseSlotName(serverName);
-          this.clients.delete(serverName);
+          this.forgetClient(serverName);
           this.eventEmitter?.emit('mcp-client-update', this.clients);
         }
         throw err;
@@ -3589,7 +3405,8 @@ export class McpClientManager {
     };
 
     // Reuse a matching pooled connection or connected first-party SDK binding.
-    const newConnId = connectionIdOf(name, config);
+    const connectAs = this.asDiscovered(name, config);
+    const newConnId = connectionIdOf(name, connectAs);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
         RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG
@@ -3605,7 +3422,10 @@ export class McpClientManager {
       if (
         existingRuntimeConfig &&
         (!existingIsIfAbsent ||
-          connectionIdOf(name, existingRuntimeConfig) !== newConnId)
+          connectionIdOf(
+            name,
+            this.asDiscovered(name, existingRuntimeConfig),
+          ) !== newConnId)
       ) {
         return {
           name,
@@ -3614,7 +3434,7 @@ export class McpClientManager {
         };
       }
     }
-    const existingConn = this.pooledConnections.get(name);
+    const existingConn = this.pooled?.get(name);
     const reuseBinding =
       firstParty &&
       bound &&
@@ -3625,7 +3445,7 @@ export class McpClientManager {
       // Same fingerprint — refresh the session projection, then persist the
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
-      existingConn?.updateConfig(config);
+      existingConn?.updateConfig(connectAs);
       this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
@@ -3634,35 +3454,22 @@ export class McpClientManager {
       return { ...result, replaced: false, toolCount };
     }
 
-    // Budget guard — check using the appropriate budget layer
-    const budget = this.pool?.getBudget();
-    if (budget) {
-      // Pool mode: use workspace budget
-      const mode = budget.getMode();
-      if (mode === 'enforce' || mode === 'warn') {
-        // Only apply budget check if this is a genuinely NEW name
-        // (not a re-add of the same name already holding a slot)
-        const reservation = budget.tryReserve(name);
-        if (reservation === 'refused') {
-          // Hard cap — enforce mode
-          throw new McpBudgetWouldExceedError(name);
-        }
-        // In warn mode, if the budget is at or above capacity and this
-        // is a new reservation, return a soft refusal
-        if (
-          mode === 'warn' &&
-          reservation === 'reserved' &&
-          budget.getBudget() !== undefined &&
-          budget.getReservedCount() > budget.getBudget()!
-        ) {
-          // Roll back the reservation — we're not actually spawning
-          budget.release(name);
-          return {
-            name,
-            skipped: true,
-            reason: 'budget_warning_only',
-          };
-        }
+    // Budget guard. A pool connection reserves its own slot when the pool
+    // creates it; a direct client's slot is held by this manager.
+    const viaPool = this.pooled !== undefined && !isSdkMcpServerConfig(config);
+    const pool = this.pool;
+    const budget = pool?.getBudget();
+    if (pool && budget) {
+      if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
+        // Over the budget in warn mode: a soft refusal, nothing is spawned.
+        return {
+          name,
+          skipped: true,
+          reason: 'budget_warning_only',
+        };
+      }
+      if (!viaPool && pool.holdBudgetSlot(name, this) === 'refused') {
+        throw new McpBudgetWouldExceedError(name);
       }
     } else if (this.budgetMode !== 'off') {
       // Standalone mode: use manager-level budget
@@ -3685,33 +3492,17 @@ export class McpClientManager {
       }
     }
 
-    // Release existing connection for this name (if replacing with
-    // different fingerprint)
-    const replaced = this.pooledConnections.has(name) || this.clients.has(name);
-    if (existingConn) {
-      try {
-        existingConn.release();
-      } catch {
-        /* best effort */
-      }
-      this.pooledConnections.delete(name);
-      this.purgeServerRegistries(name);
-      this.stopHealthCheck(name);
-    }
+    // From here to the connect below nothing awaits unless a direct client
+    // has to be closed first: the name changes hands in one step.
+    const replaced = existingConn !== undefined || this.clients.has(name);
     const existingClient = this.clients.get(name);
     if (existingClient) {
       this.stopHealthCheck(name);
-      try {
-        await existingClient.disconnect();
-      } catch {
-        /* best effort */
-      }
-      this.clients.delete(name);
+      // A pool connection reserves the slot for itself; a client of this
+      // session's own takes the place, and the slot, of the old one below.
+      if (viaPool) this.forgetClient(name);
       this.connectedConfigKeys.delete(name);
       this.purgeServerRegistries(name);
-      // Do NOT releaseSlotName here — the budget slot carries over to
-      // the new entry being spawned. Releasing + not re-reserving would
-      // leave the running server unaccounted in the budget.
     }
 
     // Write the Config runtime overlay BEFORE spawning so
@@ -3719,89 +3510,113 @@ export class McpClientManager {
     // acquire + discover may read config for trust/filters).
     this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
 
-    // Acquire the transport
     let toolCount = 0;
-    try {
-      if (this.pool && !isSdkMcpServerConfig(config)) {
-        // Pool mode: acquire through the shared pool
-        const sessionId = this.cliConfig.getSessionId();
-        const promptRegistry = this.cliConfig.getPromptRegistry();
-        const resourceRegistry = this.cliConfig.getResourceRegistry();
-        const conn = await this.pool.acquire(
-          name,
-          config,
-          sessionId,
-          this.toolRegistry,
-          promptRegistry,
-          resourceRegistry,
-        );
-        this.attachPooledConnectionLifecycle(name, conn);
-        this.pooledConnections.set(name, conn);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-        toolCount = conn.toolsSnapshot.length;
-      } else {
-        // Standalone mode: create a per-session McpClient
-        const sdkCallback = isSdkMcpServerConfig(config)
-          ? this.sendSdkMcpMessage
-          : undefined;
-        const client = new McpClient(
-          name,
-          config,
-          this.toolRegistry,
-          this.cliConfig.getPromptRegistry(),
-          this.cliConfig.getWorkspaceContext(),
-          this.cliConfig.getDebugMode(),
-          sdkCallback,
-        );
-        this.clients.set(name, client);
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-        await client.connect();
-        await client.discover(this.cliConfig);
-        this.refreshToolsOnListChanged(name, client);
-        this.connectedConfigKeys.set(
-          name,
-          this.singleSessionConnectedKeyOf(name, config),
-        );
-        this.eventEmitter?.emit('mcp-client-update', this.clients);
-        toolCount = this.toolRegistry.getToolsByServer(name).length;
-      }
-    } catch (err) {
-      // Spawn failed — roll back Config overlay + budget reservation
-      this.cliConfig.removeRuntimeMcpServer(name);
-      if (budget) {
-        budget.release(name);
-      } else if (this.budgetMode !== 'off') {
-        this.releaseSlotName(name);
-      }
-      // Clean up any partial state (including tools/prompts/resources from a
-      // partial discover) so a failed runtime add leaves nothing behind.
-      this.purgeServerRegistries(name);
-      this.pooledConnections.delete(name);
-      removeMCPServerStatus(name);
-      const failedClient = this.clients.get(name);
-      if (failedClient) {
+    if (this.pooled && viaPool) {
+      // Replaces a pool connection to another target, joins an add of the
+      // same server that is still connecting.
+      const request = this.pooled.bind(name, connectAs);
+      if (existingClient) {
         try {
-          await failedClient.disconnect();
+          // The status of the name is the pool connection's from here on.
+          await existingClient.disconnect({ suppressStatusUpdate: true });
         } catch {
           /* best effort */
         }
       }
-      this.clients.delete(name);
+      const outcome = await request.outcome;
+      if (outcome.status === 'connected') {
+        return {
+          ...result,
+          replaced,
+          toolCount: outcome.connection.toolsSnapshot.length,
+        };
+      }
+      if (outcome.status === 'superseded') {
+        // A newer request for this name owns it now, overlay included.
+        throw spawnFailed(name, replacedByNewerRequest(name));
+      }
+      // Undo what this add set up, unless a newer request has taken the
+      // name since the attempt failed.
+      if (this.pooled.isCurrent(name, request.generation)) {
+        this.cliConfig.removeRuntimeMcpServer(name);
+        this.dropServerStatus(name);
+        this.eventEmitter?.emit('mcp-client-update', this.clients);
+        this.restoreConfigured(name);
+      }
+      if (outcome.error instanceof BudgetExhaustedError) {
+        throw new McpBudgetWouldExceedError(name);
+      }
+      throw spawnFailed(name, outcome.error);
+    }
+
+    // A direct client: the name leaves the pool, and belongs to this
+    // request's client before the client it replaces has closed. A request
+    // that arrives meanwhile replaces this one, not the other way round.
+    this.pooled?.unbind(name);
+    this.stopHealthCheck(name);
+    const client = new McpClient(
+      name,
+      config,
+      this.toolRegistry,
+      this.cliConfig.getPromptRegistry(),
+      this.cliConfig.getWorkspaceContext(),
+      this.cliConfig.getDebugMode(),
+      isSdkMcpServerConfig(config) ? this.sendSdkMcpMessage : undefined,
+    );
+    this.clients.set(name, client);
+    this.eventEmitter?.emit('mcp-client-update', this.clients);
+    const isCurrent = () => this.clients.get(name) === client;
+    try {
+      if (existingClient) {
+        try {
+          await existingClient.disconnect();
+        } catch {
+          /* best effort */
+        }
+      }
+      if (!isCurrent()) throw replacedByNewerRequest(name);
+      await client.connect();
+      await client.discover(this.cliConfig);
+      if (!isCurrent()) throw replacedByNewerRequest(name);
+      this.refreshToolsOnListChanged(name, client);
+      this.connectedConfigKeys.set(
+        name,
+        this.singleSessionConnectedKeyOf(name, config),
+      );
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+      toolCount = this.toolRegistry.getToolsByServer(name).length;
+    } catch (err) {
+      if (!isCurrent()) {
+        // A newer request took the name while this one was connecting: the
+        // overlay, the registrations and the slot are its own now.
+        try {
+          await client.disconnect({ suppressStatusUpdate: true });
+        } catch {
+          /* best effort */
+        }
+        throw spawnFailed(name, replacedByNewerRequest(name));
+      }
+      // Spawn failed — roll back Config overlay + budget reservation, and
+      // any partial state (including tools/prompts/resources from a partial
+      // discover) so a failed runtime add leaves nothing behind. All of it
+      // before the client is closed, while the name is still this request's.
+      this.cliConfig.removeRuntimeMcpServer(name);
+      if (!budget && this.budgetMode !== 'off') {
+        this.releaseSlotName(name);
+      }
+      this.purgeServerRegistries(name);
+      this.forgetClient(name);
+      this.dropServerStatus(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
-
-      const message = err instanceof Error ? err.message : String(err);
-      const isTimeout = message.includes('timed out');
-      const exitCode =
-        err instanceof Error && 'exitCode' in err
-          ? (err as { exitCode?: number }).exitCode
-          : undefined;
-      throw new McpServerSpawnFailedError(name, {
-        exitCode,
-        stderr: message,
-        timeout: isTimeout,
-      });
+      this.restoreConfigured(name);
+      try {
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch {
+        /* best effort */
+      }
+      throw spawnFailed(name, err);
     }
 
     return { ...result, replaced, toolCount };
@@ -3839,49 +3654,37 @@ export class McpClientManager {
     const settingsServers = this.cliConfig.getSettingsMcpServers() ?? {};
     const wasShadowingSettings = name in settingsServers;
 
-    // Release pool connection (identity-check prevents race with concurrent add)
-    const poolConn = this.pooledConnections.get(name);
-    if (poolConn) {
-      try {
-        poolConn.release();
-      } catch {
-        /* best effort */
-      }
-      if (this.pooledConnections.get(name) === poolConn) {
-        this.pooledConnections.delete(name);
-      }
-    }
-
-    // Disconnect standalone client
+    // Everything kept under the server's name is given up before the first
+    // await: an add that arrives while the old client closes owns the name,
+    // and must not find its tools or its slot gone when the close returns.
+    const poolConn = this.pooled?.unbind(name);
     const client = this.clients.get(name);
-    if (client) {
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
-      this.clients.delete(name);
-      this.eventEmitter?.emit('mcp-client-update', this.clients);
-    } else if (poolConn) {
+    if (client) this.forgetClient(name);
+    if (client || poolConn) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
 
     // Cleanup: tool registry, prompts, resources, status, health check,
     // diagnostics (mirrors removeServer)
     this.purgeServerRegistries(name);
-    removeMCPServerStatus(name);
+    this.dropServerStatus(name);
     this.stopHealthCheck(name);
     this.consecutiveFailures.delete(name);
     this.isReconnecting.delete(name);
     this.connectedConfigKeys.delete(name);
     this.dropRefusalEntry(name);
 
-    // Release budget slot
-    const budget = this.pool?.getBudget();
-    if (budget) {
-      budget.release(name);
-    } else if (this.budgetMode !== 'off') {
+    // The workspace slot went with the client or the pool connection.
+    if (!this.pool?.getBudget() && this.budgetMode !== 'off') {
       this.releaseSlotName(name);
+    }
+
+    if (client) {
+      try {
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch {
+        /* best effort */
+      }
     }
 
     return {
@@ -3937,7 +3740,7 @@ export class McpClientManager {
         !this.bundledLazyRegistered ||
         this.bundledLastSpawnFailed ||
         this.toolRegistry.mcpStatusIsolated ||
-        this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) ||
+        this.pooled?.get(BUNDLED_GENERATED_UI_SERVER) ||
         this.clients.has(BUNDLED_GENERATED_UI_SERVER)
       ) {
         return;
@@ -3951,6 +3754,12 @@ export class McpClientManager {
     };
     this.bundledPooledIdleStatusGuard = listener;
     addMCPStatusChangeListener(listener);
+    // The pool wrote the status when this session let go of the connection,
+    // before the guard was there to see it.
+    listener(
+      BUNDLED_GENERATED_UI_SERVER,
+      getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER),
+    );
   }
 
   private resetBundledGeneratedUiState(purge: boolean): void {
@@ -3971,7 +3780,7 @@ export class McpClientManager {
     } else if (
       wasRegistered &&
       !this.clients.has(BUNDLED_GENERATED_UI_SERVER) &&
-      !this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) &&
+      !this.pooled?.get(BUNDLED_GENERATED_UI_SERVER) &&
       !this.toolRegistry.mcpStatusIsolated
     ) {
       removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
@@ -3986,14 +3795,7 @@ export class McpClientManager {
       this.clearBundledIdleTimer();
       this.bundledConnectInFlight = undefined;
     }
-    const pooled = this.pooledConnections.get(BUNDLED_GENERATED_UI_SERVER);
-    if (pooled) {
-      this.pooledConnections.delete(BUNDLED_GENERATED_UI_SERVER);
-      try {
-        pooled.release();
-      } catch {
-        /* best effort */
-      }
+    if (this.pooled?.unbind(BUNDLED_GENERATED_UI_SERVER)) {
       if (!bumpEpoch) {
         this.guardBundledPooledIdleStatus();
       }
@@ -4002,7 +3804,7 @@ export class McpClientManager {
     }
     const client = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
     if (client) {
-      this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+      this.forgetClient(BUNDLED_GENERATED_UI_SERVER);
       this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
       this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
       try {
@@ -4134,18 +3936,14 @@ export class McpClientManager {
     // current filter/trust metadata even when a call preceded rediscovery.
     this.bundledLazyRegistered = true;
 
-    if (this.pool) {
-      const existing = this.pooledConnections.get(BUNDLED_GENERATED_UI_SERVER);
+    const pooled = this.pooled;
+    if (pooled) {
+      const existing = pooled.get(BUNDLED_GENERATED_UI_SERVER);
       if (existing) {
         if (existing.client.getStatus() === MCPServerStatus.CONNECTED) {
           return existing.client;
         }
-        this.pooledConnections.delete(BUNDLED_GENERATED_UI_SERVER);
-        try {
-          existing.release();
-        } catch {
-          /* best effort */
-        }
+        pooled.unbind(BUNDLED_GENERATED_UI_SERVER);
       }
     } else {
       const existing = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
@@ -4166,35 +3964,26 @@ export class McpClientManager {
     const epoch = this.bundledEpoch;
     const connectPromise = (async (): Promise<McpClient> => {
       try {
-        if (this.pool) {
-          const conn = await this.pool.acquire(
+        if (pooled) {
+          // The declaration is registered statically; the connection only
+          // carries the calls, so it is not projected into the session.
+          const outcome = await pooled.bind(
             BUNDLED_GENERATED_UI_SERVER,
             serverConfig,
-            this.cliConfig.getSessionId(),
-            NOOP_POOL_TOOL_REGISTRY,
-            NOOP_POOL_PROMPT_REGISTRY,
-            NOOP_POOL_RESOURCE_REGISTRY,
-            { bundledGeneratedUi: true },
-          );
-          if (epoch !== this.bundledEpoch || this.stopTimedOut) {
-            try {
-              conn.release();
-            } catch {
-              /* best effort */
+            { project: false, bundledGeneratedUi: true },
+          ).outcome;
+          if (outcome.status === 'failed') throw outcome.error;
+          if (outcome.status === 'superseded' || epoch !== this.bundledEpoch) {
+            if (outcome.status === 'connected') {
+              pooled.unbind(BUNDLED_GENERATED_UI_SERVER);
             }
             throw new Error(
               'Bundled Generated UI is unavailable for this session.',
             );
           }
           this.clearBundledPooledIdleStatusGuard();
-          this.attachPooledConnectionLifecycle(
-            BUNDLED_GENERATED_UI_SERVER,
-            conn,
-          );
-          this.pooledConnections.set(BUNDLED_GENERATED_UI_SERVER, conn);
           this.bundledLastSpawnFailed = false;
-          this.eventEmitter?.emit('mcp-client-update', this.clients);
-          return conn.client;
+          return outcome.connection.client;
         }
 
         const reservation = this.tryReserveSlot(BUNDLED_GENERATED_UI_SERVER);
@@ -4208,7 +3997,7 @@ export class McpClientManager {
         }
         const stale = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
         if (stale) {
-          this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+          this.forgetClient(BUNDLED_GENERATED_UI_SERVER);
           try {
             await stale.disconnect({ suppressStatusUpdate: true });
           } catch {
@@ -4261,7 +4050,7 @@ export class McpClientManager {
               prevOnClose?.();
             } finally {
               if (this.clients.get(BUNDLED_GENERATED_UI_SERVER) === client) {
-                this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+                this.forgetClient(BUNDLED_GENERATED_UI_SERVER);
                 this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
                 this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
                 this.clearBundledIdleTimer();
@@ -4326,7 +4115,7 @@ export class McpClientManager {
       return;
     }
     if (
-      !this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) &&
+      !this.pooled?.get(BUNDLED_GENERATED_UI_SERVER) &&
       !this.clients.has(BUNDLED_GENERATED_UI_SERVER)
     ) {
       return;
@@ -4385,6 +4174,25 @@ export type RemoveRuntimeMcpServerResult =
       skipped: true;
       reason: 'not_present';
     };
+
+function replacedByNewerRequest(name: string): Error {
+  return new Error(
+    `the request was replaced by a newer one for MCP server '${name}'`,
+  );
+}
+
+function spawnFailed(name: string, err: unknown): McpServerSpawnFailedError {
+  const message = err instanceof Error ? err.message : String(err);
+  const exitCode =
+    err instanceof Error && 'exitCode' in err
+      ? (err as { exitCode?: number }).exitCode
+      : undefined;
+  return new McpServerSpawnFailedError(name, {
+    exitCode,
+    stderr: message,
+    timeout: message.includes('timed out'),
+  });
+}
 
 // Re-export error classes for convenience
 export {

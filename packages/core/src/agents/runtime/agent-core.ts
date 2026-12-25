@@ -329,6 +329,8 @@ export interface ReasoningLoopResult {
   terminateMode: AgentTerminateMode | null;
   /** Number of model round-trips completed. */
   turnsUsed: number;
+  /** Last provider finish reason observed during the loop, when reported. */
+  finishReason?: FinishReason;
   /**
    * Which loop stop fired, when terminateMode is LOOP_DETECTED (issue
    * #9450 — attribution for stops that all render as one generic message
@@ -360,6 +362,8 @@ interface SharedRoundResult {
   /** The time limit passed after the model round. */
   timedOut: boolean;
   text: string;
+  /** Provider finish reason observed on this round, when reported. */
+  finishReason?: FinishReason;
   /** The batch's results, when it ran. */
   toolStep?: ToolStepResult;
 }
@@ -613,6 +617,8 @@ export class AgentCore {
   >();
   private readonly liveOutputs = new Map<string, ToolResultDisplay>();
   private readonly shellPids = new Map<string, number>();
+  // Each batch runs on a new scheduler, so its counts have to outlive it.
+  private readonly validationRetryCounts = new Map<string, number>();
 
   /**
    * Legacy execution stats maintained for aggregate tracking.
@@ -819,7 +825,12 @@ export class AgentCore {
    * (excluding AgentTool to prevent recursion). An explicit empty tools
    * array denies all tools.
    */
-  async prepareTools(): Promise<FunctionDeclaration[]> {
+  prepareTools(): Promise<FunctionDeclaration[]> {
+    // The first tool list is built before the reasoning loop enters this view.
+    return this.withRuntimeView(() => this.prepareToolsForCurrentModel());
+  }
+
+  private async prepareToolsForCurrentModel(): Promise<FunctionDeclaration[]> {
     const toolRegistry = this.runtimeContext.getToolRegistry();
     await toolRegistry.warmAll();
     const toolsList: FunctionDeclaration[] = [];
@@ -1171,6 +1182,7 @@ export class AgentCore {
     let finalText = '';
     let terminateMode: AgentTerminateMode | null = null;
     let detectedLoopType: LoopType | null = null;
+    let lastFinishReason: FinishReason | undefined;
     let consecutiveEmptyTaskListRounds = 0;
     let lastEmptyTaskListSignature: string | undefined;
     // Fresh map per call today; copy so a future cached accessor cannot
@@ -1262,8 +1274,13 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text, the round count, the time limit
-        // (true once it has passed) and the token usage, in that order.
+        // After the round's stream: its text and the round count, then the
+        // time limit is captured, any reported usage is recorded, and the
+        // captured decision is returned. The usage is counted even when the
+        // round's answer ends the run, because the request was answered; the
+        // limit is captured first because recording runs the usage listeners
+        // synchronously, and an answer that arrived in time stays accepted
+        // whatever they do to the clock.
         const finishModelRound = (
           text: string,
           thoughtText: string,
@@ -1284,13 +1301,12 @@ export class AgentCore {
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
           const minutes = (Date.now() - startTime) / (1000 * 60);
-          if (options?.maxTimeMinutes && minutes >= options.maxTimeMinutes) {
-            return true;
-          }
+          const reachedTimeLimit =
+            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (usage) {
             this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
           }
-          return false;
+          return reachedTimeLimit;
         };
         const sharedRound = await this.runSharedRound({
           chat,
@@ -1312,6 +1328,9 @@ export class AgentCore {
           },
           finishModelRound,
         });
+        if (sharedRound.finishReason !== undefined) {
+          lastFinishReason = sharedRound.finishReason;
+        }
         // A round cancelled before its batch ends the run at once; a
         // cancelled batch keeps its results, and the run ends at the next
         // round's check.
@@ -1322,6 +1341,9 @@ export class AgentCore {
               ? AgentTerminateMode.TIMEOUT
               : AgentTerminateMode.CANCELLED,
             turnsUsed: turnCounter,
+            ...(lastFinishReason !== undefined
+              ? { finishReason: lastFinishReason }
+              : {}),
           };
         }
         const roundText = sharedRound.text;
@@ -1531,6 +1553,9 @@ export class AgentCore {
       text: finalText,
       terminateMode,
       turnsUsed: turnCounter,
+      ...(lastFinishReason !== undefined
+        ? { finishReason: lastFinishReason }
+        : {}),
       ...(terminateMode === AgentTerminateMode.LOOP_DETECTED
         ? {
             loopType:
@@ -1668,6 +1693,7 @@ export class AgentCore {
         | GenerateContentResponseUsageMetadata
         | undefined,
       responseId: undefined as string | undefined,
+      finishReason: undefined as FinishReason | undefined,
       wasOutputTruncated: false,
       stopped: false,
       timedOut: false,
@@ -1737,6 +1763,7 @@ export class AgentCore {
       model.thoughtText = '';
       model.usageMetadata = undefined;
       model.responseId = undefined;
+      model.finishReason = undefined;
       model.wasOutputTruncated = false;
     };
     const stopRound = (): AgentLoopStopReason => {
@@ -1825,6 +1852,9 @@ export class AgentCore {
               return;
             case LlmEventType.Finished: {
               const { reason, usageMetadata } = event.value;
+              if (reason !== undefined) {
+                model.finishReason = reason;
+              }
               if (reason === FinishReason.MAX_TOKENS) {
                 model.wasOutputTruncated = true;
               }
@@ -1868,6 +1898,9 @@ export class AgentCore {
         : { stop: loop.reason }),
       timedOut: model.timedOut,
       text: model.text,
+      ...(model.finishReason !== undefined
+        ? { finishReason: model.finishReason }
+        : {}),
       // A batch ran: its results, kept even when it was cancelled.
       ...(loop.parts ? { toolStep: step.finish(loop) } : {}),
     };
@@ -2689,6 +2722,7 @@ export class AgentCore {
     };
     const scheduler = new CoreToolScheduler({
       config: this.runtimeContext,
+      validationRetryCounts: this.validationRetryCounts,
       isFinished,
       ...(pendingToolWork && {
         trackToolSettlement: (work) => {

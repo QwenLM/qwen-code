@@ -28,6 +28,8 @@ function setup(gate: Partial<Config> = {}) {
     transportId: connectionIdOf('srv', server),
     client: { getStatus: () => MCPServerStatus.CONNECTED },
     release: vi.fn(),
+    project: vi.fn(),
+    updateConfig: vi.fn(),
     on: vi.fn(),
     off: vi.fn(),
   };
@@ -79,11 +81,10 @@ describe('McpClientManager pooled restart', () => {
     expect(acquire).not.toHaveBeenCalled();
   });
 
-  it('allows restores again after a fresh pooled discovery', async () => {
+  it('restores after a discovery pass lost its connection', async () => {
     const { manager, acquire, conn, config } = setup({
       isMcpServerDisabled: (name) => name !== 'srv',
     });
-    await manager.stop();
     await manager.discoverAllMcpTools(config);
     expect(acquire).toHaveBeenCalledOnce();
     conn.on.mock.calls[0][1]({ kind: 'failed' });
@@ -91,10 +92,12 @@ describe('McpClientManager pooled restart', () => {
     expect(acquire).toHaveBeenCalledTimes(2);
   });
 
-  it('repairs a missing server without connecting the others', async () => {
+  it('stays stopped when a discovery pass arrives late', async () => {
     const { manager, acquire, config } = setup();
-    await manager.discoverMcpToolsForServer('srv', config, true);
-    expect(acquire.mock.calls.map(([name]) => name)).toEqual(['srv']);
+    await manager.stop();
+    await manager.discoverAllMcpTools(config);
+    await manager.restorePooledConnection('srv');
+    expect(acquire).not.toHaveBeenCalled();
   });
 
   it.each(['disconnect', 'stop'])(

@@ -72,7 +72,7 @@
 - `GET /status` → `getInboxAgentStatus()` → `{mode, queued, running, callsLastHour, createdLastDay, lastError?}`。设为 `off` 暂停此调度器。
 - `GET /cases` → `listInboxCases({state?, cursor?, limit?})` → `{items: InboxCase[], nextCursor?}`；游标不透明，默认 25，最大 100。
 - `GET /cases/:id` → `getInboxCase(id)` → `{case: InboxCase, history}`；历史按序排列，每项 `{at, state, reason, decisionId?}`。
-- `POST /cases/:id/decision` → `decideInboxCase(id, {revision, decisionId, choice, sessionId?})` → 更新后的 `InboxCase`。`choice` 取 `accept`、`reject`、`redirect`、`defer` 或 `cancel`；只有 `redirect` 接收会话 id 且必须重新规划。拒绝后回到人工判断，不执行。
+- `POST /cases/:id/decision` → `decideInboxCase(id, {revision, decisionId?, choice, sessionId?})` → 更新后的 `InboxCase`。`choice` 取 `accept`、`reject`、`redirect`、`defer`、`cancel` 或 `retry`；`cancel` 与 `retry` 不需要决策 id，只有 `redirect` 接收会话 id 且必须重新规划。批准要求当前设置修订号；核验可见性与任务修订号后仍可取消或显式重试，但存在未确认投递时禁止重试。拒绝后回到人工判断，不执行。
 - `POST /preview` → `previewInboxAgent({settings, eventRefs})` → `{matches: {eventId, policyIds, mode}[]}`。只在当前授权内做本地匹配，不调用模型、不持久化、不派发。
 
 输入非法返回 400，作用域被拒返回 403，未知或不可见任务返回 404，修订号或决策过期返回 409，依赖不可用返回 503。Web Shell 遇冲突刷新，不自动重放批准。在 `InboxAgent.tsx` 原位扩展：待决策优先，提供处理中、已完成、原始事件、历史、设置和暂停。展示依据，允许直接纠正，不额外要求填问卷。

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
@@ -12,7 +13,9 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessMutationUnknownFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -54,6 +57,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -66,6 +70,7 @@ class HarnessEventIngestTest {
     private static final String TENANT = "ingest-tenant";
     private static final String WRITER = "11111111-1111-4111-8111-111111111111";
     private static final String OWNER = HarnessEventIngest.OWNER_PREFIX + WRITER;
+    private static final String SUCCESSOR = "22222222-2222-4222-8222-222222222222";
     private static final String EPOCH = "epoch_1";
     private final AtomicLong committed = new AtomicLong();
     private final ManagedAgentProperties properties = new ManagedAgentProperties();
@@ -850,6 +855,176 @@ class HarnessEventIngestTest {
         assertThat(deltaTexts()).containsExactly("keep-1", "keep-2", "keep-3");
     }
 
+    @Test
+    void rejectsNonPositiveEventBatchLimits() {
+        ManagedAgentProperties zeroEvents = new ManagedAgentProperties();
+        zeroEvents.getEvents().setBatchMaxEvents(0);
+        assertThatThrownBy(() -> new HarnessEventIngest(store, sessions,
+                new HarnessEventProjector(), harness, zeroEvents))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("batch limits");
+
+        ManagedAgentProperties zeroBytes = new ManagedAgentProperties();
+        zeroBytes.getEvents().setBatchMaxBytes(0);
+        assertThatThrownBy(() -> new HarnessEventIngest(store, sessions,
+                new HarnessEventProjector(), harness, zeroBytes))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("batch limits");
+    }
+
+    @Test
+    void flushesPendingDeltasBeforeRetractingAndRejectsMissingFromSequence() {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
+        ingest(0, 4, null,
+                text(1, "orphaned "),
+                text(2, "prefix"),
+                envelope(3, "message_retracted", turn.promptId(),
+                        Map.of("turnId", turn.turnId(), "messageId", "message-1", "fromSequence", 1)),
+                text(4, "recovered"));
+        assertThat(deltaTexts()).containsExactly("", "", "recovered");
+
+        assertThatThrownBy(() -> ingest(4, 5, null,
+                envelope(5, "message_retracted", turn.promptId(),
+                        Map.of("turnId", turn.turnId(), "messageId", "message-1"))))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("fromSequence");
+    }
+
+    @Test
+    void aHolderThatRefusesEveryPushSpendsTheRetryBudgetOfARunningTurn() {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
+        jdbc.update("UPDATE ma_turn SET is_submission_attempted = TRUE WHERE turn_id = ?", turn.turnId());
+        HarnessConnector harness = refusingHolder(409, "hosted_event_epoch_mismatch");
+
+        sweep(harness, 15, 61_000);
+
+        TurnRecord failed = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(failed.status()).isEqualTo("FAILED");
+        assertThat(failed.errorCode()).isEqualTo("hosted_harness_unavailable_after_admission");
+        verifyPushes(harness, 11);
+    }
+
+    @Test
+    void aHolderThatRefusesEveryPushKeepsABlockedTurnWithoutItsLease() {
+        block();
+        HarnessConnector harness = refusingHolder(404, "hosted_session_not_found");
+
+        // More refusals than end an ordinary Turn.
+        sweep(harness, 15, 61_000);
+
+        TurnRecord waiting = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(waiting.status()).isEqualTo("RUNNING");
+        assertThat(waiting.errorCode()).isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        assertThat(waiting.dispatchOwner()).isNull();
+        assertThat(waiting.consecutiveFailures()).isEqualTo(waiting.budgetExemptFailures());
+        verifyPushes(harness, 15);
+    }
+
+    @Test
+    void aBlockedTurnWithoutAHarnessAsksForOneAndNeverFails() {
+        block();
+        HarnessConnector harness = holder();
+        when(harness.recoverManagedRuntime(TENANT, sessionId, false)).thenThrow(new HarnessClaimWait(0));
+
+        // Longer than the run of waits that ends an ordinary Turn.
+        sweep(harness, 60, 61_000);
+
+        verify(harness, times(60)).recoverManagedRuntime(TENANT, sessionId, false);
+        TurnRecord waiting = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(waiting.status()).isEqualTo("RUNNING");
+        assertThat(waiting.errorCode()).isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        assertThat(waiting.consecutiveFailures()).isEqualTo(waiting.budgetExemptFailures());
+        verify(harness, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyLong(), anyLong());
+    }
+
+    @Test
+    void aBlockedTurnIsLoadedByTheHarnessThatReplacesItsOwn() {
+        block();
+        HarnessConnector harness = holder();
+        when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(SUCCESSOR);
+        when(harness.recoverManagedRuntime(TENANT, sessionId, false))
+                .thenReturn(new Attachment(SUCCESSOR, null, 0L, "epoch_2"));
+
+        sweep(harness, 1, 15_000);
+
+        TurnRecord taken = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(taken.dispatchOwner()).isEqualTo(HarnessEventIngest.OWNER_PREFIX + SUCCESSOR);
+        assertThat(taken.harnessEventEpoch()).isEqualTo("epoch_2");
+        assertThat(taken.errorCode()).isNull();
+        assertThat(taken.errorMessage()).isNull();
+
+        // The successor is blocked as well, and is asked again after the same wait.
+        ingest(new IngestEventsRequest("ws", SUCCESSOR, 2, "epoch_2", turn.turnId(), turn.promptId(), 0, 0,
+                List.of(), ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED));
+        sweep(harness, 1, 15_000);
+
+        verify(harness, times(2)).recoverManagedRuntime(TENANT, sessionId, false);
+        verify(harness, times(2)).pushEvents(eq(TENANT), eq(sessionId), eq(SUCCESSOR), eq(turn.turnId()),
+                eq(turn.promptId()), eq("epoch_2"), eq(0L), anyLong());
+        committed.set(1);
+        assertThat(ingest(new IngestEventsRequest("ws", SUCCESSOR, 2, "epoch_2", turn.turnId(), turn.promptId(), 0,
+                1, List.of(complete(1)), null)).terminal()).isTrue();
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void aBlockedTurnThatItsOwnHarnessContinuesLosesTheOldBlock() {
+        block();
+        HarnessRuntimeRecovery recovery = mock(HarnessRuntimeRecovery.class);
+        when(recovery.isContinuationReady()).thenReturn(true);
+        when(recovery.getCheckpointId()).thenReturn("checkpoint");
+        when(recovery.getActivationId()).thenReturn("activation");
+        HarnessConnector harness = holder();
+        when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(WRITER);
+        // The same boot claims the Session again, so neither the epoch nor the cursor moves.
+        when(harness.recoverManagedRuntime(TENANT, sessionId, false)).thenThrow(new HarnessClaimWait(0))
+                .thenReturn(new Attachment(WRITER, recovery, 0L, EPOCH));
+        when(harness.continueManagedRuntime(TENANT, sessionId, turn.promptId(), "checkpoint", "activation"))
+                .thenReturn(new Admission(0, EPOCH));
+
+        sweep(harness, 2, 61_000);
+
+        TurnRecord continued = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(continued.dispatchOwner()).isEqualTo(OWNER);
+        assertThat(continued.errorCode()).isNull();
+        assertThat(continued.errorMessage()).isNull();
+        assertThat(continued.consecutiveFailures()).isZero();
+        assertThat(continued.budgetExemptFailures()).isZero();
+    }
+
+    private void block() {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
+        jdbc.update("UPDATE ma_turn SET is_submission_attempted = TRUE WHERE turn_id = ?", turn.turnId());
+        ingest(0, 0, ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED);
+    }
+
+    private HarnessConnector refusingHolder(int status, String code) {
+        HarnessConnector harness = holder();
+        when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(WRITER);
+        doThrow(new HarnessHttpFailure("refused", null, status, "", Map.of("code", code))).when(harness)
+                .pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(),
+                        anyLong(), anyLong());
+        return harness;
+    }
+
+    private void sweep(HarnessConnector harness, int sweeps, long millisApart) {
+        HarnessCoordinator coordinator = coordinator(harness);
+        try {
+            for (int i = 0; i < sweeps; i++) {
+                elapse(millisApart);
+                coordinator.recoverExpiredTurns();
+            }
+        } finally {
+            coordinator.close();
+        }
+    }
+
+    private void verifyPushes(HarnessConnector harness, int count) {
+        verify(harness, times(count)).pushEvents(eq(TENANT), eq(sessionId), eq(WRITER), eq(turn.turnId()),
+                eq(turn.promptId()), eq(EPOCH), eq(0L), anyLong());
+    }
+
     private void acceptTurn() {
         sessionId = store.insertSessionCommand(TENANT, "CREATE_SESSION", UUID.randomUUID().toString(), "digest",
                 "qwen-code", null, null, List.of(), null).sessionId();
@@ -874,14 +1049,13 @@ class HarnessEventIngestTest {
     private HarnessConnector holder() {
         HarnessConnector harness = mock(HarnessConnector.class);
         when(harness.isAvailable()).thenReturn(true);
-        when(harness.supportsEventIngest()).thenReturn(true);
         when(harness.createOrLoad(TENANT, sessionId, false)).thenReturn(new Attachment(WRITER));
         when(harness.recoverManagedRuntime(TENANT, sessionId, false)).thenReturn(new Attachment(WRITER));
         return harness;
     }
 
     private HarnessCoordinator coordinator(HarnessConnector harness) {
-        return new HarnessCoordinator(store, harness, new HarnessEventProjector(), mock(RuntimeWarmer.class),
+        return new HarnessCoordinator(store, harness, mock(RuntimeWarmer.class),
                 CoordinatorTestSupport.directExecutor(), Clock.systemUTC(), properties);
     }
 

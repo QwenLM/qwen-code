@@ -466,9 +466,9 @@ describe('ToolRegistry', () => {
       const uri = 'ui://qwen-code-generated-ui/view-v1.html';
       const bootstrap = new Config(baseConfigParams);
       let enabled = true;
-      vi.spyOn(config, 'getMcpTransportPool').mockReturnValue(
-        {} as McpTransportPool,
-      );
+      vi.spyOn(config, 'getMcpTransportPool').mockReturnValue({
+        connectionOf: () => undefined,
+      } as unknown as McpTransportPool);
       vi.spyOn(config, 'isBundledGeneratedUiServer').mockImplementation(
         (name) => name === 'generated-ui',
       );

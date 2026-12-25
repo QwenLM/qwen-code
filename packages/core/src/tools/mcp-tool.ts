@@ -26,6 +26,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
+import type { McpCallConnection } from './mcp-pool-entry.js';
 import type { ConnectionId } from './mcp-pool-events.js';
 import {
   BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
@@ -165,16 +166,20 @@ function isMcpDeadSessionHttpError(error: unknown): boolean {
 /**
  * The server answered the request with an error, so its connection works.
  * Structural check for the SDK's `ProtocolError`, as in
- * `isMcpSdkRequestTimeout`.
+ * `isMcpSdkRequestTimeout`. An HTTP server can also answer with `-32001` that
+ * it no longer knows the session of the connection; other transports have no
+ * such session, so there the text is about something of the application.
  */
-function isMcpServerReply(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    error.name === 'ProtocolError' &&
-    !(
-      isMcpRequestTimeout(error) &&
-      MCP_DEAD_SESSION_ERROR_PATTERN.test(error.message)
-    )
+function isMcpServerReply(
+  error: unknown,
+  connection: McpCallConnection,
+): boolean {
+  if (!(error instanceof Error) || error.name !== 'ProtocolError') return false;
+  const { transportKind } = connection;
+  return !(
+    (transportKind === 'http' || transportKind === 'sse') &&
+    isMcpRequestTimeout(error) &&
+    MCP_DEAD_SESSION_ERROR_PATTERN.test(error.message)
   );
 }
 
@@ -192,11 +197,15 @@ function isMcpServerReply(error: unknown): boolean {
  * for servers it has never seen, so the simpler comparison would misroute
  * every timeout from a server whose status was never registered. Default to
  * "timeout" and only divert on positive evidence the transport is dead.
+ *
+ * A pooled call asks its own `connection`: the recorded status is one value
+ * per server name for all sessions.
  */
 function isExecutionTimeoutFailure(
   error: unknown,
   serverName: string,
   signal: AbortSignal,
+  connection?: McpCallConnection,
 ): boolean {
   // A `-32001` that lands while the parent signal is aborted is the SDK's
   // abort rejection (forwarded by createParentAbortRace) or a timeout that
@@ -216,6 +225,7 @@ function isExecutionTimeoutFailure(
   if (MCP_DEAD_SESSION_ERROR_PATTERN.test(getErrorMessage(error))) {
     return false;
   }
+  if (connection) return !connection.lost;
   const statuses = getAllMCPServerStatuses();
   return !(
     statuses.has(serverName) &&
@@ -304,23 +314,6 @@ export interface McpDirectClient {
     params: { uri: string },
     options?: { timeout?: number; signal?: AbortSignal },
   ): Promise<McpReadResourceResult>;
-}
-
-export interface McpToolConnection {
-  readonly transportId: ConnectionId;
-}
-
-// Reconnecting reuses the SDK client. Each dispatch captures the current
-// object so a late failure cannot restart a newer connection.
-const pooledToolConnections = new WeakMap<McpDirectClient, McpToolConnection>();
-
-export function bindPooledToolConnection(
-  client: McpDirectClient,
-  transportId: ConnectionId,
-): McpToolConnection {
-  const connection = { transportId };
-  pooledToolConnections.set(client, connection);
-  return connection;
 }
 
 /** The result shape returned by MCP SDK Client.callTool(). */
@@ -462,17 +455,6 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return this.isServerTrusted();
   }
 
-  /**
-   * Whether other sessions may share this tool's connection. Bundled Generated
-   * UI connects on its own when it is called.
-   */
-  private get pooled(): boolean {
-    return (
-      this.cliConfig?.getMcpTransportPool?.() !== undefined &&
-      !this.cliConfig.isBundledGeneratedUiServer?.(this.serverName)
-    );
-  }
-
   private isServerTrusted(): boolean {
     return this.trust === true && this.cliConfig?.isTrustedFolder() === true;
   }
@@ -502,8 +484,23 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return confirmationDetails;
   }
 
+  /** The pool connection a call would use now, for a server of the pool. */
+  private pooledConnection(): McpCallConnection | undefined {
+    return (
+      this.mcpClient &&
+      this.cliConfig?.getMcpTransportPool?.()?.connectionOf(this.mcpClient)
+    );
+  }
+
+  /**
+   * Repair the connection for later calls. Returns the tool to repeat this
+   * call with, or null when it must not be repeated: the repair failed, or the
+   * session has another server or no such tool under these names by now.
+   *
+   * @param failed The pool connection the call was sent on, if any.
+   */
   private async attemptReconnect(
-    failed?: McpToolConnection,
+    failed?: McpCallConnection,
   ): Promise<DiscoveredMCPTool | null> {
     if (!this.cliConfig) {
       return null;
@@ -514,23 +511,25 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         `Attempting to reconnect MCP server '${this.serverName}'...`,
       );
       const toolRegistry = this.cliConfig.getToolRegistry();
-      if (failed) {
+      if (this.cliConfig.getMcpTransportPool?.()) {
         const manager = toolRegistry.getMcpClientManager();
-        const repaired = await manager.repairPooledToolConnection(
-          this.serverName,
-          failed,
-        );
-        if (!repaired) return null;
-        const registered = toolRegistry.getTool(this.registeredToolName);
-        return registered instanceof DiscoveredMCPTool &&
-          registered.connection === repaired &&
-          registered.serverToolName === this.serverToolName
-          ? registered
-          : null;
+        if (failed) {
+          if (!(await manager.repairPooledConnection(this.serverName, failed)))
+            return null;
+          const repaired = toolRegistry.getTool(this.registeredToolName);
+          return repaired instanceof DiscoveredMCPTool &&
+            repaired.serverToolName === this.serverToolName &&
+            repaired.pooledTransportId === failed.transportId
+            ? repaired
+            : null;
+        }
+        // The server this call went to was replaced by one of the pool, which
+        // other sessions may be using.
+        if (manager.reachesThroughPool(this.serverName)) return null;
       }
       await toolRegistry.discoverToolsForServer(
         this.serverName,
-        this.pooled || this.onAppResult !== undefined,
+        this.onAppResult !== undefined,
       );
 
       const newTool = await toolRegistry.ensureTool(this.registeredToolName);
@@ -553,7 +552,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     error: unknown,
     signal: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
-    failed?: McpToolConnection,
+    failed?: McpCallConnection,
   ): Promise<ToolResult> {
     debugLogger.error(`MCP server error '${this.serverName}': ${error}`);
 
@@ -630,6 +629,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
 
   private canSafelyReplay(): boolean {
     if (
+      // It authorized one attempt; a repaired connection does not renew that.
       this.cliConfig?.getToolInvocationGuard?.() ||
       this.trust !== true ||
       this.cliConfig?.isTrustedFolder() !== true ||
@@ -654,35 +654,38 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
 
   private shouldAttemptReconnect(
     error: unknown,
-    failed?: McpToolConnection,
+    failed?: McpCallConnection,
   ): boolean {
     if (isAbortError(error)) {
       return false;
     }
 
-    // A guard authorizes one attempt. Pooled calls can repair for later
-    // requests, but canSafelyReplay must never reuse that authorization.
-    if (
-      !this.onAppResult &&
-      !failed &&
-      this.cliConfig?.getToolInvocationGuard?.()
-    ) {
-      return false;
-    }
+    if (failed) {
+      // Reconnecting ends the calls other sessions have in progress on the
+      // same connection, so one that still answers is left alone.
+      if (isMcpServerReply(error, failed)) return false;
+      if (failed.lost) return true;
+    } else {
+      // An executor-boundary guard authorizes one concrete invocation attempt.
+      // A transport error is ambiguous: the MCP server may have applied the
+      // side effect before its response was lost. Reusing the original allow
+      // decision for an internal reconnect would turn one authorization into
+      // multiple execution attempts. App calls only repair and never replay,
+      // and neither does a pooled call here (see `canSafelyReplay`).
+      if (!this.onAppResult && this.cliConfig?.getToolInvocationGuard?.()) {
+        return false;
+      }
 
-    // Reconnecting would end the calls that other sessions have in progress.
-    if (this.pooled && isMcpServerReply(error)) {
-      return false;
-    }
-
-    // An agent-scoped registry's clients never publish into the process-global
-    // map, whose "never seen" DISCONNECTED default would otherwise turn every
-    // ordinary tool error on a teammate-only server into a reconnect.
-    if (
-      this.cliConfig?.getToolRegistry().mcpStatusIsolated !== true &&
-      getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED
-    ) {
-      return true;
+      // An agent-scoped registry's clients never publish into the
+      // process-global map, whose "never seen" DISCONNECTED default would
+      // otherwise turn every ordinary tool error on a teammate-only server
+      // into a reconnect.
+      if (
+        this.cliConfig?.getToolRegistry().mcpStatusIsolated !== true &&
+        getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED
+      ) {
+        return true;
+      }
     }
 
     // Spec-pinned structural signal: HTTP 404 on the session POST means the
@@ -771,9 +774,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       }
     };
 
-    const connection = this.pooled
-      ? pooledToolConnections.get(this.mcpClient!)
-      : undefined;
+    // Asked now: an entry keeps its client when it reconnects.
+    const connection = this.pooledConnection();
     try {
       // Start the idle timeout
       resetIdleTimeout();
@@ -866,7 +868,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         if (signal.aborted) throw createToolCallAbortError();
         if (
           idleTimeoutWon ||
-          isExecutionTimeoutFailure(error, this.serverName, signal)
+          isExecutionTimeoutFailure(error, this.serverName, signal, connection)
         ) {
           throw new StructuredToolError(
             'MCP App tool call timed out.',
@@ -886,7 +888,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       // execution timeout regardless of what the transport thinks.
       if (
         idleTimeoutWon ||
-        isExecutionTimeoutFailure(error, this.serverName, signal)
+        isExecutionTimeoutFailure(error, this.serverName, signal, connection)
       ) {
         throw new StructuredToolError(
           getErrorMessage(error),
@@ -1540,8 +1542,13 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
     );
   }
 
-  get connection(): McpToolConnection | undefined {
-    return this.mcpClient && pooledToolConnections.get(this.mcpClient);
+  /** What the pool connects to for this tool, if its server is of the pool. */
+  get pooledTransportId(): ConnectionId | undefined {
+    return (
+      this.mcpClient &&
+      this.cliConfig?.getMcpTransportPool?.()?.connectionOf(this.mcpClient)
+        ?.transportId
+    );
   }
 
   get isAppVisible(): boolean {

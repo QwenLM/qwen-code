@@ -38,6 +38,7 @@ describe('EnterPlanModeTool', () => {
         getPlansDir: vi.fn().mockReturnValue('/mock/plans/dir'),
       } as unknown as Config['storage'],
       planStateManager: {
+        beginNewPlanIteration: vi.fn(),
         enter: vi.fn(),
         getPlanFilePath: vi
           .fn()
@@ -59,11 +60,17 @@ describe('EnterPlanModeTool', () => {
 
       const result = await invocation.execute(new AbortController().signal);
 
+      expect(
+        mockConfig.planStateManager?.beginNewPlanIteration,
+      ).toHaveBeenCalledWith('test-session', '/mock/plans/dir');
       expect(mockConfig.planStateManager?.enter).toHaveBeenCalledOnce();
       expect(mockConfig.notifyPlanStateChanged).toHaveBeenCalledWith(
         'model_tool',
       );
       expect(result.llmContent).toContain('Entered plan mode');
+      expect(result.llmContent).toContain(
+        'scoped to the current plan iteration',
+      );
       expect(result.returnDisplay).toBe('Switching to Plan mode');
     });
 
@@ -95,6 +102,9 @@ describe('EnterPlanModeTool', () => {
 
       const result = await invocation.execute(new AbortController().signal);
 
+      expect(
+        mockConfig.planStateManager?.beginNewPlanIteration,
+      ).not.toHaveBeenCalled();
       expect(mockConfig.planStateManager?.enter).not.toHaveBeenCalled();
       expect(mockConfig.notifyPlanStateChanged).not.toHaveBeenCalled();
       expect(result.llmContent).toContain('Already in plan mode');

@@ -41,9 +41,14 @@ describe('Config Plan 本地状态通知', () => {
     active = false;
     permissionMode = 'default';
     config = Object.assign(Object.create(Config.prototype), {
-      getPermissionMode: () => permissionMode,
       getSessionId: () => 'plan-session',
+      getPermissionMode: () => permissionMode,
       lastNotifiedPlanState: false,
+      _planStateManager: {
+        get isActive() {
+          return active;
+        },
+      },
       getGoalManager: () => ({ syncPlanState: mocks.syncPlanState }),
       refreshSessionToolsIfInitialized: vi.fn().mockResolvedValue(undefined),
       updateSystemInstructionIfInitialized: vi.fn(),
