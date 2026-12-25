@@ -40,6 +40,10 @@ export class ManagedLocalPersonalWorker {
   private readonly home: string;
   private readonly config: string;
   private readonly enabled: string;
+  private readonly childEnv: {
+    PATH?: string;
+    SystemRoot?: string;
+  };
   private child?: ChildProcess;
   private gatewayState: GatewayState = 'offline';
   private gatewayEventAt = 0;
@@ -50,10 +54,15 @@ export class ManagedLocalPersonalWorker {
   constructor(
     directory: string,
     private readonly cliEntry: string,
+    launcherEnv: NodeJS.ProcessEnv,
   ) {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
     this.enabled = path.join(this.home, 'enabled');
+    this.childEnv = {
+      PATH: launcherEnv['PATH'],
+      SystemRoot: launcherEnv['SystemRoot'],
+    };
   }
 
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -155,8 +164,7 @@ export class ManagedLocalPersonalWorker {
       {
         cwd: this.home,
         env: {
-          PATH: process.env['PATH'],
-          SystemRoot: process.env['SystemRoot'],
+          ...this.childEnv,
           HOME: this.home,
           USERPROFILE: this.home,
           QWEN_HOME: this.home,

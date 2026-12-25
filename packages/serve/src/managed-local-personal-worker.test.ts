@@ -60,7 +60,7 @@ describe('ManagedLocalPersonalWorker', () => {
     directory = await mkdtemp(path.resolve('.worker-test-'));
     entry = path.join(directory, 'cli.mjs');
     await writeFile(entry, cli);
-    worker = new ManagedLocalPersonalWorker(directory, entry);
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
     vi.stubEnv('QWEN_SERVER_TOKEN', 'private');
     vi.stubEnv('OPENAI_API_KEY', 'private');
     vi.stubEnv(
@@ -116,7 +116,7 @@ describe('ManagedLocalPersonalWorker', () => {
       enabled: true,
     });
     await expect(worker.start()).rejects.toThrow();
-    worker = new ManagedLocalPersonalWorker(directory, entry);
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
     await worker.resume();
     await vi.waitFor(() => expect(pids()).toHaveLength(2));
     expect(await worker.stop()).toMatchObject({
@@ -124,7 +124,7 @@ describe('ManagedLocalPersonalWorker', () => {
       enabled: false,
     });
     await worker.close();
-    worker = new ManagedLocalPersonalWorker(directory, entry);
+    worker = new ManagedLocalPersonalWorker(directory, entry, process.env);
     await worker.resume();
     expect((await worker.status()).running).toBe(false);
     await worker.start();

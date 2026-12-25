@@ -100,6 +100,7 @@ export interface ManagedLocalWorkerGatewayExternalConfig {
   readonly proxyOrigin?: string;
   readonly providerToken?: string;
   readonly managementToken?: string;
+  readonly managementTokenExplicit?: boolean;
   readonly providerId: string;
   readonly healthPath: string;
 }
@@ -121,6 +122,7 @@ export interface ManagedLocalWorkerGatewaySpawnConfig
   readonly proxyOrigin: string;
   readonly providerToken: string;
   readonly managementToken?: string;
+  readonly managementTokenExplicit?: boolean;
   readonly providerId: string;
   readonly dbPath: string;
   readonly healthPath: string;
@@ -784,6 +786,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
         isLoopbackGatewayHost(new URL(publicUrl).hostname))
         ? { managementToken }
         : {}),
+      managementTokenExplicit: Boolean(managementToken),
       ...(rawProviderUrl
         ? {
             providerUrl: validateManagedLocalWorkerGatewayUrl(
@@ -982,6 +985,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
     proxyOrigin,
     providerToken,
     ...(managementToken ? { managementToken } : {}),
+    managementTokenExplicit: Boolean(managementToken),
     providerId,
     dbPath,
     healthPath,

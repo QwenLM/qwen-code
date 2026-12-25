@@ -1056,7 +1056,7 @@ export async function runManagedLocalServe(
       managedSpawn ?? workerGatewayConfig,
       {
         baseEnv: managedSpawn
-          ? { SystemRoot: process.env['SystemRoot'] }
+          ? { SystemRoot: launcherBaseEnv['SystemRoot'] }
           : harnessBaseEnv,
         signal: shutdownAbort.signal,
         onOutput: (_stream, chunk) => {
@@ -1428,6 +1428,7 @@ export async function runManagedLocalServe(
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
+      launcherBaseEnv,
     );
     const management =
       workerGatewayConfig.mode === 'external'
@@ -1441,13 +1442,7 @@ export async function runManagedLocalServe(
     );
     const managementTokenRequested =
       workerGatewayConfig.mode !== 'disabled' &&
-      (Boolean(management?.managementToken) ||
-        Boolean(
-          (
-            process.env['QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN'] ??
-            ''
-          ).trim(),
-        ));
+      Boolean(workerGatewayConfig.managementTokenExplicit);
     if (managementTokenRequested && !managementSupported) {
       writeStderrLine(
         'qwen serve --managed: same-origin Worker management is disabled because the configured Gateway is unsupported for same-origin management.',
