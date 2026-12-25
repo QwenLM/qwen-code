@@ -423,17 +423,20 @@ export function parseNamedSseStream(
 
 /**
  * Return complete frames with LF-normalized field separators for the daemon
- * and ACP readers. Keep the tail verbatim so a split CRLF stays one line ending.
+ * and ACP readers. Preserve the unfinished frame verbatim.
  */
 export function consumeFrames(buf: string): {
   frames: string[];
   tail: string;
 } {
   const frames: string[] = [];
+  // A previous read may have dispatched on the CR of a split CRLF.
+  // At a frame boundary the leftover LF is just an empty line.
+  buf = buf.replace(/^[\r\n]+/, '');
   let cursor = 0;
-  // Two line endings delimit a frame. The first CR must not backtrack
-  // and consume a single CRLF as two independent line endings.
-  const boundary = /(?:\r\n|\r(?!\n)|\n)(?:\r\n?|\n)/g;
+  // Consume the field's line ending and all following blank lines.
+  // Do not backtrack and count a single CRLF as two line endings.
+  const boundary = /(?:\r\n|\r(?!\n)|\n)[\r\n]+/g;
   let match;
   while ((match = boundary.exec(buf)) !== null) {
     frames.push(buf.slice(cursor, match.index).replace(/\r\n?/g, '\n'));

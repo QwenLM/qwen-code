@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  consumeFrames,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
@@ -44,6 +45,16 @@ async function collect(
   }
   return out;
 }
+
+it('dispatches on CR without leaking the next LF into a raw frame', () => {
+  const first = consumeFrames('data: one\r\n\r');
+  expect(first).toEqual({ frames: ['data: one'], tail: '' });
+  const next = consumeFrames(
+    first.tail + '\nid: 2\r\ndata:  two\r\n\r\n\r\n: next\r',
+  );
+  expect(next.frames).toEqual(['id: 2\ndata:  two']);
+  expect(next.tail).toBe(': next\r');
+});
 
 describe('parseSseStream', () => {
   it.each(['\n\n', '\r\n\r\n'])(
