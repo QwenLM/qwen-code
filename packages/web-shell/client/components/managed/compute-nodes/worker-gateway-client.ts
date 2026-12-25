@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isLoopbackHostname } from '../../../config/daemon';
+const PAIRING_LOOPBACK_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '::1',
+  '[::1]',
+]);
 
 export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
 export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
@@ -621,7 +626,10 @@ export function createWorkerGatewayClient(
         if (
           !url ||
           (url.protocol !== 'https:' &&
-            !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) ||
+            !(
+              url.protocol === 'http:' &&
+              PAIRING_LOOPBACK_HOSTS.has(url.hostname)
+            )) ||
           !/^[\w.:[\]-]+$/.test(url.host) ||
           url.username ||
           url.password ||

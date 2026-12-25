@@ -8,7 +8,10 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPrimaryRuntimeCredentialGate } from './auth.js';
-import { mountManagedLocalWorkerManagement } from './managed-local-worker-management.js';
+import {
+  isManagedLocalWorkerManagementUrl,
+  mountManagedLocalWorkerManagement,
+} from './managed-local-worker-management.js';
 
 const base = '/v1/personal-workers';
 const auth = 'Bearer primary-test';
@@ -18,6 +21,12 @@ const options = {
   tenantId: 'installation',
   actorId: 'local-user',
   authorized: createPrimaryRuntimeCredentialGate('primary-test'),
+  java: {
+    url: 'http://127.0.0.1:18881',
+    internalUrl: 'http://127.0.0.1:18882',
+    signingKey: 'java-signing-test',
+    operatorToken: 'java-operator-test',
+  },
 };
 const app = express();
 mountManagedLocalWorkerManagement(app, options);
@@ -97,36 +106,220 @@ it.each(['/nodes/pwn_1', '/workspaces'])(
   },
 );
 
-it.each(['/probe-directory', '/workspaces'])(
-  'projects the client fields for %s',
-  async (path) => {
-    const probe = { nodeId: 'pwn_1', path: '/project' };
-    const workspace = {
+it('projects the client fields for /probe-directory', async () => {
+  const probe = { nodeId: 'pwn_1', path: '/project' };
+  upstream.mockResolvedValueOnce(Response.json({ allowed: true }));
+  await request(app)
+    .post(`${base}/probe-directory`)
+    .set('Authorization', auth)
+    .send({
       ...probe,
-      displayName: 'demo',
-      isolationClass: 'workspace',
-      idempotencyKey: 'key',
-    };
-    upstream.mockResolvedValueOnce(Response.json({ allowed: true }));
-    await request(app)
-      .post(base + path)
-      .set('Authorization', auth)
-      .send({
-        ...workspace,
-        tenantId: 'other',
-        actorId: 'other',
-        token: 'client',
-      })
-      .expect(200, { allowed: true });
-    expect(upstream).toHaveBeenCalledWith(
-      `https://gateway.example${base}${path}`,
-      expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify(path === '/workspaces' ? workspace : probe),
-      }),
+      tenantId: 'other',
+      actorId: 'other',
+      token: 'client',
+    })
+    .expect(200, { allowed: true });
+  expect(upstream).toHaveBeenCalledWith(
+    `https://gateway.example${base}/probe-directory`,
+    expect.objectContaining({ method: 'POST', body: JSON.stringify(probe) }),
+  );
+});
+
+const workspace = {
+  tenantId: options.tenantId,
+  actorId: options.actorId,
+  workspaceId: 'pw_workspace1',
+  nodeId: 'pwn_1',
+  canonicalRoot: '/project',
+  virtualMountRoot: '/mnt/pw_workspace1',
+  aliasPath: '/mnt/pw_workspace1',
+  providerId: 'worker-gateway',
+  physicalKey: 'physical-key',
+  registrationRevision: 1,
+  storageRef: 'external:physical-key:1',
+  displayName: 'demo',
+  isolationClass: 'workspace',
+  markerId: null,
+  createdAt: 1,
+  updatedAt: 1,
+};
+const input = {
+  nodeId: 'pwn_1',
+  path: '/project',
+  displayName: 'demo',
+  isolationClass: 'workspace',
+  idempotencyKey: 'key',
+};
+const createWorkspace = () =>
+  request(app)
+    .post(`${base}/workspaces`)
+    .set('Authorization', auth)
+    .send({ ...input, tenantId: 'other', actorId: 'other', token: 'client' });
+
+it('projects workspace input and requires Java visibility before confirming creation', async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId }),
     );
+  await createWorkspace().expect(200, workspace);
+  expect(upstream).toHaveBeenCalledTimes(2);
+  expect(upstream.mock.calls[0]).toEqual([
+    `https://gateway.example${base}/workspaces`,
+    expect.objectContaining({ method: 'POST', body: JSON.stringify(input) }),
+  ]);
+  expect(upstream.mock.calls[1]?.[0]).toBe(
+    `${options.java.url}/api/agent/web-shell/v1/workspaces/get`,
+  );
+  expect(upstream.mock.calls[1]?.[1]).toMatchObject({
+    method: 'POST',
+    redirect: 'error',
+    body: Buffer.from(JSON.stringify({ workspaceId: workspace.workspaceId })),
+  });
+  const headers = new Headers(upstream.mock.calls[1]?.[1]?.headers);
+  expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);
+  expect(headers.get('X-Qwen-Tenant-Id')).toBe(options.tenantId);
+  expect(headers.get('X-Qwen-Actor-Id')).toBe(options.actorId);
+});
+
+it('backfills Java registration when only the Gateway record exists', async () => {
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(
+      Response.json({ error: 'not_found' }, { status: 404 }),
+    )
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+    .mockResolvedValueOnce(
+      Response.json({ workspaceId: workspace.workspaceId }),
+    );
+  await createWorkspace().expect(200, workspace);
+  expect(upstream).toHaveBeenCalledTimes(5);
+  const storageCall = upstream.mock.calls[2];
+  expect(storageCall?.[0]).toBe(
+    `${options.java.internalUrl}/internal/managed-workspaces/v1/storage:register-external`,
+  );
+  expect(storageCall?.[1]).toMatchObject({
+    method: 'POST',
+    redirect: 'error',
+    headers: expect.objectContaining({
+      Authorization: `Bearer ${options.java.operatorToken}`,
+      'X-Qwen-Tenant-Id': options.tenantId,
+    }),
+  });
+  expect(JSON.parse(String(storageCall?.[1]?.body))).toMatchObject({
+    identity: {
+      providerId: workspace.providerId,
+      physicalKey: workspace.physicalKey,
+      registrationRevision: 1,
+    },
+    alias: {
+      tenantWorkspaceId: workspace.workspaceId,
+      aliasPath: workspace.virtualMountRoot,
+      mountRoot: workspace.virtualMountRoot,
+      isolationClass: workspace.isolationClass,
+      privateOwnerActorId: options.actorId,
+      ownerSelfRecovery: true,
+    },
+    idempotencyKey: `pw-reg-${workspace.workspaceId}:storage`,
+  });
+  const materializeCall = upstream.mock.calls[3];
+  expect(materializeCall?.[0]).toBe(
+    `${options.java.internalUrl}/internal/managed-workspaces/v1/workspace:materialize-external`,
+  );
+  expect(JSON.parse(String(materializeCall?.[1]?.body))).toMatchObject({
+    registeredAliasId: workspace.workspaceId,
+    displayName: workspace.displayName,
+    ownerActorId: options.actorId,
+    idempotencyKey: `pw-reg-${workspace.workspaceId}:workspace`,
+  });
+  expect(upstream.mock.calls[4]?.[0]).toBe(
+    `${options.java.url}/api/agent/web-shell/v1/workspaces/get`,
+  );
+});
+
+it.each([
+  [409, 200],
+  [200, 409],
+  [409, 409],
+])(
+  'accepts replay conflicts during backfill and still requires Java confirmation',
+  async (storageStatus, materializeStatus) => {
+    upstream
+      .mockResolvedValueOnce(Response.json(workspace))
+      .mockResolvedValueOnce(
+        Response.json({ error: 'not_found' }, { status: 404 }),
+      )
+      .mockResolvedValueOnce(Response.json({}, { status: storageStatus }))
+      .mockResolvedValueOnce(Response.json({}, { status: materializeStatus }))
+      .mockResolvedValueOnce(
+        Response.json({ workspaceId: workspace.workspaceId }),
+      );
+    await createWorkspace().expect(200, workspace);
+    expect(upstream).toHaveBeenCalledTimes(5);
   },
 );
+
+it('fails closed when Java remains absent, fails, or returns an unexpected workspace', async () => {
+  for (const replies of [
+    [
+      Response.json(workspace),
+      new Response(null, { status: 404 }),
+      Response.json({}),
+      Response.json({}),
+      new Response(null, { status: 404 }),
+    ],
+    [Response.json(workspace), new Response(null, { status: 503 })],
+    [Response.json({ ...workspace, workspaceId: 'pw_other' })],
+  ]) {
+    upstream.mockReset();
+    upstream.mockImplementation(async () => replies.shift()!);
+    const response = await createWorkspace().expect(502);
+    expect(response.text).not.toContain(options.java.operatorToken);
+    expect(response.text).not.toContain(options.java.signingKey);
+  }
+  upstream.mockReset();
+  upstream.mockResolvedValueOnce(
+    Response.json({
+      workspaceId: workspace.workspaceId,
+      nodeId: workspace.nodeId,
+      canonicalRoot: workspace.canonicalRoot,
+      virtualMountRoot: workspace.virtualMountRoot,
+      providerId: workspace.providerId,
+      physicalKey: workspace.physicalKey,
+      registrationRevision: 1,
+      displayName: workspace.displayName,
+      isolationClass: 'invalid',
+    }),
+  );
+  await createWorkspace().expect(502);
+  expect(upstream).toHaveBeenCalledTimes(1);
+  upstream.mockReset();
+  upstream
+    .mockResolvedValueOnce(Response.json(workspace))
+    .mockResolvedValueOnce(Response.json({ workspaceId: 'pw_wrong' }));
+  await createWorkspace().expect(502);
+  expect(upstream).toHaveBeenCalledTimes(2);
+});
+
+it('supports only root https or exact loopback http gateway management origins', () => {
+  expect(isManagedLocalWorkerManagementUrl('https://gateway.example/')).toBe(
+    true,
+  );
+  expect(
+    isManagedLocalWorkerManagementUrl('https://gateway.example/qwen'),
+  ).toBe(false);
+  expect(isManagedLocalWorkerManagementUrl('http://127.0.0.1:8780')).toBe(true);
+  expect(isManagedLocalWorkerManagementUrl('http://127.0.0.2:8780')).toBe(
+    false,
+  );
+  expect(() =>
+    mountManagedLocalWorkerManagement(express(), {
+      ...options,
+      publicUrl: 'https://gateway.example/qwen',
+    }),
+  ).toThrow('Invalid worker gateway origin');
+});
 
 it('issues only the one-time enrollment credential to the primary caller', async () => {
   const path = `${base}/enrollment-tokens`;

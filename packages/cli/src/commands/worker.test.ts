@@ -462,3 +462,91 @@ describe('worker CLI command lifecycle and cancellation', () => {
     await expect(run).resolves.toBeUndefined();
   });
 });
+
+describe('managed worker parent IPC disconnect', () => {
+  const connectedDescriptor = Object.getOwnPropertyDescriptor(
+    process,
+    'connected',
+  );
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    Object.defineProperty(process, 'connected', {
+      configurable: true,
+      value: connectedDescriptor?.value,
+    });
+  });
+
+  async function runStart(connected: boolean, onStart?: () => void) {
+    const root = await makeTempDir('qwen-pw-parent-');
+    const config = path.join(root, 'worker.json');
+    await fs.writeFile(
+      config,
+      JSON.stringify({
+        version: 1,
+        serverUrl: 'http://127.0.0.1:18080',
+        nodeId: 'pw_node_parent',
+        deviceToken: 'parent-test-token',
+        displayName: 'Parent test',
+        allowedRoots: [root],
+        allowShell: false,
+      }),
+    );
+    vi.stubEnv('QWEN_MANAGED_WORKER_IPC', '1');
+    Object.defineProperty(process, 'connected', {
+      configurable: true,
+      value: connected,
+    });
+    const start = vi
+      .spyOn(PersonalWorkerAgent.prototype, 'start')
+      .mockImplementation(async (signal) => {
+        onStart?.();
+        if (signal?.aborted) return;
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Worker was not aborted')),
+            1000,
+          );
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      });
+    await Promise.race([
+      yargs(['worker', 'start', `--config=${config}`])
+        .command(workerCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync(),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error('Worker start did not settle')),
+          1500,
+        ),
+      ),
+    ]);
+    return start;
+  }
+
+  it('aborts the worker when its parent IPC channel disconnects', async () => {
+    const start = await runStart(true, () => {
+      process.emit('disconnect');
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
+  });
+
+  it('does not connect when IPC is already closed during initialization', async () => {
+    const start = await runStart(false);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
+  });
+});

@@ -4,11 +4,262 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
+import { signedManagedHeaders } from './managed-local-signed-headers.js';
 
 const base = '/v1/personal-workers';
 const responseLimit = 1024 * 1024;
+
+export function isLoopbackWorkerGatewayHost(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  );
+}
+
+export function isManagedLocalWorkerManagementUrl(publicUrl: string): boolean {
+  if (!URL.canParse(publicUrl)) return false;
+  const gateway = new URL(publicUrl);
+  return (
+    !gateway.username &&
+    !gateway.password &&
+    !gateway.search &&
+    !gateway.hash &&
+    gateway.pathname === '/' &&
+    (gateway.protocol === 'https:' ||
+      (gateway.protocol === 'http:' &&
+        isLoopbackWorkerGatewayHost(gateway.hostname)))
+  );
+}
+
+interface WorkerJavaOptions {
+  url: string;
+  internalUrl: string;
+  signingKey: string;
+  operatorToken: string;
+}
+
+interface WorkerWorkspace {
+  workspaceId: string;
+  nodeId: string;
+  canonicalRoot: string;
+  virtualMountRoot: string;
+  providerId: string;
+  physicalKey: string;
+  registrationRevision: number;
+  displayName: string;
+  isolationClass: 'session' | 'workspace';
+}
+
+function validateLoopbackJavaUrl(value: string, label: string): string {
+  if (!URL.canParse(value)) throw new Error(label);
+  const url = new URL(value);
+  if (
+    !isLoopbackWorkerGatewayHost(url.hostname) ||
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/'
+  ) {
+    throw new Error(label);
+  }
+  return url.origin;
+}
+
+function parseWorkerWorkspace(value: unknown): WorkerWorkspace {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Invalid workspace response');
+  }
+  const record = value as Record<string, unknown>;
+  const text = (key: string, max = 1024): string => {
+    const item = record[key];
+    if (typeof item !== 'string' || !item || item.length > max) {
+      throw new Error('Invalid workspace response');
+    }
+    return item;
+  };
+  const workspaceId = text('workspaceId', 128);
+  const registrationRevision = record['registrationRevision'];
+  const isolationClass = record['isolationClass'];
+  if (
+    !/^\w[\w-]*$/.test(workspaceId) ||
+    (isolationClass !== 'session' && isolationClass !== 'workspace') ||
+    typeof registrationRevision !== 'number' ||
+    !Number.isSafeInteger(registrationRevision) ||
+    registrationRevision < 1
+  ) {
+    throw new Error('Invalid workspace response');
+  }
+  return {
+    workspaceId,
+    nodeId: text('nodeId', 128),
+    canonicalRoot: text('canonicalRoot'),
+    virtualMountRoot: text('virtualMountRoot'),
+    providerId: text('providerId', 128),
+    physicalKey: text('physicalKey'),
+    registrationRevision,
+    displayName: text('displayName'),
+    isolationClass,
+  };
+}
+
+async function readBoundJson(response: Response): Promise<unknown> {
+  if (!response.body) throw new Error('Missing response');
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > responseLimit) {
+      await reader.cancel();
+      throw new Error('Oversized response');
+    }
+    chunks.push(value);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function javaWorkspaceVisible(
+  java: WorkerJavaOptions,
+  workspaceId: string,
+  tenantId: string,
+  actorId: string,
+): Promise<boolean> {
+  const path = '/api/agent/web-shell/v1/workspaces/get';
+  const body = Buffer.from(JSON.stringify({ workspaceId }), 'utf8');
+  const response = await fetch(`${java.url}${path}`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      ...signedManagedHeaders({
+        method: 'POST',
+        path,
+        body,
+        signingKey: java.signingKey,
+        tenantId,
+        actorId,
+      }),
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body,
+  });
+  if (response.status === 404) {
+    await response.body?.cancel();
+    return false;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('Java workspace lookup failed');
+  }
+  const result = await readBoundJson(response);
+  if (
+    !result ||
+    typeof result !== 'object' ||
+    Array.isArray(result) ||
+    (result as Record<string, unknown>)['workspaceId'] !== workspaceId
+  ) {
+    throw new Error('Invalid Java workspace response');
+  }
+  return true;
+}
+
+async function javaOperatorPost(
+  java: WorkerJavaOptions,
+  tenantId: string,
+  path: string,
+  payload: Record<string, unknown>,
+): Promise<number> {
+  const body = JSON.stringify(payload);
+  const response = await fetch(`${java.internalUrl}${path}`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
+    headers: {
+      Authorization: `Bearer ${java.operatorToken}`,
+      'X-Qwen-Tenant-Id': tenantId,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body,
+  });
+  await response.body?.cancel();
+  return response.status;
+}
+
+async function confirmJavaWorkspace(
+  java: WorkerJavaOptions,
+  workspace: WorkerWorkspace,
+  tenantId: string,
+  actorId: string,
+): Promise<void> {
+  if (
+    await javaWorkspaceVisible(java, workspace.workspaceId, tenantId, actorId)
+  ) {
+    return;
+  }
+  const baseKey = `pw-reg-${workspace.workspaceId}`;
+  const storage = await javaOperatorPost(
+    java,
+    tenantId,
+    '/internal/managed-workspaces/v1/storage:register-external',
+    {
+      identity: {
+        providerId: workspace.providerId,
+        physicalKey: workspace.physicalKey,
+        registrationRevision: workspace.registrationRevision,
+      },
+      alias: {
+        tenantWorkspaceId: workspace.workspaceId,
+        aliasPath: workspace.virtualMountRoot,
+        mountRoot: workspace.virtualMountRoot,
+        isolationClass: workspace.isolationClass,
+        privateOwnerActorId: actorId,
+        ownerSelfRecovery: true,
+      },
+      idempotencyKey: `${baseKey}:storage`,
+      requestId: randomUUID(),
+    },
+  );
+  if (storage !== 200 && storage !== 409) {
+    throw new Error('Java workspace registration failed');
+  }
+  const materialized = await javaOperatorPost(
+    java,
+    tenantId,
+    '/internal/managed-workspaces/v1/workspace:materialize-external',
+    {
+      registeredAliasId: workspace.workspaceId,
+      displayName: workspace.displayName,
+      ownerActorId: actorId,
+      idempotencyKey: `${baseKey}:workspace`,
+      requestId: randomUUID(),
+    },
+  );
+  if (materialized !== 200 && materialized !== 409) {
+    throw new Error('Java workspace materialization failed');
+  }
+  if (
+    !(await javaWorkspaceVisible(
+      java,
+      workspace.workspaceId,
+      tenantId,
+      actorId,
+    ))
+  ) {
+    throw new Error('Java workspace was not confirmed');
+  }
+}
 
 async function gatewayJson(response: Response, path: string, token?: string) {
   if (!response.body) throw new Error('Missing gateway response');
@@ -72,23 +323,25 @@ export function mountManagedLocalWorkerManagement(
     tenantId: string;
     actorId: string;
     authorized: (req: express.Request) => boolean;
+    java: WorkerJavaOptions;
   },
 ) {
   const { publicUrl, managementToken, tenantId, actorId, authorized } = options;
-  const gateway = new URL(publicUrl);
-  if (
-    gateway.username ||
-    gateway.password ||
-    gateway.search ||
-    gateway.hash ||
-    gateway.pathname !== '/' ||
-    !(
-      gateway.protocol === 'https:' ||
-      (gateway.protocol === 'http:' && isLoopbackBind(gateway.hostname))
-    )
-  ) {
+  if (!isManagedLocalWorkerManagementUrl(publicUrl)) {
     throw new Error('Invalid worker gateway origin');
   }
+  const gateway = new URL(publicUrl);
+  const java = {
+    ...options.java,
+    url: validateLoopbackJavaUrl(
+      options.java.url,
+      'Invalid worker gateway Java URL',
+    ),
+    internalUrl: validateLoopbackJavaUrl(
+      options.java.internalUrl,
+      'Invalid worker gateway Java URL',
+    ),
+  };
 
   const parse = express.json({ limit: '64kb', inflate: false });
   app.use(
@@ -191,7 +444,14 @@ export function mountManagedLocalWorkerManagement(
           });
           return;
         }
-        res.json(await gatewayJson(response, req.path, managementToken));
+        const result = await gatewayJson(response, req.path, managementToken);
+        if (req.method === 'POST' && req.path === '/workspaces') {
+          const workspace = parseWorkerWorkspace(result);
+          await confirmJavaWorkspace(java, workspace, tenantId, actorId);
+          res.json(result);
+          return;
+        }
+        res.json(result);
       } catch {
         res.sendStatus(signal.aborted ? 504 : 502);
       }

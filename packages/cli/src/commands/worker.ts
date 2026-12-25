@@ -486,14 +486,28 @@ function createSignalAbortController(): {
       controller.abort();
     }
   };
+  const onParentDisconnect = () => {
+    if (!controller.signal.aborted) {
+      code = 0;
+      controller.abort();
+    }
+  };
+  const managedIpc = process.env['QWEN_MANAGED_WORKER_IPC'] === '1';
+  if (managedIpc && !process.connected) {
+    onParentDisconnect();
+  }
   process.once('SIGINT', onSigInt);
   process.once('SIGTERM', onSigTerm);
+  if (managedIpc && process.connected) {
+    process.once('disconnect', onParentDisconnect);
+  }
   return {
     signal: controller.signal,
     exitCode: () => code,
     dispose: () => {
       process.removeListener('SIGINT', onSigInt);
       process.removeListener('SIGTERM', onSigTerm);
+      if (managedIpc) process.removeListener('disconnect', onParentDisconnect);
     },
   };
 }

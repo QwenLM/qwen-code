@@ -32,13 +32,14 @@ const ackLifetimeMs = 45_000;
 
 function gatewayLabel(
   { running, gatewayState, lastGatewayAckAt }: WorkerStatus,
-  zh: boolean,
+  t: ReturnType<typeof useI18n>['t'],
 ) {
-  if (gatewayState === 'offline') return zh ? '网关离线' : 'Gateway offline';
+  if (gatewayState === 'offline')
+    return t('managedLocalOps.worker.gatewayOffline');
   if (running && gatewayState === 'connecting')
-    return zh ? '正在连接网关' : 'Connecting to gateway';
+    return t('managedLocalOps.worker.connecting');
   if (running && gatewayState === 'reconnecting')
-    return zh ? '正在重连网关' : 'Reconnecting to gateway';
+    return t('managedLocalOps.worker.reconnecting');
   if (
     running &&
     gatewayState === 'online' &&
@@ -46,9 +47,9 @@ function gatewayLabel(
   ) {
     const age = Date.now() - lastGatewayAckAt;
     if (age >= 0 && age < ackLifetimeMs)
-      return zh ? '网关在线' : 'Gateway online';
+      return t('managedLocalOps.worker.gatewayOnline');
   }
-  return zh ? '网关连接未确认' : 'Gateway connection unverified';
+  return t('managedLocalOps.worker.gatewayUnverified');
 }
 
 export function ManagedLocalWorkerCard({
@@ -56,15 +57,12 @@ export function ManagedLocalWorkerCard({
 }: {
   request: (path: string, init?: RequestInit) => Promise<Response>;
 }) {
-  const { language, t } = useI18n();
-  const zh = language.startsWith('zh');
+  const { t } = useI18n();
   const [status, setStatus] = useState<WorkerStatus>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string>();
   const [draft, setDraft] = useState<PairDraft>();
-  const sharingNotice = zh
-    ? '本地与远端共享目录时，不保证并发写入隔离。建议使用独立的 worktree。'
-    : 'Concurrent local and remote writes to shared directories are not isolated. Use separate worktrees.';
+  const sharingNotice = t('managedLocalOps.worker.sharingNotice');
 
   const run = useCallback(
     async (
@@ -102,11 +100,7 @@ export function ManagedLocalWorkerCard({
           if (action === 'pair' && response.status === 400) {
             const failure = await response.json().catch(() => null);
             if (failure?.error === 'invalid_worker_pairing') {
-              setError(
-                zh
-                  ? '配对参数无效。请使用 HTTPS 网关根地址（仅回环地址可用 HTTP），检查目录是否存在且不涉及主目录整体或私有数据。'
-                  : 'Invalid pairing input. Use an HTTPS origin (HTTP only on loopback). Check that directories exist and exclude the entire home and private data.',
-              );
+              setError(t('managedLocalOps.worker.invalidPairing'));
               return;
             }
           }
@@ -137,18 +131,14 @@ export function ManagedLocalWorkerCard({
         if (!poll)
           setError(
             action === 'pair'
-              ? zh
-                ? '配对操作失败。请刷新确认状态，检查网关和目录权限，仍未配对时使用新令牌重试。'
-                : 'Pairing failed. Refresh to check status, verify gateway access and directory permissions, then retry with a fresh token if still unpaired.'
-              : zh
-                ? '操作失败，请检查本机服务并刷新状态。'
-                : 'Request failed. Check the local service and refresh status.',
+              ? t('managedLocalOps.worker.pairFailed')
+              : t('managedLocalOps.worker.requestFailed'),
           );
       } finally {
         if (!poll && !signal?.aborted) setBusy(false);
       }
     },
-    [request, zh],
+    [request, t],
   );
 
   useEffect(() => {
@@ -202,9 +192,7 @@ export function ManagedLocalWorkerCard({
       .filter(Boolean);
     const token = String(data.get('token')).trim();
     if (!token) {
-      setError(
-        zh ? '请输入一次性注册令牌。' : 'Enter a one-time enrollment token.',
-      );
+      setError(t('managedLocalOps.worker.tokenRequired'));
       return;
     }
     if (
@@ -212,11 +200,7 @@ export function ManagedLocalWorkerCard({
       !allowedRoots.length ||
       allowedRoots.some((root) => !/^(?:\/|[a-z]:[\\/]|\\\\)/i.test(root))
     ) {
-      setError(
-        zh
-          ? '请填写 1–32 个授权目录，每行一个绝对路径。'
-          : 'Enter 1–32 directories, one absolute path per line.',
-      );
+      setError(t('managedLocalOps.worker.rootsInvalid'));
       return;
     }
     form.querySelector<HTMLInputElement>('[name="token"]')!.value = '';
@@ -229,7 +213,7 @@ export function ManagedLocalWorkerCard({
   }
 
   if (!status && !busy && !error) return null;
-  const title = zh ? '本机个人 Worker' : 'Personal Worker on this machine';
+  const title = t('managedLocalOps.worker.title');
   return (
     <section
       aria-label={title}
@@ -258,30 +242,20 @@ export function ManagedLocalWorkerCard({
           <p>{status.serverUrl}</p>
           <p role="status">
             {status.running
-              ? zh
-                ? '进程运行中'
-                : 'Process running'
-              : zh
-                ? '进程已停止'
-                : 'Process stopped'}{' '}
+              ? t('managedLocalOps.worker.processRunning')
+              : t('managedLocalOps.worker.processStopped')}{' '}
             ·{' '}
             {status.enabled
-              ? zh
-                ? '自动启动已开启'
-                : 'Auto-start on'
-              : zh
-                ? '自动启动已关闭'
-                : 'Auto-start off'}{' '}
-            · {gatewayLabel(status, zh)}
+              ? t('managedLocalOps.worker.autoStartOn')
+              : t('managedLocalOps.worker.autoStartOff')}{' '}
+            · {gatewayLabel(status, t)}
             {status.enabled && !status.running && (
               <span className="block">
-                {zh
-                  ? '进程已退出，请点击“启动”手动恢复。'
-                  : 'Process exited. Select Start to resume manually.'}
+                {t('managedLocalOps.worker.exitedHint')}
               </span>
             )}
           </p>
-          <p>{zh ? '可读写目录' : 'Read/write directories'}: </p>
+          <p>{t('managedLocalOps.worker.allowedRoots')}: </p>
           <ul className="grid min-w-0 gap-1">
             {status.allowedRoots?.map((root) => (
               <li key={root}>
@@ -290,20 +264,14 @@ export function ManagedLocalWorkerCard({
             ))}
           </ul>
           <p>
-            Shell:{' '}
+            {t('managedLocalOps.worker.shell')}:{' '}
             {status.allowShell
-              ? zh
-                ? '允许'
-                : 'allowed'
-              : zh
-                ? '禁止'
-                : 'denied'}
+              ? t('managedLocalOps.worker.shellAllowed')
+              : t('managedLocalOps.worker.shellDenied')}
           </p>
           <p>{sharingNotice}</p>
           <p className="text-muted-foreground">
-            {zh
-              ? '启动会开启自动启动，停止会关闭自动启动。断开仅删除本机凭据，不注销远端节点。重新配对需要新令牌。'
-              : 'Start enables auto-start; Stop disables it. Disconnect removes local credentials, not the remote registration. Pairing again requires a fresh token.'}
+            {t('managedLocalOps.worker.lifecycleNote')}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -311,7 +279,7 @@ export function ManagedLocalWorkerCard({
               disabled={busy || status.running}
               onClick={() => void run('start')}
             >
-              {zh ? '启动' : 'Start'}
+              {t('managedLocalOps.worker.start')}
             </Button>
             <Button
               type="button"
@@ -319,7 +287,7 @@ export function ManagedLocalWorkerCard({
               disabled={busy || (!status.running && !status.enabled)}
               onClick={() => void run('stop')}
             >
-              {zh ? '停止' : 'Stop'}
+              {t('managedLocalOps.worker.stop')}
             </Button>
             <Button
               type="button"
@@ -327,16 +295,12 @@ export function ManagedLocalWorkerCard({
               disabled={busy}
               onClick={() => {
                 if (
-                  window.confirm(
-                    zh
-                      ? '停止进程并删除本机凭据？远端节点将保留。'
-                      : 'Stop the process and remove local credentials? The remote registration will remain.',
-                  )
+                  window.confirm(t('managedLocalOps.worker.disconnectConfirm'))
                 )
                   void run('disconnect');
               }}
             >
-              {zh ? '断开本机' : 'Disconnect locally'}
+              {t('managedLocalOps.worker.disconnect')}
             </Button>
             <Button
               type="button"
@@ -344,11 +308,7 @@ export function ManagedLocalWorkerCard({
               disabled={busy}
               onClick={() => {
                 if (
-                  window.confirm(
-                    zh
-                      ? '先停止进程并删除本机凭据，再填写新令牌。原配对无法恢复，远端节点将保留。继续？'
-                      : 'Stop and delete local credentials before entering a fresh token? This cannot be undone. The remote registration will remain.',
-                  )
+                  window.confirm(t('managedLocalOps.worker.pairAgainConfirm'))
                 ) {
                   const { serverUrl, allowedRoots } = status;
                   void run(
@@ -359,7 +319,7 @@ export function ManagedLocalWorkerCard({
                 }
               }}
             >
-              {zh ? '重新配对' : 'Pair again'}
+              {t('managedLocalOps.worker.pairAgain')}
             </Button>
           </div>
         </>
@@ -367,20 +327,14 @@ export function ManagedLocalWorkerCard({
         status && (
           <details open={draft ? true : undefined}>
             <summary className="cursor-pointer">
-              {zh
-                ? '配对本机（不会自动启动）'
-                : 'Pair this machine (does not start the Worker)'}
+              {t('managedLocalOps.worker.pairSummary')}
             </summary>
             <form onSubmit={pair} autoComplete="off">
               <fieldset disabled={busy} className="mt-2 grid min-w-0 gap-2">
-                <p>
-                  {zh
-                    ? '仅配对可信网关。远端任务可读写授权目录。允许 Shell 可用本机账户执行命令，访问范围可能超出授权目录。'
-                    : 'Only pair with a trusted gateway. Remote tasks can read and write the granted directories. Shell commands run as your local user and may access files outside those directories.'}
-                </p>
+                <p>{t('managedLocalOps.worker.pairNotice')}</p>
                 <p>{sharingNotice}</p>
                 <label>
-                  {zh ? '网关地址' : 'Gateway URL'}
+                  {t('managedLocalOps.worker.gatewayUrl')}
                   <Input
                     required
                     type="url"
@@ -389,7 +343,7 @@ export function ManagedLocalWorkerCard({
                   />
                 </label>
                 <label>
-                  {zh ? '一次性注册令牌' : 'One-time enrollment token'}
+                  {t('managedLocalOps.worker.enrollmentToken')}
                   <Input
                     required
                     type="password"
@@ -398,26 +352,22 @@ export function ManagedLocalWorkerCard({
                   />
                 </label>
                 <label>
-                  {zh
-                    ? '授权目录（每行一个绝对路径）'
-                    : 'Allowed directories (one absolute path per line)'}
+                  {t('managedLocalOps.worker.allowedDirs')}
                   <Textarea
                     required
                     name="roots"
                     defaultValue={draft?.allowedRoots?.join('\n')}
                   />
                   <span className="text-muted-foreground">
-                    {zh
-                      ? '最多 32 个已存在的项目目录。不要授权整个主目录、.qwen 或本机服务数据目录。'
-                      : 'Up to 32 existing project directories. Exclude the entire home, .qwen and local service data.'}
+                    {t('managedLocalOps.worker.allowedDirsHint')}
                   </span>
                 </label>
                 <label>
                   <input type="checkbox" name="shell" />{' '}
-                  {zh ? '允许执行 Shell 命令' : 'Allow Shell commands'}
+                  {t('managedLocalOps.worker.allowShell')}
                 </label>
                 <Button type="submit" className="justify-self-start">
-                  {zh ? '配对' : 'Pair'}
+                  {t('managedLocalOps.worker.pair')}
                 </Button>
               </fieldset>
             </form>

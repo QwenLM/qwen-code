@@ -10,6 +10,7 @@ import path from 'node:path';
 import express from 'express';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
 import type { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import { isLoopbackWorkerGatewayHost } from './managed-local-worker-management.js';
 
 function contains(parent: string, child: string) {
   const rel = path.relative(parent, child);
@@ -50,7 +51,7 @@ async function pairing(body: unknown, directory: string) {
     url.pathname !== '/' ||
     !(
       url.protocol === 'https:' ||
-      (url.protocol === 'http:' && isLoopbackBind(url.hostname))
+      (url.protocol === 'http:' && isLoopbackWorkerGatewayHost(url.hostname))
     )
   )
     return;

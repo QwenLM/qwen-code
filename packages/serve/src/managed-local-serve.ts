@@ -64,6 +64,7 @@ import {
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
 import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
 import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
@@ -1420,15 +1421,32 @@ export async function runManagedLocalServe(
       workerGatewayConfig.mode === 'external'
         ? workerGatewayConfig
         : managedSpawn;
+    const managementSupported = Boolean(
+      management?.managementToken &&
+        management.publicUrl &&
+        isManagedLocalWorkerManagementUrl(management.publicUrl) &&
+        state.brokerToken,
+    );
+    if (management?.managementToken && !managementSupported) {
+      writeStderrLine(
+        'qwen serve --managed: same-origin Worker management is disabled because the configured Gateway URL is unsupported.',
+      );
+    }
     const managedLocalWeb = {
-      ...(management?.managementToken
+      ...(managementSupported
         ? {
             workerManagement: {
-              publicUrl: management.publicUrl,
-              managementToken: management.managementToken,
+              publicUrl: management!.publicUrl,
+              managementToken: management!.managementToken,
               tenantId,
               actorId,
               authorized: createPrimaryRuntimeCredentialGate(frontDoorToken),
+              java: {
+                url: javaUrl,
+                internalUrl,
+                signingKey: state.signingKey,
+                operatorToken: state.brokerToken,
+              },
             },
           }
         : {}),

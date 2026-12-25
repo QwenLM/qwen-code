@@ -12,7 +12,11 @@ The Web Shell local operations panel calls authenticated process-global `GET /ma
 
 `packages/serve` owns one CLI child per managed data directory. Pass the token over stdin, never argv. Reuse `packages/cli` worker policy and a private config separate from standalone CLI state. Serialize mutations. Pairing does not start execution. Start opts into automatic startup; explicit stop disables it. Shutdown stops the child without clearing that preference. Report process state separately from Gateway connectivity. Only a recent acknowledgment from the current child confirms connectivity. An unexpected exit requires manual restart or a service restart. Failures must not stop local sessions or disclose credentials.
 
-The control host exposes an allowlist of same-origin `/v1/personal-workers` management operations only when a trusted Gateway is configured. Require the primary runtime credential. The server supplies the tenant, actor and management credentials; the browser never supplies or receives internal credentials. Workspace creation requires confirmation from Java, not just a Gateway record.
+The control host exposes an allowlist of same-origin `/v1/personal-workers` management operations only when a trusted Gateway is configured at a supported origin: `https://` or exact loopback (`localhost`, `127.0.0.1`, `::1`) `http://`. A path-prefixed or unsupported Gateway URL leaves local sessions running while disabling worker management with a warning. Require the primary runtime credential. The server supplies the tenant, actor and management credentials; the browser never supplies or receives internal credentials.
+
+Workspace creation requires confirmation from the control host's Java service, not just a Gateway record. If Java lacks the workspace, the control host uses its loopback operator credential to idempotently register and materialize the Gateway record, then requires Java visibility before returning success. Pairing accepts the same HTTP loopback hosts; HTTPS remains required elsewhere.
+
+A managed worker exits when its parent IPC channel disconnects, including when the channel is already closed during startup, so a replacement control host cannot leave the previous worker reconnecting. Unexpected worker exits remain manual to recover.
 
 Grants do not serialize local and remote writes. Use separate directories or Git worktrees for concurrent edits. Shell commands run as the local user, not in a directory sandbox.
 

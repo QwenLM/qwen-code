@@ -380,15 +380,11 @@ function validateProviderToken(raw: string): string {
 
 function isLoopbackGatewayHost(host: string): boolean {
   const normalized = host.trim().toLowerCase();
-  if (
+  return (
     normalized === 'localhost' ||
+    normalized === '127.0.0.1' ||
     normalized === '::1' ||
     normalized === '[::1]'
-  ) {
-    return true;
-  }
-  return /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
-    normalized,
   );
 }
 

@@ -142,6 +142,23 @@ it('checks canonical private directories and requires boolean shell consent', as
   }
 });
 
+it('accepts exactly the same HTTP loopback hosts as the Worker CLI', async () => {
+  controller.pair.mockClear();
+  const pair = (serverUrl: string) =>
+    request(app)
+      .post(`${base}/pair`)
+      .set('Authorization', auth)
+      .send({ serverUrl, token: 'one-time', allowedRoots: [project] });
+  for (const serverUrl of ['http://127.0.0.2:8780', 'http://192.168.1.2']) {
+    await pair(serverUrl).expect(400, { error: 'invalid_worker_pairing' });
+  }
+  expect(controller.pair).not.toHaveBeenCalled();
+  for (const serverUrl of ['http://127.0.0.1:8780', 'https://gw.example']) {
+    await pair(serverUrl).expect(200);
+  }
+  expect(controller.pair).toHaveBeenCalledTimes(2);
+});
+
 it('dispatches lifecycle operations without returning raw errors', async () => {
   for (const action of ['start', 'stop', 'disconnect'] as const) {
     await request(app)
