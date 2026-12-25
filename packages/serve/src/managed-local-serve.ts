@@ -90,7 +90,10 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
-import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
+import {
+  createRestartWorkspaceValidator,
+  validateDistinctNonNestedWorkspaces,
+} from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
@@ -277,6 +280,7 @@ export function managedLocalJavaEnvironment(
       'qwen.managed-agent.harness.approval-mode': resolvedApprovalMode,
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
+      'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
       ...(hasExplicitComponentTimingsEnv
@@ -613,7 +617,16 @@ export async function runManagedLocalServe(
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
   let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
-  let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
+  let frontDoor:
+    | Pick<
+        RunHandle,
+        | 'url'
+        | 'server'
+        | 'close'
+        | 'getStartupWorkspaces'
+        | 'getConversationsRootPath'
+      >
+    | undefined;
   let ready = false;
   let failure: Error | undefined;
   let harnessStartupFailure: Error | undefined;
@@ -1468,6 +1481,28 @@ export async function runManagedLocalServe(
         managedLocalDbPassword: options.databasePassword,
         processStartedAt,
         getPort: () => resolvedFrontDoorPort,
+        ...(!options.managedOnly
+          ? {
+              getStartupWorkspaces: () => {
+                const live = frontDoor?.getStartupWorkspaces?.();
+                if (live && live.length > 0) return live;
+                return Array.isArray(validated.workspace)
+                  ? validated.workspace
+                  : [validated.workspace];
+              },
+              validateWorkspace: (raw) => {
+                const conversationsRootPath =
+                  frontDoor?.getConversationsRootPath?.();
+                return conversationsRootPath === undefined
+                  ? validateAndCanonicalizeWorkspaceInput(raw)
+                  : createRestartWorkspaceValidator(
+                      validateAndCanonicalizeWorkspaceInput,
+                      conversationsRootPath,
+                    )(raw);
+              },
+              logWarning: writeStderrLine,
+            }
+          : {}),
         close: async () => {
           if (closing) {
             throw new Error('Managed server is already shutting down');

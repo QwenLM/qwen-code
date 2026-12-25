@@ -32,7 +32,10 @@ writer lease expires. Cold load must refuse the unresolved input without calling
 the model or Broker. When the original Harness survives the fault, a new prompt
 must also be refused with `hosted_turn_recovery_required`, without additional
 model or Broker calls. A durable receipt by itself does not resolve the existing
-`await_runtime` checkpoint or authorize automatic continuation.
+`await_runtime` checkpoint or authorize automatic continuation. These Sessions have
+no Hooks. In a Session with Hooks, a new Harness waits for the surviving command
+and continues the Turn, with the capture still marked as unavailable; see
+[hosted-hook-turn-recovery](2026-12-24-hosted-hook-turn-recovery.md), §4.5.
 
 ## Fixture design
 
