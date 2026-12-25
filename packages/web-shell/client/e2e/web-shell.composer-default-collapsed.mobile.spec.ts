@@ -325,7 +325,7 @@ test('defaultMobileComposerCollapsed reclaims reading space and reapplies on ses
   });
 });
 
-test('defaultMobileComposerCollapsed keeps the welcome composer expanded @smoke', async ({
+test('defaultMobileComposerCollapsed keeps the welcome composer expanded', async ({
   page,
 }, testInfo) => {
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
@@ -339,7 +339,7 @@ test('defaultMobileComposerCollapsed keeps the welcome composer expanded @smoke'
   ).toHaveCount(0);
 });
 
-test('defaultMobileComposerCollapsed expands after an empty replay @smoke', async ({
+test('defaultMobileComposerCollapsed expands after an empty replay', async ({
   page,
 }, testInfo) => {
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
@@ -354,7 +354,7 @@ test('defaultMobileComposerCollapsed expands after an empty replay @smoke', asyn
   ).toHaveCount(0);
 });
 
-test('simple composer ignores defaultMobileComposerCollapsed @smoke', async ({
+test('simple composer ignores defaultMobileComposerCollapsed', async ({
   page,
 }, testInfo) => {
   const simpleScenario = createWebShellDaemonScenario({
@@ -374,7 +374,7 @@ test('simple composer ignores defaultMobileComposerCollapsed @smoke', async ({
   ).toHaveCount(0);
 });
 
-test('always-collapsed standalone welcome composer expands and collapses without focus @smoke', async ({
+test('always-collapsed standalone welcome composer expands and collapses without focus', async ({
   page,
 }, testInfo) => {
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
@@ -443,7 +443,7 @@ const rectOf = (locator: ReturnType<Page['locator']>) =>
     const r = el.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   });
-test('always-collapsed welcome button clears the custom footer and status items @smoke', async ({
+test('always-collapsed welcome button clears the custom footer and status items', async ({
   page,
 }, testInfo) => {
   const emptyScenario = createWebShellDaemonScenario({ events: [] });
@@ -505,7 +505,7 @@ test('always-collapsed welcome button clears the custom footer and status items 
   });
 });
 
-test('welcome cards stay clear of both expanded and collapsed composers @smoke', async ({
+test('welcome cards stay clear of both expanded and collapsed composers', async ({
   page,
 }, testInfo) => {
   const emptyScenario = createWebShellDaemonScenario({ events: [] });

@@ -337,7 +337,7 @@ test('opens PR in docked right panel from chat link, expands comments, adds to c
   expect(hits.fileDiff).toHaveLength(1);
 });
 
-test('opens PR right panel on mobile with 0px overflow (including expanded long diff) and closes drawer on Add to chat @smoke', async ({
+test('opens PR right panel on mobile with 0px overflow (including expanded long diff) and closes drawer on Add to chat', async ({
   page,
 }, testInfo) => {
   await setupPrPanelScenario(page, String(testInfo.project.use.baseURL), {
@@ -388,7 +388,7 @@ test('opens PR right panel on mobile with 0px overflow (including expanded long 
     .toContain('PR #21419 — @qwen-code-review-bot');
 });
 
-test('degrades Changes tab to plain file list without diff requests when daemon lacks file-diff capability @smoke', async ({
+test('degrades Changes tab to plain file list without diff requests when daemon lacks file-diff capability', async ({
   page,
 }, testInfo) => {
   const { hits } = await setupPrPanelScenario(
