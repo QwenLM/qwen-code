@@ -15,7 +15,7 @@ import java.util.Map;
 final class AgentTurnHandOff {
     private static final String HARNESS_HELD = "dispatch_owner LIKE '"
             + AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + "%'";
-    // A pull holder is reached only through its poll, so the dispatcher cannot stream its Turns.
+    // A pull holder is reached only through its poll and pushes its Turns' events directly.
     private static final String PULL_HELD = "EXISTS (SELECT 1 FROM ma_session s WHERE s.tenant_id = ma_turn.tenant_id"
             + " AND s.session_id = ma_turn.session_id AND s.is_harness_pull_held = 1"
             + " AND s.harness_placement_state <> 'RELEASED')";
