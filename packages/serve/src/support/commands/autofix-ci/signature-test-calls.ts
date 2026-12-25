@@ -450,12 +450,14 @@ function frameKindBeforeBrace(
   ) {
     return 'other';
   }
-  // A statement label (`loop: {`, `default: {`, `if (x) loop: {`) opens a
-  // bare block; `default:` is only a label outside an object body, where it
-  // is a property.
+  // A statement label (`loop: {`, `default: {`, `if (x) loop: {`, including
+  // same-line chains like `default: loop: {`) opens a bare block;
+  // `default:` is only a label outside an object body, where it is a property.
   if (
     parentKind !== 'object' &&
-    /(?:^|[;{}\n)])\s*[A-Za-z_$][\w$]*\s*:\s*$/.test(before)
+    /(?:^|[;{}\n)])(?:\s*[A-Za-z_$][\w$]*\s*:)*\s*[A-Za-z_$][\w$]*\s*:\s*$/.test(
+      before,
+    )
   ) {
     return 'other';
   }
