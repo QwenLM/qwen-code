@@ -15,7 +15,6 @@ import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.Prep
 import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.ProjectedItem;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
-import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -85,19 +84,7 @@ final class AgentMessageProjection {
 
     StoreModels.MessagePage findMessagePage(String tenantId, String sessionId,
             String cursor, int limit, boolean backward, long afterSequence) {
-        // H2 REPEATABLE_READ snapshots tables on first access. requireSession already
-        // joins the stream, so opening the page tables at the progress query is too late.
-        if (JdbcLockClauses.isH2(jdbc)) {
-            if (jdbc.query(AgentStoreRows.SESSION_WITH_STREAM
-                            + " LEFT JOIN ma_message m ON 1 = 0 LEFT JOIN ma_resource r ON 1 = 0"
-                            + " LEFT JOIN ma_public_event e ON 1 = 0"
-                            + " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ?"
-                            + " AND ma_session.session_id = ?", storeRows.sessionMapper, tenantId, sessionId).isEmpty()) {
-                throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
-            }
-        } else {
-            storeRows.requireSession(tenantId, sessionId);
-        }
+        storeRows.requireSession(tenantId, sessionId, true);
         if (limit < 1 || limit > 100) {
             throw new ManagedAgentException(400, "invalid_limit",
                     "Limit must be between 1 and 100.");
