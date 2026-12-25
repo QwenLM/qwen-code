@@ -10340,7 +10340,7 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     if (
       request.expectedPrNodeId === undefined &&
       repo === undefined &&
-      this.prViewedNodeIds.hasConflict(number, repo)
+      this.prViewedNodeIds.hasConflict(number)
     ) {
       throw new Error(
         'Multiple pull request targets were read for this workspace; pass `repo` or `expectedPrNodeId` to choose one.',

@@ -35,8 +35,8 @@ export class WorkspacePrViewedNodeIdStore {
     }
   }
 
-  hasConflict(number: number, repo?: string): boolean {
-    return (this.seen.get(this.key(number, repo))?.size ?? 0) > 1;
+  hasConflict(number: number): boolean {
+    return (this.seen.get(this.key(number))?.size ?? 0) > 1;
   }
 
   expectedPrNodeId(number: number, repo?: string): string | undefined {

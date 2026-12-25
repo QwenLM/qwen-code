@@ -54,7 +54,7 @@ export function createRuntimeWithDirs(
     env: {
       mode: 'parent-process',
       overlayKeys: [],
-      effectiveEnv: { PATH: process.env['PATH'], CUSTOM_WS: name },
+      effectiveEnv: { CUSTOM_WS: name },
     },
     bridge,
     generationGuard,
