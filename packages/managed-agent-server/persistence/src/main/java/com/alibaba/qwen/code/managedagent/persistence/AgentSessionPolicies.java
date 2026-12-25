@@ -323,8 +323,8 @@ final class AgentSessionPolicies {
                 }
                 return;
             }
-            JsonNode configuration = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
-            if (configuration == null || !Set.of("active", "failed").contains(configuration.path("phase").asText())) {
+            JsonNode current = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
+            if (current == null || !current.path("operationId").equals(body.path("operationId")) && !Set.of("active", "failed").contains(current.path("phase").asText())) {
                 throw new ManagedAgentException(409, "extension_initialization_required", "Initial extension configuration must settle first.");
             }
         }

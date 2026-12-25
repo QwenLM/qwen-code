@@ -253,6 +253,7 @@ import {
 } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
+import { gate, navInfo, useSidebarPalette } from './command-palette-app-wiring';
 import { useLivePresence } from '../../live/live-presence';
 import {
   selectEventInboxWorkspaceCwds,
@@ -936,6 +937,7 @@ interface WebShellSidebarProps {
   ) => Promise<void> | void;
   onStandaloneNotice?: (message: string) => void;
   onSelectCustomItem?: (item: WebShellSidebarCustomItem) => void;
+  commandPalette?: Parameters<typeof useSidebarPalette>[0];
 }
 
 function cx(...classes: Array<string | false | undefined>): string {
@@ -1423,6 +1425,7 @@ export function WebShellSidebar({
   onLoadStandaloneSession,
   onStandaloneNotice,
   onSelectCustomItem,
+  commandPalette,
 }: WebShellSidebarProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
@@ -8974,7 +8977,36 @@ export function WebShellSidebar({
     (railLayout || !collapsed || mobileOpen);
   const sessionActionButtonClassName =
     'size-8 shrink-0 cursor-pointer rounded-lg p-[7px] hover:bg-accent';
+  const footerOptions =
+    footer && typeof footer === 'object' ? footer : undefined;
+  const customSettingsHandler = footerOptions?.onOpenSettings;
   const searchEnabled = !liveView && !hideProjectHeader;
+  const resolvedCommandPalette = useSidebarPalette(
+    commandPalette,
+    searchEnabled,
+    searchOpen,
+    setSearchOpen,
+    searchTriggerRef,
+    onSearchQueryChange,
+    {
+      onNewSession,
+      overloadPaused,
+      onSelectWorkspace,
+      selectedWorkspaceCwd: workflowWorkspaceCwd,
+      onOpenSettings: customSettingsHandler ?? onOpenSettings,
+      onOpenPlugins,
+      onOpenScheduledTasks,
+      onOpenEventInbox,
+      onOpenSessions: gate(canOpenSessionsOverview !== false, onOpenSessions),
+      onOpenWorkspacesOverview,
+      onOpenPrWatches,
+      onOpenGoals,
+      onOpenWorkflows: gate(workflowsEnabled, onOpenWorkflows),
+      onOpenArtifacts,
+      onOpenDaemonStatus,
+      paletteNav: navInfo(projectFeaturesEnabled, primaryNavItems, footerItems),
+    },
+  );
   const { setManagedSearchSlot, setManagedHomeNode, setManagedHostNode } =
     useManagedSidebarHostSync({
       searchOpen,
@@ -9228,12 +9260,9 @@ export function WebShellSidebar({
       onCollapsedChange={onCollapsedChange}
     />
   );
-  const footerOptions =
-    footer && typeof footer === 'object' ? footer : undefined;
   const slots = footerOptions?.slots;
   const moreExtra =
     railLayout && !phoneNav && resolveSidebarSlot(slots?.moreExtra);
-  const customSettingsHandler = footerOptions?.onOpenSettings;
   const settingsEntryEnabled =
     footer !== false &&
     footerItems.has('settings') &&
@@ -9591,6 +9620,7 @@ export function WebShellSidebar({
         <SessionSearchDialog
           sortBy={catalogSort}
           capabilityFeatures={connection.capabilities?.features}
+          commandPalette={resolvedCommandPalette}
           client={workspace.client}
           workspaces={projectWorkspaces}
           initialSessions={sessions}
