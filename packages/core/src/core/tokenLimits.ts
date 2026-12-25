@@ -307,7 +307,7 @@ const PATTERNS: PatternEntry[] = [
   // -------------------
   // OpenAI
   // -------------------
-  [/^gpt-5/, LIMITS['272k']], // GPT-5.x: 272K input (400K total - 128K output)
+  [/^gpt-(?:[5-9]|\d{2,}|daybreak)/, LIMITS['272k']], // GPT-5.x and later: 272K input (400K total - 128K output)
   [/^gpt-/, LIMITS['128k']], // GPT fallback (4o, 4.1, etc.): 128K
   [/^o\d/, LIMITS['200k']], // o-series (o3, o4-mini, etc.): 200K
 
@@ -413,7 +413,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^(?!gemini-[34].*-image(?:-|$))gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
-  [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K
+  [/^gpt-(?:[5-9]|\d{2,}|daybreak)/, LIMITS['128k']], // GPT-5.x and later: 128K
   [/^gpt-/, LIMITS['16k']], // GPT fallback: 16K
   [/^o\d/, LIMITS['128k']], // o-series: 128K
 

@@ -204,6 +204,10 @@ describe('tokenLimit', () => {
       expect(tokenLimit('gpt-5-mini')).toBe(272000);
       expect(tokenLimit('gpt-5.2')).toBe(272000);
       expect(tokenLimit('gpt-5.2-pro')).toBe(272000);
+      expect(tokenLimit('gpt-6-sol')).toBe(272000);
+      expect(tokenLimit('gpt-6.1-sol')).toBe(272000);
+      expect(tokenLimit('openai/gpt-6-luna')).toBe(272000);
+      expect(tokenLimit('gpt-daybreak-red')).toBe(272000);
     });
 
     it('should return 128K for legacy GPT (fallback)', () => {
@@ -572,6 +576,11 @@ describe('tokenLimit with output type', () => {
     it('should return correct output limits for GPT-5.x', () => {
       expect(tokenLimit('gpt-5.2', 'output')).toBe(131072);
       expect(tokenLimit('gpt-5-mini', 'output')).toBe(131072);
+      expect(tokenLimit('gpt-6-sol', 'output')).toBe(131072);
+      expect(tokenLimit('gpt-6-1-sol', 'output')).toBe(131072);
+      expect(tokenLimit('gpt-6-astra', 'output')).toBe(131072);
+      expect(tokenLimit('gpt-daybreak-blue', 'output')).toBe(131072);
+      expect(tokenLimit('gpt-4o', 'output')).toBe(16384);
     });
 
     it('should return 64K output for Gemini 4.x and its aliases', () => {
