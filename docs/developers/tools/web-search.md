@@ -791,3 +791,89 @@ Replace `${PARALLEL_API_KEY}` with your actual API key, or set it as an environm
 Without an API key, use Method 1 or Method 2 and omit the `Authorization` header; sending an unset `${PARALLEL_API_KEY}` header returns HTTP 401.
 
 ---
+
+### WebRouter
+
+WebRouter runs as a local stdio MCP server and routes web searches and page-reading requests to external services. Without provider credentials, the default router tries keyless services in order. Search stops at the first service that returns results. Page reading can retry URLs that a service could not read.
+
+- `search` can send the query to Nimble (`sdk.nimbleway.com`), Tavily (`api.tavily.com`), You.com MCP (`api.you.com`), Exa MCP (`mcp.exa.ai`), Parallel Search MCP (`search.parallel.ai`), and Keenable (`api.keenable.ai`), in that order.
+- `extract` can send page URLs to Nimble (`sdk.nimbleway.com`), Tavily (`api.tavily.com`), Jina Reader (`r.jina.ai`), Firecrawl (`api.firecrawl.dev`), and Keenable (`api.keenable.ai`), in that order.
+
+Local stdio carries requests between Qwen Code and WebRouter. The fallback services still receive the queries or URLs sent to them. The server can pick up credentials from its environment and configured or discovered `.env` files. Run it without those credentials to use the keyless routes. If you configure credentials, eligible authenticated services can also receive requests and may charge for them. See the [WebRouter MCP documentation](https://docs.webrouter.net/mcp-server) for credential sources and routing options.
+
+#### Setup
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) so `uvx` is available on your PATH. Register the server, then confirm it shows as connected:
+
+```bash
+qwen mcp add web-router uvx --from "webrouter[mcp]" web-router-mcp
+qwen mcp list
+```
+
+In Qwen Code, try asking “Use WebRouter to find the Python pathlib documentation.” Use the `search` tool for queries and `extract` for URLs you already have.
+
+---
+
+### Keenable
+
+Keenable's hosted MCP server, providing semantic web search and page reading without an API key, with optional keyed access for higher per-organization limits. Search queries, search objectives, fetched URLs, fetch prompts, results, and client IP addresses are sent to and logged by Keenable on keyless requests and accounts on the default data policy (don't send secrets or personal data in queries or URLs). See Keenable's [Data and privacy](https://docs.keenable.ai/data-privacy), [Privacy Policy](https://keenable.ai/privacy), and [Terms of Service](https://keenable.ai/terms) for details.
+
+- **Documentation:** https://docs.keenable.ai/mcp-server
+- **Cost:** Free without an API key within per-IP rate limits; an API key gives higher per-organization limits and a monthly free allowance (see [pricing](https://docs.keenable.ai/pricing) and [current rate limits](https://docs.keenable.ai/rate-limits))
+- **Get API Key:** Not needed for keyless use. For keyed access: https://keenable.ai (see [Authentication](https://docs.keenable.ai/authentication))
+- **Best for:** Keyless web search and page reading on providers that cannot back the built-in `web_search` tool (such as OpenRouter, DeepSeek, or local models), with optional keyed access for higher limits
+
+#### Available Tools
+
+Without an API key, the server exposes three tools:
+
+- `search_web_pages` — Semantic web search returning ranked results with titles, URLs, and snippets (supports domain, date, and result-count filters)
+- `fetch_page_content` — Fetch and read a web page's content as clean text/Markdown
+- `get_billing` — Check current usage and billing status
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP, no key)**
+
+```bash
+qwen mcp add keenable -t http "https://api.keenable.ai/mcp"
+```
+
+**Method 2: `settings.json` (Remote MCP, no key)**
+
+```json
+{
+  "mcpServers": {
+    "keenable": {
+      "httpUrl": "https://api.keenable.ai/mcp"
+    }
+  }
+}
+```
+
+**Method 3: CLI command (Remote MCP, with key)**
+
+```bash
+qwen mcp add keenable \
+  -t http \
+  "https://api.keenable.ai/mcp" \
+  -H "X-API-Key: ${KEENABLE_API_KEY}"
+```
+
+**Method 4: `settings.json` (Remote MCP, with key)**
+
+```json
+{
+  "mcpServers": {
+    "keenable": {
+      "httpUrl": "https://api.keenable.ai/mcp",
+      "headers": {
+        "X-API-Key": "${KEENABLE_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${KEENABLE_API_KEY}` with your actual Keenable API key, or set it as an environment variable.
+Without an API key, use Method 1 or Method 2 and omit the `X-API-Key` header; sending an invalid or unset `X-API-Key` header returns HTTP 401. If a client fails on OAuth discovery without a key, use `https://api.keenable.ai/mcp-public` instead.

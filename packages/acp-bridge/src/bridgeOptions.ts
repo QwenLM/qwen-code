@@ -27,13 +27,17 @@ import type { ChannelFactory } from './channel/channel.js';
 import type { PermissionPolicy } from './permission/permission.js';
 import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
+  ScheduledDeliveryStage,
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
-import type { PromptLedgerRecord } from './replay/prompt-ledger.js';
+import type {
+  PromptLedgerEntry,
+  PromptLedgerRecord,
+} from './replay/prompt-ledger.js';
 import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
@@ -82,6 +86,12 @@ export type DiagnosticLineSink = (
  */
 export interface PromptLedgerSink {
   appendSync(sessionId: string, record: PromptLedgerRecord): void;
+  /**
+   * Optional side-entry append for metadata records such as
+   * `awaiting_user_input`. Best-effort; absent on sinks that only persist
+   * core prompt records.
+   */
+  appendEntrySync?(sessionId: string, entry: PromptLedgerEntry): void;
   /**
    * Uuid of the transcript's last record right now, or `undefined` when
    * there is no transcript evidence (fresh session, unreadable file). The
@@ -1072,6 +1082,32 @@ export interface ChannelDeliveryTarget {
   id: string;
 }
 
+export function isChannelDeliveryReplyStarts(
+  value: unknown,
+  textLength: number,
+): value is number[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length >= textLength
+  ) {
+    return false;
+  }
+  let previous = 0;
+  for (const start of value) {
+    if (
+      typeof start !== 'number' ||
+      !Number.isInteger(start) ||
+      start <= previous ||
+      start >= textLength
+    ) {
+      return false;
+    }
+    previous = start;
+  }
+  return true;
+}
+
 export type ChannelDeliveryInfo = {
   sessionId: string;
   deliveryId: string;
@@ -1079,6 +1115,8 @@ export type ChannelDeliveryInfo = {
   promptId?: string;
   taskId?: string;
   firedAt?: number;
+  stage?: ScheduledDeliveryStage;
+  replyStarts?: number[];
 } & (
   | { source: 'prompt' | 'scheduled'; target: ChannelDeliveryTarget }
   | {

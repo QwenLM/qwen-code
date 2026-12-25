@@ -145,6 +145,7 @@ import {
   withSessionArchiveWriteLockSync,
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
+import { holdHistoryOwner } from './history-ownership.js';
 import {
   SessionTranscriptChangedError,
   SessionWriterLostError,
@@ -1371,6 +1372,7 @@ export class ChatRecordingService {
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
   private legacyArchiveGeneration?: LegacyArchiveGeneration;
+  private releaseHistoryOwner?: () => void;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -1522,6 +1524,12 @@ export class ChatRecordingService {
       if (restoreState || resumed) {
         this.captureLegacyArchiveGeneration(
           restoreState ? undefined : resumed?.archiveReadIdentity,
+        );
+        // During resume the last reply can look idle until the next prompt
+        // is persisted. These recorders have no lifetime writer lease.
+        this.releaseHistoryOwner = holdHistoryOwner(
+          config.storage.getRuntimeBaseDir(),
+          config.storage.getProjectRoot?.() ?? config.getProjectRoot(),
         );
       }
       if (restoreState) {
@@ -3700,6 +3708,8 @@ export class ChatRecordingService {
       }
       this.binding = undefined;
       this.state = 'closed';
+      this.releaseHistoryOwner?.();
+      this.releaseHistoryOwner = undefined;
     } catch (error) {
       if (
         error instanceof SessionWriterLostError ||
@@ -3707,6 +3717,8 @@ export class ChatRecordingService {
       ) {
         this.binding = undefined;
         this.state = 'closed';
+        this.releaseHistoryOwner?.();
+        this.releaseHistoryOwner = undefined;
       } else {
         this.state = 'integrity_failed';
       }
@@ -3871,6 +3883,14 @@ export class ChatRecordingService {
     }
     this.chatsDirEnsured = false;
     this.cwdSidecarKey = undefined;
+    if (this.releaseHistoryOwner) {
+      const next = holdHistoryOwner(
+        this.config.storage.getRuntimeBaseDir(),
+        this.config.storage.getProjectRoot?.() ?? this.config.getProjectRoot(),
+      );
+      this.releaseHistoryOwner();
+      this.releaseHistoryOwner = next;
+    }
     this.cachedConversationFile = undefined;
     this.clearPrefixUuidBloom();
     this.resetExternalRecordIndex();

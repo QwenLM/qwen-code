@@ -71,7 +71,7 @@ it('restores the video notification into model history exactly once across resum
     const notify = () =>
       createCliVideoHost(config, show).notify(task, 'completed', message, id);
     await notify();
-    const notice = message;
+    const notice = `${message}\nBrowse files with /artifacts.`;
     expect(show).toHaveBeenCalledWith(id, notice);
     expect(messages).toContainEqual(
       expect.objectContaining({

@@ -5,6 +5,7 @@
  */
 
 import { readManagedMessageBody } from '@qwen-code/qwen-code-core/managed-runtime/managed-message-chunks.js';
+import { readManagedTurnUsage } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import type {
   ManagedSessionDurableRef,
   ManagedSessionEvent,
@@ -24,6 +25,21 @@ import {
   type HostedHarnessSessionOptions,
   type HostedSession,
 } from './session-state.js';
+
+/** Usage is for display, so a failed read must not hold back the Turn's end. */
+async function turnUsage(session: HostedSession, event: ManagedSessionEvent) {
+  const resultRef = event.payload['resultRef'];
+  if (!resultRef) return {};
+  try {
+    const usage = await readManagedTurnUsage(
+      session.managed.resources,
+      resultRef as unknown as ManagedSessionDurableRef,
+    );
+    return usage ? { usage } : {};
+  } catch {
+    return {};
+  }
+}
 
 export async function eventEnvelope(
   session: HostedSession,
@@ -225,6 +241,7 @@ export async function eventEnvelope(
           sessionId,
           promptId,
           stopReason: event.payload['stopReason'] ?? 'end_turn',
+          ...(await turnUsage(session, event)),
         },
       };
     }
@@ -281,6 +298,7 @@ export async function eventEnvelope(
                 : roundLimit
                   ? 'The Hosted Harness Turn reached its configured model round limit.'
                   : 'Hosted Harness turn failed.',
+        ...(await turnUsage(session, event)),
       },
     };
   }

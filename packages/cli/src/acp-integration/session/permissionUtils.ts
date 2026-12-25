@@ -18,6 +18,7 @@ import {
   formatAskUserOptionTitle,
   uniqueQuestionOptions,
 } from './ask-user-elicitation.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export function isUnattendedRestorePermissionCancel(reason: unknown): boolean {
   return (
@@ -141,8 +142,8 @@ export function interactionMetaFields(
 ): Record<string, unknown> {
   return confirmation.type === 'ask_user_question'
     ? {
-        qwenInteractionKind: 'user_question',
-        qwenQuestions: confirmation.questions,
+        [META_KEYS.interactionKind]: 'user_question',
+        [META_KEYS.questions]: confirmation.questions,
       }
     : {};
 }
@@ -153,11 +154,11 @@ export function stripFallbackQuestionData(
 ): void {
   if (
     !structuredQuestions &&
-    toolCall._meta?.['qwenInteractionKind'] === 'user_question'
+    toolCall._meta?.[META_KEYS.interactionKind] === 'user_question'
   ) {
     // Older form clients recognize questions by rawInput or metadata alone.
     delete toolCall.rawInput;
-    delete toolCall._meta['qwenQuestions'];
+    delete toolCall._meta[META_KEYS.questions];
   }
 }
 
