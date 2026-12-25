@@ -554,10 +554,16 @@ function computePrSuggestions({
         if (mountedRef.current) {
           setPrecompressBusyKey(targetKey, false);
         }
-        if (mountedRef.current) {
-          if (!controller.signal.aborted) {
+        if (!mountedRef.current) {
+          onAborted?.();
+          return;
+        }
+        if (controller.signal.aborted) {
+          onAborted?.();
+        } else {
+          try {
             onFinished();
-          } else {
+          } catch {
             onAborted?.();
           }
         }
@@ -1054,7 +1060,13 @@ function computePrSuggestions({
                 return new Promise<boolean>((resolve) => {
                   const started = startPrecompress(
                     precompress,
-                    () => resolve(fill()),
+                    () => {
+                      try {
+                        resolve(fill());
+                      } catch {
+                        resolve(false);
+                      }
+                    },
                     () => resolve(false),
                   );
                   if (!started) resolve(false);
@@ -1293,6 +1305,7 @@ export function usePrSuggestions(
         clearTimeout(pendingRetryTimerRef.current);
         pendingRetryTimerRef.current = undefined;
       }
+      setPendingDispatchQueued(false);
       return;
     }
     // Revalidate before every attempt, including retries parked across a PR refresh.
@@ -1362,6 +1375,7 @@ export function usePrSuggestions(
       const attempt = pendingDispatchAttemptsRef.current + 1;
       if (attempt > MAX_PENDING_DISPATCH_RETRIES) {
         pendingDispatchAttemptsRef.current = 0;
+        setPendingDispatchQueued(false);
         return;
       }
       pendingDispatchAttemptsRef.current = attempt;

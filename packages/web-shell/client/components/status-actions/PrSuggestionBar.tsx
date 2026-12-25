@@ -419,7 +419,9 @@ export function PrSuggestionBar({
       ? text.bar.startingWatch
       : `PR #${prNumber}: ${effectiveWatchLabel}`;
 
-  const handleFill = (action: PrSuggestionBarAction): boolean => {
+  const handleFill = (
+    action: PrSuggestionBarAction,
+  ): boolean | Promise<boolean> => {
     if (resolvingConflict && action.kind !== 'analyze') return false;
     let result: boolean | Promise<boolean>;
     try {
@@ -437,21 +439,23 @@ export function PrSuggestionBar({
       return result;
     }
     setFillBlocked(false);
-    void Promise.resolve(result).then(
+    return Promise.resolve(result).then(
       (filled) => {
-        if (!fillAliveRef.current) return;
-        setFillBlocked(!filled);
-        if (filled) {
-          setDirectFeedback(null);
-          setRefreshError(null);
-          setLocalWatchError(null);
+        if (fillAliveRef.current) {
+          setFillBlocked(!filled);
+          if (filled) {
+            setDirectFeedback(null);
+            setRefreshError(null);
+            setLocalWatchError(null);
+          }
         }
+        return filled;
       },
       () => {
         if (fillAliveRef.current) setFillBlocked(true);
+        return false;
       },
     );
-    return true;
   };
 
   const handleWatch = () => {
@@ -622,13 +626,22 @@ export function PrSuggestionBar({
     const rendered = activeEdit.action.renderDraft
       ? activeEdit.action.renderDraft(activeEdit.text)
       : activeEdit.text;
-    if (handleFill({ ...activeEdit.action, prompt: rendered })) {
-      closeFocusRef.current = 'composer';
-      setModeSwitchConfirm(false);
-      setEdit(undefined);
-      setSaveError(undefined);
+    const applyResult = (filled: boolean) => {
+      if (!fillAliveRef.current) return;
+      if (filled) {
+        closeFocusRef.current = 'composer';
+        setModeSwitchConfirm(false);
+        setEdit(undefined);
+        setSaveError(undefined);
+      } else {
+        setSaveError(text.bar.fillBlocked);
+      }
+    };
+    const result = handleFill({ ...activeEdit.action, prompt: rendered });
+    if (typeof result === 'boolean') {
+      applyResult(result);
     } else {
-      setSaveError(text.bar.fillBlocked);
+      void result.then(applyResult);
     }
   };
 
@@ -668,14 +681,25 @@ export function PrSuggestionBar({
         const rendered = action.renderDraft
           ? action.renderDraft(trimmed)
           : trimmed;
-        if (handleFill({ ...action, prompt: rendered })) {
-          closeFocusRef.current = 'composer';
-          setEdit((current) =>
-            current?.stateKey === targetStateKey ? undefined : current,
-          );
-          setSaveError(undefined);
+        const applyResult = (filled: boolean) => {
+          if (!fillAliveRef.current || stateKeyRef.current !== targetStateKey) {
+            return;
+          }
+          if (filled) {
+            closeFocusRef.current = 'composer';
+            setEdit((current) =>
+              current?.stateKey === targetStateKey ? undefined : current,
+            );
+            setSaveError(undefined);
+          } else {
+            setSaveError(text.bar.fillBlocked);
+          }
+        };
+        const fillResult = handleFill({ ...action, prompt: rendered });
+        if (typeof fillResult === 'boolean') {
+          applyResult(fillResult);
         } else {
-          setSaveError(text.bar.fillBlocked);
+          void fillResult.then(applyResult);
         }
       })
       .catch((error: unknown) => {
@@ -703,7 +727,10 @@ export function PrSuggestionBar({
   const runPendingMenuAction = (pending: PendingMenuAction): boolean => {
     if (pending.kind === 'fill') {
       if (disabled) return false;
-      return handleFill(pending.action);
+      const result = handleFill(pending.action);
+      if (typeof result === 'boolean') return result;
+      void result;
+      return true;
     }
     handleOpenWatch();
     return true;

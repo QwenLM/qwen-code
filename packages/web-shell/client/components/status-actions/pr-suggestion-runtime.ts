@@ -173,19 +173,25 @@ async function buildBaseRefCandidates(
   const candidates: string[] = [];
   for (const remote of remoteResult.remotes ?? []) {
     const name = remote?.name?.trim();
-    const fetchUrl =
-      typeof remote?.effectiveFetchUrl === 'string'
-        ? remote.effectiveFetchUrl
-        : remote?.fetchUrl;
-    if (!name || typeof fetchUrl !== 'string') continue;
-    const remoteRepository = parseRemoteRepository(fetchUrl);
     if (
-      !remoteRepository ||
-      remoteRepository.host !== prRepository.host ||
-      remoteRepository.path !== prRepository.path
+      !name ||
+      name.includes('..') ||
+      !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(name)
     ) {
       continue;
     }
+    const matched = [remote?.effectiveFetchUrl, remote?.fetchUrl].some(
+      (fetchUrl) => {
+        if (typeof fetchUrl !== 'string') return false;
+        const remoteRepository = parseRemoteRepository(fetchUrl);
+        return (
+          remoteRepository !== undefined &&
+          remoteRepository.host === prRepository.host &&
+          remoteRepository.path === prRepository.path
+        );
+      },
+    );
+    if (!matched) continue;
     candidates.push(`refs/remotes/${name}/${baseRef}`);
   }
   return candidates.length > 0 ? candidates : null;
@@ -207,11 +213,19 @@ export function createWorkspaceConflictPreflightFetcher(
     if (!candidates) return null;
     for (const baseRef of candidates) {
       if (request.signal?.aborted) return null;
-      const result = await workspaceClient.getGitConflictPreflight({
-        sessionId: request.sessionId,
-        baseRef,
-        ...(request.signal ? { signal: request.signal } : {}),
-      });
+      let result: Awaited<
+        ReturnType<typeof workspaceClient.getGitConflictPreflight>
+      >;
+      try {
+        result = await workspaceClient.getGitConflictPreflight({
+          sessionId: request.sessionId,
+          baseRef,
+          ...(request.signal ? { signal: request.signal } : {}),
+        });
+      } catch {
+        if (request.signal?.aborted) return null;
+        continue;
+      }
       if (
         result.status !== 'unavailable' ||
         result.reason !== 'base_ref_not_found'

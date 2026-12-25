@@ -755,12 +755,10 @@ async function readPartialCloneFilter(
   if (filtersRes.kind === 'ok' && filtersRes.stdout.trim()) {
     const filters = new Map<string, string>();
     for (const line of filtersRes.stdout.split('\n')) {
-      const space = line.indexOf(' ');
-      if (space <= 0) continue;
-      const key = line.slice(0, space);
-      const value = line.slice(space + 1).trim();
-      const match = /^remote\.(.*)\.partialclonefilter$/.exec(key);
-      if (match?.[1] && value) filters.set(match[1], value);
+      const match = /^remote\.(.*)\.partialclonefilter\s+(.+)$/.exec(line);
+      if (match?.[1] && match[2]?.trim()) {
+        filters.set(match[1], match[2].trim());
+      }
     }
     const preferred =
       (remoteName && filters.get(remoteName) ? remoteName : undefined) ??
@@ -782,14 +780,8 @@ async function readPartialCloneFilter(
   }
   if (promisorsRes.kind === 'ok' && promisorsRes.stdout.trim()) {
     for (const line of promisorsRes.stdout.split('\n')) {
-      const space = line.indexOf(' ');
-      if (
-        space > 0 &&
-        line
-          .slice(space + 1)
-          .trim()
-          .toLowerCase() === 'true'
-      ) {
+      const match = /^remote\.(.*)\.promisor\s+(\S+)\s*$/i.exec(line);
+      if (match?.[2]?.toLowerCase() === 'true') {
         isPartialClone = true;
         break;
       }

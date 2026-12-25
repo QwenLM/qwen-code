@@ -318,7 +318,12 @@ async function hasUnsafePartialCloneLazyFetch(
     ['config', '--bool', '--get-regexp', '^remote\\..*\\.promisor$'],
     gitOpts,
   );
-  return promisors.ok && /(?:^|\s)true(?:\s|$)/m.test(promisors.stdout);
+  return (
+    promisors.ok &&
+    promisors.stdout
+      .split('\n')
+      .some((line) => /^remote\..*\.promisor\s+true\s*$/i.test(line))
+  );
 }
 
 export async function inspectWorktreeBaseFreshness(

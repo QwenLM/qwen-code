@@ -139,7 +139,7 @@ function parseRemoteBranch(
     return undefined;
   }
   const slash = rest.indexOf('/');
-  if (slash <= 0) return undefined;
+  if (slash <= 0 || rest.indexOf('/', slash + 1) !== -1) return undefined;
   const remote = rest.slice(0, slash);
   const branch = rest.slice(slash + 1);
   if (

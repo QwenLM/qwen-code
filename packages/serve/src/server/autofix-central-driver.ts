@@ -344,15 +344,21 @@ function hasActionableReviewDelta(
   return false;
 }
 
+function normalizeRepositoryHost(host: string): string {
+  return host.toLowerCase().replace(/^www\./, '');
+}
+
 function parsePrRepositoryFromUrl(
   prUrl: string,
 ): { host: string; repoPath: string } | undefined {
   try {
     const url = new URL(prUrl);
-    const match = /^\/([^/]+)\/([^/]+)\/pull\/\d+\/?$/i.exec(url.pathname);
+    const match = /^\/([^/]+)\/([^/]+)\/pull\/\d+(?:\/.*)?$/i.exec(
+      url.pathname,
+    );
     if (!match?.[1] || !match[2]) return undefined;
     return {
-      host: url.hostname.toLowerCase(),
+      host: normalizeRepositoryHost(url.hostname),
       repoPath: `${match[1]}/${match[2]}`.toLowerCase().replace(/\.git$/i, ''),
     };
   } catch {
@@ -370,7 +376,7 @@ function parseRemoteRepositoryUrl(
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
     try {
       const url = new URL(trimmed);
-      host = url.hostname.toLowerCase();
+      host = normalizeRepositoryHost(url.hostname);
       repoPath = url.pathname.replace(/^\/+/, '');
     } catch {
       return undefined;
@@ -378,7 +384,7 @@ function parseRemoteRepositoryUrl(
   } else {
     const match = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(trimmed);
     if (!match?.[1] || !match[2]) return undefined;
-    host = match[1].toLowerCase();
+    host = normalizeRepositoryHost(match[1]);
     repoPath = match[2].replace(/^\/+/, '');
   }
   repoPath = repoPath.replace(/\/+$/, '').replace(/\.git$/i, '');
@@ -386,31 +392,33 @@ function parseRemoteRepositoryUrl(
   return { host, repoPath: repoPath.toLowerCase() };
 }
 
-async function resolveAutofixConflictBaseRef(
+async function resolveAutofixConflictBaseRefs(
   event: AutofixCentralEvent,
   env: NodeJS.ProcessEnv | undefined,
-): Promise<string | undefined> {
-  if (!event.baseRefName) return undefined;
+): Promise<string[]> {
+  if (!event.baseRefName) return [];
   const target = parsePrRepositoryFromUrl(event.prUrl);
-  if (!target) return undefined;
+  if (!target) return [];
   const remotes = await fetchGitRemotes(
     event.worktreePath ?? event.workspaceCwd,
     env,
   );
+  const candidates: string[] = [];
   for (const remote of remotes) {
-    for (const url of [remote.effectiveFetchUrl, remote.fetchUrl]) {
-      if (!url) continue;
+    const matched = [remote.effectiveFetchUrl, remote.fetchUrl].some((url) => {
+      if (!url) return false;
       const parsed = parseRemoteRepositoryUrl(url);
-      if (
-        parsed &&
+      return (
+        parsed !== undefined &&
         parsed.host === target.host &&
         parsed.repoPath === target.repoPath
-      ) {
-        return `refs/remotes/${remote.name}/${event.baseRefName}`;
-      }
+      );
+    });
+    if (matched) {
+      candidates.push(`refs/remotes/${remote.name}/${event.baseRefName}`);
     }
   }
-  return undefined;
+  return candidates;
 }
 
 export function formatAutofixCentralPrompt(
@@ -1539,15 +1547,22 @@ export class AutofixCentralDriver {
       let conflictPreflight: GitConflictPreflightResult | undefined;
       let conflictBaseRef: string | undefined;
       if (event.reason === 'merge_conflict') {
-        conflictBaseRef = await resolveAutofixConflictBaseRef(
+        const candidates = await resolveAutofixConflictBaseRefs(
           event,
           runtime.env?.effectiveEnv,
-        ).catch(() => undefined);
-        if (conflictBaseRef) {
-          conflictPreflight = await preflightMergeConflicts(
+        ).catch(() => []);
+        for (const candidate of candidates) {
+          const result = await preflightMergeConflicts(
             event.worktreePath ?? event.workspaceCwd,
-            { baseRef: conflictBaseRef, timeoutMs: 5_000 },
+            { baseRef: candidate, timeoutMs: 5_000 },
           ).catch(() => undefined);
+          if (result?.baseRef === candidate) {
+            conflictBaseRef = candidate;
+            conflictPreflight = result;
+            break;
+          }
+        }
+        if (candidates.length > 0) {
           runtime.generationGuard?.assertOpen();
           assertCurrent();
         }
