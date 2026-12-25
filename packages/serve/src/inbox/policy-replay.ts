@@ -88,6 +88,7 @@ export type InboxReplaySessionSettings = Readonly<
 
 export interface InboxReplaySettings extends InboxPolicySettings {
   readonly session?: InboxReplaySessionSettings;
+  readonly executionModelServiceId?: string;
 }
 
 export interface InboxReplayModeShiftCounts {
@@ -390,6 +391,7 @@ function evaluateEpisode(
   if (
     actionablePr &&
     match.allows('create_session') &&
+    settings.executionModelServiceId === undefined &&
     allowCreate &&
     useWorktree === false &&
     strategy !== 'existing_only' &&

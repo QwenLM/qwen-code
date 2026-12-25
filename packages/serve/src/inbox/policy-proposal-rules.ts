@@ -482,6 +482,7 @@ export interface AssertDraftPolicyNoEscalationInput {
   isWorkspaceVisible: (workspaceId: string) => boolean;
   targetPolicy?: InboxAgentPolicy;
   episodes?: readonly InboxEpisode[];
+  evidenceEpisodeIds?: readonly string[];
 }
 function deny(cond: boolean, msg: string): void {
   if (cond) throw new InboxProposalError(403, msg);
@@ -497,6 +498,7 @@ export function assertDraftPolicyNoEscalation(
     isWorkspaceVisible,
     targetPolicy: t,
     episodes,
+    evidenceEpisodeIds,
   } = input;
   deny(
     !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
@@ -584,6 +586,7 @@ export function assertDraftPolicyNoEscalation(
       t,
       undefined,
       episodes,
+      evidenceEpisodeIds,
     )
   ) {
     deny(
@@ -626,6 +629,7 @@ function actionApplicableToEpisode(
     case 'create_session':
       return (
         actionablePr &&
+        settings.executionModelServiceId === undefined &&
         settings.session.allowCreate &&
         settings.session.useWorktree === false &&
         strategy !== 'existing_only' &&
@@ -633,7 +637,12 @@ function actionApplicableToEpisode(
           (strategy === 'new_per_case' && ep.sessionOwnership === 'developer'))
       );
     case 'dispatch_playbook':
-      return actionablePr && ep.sessionOwnership === 'agent_private';
+      return (
+        actionablePr &&
+        (ep.sessionOwnership === 'agent_private' ||
+          (ep.sessionOwnership === 'developer' &&
+            ep.proposedAction === 'dispatch_playbook'))
+      );
     default:
       return true;
   }
@@ -854,6 +863,21 @@ export function buildTightenCandidate(
     policy,
   );
 }
+function policySemanticallyEqual(
+  a: InboxAgentPolicy,
+  b: InboxAgentPolicy,
+): boolean {
+  const normalize = (p: InboxAgentPolicy) => ({
+    ...p,
+    workspaceIds: uniqSorted(p.workspaceIds),
+    eventKinds: uniqSorted(p.eventKinds),
+    prSignals: p.prSignals ? uniqSorted(p.prSignals) : p.prSignals,
+    allowedActions: uniqSorted(p.allowedActions),
+    allowedPlaybooks: uniqSorted(p.allowedPlaybooks),
+  });
+  return isDeepStrictEqual(normalize(a), normalize(b));
+}
+
 function derivePolicyId(
   parts: unknown[],
   existingIds: ReadonlySet<string>,
@@ -984,6 +1008,14 @@ export function buildPositiveCandidate(
     )
   )
     return undefined;
+  const plannedCovered = policyScopeCovers(
+    plannedSettings,
+    g.workspaceId,
+    g,
+    desiredMode,
+    actions,
+    playbooks,
+  );
   const evidenceEpisodeIds = dom.episodes
     .map((ep) => ep.id)
     .slice(0, MAX_EXPERIENCE_EVIDENCE_IDS);
@@ -1033,6 +1065,14 @@ export function buildPositiveCandidate(
       allowedActions: mergedActions,
       allowedPlaybooks: mergedPbs,
     };
+    if (policySemanticallyEqual(draftPolicy, updatable)) continue;
+    if (
+      plannedCovered &&
+      !plannedSettings.policies.some((policy) =>
+        policySemanticallyEqual(policy, draftPolicy),
+      )
+    )
+      continue;
     if (
       excludedFps.has(
         proposalFingerprint({
@@ -1047,12 +1087,23 @@ export function buildPositiveCandidate(
     if (
       !candidatePolicyActionsAreEffective(
         'update_policy',
+        settings,
+        g.workspaceId,
+        draftPolicy,
+        updatable,
+        { actions, playbooks },
+        workspaceEpisodes,
+        evidenceEpisodeIds,
+      ) ||
+      !candidatePolicyActionsAreEffective(
+        'update_policy',
         plannedSettings,
         g.workspaceId,
         draftPolicy,
         updatable,
         { actions, playbooks },
         workspaceEpisodes,
+        evidenceEpisodeIds,
       )
     )
       continue;
@@ -1089,6 +1140,14 @@ export function buildPositiveCandidate(
     allowedActions: actions,
     allowedPlaybooks: playbooks,
   };
+  if (plannedCovered) {
+    if (
+      !plannedSettings.policies.some((policy) =>
+        policySemanticallyEqual(policy, draftPolicy),
+      )
+    )
+      return undefined;
+  }
   if (
     excludedFps.has(
       proposalFingerprint({
@@ -1108,6 +1167,7 @@ export function buildPositiveCandidate(
       undefined,
       undefined,
       workspaceEpisodes,
+      evidenceEpisodeIds,
     )
   )
     return undefined;

@@ -257,6 +257,7 @@ function scopeActionApplicable(
     case 'create_session':
       return (
         actionablePrSignal(scope) &&
+        settings.executionModelServiceId === undefined &&
         session?.allowCreate === true &&
         session.useWorktree === false &&
         (session.strategy ?? 'prefer_existing') !== 'existing_only'
@@ -298,7 +299,9 @@ function scopeActionStaticallyApplicable(
       return (
         actionablePrSignal(scope) &&
         (!settings ||
-          (settings.session.strategy ?? 'prefer_existing') !== 'existing_only')
+          (settings.executionModelServiceId === undefined &&
+            (settings.session.strategy ?? 'prefer_existing') !==
+              'existing_only'))
       );
     case 'dispatch_playbook':
       return (
@@ -373,6 +376,7 @@ function episodeActionApplicable(
     case 'create_session':
       return (
         actionablePr &&
+        settings.executionModelServiceId === undefined &&
         session?.allowCreate === true &&
         session.useWorktree === false &&
         (session.strategy ?? 'prefer_existing') !== 'existing_only' &&
@@ -384,7 +388,10 @@ function episodeActionApplicable(
       return (
         episode.proposedAction !== 'resume_session' &&
         (episode.eventKind !== 'pr_attention' ||
-          (actionablePr && episode.sessionOwnership === 'agent_private')) &&
+          (actionablePr &&
+            (episode.sessionOwnership === 'agent_private' ||
+              (episode.sessionOwnership === 'developer' &&
+                episode.proposedAction === 'dispatch_playbook')))) &&
         [...access.playbooks].some((playbook) =>
           playbookAppliesToScope(playbook, scope),
         )
@@ -392,6 +399,20 @@ function episodeActionApplicable(
     default:
       return false;
   }
+}
+
+function preferredEpisodeAction(
+  episode: InboxEpisode,
+): InboxAgentAction | undefined {
+  if (episode.humanAction === 'accept') return episode.proposedAction;
+  if (episode.humanAction === 'manual_archive') return 'archive_session';
+  if (episode.humanAction === 'defer') return 'defer';
+  if (
+    episode.humanAction === 'redirect' &&
+    episode.selectedTargetKind === 'new_session'
+  )
+    return 'create_session';
+  return undefined;
 }
 
 function episodeHasUsableAction(
@@ -424,6 +445,7 @@ export function candidatePolicyActionsAreEffective(
     playbooks: readonly InboxAgentPlaybook[];
   },
   episodes?: readonly InboxEpisode[],
+  evidenceEpisodeIds?: readonly string[],
 ): boolean {
   if (
     kind !== 'create_policy' &&
@@ -556,7 +578,21 @@ export function candidatePolicyActionsAreEffective(
     )
       return false;
   }
-  if (!episodes || episodes.length === 0) return true;
+  const addedSignals =
+    kind === 'update_policy' && targetPolicy && candidate.prSignals
+      ? candidate.prSignals.filter(
+          (signal) => !(targetPolicy.prSignals ?? []).includes(signal),
+        )
+      : [];
+  const modeUpgrade =
+    kind === 'update_policy' &&
+    targetPolicy !== undefined &&
+    modeRank(candidate.mode) > modeRank(targetPolicy.mode);
+  if (!episodes) return true;
+  if (episodes.length === 0) {
+    if (addedSignals.length > 0 || modeUpgrade) return false;
+    return true;
+  }
   if (kind === 'tighten_policy') {
     return episodes.every((episode) => {
       if (episode.workspaceId !== workspaceId) return true;
@@ -582,12 +618,6 @@ export function candidatePolicyActionsAreEffective(
   let anyEpisodeUsable = false;
   const requiredUsableActions = new Set<InboxAgentAction>();
   const requiredUsablePlaybooks = new Set<InboxAgentPlaybook>();
-  const addedSignals =
-    kind === 'update_policy' && targetPolicy && candidate.prSignals
-      ? candidate.prSignals.filter(
-          (signal) => !(targetPolicy.prSignals ?? []).includes(signal),
-        )
-      : [];
   const usableAddedSignals = new Set<InboxAgentPrSignal>();
   for (const episode of episodes) {
     if (episode.workspaceId !== workspaceId) continue;
@@ -609,10 +639,15 @@ export function candidatePolicyActionsAreEffective(
     if (before && !after) return false;
     if (after) {
       anyEpisodeUsable = true;
-      if (episode.eventKind === 'pr_attention')
-        for (const signal of addedSignals)
-          if (episode.prSignals.includes(signal))
-            usableAddedSignals.add(signal);
+      if (episode.eventKind === 'pr_attention') {
+        const newlyMatched =
+          targetPolicy !== undefined &&
+          !matchesScope(targetPolicy, workspaceId, scope);
+        if (newlyMatched)
+          for (const signal of addedSignals)
+            if (episode.prSignals.includes(signal))
+              usableAddedSignals.add(signal);
+      }
     }
     const accessAfter = scopeAccess(
       settings,
@@ -656,6 +691,31 @@ export function candidatePolicyActionsAreEffective(
     return false;
   if (addedSignals.some((signal) => !usableAddedSignals.has(signal)))
     return false;
+  if (modeUpgrade) {
+    const evidence = new Set(evidenceEpisodeIds ?? []);
+    const motivated = episodes.some((episode) => {
+      if (!evidence.has(episode.id)) return false;
+      if (episode.workspaceId !== workspaceId) return false;
+      if (!isReplayActionableEpisode(episode)) return false;
+      const scope = episodeScope(episode);
+      if (!matchesScope(candidate, workspaceId, scope)) return false;
+      const accessAfter = scopeAccess(
+        settings,
+        candidatePolicies,
+        workspaceId,
+        scope,
+      );
+      if (accessAfter.conflicted || accessAfter.mode <= modeRank('off'))
+        return false;
+      const action = preferredEpisodeAction(episode);
+      return (
+        action !== undefined &&
+        accessAfter.actions.has(action) &&
+        episodeActionApplicable(action, accessAfter, episode, settings)
+      );
+    });
+    if (!motivated) return false;
+  }
   return anyEpisodeUsable;
 }
 

@@ -579,6 +579,7 @@ function collectWorkspaceCandidates(
           target,
           undefined,
           episodes,
+          draft.evidenceEpisodeIds,
         )
       ) {
         droppedFps.add(proposalFingerprint(draft));
@@ -992,6 +993,7 @@ export function createInboxPolicyProposalService(
               isWorkspaceVisible: deps.isWorkspaceVisible,
               targetPolicy: target,
               episodes,
+              evidenceEpisodeIds: proposal.evidenceEpisodeIds,
             });
           } catch {
             const { snoozeUntil: _s, ...rest } = proposal;
@@ -1253,6 +1255,7 @@ export function createInboxPolicyProposalService(
                 isWorkspaceVisible: deps.isWorkspaceVisible,
                 targetPolicy: target,
                 episodes: liveEpisodes,
+                evidenceEpisodeIds: draft.evidenceEpisodeIds,
               });
             } catch {
               continue;
@@ -1632,6 +1635,7 @@ export function createInboxPolicyProposalService(
         isWorkspaceVisible: deps.isWorkspaceVisible,
         targetPolicy: previousPolicy ?? undefined,
         episodes: validationEpisodes,
+        evidenceEpisodeIds: existing.evidenceEpisodeIds,
       });
       const nextSettings: InboxAgentSettings = {
         ...cfg,
