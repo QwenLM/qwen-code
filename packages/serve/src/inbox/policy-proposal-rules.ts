@@ -40,6 +40,8 @@ import {
 import {
   INBOX_REPLAY_READONLY_PLAYBOOK_ID,
   isReplayActionableEpisode,
+  replayInboxPolicies,
+  type InboxReplayReport,
 } from './policy-replay.js';
 export const DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS = 7;
 export const MIN_INBOX_PROPOSAL_SNOOZE_DAYS = 1;
@@ -385,6 +387,9 @@ export function positiveCutoffForChoice(
       !g.prSignals.some((s) => prev.prSignals!.includes(s))
     )
       continue;
+    const removedEventKinds = prev.eventKinds.filter(
+      (kind) => !next.eventKinds.includes(kind),
+    );
     const removedActions = prev.allowedActions.filter(
       (a) => !next.allowedActions.includes(a),
     );
@@ -405,10 +410,17 @@ export function positiveCutoffForChoice(
     const signalRestored =
       g.eventKind === 'pr_attention' &&
       removedSignals.some((s) => g.prSignals.includes(s));
+    const eventKindRestored = removedEventKinds.includes(g.eventKind);
     const modeRestored =
       modeRank(next.mode) < modeRank(prev.mode) &&
       modeRank(desiredMode) > modeRank(next.mode);
-    if (!actionRestored && !signalRestored && !modeRestored) continue;
+    if (
+      !actionRestored &&
+      !signalRestored &&
+      !eventKindRestored &&
+      !modeRestored
+    )
+      continue;
     cutoff = Math.max(cutoff ?? 0, entry.updatedAt);
   }
   return cutoff;
@@ -506,7 +518,6 @@ export interface AssertDraftPolicyNoEscalationInput {
     'allowedActions' | 'allowedPlaybooks'
   >;
   requireEffectiveActions?: boolean;
-  requireActionApplicability?: boolean;
 }
 function deny(cond: boolean, msg: string): void {
   if (cond) throw new InboxProposalError(403, msg);
@@ -523,7 +534,6 @@ export function assertDraftPolicyNoEscalation(
     targetPolicy: t,
     retainedPolicy,
     requireEffectiveActions = true,
-    requireActionApplicability = true,
   } = input;
   deny(
     !isWorkspaceVisible(ws) || !cur.workspaceIds.includes(ws),
@@ -546,6 +556,8 @@ export function assertDraftPolicyNoEscalation(
   );
   deny(
     requireEffectiveActions &&
+      d.enabled &&
+      d.mode !== 'off' &&
       d.eventKinds.includes('pr_attention') &&
       d.prSignals !== undefined &&
       !d.prSignals.some(
@@ -590,19 +602,6 @@ export function assertDraftPolicyNoEscalation(
       deny(
         !ALLOWED_PLAYBOOKS.has(pb) && !retainedPlaybooks.has(pb),
         `Draft policy playbook is not permitted: ${pb}`,
-      );
-    }
-  }
-  if (
-    requireEffectiveActions &&
-    requireActionApplicability &&
-    d.enabled &&
-    d.mode !== 'off'
-  ) {
-    for (const a of d.allowedActions) {
-      deny(
-        !isActionPotentiallyApplicable(a, d, cur),
-        `Draft policy action cannot apply to its events: ${a}`,
       );
     }
   }
@@ -662,46 +661,6 @@ const ACTIONABLE_PR_SIGNALS = new Set<InboxAgentPrSignal>([
   'changesRequested',
   'unresolvedThreads',
 ]);
-function isActionPotentiallyApplicable(
-  action: InboxAgentAction,
-  draft: InboxAgentPolicy,
-  settings: InboxAgentSettings,
-): boolean {
-  const strategy = settings.session?.strategy ?? 'prefer_existing';
-  const actionablePr =
-    draft.eventKinds.includes('pr_attention') &&
-    (draft.prSignals === undefined ||
-      draft.prSignals.some(
-        (signal) => signal !== 'behind' && ACTIONABLE_PR_SIGNALS.has(signal),
-      ));
-  switch (action) {
-    case 'dismiss_event':
-      return draft.eventKinds.some(
-        (kind) => kind === 'turn_completed' || kind === 'sub_session_completed',
-      );
-    case 'archive_session':
-      return (
-        settings.session.archive === 'on_completion' &&
-        draft.eventKinds.some(
-          (kind) =>
-            kind === 'pr_merged_cleanup' ||
-            kind === 'turn_completed' ||
-            kind === 'sub_session_completed',
-        )
-      );
-    case 'create_session':
-      return (
-        actionablePr &&
-        settings.session.allowCreate &&
-        settings.session.useWorktree === false &&
-        strategy !== 'existing_only'
-      );
-    case 'dispatch_playbook':
-      return actionablePr && draft.allowedPlaybooks.length > 0;
-    default:
-      return true;
-  }
-}
 function actionApplicableToEpisode(
   ep: InboxEpisode,
   settings: InboxAgentSettings,
@@ -766,4 +725,181 @@ export function extractPositiveAction(
   )
     return undefined;
   return { action, playbook };
+}
+export function findUpdatablePolicies(
+  settings: InboxAgentSettings,
+  g: EpisodeGroup,
+  mode: InboxAgentMode,
+  actions: readonly InboxAgentAction[],
+  playbooks: readonly InboxAgentPlaybook[],
+): InboxAgentPolicy[] {
+  return settings.policies
+    .filter((p) => {
+      if (
+        !p.enabled ||
+        !isSingleWs(p, g.workspaceId) ||
+        p.eventKinds.length !== 1 ||
+        p.eventKinds[0] !== g.eventKind ||
+        p.allowedActions.some(
+          (a) => !isActionSupported(a, settings, p.allowedPlaybooks),
+        ) ||
+        p.allowedPlaybooks.some((pb) => !ALLOWED_PLAYBOOKS.has(pb))
+      ) {
+        return false;
+      }
+      if (g.eventKind !== 'pr_attention') return true;
+      const sameSignals =
+        g.prSignals.length > 0
+          ? p.prSignals !== undefined && sameSet(p.prSignals, g.prSignals)
+          : p.prSignals === undefined;
+      if (sameSignals) return true;
+      // Only extend prSignals when mode/actions/playbooks already match to avoid cross-signal bleed.
+      return (
+        g.prSignals.length > 0 &&
+        p.prSignals !== undefined &&
+        p.mode === mode &&
+        sameSet(p.allowedActions, actions) &&
+        sameSet(p.allowedPlaybooks, playbooks)
+      );
+    })
+    .sort((a, b) => cmp(a.id, b.id));
+}
+export function correctionRelevantToPolicy(
+  ep: InboxEpisode,
+  policy: InboxAgentPolicy,
+): boolean {
+  const action = ep.proposedAction;
+  if (!action) return true;
+  if (!policy.allowedActions.includes(action)) return false;
+  if (
+    action === 'dispatch_playbook' &&
+    ep.proposedPlaybook &&
+    !policy.allowedPlaybooks.includes(ep.proposedPlaybook)
+  )
+    return false;
+  return true;
+}
+export function replayForCandidate(
+  settings: InboxAgentSettings,
+  c: Pick<
+    CandidateDraft,
+    'kind' | 'workspaceId' | 'targetPolicyId' | 'draftPolicy'
+  >,
+  episodes: readonly InboxEpisode[],
+  nowMs: number,
+): InboxReplayReport {
+  const candidateSettings =
+    c.kind === 'experience_candidate' || !c.draftPolicy
+      ? settings
+      : c.kind === 'create_policy'
+        ? { ...settings, policies: [...settings.policies, c.draftPolicy] }
+        : {
+            ...settings,
+            policies: settings.policies.map((p) =>
+              p.id === c.targetPolicyId ? c.draftPolicy! : p,
+            ),
+          };
+  return replayInboxPolicies({
+    baselineSettings: settings,
+    candidateSettings,
+    episodes,
+    authorizedWorkspaceIds: [c.workspaceId],
+    workspaceIds: [c.workspaceId],
+    now: nowMs,
+  });
+}
+export function effectiveDismissedFingerprints(
+  proposals: Iterable<{
+    status: string;
+    kind: InboxProposalKind;
+    workspaceId: string;
+    targetPolicyId?: string;
+    draftPolicy?: InboxAgentPolicy;
+    draftExperience?: InboxExperienceDraft;
+    evidenceEpisodeIds: string[];
+  }>,
+  scopedWorkspaces: readonly string[],
+  getEpisodes: (workspaceId: string) => readonly InboxEpisode[],
+): Set<string> {
+  const fps = new Set<string>();
+  for (const proposal of proposals) {
+    if (proposal.status !== 'dismissed') continue;
+    if (
+      proposal.kind === 'experience_candidate' &&
+      scopedWorkspaces.includes(proposal.workspaceId)
+    ) {
+      const ids = proposal.draftExperience
+        ? experienceEvidenceIds(
+            proposal.draftExperience,
+            proposal.evidenceEpisodeIds,
+          )
+        : proposal.evidenceEpisodeIds;
+      const live = new Set(
+        getEpisodes(proposal.workspaceId).map((episode) => episode.id),
+      );
+      if (ids.length === 0 || ids.some((id) => !live.has(id))) continue;
+    }
+    fps.add(proposalFingerprint(proposal));
+  }
+  return fps;
+}
+export function preserveLiveExperienceEvidence(
+  draft: InboxExperienceDraft,
+  fallback: readonly string[],
+  existing: InboxExperienceEntry | undefined,
+  liveIds: ReadonlySet<string>,
+): string[] {
+  const requested = experienceEvidenceIds(draft, fallback).filter((id) =>
+    liveIds.has(id),
+  );
+  if (!existing) return requested.slice(0, MAX_EXPERIENCE_EVIDENCE_IDS);
+  const kept = uniqSorted(
+    existing.evidenceEpisodeIds
+      .filter((id) => liveIds.has(id))
+      .slice(0, MAX_EXPERIENCE_EVIDENCE_IDS),
+  );
+  const seen = new Set(kept);
+  for (const id of requested) {
+    if (kept.length >= MAX_EXPERIENCE_EVIDENCE_IDS) break;
+    if (!seen.has(id)) {
+      kept.push(id);
+      seen.add(id);
+    }
+  }
+  return uniqSorted(kept);
+}
+export function experienceCandidateSupersedesProposal(
+  candidateDraft: InboxExperienceDraft,
+  candidateEvidence: readonly string[],
+  liveEntries: readonly InboxExperienceEntry[],
+  workspaceId: string,
+  oldProposal: {
+    draftExperience?: InboxExperienceDraft;
+    evidenceEpisodeIds: readonly string[];
+  },
+): boolean {
+  const candidateSet = new Set(candidateEvidence);
+  if (candidateSet.size === 0) return false;
+  const matching = liveEntries.filter((entry) =>
+    experienceContentMatches(entry, candidateDraft, workspaceId),
+  );
+  if (matching.length === 0) return false;
+  const candidateCoversLive = matching.every((entry) =>
+    entry.evidenceEpisodeIds.every((id) => candidateSet.has(id)),
+  );
+  const oldEvidence = oldProposal.draftExperience
+    ? experienceEvidenceIds(
+        oldProposal.draftExperience,
+        oldProposal.evidenceEpisodeIds,
+      )
+    : oldProposal.evidenceEpisodeIds;
+  const oldSet = new Set(oldEvidence);
+  const oldCoversLive = matching.every((entry) =>
+    entry.evidenceEpisodeIds.every((id) => oldSet.has(id)),
+  );
+  return (
+    candidateCoversLive &&
+    !oldCoversLive &&
+    !sameSet(oldEvidence, candidateEvidence)
+  );
 }

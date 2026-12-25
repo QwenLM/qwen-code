@@ -525,7 +525,7 @@ describe('createInboxManageAgent - third review regressions', () => {
       eventKinds: ['turn_completed'],
       instructions: '',
       mode: 'assist',
-      allowedActions: ['archive_session', 'defer'],
+      allowedActions: ['archive_session'],
     });
     h.state.settings.policies = [structuredClone(archived)];
     h.state.settings.session = {
@@ -566,17 +566,17 @@ describe('createInboxManageAgent - third review regressions', () => {
     expect(h.state.settings.policies[0]?.enabled).toBe(false);
     expect(h.state.settings.policies[0]?.allowedActions).toEqual([
       'archive_session',
-      'defer',
     ]);
 
     const h2 = createApplyHarness();
     const created = makePolicy({
       id: 'p-created',
       workspaceIds: ['ws-a'],
-      eventKinds: ['turn_completed'],
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
       instructions: '',
       mode: 'assist',
-      allowedActions: ['create_session', 'defer'],
+      allowedActions: ['create_session'],
     });
     h2.state.settings.policies = [structuredClone(created)];
     h2.state.settings.session = {
@@ -606,5 +606,8 @@ describe('createInboxManageAgent - third review regressions', () => {
     );
     expect(h2.apply(disabled).applied).toBe(true);
     expect(h2.state.settings.policies[0]?.enabled).toBe(false);
+    expect(h2.state.settings.policies[0]?.allowedActions).toEqual([
+      'create_session',
+    ]);
   });
 });

@@ -137,24 +137,37 @@ function scopeAccess(
 function resolvesConflict(
   before: EffectiveAccess,
   after: EffectiveAccess,
+  scope: PolicyScope,
+  settings: InboxAgentSettings,
 ): boolean {
   return (
     before.conflicted &&
     !after.conflicted &&
     after.mode > modeRank('off') &&
-    after.actions.size > 0
+    accessHasUsableAction(after, scope, settings)
   );
 }
 
 function broadensAccess(
   before: EffectiveAccess,
   after: EffectiveAccess,
+  scope: PolicyScope,
+  settings: InboxAgentSettings,
 ): boolean {
   return (
     after.mode > before.mode ||
-    [...after.actions].some((action) => !before.actions.has(action)) ||
-    [...after.playbooks].some((playbook) => !before.playbooks.has(playbook)) ||
-    resolvesConflict(before, after)
+    [...after.actions].some(
+      (action) =>
+        !before.actions.has(action) &&
+        actionAppliesToScope(action, scope, settings, after.playbooks),
+    ) ||
+    [...after.playbooks].some(
+      (playbook) =>
+        !before.playbooks.has(playbook) &&
+        after.actions.has('dispatch_playbook') &&
+        playbookAppliesToScope(playbook, scope),
+    ) ||
+    resolvesConflict(before, after, scope, settings)
   );
 }
 
@@ -199,6 +212,85 @@ export function policyScopeCovers(
     access.mode >= modeRank(mode) &&
     actions.every((action) => access.actions.has(action)) &&
     playbooks.every((playbook) => access.playbooks.has(playbook))
+  );
+}
+
+const ALWAYS_HUMAN_EVENT_KINDS = new Set<InboxAgentEventKind>([
+  'permission_requested',
+  'question_asked',
+  'pr_ready_to_merge',
+  'daemon_issue',
+]);
+const ACTIONABLE_SIGNALS = new Set([
+  'conflict',
+  'failingCi',
+  'changesRequested',
+  'unresolvedThreads',
+]);
+function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
+  if (scope.eventKind !== 'pr_attention') return false;
+  switch (playbook) {
+    case 'investigate_pr_ci':
+      return scope.signals.includes('failingCi');
+    case 'address_pr_review':
+      return (
+        scope.signals.includes('changesRequested') ||
+        scope.signals.includes('unresolvedThreads')
+      );
+    case 'resolve_pr_conflict':
+      return scope.signals.includes('conflict');
+    case 'maintain_pr':
+      return scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal));
+    default:
+      return false;
+  }
+}
+function actionAppliesToScope(
+  action: string,
+  scope: PolicyScope,
+  settings: InboxAgentSettings,
+  playbooks: ReadonlySet<string>,
+): boolean {
+  if (ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind)) return false;
+  const session = settings.session;
+  switch (action) {
+    case 'defer':
+    case 'escalate_human':
+      return true;
+    case 'dismiss_event':
+      return (
+        scope.eventKind === 'turn_completed' ||
+        scope.eventKind === 'sub_session_completed'
+      );
+    case 'archive_session':
+      return session?.archive === 'on_completion';
+    case 'create_session':
+      return (
+        scope.eventKind === 'pr_attention' &&
+        session?.allowCreate === true &&
+        session.useWorktree === false &&
+        (session.strategy ?? 'prefer_existing') !== 'existing_only' &&
+        scope.signals.some((signal) => ACTIONABLE_SIGNALS.has(signal))
+      );
+    case 'dispatch_playbook':
+      return (
+        scope.eventKind === 'pr_attention' &&
+        [...playbooks].some((playbook) =>
+          playbookAppliesToScope(playbook, scope),
+        )
+      );
+    default:
+      return true;
+  }
+}
+function accessHasUsableAction(
+  access: EffectiveAccess,
+  scope: PolicyScope,
+  settings: InboxAgentSettings,
+): boolean {
+  if (access.conflicted) return false;
+  return [...access.actions].some((action) =>
+    actionAppliesToScope(action, scope, settings, access.playbooks),
   );
 }
 
@@ -268,10 +360,7 @@ export function candidatePolicyActionsAreEffective(
         scope,
       );
       const usable = (item: EffectiveAccess) =>
-        item.actions.size > 0 &&
-        [...item.actions].some(
-          (action) => action !== 'dispatch_playbook' || item.playbooks.size > 0,
-        );
+        accessHasUsableAction(item, scope, settings);
       return !usable(before) || usable(access);
     }
     const requiredModeRank = access.uncovered
@@ -282,8 +371,7 @@ export function candidatePolicyActionsAreEffective(
       access.mode >= requiredModeRank &&
       requiredActions.every((action) => access.actions.has(action)) &&
       requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) &&
-      candidate.allowedActions.length > 0 &&
-      candidate.allowedActions.some((action) => access.actions.has(action))
+      accessHasUsableAction(access, scope, settings)
     );
   });
 }
@@ -319,17 +407,10 @@ export function hasEffectiveAccessEscalation(
       scope,
     );
     return kind === 'tighten_policy' || !draftMatches
-      ? broadensAccess(before, after)
-      : resolvesConflict(before, after);
+      ? broadensAccess(before, after, scope, currentSettings)
+      : resolvesConflict(before, after, scope, currentSettings);
   });
 }
-
-const ALWAYS_HUMAN_EVENT_KINDS = new Set<InboxAgentEventKind>([
-  'permission_requested',
-  'question_asked',
-  'pr_ready_to_merge',
-  'daemon_issue',
-]);
 
 export function hasDisableEscalation(
   currentSettings: InboxAgentSettings,
@@ -354,6 +435,8 @@ export function hasDisableEscalation(
         scope,
       ),
       scopeAccess(currentSettings, candidate, workspaceId, scope),
+      scope,
+      currentSettings,
     );
   });
 }
