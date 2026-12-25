@@ -19,6 +19,7 @@ import {
 import type { WebShellComposerTag } from '../../customization';
 import { TOUCH_COMPOSER_QUERY } from '../../hooks/useIsTouchComposer';
 import {
+  getComposerDraftStorageKey,
   useComposerCore,
   type EditorHandle,
   type UseComposerCoreReturn,
@@ -77,6 +78,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       sessionId?: string;
       touch?: boolean;
       disabled?: boolean;
+      composerInputText?: string;
       onSubmit?: ReturnType<typeof vi.fn>;
       onNotice?: ReturnType<typeof vi.fn>;
     } = {},
@@ -92,6 +94,11 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         commands: [],
         onSubmit,
         disabled: options.disabled,
+        composerInput:
+          options.composerInputText !== undefined
+            ? { text: options.composerInputText }
+            : undefined,
+        composerInputVersion: 1,
         onImageIngestionNotice: onNotice,
       });
       return options.touch ? (
@@ -124,6 +131,10 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       onSubmit,
       onNotice,
       container,
+      unmount: () => {
+        act(() => root!.unmount());
+        root = null;
+      },
     };
   }
 
@@ -460,5 +471,112 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(
       submittedText.slice(restoredAnnotation.start, restoredAnnotation.end),
     ).toBe('@src/restore.ts');
+  });
+
+  it('sends slash commands without expanding draft quotes', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-command-quote' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-command',
+      text: 'Unrelated excerpt',
+    })!;
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().handle.setText('/context detail');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    expect(h.onSubmit.mock.calls[0]![0]).toBe('/context detail');
+    expect(h.onSubmit.mock.calls[0]![0]).not.toContain('qwen-quote://');
+  });
+
+  it('preserves draft quotes when a shell command is submitted', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-shell-quote' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-shell',
+      text: 'Keep for later',
+    })!;
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+    });
+    act(() => {
+      h.getLatest().setShellMode(true);
+    });
+    act(() => {
+      h.getLatest().handle.setText('pwd');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    expect(h.onSubmit.mock.calls[0]![0]).toBe('!pwd');
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
+  });
+
+  it('persists quotes with the draft across remount and dedupes pending protocol text', () => {
+    const sessionId = 'sess-persist-quote';
+    const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;
+    const quote = createReplyQuote({
+      messageId: 'assistant-persist',
+      text: 'Persisted quote',
+    })!;
+    const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
+    const h = mountCore({ touch: true, sessionId });
+    try {
+      act(() => {
+        h.getLatest().handle.addReplyQuote?.(quote);
+        h.getLatest().handle.setText('Why?');
+      });
+      localStorage.setItem(draftKey, 'Why?');
+      h.unmount();
+
+      const remounted = mountCore({
+        touch: true,
+        sessionId,
+        composerInputText: expanded,
+      });
+      try {
+        expect(remounted.getLatest().replyQuotes).toEqual([quote]);
+        expect(remounted.getLatest().mobileComposer?.value).toBe('Why?');
+      } finally {
+        remounted.unmount();
+      }
+    } finally {
+      localStorage.removeItem(draftKey);
+      localStorage.removeItem(`${draftKey}:reply-quotes`);
+    }
+  });
+
+  it('records expanded quote prompts in local input history', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-history-quote' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-history',
+      text: 'History excerpt',
+    })!;
+    const expanded = expandPromptWithReplyQuotes([quote], 'Why?');
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().handle.setText('Why?');
+      h.getLatest().handle.submit();
+    });
+    const historyValues: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith('qwen-web-shell-history')) {
+        historyValues.push(localStorage.getItem(key) ?? '');
+      }
+    }
+    expect(historyValues.some((value) => value.includes('qwen-quote://'))).toBe(
+      true,
+    );
+    expect(historyValues.join('')).toContain(
+      JSON.stringify(expanded).slice(1, -1),
+    );
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index);
+      if (
+        key?.startsWith('qwen-web-shell-history') ||
+        key?.startsWith('qwen-web-shell-session-draft:')
+      ) {
+        localStorage.removeItem(key);
+      }
+    }
   });
 });

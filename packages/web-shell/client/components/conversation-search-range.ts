@@ -31,15 +31,19 @@ export function collectVisibleTextNodes(root: HTMLElement): {
   return { nodes, text };
 }
 
+interface ScoredCandidate {
+  offset: number;
+  score: number;
+}
+
 function findBestScoredIndex(
   haystack: string,
   needle: string,
   prefix: string,
   suffix: string,
   suffixStartFor?: (offset: number) => number,
-): number {
-  let start = -1;
-  let bestScore = -1;
+): ScoredCandidate | undefined {
+  let best: ScoredCandidate | undefined;
   for (let offset = haystack.indexOf(needle); offset >= 0; ) {
     let left = 0;
     while (
@@ -56,14 +60,13 @@ function findBestScoredIndex(
       suffix[right] === haystack[suffixStart + right]
     )
       right++;
-    if (left + right > bestScore) {
-      start = offset;
-      bestScore = left + right;
+    if (!best || left + right > best.score) {
+      best = { offset, score: left + right };
     }
-    if (bestScore === prefix.length + suffix.length) break;
+    if (best.score === prefix.length + suffix.length) break;
     offset = haystack.indexOf(needle, offset + 1);
   }
-  return start;
+  return best;
 }
 
 function buildCollapsedWhitespaceView(raw: string): {
@@ -150,9 +153,15 @@ export function findConversationSearchRange(
 
   const prefix = snippet.slice(0, matchStart).replace(/^…/, '');
   const suffix = snippet.slice(matchEnd).replace(/…$/, '');
+  const candidates: Array<{
+    start: number;
+    fallbackEnd: number;
+    score: number;
+    order: number;
+  }> = [];
 
   // Markdown can render another copy of the phrase from a different spelling.
-  const exactStart = findBestScoredIndex(
+  const exactHit = findBestScoredIndex(
     text,
     match,
     prefix,
@@ -161,13 +170,13 @@ export function findConversationSearchRange(
       ? (offset) => Math.min(text.length, offset + fullSpanLength)
       : undefined,
   );
-  if (exactStart >= 0) {
-    return buildRangeFromOffsets(
-      doc,
-      nodes,
-      exactStart,
-      resolveEnd(exactStart, exactStart + match.length),
-    );
+  if (exactHit) {
+    candidates.push({
+      start: exactHit.offset,
+      fallbackEnd: exactHit.offset + match.length,
+      score: exactHit.score,
+      order: 0,
+    });
   }
 
   // Fallback 1: collapse whitespace runs (e.g. newline/indentation differences).
@@ -191,15 +200,14 @@ export function findConversationSearchRange(
           }
         : undefined,
     );
-    if (hit >= 0) {
-      const origStart = collapsed.origStarts[hit]!;
-      const origEnd = collapsed.origEnds[hit + collapsedMatch.length - 1]!;
-      return buildRangeFromOffsets(
-        doc,
-        nodes,
-        origStart,
-        resolveEnd(origStart, origEnd),
-      );
+    if (hit) {
+      candidates.push({
+        start: collapsed.origStarts[hit.offset]!,
+        fallbackEnd:
+          collapsed.origEnds[hit.offset + collapsedMatch.length - 1]!,
+        score: hit.score,
+        order: 1,
+      });
     }
   }
 
@@ -224,19 +232,28 @@ export function findConversationSearchRange(
           }
         : undefined,
     );
-    if (hit >= 0) {
-      const origStart = compact.origIndices[hit]!;
-      const origEnd = compact.origIndices[hit + compactMatch.length - 1]! + 1;
-      return buildRangeFromOffsets(
-        doc,
-        nodes,
-        origStart,
-        resolveEnd(origStart, origEnd),
-      );
+    if (hit) {
+      candidates.push({
+        start: compact.origIndices[hit.offset]!,
+        fallbackEnd:
+          compact.origIndices[hit.offset + compactMatch.length - 1]! + 1,
+        score: hit.score,
+        order: 2,
+      });
     }
   }
 
-  return undefined;
+  candidates.sort(
+    (left, right) => right.score - left.score || left.order - right.order,
+  );
+  const best = candidates[0];
+  if (!best) return undefined;
+  return buildRangeFromOffsets(
+    doc,
+    nodes,
+    best.start,
+    resolveEnd(best.start, best.fallbackEnd),
+  );
 }
 
 export function highlightConversationSearchRange(range: Range) {

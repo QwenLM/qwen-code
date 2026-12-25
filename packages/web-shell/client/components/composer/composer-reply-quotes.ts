@@ -24,12 +24,18 @@ import {
   MAX_QUOTED_PROMPT_LENGTH,
   MAX_REPLY_QUOTES_PER_MESSAGE,
   parseReplyQuotesFromMessage,
+  parseStoredReplyQuotes,
   type ReplyQuote,
 } from '../../utils/reply-quote';
 
 const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
+const REPLY_QUOTE_DRAFT_SUFFIX = ':reply-quotes';
 const EMPTY_QUOTES: ReplyQuote[] = [];
 const composerReplyQuoteDrafts = new Map<string, ReplyQuote[]>();
+
+function replyQuoteDraftStorageKey(storageKey: string): string {
+  return `${storageKey}${REPLY_QUOTE_DRAFT_SUFFIX}`;
+}
 
 function areSameReplyQuotes(
   left: readonly ReplyQuote[],
@@ -47,7 +53,20 @@ export function loadReplyQuoteDraft(
 ): ReplyQuote[] {
   if (!storageKey) return EMPTY_QUOTES;
   const stored = composerReplyQuoteDrafts.get(storageKey);
-  return stored && stored.length > 0 ? [...stored] : EMPTY_QUOTES;
+  if (stored && stored.length > 0) return [...stored];
+  try {
+    const raw =
+      typeof localStorage === 'undefined'
+        ? null
+        : localStorage.getItem(replyQuoteDraftStorageKey(storageKey));
+    if (!raw) return EMPTY_QUOTES;
+    const parsed = parseStoredReplyQuotes(JSON.parse(raw));
+    if (parsed.length === 0) return EMPTY_QUOTES;
+    saveReplyQuoteDraft(storageKey, parsed);
+    return [...parsed];
+  } catch {
+    return EMPTY_QUOTES;
+  }
 }
 
 export function saveReplyQuoteDraft(
@@ -55,6 +74,13 @@ export function saveReplyQuoteDraft(
   quotes: readonly ReplyQuote[],
 ): void {
   if (!storageKey) return;
+  try {
+    const key = replyQuoteDraftStorageKey(storageKey);
+    if (quotes.length === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify([...quotes]));
+  } catch {
+    // Keep the in-memory draft map working when storage is unavailable.
+  }
   if (quotes.length === 0) {
     composerReplyQuoteDrafts.delete(storageKey);
     return;
@@ -102,13 +128,15 @@ export function buildSubmittedPromptAndAnnotations({
   const basePrompt = buildBasePrompt(text, tags);
   const basePromptText =
     isShellMode && basePrompt ? `!${basePrompt}` : basePrompt;
-  const promptText =
-    activeReplyQuotes.length > 0
-      ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
-      : basePromptText;
+  const isSlashCommand =
+    !isShellMode && basePromptText.trimStart().startsWith('/');
+  const usesQuotes = activeReplyQuotes.length > 0 && !isSlashCommand;
+  const promptText = usesQuotes
+    ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
+    : basePromptText;
   const quotePrefixLength = promptText.length - basePromptText.length;
   if (
-    activeReplyQuotes.length > 0 &&
+    usesQuotes &&
     exceedsExpandedPromptLength(promptText, MAX_QUOTED_PROMPT_LENGTH)
   ) {
     emitTooLong(promptText.length, MAX_QUOTED_PROMPT_LENGTH);
@@ -165,7 +193,7 @@ interface UseComposerReplyQuotesOptions {
   disabledRef: MutableRefObject<boolean>;
   shellModeRef: MutableRefObject<boolean>;
   setShellMode: (enabled: boolean) => void;
-  focusRef: MutableRefObject<() => void>;
+  focus: () => void;
   emitNotice: (tone: 'warning' | 'error', message: string) => void;
   publishDraftContentRef: MutableRefObject<() => void>;
   markDraftEdited: (storageKey: string | undefined) => void;
@@ -178,7 +206,7 @@ export function useComposerReplyQuotes({
   disabledRef,
   shellModeRef,
   setShellMode,
-  focusRef,
+  focus,
   emitNotice,
   publishDraftContentRef,
   markDraftEdited,
@@ -190,6 +218,8 @@ export function useComposerReplyQuotes({
   const replyQuotesRef = useRef<ReplyQuote[]>([]);
   replyQuotesRef.current = replyQuotes;
   const replyQuotesRevisionRef = useRef(0);
+  const focusRef = useRef(focus);
+  focusRef.current = focus;
   const emitNoticeRef = useRef(emitNotice);
   emitNoticeRef.current = emitNotice;
   const tRef = useRef(t);
@@ -213,16 +243,48 @@ export function useComposerReplyQuotes({
     [draftIdentityRef, markDraftEdited, publishDraftContentRef],
   );
 
-  const replaceReplyQuotes = useCallback((quotes: readonly ReplyQuote[]) => {
-    const current = replyQuotesRef.current;
-    if (quotes.length === 0 && current.length === 0) return;
-    const next = quotes.length === 0 ? EMPTY_QUOTES : [...quotes];
-    if (!areSameReplyQuotes(current, next)) {
-      replyQuotesRevisionRef.current += 1;
-    }
-    replyQuotesRef.current = next;
-    setReplyQuotesState(next);
-  }, []);
+  const replaceReplyQuotes = useCallback(
+    (quotes: readonly ReplyQuote[]) => {
+      const current = replyQuotesRef.current;
+      if (quotes.length === 0 && current.length === 0) return;
+      const next = quotes.length === 0 ? EMPTY_QUOTES : [...quotes];
+      if (!areSameReplyQuotes(current, next)) {
+        replyQuotesRevisionRef.current += 1;
+      }
+      replyQuotesRef.current = next;
+      saveReplyQuoteDraft(draftIdentityRef.current.storageKey, next);
+      setReplyQuotesState(next);
+    },
+    [draftIdentityRef],
+  );
+
+  const decodeHistory = useCallback(
+    (text: string, allowQuotes = !shellModeRef.current): string => {
+      if (!allowQuotes || !text.startsWith('> [')) {
+        replaceReplyQuotes([]);
+        return text;
+      }
+      const parsed = parseReplyQuotesFromMessage(text);
+      if (parsed.quotes.length === 0) {
+        replaceReplyQuotes([]);
+        return text;
+      }
+      replaceReplyQuotes(parsed.quotes);
+      return parsed.body;
+    },
+    [replaceReplyQuotes, shellModeRef],
+  );
+
+  const encodeHistory = useCallback(
+    (text: string): string => {
+      if (shellModeRef.current) return text;
+      const quotes = replyQuotesRef.current;
+      return quotes.length > 0
+        ? expandPromptWithReplyQuotes(quotes, text)
+        : text;
+    },
+    [shellModeRef],
+  );
 
   const addReplyQuote = useCallback(
     (quote: ReplyQuote) => {
@@ -274,6 +336,17 @@ export function useComposerReplyQuotes({
     [setReplyQuotes, setShellMode, shellModeRef],
   );
 
+  const decodeInput = useCallback(
+    (text: string): string => {
+      if (!text.startsWith('> [')) return text;
+      const parsed = parseReplyQuotesFromMessage(text);
+      if (parsed.quotes.length === 0) return text;
+      restoreReplyQuotes(parsed.quotes);
+      return parsed.body;
+    },
+    [restoreReplyQuotes],
+  );
+
   const restoredPromptQuoteOffsetRef = useRef(0);
   const prepareRestore = useCallback(
     (text: string, allowQuotes: boolean): string => {
@@ -311,12 +384,16 @@ export function useComposerReplyQuotes({
   );
 
   const clearReplyQuotes = useCallback(
-    (primaryKey?: string, secondaryKey?: string) => {
-      saveReplyQuoteDraft(primaryKey, EMPTY_QUOTES);
+    (primaryKey?: string, secondaryKey?: string, skip = false) => {
+      if (skip) return;
+      saveReplyQuoteDraft(
+        primaryKey ?? draftIdentityRef.current.storageKey,
+        EMPTY_QUOTES,
+      );
       saveReplyQuoteDraft(secondaryKey, EMPTY_QUOTES);
       setReplyQuotes(EMPTY_QUOTES);
     },
-    [setReplyQuotes],
+    [draftIdentityRef, setReplyQuotes],
   );
 
   const switchReplyQuotes = useCallback(
@@ -397,6 +474,9 @@ export function useComposerReplyQuotes({
       hasActiveQuotes,
       buildSubmission,
       getReplyQuotes,
+      decodeHistory,
+      encodeHistory,
+      decodeInput,
       publicApi: { replyQuotes, addReplyQuote, removeReplyQuote },
     }),
     [
@@ -404,6 +484,9 @@ export function useComposerReplyQuotes({
       buildSubmission,
       clearReplyQuotes,
       consumeRestoredAnnotations,
+      decodeInput,
+      decodeHistory,
+      encodeHistory,
       getReplyQuotes,
       hasActiveQuotes,
       prepareRestore,

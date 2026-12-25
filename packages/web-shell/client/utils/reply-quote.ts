@@ -215,6 +215,49 @@ export function isSameReplyQuote(a: ReplyQuote, b: ReplyQuote): boolean {
   );
 }
 
+export function parseStoredReplyQuotes(value: unknown): ReplyQuote[] {
+  if (!Array.isArray(value)) return [];
+  const quotes: ReplyQuote[] = [];
+  for (const item of value) {
+    if (quotes.length >= MAX_REPLY_QUOTES_PER_MESSAGE) break;
+    if (typeof item !== 'object' || item === null) continue;
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record.messageId !== 'string' ||
+      typeof record.text !== 'string'
+    ) {
+      continue;
+    }
+    const quote = createReplyQuote({
+      messageId: record.messageId,
+      text: record.text,
+      ...(typeof record.matchText === 'string'
+        ? { matchText: record.matchText }
+        : {}),
+      ...(typeof record.prefix === 'string' ? { prefix: record.prefix } : {}),
+      ...(typeof record.suffix === 'string' ? { suffix: record.suffix } : {}),
+      ...(typeof record.recordId === 'string'
+        ? { recordId: record.recordId }
+        : {}),
+    });
+    if (!quote) continue;
+    if (
+      quote.matchText &&
+      typeof record.matchLength === 'number' &&
+      Number.isInteger(record.matchLength) &&
+      record.matchLength > 0
+    ) {
+      quote.matchLength = Math.min(
+        MAX_REPLY_QUOTE_MATCH_LENGTH,
+        Math.max(quote.matchLength ?? 0, record.matchLength),
+      );
+    }
+    if (quotes.some((existing) => isSameReplyQuote(existing, quote))) continue;
+    quotes.push(quote);
+  }
+  return quotes;
+}
+
 export function canAdoptReplyQuotes(
   existing: readonly ReplyQuote[],
   incoming: readonly ReplyQuote[],

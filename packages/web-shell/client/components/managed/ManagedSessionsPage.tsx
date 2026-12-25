@@ -63,6 +63,7 @@ import {
   getComposerPlaceholderKey,
   getComposerPlaceholderState,
 } from '../../utils/composerInputState';
+import { parseReplyQuotesFromMessage } from '../../utils/reply-quote';
 import { useManagedFileReferences } from './use-managed-file-references';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
 import { useManagedSession } from './use-managed-session';
@@ -1742,8 +1743,20 @@ function ManagedSessionsContent({
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
   const retryMessage = useCallback(() => {
-    if (pendingHereRef.current || requestFailureRef.current) {
+    if (pendingHereRef.current) {
       void submitRef.current();
+      return;
+    }
+    if (requestFailureRef.current) {
+      const composer = composerRef.current;
+      if (
+        composer &&
+        (composer.getText() || composer.getReplyQuotes?.().length)
+      ) {
+        composer.submit();
+      } else {
+        void submitRef.current();
+      }
       return;
     }
     const target = retryTargetRef.current;
@@ -2391,9 +2404,13 @@ function ManagedSessionsContent({
       `managed:${provider.storageKey}:${ownerSession ?? 'new'}`,
     );
     const isDraftUnchanged = captureComposerDraftGuard(draftKey);
+    const currentComposerText = composerRef.current?.getText();
     const submittedFromComposer =
       submittedText === text ||
-      submittedText === composerRef.current?.getText();
+      submittedText === currentComposerText ||
+      (metadata?.draftText !== undefined &&
+        (metadata.draftText === text ||
+          metadata.draftText === currentComposerText));
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2607,10 +2624,13 @@ function ManagedSessionsContent({
         setPending(undefined);
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
-        if (selection.current === selectedAtSubmit && submittedFromComposer)
-          setText(attempt.text);
-        if (selection.current === selectedAtSubmit && submittedFromComposer)
+        if (selection.current === selectedAtSubmit && submittedFromComposer) {
+          setText(
+            attempt.draftText ?? parseReplyQuotesFromMessage(attempt.text).body,
+          );
+          composerRef.current?.setText(attempt.text);
           restoreManagedAttachments(composerRef.current, attempt.input);
+        }
       }
       if (selection.current === selectedAtSubmit) {
         const cause =
@@ -2871,7 +2891,9 @@ function ManagedSessionsContent({
     pendingRef.current = undefined;
     setPending(undefined);
     setOptimisticMessage(undefined);
-    setText(current.text);
+    setText(
+      current.draftText ?? parseReplyQuotesFromMessage(current.text).body,
+    );
     composerRef.current?.setText(current.text);
     restoreManagedAttachments(composerRef.current, current.input);
     composerCommit.current = undefined;

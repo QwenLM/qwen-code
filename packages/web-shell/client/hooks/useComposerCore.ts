@@ -2544,14 +2544,13 @@ export function useComposerCore(
     },
     [],
   );
-  const focusQuoteRef = useRef(() => {});
   const quoteState = composerReplyQuotes.useComposerReplyQuotes({
     initialStorageKey: composerDraftStorageKey,
     draftIdentityRef,
     disabledRef,
     shellModeRef,
     setShellMode,
-    focusRef: focusQuoteRef,
+    focus: () => focus(),
     emitNotice: emitImageIngestionNotice,
     publishDraftContentRef,
     markDraftEdited: markComposerDraftEdited,
@@ -3092,7 +3091,7 @@ export function useComposerCore(
         restoreRawHistoryEntry(view, text);
         return;
       }
-      restorePromptHistoryEntry(view, text);
+      restorePromptHistoryEntry(view, qRef.current.decodeHistory(text));
     },
     [restorePromptHistoryEntry, restoreRawHistoryEntry],
   );
@@ -3119,7 +3118,7 @@ export function useComposerCore(
           // Plain-text restore: inline tag chips are not recreated on the
           // textarea backend.
           clearRestoredComposerTags();
-          setMobileText(text);
+          setMobileText(qRef.current.decodeHistory(text));
         }
         return;
       }
@@ -4455,7 +4454,7 @@ export function useComposerCore(
       viewRef.current === view &&
       (view ? view.state.doc.length === 0 : mobileTextRef.current === '') &&
       composerTagsRef.current.length === 0 &&
-      quoteState.replyQuotesRef.current.length === 0 &&
+      (shellModeAtSubmit || quoteState.replyQuotesRef.current.length === 0) &&
       pastedImagesRef.current.length === 0 &&
       pastedFilesRef.current.length === 0 &&
       restoredInputAnnotationsRef.current.length === 0 &&
@@ -4548,11 +4547,11 @@ export function useComposerCore(
           currentIdentity.promptHistoryStorageKey ===
           submissionIdentity.promptHistoryStorageKey
         ) {
-          historyActionsRef.current.push(text);
+          historyActionsRef.current.push(promptText);
         } else {
           pushInputHistoryEntry(
             submissionIdentity.promptHistoryStorageKey,
-            text,
+            promptText,
             submissionIdentity.promptHistoryFallbackStorageKey,
           );
         }
@@ -4589,7 +4588,7 @@ export function useComposerCore(
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
       } else {
-        historyActionsRef.current.push(text);
+        historyActionsRef.current.push(promptText);
         historyActionsRef.current.reset();
         recordSlashHistory();
       }
@@ -4623,6 +4622,7 @@ export function useComposerCore(
         draftAssignment.assignedSessionId
           ? currentIdentity.draftStorageKey
           : undefined,
+        isShellMode,
       );
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
@@ -5001,7 +5001,7 @@ export function useComposerCore(
               shellModeRef.current ? 'shell' : 'prompt',
             );
           }
-          const prev = history.navigateUp(current);
+          const prev = history.navigateUp(qRef.current.encodeHistory(current));
           if (prev === null) return false;
           if (!isBrowsingHistory) restoreDeferredDraftReferences();
           rememberHistoryDraftTags();
@@ -6083,7 +6083,6 @@ export function useComposerCore(
     }
     viewRef.current?.focus();
   }, [isTouchComposer]);
-  focusQuoteRef.current = focus;
 
   const applyTextEdit = useCallback(
     (
@@ -6431,11 +6430,11 @@ export function useComposerCore(
                 shellModeRef.current ? 'shell' : 'prompt',
               );
             }
-            const prev = history.navigateUp(text);
+            const prev = history.navigateUp(qRef.current.encodeHistory(text));
             if (prev !== null) {
               rememberHistoryDraftTags();
               historyBrowseActiveRef.current = true;
-              applyMobileHistoryEntry(prev);
+              applyMobileHistoryEntry(qRef.current.decodeHistory(prev));
               return;
             }
           }
@@ -6444,7 +6443,7 @@ export function useComposerCore(
           if (next !== null) {
             const returningToDraft = !history.isNavigating();
             historyBrowseActiveRef.current = !returningToDraft;
-            applyMobileHistoryEntry(next);
+            applyMobileHistoryEntry(qRef.current.decodeHistory(next));
             if (returningToDraft) {
               restoreHistoryDraftTags();
             }
@@ -6540,7 +6539,8 @@ export function useComposerCore(
         kind === 'shell'
           ? shellHistoryActionsRef.current
           : historyActionsRef.current;
-      history.push(text, {
+      const entry = qRef.current.encodeHistory(text);
+      history.push(entry, {
         keepLocalOnRemoteMiss: true,
         recordUsage: false,
       });
@@ -6549,16 +6549,15 @@ export function useComposerCore(
         kind === 'shell'
           ? shellRemoteHistoryEnabledRef.current
           : remoteHistoryEnabledRef.current;
-      if (!remoteEnabled || text.length > MAX_INPUT_HISTORY_ENTRY_CHARS) {
+      if (!remoteEnabled || entry.length > MAX_INPUT_HISTORY_ENTRY_CHARS)
         return;
-      }
       const target = inputHistoryTargetRef.current;
       const recordInputHistory =
         workspaceRef.current?.actions?.recordInputHistory;
       if (!target || typeof recordInputHistory !== 'function') return;
       void recordInputHistory({
         kind,
-        entry: text,
+        entry,
         workspaceId: target.workspaceId,
         recordUsage: false,
       }).catch(() => {});
@@ -6942,6 +6941,7 @@ export function useComposerCore(
     if (input.tags !== undefined && tagPlacement === 'top') {
       setComposerTags([...input.tags]);
     }
+    const decodedText = input.text && qRef.current.decodeInput(input.text);
     if (!view) {
       // Mobile textarea backend: inline tag chips are not supported, so
       // inline tags fall back to the top placement and only the plain text
@@ -6950,10 +6950,10 @@ export function useComposerCore(
       if (input.tags !== undefined && tagPlacement === 'inline') {
         setComposerTags([...input.tags]);
       }
-      if (input.text !== undefined) {
+      if (decodedText !== undefined) {
         historyBrowseActiveRef.current = false;
-        setMobileText(input.text);
-        mobileSelectionRef.current = [input.text.length, input.text.length];
+        setMobileText(decodedText);
+        mobileSelectionRef.current = [decodedText.length, decodedText.length];
         pendingMobileCaretRef.current = null;
         setSlashMenu(null);
       }
@@ -6970,16 +6970,16 @@ export function useComposerCore(
         }
       };
     }
-    if (input.text !== undefined || tagPlacement === 'inline') {
+    if (decodedText !== undefined || tagPlacement === 'inline') {
       const inlineTags =
         tagPlacement === 'inline' ? [...(input.tags ?? [])] : [];
       const inlineText = inlineTags.map(serializeComposerTag).join(' ');
       const nextText =
         tagPlacement === 'inline'
-          ? inlineText && input.text
-            ? `${inlineText} ${input.text}`
-            : inlineText || (input.text ?? '')
-          : (input.text ?? '');
+          ? inlineText && decodedText
+            ? `${inlineText} ${decodedText}`
+            : inlineText || (decodedText ?? '')
+          : (decodedText ?? '');
       const effects: StateEffect<unknown>[] = [clearInlineTagsEffect.of()];
       if (inlineTags.length > 0) {
         let from = 0;
@@ -7005,7 +7005,7 @@ export function useComposerCore(
       view.dispatch({ effects: clearInlineTagsEffect.of() });
     }
     if (
-      (input.text !== undefined || input.submit) &&
+      (decodedText !== undefined || input.submit) &&
       !isCoarsePointerDevice()
     ) {
       view.focus();

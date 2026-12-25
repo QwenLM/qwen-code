@@ -178,6 +178,50 @@ it('scores the full selection suffix to distinguish duplicate long rich selectio
   );
 });
 
+it('compares duplicate context candidates across newline whitespace before choosing', () => {
+  const root = document.createElement('div');
+  const first = document.createElement('p');
+  first.textContent = 'Before: alpha beta in example A.';
+  const second = document.createElement('p');
+  second.append('After: ');
+  const strong = document.createElement('strong');
+  strong.textContent = 'alpha';
+  second.append(strong, '\nbeta in example B.');
+  root.append(first, second);
+  const quote = createReplyQuote({
+    messageId: 'assistant-newline-context',
+    text: '**alpha**\nbeta',
+    matchText: 'alpha beta',
+    prefix: 'After: ',
+    suffix: ' in example B.',
+  })!;
+  const range = findConversationSearchRange(
+    root,
+    buildReplyQuoteSearchMatch(quote)!,
+  );
+  expect(range?.toString()).toBe('alpha\nbeta');
+  expect(range?.startContainer.parentElement).toBe(strong);
+});
+
+it('compares duplicate context candidates across double spaces before choosing', () => {
+  const root = document.createElement('div');
+  root.innerHTML =
+    '<p>Before: alpha beta in example A.</p><p>After: alpha  beta in example B.</p>';
+  const quote = createReplyQuote({
+    messageId: 'assistant-double-space-context',
+    text: '**alpha**  beta',
+    matchText: 'alpha  beta',
+    prefix: 'After: ',
+    suffix: ' in example B.',
+  })!;
+  const range = findConversationSearchRange(
+    root,
+    buildReplyQuoteSearchMatch(quote)!,
+  );
+  expect(range?.toString()).toBe('alpha  beta');
+  expect(range?.startContainer.parentElement).toBe(root.lastElementChild);
+});
+
 it('keeps suffix scoring aligned across collapsed whitespace for long selections', () => {
   const root = document.createElement('div');
   const rendered = Array.from(

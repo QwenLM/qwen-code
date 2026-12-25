@@ -98,7 +98,6 @@ function mount(
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
     restoreReplyQuotes: vi.fn(),
-    getReplyQuotes: vi.fn(() => []),
     getImages: vi.fn(() => []),
     getFiles: vi.fn(() => []),
     restoreInputAnnotations: vi.fn(),
@@ -1683,7 +1682,7 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
     expect(editor.restoreImages).toHaveBeenCalledWith(images);
   });
 
-  it('restores attachments when restored text is already present but keeps annotation dedupe', async () => {
+  it('restores attachments and annotations when restored text is already present', async () => {
     const { actions, pendingSubmit } = createActions();
     const { editor } = mount('responding', actions);
     vi.mocked(editor.getText).mockReturnValue('describe');
@@ -1715,7 +1714,9 @@ describe('useQueuedPrompts default mid-turn insertion', () => {
     expect(latest.queuedPrompts).toEqual([]);
     expect(editor.setText).not.toHaveBeenCalled();
     expect(editor.restoreImages).toHaveBeenCalledWith(images);
-    expect(editor.restoreInputAnnotations).not.toHaveBeenCalled();
+    expect(editor.restoreInputAnnotations).toHaveBeenCalledWith(
+      inputAnnotations,
+    );
   });
 
   it('restores a quote and missing attachment after upload failure when draft text matches', async () => {

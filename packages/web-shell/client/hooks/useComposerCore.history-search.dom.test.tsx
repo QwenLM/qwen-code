@@ -12,6 +12,10 @@ import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { useComposerCore, type UseComposerCoreReturn } from './useComposerCore';
 import { getPromptHistoryStorageKey } from './useInputHistory';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../utils/reply-quote';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -475,4 +479,61 @@ it('guards history shortcuts for modifiers, IME, shell mode, and empty matches',
   const empty = makeAltKeyEvent('p', 'KeyP');
   act(() => latest!.searchState.handleSearchKeyDown(empty));
   expect(empty.preventDefault).not.toHaveBeenCalled();
+});
+
+it('restores history quotes into chips and sends commands with only their own context', async () => {
+  const workspaceCwd = '/workspace/history-quote-restore';
+  const historyQuote = createReplyQuote({
+    messageId: 'assistant-history',
+    text: 'History excerpt',
+  })!;
+  const expanded = expandPromptWithReplyQuotes([historyQuote], 'Why?');
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify([expanded, '/context detail']),
+  );
+  const onSubmit = vi.fn();
+  await mount(workspaceCwd, onSubmit);
+  const draftQuote = createReplyQuote({
+    messageId: 'assistant-draft-other',
+    text: 'Unrelated draft quote',
+  })!;
+  act(() => {
+    latest!.handle.addReplyQuote?.(draftQuote);
+    latest!.setText('draft');
+  });
+  act(() => latest!.searchState.openHistorySearch());
+  act(() =>
+    latest!.searchState.handleSearchInput({
+      target: { value: 'Why?' },
+      nativeEvent: { isComposing: false },
+    } as unknown as React.ChangeEvent<HTMLInputElement>),
+  );
+  const tab = {
+    key: 'Tab',
+    ctrlKey: false,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  } as unknown as React.KeyboardEvent<HTMLInputElement>;
+  act(() => latest!.searchState.handleSearchKeyDown(tab));
+  expect(latest!.getText()).toBe('Why?');
+  expect(latest!.handle.getReplyQuotes?.()).toEqual([historyQuote]);
+
+  act(() => latest!.searchState.openHistorySearch());
+  act(() =>
+    latest!.searchState.handleSearchInput({
+      target: { value: 'context detail' },
+      nativeEvent: { isComposing: false },
+    } as unknown as React.ChangeEvent<HTMLInputElement>),
+  );
+  const enter = {
+    key: 'Enter',
+    ctrlKey: false,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  } as unknown as React.KeyboardEvent<HTMLInputElement>;
+  act(() => latest!.searchState.handleSearchKeyDown(enter));
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0]![0]).toBe('/context detail');
+  expect(onSubmit.mock.calls[0]![0]).not.toContain('qwen-quote://');
 });

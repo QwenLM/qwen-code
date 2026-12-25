@@ -1796,11 +1796,7 @@ export function useQueuedPrompts({
   }, [reportError, t]);
 
   const restoreQueuedPromptsToEditor = useCallback(
-    (
-      prompts: readonly QueuedPrompt[],
-      targetSessionId?: string,
-      explicitEdit = false,
-    ): boolean => {
+    (prompts: readonly QueuedPrompt[], targetSessionId?: string): boolean => {
       if (
         !isCurrentOwnerTokenRef.current(ownerTokenRef.current) ||
         (targetSessionId !== undefined &&
@@ -1860,12 +1856,6 @@ export function useQueuedPrompts({
         }
       }
       applyRestoredPromptQuotes(editor, planned);
-      const attachmentEntries = explicitEdit
-        ? planned
-        : planned.filter(
-            ({ prompt, text, quotes }) =>
-              !prompt.text || textWasRestored || (quotes.length > 0 && !text),
-          );
       const attachmentPrompts = planned.map(({ prompt }) => prompt);
       const currentAttachments =
         editor.getImages && editor.getFiles
@@ -1883,12 +1873,7 @@ export function useQueuedPrompts({
       }
       let annotationOffset = 0;
       const inputAnnotations: DaemonInputAnnotation[] = [];
-      for (const {
-        prompt,
-        text,
-        bodyStartOffset,
-        overflowPrefix,
-      } of attachmentEntries) {
+      for (const { prompt, text, bodyStartOffset, overflowPrefix } of planned) {
         if (!text && !overflowPrefix) continue;
         const prefixShift = overflowPrefix.length;
         for (const annotation of prompt.inputAnnotations ?? []) {
@@ -3892,7 +3877,7 @@ export function useQueuedPrompts({
       queuedPromptsRef.current = next;
       setQueuedPrompts(next);
       if (prompt.midTurnFailedAction === 'edit') {
-        restoreQueuedPromptsToEditor([prompt], prompt.sessionId, true);
+        restoreQueuedPromptsToEditor([prompt], prompt.sessionId);
       }
     }
     const localPrompts = queuedPromptsRef.current.filter(
@@ -4632,7 +4617,7 @@ export function useQueuedPrompts({
           t('queue.editFailed'),
         );
         if (removed) {
-          restoreQueuedPromptsToEditor([target], undefined, true);
+          restoreQueuedPromptsToEditor([target], undefined);
         }
         return;
       }
@@ -4643,12 +4628,12 @@ export function useQueuedPrompts({
           t('queue.editFailed'),
         );
         if (!removed) return;
-        restoreQueuedPromptsToEditor([target], undefined, true);
+        restoreQueuedPromptsToEditor([target], undefined);
         return;
       }
       const popped = popQueuedPromptForEdit(id);
       if (!popped) return;
-      restoreQueuedPromptsToEditor([target], target.sessionId, true);
+      restoreQueuedPromptsToEditor([target], target.sessionId);
     },
     [
       canRestorePromptQuotes,
@@ -4689,7 +4674,7 @@ export function useQueuedPrompts({
     if (!target.serverPromptId) {
       const popped = popQueuedPromptForEdit(target.id);
       if (!popped) return false;
-      restoreQueuedPromptsToEditor([target], target.sessionId, true);
+      restoreQueuedPromptsToEditor([target], target.sessionId);
       return true;
     }
     if (target.serverState !== 'queued') return false;
@@ -4701,7 +4686,7 @@ export function useQueuedPrompts({
         t('queue.editFailed'),
       );
       if (removed) {
-        restoreQueuedPromptsToEditor([target], undefined, true);
+        restoreQueuedPromptsToEditor([target], undefined);
       }
     })().catch((error: unknown) => {
       reportError(error, t('queue.editFailed'));
