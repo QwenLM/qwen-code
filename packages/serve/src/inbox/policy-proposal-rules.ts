@@ -231,6 +231,40 @@ export function experienceContentMatches(
     entry.guidance === draft.guidance
   );
 }
+export type ExperienceProposalTarget =
+  | {
+      action: 'noop';
+      entry: InboxExperienceEntry;
+      evidenceEpisodeIds: string[];
+    }
+  | {
+      action: 'update';
+      entry: InboxExperienceEntry;
+      evidenceEpisodeIds: string[];
+    }
+  | { action: 'create'; evidenceEpisodeIds: string[] };
+export function resolveExperienceProposalTarget(
+  entries: readonly InboxExperienceEntry[],
+  draft: InboxExperienceDraft,
+  workspaceId: string,
+  fallbackEvidenceIds: readonly string[],
+): ExperienceProposalTarget {
+  const evidenceEpisodeIds = experienceEvidenceIds(draft, fallbackEvidenceIds);
+  const matches = entries.filter((entry) =>
+    experienceContentMatches(entry, draft, workspaceId),
+  );
+  const exact = matches.find((entry) =>
+    sameSet(entry.evidenceEpisodeIds, evidenceEpisodeIds),
+  );
+  if (exact) {
+    return { action: 'noop', entry: exact, evidenceEpisodeIds };
+  }
+  const content = matches[0];
+  if (content) {
+    return { action: 'update', entry: content, evidenceEpisodeIds };
+  }
+  return { action: 'create', evidenceEpisodeIds };
+}
 export interface EpisodeGroup {
   key: string;
   workspaceId: string;
@@ -481,6 +515,14 @@ export interface AssertDraftPolicyNoEscalationInput {
   currentSettings: InboxAgentSettings;
   isWorkspaceVisible: (workspaceId: string) => boolean;
   targetPolicy?: InboxAgentPolicy;
+  retainedPolicy?: Pick<
+    InboxAgentPolicy,
+    'allowedActions' | 'allowedPlaybooks'
+  >;
+  requireEffectiveActions?: boolean;
+  requireEpisodeMatch?: boolean;
+  requireDefaultRuntime?: boolean;
+  allowSamePolicy?: boolean;
   episodes?: readonly InboxEpisode[];
   evidenceEpisodeIds?: readonly string[];
 }
@@ -497,6 +539,11 @@ export function assertDraftPolicyNoEscalation(
     currentSettings: cur,
     isWorkspaceVisible,
     targetPolicy: t,
+    retainedPolicy,
+    requireEffectiveActions = true,
+    requireEpisodeMatch = true,
+    requireDefaultRuntime = false,
+    allowSamePolicy = false,
     episodes,
     evidenceEpisodeIds,
   } = input;
@@ -513,36 +560,85 @@ export function assertDraftPolicyNoEscalation(
     'Draft policy workspaceIds must strictly match the proposal workspace',
   );
   deny(
-    modeRank(d.mode) > modeRank(cur.mode),
-    'Draft policy mode exceeds global mode',
+    requireEffectiveActions &&
+      d.enabled &&
+      d.mode !== 'off' &&
+      d.allowedActions.length === 0,
+    'Enabled policy must allow at least one action',
   );
   deny(
-    d.enabled && d.allowedActions.length === 0,
-    'Draft policy requires at least one allowed action',
+    requireEffectiveActions &&
+      d.enabled &&
+      d.mode !== 'off' &&
+      d.eventKinds.includes('pr_attention') &&
+      d.prSignals !== undefined &&
+      !d.prSignals.some(
+        (signal) => signal !== 'mergeReady' && signal !== 'merged',
+      ),
+    'pr_attention filter must match a pending signal',
+  );
+  deny(
+    modeRank(d.mode) > modeRank(cur.mode),
+    'Draft policy mode exceeds global mode',
   );
   deny(
     d.mode === 'automatic' && !hasAutoGrant(cur, ws, d),
     'Draft policy cannot escalate mode above assist without prior automatic grant',
   );
-  if (t && kind !== 'create_policy') {
+  if (t && kind !== 'create_policy' && !allowSamePolicy) {
     deny(
       policySemanticallyEqual(d, t),
       'Draft policy must change the target policy',
     );
   }
-  if (kind !== 'tighten_policy') {
-    for (const a of d.allowedActions) {
-      deny(
-        !isActionSupported(a, cur, d.allowedPlaybooks),
-        `Draft policy action is not permitted: ${a}`,
-      );
-    }
-    for (const pb of d.allowedPlaybooks) {
-      deny(
-        !ALLOWED_PLAYBOOKS.has(pb),
-        `Draft policy playbook is not permitted: ${pb}`,
-      );
-    }
+  const retained = kind === 'create_policy' ? undefined : (retainedPolicy ?? t);
+  const retainedActions = new Set(retained?.allowedActions ?? []);
+  const retainedPlaybooks = new Set(retained?.allowedPlaybooks ?? []);
+  const draftInactive = !d.enabled || d.mode === 'off';
+  deny(
+    requireDefaultRuntime &&
+      !draftInactive &&
+      d.allowedActions.includes('dispatch_playbook') &&
+      d.allowedPlaybooks.includes(INBOX_REPLAY_READONLY_PLAYBOOK_ID) &&
+      (cur.session.useWorktree || cur.executionModelServiceId !== undefined),
+    'Read-only diagnosis is unavailable with the current session settings',
+  );
+  for (const a of d.allowedActions) {
+    const settingsDependent = a === 'create_session' || a === 'archive_session';
+    const createStrategyAllowed =
+      a !== 'create_session' ||
+      (cur.session.strategy ?? 'prefer_existing') !== 'existing_only' ||
+      (episodes === undefined && requireEffectiveActions);
+    const createRuntimeAllowed =
+      a !== 'create_session' ||
+      cur.executionModelServiceId === undefined ||
+      (episodes === undefined && requireEffectiveActions);
+    const currentlySupported =
+      a === 'archive_session'
+        ? cur.session.archive === 'on_completion'
+        : isActionSupported(a, cur, d.allowedPlaybooks) &&
+          createStrategyAllowed &&
+          createRuntimeAllowed &&
+          (!requireDefaultRuntime ||
+            a !== 'create_session' ||
+            (cur.session.strategy ?? 'prefer_existing') === 'new_per_case');
+    const retainedAllowed =
+      retainedActions.has(a) &&
+      (draftInactive || !(settingsDependent && !currentlySupported)) &&
+      (a !== 'dispatch_playbook' ||
+        d.allowedPlaybooks.some(
+          (pb) => ALLOWED_PLAYBOOKS.has(pb) || retainedPlaybooks.has(pb),
+        ));
+    deny(
+      !currentlySupported && !retainedAllowed,
+      `Draft policy action is not permitted: ${a}`,
+    );
+  }
+  for (const pb of d.allowedPlaybooks) {
+    deny(
+      !ALLOWED_PLAYBOOKS.has(pb) && !retainedPlaybooks.has(pb),
+      `Draft policy playbook is not permitted: ${pb}`,
+    );
   }
   if (kind === 'tighten_policy') {
     deny(!t, 'Tighten policy proposal requires an existing target policy');
@@ -563,7 +659,8 @@ export function assertDraftPolicyNoEscalation(
       'Tighten policy cannot expand eventKinds',
     );
     deny(
-      t!.prSignals !== undefined &&
+      d.eventKinds.includes('pr_attention') &&
+        t!.prSignals !== undefined &&
         (d.prSignals === undefined ||
           d.prSignals.some((s) => !t!.prSignals!.includes(s))),
       'Tighten policy cannot widen prSignals',
@@ -572,7 +669,7 @@ export function assertDraftPolicyNoEscalation(
   if (
     t &&
     (kind === 'tighten_policy' || kind === 'update_policy') &&
-    hasEffectiveAccessEscalation(kind, cur, ws, t, d)
+    hasEffectiveAccessEscalation(kind, cur, ws, t, d, requireDefaultRuntime)
   )
     throw new InboxProposalError(403, 'Draft policy cannot broaden access');
   const policies =
@@ -584,6 +681,7 @@ export function assertDraftPolicyNoEscalation(
     'Draft policy violates Inbox Agent settings constraints',
   );
   if (
+    requireEffectiveActions &&
     !candidatePolicyActionsAreEffective(
       kind,
       cur,
@@ -592,7 +690,11 @@ export function assertDraftPolicyNoEscalation(
       t,
       undefined,
       episodes,
-      evidenceEpisodeIds,
+      {
+        requireMatchedEpisode: requireEpisodeMatch,
+        requireDefaultRuntime,
+        evidenceEpisodeIds,
+      },
     )
   ) {
     deny(
@@ -629,7 +731,8 @@ function actionApplicableToEpisode(
         ep.sessionOwnership === 'agent_private' &&
         (ep.eventKind === 'pr_merged_cleanup' ||
           ep.eventKind === 'turn_completed' ||
-          ep.eventKind === 'sub_session_completed') &&
+          ep.eventKind === 'sub_session_completed' ||
+          ep.eventKind === 'pr_attention') &&
         (ep.eventKind === 'pr_merged_cleanup' || ep.outcome === 'completed')
       );
     case 'create_session':
@@ -1093,7 +1196,7 @@ export function buildPositiveCandidate(
         updatable,
         { actions, playbooks },
         workspaceEpisodes,
-        evidenceEpisodeIds,
+        { evidenceEpisodeIds },
       ) ||
       !candidatePolicyActionsAreEffective(
         'update_policy',
@@ -1103,7 +1206,7 @@ export function buildPositiveCandidate(
         updatable,
         { actions, playbooks },
         workspaceEpisodes,
-        evidenceEpisodeIds,
+        { evidenceEpisodeIds },
       )
     )
       continue;
@@ -1166,7 +1269,7 @@ export function buildPositiveCandidate(
       undefined,
       undefined,
       workspaceEpisodes,
-      evidenceEpisodeIds,
+      { evidenceEpisodeIds },
     )
   )
     return undefined;

@@ -37,7 +37,10 @@ import {
   type InboxExperienceEntry,
   type InboxExperienceStore,
 } from './experience-store.js';
-import { candidatePolicyActionsAreEffective } from './policy-proposal-scope.js';
+import {
+  candidatePolicyActionsAreEffective,
+  hasDisableEscalation,
+} from './policy-proposal-scope.js';
 import {
   DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS,
   InboxProposalError,
@@ -63,6 +66,7 @@ import {
   opaqueId,
   policyId,
   policyNarrowed,
+  resolveExperienceProposalTarget,
   preserveLiveExperienceEvidence,
   proposalFingerprint,
   replayForCandidate,
@@ -88,8 +92,10 @@ export {
   inboxAgentPolicySchema,
   inboxExperienceDraftSchema,
   inboxProposalKindSchema,
+  resolveExperienceProposalTarget,
   sanitizeProposalText,
   type AssertDraftPolicyNoEscalationInput,
+  type ExperienceProposalTarget,
   type InboxExperienceDraft,
   type InboxProposalKind,
 } from './policy-proposal-rules.js';
@@ -380,7 +386,6 @@ function collectWorkspaceCandidates(
   learning: InboxAgentLearningSettings,
   episodes: readonly InboxEpisode[],
   existingPolicyIds: Set<string>,
-  nowMs: number,
   isWorkspaceVisible: (workspaceId: string) => boolean,
   consumedByPolicy: ReadonlyMap<string, ReadonlySet<string>>,
   plannedPolicies: readonly InboxAgentPolicy[] = settings.policies,
@@ -388,10 +393,6 @@ function collectWorkspaceCandidates(
   narrowedHistory: readonly NarrowedPolicyHistoryEntry[] = [],
   lockedTightenIds: ReadonlySet<string> = new Set(),
 ) {
-  type CandidateEntry = {
-    draft: CandidateDraft;
-    replayReport: InboxReplayReport;
-  };
   const groups = groupEpisodes(episodes);
   const enabledPolicies = settings.policies
     .filter((p) => p.enabled && p.workspaceIds.includes(ws))
@@ -399,10 +400,9 @@ function collectWorkspaceCandidates(
   const baseExistingIds = new Set(existingPolicyIds);
   const excludedFps = new Set<string>();
   const knownTightenTargets = new Set(lockedTightenIds);
-  const replayCache = new Map<string, InboxReplayReport>();
   // Final revalidation drops must not influence earlier tightening choices.
   for (let pass = 0; pass < 16; pass++) {
-    const out: CandidateEntry[] = [];
+    const out: CandidateDraft[] = [];
     const passExistingIds = new Set(baseExistingIds);
     const tightenLocked = new Set(knownTightenTargets);
     const plannedSettings: InboxAgentSettings = {
@@ -417,12 +417,7 @@ function collectWorkspaceCandidates(
     const push = (draft: CandidateDraft): boolean => {
       const fingerprint = proposalFingerprint(draft);
       if (excludedFps.has(fingerprint)) return false;
-      let replayReport = replayCache.get(fingerprint);
-      if (!replayReport) {
-        replayReport = replayForCandidate(settings, draft, episodes, nowMs);
-        replayCache.set(fingerprint, replayReport);
-      }
-      out.push({ draft, replayReport });
+      out.push(draft);
       return true;
     };
     for (const g of groups) {
@@ -543,16 +538,15 @@ function collectWorkspaceCandidates(
         }
       }
     }
-    const kept: CandidateEntry[] = [];
+    const kept: CandidateDraft[] = [];
     const droppedFps = new Set<string>();
-    for (const entry of out) {
-      const { draft } = entry;
+    for (const draft of out) {
       if (
         !draft.draftPolicy ||
         dismissedFps.has(proposalFingerprint(draft)) ||
         (draft.kind !== 'create_policy' && draft.kind !== 'update_policy')
       ) {
-        kept.push(entry);
+        kept.push(draft);
         continue;
       }
       const target =
@@ -578,13 +572,13 @@ function collectWorkspaceCandidates(
           target,
           undefined,
           episodes,
-          draft.evidenceEpisodeIds,
+          { evidenceEpisodeIds: draft.evidenceEpisodeIds },
         )
       ) {
         droppedFps.add(proposalFingerprint(draft));
         continue;
       }
-      kept.push(entry);
+      kept.push(draft);
     }
     if (droppedFps.size === 0) {
       for (const id of passExistingIds) existingPolicyIds.add(id);
@@ -674,10 +668,98 @@ export function createInboxPolicyProposalService(
       mapDependencyError(error);
     }
   }
+  function policyHistory() {
+    const consumedByPolicy = new Map<string, Set<string>>();
+    const narrowedHistory: NarrowedPolicyHistoryEntry[] = [];
+    for (const p of rows.values()) {
+      if (
+        !p.targetPolicyId ||
+        (p.kind !== 'tighten_policy' && p.kind !== 'update_policy') ||
+        (p.status !== 'accepted' && p.status !== 'rolled_back')
+      )
+        continue;
+      const consumed =
+        consumedByPolicy.get(p.targetPolicyId) ?? new Set<string>();
+      for (const id of p.evidenceEpisodeIds) consumed.add(id);
+      consumedByPolicy.set(p.targetPolicyId, consumed);
+      if (
+        p.status === 'accepted' &&
+        p.previousPolicy &&
+        p.draftPolicy &&
+        policyNarrowed(p.previousPolicy, p.draftPolicy)
+      ) {
+        narrowedHistory.push({
+          workspaceId: p.workspaceId,
+          updatedAt: p.updatedAt,
+          previousPolicy: p.previousPolicy,
+          nextPolicy: p.draftPolicy,
+        });
+      }
+    }
+    return { consumedByPolicy, narrowedHistory };
+  }
+
+  function policyEvidence(
+    proposal: InboxPolicyProposal,
+    settings: InboxAgentSettings,
+    episodes: readonly InboxEpisode[],
+    replacements = new Map<string, CandidateDraft[]>(),
+  ) {
+    if (!episodes.length) return undefined;
+    const original = new Set(proposal.evidenceEpisodeIds);
+    if (episodes.some((ep) => original.has(ep.id))) return proposal;
+    const { workspaceId, draftPolicy } = proposal;
+    const fingerprint = proposalFingerprint(proposal);
+    let signalOnly = false;
+    if (proposal.kind === 'update_policy' && draftPolicy) {
+      const previous = settings.policies.find(
+        (p) => p.id === proposal.targetPolicyId,
+      );
+      if (!previous) return undefined;
+      const matches = (change: Partial<InboxAgentPolicy>) =>
+        fingerprint ===
+        proposalFingerprint({
+          ...proposal,
+          draftPolicy: { ...previous, ...change },
+        });
+      // Mode-only updates require their motivating votes. Signal-only extensions
+      // need one usable vote for each newly matched signal.
+      if (matches({ mode: draftPolicy.mode })) return undefined;
+      signalOnly = matches({ prSignals: draftPolicy.prSignals });
+    }
+    const key = JSON.stringify([workspaceId, signalOnly]);
+    let candidates = replacements.get(key);
+    if (!candidates) {
+      const { consumedByPolicy, narrowedHistory } = policyHistory();
+      const learning = resolveInboxAgentLearningSettings(settings);
+      candidates = collectWorkspaceCandidates(
+        workspaceId,
+        settings,
+        signalOnly ? { ...learning, minPatternSupport: 1 } : learning,
+        episodes,
+        new Set(settings.policies.map((p) => p.id)),
+        deps.isWorkspaceVisible,
+        consumedByPolicy,
+        settings.policies,
+        effectiveDismissedFingerprints(
+          rows.values(),
+          [workspaceId],
+          () => episodes,
+        ),
+        narrowedHistory,
+      );
+      replacements.set(key, candidates);
+    }
+    return candidates.find(
+      (candidate) => proposalFingerprint(candidate) === fingerprint,
+    );
+  }
+
   function isPendingValid(
     p: InboxPolicyProposal,
     view: SettingsView | undefined,
     episodes?: readonly InboxEpisode[],
+    replacements?: Map<string, CandidateDraft[]>,
   ): boolean {
     if (!deps.isWorkspaceVisible(p.workspaceId)) return false;
     if (!view) return true;
@@ -710,6 +792,10 @@ export function createInboxPolicyProposalService(
         return false;
       }
     }
+    const evidence = episodes
+      ? policyEvidence(p, cfg, episodes, replacements)
+      : p;
+    if (!evidence) return false;
     try {
       assertDraftPolicyNoEscalation({
         kind: p.kind,
@@ -719,19 +805,22 @@ export function createInboxPolicyProposalService(
         isWorkspaceVisible: deps.isWorkspaceVisible,
         targetPolicy,
         episodes,
-        evidenceEpisodeIds: p.evidenceEpisodeIds,
+        evidenceEpisodeIds: evidence.evidenceEpisodeIds,
       });
       return true;
     } catch {
       return false;
     }
   }
-  function reconcileWithView(view: SettingsView | undefined) {
-    const nowMs = getNow();
+  function projectReconcile(
+    base: ReadonlyMap<string, InboxPolicyProposal>,
+    view: SettingsView | undefined,
+    nowMs: number,
+  ) {
     let wokenCount = 0;
     let supersededCount = 0;
-    const next = new Map(rows);
-    for (const [id, proposal] of rows.entries()) {
+    const next = new Map(base);
+    for (const [id, proposal] of base.entries()) {
       let cur = proposal;
       if (
         cur.status === 'snoozed' &&
@@ -760,17 +849,23 @@ export function createInboxPolicyProposalService(
       }
       if (cur !== proposal) next.set(id, cur);
     }
-    if (wokenCount > 0 || supersededCount > 0) {
-      persist(next);
-      rows = next;
-    }
-    return { wokenCount, supersededCount };
+    return { next, counts: { wokenCount, supersededCount } };
   }
-  function requireVisible(rawId: string) {
+  function reconcileWithView(view: SettingsView | undefined, mode?: 'preview') {
+    const projected = projectReconcile(rows, view, getNow());
+    if (
+      mode !== 'preview' &&
+      (projected.counts.wokenCount > 0 || projected.counts.supersededCount > 0)
+    ) {
+      persist(projected.next);
+      rows = projected.next;
+    }
+    return projected;
+  }
+  function requireVisible(rawId: string, mode?: 'preview') {
     const id = parseOrThrow(opaqueId, rawId, 'Invalid proposal id');
     const view = readSettings(true);
-    reconcileWithView(view);
-    const proposal = rows.get(id);
+    const proposal = reconcileWithView(view, mode).next.get(id);
     if (!proposal || !deps.isWorkspaceVisible(proposal.workspaceId)) {
       throw new InboxProposalError(404, 'Inbox proposal not found');
     }
@@ -859,8 +954,9 @@ export function createInboxPolicyProposalService(
     }
   }
   return {
-    reconcile: () => reconcileWithView(readSettings(true)),
-    list(filter: unknown = {}): InboxProposalListResult {
+    policyEvidence,
+    reconcile: () => reconcileWithView(readSettings(true)).counts,
+    list(filter: unknown = {}, mode?: 'preview'): InboxProposalListResult {
       const { workspaceId, status } = parseOrThrow(
         inboxProposalsFilterSchema,
         filter,
@@ -869,9 +965,9 @@ export function createInboxPolicyProposalService(
       if (workspaceId !== undefined && !deps.isWorkspaceVisible(workspaceId)) {
         throw new InboxProposalError(403, 'Workspace not authorized');
       }
-      reconcileWithView(readSettings(true));
+      const { next } = reconcileWithView(readSettings(true), mode);
       const items: InboxPolicyProposal[] = [];
-      for (const p of rows.values()) {
+      for (const p of next.values()) {
         if (!deps.isWorkspaceVisible(p.workspaceId)) continue;
         if (workspaceId !== undefined && p.workspaceId !== workspaceId)
           continue;
@@ -880,8 +976,8 @@ export function createInboxPolicyProposalService(
       }
       return { items: items.sort(compareProposals) };
     },
-    get(rawId: string): InboxPolicyProposal {
-      return structuredClone(requireVisible(rawId).proposal);
+    get(rawId: string, mode?: 'preview'): InboxPolicyProposal {
+      return structuredClone(requireVisible(rawId, mode).proposal);
     },
     async mine(rawRequest: unknown = {}): Promise<InboxMineProposalsResult> {
       const req = parseOrThrow(
@@ -904,8 +1000,6 @@ export function createInboxPolicyProposalService(
       const scopedWorkspaces = uniqSorted(
         req.workspaceIds ?? [...authorizedSet],
       );
-      reconcileWithView(view);
-      const nowMs = getNow();
       const planningEpisodes = new Map<string, readonly InboxEpisode[]>();
       const episodesFor = (ws: string): readonly InboxEpisode[] => {
         let list = planningEpisodes.get(ws);
@@ -915,83 +1009,59 @@ export function createInboxPolicyProposalService(
         }
         return list;
       };
-      const activeSignature = () =>
-        [...rows.values()]
-          .filter(
-            (p) =>
-              (p.status === 'pending' || p.status === 'snoozed') &&
-              scopedWorkspaces.includes(p.workspaceId),
-          )
+      for (const ws of scopedWorkspaces) episodesFor(ws);
+      const activeSignature = (
+        base: ReadonlyMap<string, InboxPolicyProposal> = rows,
+      ) =>
+        [...base.values()]
+          .filter((p) => scopedWorkspaces.includes(p.workspaceId))
           .map((p) => `${p.id}:${p.status}:${proposalFingerprint(p)}`)
           .sort()
           .join('\n');
       const suppressedUpdateIds = new Set<string>();
       for (let attempt = 0; attempt < 3; attempt++) {
-        planningEpisodes.clear();
-        const cleaned = new Map(rows);
-        let staleSuperseded = false;
-        for (const proposal of rows.values()) {
+        if (attempt > 0) planningEpisodes.clear();
+        const attemptNowMs = getNow();
+        const attemptBaseRows = new Map(rows);
+        const committedSignatureAtStart = activeSignature(rows);
+        const initialReconcile = projectReconcile(
+          attemptBaseRows,
+          view,
+          attemptNowMs,
+        );
+        let workingRows = initialReconcile.next;
+        const cleaned = new Map(workingRows);
+        const replacements = new Map<string, CandidateDraft[]>();
+        for (const proposal of workingRows.values()) {
           if (
             (proposal.status !== 'pending' && proposal.status !== 'snoozed') ||
             !scopedWorkspaces.includes(proposal.workspaceId) ||
-            isPendingValid(proposal, view, episodesFor(proposal.workspaceId))
+            isPendingValid(
+              proposal,
+              view,
+              episodesFor(proposal.workspaceId),
+              replacements,
+            )
           )
             continue;
           const { snoozeUntil: _s, ...rest } = proposal;
           cleaned.set(proposal.id, {
             ...rest,
             status: 'superseded',
-            updatedAt: Math.max(proposal.updatedAt, nowMs),
+            updatedAt: Math.max(proposal.updatedAt, attemptNowMs),
           });
-          staleSuperseded = true;
         }
-        if (staleSuperseded) {
-          persist(cleaned);
-          rows = cleaned;
-        }
-        const planningSignature = activeSignature();
-        const consumedByPolicy = new Map<string, Set<string>>();
-        const narrowedHistory: NarrowedPolicyHistoryEntry[] = [];
-        for (const proposal of rows.values()) {
-          if (
-            proposal.targetPolicyId &&
-            (proposal.kind === 'tighten_policy' ||
-              proposal.kind === 'update_policy')
-          ) {
-            if (
-              proposal.status === 'accepted' ||
-              proposal.status === 'rolled_back'
-            ) {
-              const consumed =
-                consumedByPolicy.get(proposal.targetPolicyId) ??
-                new Set<string>();
-              for (const id of proposal.evidenceEpisodeIds) consumed.add(id);
-              consumedByPolicy.set(proposal.targetPolicyId, consumed);
-            }
-            if (
-              proposal.status === 'accepted' &&
-              proposal.previousPolicy &&
-              proposal.draftPolicy &&
-              policyNarrowed(proposal.previousPolicy, proposal.draftPolicy)
-            ) {
-              narrowedHistory.push({
-                workspaceId: proposal.workspaceId,
-                updatedAt: proposal.updatedAt,
-                previousPolicy: proposal.previousPolicy,
-                nextPolicy: proposal.draftPolicy,
-              });
-            }
-          }
-        }
+        workingRows = cleaned;
+        const { consumedByPolicy, narrowedHistory } = policyHistory();
         const dismissedFps = effectiveDismissedFingerprints(
-          rows.values(),
+          workingRows.values(),
           scopedWorkspaces,
           episodesFor,
         );
         const existingIds = new Set(view.settings.policies.map((p) => p.id));
         const plannedPolicies = structuredClone(view.settings.policies);
         const lockedTightenTargets = new Set(
-          [...rows.values()]
+          [...workingRows.values()]
             .filter(
               (p) =>
                 (p.status === 'pending' || p.status === 'snoozed') &&
@@ -1001,7 +1071,7 @@ export function createInboxPolicyProposalService(
             )
             .map((p) => p.targetPolicyId!),
         );
-        for (const proposal of [...rows.values()].sort((a, b) =>
+        for (const proposal of [...workingRows.values()].sort((a, b) =>
           cmp(a.id, b.id),
         )) {
           if (suppressedUpdateIds.has(proposal.id)) continue;
@@ -1027,14 +1097,13 @@ export function createInboxPolicyProposalService(
             }
           }
         }
-        const candidates = scopedWorkspaces.flatMap((ws) =>
+        const drafts = scopedWorkspaces.flatMap((ws) =>
           collectWorkspaceCandidates(
             ws,
             view.settings,
             learning,
             episodesFor(ws),
             existingIds,
-            nowMs,
             deps.isWorkspaceVisible,
             consumedByPolicy,
             plannedPolicies,
@@ -1044,8 +1113,7 @@ export function createInboxPolicyProposalService(
           ),
         );
         const tightenTargets = new Set(
-          candidates
-            .map((candidate) => candidate.draft)
+          drafts
             .filter(
               (draft) =>
                 draft.kind === 'tighten_policy' &&
@@ -1055,7 +1123,7 @@ export function createInboxPolicyProposalService(
             .map((draft) => draft.targetPolicyId!),
         );
         let suppressedNewUpdate = false;
-        for (const proposal of rows.values()) {
+        for (const proposal of workingRows.values()) {
           if (
             proposal.kind === 'update_policy' &&
             (proposal.status === 'pending' || proposal.status === 'snoozed') &&
@@ -1072,6 +1140,15 @@ export function createInboxPolicyProposalService(
           if (attempt < 2) continue;
           return { created: [], skippedExisting: 0 };
         }
+        const candidates = drafts.map((draft) => ({
+          draft,
+          replayReport: replayForCandidate(
+            view.settings,
+            draft,
+            episodesFor(draft.workspaceId),
+            attemptNowMs,
+          ),
+        }));
         const rationales = await Promise.all(
           candidates.map((c) => resolveRationale(c.draft, c.replayReport)),
         );
@@ -1082,9 +1159,23 @@ export function createInboxPolicyProposalService(
         if (!liveLearning.enabled) {
           throw new InboxProposalError(403, 'Inbox learning is disabled');
         }
-        if (!isDeepStrictEqual(learning, liveLearning))
+        if (!isDeepStrictEqual(learning, liveLearning)) {
           return { created: [], skippedExisting: 0 };
-        reconcileWithView(commitView);
+        }
+        const episodesChanged = scopedWorkspaces.some(
+          (ws) => !isDeepStrictEqual(episodesFor(ws), loadEpisodes(ws)),
+        );
+        const commitReconcile = projectReconcile(
+          workingRows,
+          commitView,
+          getNow(),
+        );
+        if (
+          commitReconcile.counts.wokenCount > 0 ||
+          commitReconcile.counts.supersededCount > 0
+        ) {
+          workingRows = commitReconcile.next;
+        }
         if (
           scopedWorkspaces.some(
             (ws) =>
@@ -1092,27 +1183,26 @@ export function createInboxPolicyProposalService(
               !commitView.workspaceIds.includes(ws) ||
               !deps.isWorkspaceVisible(ws),
           )
-        )
+        ) {
           return { created: [], skippedExisting: 0 };
+        }
         // New feedback can change the winning action or give corrections priority.
         if (
           commitView.revision !== view.revision ||
-          activeSignature() !== planningSignature ||
-          scopedWorkspaces.some(
-            (ws) => !isDeepStrictEqual(episodesFor(ws), loadEpisodes(ws)),
-          )
+          activeSignature(rows) !== committedSignatureAtStart ||
+          episodesChanged
         ) {
           view = commitView;
           suppressedUpdateIds.clear();
           continue;
         }
         const liveDismissedFps = effectiveDismissedFingerprints(
-          rows.values(),
+          workingRows.values(),
           scopedWorkspaces,
           episodesFor,
         );
         const existingActiveFps = new Set(
-          [...rows.values()]
+          [...workingRows.values()]
             .filter(
               (p) =>
                 p.status === 'pending' ||
@@ -1125,6 +1215,14 @@ export function createInboxPolicyProposalService(
         const batchFps = new Set<string>();
         const commitNow = getNow();
         const next = new Map(rows);
+        let rowsChanged = false;
+        for (const [id, value] of workingRows) {
+          const previous = attemptBaseRows.get(id);
+          if (value === previous) continue;
+          if (rows.get(id) !== previous) continue;
+          next.set(id, value);
+          rowsChanged = true;
+        }
         const created: InboxPolicyProposal[] = [];
         let skippedExisting = 0;
         let stateChanged = false;
@@ -1200,7 +1298,7 @@ export function createInboxPolicyProposalService(
             );
             if (duplicate) {
               if (!liveDismissedFps.has(fp)) {
-                const active = [...rows.values()].filter(
+                const active = [...workingRows.values()].filter(
                   (p) =>
                     (p.status === 'pending' || p.status === 'snoozed') &&
                     proposalFingerprint(p) === fp,
@@ -1246,7 +1344,7 @@ export function createInboxPolicyProposalService(
                 experienceDraft,
                 draft.evidenceEpisodeIds,
               );
-              const active = [...rows.values()].filter(
+              const active = [...workingRows.values()].filter(
                 (p) =>
                   (p.status === 'pending' || p.status === 'snoozed') &&
                   proposalFingerprint(p) === fp,
@@ -1316,7 +1414,7 @@ export function createInboxPolicyProposalService(
           });
           next.set(proposal.id, proposal);
           if (draft.kind === 'tighten_policy' && draft.targetPolicyId) {
-            for (const old of rows.values()) {
+            for (const old of workingRows.values()) {
               if (
                 old.id !== proposal.id &&
                 old.kind === 'update_policy' &&
@@ -1336,7 +1434,7 @@ export function createInboxPolicyProposalService(
           }
           created.push(structuredClone(proposal));
         }
-        if (created.length > 0 || stateChanged) {
+        if (created.length > 0 || stateChanged || rowsChanged) {
           persist(next);
           rows = next;
         }
@@ -1344,7 +1442,11 @@ export function createInboxPolicyProposalService(
       }
       return { created: [], skippedExisting: 0 };
     },
-    decide(rawId: string, rawRequest: unknown): InboxProposalDecideResult {
+    decide(
+      rawId: string,
+      rawRequest: unknown,
+      options?: { requireDefaultRuntime?: boolean },
+    ): InboxProposalDecideResult {
       const req = parseOrThrow(
         inboxProposalDecideRequestSchema,
         rawRequest,
@@ -1429,15 +1531,13 @@ export function createInboxPolicyProposalService(
             'Proposal evidence is no longer available',
           );
         }
-        const matchingEntries = deps.experienceStore
-          .listForWorkspace(existing.workspaceId)
-          .filter((entry) =>
-            experienceContentMatches(entry, de, existing.workspaceId),
-          );
-        const exactEntry = matchingEntries.find((entry) =>
-          sameSet(entry.evidenceEpisodeIds, evidenceIds),
+        const target = resolveExperienceProposalTarget(
+          deps.experienceStore.listForWorkspace(existing.workspaceId),
+          de,
+          existing.workspaceId,
+          existing.evidenceEpisodeIds,
         );
-        if (exactEntry) {
+        if (target.action === 'noop') {
           return {
             proposal: saveProposal({
               ...rest,
@@ -1447,7 +1547,7 @@ export function createInboxPolicyProposalService(
             }),
           };
         }
-        const contentEntry = matchingEntries[0];
+        const contentEntry = target.action === 'update' ? target.entry : null;
         if (
           contentEntry &&
           contentEntry.evidenceEpisodeIds.some(
@@ -1466,7 +1566,7 @@ export function createInboxPolicyProposalService(
             ...de,
             ...(contentEntry ? { id: contentEntry.id } : {}),
             workspaceId: existing.workspaceId,
-            evidenceEpisodeIds: evidenceIds,
+            evidenceEpisodeIds: target.evidenceEpisodeIds,
             status: contentEntry
               ? contentEntry.status
               : (de.status ?? 'active'),
@@ -1528,6 +1628,12 @@ export function createInboxPolicyProposalService(
         previousPolicy = structuredClone(target);
       }
       const validationEpisodes = loadEpisodes(existing.workspaceId);
+      const evidence = policyEvidence(existing, cfg, validationEpisodes);
+      if (validationEpisodes.length && !evidence)
+        throw new InboxProposalError(
+          403,
+          'Proposal evidence no longer supports this policy',
+        );
       assertDraftPolicyNoEscalation({
         kind: existing.kind,
         workspaceId: existing.workspaceId,
@@ -1536,7 +1642,8 @@ export function createInboxPolicyProposalService(
         isWorkspaceVisible: deps.isWorkspaceVisible,
         targetPolicy: previousPolicy ?? undefined,
         episodes: validationEpisodes,
-        evidenceEpisodeIds: existing.evidenceEpisodeIds,
+        requireDefaultRuntime: options?.requireDefaultRuntime === true,
+        evidenceEpisodeIds: evidence?.evidenceEpisodeIds,
       });
       const nextSettings: InboxAgentSettings = {
         ...cfg,
@@ -1576,6 +1683,12 @@ export function createInboxPolicyProposalService(
           'Proposal replay changed; review and confirm again',
         );
       }
+      if (!evidence) {
+        throw new InboxProposalError(
+          409,
+          'Proposal evidence is no longer available',
+        );
+      }
       const replaySummary = freshReplaySummary;
       return commitSettingsAndProposal(
         activeView,
@@ -1585,6 +1698,14 @@ export function createInboxPolicyProposalService(
           inboxPolicyProposalSchema.parse({
             ...rest,
             status: 'accepted',
+            rationale:
+              'deterministicRationale' in evidence
+                ? evidence.deterministicRationale
+                : evidence.rationale,
+            evidenceEpisodeIds: evidence.evidenceEpisodeIds,
+            supportCount: evidence.supportCount,
+            agreementRate: evidence.agreementRate,
+            contradictionCount: evidence.contradictionCount,
             targetPolicyId: candidate.id,
             draftPolicy: structuredClone(candidate),
             previousPolicy: previousPolicy
@@ -1596,7 +1717,11 @@ export function createInboxPolicyProposalService(
           }),
       );
     },
-    rollback(rawId: string, rawRequest: unknown): InboxProposalRollbackResult {
+    rollback(
+      rawId: string,
+      rawRequest: unknown,
+      options?: { requireDefaultRuntime?: boolean },
+    ): InboxProposalRollbackResult {
       const req = parseOrThrow(
         inboxProposalRollbackRequestSchema,
         rawRequest,
@@ -1637,6 +1762,37 @@ export function createInboxPolicyProposalService(
           403,
           'Workspace no longer authorized for rollback',
         );
+      }
+      if (prev === null) {
+        for (const ws of live.workspaceIds) {
+          if (
+            hasDisableEscalation(
+              cfg,
+              ws,
+              live,
+              options?.requireDefaultRuntime === true,
+            )
+          ) {
+            throw new InboxProposalError(
+              403,
+              'Disabling policy would broaden effective access',
+            );
+          }
+        }
+      } else {
+        for (const ws of new Set(prev.workspaceIds)) {
+          assertDraftPolicyNoEscalation({
+            kind: 'update_policy',
+            workspaceId: ws,
+            draftPolicy: { ...prev, workspaceIds: [ws] },
+            currentSettings: cfg,
+            isWorkspaceVisible: deps.isWorkspaceVisible,
+            targetPolicy: live,
+            retainedPolicy: prev,
+            requireEffectiveActions: false,
+            requireDefaultRuntime: options?.requireDefaultRuntime === true,
+          });
+        }
       }
       const restoredPolicies =
         prev === null
