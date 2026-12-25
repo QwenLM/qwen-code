@@ -7,6 +7,7 @@
 import { EventEmitter } from 'node:events';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getErrorMessage } from '../utils/errors.js';
 import {
   addMCPStatusChangeListener,
   MCPServerStatus,
@@ -17,7 +18,10 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
-import { redactMcpServerError } from './mcp-status.js';
+import {
+  recordMCPServerLastError,
+  redactMcpServerError,
+} from './mcp-status.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -130,6 +134,32 @@ export interface PooledConnection {
 }
 
 /**
+ * The connection a tool call is sent on: an entry between two connects. An
+ * entry keeps its SDK client when it reconnects, so a call that fails late
+ * has to know which connection it used, or it would end the newer one.
+ */
+export class McpCallConnection {
+  constructor(readonly entry: PoolEntry) {}
+
+  get transportId(): ConnectionId {
+    return this.entry.transportId;
+  }
+
+  get transportKind(): McpTransportKind {
+    return this.entry.transportKind;
+  }
+
+  /** It is down or closed, or the entry has a newer one. */
+  get lost(): boolean {
+    return (
+      this.entry.isTerminated() ||
+      this.entry.connection !== this ||
+      this.entry.client.getStatus() !== MCPServerStatus.CONNECTED
+    );
+  }
+}
+
+/**
  * structured outcome of
  * `PoolEntry.sweepAndDisconnect`. The silent-drop fire-and-forget
  * caller (the silent-drop block inside `statusChangeListener`)
@@ -172,6 +202,8 @@ interface SweepResult {
  */
 export class PoolEntry {
   catalogFailure?: { error: unknown };
+  /** What calls are sent on now; replaced as soon as a restart connects. */
+  connection = new McpCallConnection(this);
   private localStatus: MCPServerStatus = MCPServerStatus.CONNECTING;
   private state: PoolEntryState = 'spawning';
   private _generation = 0;
@@ -511,6 +543,9 @@ export class PoolEntry {
       handleStatusChange(status);
     };
     addMCPStatusChangeListener(this.statusChangeListener);
+    // While it connects, the pool writes the status of the name: the client
+    // does not know of another connection that works.
+    this.client.muteStatus?.(true);
     // An idle client still needs to notify the pool when its transport dies.
     this.unsubscribeTransportStatus = this.client.onTransportStatusChange?.(
       (status) => {
@@ -525,6 +560,10 @@ export class PoolEntry {
 
   get currentState(): PoolEntryState {
     return this.state;
+  }
+
+  get restarting(): boolean {
+    return this.restartInProgress;
   }
 
   private retired = false;
@@ -617,8 +656,19 @@ export class PoolEntry {
     this.resourcesSnapshot = initialResources;
     this.state = 'active';
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(false);
     this.updateGlobalStatus();
     this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
+  }
+
+  /** Keep why connecting failed, which the muted client does not record. */
+  recordError(error: unknown): void {
+    if (this.speaksForName) {
+      recordMCPServerLastError(
+        this.serverName,
+        getErrorMessage(this.client.getLastTransportError() ?? error),
+      );
+    }
   }
 
   /** A new listing after the server reported a change to its tools. */
@@ -669,7 +719,7 @@ export class PoolEntry {
     if (this.state === 'draining') this.state = 'active';
     if (this.idle) {
       this.idle = false;
-      this.client.muteStatus?.(false);
+      this.client.muteStatus?.(this.restarting);
       this.updateGlobalStatus();
     }
     return lease;
@@ -1030,6 +1080,10 @@ export class PoolEntry {
     }
     const oldGen = this._generation;
     this._generation += 1;
+    this.client.muteStatus?.(true);
+    this.localStatus = MCPServerStatus.CONNECTING;
+    this.suppressNextStatusEcho = this.speaksForName;
+    this.updateGlobalStatus();
     this.emit({
       kind: 'disconnected',
       serverName: this.serverName,
@@ -1074,6 +1128,7 @@ export class PoolEntry {
       snap = await runWithTimeout(
         (async () => {
           await this.client.connect();
+          this.connection = new McpCallConnection(this);
           // pool
           // restart path opts out of applyConfigFilters; per-session
           // SessionMcpView is the authoritative filter (mirrors the
@@ -1099,6 +1154,7 @@ export class PoolEntry {
       // targets the NEW transport's pid (the OLD transport was
       // already disconnected pre-attempt). Best-effort; per-pid
       // failures tolerated by sigtermPids inside the helper.
+      this.recordError(err);
       await this.sweepAndDisconnect('restart_failed');
       this.state = 'failed';
       this.localStatus = MCPServerStatus.DISCONNECTED;
@@ -1226,6 +1282,7 @@ export class PoolEntry {
       }
     }
     this.localStatus = MCPServerStatus.CONNECTED;
+    this.client.muteStatus?.(!this.speaksForName);
     this.suppressNextStatusEcho = true;
     this.updateGlobalStatus();
     this.client.onToolsListChanged((tools) => this.applyListedTools(tools));
