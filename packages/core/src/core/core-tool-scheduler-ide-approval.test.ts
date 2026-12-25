@@ -26,6 +26,14 @@ vi.mock('../ide/ide-client.js', () => ({
 const openDiff = vi.fn<IdeClient['openDiff']>();
 type DiffResult = Awaited<ReturnType<IdeClient['openDiff']>>;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 function makeScheduler(modToolCheck?: ModToolCheck) {
   const config = makeFakeConfig({
     approvalMode: ApprovalMode.DEFAULT,
@@ -111,9 +119,9 @@ describe('IDE approval for the current tool call', () => {
   });
 
   it('keeps an IDE response from scheduling a host replacement still under review', async () => {
-    const diff = Promise.withResolvers<DiffResult>();
+    const diff = deferred<DiffResult>();
     openDiff.mockReturnValueOnce(diff.promise);
-    const review = Promise.withResolvers<ModToolCheckResult>();
+    const review = deferred<ModToolCheckResult>();
     const check = vi
       .fn<ModToolCheck>()
       .mockResolvedValueOnce({ decision: 'ask' })
@@ -148,8 +156,8 @@ describe('IDE approval for the current tool call', () => {
   it.each(['accepted', 'rejected'] as const)(
     'ignores an older %s IDE response after the call ID is reused',
     async (status) => {
-      const earlierDiff = Promise.withResolvers<DiffResult>();
-      const currentDiff = Promise.withResolvers<DiffResult>();
+      const earlierDiff = deferred<DiffResult>();
+      const currentDiff = deferred<DiffResult>();
       openDiff
         .mockReturnValueOnce(earlierDiff.promise)
         .mockReturnValueOnce(currentDiff.promise);
@@ -170,7 +178,7 @@ describe('IDE approval for the current tool call', () => {
       await vi.waitFor(() => expect(openDiff).toHaveBeenCalledTimes(2));
       const waiting = current();
 
-      earlierDiff.resolve({ status });
+      earlierDiff.resolve({ status, content: undefined });
       await ideTask.mock.results[0].value;
       expect(current()).toBe(waiting);
       expect(current().status).toBe('awaiting_approval');
@@ -187,7 +195,7 @@ describe('IDE approval for the current tool call', () => {
   it('keeps the original input when its IDE approval is already in progress', async () => {
     const { schedule, current, ideTask, completed, confirm, execute } =
       makeScheduler();
-    const approval = Promise.withResolvers<void>();
+    const approval = deferred<void>();
     confirm.mockReturnValueOnce(approval.promise);
     openDiff.mockResolvedValueOnce({ status: 'accepted' });
     await schedule('original');
