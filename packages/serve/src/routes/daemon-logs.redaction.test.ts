@@ -632,6 +632,28 @@ describe('daemon log redaction escape boundaries', () => {
         'Zq9LiteralSecret' +
         '\\"\\"}',
     );
+    const jsonLiteralTokenFixture = redactDaemonLogText(
+      [
+        String.raw`error="{\"msg\":\"authorization: OAuth fixture\",\"note\":\"invalid token\"}" status=401 upstream rejected`,
+        String.raw`error="{\"msg\":\"authorization: OAuth o\",\"note\":\"Bearer\",\"status\":401}" upstream rejected`,
+      ].join('\n'),
+    );
+    expect(jsonLiteralTokenFixture).not.toContain('fixture');
+    expect(jsonLiteralTokenFixture).toContain(
+      String.raw`\"note\":\"invalid token\"}" status=401 upstream rejected`,
+    );
+    expect(jsonLiteralTokenFixture).toContain(
+      String.raw`\"note\":\"Bearer\",\"status\":401}" upstream rejected`,
+    );
+    const jsonPaddedCookieFixture = redactDaemonLogText(
+      String.raw`{"headers":"Cookie: sid=jsonPadSecret==","status":502,"host":"billing.example"}`,
+    );
+    expect(jsonPaddedCookieFixture).not.toContain('jsonPadSecret');
+    expect(jsonPaddedCookieFixture).toContain(
+      String.raw`"headers":"Cookie: [REDACTED]"`,
+    );
+    expect(jsonPaddedCookieFixture).toContain('"status":502');
+    expect(jsonPaddedCookieFixture).toContain('"host":"billing.example"');
     const cookieWhitespaceSemi =
       'Cookie: sid=fixture' + ' '.repeat(131072) + 'x=1; y=2';
     const cookieWhitespaceSemiStart = performance.now();

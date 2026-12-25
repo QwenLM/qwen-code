@@ -508,7 +508,14 @@ interface FieldQuoteSpan {
 function closesValueAtFieldBoundary(line: string, index: number): boolean {
   if (line[index - 1] !== '=') return false;
   const next = line[index + 1];
-  return next === undefined || next === ' ' || next === '\t';
+  return (
+    next === undefined ||
+    next === ' ' ||
+    next === '\t' ||
+    next === ',' ||
+    next === '}' ||
+    next === ']'
+  );
 }
 
 function collectFieldQuoteSpans(
@@ -993,6 +1000,11 @@ function redactAuthorizationQuotedValues(line: string): string {
   let pendingClose = enclosingPlainQuote(line, prefix.index);
   let pendingCloseEscaped = enclosingEscapedQuote(line, prefix.index);
   let escapedFieldClosed = false;
+  let siblingString: {
+    run: number;
+    unicode: boolean;
+    char: string;
+  } | null = null;
   let lastEscapedTokenEnd = scanStart;
   // Output is assembled from chunks: closing an escaped span truncates the
   // chunk array instead of rebuilding the accumulated string, so a line with
@@ -1039,6 +1051,35 @@ function redactAuthorizationQuotedValues(line: string): string {
       }
       const previousTokenEnd = lastEscapedTokenEnd;
       lastEscapedTokenEnd = j;
+      if (escapedFieldClosed && openEscaped === null) {
+        if (siblingString === null) {
+          siblingString = { run, unicode, char: quoteChar };
+          chunks.push(syn);
+          i = j;
+          continue;
+        }
+        const sameKind =
+          siblingString.run === run &&
+          siblingString.unicode === unicode &&
+          siblingString.char === quoteChar;
+        if (sameKind) {
+          const next = line[j];
+          const structural =
+            next === undefined ||
+            next === '}' ||
+            next === ']' ||
+            next === ',' ||
+            next === ':' ||
+            next === ' ' ||
+            next === '\t';
+          if (structural) {
+            siblingString = null;
+            chunks.push(syn);
+            i = j;
+            continue;
+          }
+        }
+      }
       if (
         escapedFieldClosed &&
         openEscaped === null &&
