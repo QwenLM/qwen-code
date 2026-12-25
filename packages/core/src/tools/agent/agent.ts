@@ -1808,8 +1808,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     // A batch can park several calls at once; show them one at a time, in
     // arrival order, so none is left without a prompt.
     const pendingConfirmations = new Map<string, ToolCallConfirmationDetails>();
-    const nextPendingConfirmation = () =>
-      pendingConfirmations.values().next().value;
+    // An answer can settle queued calls too ("always allow"), so show the next
+    // prompt only once the scheduler has taken it.
+    let answersInFlight = 0;
+    const nextPendingConfirmation = () => {
+      const next = answersInFlight
+        ? undefined
+        : pendingConfirmations.entries().next().value;
+      return {
+        pendingConfirmationCallId: next?.[0],
+        pendingConfirmation: next?.[1],
+      };
+    };
     const preserveProtocolPayloads = !this.config.isInteractive();
 
     eventEmitter.on(AgentEventType.START, () => {
@@ -1879,7 +1889,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            pendingConfirmation: nextPendingConfirmation(),
+            ...nextPendingConfirmation(),
           },
           updateOutput,
         );
@@ -1960,6 +1970,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             // Clear the inline prompt immediately
             // and optimistically mark the tool as executing for proceed outcomes.
             pendingConfirmations.delete(event.callId);
+            answersInFlight++;
             this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
@@ -1980,28 +1991,22 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   status: 'executing',
                 };
               }
-              this.updateDisplay(
-                {
-                  toolCalls: [...this.currentToolCalls!],
-                  pendingConfirmation: undefined,
-                },
-                updateOutput,
-              );
-            } else {
-              this.updateDisplay(
-                { pendingConfirmation: undefined },
-                updateOutput,
-              );
             }
+            this.updateDisplay(
+              {
+                toolCalls: [...this.currentToolCalls!],
+                ...nextPendingConfirmation(),
+              },
+              updateOutput,
+            );
 
             try {
               await event.respond(outcome, payload);
             } finally {
-              // Show the next prompt only once the scheduler has taken this
-              // answer; on failure it terminalizes this call as an error.
-              const next = nextPendingConfirmation();
-              if (next) {
-                this.updateDisplay({ pendingConfirmation: next }, updateOutput);
+              // Also on failure: the scheduler ends this call with an error.
+              answersInFlight--;
+              if (pendingConfirmations.size) {
+                this.updateDisplay(nextPendingConfirmation(), updateOutput);
               }
             }
           },
@@ -2011,7 +2016,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            pendingConfirmation: nextPendingConfirmation(),
+            ...nextPendingConfirmation(),
           },
           updateOutput,
         );
@@ -2025,10 +2030,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       (...args: unknown[]) => {
         const event = args[0] as AgentApprovalResolvedEvent;
         if (!pendingConfirmations.delete(event.callId)) return;
-        this.updateDisplay(
-          { pendingConfirmation: nextPendingConfirmation() },
-          updateOutput,
-        );
+        this.updateDisplay(nextPendingConfirmation(), updateOutput);
       },
     );
   }
