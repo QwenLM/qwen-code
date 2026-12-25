@@ -1311,6 +1311,22 @@ Workspace-bound WebShell Session summaries can include `modelContext` with the a
 
 To allow an existing Workspace Session to change its next Turn's model (and optional reasoning effort), publish an explicit `qwen.managed-agent.model-catalog` list of `{modelId, label, reasoningEfforts?}` entries in the server configuration. The default is empty. IDs must identify configured, cached-credential models in the Hosted CLI; this selection path supplies only an ID and optional canonical reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`). The Harness must advertise `model-selection/1` (and `reasoning-effort/1` when a reasoning effort is selected). `POST /api/agent/web-shell/v1/session-models/query` returns the catalog, `reasoningEffortSupported`, and current selection; `POST /api/agent/web-shell/v1/session-models/change` takes `sessionId`, `modelId`, optional `reasoningEffort`, `expectedRevision` and `idempotencyKey` and synchronously returns the saved selection (omitting `reasoningEffort` clears any previous override back to the model default; keeping the same `modelId` while changing `reasoningEffort` still advances `revision`). The caller needs Workspace OPERATOR or OWNER. A running Turn or pending approval does not prevent saving a later-Turn selection; already admitted Turns keep their immutable model and reasoning effort snapshot. Lifecycle, recovery and unsettled context changes remain guarded. The browser treats a validated success receipt as completion, refreshes state in the background and does not require another user confirmation. Same-key retries return their original result before mutable catalog and role gates, provided the caller still has read access. They never reapply a change.
 
+New Workspace-bound Sessions apply the authenticated actor's personal model
+default and optional reasoning effort when no explicit choice is made.
+`POST /api/agent/web-shell/v1/model-preferences/query` returns the actor's
+`user` default, the `workspace` override when an accessible `workspaceId` is
+supplied, and the currently supported `models` (empty when model selection is
+unsupported). `POST /api/agent/web-shell/v1/model-preferences/update` replaces
+one layer from `{selection: {modelId, reasoningEffort?}}`; omitting `selection`
+resets that layer. The actor must be able to create Sessions in a targeted
+Workspace, and selections must match the live catalog and the model's supported
+efforts. Creation resolves an explicit choice before the actor's Workspace
+override, user default and deployment defaults, never carries effort across
+models and freezes the selection for idempotent retries. Existing Sessions are
+unchanged; older Servers keep the prior creation behavior. See the
+[bilingual design](../../docs/design/managed-settings-parity.md)
+([简体中文](../../docs/design/managed-settings-parity.zh-CN.md)).
+
 Creation can instead supply a complete connection in public `model_config` or
 WebShell `modelConfig`:
 
