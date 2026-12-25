@@ -14,15 +14,19 @@ import externalContextConfig from '../../integrations/external-context/vitest.co
 import externalContextMem0Config from '../../integrations/external-context-mem0/vitest.config.js';
 import generatedUiConfig from '../../integrations/generated-ui/vitest.config.js';
 import acpBridgeConfig from '../../packages/acp-bridge/vitest.config.js';
+import acpProtocolConfig from '../../packages/acp-protocol/vitest.config.js';
 import audioCaptureConfig from '../../packages/audio-capture/vitest.config.js';
 import browserUseConfig from '../../packages/browser-use/vitest.config.js';
+import aoneConfig from '../../packages/channels/aone/vitest.config.js';
 import channelsBaseConfig from '../../packages/channels/base/vitest.config.js';
 import dingtalkConfig from '../../packages/channels/dingtalk/vitest.config.js';
 import dwsConfig from '../../packages/channels/dws/vitest.config.js';
 import emailConfig from '../../packages/channels/email/vitest.config.js';
 import feishuConfig from '../../packages/channels/feishu/vitest.config.js';
+import genericWebhookConfig from '../../packages/channels/generic-webhook/vitest.config.js';
 import githubConfig from '../../packages/channels/github/vitest.config.js';
 import gitlabConfig from '../../packages/channels/gitlab/vitest.config.js';
+import msteamsConfig from '../../packages/channels/msteams/vitest.config.js';
 import qqbotConfig from '../../packages/channels/qqbot/vitest.config.js';
 import telegramConfig from '../../packages/channels/telegram/vitest.config.js';
 import wecomConfig from '../../packages/channels/wecom/vitest.config.js';
@@ -30,10 +34,15 @@ import weixinConfig from '../../packages/channels/weixin/vitest.config.js';
 import chromeExtensionConfig from '../../packages/chrome-extension/vitest.config.js';
 import cliConfig from '../../packages/cli/vitest.config.js';
 import coreConfig from '../../packages/core/vitest.config.js';
+import networkPolicyConfig from '../../packages/network-policy/vitest.config.js';
 import nodeReplConfig from '../../packages/node-repl/vitest.config.js';
+import qwenConfig from '../../packages/qwen/vitest.config.js';
 import sdkTypescriptConfig from '../../packages/sdk-typescript/vitest.config.js';
+import serveConfig from '../../packages/serve/vitest.config.js';
+import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
+import workerGatewayConfig from '../../packages/worker-gateway/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 import scriptsTestsConfig from './vitest.config.js';
 
@@ -51,6 +60,7 @@ type ExemptionConfig = {
     outputFile?: { junit?: string };
     reporters?: (string | [string, unknown])[];
     testTimeout?: number;
+    hookTimeout?: number;
     pool?: 'threads' | 'forks' | 'vmThreads';
     poolOptions?: { threads?: { maxThreads?: number } };
   };
@@ -101,15 +111,19 @@ const configs: Record<string, ExemptionConfig> = {
   'integrations/external-context-mem0': externalContextMem0Config,
   'integrations/generated-ui': generatedUiConfig,
   'packages/acp-bridge': acpBridgeConfig,
+  'packages/acp-protocol': acpProtocolConfig,
   'packages/audio-capture': audioCaptureConfig,
   'packages/browser-use': browserUseConfig,
+  'packages/channels/aone': aoneConfig,
   'packages/channels/base': channelsBaseConfig,
   'packages/channels/dingtalk': dingtalkConfig,
   'packages/channels/dws': dwsConfig,
   'packages/channels/email': emailConfig,
   'packages/channels/feishu': feishuConfig,
+  'packages/channels/generic-webhook': genericWebhookConfig,
   'packages/channels/github': githubConfig,
   'packages/channels/gitlab': gitlabConfig,
+  'packages/channels/msteams': msteamsConfig,
   'packages/channels/qqbot': qqbotConfig,
   'packages/channels/telegram': telegramConfig,
   'packages/channels/wecom': wecomConfig,
@@ -117,10 +131,15 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/chrome-extension': chromeExtensionConfig,
   'packages/cli': cliConfig,
   'packages/core': coreConfig,
+  'packages/network-policy': networkPolicyConfig,
   'packages/node-repl': nodeReplConfig,
+  'packages/qwen': qwenConfig,
   'packages/sdk-typescript': sdkTypescriptConfig,
+  'packages/serve': serveConfig,
+  'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
+  'packages/worker-gateway': workerGatewayConfig,
   'scripts/tests': scriptsTestsConfig,
 };
 
@@ -227,16 +246,19 @@ describe('JUnit report upload paths', () => {
     const laneWorkspaces = Object.keys(configModules).filter(
       (name) => name !== 'scripts/tests',
     );
-    const declared = declaredWorkspaceDirs(repoRoot);
+    // packages/harness/* rename test:ci to test:harness:ci, so the lane never
+    // runs them and they write no report for the publisher to reach.
+    const declared = declaredWorkspaceDirs(repoRoot).filter(
+      (dir) => !dir.startsWith('packages/harness/'),
+    );
     expect(
       laneWorkspaces.filter((name) => !declared.includes(name)),
       'lane workspace missing from pnpm-workspace.yaml/package.json',
     ).toEqual([]);
     const laneReports = laneWorkspaces.map((name) => `${name}/junit.xml`);
     const declaredReports = declared.map((dir) => `${dir}/junit.xml`);
-    // Cover the whole declared workspace set, not only the lane ones: the
-    // artifact step reaches all of them through `packages/**`, so the badge
-    // must agree with the raw evidence a workspace reports into.
+    // The badge and raw XML upload share these patterns. Keep every
+    // declared workspace in reach even before it enables test:ci.
     expect(
       declaredReports.filter(
         (path) => !segments.some((segment) => matchesGlob(path, segment)),
@@ -291,10 +313,14 @@ const configModules: Record<
     import('../../integrations/generated-ui/vitest.config.js'),
   'packages/acp-bridge': () =>
     import('../../packages/acp-bridge/vitest.config.js'),
+  'packages/acp-protocol': () =>
+    import('../../packages/acp-protocol/vitest.config.js'),
   'packages/audio-capture': () =>
     import('../../packages/audio-capture/vitest.config.js'),
   'packages/browser-use': () =>
     import('../../packages/browser-use/vitest.config.js'),
+  'packages/channels/aone': () =>
+    import('../../packages/channels/aone/vitest.config.js'),
   'packages/channels/base': () =>
     import('../../packages/channels/base/vitest.config.js'),
   'packages/channels/dingtalk': () =>
@@ -305,10 +331,14 @@ const configModules: Record<
     import('../../packages/channels/email/vitest.config.js'),
   'packages/channels/feishu': () =>
     import('../../packages/channels/feishu/vitest.config.js'),
+  'packages/channels/generic-webhook': () =>
+    import('../../packages/channels/generic-webhook/vitest.config.js'),
   'packages/channels/github': () =>
     import('../../packages/channels/github/vitest.config.js'),
   'packages/channels/gitlab': () =>
     import('../../packages/channels/gitlab/vitest.config.js'),
+  'packages/channels/msteams': () =>
+    import('../../packages/channels/msteams/vitest.config.js'),
   'packages/channels/qqbot': () =>
     import('../../packages/channels/qqbot/vitest.config.js'),
   'packages/channels/telegram': () =>
@@ -321,8 +351,11 @@ const configModules: Record<
     import('../../packages/chrome-extension/vitest.config.js'),
   'packages/cli': () => import('../../packages/cli/vitest.config.js'),
   'packages/core': () => import('../../packages/core/vitest.config.js'),
+  'packages/network-policy': () =>
+    import('../../packages/network-policy/vitest.config.js'),
   'packages/node-repl': () =>
     import('../../packages/node-repl/vitest.config.js'),
+  'packages/qwen': () => import('../../packages/qwen/vitest.config.js'),
   // qwen-live's ceiling is unconditional (its config carries a flat 60s), so
   // it passes the on-pool floor from any runner name and stays out of the
   // off-pool sample below.
@@ -330,10 +363,14 @@ const configModules: Record<
     import('../../packages/qwen-live/vitest.config.js'),
   'packages/sdk-typescript': () =>
     import('../../packages/sdk-typescript/vitest.config.js'),
+  'packages/serve': () => import('../../packages/serve/vitest.config.js'),
+  'packages/settings': () => import('../../packages/settings/vitest.config.js'),
   'packages/vscode-ide-companion': () =>
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
     import('../../packages/web-shell/vitest.config.js'),
+  'packages/worker-gateway': () =>
+    import('../../packages/worker-gateway/vitest.config.js'),
   'scripts/tests': () => import('./vitest.config.js'),
 };
 
@@ -343,10 +380,16 @@ describe('shared-pool test timeout', () => {
   // (scripts/tests at 90s, sdk-typescript at E2E_TIMEOUT_MINUTES x 60s) pass
   // without pinning their own numbers here.
   const POOL_FLOOR_MS = 60_000;
-  // Two names that share only the documented prefix: a gate narrowed past
-  // `ecs-qwen-` (e.g. to the first stub itself) passes one name and fails the
-  // other. Real pool runners look like `ecs-qwen-runner-64c-23`.
-  const POOL_RUNNER_NAMES = ['ecs-qwen-parity', 'ecs-qwen-hk1-01'] as const;
+  // Names that share only the documented `ecs-qwen-` prefix: a gate narrowed
+  // past `ecs-qwen-` (e.g. to a Linux-only prefix or the first stub itself)
+  // fails here. Real pool runners include Linux (`ecs-qwen-runner-64c-23`) and
+  // Windows (`ecs-qwen-runner-win-hk-6`, labeled `ecs-win`), both of which
+  // intentionally inherit the shared-ECS ceilings.
+  const POOL_RUNNER_NAMES = [
+    'ecs-qwen-parity',
+    'ecs-qwen-hk1-01',
+    'ecs-qwen-runner-win-hk-6',
+  ] as const;
 
   for (const [name, load] of Object.entries(configModules)) {
     it(`raises the ceiling on the shared pool in ${name}`, async () => {
@@ -385,21 +428,29 @@ describe('shared-pool test timeout', () => {
     'integrations/test-failure-explorer',
     'integrations/generated-ui',
     'packages/acp-bridge',
+    'packages/acp-protocol',
     'packages/audio-capture',
     'packages/browser-use',
+    'packages/channels/aone',
     'packages/channels/base',
     'packages/channels/dingtalk',
     'packages/channels/dws',
     'packages/channels/email',
     'packages/channels/feishu',
+    'packages/channels/generic-webhook',
+    'packages/network-policy',
     'packages/channels/github',
     'packages/channels/gitlab',
+    'packages/channels/msteams',
     'packages/channels/qqbot',
     'packages/channels/telegram',
     'packages/channels/wecom',
     'packages/channels/weixin',
     'packages/chrome-extension',
+    'packages/qwen',
+    'packages/settings',
     'packages/web-shell',
+    'packages/worker-gateway',
   ] as const;
 
   // cli and core gate the same way but pin 15s off the pool instead of the
@@ -411,6 +462,7 @@ describe('shared-pool test timeout', () => {
   const OFF_POOL_PINNED: Readonly<Record<string, number>> = {
     'packages/cli': 15_000,
     'packages/core': 15_000,
+    'packages/serve': 15_000,
   };
 
   async function expectOffPoolCeilings() {
@@ -433,6 +485,9 @@ describe('shared-pool test timeout', () => {
     // `expectOffPoolCeilings` asserts it, node-repl/sdk-typescript/scripts/tests
     // carry flat ceilings, and qwen-live's ceiling is unconditional.
     vi.stubEnv('RUNNER_NAME', 'ubuntu-latest-runner');
+    // cli also keys its ceiling on RUNNER_OS === 'macOS'; drop the ambient
+    // value so this arm reads the off-macOS figure even on a macOS runner.
+    vi.stubEnv('RUNNER_OS', undefined);
     vi.resetModules();
     try {
       await expectOffPoolCeilings();
@@ -452,10 +507,48 @@ describe('shared-pool test timeout', () => {
     // passes the on-pool floor and the foreign-string off-pool sample above;
     // it must fail here, on the state the configs actually see off CI.
     vi.stubEnv('RUNNER_NAME', undefined);
+    vi.stubEnv('RUNNER_OS', undefined);
     vi.resetModules();
     try {
       await expectOffPoolCeilings();
     } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keys the cli hook and test ceilings on the macOS runner, not the host platform', async () => {
+    // cli gives the contended macOS nightly hosts the pool's hook AND test
+    // ceilings (the test ceiling moved here from a runtime vi.setConfig so it
+    // cannot outrank the autofix gate's --testTimeout; R4-1). Sample the
+    // runner signal against the host platform in both directions so this
+    // reads the config's logic on any host: dropping, inverting or flattening
+    // either arm fails here, and so does keying it on process.platform, which
+    // cannot tell a 3-core nightly runner from an idle laptop. The ECS arm
+    // stays pinned by `autofix gate load clamps`.
+    const originalPlatform = process.platform;
+    const setPlatform = (platform: NodeJS.Platform) =>
+      Object.defineProperty(process, 'platform', {
+        configurable: true,
+        enumerable: true,
+        value: platform,
+      });
+    vi.stubEnv('RUNNER_NAME', undefined);
+    try {
+      for (const [runnerOs, platform, hookTimeout, testTimeout] of [
+        ['macOS', 'linux', 60_000, 60_000],
+        ['Linux', 'darwin', undefined, 15_000],
+        [undefined, 'darwin', undefined, 15_000],
+      ] as const) {
+        vi.stubEnv('RUNNER_OS', runnerOs);
+        setPlatform(platform);
+        vi.resetModules();
+        const cli = await configModules['packages/cli']!();
+        const label = `RUNNER_OS=${runnerOs} platform=${platform}`;
+        expect(cli.default.test?.hookTimeout, label).toBe(hookTimeout);
+        expect(cli.default.test?.testTimeout, label).toBe(testTimeout);
+      }
+    } finally {
+      setPlatform(originalPlatform);
       vi.unstubAllEnvs();
     }
   });
@@ -713,8 +806,70 @@ describe('scripts suite timeout', () => {
       ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
     }
     expect(
-      readFileSync(join(tests, 'qwen-autofix-workflow.test.js'), 'utf8'),
+      readFileSync(join(tests, 'qwen-autofix-fixtures.js'), 'utf8'),
       'the deferred-findings harness bounds its subprocess with its own figure',
     ).toContain('QWEN_SCRIPTS_TEST_TIMEOUT_MS');
+  });
+});
+
+describe('autofix-gate per-file ceiling floor', () => {
+  // The autofix verification gate launches every changed workspace with
+  // --testTimeout=60000 through an env -i allowlist that drops RUNNER_NAME,
+  // so a runtime vi.setConfig keyed on the slow-host helper resolves to its
+  // fast arm and OUTRANKS the flag — the suite then gets 15s inside the gate
+  // instead of the 60s it provisions (R4-1). The suites this PR tunes must
+  // therefore own no runtime testTimeout: the config layer holds the ceiling
+  // (cli keys it on the macOS runner) and the describe ceilings leave their
+  // fast arm undefined so it inherits whatever the lane grants. Scoped to
+  // these files on purpose — the other runtime-setConfig suites are the
+  // gate's documented residual, closed in a separate slice.
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const guarded = [
+    'packages/cli/src/ui/auth/SubscriptionDialog.test.tsx',
+    'packages/serve/src/server/session-pr-refresh.test.ts',
+    'packages/serve/src/managed-runtime-terminal.test.ts',
+    'packages/core/src/hooks/file-changed-watcher.test.ts',
+  ];
+  it('keeps the tuned suites from overriding the granted testTimeout', () => {
+    for (const file of guarded) {
+      const src = readFileSync(join(root, file), 'utf8');
+      expect(
+        src,
+        `${file} overrides the testTimeout the lane grants`,
+      ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
+      // A describe-level `{ timeout }` outranks --testTimeout exactly like a
+      // runtime setConfig (vitest resolves options.timeout ?? config.testTimeout),
+      // so the floor must cover that spelling too (R5-1). Check every ceiling
+      // constant's FAST arm — the one in force inside the gate, where env -i
+      // drops RUNNER_NAME/RUNNER_OS and the worker clamp keeps loadavg under
+      // the slow-host threshold: it must inherit (undefined) or equal the
+      // 60000 the gate grants. Below it the suite is cut before the gate's own
+      // budget (R4-1); above it the file outranks the grant and a hang runs to
+      // the file's figure instead of the lane's (R10-1).
+      const ceilings = [
+        ...src.matchAll(/const\s+(\w*CEILING\w*)\s*=\s*([^;]+);/g),
+      ];
+      // Without this the entry is decorative: a file that renames its ceiling
+      // constant matches nothing, and the loop below asserts nothing at all.
+      expect(
+        ceilings.length,
+        `${file} declares no *CEILING* constant for this guard to read`,
+      ).toBeGreaterThan(0);
+      for (const [, name, expr] of ceilings) {
+        let fast = expr.trim();
+        const q = fast.indexOf('?');
+        if (q >= 0) fast = fast.slice(fast.indexOf(':', q) + 1).trim();
+        if (fast === 'undefined') continue;
+        const n = Number(fast.replace(/_/g, ''));
+        expect(
+          Number.isFinite(n),
+          `${file}: ${name} fast arm "${fast}" is not a plain literal`,
+        ).toBe(true);
+        expect(
+          n,
+          `${file}: ${name} fast arm ${n} must equal the gate's 60000 grant, or inherit it (undefined)`,
+        ).toBe(60_000);
+      }
+    }
   });
 });

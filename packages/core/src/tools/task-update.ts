@@ -8,6 +8,7 @@
  * task_update tool — update an existing task's fields.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolCallConfirmationDetails,
   ToolInfoConfirmationDetails,
@@ -18,11 +19,8 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type { Config } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
-import {
-  getAgentName,
-  isTeammate,
-  resolveActiveTeamName,
-} from '../agents/team/identity.js';
+import { getAgentName, isTeammate } from '../agents/team/identity.js';
+import { resolveTaskScope } from '../agents/team/goal-stages.js';
 import { sanitizeName } from '../agents/team/teamHelpers.js';
 import {
   getPlanRequiredTeammatePreApprovalMessage,
@@ -136,6 +134,9 @@ class TaskUpdateInvocation extends BaseToolInvocation<
    * human-in-the-loop.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
+    if (resolveTaskScope(this.config)?.kind === 'goal-stages') {
+      return 'allow';
+    }
     return 'ask';
   }
 
@@ -193,10 +194,8 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       };
     }
 
-    const teamName = resolveActiveTeamName(
-      this.config.getTeamContext()?.teamName,
-    );
-    if (!teamName) {
+    const scope = resolveTaskScope(this.config);
+    if (!scope) {
       const msg = 'No active team. Create a team first.';
       return {
         llmContent: msg,
@@ -204,6 +203,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
         error: { message: msg },
       };
     }
+    const listName = scope.listName;
 
     const { taskId } = this.params;
 
@@ -232,7 +232,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
     }
 
     if (awaitingPlanApproval) {
-      const existing = await getTask(teamName, taskId);
+      const existing = await getTask(listName, taskId);
       if (existing && (existing.status !== 'pending' || existing.owner)) {
         const msg =
           'task_update can only claim an unowned pending task while this ' +
@@ -258,7 +258,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       let ok: boolean;
       try {
         ok = await deleteTask(
-          teamName,
+          listName,
           taskId,
           teammateCallerName !== undefined
             ? { callerName: teammateCallerName }
@@ -283,7 +283,11 @@ class TaskUpdateInvocation extends BaseToolInvocation<
         };
       }
       const msg = `Task #${taskId} deleted.`;
-      return { llmContent: msg, returnDisplay: msg };
+      return {
+        ...codeModeFields(() => ({ task_id: taskId, task_status: 'deleted' })),
+        llmContent: msg,
+        returnDisplay: msg,
+      };
     }
 
     // Reject self-edges. They pass the existence check below (the
@@ -324,7 +328,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       const missing: string[] = [];
       await Promise.all(
         Array.from(referencedIds).map(async (id) => {
-          const t = await getTask(teamName, id);
+          const t = await getTask(listName, id);
           if (!t) missing.push(id);
         }),
       );
@@ -352,7 +356,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       // write), but it catches the realistic case: one agent wiring up
       // a graph one call at a time.
       const cycle = await findDependencyCycle(
-        teamName,
+        listName,
         taskId,
         this.params.addBlocks ?? [],
         this.params.addBlockedBy ?? [],
@@ -397,6 +401,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
     }
 
     if (
+      scope.kind === 'team' &&
       this.params.status === 'in_progress' &&
       !this.params.owner &&
       !autoOwner
@@ -414,7 +419,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
     // The pre-update snapshot feeds the assignment checks below (#9282):
     // what matters is whether THIS call changed the owner or moved the
     // task into in_progress, not the post-update state alone.
-    const existing = await getTask(teamName, taskId);
+    const existing = await getTask(listName, taskId);
     if (!existing) {
       // Answer existence BEFORE the assignment gates below, so a call on
       // a missing task reports "not found" instead of a wrong reason
@@ -434,7 +439,8 @@ class TaskUpdateInvocation extends BaseToolInvocation<
     // path other than the direct dispatch. Validate before the write —
     // persisting any other assignment would report success for a task
     // that can never arrive.
-    const teamManager = this.config.getTeamManager?.() ?? null;
+    const teamManager =
+      scope.kind === 'team' ? (this.config.getTeamManager?.() ?? null) : null;
     const existingOwner = existing?.owner
       ? sanitizeName(existing.owner)
       : undefined;
@@ -450,6 +456,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       nextBlockedBy.add(blockedBy);
     }
     const shouldDispatchAssignment =
+      scope.kind === 'team' &&
       nextStatus === 'in_progress' &&
       !!nextOwner &&
       nextOwner !== teammateCallerName &&
@@ -489,7 +496,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
               }
             : undefined;
       task = await updateTask(
-        teamName,
+        listName,
         taskId,
         {
           status: this.params.status,
@@ -607,7 +614,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
         if (blockedId === taskId) continue;
         reciprocalUpdates.push(
           updateTask(
-            teamName,
+            listName,
             blockedId,
             { addBlockedBy: [taskId] },
             { callerName: RECIPROCAL_CALLER },
@@ -620,7 +627,7 @@ class TaskUpdateInvocation extends BaseToolInvocation<
         if (blockerId === taskId) continue;
         reciprocalUpdates.push(
           updateTask(
-            teamName,
+            listName,
             blockerId,
             { addBlocks: [taskId] },
             { callerName: RECIPROCAL_CALLER },
@@ -637,7 +644,15 @@ class TaskUpdateInvocation extends BaseToolInvocation<
       `Task #${taskId} updated (status: ${task.status}` +
       (task.owner ? `, owner: ${task.owner}` : '') +
       ').';
-    return { llmContent, returnDisplay: llmContent };
+    return {
+      ...codeModeFields(() => ({
+        task_id: taskId,
+        task_status: task.status,
+        ...(task.owner ? { owner: task.owner } : {}),
+      })),
+      llmContent,
+      returnDisplay: llmContent,
+    };
   }
 }
 
@@ -645,6 +660,8 @@ export class TaskUpdateTool extends BaseDeclarativeTool<
   TaskUpdateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'task_id?: string; task_status?: string; owner?: string; truncated?: boolean';
   static readonly Name = ToolNames.TASK_UPDATE;
 
   constructor(private config: Config) {

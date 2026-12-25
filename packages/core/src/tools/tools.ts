@@ -5,7 +5,12 @@
  */
 
 import type { ToolOutputSize } from './tool-output-size.js';
+import type { ApprovalMode } from '../config/approval-mode.js';
 import type { SubscriptionQuotaDisplay } from '../utils/subscription-quota.js';
+import type {
+  CodeModeData,
+  ProjectShellReceipt,
+} from '../code-mode/tool-call-runtime.js';
 import type { ShellResultDisplay } from '../utils/shell-result.js';
 import type { FunctionDeclaration, Part, PartListUnion } from '@google/genai';
 import { ToolErrorType } from './tool-error.js';
@@ -91,9 +96,15 @@ export interface ToolInvocation<
   canAutoApproveOnAllow?(): boolean;
 
   /**
-   * Constructs the confirmation dialog details for this invocation.
-   * Only called when the final permission decision is `'ask'` and the user
-   * needs to be prompted interactively.
+   * Whether an allow decision must still be reviewed by AUTO mode.
+   * This is independent of host interaction-payload forwarding.
+   */
+  requiresAutoReviewOnAllow?(): boolean;
+
+  /**
+   * Constructs confirmation details and optional automatic-approval hooks.
+   * A host may call this after a real automatic decision even when no human
+   * interaction is required.
    *
    * @param abortSignal Signal to cancel the operation.
    * @returns The confirmation details for the UI to display.
@@ -114,8 +125,17 @@ export interface ToolInvocation<
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<TResult>;
 
-  /** Release prepared resources when the scheduler finalizes the call. */
+  /** Measured duration of work that is not recorded elsewhere. */
+  getAttributedDurationMs?(): number | undefined;
+
+  /**
+   * Release prepared resources when the call settles or drops this
+   * invocation for one built from new input; may be called more than once.
+   */
   release?(): Promise<void>;
+
+  /** Original model input for a wrapped shell result, never execution input. */
+  setOriginalShellCommand?(command: string | null): void;
 }
 
 /**
@@ -148,6 +168,10 @@ export abstract class BaseToolInvocation<
 
   canAutoApproveOnAllow(): boolean {
     return true;
+  }
+
+  requiresAutoReviewOnAllow(): boolean {
+    return false;
   }
 
   /**
@@ -302,6 +326,15 @@ export abstract class DeclarativeTool<
   TResult extends ToolResult,
 > implements ToolBuilder<TParams, TResult>
 {
+  declare readonly codeModeResultSignature?: string;
+  declare readonly codeModeResultKind?:
+    | 'paths'
+    | 'entries'
+    | 'matches'
+    | 'shell';
+  // Show the first line of the description before the model searches for this tool.
+  declare readonly alwaysListsWhenToUse?: boolean;
+
   constructor(
     readonly name: string,
     readonly displayName: string,
@@ -587,6 +620,9 @@ export interface ToolArtifact {
 }
 
 export interface ToolResult {
+  codeModeData?: CodeModeData;
+  /** In-process projection used only after a nested shell call settles. */
+  projectCodeModeShell?: ProjectShellReceipt;
   /** Numeric size before a producer reduces its semantic result. */
   rawOutputSize?: ToolOutputSize | null;
   /**
@@ -613,6 +649,9 @@ export interface ToolResult {
    */
   persistedOutputFiles?: string[];
 
+  /** Reusable producer artifact to reference only if finalization cannot write. */
+  fallbackPersistedOutputFiles?: string[];
+
   /** Producer-owned reason and recovery handle, preserved as one unit. */
   recoveryText?: string;
 
@@ -635,6 +674,13 @@ export interface ToolResult {
    * tell the model the call was interrupted rather than completed.
    */
   interruptedBeforeCompletion?: boolean;
+
+  /**
+   * Set when the result names work that keeps running after the call, such
+   * as a shell moved to the background for a user message. A call cancelled
+   * after this result keeps it, so the model still learns the task.
+   */
+  keptWhenCancelled?: boolean;
 
   /**
    * Markdown string for user display.
@@ -666,6 +712,9 @@ export interface ToolResult {
    */
   artifacts?: ToolArtifact[];
 
+  /** The tool returned a failure result. Its body is in llmContent. */
+  isError?: boolean;
+
   /**
    * If this property is present, the tool call is considered a failure.
    */
@@ -681,11 +730,20 @@ export interface ToolResult {
    */
   modelOverride?: string;
 
+  /** A Skill load had no tool grants or hooks, or approved the recorded settings. */
+  skillRestoreEffects?: false | string;
+
   /**
    * End the current Goal turn after recording this successful result. Only
    * honored when the tool batch carries a Goal context; ignored otherwise.
    */
   terminateTurn?: boolean;
+
+  /**
+   * A tool hook of a call this tool ran (a Code Mode `exec` call) returned
+   * `continue: false`: the turn ends after this batch, with this reason.
+   */
+  hookStopReason?: string;
 }
 
 /**
@@ -1025,6 +1083,7 @@ export interface TeamResultDisplay {
   teamName: string;
   action: 'created' | 'deleted';
   memberCount?: number;
+  createdAt?: number;
 }
 
 export interface TaskListResultDisplay {
@@ -1167,6 +1226,8 @@ export interface ToolEditConfirmationDetails {
 }
 
 export interface ToolConfirmationPayload {
+  /** Result of an operation committed by the trusted confirmation host. */
+  hostResult?: unknown;
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
   // used to override `modifiedProposedContent` for modifiable tools in the
@@ -1174,6 +1235,9 @@ export interface ToolConfirmationPayload {
   newContent?: string;
   // used to provide custom cancellation message when outcome is Cancel
   cancelMessage?: string;
+  // Set on a Cancel the user did not choose: the request expired, the system
+  // withdrew it, or it failed. Recorded as that approval decision.
+  cancelReason?: 'expired' | 'aborted' | 'error';
   // Permission rules to persist when user selects ProceedAlwaysProject/User.
   // Populated by the tool's getConfirmationDetails() and read by
   // coreToolScheduler.handleConfirmationResponse() for persistence.
@@ -1202,6 +1266,8 @@ export interface ToolExecuteConfirmationDetails {
   hideAlwaysAllow?: boolean;
   command: string;
   rootCommand: string;
+  /** Plain-text approval details for clients that render tool call content. */
+  approvalText?: string;
   /** Permission rules extracted by extractCommandRules(), used for display and persistence. */
   permissionRules?: string[];
   /**
@@ -1255,6 +1321,7 @@ export interface AutoModeFallbackConfirmation {
     | 'consecutive_unavailable'
     | 'total_denial'
     | 'external_write'
+    | 'external_read'
     | 'external_directory'
     // A human-only safety floor, currently the `git commit --amend` guard.
     | 'safety_check';
@@ -1271,6 +1338,11 @@ export type ToolCallConfirmationDetails = (
 ) & {
   /** Explains why an AUTO-mode call was routed to manual confirmation. */
   autoModeFallback?: AutoModeFallbackConfirmation;
+  /**
+   * Called instead of onConfirm for an automatic permission grant. This lets
+   * tools distinguish it from an explicit human approval at execution time.
+   */
+  onAutoConfirm?: (approvalMode: ApprovalMode) => Promise<void>;
 };
 
 export interface ToolPlanConfirmationDetails {
@@ -1296,6 +1368,7 @@ export interface ToolAskUserQuestionConfirmationDetails {
     options: Array<{
       label: string;
       description: string;
+      recommended?: boolean;
     }>;
     multiSelect?: boolean;
   }>;

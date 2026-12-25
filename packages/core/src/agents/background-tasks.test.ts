@@ -511,6 +511,22 @@ describe('BackgroundTaskRegistry', () => {
       expect(onStatusChange).toHaveBeenCalledTimes(3);
     });
 
+    it.each(['cron', 'user'])(
+      'attributes a resident restart to the calling chain %s',
+      (chain) => {
+        todoWorkChainContext.run('cron', () => reg('resident-1'));
+        registry.complete('resident-1', 'first result');
+        const notify = vi.fn();
+        registry.setNotificationCallback(notify);
+        todoWorkChainContext.run(chain, () =>
+          registry.restartCompletedAgent('resident-1', new AbortController()),
+        );
+        registry.complete('resident-1', 'second result');
+        expect(notify).toHaveBeenCalledOnce();
+        expect(notify.mock.calls[0]![2].todoWorkChainId).toBe(chain);
+      },
+    );
+
     it('leaves a completed entry unchanged when restart capacity is full', () => {
       capped(1);
       reg('resident-1');
@@ -1508,6 +1524,30 @@ describe('BackgroundTaskRegistry', () => {
     expect(registry.get('a')!.recentActivities ?? []).toHaveLength(0);
   });
 
+  it('clears only the settled timeout notice and drops pending notices at completion', () => {
+    add('a', 'agent a');
+    const normal = { name: 'Read', description: 'file', at: 1 };
+    const pending = {
+      name: 'Write',
+      description: 'Waiting for the timed-out tool to stop',
+      at: 2,
+      pendingToolCallId: 'call-1',
+    };
+    const other = { ...pending, pendingToolCallId: 'call-2' };
+    registry.appendActivity('a', normal);
+    registry.appendActivity('a', pending);
+    registry.appendActivity('a', other);
+
+    const activityCb = vi.fn();
+    registry.setActivityChangeCallback(activityCb);
+    registry.clearPendingToolActivity('a', 'call-1');
+    expect(registry.get('a')?.recentActivities).toEqual([normal, other]);
+    expect(activityCb).toHaveBeenCalledOnce();
+
+    registry.complete('a', 'done');
+    expect(registry.get('a')?.recentActivities).toEqual([normal]);
+  });
+
   it('appendActivity fires activityChange, not statusChange', () => {
     const statusCb = vi.fn();
     const activityCb = vi.fn();
@@ -2180,6 +2220,20 @@ describe('BackgroundTaskRegistry', () => {
       // A result for a call that never asked changes nothing.
       emitResult(emitter, 'c9');
       expect(onChange).toHaveBeenCalledTimes(3);
+    });
+
+    it('hands each waiting call to the host callback once', () => {
+      const onApproval = vi.fn();
+      registry.setInlineApprovalCallback(onApproval);
+      const { emitter } = track('fg-inline-host');
+      const first = makeWaitingEvent('fg', 'c1');
+      const second = makeWaitingEvent('fg', 'c2');
+
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, second);
+
+      expect(onApproval.mock.calls).toEqual([[first], [second]]);
     });
 
     it('drops an answered prompt before its result arrives', () => {

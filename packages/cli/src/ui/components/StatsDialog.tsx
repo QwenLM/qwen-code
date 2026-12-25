@@ -5,19 +5,26 @@
  */
 
 import type React from 'react';
+import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import { Box, Text } from 'ink';
 import { useState, useEffect, useCallback } from 'react';
 import { theme } from '../semantic-colors.js';
 import { useKeypress } from '../hooks/useKeypress.js';
+import { useSubscriptionUsage } from '../hooks/use-subscription-usage.js';
 import { loadStatsData, type StatsData } from '../utils/statsDataService.js';
-import { metricsToUsageRecord } from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import {
+  hasRunActivity,
+  metricsToRunUsageRecord,
+} from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core/services/usageHistoryService.js';
 import { useSessionStats } from '../contexts/SessionContext.js';
+import { formatContextStats } from '../utils/computeStats.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { t } from '../../i18n/index.js';
 import {
   type StatsTab,
-  TAB_DEFS,
+  statsTabs,
   RANGE_CYCLE,
   getRangeLabel,
 } from './stats-helpers.js';
@@ -44,12 +51,13 @@ const MAX_EMBEDDED_TOOL_ROWS = 5;
 // can't overestimate its available space and overflow the host view.
 const CODE_IMPACT_ROWS = 1;
 
-const StatsTabs: React.FC<{ activeTab: StatsTab; hint?: string }> = ({
-  activeTab,
-  hint,
-}) => (
+const StatsTabs: React.FC<{
+  tabs: ReturnType<typeof statsTabs>;
+  activeTab: StatsTab;
+  hint?: string;
+}> = ({ tabs, activeTab, hint }) => (
   <Box flexDirection="row">
-    {TAB_DEFS.map(({ tab, label }) => {
+    {tabs.map(({ tab, label }) => {
       const active = tab === activeTab;
       return (
         <Box key={tab} marginLeft={tab === 'session' ? 0 : 1}>
@@ -89,21 +97,19 @@ const RangeIndicator: React.FC<{ range: TimeRange }> = ({ range }) => (
   </Box>
 );
 
-function buildCurrentSessionRecord(
+export function buildCurrentSessionRecord(
   sessionId: string,
   startTime: Date,
   project: string,
   metrics: import('@qwen-code/qwen-code-core').SessionMetrics,
 ) {
-  const hasActivity = Object.values(metrics.models).some(
-    (m) => m.api.totalRequests > 0,
-  );
-  if (!hasActivity) return undefined;
-  return metricsToUsageRecord(
+  if (!hasRunActivity(metrics)) return undefined;
+  const startMs = startTime.getTime();
+  return metricsToRunUsageRecord(
     sessionId,
     project,
-    startTime.getTime(),
-    Date.now(),
+    startMs,
+    Math.max(startMs, Date.now()),
     metrics,
   );
 }
@@ -128,9 +134,12 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   onClose,
   width,
   isFocused = true,
-  availableHeight,
+  availableHeight: requestedHeight,
 }) => {
-  const [activeTab, setActiveTab] = useState<StatsTab>('session');
+  const bounds = useDialogSize();
+  const availableHeight =
+    requestedHeight ?? (bounds.isDialog ? bounds.rows : undefined);
+  const [selectedTab, setActiveTab] = useState<StatsTab>('session');
   const [rangeIndex, setRangeIndex] = useState(0);
   const [chartMonthOffset, setChartMonthOffset] = useState(0);
   const [data, setData] = useState<StatsData | null>(null);
@@ -138,21 +147,32 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
   const [error, setError] = useState(false);
   const { stats } = useSessionStats();
   const config = useConfig();
+  const usage = useSubscriptionUsage(
+    config.getAuthType?.(),
+    selectedTab === 'usage',
+  );
+  const tabs = statsTabs(!!usage);
+  const activeTab = selectedTab === 'usage' && !usage ? 'session' : selectedTab;
+  const hasRange = activeTab === 'activity' || activeTab === 'efficiency';
 
   const range = RANGE_CYCLE[rangeIndex]!;
-  const safeWidth = Math.max(72, width ?? 100);
+  const safeWidth = bounds.isDialog
+    ? Math.max(6, Math.min(bounds.columns, width ?? bounds.columns))
+    : Math.max(72, width ?? 100);
   const bodyWidth = safeWidth - 6;
 
   useEffect(() => {
     let stale = false;
     setLoading(true);
+    const usageProjectRoot =
+      config.storage?.getProjectRoot?.() ?? config.getProjectRoot();
     const liveRecord = buildCurrentSessionRecord(
       stats.sessionId,
-      stats.sessionStartTime,
-      config.getProjectRoot(),
-      stats.metrics,
+      uiTelemetryService.getRunStartTime(),
+      usageProjectRoot,
+      uiTelemetryService.getLiveMetrics(),
     );
-    loadStatsData(range, liveRecord)
+    loadStatsData(range, liveRecord, stats.sessionId, usageProjectRoot)
       .then((d) => {
         if (!stale) {
           setData(d);
@@ -174,11 +194,11 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
 
   const handleTabChange = useCallback(
     (direction: 1 | -1) => {
-      const idx = TAB_DEFS.findIndex((td) => td.tab === activeTab);
-      const next = (idx + direction + TAB_DEFS.length) % TAB_DEFS.length;
-      setActiveTab(TAB_DEFS[next]!.tab);
+      const idx = tabs.findIndex((td) => td.tab === activeTab);
+      const next = (idx + direction + tabs.length) % tabs.length;
+      setActiveTab(tabs[next]!.tab);
     },
-    [activeTab],
+    [activeTab, tabs],
   );
 
   useKeypress(
@@ -191,7 +211,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
         handleTabChange(key.shift ? -1 : 1);
         return;
       }
-      if (key.name === 'r') {
+      if (key.name === 'r' && activeTab !== 'usage') {
         setRangeIndex((i) => (i + 1) % RANGE_CYCLE.length);
         return;
       }
@@ -222,7 +242,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
 
   const hintText = !isFocused
     ? ''
-    : activeTab === 'session'
+    : !hasRange
       ? 'tab \xB7 esc'
       : activeTab === 'activity' && range === 'all'
         ? 'tab \xB7 r dates \xB7 \u2190\u2192 month \xB7 esc'
@@ -242,6 +262,7 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
           width={safeWidth - 2}
         >
           <StatsTabs
+            tabs={tabs}
             activeTab={activeTab}
             hint={
               availableHeight != null && isFocused
@@ -250,12 +271,35 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
             }
           />
 
+          {activeTab === 'session' && (
+            <Text color={theme.text.secondary}>
+              {formatContextStats(config)}
+            </Text>
+          )}
           <Box marginTop={1}>
             {activeTab === 'session' && <SessionTab />}
-            {activeTab !== 'session' && loading && (
+            {activeTab === 'usage' && (
+              <Box flexDirection="column" width={bodyWidth} paddingLeft={1}>
+                {usage?.map(([label, value], index) => (
+                  <Box key={label} marginTop={index === 2 ? 1 : 0}>
+                    <Box
+                      width={Math.min(28, Math.floor(bodyWidth / 2))}
+                      flexShrink={0}
+                      paddingRight={1}
+                    >
+                      <Text color={theme.text.secondary}>
+                        {value ? `${label}:` : label}
+                      </Text>
+                    </Box>
+                    <Text color={theme.text.primary}>{value}</Text>
+                  </Box>
+                ))}
+              </Box>
+            )}
+            {hasRange && loading && (
               <Text color={theme.text.secondary}>{t('Loading stats...')}</Text>
             )}
-            {activeTab !== 'session' && !loading && error && (
+            {hasRange && !loading && error && (
               <Text color={theme.status.error}>
                 {t('Failed to load stats. Press r to retry.')}
               </Text>
@@ -306,9 +350,9 @@ export const StatsDialog: React.FC<StatsDialogProps> = ({
             )}
           </Box>
 
-          {activeTab !== 'session' && <RangeIndicator range={range} />}
+          {hasRange && <RangeIndicator range={range} />}
 
-          <Box marginTop={1}>
+          <Box marginTop={1} paddingLeft={activeTab === 'usage' ? 1 : 0}>
             <Text italic color={theme.text.secondary}>
               {hintText}
             </Text>

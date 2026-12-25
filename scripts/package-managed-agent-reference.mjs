@@ -26,6 +26,7 @@ import {
 } from './contract-version-utils.js';
 import {
   LOCATIONS,
+  compareMigrationVersions,
   migrationFiles,
   migrationVersion,
 } from './flyway-migration-utils.js';
@@ -62,6 +63,11 @@ export const ADMIN_COMMANDS = Object.freeze([
     'Retire, prepare, promote, abort or inspect a Workspace migration.',
   ],
   [
+    'workspace-identity-reattest',
+    `${PERSISTENCE}.WorkspaceIdentityReattestationMain`,
+    'Plan, fence, retire or complete an offline macOS storage identity upgrade.',
+  ],
+  [
     'maintenance-recovery',
     `${PERSISTENCE}.WorkspaceMaintenanceRecoveryMain`,
     'Inspect or reconcile a Workspace held by maintenance.',
@@ -70,41 +76,6 @@ export const ADMIN_COMMANDS = Object.freeze([
     'operator-recovery',
     `${WORKSPACE_RUNTIME}.WorkspaceRecoveryCommand`,
     'Prepare, complete or inspect a Hosted Shell lease recovery.',
-  ],
-  [
-    'csi-registration',
-    `${PERSISTENCE}.WorkspaceCsiRegistrationMain`,
-    'Register or inspect a reviewed CSI Workspace registration.',
-  ],
-  [
-    'csi-protection',
-    `${WORKSPACE_RUNTIME}.WorkspaceCsiProtectionMain`,
-    'Render the protection policy for a CSI registration.',
-  ],
-  [
-    'csi-session',
-    `${PERSISTENCE}.WorkspaceCsiSessionMain`,
-    'Create a reviewed CSI Session offline.',
-  ],
-  [
-    'csi-runtime',
-    `${PERSISTENCE}.WorkspaceCsiRuntimeMain`,
-    'Serve, prompt or retire one reviewed CSI Session Runtime.',
-  ],
-  [
-    'csi-retirement',
-    `${PERSISTENCE}.WorkspaceCsiRetirementMain`,
-    'Inspect or begin a CSI Workspace retirement.',
-  ],
-  [
-    'csi-worker-ack',
-    `${PERSISTENCE}.WorkspaceCsiWorkerAckMain`,
-    'Acknowledge or inspect a CSI worker publication.',
-  ],
-  [
-    'resident-retirement',
-    `${PERSISTENCE}.ResidentWorkspaceRetirementMain`,
-    'Inspect, begin or delete the pod of a resident Workspace retirement.',
   ],
   [
     'resolved-configuration',
@@ -166,16 +137,6 @@ async function pomVersion(file, artifactId) {
     ),
     `${artifactId} version`,
   );
-}
-
-function compareMigrationVersions(left, right) {
-  const a = left.split('.').map(Number);
-  const b = right.split('.').map(Number);
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
 }
 
 function migrationRange(root) {
@@ -444,11 +405,11 @@ export async function createReferenceDistribution({
     throw new Error(`${CONTRACT_DOCUMENT} ${publicApi.error}.`);
   }
   const capabilities = await readFile(
-    path.join(root, 'packages/cli/src/serve/capabilities.ts'),
+    path.join(root, 'packages/sdk-typescript/src/daemon/capabilities.ts'),
     'utf8',
   );
   const brokerClient = await readFile(
-    path.join(root, 'packages/cli/src/serve/managed-runtime-broker-client.ts'),
+    path.join(root, 'packages/serve/src/managed-runtime-broker-client.ts'),
     'utf8',
   );
   const applicationConfiguration = await readFile(
@@ -459,7 +420,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const hostedHarnessContract = await readFile(
-    path.join(root, 'packages/cli/src/serve/hosted-harness-contract.ts'),
+    path.join(root, 'packages/serve/src/hosted-harness-contract.ts'),
     'utf8',
   );
   const serverPomText = await readFile(serverPom, 'utf8');
@@ -474,12 +435,19 @@ export async function createReferenceDistribution({
   }
   const lifecycleV2ProfilesDefault = uniqueMatch(
     withoutComments(hostedHarnessContract),
-    /^[ \t]*process\.env\[HOSTED_LIFECYCLE_V2_PROFILES_ENV\][ \t]*\?\?[ \t]*'([^'\r\n]*)'[ \t]*$/gm,
+    // The default may wrap across lines (Prettier splits a long `??`), so allow
+    // an optional newline between the operator and the literal.
+    /^[ \t]*process\.env\[HOSTED_LIFECYCLE_V2_PROFILES_ENV\][ \t]*\?\?[ \t]*\r?\n?[ \t]*'([^'\r\n]*)'[ \t]*$/gm,
     'Hosted lifecycle v2 profile default',
   );
-  if (lifecycleV2ProfilesDefault !== 'hosted-workspace-shell/1') {
+  // External files stay on v1. Confined Shell advertises lifecycle v2 so saved
+  // confined Sessions can be recovered even when new admission is disabled.
+  if (
+    lifecycleV2ProfilesDefault !==
+    'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'
+  ) {
     throw new Error(
-      'Hosted lifecycle v2 profiles must default to canonical Shell only.',
+      'Hosted lifecycle v2 profiles must default to canonical files, Shell, and confined Shell.',
     );
   }
 
@@ -506,6 +474,8 @@ export async function createReferenceDistribution({
   const systemdFiles = [
     'qwen-hosted-harness.service',
     'qwen-managed-agent-server.service',
+    'qwen-managed-upgrade.socket',
+    'qwen-managed-upgrade.service',
     'harness.env.example',
     'server.env.example',
     'README.md',
@@ -524,6 +494,8 @@ export async function createReferenceDistribution({
     'qwen-managed-agent-bootstrap.mjs',
     'qwen-managed-agent-upgrade',
     'qwen-managed-agent-upgrade.mjs',
+    'managed-web-upgrade.mjs',
+    'managed-upgrade-runner.mjs',
   ]) {
     await copy(
       root,
@@ -649,6 +621,8 @@ export async function createReferenceDistribution({
     `${rootName}/bin/qwen-managed-agent-bootstrap.mjs`,
     `${rootName}/bin/qwen-managed-agent-upgrade`,
     `${rootName}/bin/qwen-managed-agent-upgrade.mjs`,
+    `${rootName}/bin/managed-web-upgrade.mjs`,
+    `${rootName}/bin/managed-upgrade-runner.mjs`,
     `${rootName}/config/application.example.yml`,
     ...systemdFiles.map((file) => `${rootName}/systemd/${file}`),
   ]) {

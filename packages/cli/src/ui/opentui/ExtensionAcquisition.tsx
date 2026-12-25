@@ -278,6 +278,7 @@ function PermissionText({
         <markdown
           content={sanitizeTerminalText(text)}
           syntaxStyle={SYNTAX}
+          fg={C.markdownFg}
           streaming={false}
         />
       ) : (
@@ -367,10 +368,19 @@ export function ExtensionSettingInput({
           )
         }
       />
-      <box flexDirection="row">
+      <box
+        id={
+          permission.setting.sensitive
+            ? 'screen-reader-protected-input'
+            : 'screen-reader-input-line'
+        }
+        flexDirection="row"
+      >
         <text fg={C.accent}>{'> '}</text>
         {before ? <text fg={C.text}>{before}</text> : null}
-        <text bg={C.accent}>{sanitizeTerminalText(spans.at) || ' '}</text>
+        <text fg={C.hover} bg={C.accent}>
+          {sanitizeTerminalText(spans.at) || ' '}
+        </text>
         {after ? <text fg={C.text}>{after}</text> : null}
       </box>
       <FooterHint text={t('Press Enter to submit, Escape to cancel')} />

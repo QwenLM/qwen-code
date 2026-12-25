@@ -22,13 +22,10 @@ import {
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { OutputStyleDefinition } from '@qwen-code/qwen-code-core/core/output-styles.js';
-import {
-  applyReasoningEffort,
-  REASONING_EFFORT_TIERS,
-} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import { applyModelReasoningEffort } from '../../config/model-preferences.js';
 import {
   getScopeItems,
   getScopeMessageForSetting,
@@ -37,8 +34,11 @@ import {
   applyOutputStyleSelection,
   loadSessionOutputStyles,
 } from '../commands/output-style-utils.js';
-import { formatEffortChangeMessage } from '../commands/effort-utils.js';
-import { EFFORT_DESCRIPTIONS } from '../components/EffortDialog.js';
+import {
+  formatEffortChangeMessage,
+  getEffortDisplay,
+} from '../commands/effort-utils.js';
+import { buildEffortPicker } from '../components/EffortDialog.js';
 import {
   formatApprovalModeDescription,
   formatApprovalModeName,
@@ -66,7 +66,10 @@ import {
   type DialogListItem,
 } from './dialogs-core.js';
 import { C } from './theme.js';
-import { getReasoningEffortsForConfig } from '../../acp-integration/model-configuration.js';
+import {
+  getConfiguredModelReasoning,
+  getThinkingStrengthForConfig,
+} from '../../acp-integration/model-configuration.js';
 
 interface LabeledItem<T> extends DialogListItem<T> {
   label: string;
@@ -609,18 +612,13 @@ export function OpenTuiEffortDialog(props: {
   availableTerminalHeight?: number;
 }) {
   const { config, settings, onClose, notify } = props;
-  const tiers = config
-    ? [...getReasoningEffortsForConfig(config)]
-    : (REASONING_EFFORT_TIERS as ReasoningEffort[]);
-  // Pre-select the live tier only when this model exposes it; an unset or
-  // out-of-range effort starts at the top (ink EffortDialog parity).
-  const currentEffort = config?.getReasoningEffort?.();
-  const configuredIndex = currentEffort ? tiers.indexOf(currentEffort) : -1;
-  const items: Array<LabeledItem<ReasoningEffort>> = tiers.map((tier) => ({
-    key: tier,
-    value: tier,
-    label: `${tier} — ${t(EFFORT_DESCRIPTIONS[tier])}`,
-  }));
+  const display = config && getEffortDisplay(config);
+  const { items, initialIndex, noteText } = buildEffortPicker(
+    display?.currentEffort,
+    config ? getConfiguredModelReasoning(config) : undefined,
+    config ? getThinkingStrengthForConfig(config) : undefined,
+    display?.effortNote,
+  );
   // The frame (4) and the margin rows under the title, the note and the
   // footer hint are the rows no run can wrap into; the title — measured
   // through the two-run dialogTitleRows measurement, since the subtitle
@@ -632,26 +630,19 @@ export function OpenTuiEffortDialog(props: {
   const effortContentWidth = dialogContentWidth(width);
   const effortTitleRows = dialogTitleRows(
     t('Reasoning Effort'),
-    t('(applied across all providers; clamped per model)'),
+    t('(for the current model, within provider limits)'),
     effortContentWidth,
   );
-  const noteText = currentEffort
-    ? t(
-        '{{effort}} is not available for this model — using the model/provider default.',
-        { effort: currentEffort },
-      )
-    : t('No effort configured — using the model/provider default.');
-  const showEffortNote = configuredIndex === -1;
-  const effortFooterText = t('(Use Enter to select, Esc to cancel)');
+  const effortFooterText = items.length
+    ? t('(Use Enter to select, Esc to cancel)')
+    : t('Esc to cancel');
   const tierWindow = regionListWindow(
     regionHeight,
     {
-      fixed: 4 + 1 + (showEffortNote ? 1 : 0) + 1,
+      fixed: 4 + 1 + (noteText ? 1 : 0) + 1,
       measuredRows: effortTitleRows,
       runs: [
-        ...(showEffortNote
-          ? [{ text: noteText, width: effortContentWidth }]
-          : []),
+        ...(noteText ? [{ text: noteText, width: effortContentWidth }] : []),
         { text: effortFooterText, width: effortContentWidth },
       ],
     },
@@ -660,26 +651,16 @@ export function OpenTuiEffortDialog(props: {
   );
   const list = useDialogSelect<LabeledItem<ReasoningEffort>>({
     items,
-    initialIndex: Math.max(0, configuredIndex),
+    initialIndex,
     maxItemsToShow: tierWindow.maxItemsToShow,
     onSelect: (effort) => {
       try {
-        // Apply at runtime (next turn) and persist for future sessions;
-        // provider adapters clamp the tier per model (ink useEffortCommand
-        // parity — the request pipeline reads the live config per request).
-        if (config) {
-          applyReasoningEffort(config, effort);
-        }
-        settings.setValue(
-          getPersistScopeForModelSelection(settings),
-          'model.reasoningEffort',
-          effort,
-        );
+        applyModelReasoningEffort(config, settings, effort);
         // Read back after the apply: the message names what the provider
         // actually clamped the tier to, not what the row asked for.
         if (config) notify?.(formatEffortChangeMessage(config, effort));
-      } catch {
-        /* ignore */
+      } catch (error) {
+        notify?.(getErrorMessage(error), 'error');
       }
       onClose();
     },
@@ -690,20 +671,22 @@ export function OpenTuiEffortDialog(props: {
     <DialogFrame>
       <DialogTitle
         title={t('Reasoning Effort')}
-        subtitle={t('(applied across all providers; clamped per model)')}
+        subtitle={t('(for the current model, within provider limits)')}
       />
-      <LabeledRows
-        list={list}
-        focused
-        maxItemsToShow={tierWindow.maxItemsToShow}
-        showScrollArrows={tierWindow.showScrollArrows}
-      />
-      {configuredIndex === -1 ? (
+      {items.length > 0 && (
+        <LabeledRows
+          list={list}
+          focused
+          maxItemsToShow={tierWindow.maxItemsToShow}
+          showScrollArrows={tierWindow.showScrollArrows}
+        />
+      )}
+      {noteText ? (
         <box marginTop={1}>
           <text fg={C.dim}>{noteText}</text>
         </box>
       ) : null}
-      <FooterHint text={t('(Use Enter to select, Esc to cancel)')} />
+      <FooterHint text={effortFooterText} />
     </DialogFrame>
   );
 }

@@ -7,25 +7,27 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
+import type { ProviderSetupInputs } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
-  AuthType,
   deepseekProvider,
   openRouterProvider,
   tokenPlanProvider,
   customProvider,
   minimaxProvider,
-  generateCustomEnvKey as generateCustomApiKeyEnvKey,
+} from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { generateCustomEnvKey as generateCustomApiKeyEnvKey } from '@qwen-code/qwen-code-core/providers/presets/custom-provider.js';
+import {
   getDefaultModelIds,
   resolveBaseUrl,
-  type ProviderSetupInputs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import {
   useAuthCommand,
   normalizeCustomModelIds,
   maskApiKey,
 } from './useAuth.js';
 import { AuthState } from '../types.js';
-import { setNestedPropertySafe } from '../../config/settingsUtils.js';
+import { setNestedPropertySafe } from '@qwen-code/settings/config/settingsUtils.js';
 
 const activate = vi.hoisted(() => vi.fn());
 vi.mock('./activate-subscription.js', () => ({
@@ -39,18 +41,23 @@ vi.mock('../hooks/useQwenAuth.js', () => ({
   })),
 }));
 
-vi.mock('../../config/settingsUtils.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../config/settingsUtils.js')>();
-  return {
-    ...actual,
-    backupSettingsFile: vi.fn(),
-    restoreSettingsFromBackup: vi.fn(),
-    cleanupSettingsBackup: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/settings/config/settingsUtils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/settings/config/settingsUtils.js')
+      >();
+    return {
+      ...actual,
+      backupSettingsFile: vi.fn(),
+      restoreSettingsFromBackup: vi.fn(),
+      cleanupSettingsBackup: vi.fn(),
+    };
+  },
+);
 
-vi.mock('../../config/modelProvidersScope.js', () => ({
+vi.mock('@qwen-code/settings/config/modelProvidersScope.js', () => ({
   getPersistScopeForModelSelection: vi.fn(() => 'user'),
 }));
 

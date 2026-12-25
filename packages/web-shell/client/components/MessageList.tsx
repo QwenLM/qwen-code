@@ -1,5 +1,14 @@
 import { getSourcesByTurn } from './sources/sourceEntries';
 import {
+  captureHistoryPosition,
+  type HistoryPosition,
+  HistoryScrollSnapshot,
+  historyRange,
+  restoreHistoryPosition,
+  waitForHistoryRow,
+} from './HistoryScrollSnapshot';
+import { splitTurnIds, useHistoricalTurns } from './useHistoricalTurns';
+import {
   forwardRef,
   memo,
   useContext,
@@ -10,7 +19,6 @@ import {
   useCallback,
   useMemo,
   useState,
-  useTransition,
   type CSSProperties,
   type ReactNode,
   type FocusEvent as ReactFocusEvent,
@@ -18,13 +26,16 @@ import {
   type MutableRefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  measureElement as measureVirtualElement,
+  useVirtualizer,
+} from '@tanstack/react-virtual';
 import type {
+  DaemonBackgroundTurn,
   DaemonContextMemoryDetail,
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
 import type {
-  ToolGroupMessage as DaemonToolGroupMessage,
   ThinkingMessage as DaemonThinkingMessage,
   Message,
   ACPToolCall,
@@ -33,7 +44,6 @@ import type {
 import type { PermissionRequest } from '../adapters/types';
 import {
   groupParallelAgents as groupParallelAgentsBase,
-  isAgentOnlyToolGroup,
   type ParallelAgentDisplayItem,
 } from '../adapters/parallelAgentGrouping';
 import {
@@ -52,28 +62,59 @@ import {
   type WebShellSource,
 } from '../customization';
 import { useI18n } from '../i18n';
-import { formatContextTokens } from '../utils/formatTokenCount';
-import { formatTurnDuration } from '../utils/turnDuration';
+import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
+import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
 import { useAssistantFeedback } from '../hooks/useAssistantFeedback';
+import { resolveScrollBehavior } from '../hooks/usePrefersReducedMotion';
 import {
   feedbackUserMessageOf,
   notifyAssistantFeedback,
   shouldOfferAssistantFeedback,
 } from '../utils/assistantFeedback';
+import {
+  hasAssistantChartBlock,
+  resolveAssistantChartRegistry,
+  type ChartLanguageRegistry,
+} from './messages/MarkdownChartRenderer';
 import { MessageItem } from './MessageItem';
+import { useReadAloudTranscriptTeardown } from '../read-aloud/read-aloud-controller';
+import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
+import {
+  restoreTurnFolds,
+  useSessionReading,
+  type SessionReading,
+} from './session-reading';
+import { useTranscriptRowMeasurements } from './useTranscriptRowMeasurements';
+import { useTranscriptBottomScrollSettle } from './message-list-restore-scroll';
 import { Checkbox } from './ui/checkbox';
+import { streamingTailUpdatePosition } from './streaming-tail';
 import type { MessageDeletionControls } from '../hooks/useMessageDeletion';
 import { summaryRunFirstMemberId, summaryRunId } from './summaryRunId';
+import {
+  mergeCompactToolGroups,
+  splitStandaloneToolGroups,
+} from './messages/compactToolGroups';
+import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
+import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
+import type { HookStatisticsTurn } from './messages/hook-statistics-context';
+import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
 import { MessageTimestamp } from './MessageTimestamp';
+import * as watchFixUi from './WatchFixCheckCollapseRow';
+import { useChatNoiseModeFilter } from '../chat-noise-mode/use-chat-noise-mode-filter';
 import {
   TurnOutputs,
   type TurnOutputFileChange,
   type TurnOutputOpenRequest,
   type TurnOutputScheduledTask,
 } from './artifacts/TurnOutputs';
+import type { WebShellSessionArtifact } from './artifacts/session-artifact-contract';
+import {
+  attachTurnOutputs,
+  isTurnStartMessage,
+} from './artifacts/attach-turn-outputs';
 import { ParallelAgentsGroup } from './messages/tools/ParallelAgentsGroup';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
@@ -85,18 +126,45 @@ import {
 } from './messages/toolFormatting';
 import { McpAppSessionContext } from '../mcpAppHostContext';
 import { getMcpAppDisplay } from './messages/McpApp';
+import {
+  collectCardRevisions,
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevision,
+  type GeneratedUiRevisions,
+} from '../generated-ui/revisions';
+import {
+  createToolRevealStore,
+  ToolRevealFollowPauseProvider,
+  ToolRevealProvider,
+  useToolRevealStore,
+} from '../toolRevealContext';
+import {
+  deriveDesktopTurnSummary,
+  getTurnLayout,
+  isFocusVisibleElement,
+  TurnCollapseLabel,
+  TurnTooltipProvider,
+} from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import {
   SESSION_TIMELINE_MIN_VISIBLE_ENTRIES,
+  WEB_SHELL_HISTORICAL_MAX_PAGES,
   WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS,
 } from '../constants/sessions';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+import type { UserShellMessageActions } from './messages/UserShellMessage';
+import type {
+  ConversationSearchHit,
+  ConversationSearchMatch,
+} from '../daemon/session/turn-navigation-store';
+
+export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
-const TURN_LAYOUT_ANIMATION_MS = 180;
 const AGENT_SUMMARY_COLLAPSE_DELAY_MS = 400;
 // A reconciled-terminal sibling whose completion notification is delayed (not
 // lost) lands within moments; bound the unmatched-completion hold so a truly
@@ -106,7 +174,14 @@ const UNMATCHED_AGENT_COMPLETION_GRACE_MS = 5_000;
 export interface MessageListProps {
   deletion?: MessageDeletionControls;
   messages: Message[];
+  trajectorySessionId?: string;
+  trajectoryOpenFromChat?: (target: ChatTarget) => void;
   frozenViewport?: boolean;
+  historicalAnchor?: MutableRefObject<
+    { position?: HistoryPosition } | undefined
+  >;
+  hookStatisticsSessionId?: string;
+  activeHookPromptBlockId?: string;
   terminalBackgroundShellTaskIds?: ReadonlySet<string>;
   pendingApproval: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
@@ -120,6 +195,7 @@ export interface MessageListProps {
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   onInsightReportOpen?: (path: string) => void;
+  userShellActions?: UserShellMessageActions;
   /** Open the in-place editor; return true when a host owns the lifecycle. */
   onEditUserMessage?: (
     targetTurnIndex: number,
@@ -133,6 +209,7 @@ export interface MessageListProps {
   loadingTranscript?: boolean;
   catchingUp?: boolean;
   hasOlderHistory?: boolean;
+  historyBoundary?: string;
   loadingOlderHistory?: boolean;
   historyCapacityReached?: boolean;
   historyPaginationError?: boolean;
@@ -143,6 +220,7 @@ export interface MessageListProps {
    * overrides, pagination keep-open, pending page snapshots and scroll anchor.
    */
   sessionKey?: string;
+  sessionReading?: SessionReading;
   transcriptBlockCount?: number;
   transcriptActivity?: {
     getSnapshot(): {
@@ -167,6 +245,8 @@ export interface MessageListProps {
   workspaceCwd?: string;
   tailContent?: ReactNode;
   tailKey?: string;
+  /** Position a selection within the tail once its virtual row is mounted. */
+  onLocateTail?: (viewport: HTMLElement) => void;
   virtualScrollThreshold?: number;
   activeTurnStartedAt?: number;
   /**
@@ -182,6 +262,7 @@ export interface MessageListProps {
    */
   bottomOverlayInset?: number;
   hideSessionTimeline?: boolean;
+  disableChatNoiseFilter?: boolean;
   timelineAction?: ReactNode;
   hideFirstUserMessage?: boolean;
   firstTurnMetrics?: {
@@ -194,11 +275,12 @@ export interface MessageListProps {
   showRetryHint?: boolean;
   onRetryClick?: () => void;
   failedPromptMessageId?: string;
+  failedPromptStatus?: 'failed' | 'uncertain';
   onRetryFailedPrompt?: () => void;
   onBranchSession?: (branchRecordId?: string) => void | Promise<void>;
   onCanScrollToBottomChange?: (canScrollToBottom: boolean) => void;
   turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>;
-  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
+  turnArtifacts?: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
   sourceEntries?: readonly WebShellSource[];
   sourceSessionId?: string;
   mcpAppSessionId?: string;
@@ -209,49 +291,12 @@ export interface MessageListProps {
     selectedPath?: string,
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
+  onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask?: (task: TurnOutputScheduledTask) => void;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
   onToolResultOpen?: (itemId: string) => void;
   onError?: (error: unknown, fallback: string) => void;
   generateContent?: SessionContentGenerator;
-}
-
-function isStreamingTailContentOnlyUpdate(
-  previous: readonly Message[] | undefined,
-  current: readonly Message[],
-): boolean {
-  if (!previous || previous.length !== current.length || current.length === 0) {
-    return false;
-  }
-  for (let i = 0; i < current.length - 1; i += 1) {
-    if (previous[i] !== current[i]) return false;
-  }
-  const before = previous[previous.length - 1];
-  const after = current[current.length - 1];
-  if (
-    before.id !== after.id ||
-    before.role !== after.role ||
-    (after.role !== 'assistant' && after.role !== 'thinking') ||
-    (before.role !== 'assistant' && before.role !== 'thinking') ||
-    before.isStreaming !== true ||
-    after.isStreaming !== true
-  ) {
-    return false;
-  }
-  if (before.role === 'assistant' && after.role === 'assistant') {
-    if (
-      typeof before.content !== 'string' ||
-      typeof after.content !== 'string'
-    ) {
-      return false;
-    }
-    return (
-      before.branchRecordId === after.branchRecordId &&
-      before.usage === after.usage &&
-      Boolean(before.content.trim()) === Boolean(after.content.trim())
-    );
-  }
-  return before.role === 'thinking' && after.role === 'thinking';
 }
 
 function sameIdentities(
@@ -284,6 +329,24 @@ function getLastTurnStartMessageId(messages: Message[]): string | null {
   return null;
 }
 
+export interface BackgroundRoundGroupSummary {
+  groupId: string;
+  turnId: string;
+  roundCount: number;
+  kind?: DaemonBackgroundTurn['kind'];
+  label?: string;
+  firstStartedAt?: number;
+  lastStartedAt?: number;
+  collapsed: boolean;
+  /** Marker message ids for every round in this folded span. */
+  markerIds: readonly string[];
+  hiddenMessageIds: readonly string[];
+  hiddenToolCallIds: readonly string[];
+  /** O(1) lookup sets mirroring hiddenMessageIds / hiddenToolCallIds. */
+  hiddenMessageIdSet: ReadonlySet<string>;
+  hiddenToolCallIdSet: ReadonlySet<string>;
+}
+
 export type DisplayItem =
   | (Extract<ParallelAgentDisplayItem, { type: 'message' }> & {
       /** Metrics info for the final answer assistant message. */
@@ -294,20 +357,23 @@ export type DisplayItem =
       type: 'turn_collapse';
       key: string;
       turnCollapse: TurnCollapseHead;
+      tools: ACPToolCall[];
     }
   | {
+      type: 'background_round_collapse';
+      key: string;
+      backgroundRoundCollapse: BackgroundRoundGroupSummary;
+    }
+  | watchFixUi.WatchFixDisplayItem
+  | {
       type: 'turn_outputs';
+      omittedArtifacts?: Message['omittedArtifacts'];
       key: string;
       turnId: string;
       changes: readonly TurnOutputFileChange[];
-      artifacts: readonly DaemonSessionArtifact[];
+      artifacts: readonly WebShellSessionArtifact[];
       scheduledTasks: readonly TurnOutputScheduledTask[];
     };
-
-interface LocateFlashTarget {
-  messageId: string;
-  callId?: string;
-}
 
 export type TurnTimelineNodeKind =
   | 'thought'
@@ -339,167 +405,12 @@ export interface SessionTimelineRange {
   currentIndex: number;
 }
 
-function isForceExpandGroup(
-  msg: Message,
-  pendingApproval: PermissionRequest | null,
-): boolean {
-  if (msg.role !== 'tool_group') return false;
-  if (
-    pendingApproval?.toolCallId &&
-    msg.tools.some((t) => toolContainsCallId(t, pendingApproval.toolCallId!))
-  )
-    return true;
-  return false;
-}
-
-function isStandaloneTool(tool: ACPToolCall): boolean {
-  return isCompletedAskUserQuestion(tool) || !!getMcpAppDisplay(tool.rawOutput);
-}
-
-function splitStandaloneToolGroups(messages: Message[]): Message[] {
-  const result: Message[] = [];
-  let changed = false;
-
-  for (const message of messages) {
-    if (
-      message.role !== 'tool_group' ||
-      message.tools.length < 2 ||
-      !message.tools.some(isStandaloneTool)
-    ) {
-      result.push(message);
-      continue;
-    }
-
-    changed = true;
-    let segment: ACPToolCall[] = [];
-    let segmentIndex = 0;
-    const pushSegment = (tools: ACPToolCall[]) => {
-      if (tools.length === 0) return;
-      result.push({
-        ...message,
-        id:
-          segmentIndex++ === 0
-            ? message.id
-            : `${message.id}-${tools[0]!.callId}`,
-        tools,
-      });
-    };
-
-    for (const tool of message.tools) {
-      if (isStandaloneTool(tool)) {
-        pushSegment(segment);
-        segment = [];
-        pushSegment([tool]);
-      } else {
-        segment.push(tool);
-      }
-    }
-    pushSegment(segment);
-  }
-
-  return changed ? result : messages;
-}
-
-function mergeCompactToolGroups(
-  messages: Message[],
-  pendingApproval: PermissionRequest | null,
-): Message[] {
-  const result: Message[] = [];
-  let i = 0;
-
-  const isMergedToolGroup = (m: Message): boolean =>
-    m.role === 'tool_group' &&
-    !isForceExpandGroup(m, pendingApproval) &&
-    !m.tools.some(isStandaloneTool);
-
-  while (i < messages.length) {
-    const msg = messages[i];
-    const isThinking = msg.role === 'thinking';
-
-    if (!isThinking && !isMergedToolGroup(msg)) {
-      result.push(msg);
-      i++;
-      continue;
-    }
-
-    // A run of thinking + adjacent tool groups aggregates into one summary,
-    // keeping the original interleaved order.
-    const run: Message[] = [];
-    let lastRunIdx = i - 1;
-    let j = i;
-    while (j < messages.length) {
-      const next = messages[j];
-      if (next.role === 'thinking' || isMergedToolGroup(next)) {
-        run.push(next);
-        lastRunIdx = j;
-        j++;
-        continue;
-      }
-      break;
-    }
-
-    const tools = run
-      .filter((m): m is DaemonToolGroupMessage => m.role === 'tool_group')
-      .flatMap((group) => group.tools);
-    if (
-      tools.length === 0 ||
-      run.length <= 1 ||
-      (run.length >= 2 && run.every(isAgentOnlyToolGroup))
-    ) {
-      // A lone thought or tool stays a standalone row: only multi-item runs
-      // aggregate into a summary. A parallel-agent-only run keeps its direct
-      // x/x row; it nests only when thinking or other tools join the run.
-      for (const item of run) result.push(item);
-      i = lastRunIdx + 1;
-      continue;
-    }
-
-    // Each thought remembers the tool that follows it. Consecutive agents may
-    // later render as one row anchored at the first agent; launch narration
-    // bound to later agents follows that aggregate row.
-    const thoughts: Array<{
-      content: string;
-      isStreaming?: boolean;
-      beforeToolCallId?: string;
-    }> = [];
-    const thoughtsAwaitingTool: Array<(typeof thoughts)[number]> = [];
-    for (const item of run) {
-      if (item.role === 'thinking') {
-        const thought = {
-          content: item.content,
-          ...(item.isStreaming === true ? { isStreaming: true } : {}),
-        };
-        thoughts.push(thought);
-        thoughtsAwaitingTool.push(thought);
-      } else if (item.role === 'tool_group' && item.tools.length > 0) {
-        const firstToolCallId = item.tools[0]!.callId;
-        for (const thought of thoughtsAwaitingTool) {
-          thought.beforeToolCallId = firstToolCallId;
-        }
-        thoughtsAwaitingTool.length = 0;
-      }
-    }
-    result.push({
-      // Synthetic id so the aggregated group never collides with an original
-      // message key: React then remounts instead of carrying the expanded
-      // summary state into non-compact mode.
-      id: summaryRunId(run[0]!.id),
-      role: 'tool_group',
-      tools,
-      ...(thoughts.length > 0 ? { thoughts } : {}),
-      timestamp: run[0]!.timestamp,
-    });
-    i = lastRunIdx + 1;
-  }
-
-  return result;
-}
-
 function updateCompactStreamingThinkingTail(
   messages: readonly Message[],
   tail: DaemonThinkingMessage,
+  tailPosition: number,
 ): Message[] | undefined {
-  const group = messages[messages.length - 1];
+  const group = messages.at(tailPosition);
   if (
     group?.role !== 'tool_group' ||
     summaryRunFirstMemberId(group.id) === undefined ||
@@ -517,7 +428,7 @@ function updateCompactStreamingThinkingTail(
     isStreaming: true,
   };
   const result = messages.slice();
-  result[result.length - 1] = {
+  result[result.length + tailPosition] = {
     ...group,
     thoughts,
     ...(group.id === summaryRunId(tail.id)
@@ -591,6 +502,9 @@ export function groupParallelAgents(sourceMessages: Message[]): DisplayItem[] {
 export function getDisplayItemVirtualKey(item: DisplayItem): string {
   if (item.type === 'parallel_agents') return `group:${item.key}`;
   if (item.type === 'turn_outputs') return `outputs:${item.key}`;
+  if (item.type === 'background_round_collapse') return `bgr:${item.key}`;
+  if (item.type === 'watch_fix_check_collapse') return `wfc:${item.key}`;
+  if (item.type === 'watch_fix_round') return `wfr:${item.key}`;
   if (item.type === 'turn_collapse') {
     const liveKey = item.turnCollapse.liveStartedAt;
     return liveKey === undefined
@@ -600,70 +514,7 @@ export function getDisplayItemVirtualKey(item: DisplayItem): string {
   return `msg:${item.key}`;
 }
 
-export function attachTurnOutputs(
-  items: DisplayItem[],
-  isResponding: boolean,
-  turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>,
-  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>,
-  turnScheduledTasks?: ReadonlyMap<string, readonly TurnOutputScheduledTask[]>,
-): DisplayItem[] {
-  if (
-    (!turnFileChanges || turnFileChanges.size === 0) &&
-    (!turnArtifacts || turnArtifacts.size === 0) &&
-    (!turnScheduledTasks || turnScheduledTasks.size === 0)
-  ) {
-    return items;
-  }
-
-  const result: DisplayItem[] = [];
-  let currentTurnId: string | null = null;
-  const pushTurnOutputs = (turnId: string | null, isFinalTurn: boolean) => {
-    if (isFinalTurn && isResponding) return;
-    if (!turnId) return;
-    const changes = turnFileChanges?.get(turnId) ?? [];
-    const artifacts = turnArtifacts?.get(turnId) ?? [];
-    const scheduledTasks = turnScheduledTasks?.get(turnId) ?? [];
-    if (
-      changes.length === 0 &&
-      artifacts.length === 0 &&
-      scheduledTasks.length === 0
-    ) {
-      return;
-    }
-    // The card closes the turn's own content, so it belongs above a local recap
-    // that trails the turn rather than after it. Status rows are not turn
-    // content, and the walk stops at the turn's own last row, so the card can
-    // never land inside the turn.
-    let insertAt = result.length;
-    for (let index = result.length - 1; index >= 0; index -= 1) {
-      const item = result[index];
-      if (item.type !== 'message' || item.message.role !== 'system') break;
-      if (item.message.source === 'recap') insertAt = index;
-    }
-    result.splice(insertAt, 0, {
-      type: 'turn_outputs',
-      key: turnId,
-      turnId,
-      changes,
-      artifacts,
-      scheduledTasks,
-    });
-  };
-
-  for (const item of items) {
-    if (item.type === 'message' && isTurnStartMessage(item.message)) {
-      pushTurnOutputs(currentTurnId, false);
-      currentTurnId = item.message.id;
-    } else if (!currentTurnId && item.type === 'message') {
-      currentTurnId = item.message.id;
-    } else if (!currentTurnId && item.type === 'parallel_agents') {
-      currentTurnId = item.turnId;
-    }
-    result.push(item);
-  }
-  pushTurnOutputs(currentTurnId, true);
-  return result;
-}
+export { attachTurnOutputs };
 
 export function pinActiveParallelAgentsToTurnEnd(
   items: DisplayItem[],
@@ -741,6 +592,7 @@ export interface ApplyTurnCollapseOptions {
    * turn or the screen is cleared; an explicit user toggle always wins.
    */
   paginatedExpanded?: ReadonlySet<string>;
+  chartRegistry?: ChartLanguageRegistry | null;
   /** Master switch; when false the items pass through untouched. */
   enabled: boolean;
 }
@@ -861,29 +713,81 @@ function collectFinalAssistantTurnIds(
   return turnIdByAssistantId;
 }
 
+// A passive completion can split one streamed answer into several rows.
+// Keep those segments, but stop at work or an automatic execution marker.
+function findAnswerStartIndex(
+  items: readonly DisplayItem[],
+  start: number,
+  answerIdx: number,
+): number {
+  let answerStartIdx = answerIdx;
+  if (answerIdx < 0 || !isFinalContentCandidate(items[answerIdx]!, false)) {
+    return answerStartIdx;
+  }
+  let crossedCompletion = false;
+  for (let i = answerIdx - 1; i > start; i--) {
+    const item = items[i]!;
+    if (item.type !== 'message') break;
+    if (item.message.role === 'system' && item.message.source === 'mod_log') {
+      continue;
+    }
+    if (
+      item.message.role === 'system' &&
+      item.message.source === 'background_task_completed'
+    ) {
+      crossedCompletion = true;
+    } else if (crossedCompletion && item.message.role === 'assistant') {
+      answerStartIdx = i;
+      crossedCompletion = false;
+    } else {
+      break;
+    }
+  }
+  return answerStartIdx;
+}
+
+function isTurnFromSession(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || !('backgroundTask' in data)) {
+    return false;
+  }
+  const task = (data as { backgroundTask?: { fromSession?: unknown } })
+    .backgroundTask;
+  return !!task?.fromSession;
+}
+
 /**
  * A turn's hideable "steps": tool activity, plans, mid-turn assistant text,
  * non-final background notifications, and background result markers. Final
  * content and other system/shell/insight rows (errors, cancellations, command
  * output) are kept visible even when the turn is collapsed.
  */
-function isHideableStep(item: DisplayItem, isFinalAnswer: boolean): boolean {
+function isHideableStep(
+  item: DisplayItem,
+  isFinalAnswer: boolean,
+  charts?: ChartLanguageRegistry | null,
+): boolean {
   if (item.type === 'parallel_agents') return true;
-  if (item.type === 'turn_outputs') return false;
-  if (item.type === 'turn_collapse') return false;
+  if (item.type !== 'message') return false;
   switch (item.message.role) {
     case 'tool_group':
       return !item.message.tools.some(isCompletedAskUserQuestion);
     case 'plan':
       return true;
     case 'assistant':
-      // An agent's reply is its own message, kept like a user row.
+      if (hasAssistantChartBlock(item.message.content, charts)) return false;
       return !isFinalAnswer && !isAgentReply(item);
     case 'thinking':
       return true;
     case 'system':
       if (item.message.source === 'background_notification') {
         return !isFinalAnswer;
+      }
+      // A turn another session's reply started keeps its source in view.
+      if (
+        item.message.source === 'background_notification_turn_started' &&
+        isTurnFromSession(item.message.data)
+      ) {
+        return false;
       }
       return (
         item.message.source === 'background_notification_turn_started' ||
@@ -1074,17 +978,12 @@ function isScheduledTaskMessage(message: {
   role: Message['role'];
   source?: string;
 }): boolean {
-  return (
-    message.role === 'user' &&
-    (message.source === 'cron' || message.source === 'loop')
-  );
+  return message.role === 'user' && isAutomaticTriggerSource(message.source);
 }
 
 // Collapse and timeline turns start at chat prompts and shell prompts; new-chat
 // auto-follow still uses getLastUserMessageId so shell prompts do not jump.
-function isTurnStartMessage(message: Message): boolean {
-  return message.role === 'user' || message.role === 'user_shell';
-}
+// (`isTurnStartMessage` is shared from `./artifacts/attach-turn-outputs`.)
 
 // Find the turn head (user message id) owning the message referenced by a
 // `msg:` row key, when the message is still present.
@@ -1368,13 +1267,21 @@ export function getSessionTimelineSignature(
 
 function isExecutionWorkStep(item: DisplayItem): boolean {
   if (item.type === 'parallel_agents') return true;
-  if (item.type === 'turn_outputs') return false;
-  if (item.type === 'turn_collapse') return false;
+  if (item.type !== 'message') return false;
   return item.message.role === 'tool_group' || item.message.role === 'plan';
 }
 
 function activeExecutionKey(item: DisplayItem): string | null {
-  if (item.type === 'turn_outputs') return null;
+  if (
+    item.type === 'turn_outputs' ||
+    item.type === 'background_round_collapse' ||
+    item.type === 'watch_fix_check_collapse'
+  ) {
+    return null;
+  }
+  if (item.type === 'watch_fix_round') {
+    return watchFixUi.activeWatchFixExecutionKey(item);
+  }
 
   if (item.type === 'turn_collapse') {
     if (item.turnCollapse.liveStartedAt === undefined) return null;
@@ -1502,17 +1409,6 @@ function itemSubagentUsages(
   return item.message.tools.flatMap((tool) => subagentUsage(tool) ?? []);
 }
 
-function itemToolCallCount(item: DisplayItem): number {
-  if (item.type === 'parallel_agents') return item.agents.length;
-  if (item.type === 'turn_outputs') return 0;
-  if (item.type === 'turn_collapse') return 0;
-  return item.message.role === 'tool_group'
-    ? item.message.tools.filter(
-        (tool) => !isAskUserQuestionToolName(tool.toolName),
-      ).length
-    : 0;
-}
-
 /**
  * Walk backwards from `index` to the user-message row that heads its turn and
  * return that turn's id, or null when `index` precedes the first turn.
@@ -1526,6 +1422,9 @@ export function findTurnIdForIndex(
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       return item.message.id;
     }
+    if (watchFixUi.isWatchFixDisplayItem(item)) {
+      return watchFixUi.getWatchFixTurnId(item);
+    }
   }
   return null;
 }
@@ -1538,6 +1437,8 @@ export function getTurnIdByDisplayIndex(
   for (const item of items) {
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       currentTurnId = item.message.id;
+    } else if (watchFixUi.isWatchFixDisplayItem(item)) {
+      currentTurnId = watchFixUi.getWatchFixTurnId(item);
     }
     turnIds.push(currentTurnId);
   }
@@ -2029,6 +1930,7 @@ export function applyTurnCollapse(
     pendingApprovalCallId,
     includeSubagentToolUsageInMetrics = true,
     paginatedExpanded,
+    chartRegistry,
     enabled,
   }: ApplyTurnCollapseOptions,
 ): DisplayItem[] {
@@ -2094,27 +1996,39 @@ export function applyTurnCollapse(
     );
 
     const answerIdx = findFinalAnswerIndex(items, start, end);
-    let answerStartIdx = answerIdx;
-    // A passive completion can split one streamed answer into several rows.
-    // Keep those segments, but stop at work or an automatic execution marker.
-    if (answerIdx >= 0 && isFinalContentCandidate(items[answerIdx]!, false)) {
-      let crossedCompletion = false;
-      for (let i = answerIdx - 1; i > start; i--) {
-        const item = items[i]!;
-        if (item.type !== 'message') break;
-        if (
-          item.message.role === 'system' &&
-          item.message.source === 'background_task_completed'
-        ) {
-          crossedCompletion = true;
-        } else if (crossedCompletion && item.message.role === 'assistant') {
-          answerStartIdx = i;
-          crossedCompletion = false;
-        } else {
-          break;
-        }
+    const answerStartIdx = findAnswerStartIndex(items, start, answerIdx);
+    const exchangeAnswers: Array<[number, number]> = [];
+    const keepExchangeAnswer = (from: number, to: number) => {
+      const idx = findFinalAnswerIndex(items, from, to);
+      if (idx >= 0) {
+        exchangeAnswers.push([findAnswerStartIndex(items, from, idx), idx]);
       }
+    };
+    let promptAnswerEnd: number | undefined;
+    let exchangeStart = start;
+    let exchangeFromSession = false;
+    for (let i = start + 1; i <= end; i++) {
+      const item = items[i]!;
+      if (
+        item.type !== 'message' ||
+        item.message.role !== 'system' ||
+        item.message.source !== 'background_notification_turn_started'
+      ) {
+        continue;
+      }
+      const nextFromSession = isTurnFromSession(item.message.data);
+      if (exchangeStart === start) promptAnswerEnd = i - 1;
+      if (nextFromSession && promptAnswerEnd !== undefined) {
+        keepExchangeAnswer(start, promptAnswerEnd);
+        promptAnswerEnd = undefined;
+      }
+      if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
+      exchangeStart = i;
+      exchangeFromSession = nextFromSession;
     }
+    const isAnswerAt = (i: number) =>
+      (i >= answerStartIdx && i <= answerIdx) ||
+      exchangeAnswers.some(([from, to]) => i >= from && i <= to);
     let hiddenCount = 0;
     let terminalTs: number | undefined;
     let cancelledElapsedMs: number | undefined;
@@ -2122,24 +2036,26 @@ export function applyTurnCollapse(
     let inputTokens = 0;
     let outputTokens = 0;
     let cachedTokens = 0;
-    let toolCallCount = 0;
+    const tools: ACPToolCall[] = [];
     let thinkingCount = 0;
     let hasUsage = false;
     const countedSubagents = new Set<string>();
     let hasTurnError = false;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
-      const isStep = isHideableStep(
-        item,
-        i >= answerStartIdx && i <= answerIdx,
-      );
+      const isStep = isHideableStep(item, isAnswerAt(i), chartRegistry);
       if (isStep) {
         hiddenCount++;
       }
       if (isTurnErrorItem(item)) {
         hasTurnError = true;
       }
-      toolCallCount += itemToolCallCount(item);
+      if (item.type === 'parallel_agents') tools.push(...item.agents);
+      if (item.type === 'message' && item.message.role === 'tool_group') {
+        for (const tool of item.message.tools) {
+          if (!isAskUserQuestionToolName(tool.toolName)) tools.push(tool);
+        }
+      }
       if (item.type === 'message' && item.message.role === 'thinking') {
         thinkingCount++;
       } else if (
@@ -2227,7 +2143,9 @@ export function applyTurnCollapse(
     // streaming, while background work is still active, or when the latest
     // turn is incomplete; otherwise it collapses once a newer turn starts. A
     // step-less turn (e.g. a plain "hi" reply) has nothing to fold, so it stays
-    // expanded and shows a chevron-less metrics line. An explicit user toggle
+    // expanded: desktop shows a chevron-less metrics line, while narrow
+    // viewports inline the compact token metric on the header's first line and
+    // keep the full metrics in title/aria-description. An explicit user toggle
     // always wins; a turn whose tail was shown before pagination finished its
     // head stays open so that content never vanishes mid-read.
     const shouldStayOpen =
@@ -2263,7 +2181,7 @@ export function applyTurnCollapse(
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(hasUsage ? { inputTokens, outputTokens } : {}),
       ...(cachedTokens > 0 ? { cachedTokens } : {}),
-      ...(toolCallCount > 0 ? { toolCallCount } : {}),
+      ...(tools.length ? { toolCallCount: tools.length } : {}),
       ...(thinkingCount > 0 ? { thinkingCount } : {}),
       ...(liveStartedAt !== undefined ? { liveStartedAt } : {}),
     };
@@ -2271,6 +2189,7 @@ export function applyTurnCollapse(
       type: 'turn_collapse',
       key: `tc-${turnId}`,
       turnCollapse: turnCollapseInfo,
+      tools,
     });
 
     if (!collapsed) {
@@ -2311,12 +2230,577 @@ export function applyTurnCollapse(
         });
         continue;
       }
-      if (!isHideableStep(item, i >= answerStartIdx && i <= answerIdx))
+      if (!isHideableStep(item, isAnswerAt(i), chartRegistry))
         result.push(item);
     }
   }
 
   return result;
+}
+
+export const MIN_FOLDED_BACKGROUND_ROUNDS = 3;
+const MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS = 12;
+// Only purely read-only tool kinds are trusted unconditionally by kind.
+// `execute` (which includes writers such as `image_gen` and `autofix_pr`),
+// `think` (which can include mutating helpers), and `other` (used for MCP
+// tools as well as every replayed tool in `transcript-replay.ts`) all fall
+// through to the explicit built-in name allowlist below so unknown or
+// mutating tools fail closed.
+const FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS = new Set([
+  'read',
+  'search',
+  'fetch',
+]);
+const FOLDABLE_BACKGROUND_ROUND_TOOL_NAMES = new Set([
+  'run_shell_command',
+  'shell',
+  'bash',
+  'execute',
+  'monitor',
+  'read_file',
+  'read',
+  'read_many_files',
+  'grep_search',
+  'grep',
+  'glob',
+  'list_directory',
+  'ls',
+  'web_fetch',
+  'web_search',
+  'todo_write',
+  'task_stop',
+  'list_agents',
+  'get_goal',
+  'cron_list',
+]);
+const MUTATING_BACKGROUND_ROUND_TOOLS = new Set([
+  'edit',
+  'write_file',
+  'write',
+  'notebook_edit',
+  'replace',
+  'multi_edit',
+  'apply_patch',
+  'delete_file',
+]);
+
+function isAnyBackgroundRoundMarker(item: DisplayItem): item is Extract<
+  DisplayItem,
+  { type: 'message' }
+> & {
+  message: Extract<Message, { role: 'system' }>;
+} {
+  return (
+    item.type === 'message' &&
+    item.message.role === 'system' &&
+    item.message.source === 'background_notification_turn_started'
+  );
+}
+
+function isBackgroundRoundStartItem(item: DisplayItem): boolean {
+  return (
+    isAnyBackgroundRoundMarker(item) &&
+    !isTurnFromSession(item.message.data) &&
+    item.message.backgroundTurn?.kind !== 'peer'
+  );
+}
+
+function backgroundRoundTaskStatus(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    return undefined;
+  const bgTask = (data as { backgroundTask?: unknown }).backgroundTask;
+  if (!bgTask || typeof bgTask !== 'object' || Array.isArray(bgTask)) {
+    return undefined;
+  }
+  const status = (bgTask as { status?: unknown }).status;
+  return typeof status === 'string' ? status : undefined;
+}
+
+function backgroundSystemNoticeStatus(data: unknown): string | undefined {
+  const nested = backgroundRoundTaskStatus(data);
+  if (nested) return nested;
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    return undefined;
+  const status = (data as { status?: unknown }).status;
+  return typeof status === 'string' ? status : undefined;
+}
+
+function isBackgroundSystemCrossSessionOrPeer(
+  msg: Extract<Message, { role: 'system' }>,
+): boolean {
+  if (isTurnFromSession(msg.data) || msg.backgroundTurn?.kind === 'peer') {
+    return true;
+  }
+  if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) {
+    return false;
+  }
+  const rec = msg.data as { fromSession?: unknown; kind?: unknown };
+  if (rec.kind === 'peer') return true;
+  return (
+    typeof rec.fromSession === 'object' &&
+    rec.fromSession !== null &&
+    !Array.isArray(rec.fromSession) &&
+    typeof (rec.fromSession as { sessionId?: unknown }).sessionId === 'string'
+  );
+}
+
+function backgroundRoundLabel(
+  message: Extract<Message, { role: 'system' }>,
+): string | undefined {
+  const kind = message.backgroundTurn?.kind;
+  const turnLabel = message.backgroundTurn?.label?.trim();
+  if (turnLabel && turnLabel !== kind) return turnLabel;
+  if (
+    message.data &&
+    typeof message.data === 'object' &&
+    !Array.isArray(message.data)
+  ) {
+    const bgTask = (message.data as { backgroundTask?: unknown })
+      .backgroundTask;
+    if (bgTask && typeof bgTask === 'object' && !Array.isArray(bgTask)) {
+      const rec = bgTask as { description?: unknown; commandLabel?: unknown };
+      const desc =
+        typeof rec.description === 'string' ? rec.description.trim() : '';
+      if (desc && desc !== kind) return desc;
+      const cmd =
+        typeof rec.commandLabel === 'string' ? rec.commandLabel.trim() : '';
+      if (cmd && cmd !== kind) return cmd;
+    }
+  }
+  return undefined;
+}
+
+function isMutatingBackgroundRoundTool(tool: ACPToolCall): boolean {
+  const normalizedName = tool.toolName.toLowerCase();
+  if (MUTATING_BACKGROUND_ROUND_TOOLS.has(normalizedName)) return true;
+  if (
+    tool.kind === 'edit' ||
+    tool.kind === 'delete' ||
+    tool.kind === 'move' ||
+    tool.kind === 'switch_mode'
+  ) {
+    return true;
+  }
+  if (
+    tool.kind !== undefined &&
+    FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS.has(tool.kind)
+  ) {
+    return false;
+  }
+  return !FOLDABLE_BACKGROUND_ROUND_TOOL_NAMES.has(normalizedName);
+}
+
+function isFoldableBackgroundRoundSegment(
+  items: readonly DisplayItem[],
+  start: number,
+  end: number,
+  pendingApprovalCallId: string | null,
+  charts?: ChartLanguageRegistry | null,
+): boolean {
+  const head = items[start];
+  if (!head || head.type !== 'message' || head.message.role !== 'system') {
+    return false;
+  }
+  if (!head.message.backgroundTurn) return false;
+  if (backgroundRoundTaskStatus(head.message.data) === 'failed') return false;
+
+  let toolCount = 0;
+  for (let i = start; i < end; i++) {
+    const item = items[i]!;
+    if (item.type !== 'message' || item.turnCollapse) return false;
+    const msg = item.message;
+    switch (msg.role) {
+      case 'thinking':
+        if (msg.isStreaming) return false;
+        break;
+      case 'assistant':
+        if (msg.isStreaming || isAgentReply(item)) return false;
+        if (hasAssistantChartBlock(msg.content, charts)) return false;
+        break;
+      case 'system': {
+        if (msg.variant === 'error') return false;
+        if (isBackgroundSystemCrossSessionOrPeer(msg)) return false;
+        const noticeStatus = backgroundSystemNoticeStatus(msg.data);
+        if (noticeStatus === 'failed' || noticeStatus === 'cancelled') {
+          return false;
+        }
+        if (
+          msg.source !== 'background_notification_turn_started' &&
+          msg.source !== 'background_task_completed' &&
+          msg.source !== 'hook_statistics'
+        ) {
+          return false;
+        }
+        break;
+      }
+      case 'tool_group':
+        if (msg.thoughts?.some((thought) => thought.isStreaming)) return false;
+        for (const tool of msg.tools) {
+          toolCount += 1;
+          if (toolCount > MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS) return false;
+          if (
+            pendingApprovalCallId &&
+            toolContainsCallId(tool, pendingApprovalCallId)
+          ) {
+            return false;
+          }
+          if (isActiveToolStatus(tool.status)) return false;
+          if (tool.status === 'failed') return false;
+          if (
+            isCompletedAskUserQuestion(tool) ||
+            getMcpAppDisplay(tool.rawOutput) !== undefined
+          ) {
+            return false;
+          }
+          if (isMutatingBackgroundRoundTool(tool)) return false;
+        }
+        break;
+      default:
+        return false;
+    }
+  }
+  return true;
+}
+
+export interface BackgroundRoundCollapseOptions {
+  overrides?: ReadonlyMap<string, boolean>;
+  pendingApprovalCallId?: string | null;
+  chartRegistry?: ChartLanguageRegistry | null;
+  enabled?: boolean;
+}
+
+/**
+ * Collapses long runs of consecutive routine background wakeup rounds inside
+ * expanded turns into a single toggleable summary row.
+ *
+ * - Runs at the end of a turn keep the latest round visible so live progress
+ *   remains immediately readable, folding the preceding N - 1 rounds once a
+ *   run reaches {@link MIN_FOLDED_BACKGROUND_ROUNDS}.
+ * - Earlier runs followed by substantive or failed work fold all N rounds once
+ *   the run reaches {@link MIN_FOLDED_BACKGROUND_ROUNDS}.
+ */
+export function applyBackgroundRoundCollapse(
+  items: DisplayItem[],
+  options: BackgroundRoundCollapseOptions = {},
+): DisplayItem[] {
+  const {
+    overrides = new Map<string, boolean>(),
+    pendingApprovalCallId = null,
+    chartRegistry,
+    enabled = true,
+  } = options;
+  if (!enabled || items.length < MIN_FOLDED_BACKGROUND_ROUNDS) return items;
+
+  const sliceStarts: Array<{ start: number; turnId: string }> = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.type === 'message' && isTurnStartMessage(item.message)) {
+      sliceStarts.push({ start: i, turnId: item.message.id });
+    }
+  }
+  if (sliceStarts.length === 0 || sliceStarts[0]!.start > 0) {
+    sliceStarts.unshift({ start: 0, turnId: 'preamble' });
+  }
+
+  let changed = false;
+  const result: DisplayItem[] = [];
+
+  for (let s = 0; s < sliceStarts.length; s++) {
+    const { start: sliceStart, turnId } = sliceStarts[s]!;
+    const sliceEnd =
+      s + 1 < sliceStarts.length ? sliceStarts[s + 1]!.start : items.length;
+
+    const isRecapRow = (item: DisplayItem): boolean =>
+      item.type === 'message' &&
+      item.message.role === 'system' &&
+      item.message.source === 'recap';
+
+    interface BackgroundSegment {
+      start: number;
+      end: number;
+      foldable: boolean;
+    }
+    const segments: BackgroundSegment[] = [];
+    for (let i = sliceStart; i < sliceEnd; i++) {
+      if (!isBackgroundRoundStartItem(items[i]!)) continue;
+      let segEnd = i + 1;
+      while (
+        segEnd < sliceEnd &&
+        !isAnyBackgroundRoundMarker(items[segEnd]!) &&
+        !isRecapRow(items[segEnd]!) &&
+        items[segEnd]!.type !== 'turn_outputs' &&
+        items[segEnd]!.type !== 'turn_collapse'
+      ) {
+        segEnd += 1;
+      }
+      segments.push({
+        start: i,
+        end: segEnd,
+        foldable: isFoldableBackgroundRoundSegment(
+          items,
+          i,
+          segEnd,
+          pendingApprovalCallId,
+          chartRegistry,
+        ),
+      });
+      i = segEnd - 1;
+    }
+
+    if (segments.length < MIN_FOLDED_BACKGROUND_ROUNDS) {
+      for (let i = sliceStart; i < sliceEnd; i++) result.push(items[i]!);
+      continue;
+    }
+
+    interface FoldSpan {
+      start: number;
+      end: number;
+      segs: BackgroundSegment[];
+    }
+    const foldSpans: FoldSpan[] = [];
+    let idx = 0;
+    while (idx < segments.length) {
+      if (!segments[idx]!.foldable) {
+        idx += 1;
+        continue;
+      }
+      const run: BackgroundSegment[] = [segments[idx]!];
+      let next = idx + 1;
+      while (
+        next < segments.length &&
+        segments[next]!.foldable &&
+        segments[next]!.start === run[run.length - 1]!.end
+      ) {
+        run.push(segments[next]!);
+        next += 1;
+      }
+      if (run.length >= MIN_FOLDED_BACKGROUND_ROUNDS) {
+        const lastEnd = run[run.length - 1]!.end;
+        let trailingOnlyOutputs = true;
+        for (let k = lastEnd; k < sliceEnd; k++) {
+          const tail = items[k]!;
+          if (tail.type !== 'turn_outputs' && !isRecapRow(tail)) {
+            trailingOnlyOutputs = false;
+            break;
+          }
+        }
+        const foldedSegs = trailingOnlyOutputs ? run.slice(0, -1) : run;
+        if (foldedSegs.length >= 2) {
+          foldSpans.push({
+            start: foldedSegs[0]!.start,
+            end: foldedSegs[foldedSegs.length - 1]!.end,
+            segs: foldedSegs,
+          });
+        }
+      }
+      idx = next;
+    }
+
+    if (foldSpans.length === 0) {
+      for (let i = sliceStart; i < sliceEnd; i++) result.push(items[i]!);
+      continue;
+    }
+
+    changed = true;
+    let cursor = sliceStart;
+    for (const span of foldSpans) {
+      while (cursor < span.start) {
+        result.push(items[cursor]!);
+        cursor += 1;
+      }
+      const markerIds: string[] = [];
+      for (const seg of span.segs) {
+        const segHead = items[seg.start];
+        if (segHead?.type === 'message') {
+          markerIds.push(segHead.message.id);
+        }
+      }
+      const firstMarkerId = markerIds[0] ?? String(span.start);
+      // Key on the first marker id, and consult any member marker id in the
+      // span if `groupId` has no direct override yet, so expanding stays open
+      // whether new rounds append at the tail, the user prompt prepends above
+      // a preamble, or earlier rounds of the same run prepend via pagination.
+      const groupId = firstMarkerId;
+      const directOverride = overrides.get(groupId);
+      const collapsed =
+        directOverride !== undefined
+          ? directOverride !== true
+          : !markerIds.some((id) => overrides.get(id) === true);
+
+      let commonKind: DaemonBackgroundTurn['kind'] | undefined;
+      let kindMixed = false;
+      let lastLabel: string | undefined;
+      let firstStartedAt: number | undefined;
+      let lastStartedAt: number | undefined;
+      const hiddenMessageIds: string[] = [];
+      const hiddenToolCallIds: string[] = [];
+
+      for (const seg of span.segs) {
+        const segHead = items[seg.start];
+        if (segHead?.type === 'message' && segHead.message.role === 'system') {
+          const kind = segHead.message.backgroundTurn?.kind;
+          if (kind) {
+            if (commonKind === undefined) commonKind = kind;
+            else if (commonKind !== kind) kindMixed = true;
+          }
+          const lbl = backgroundRoundLabel(segHead.message);
+          if (lbl) lastLabel = lbl;
+          const startedAt =
+            segHead.message.backgroundTurn?.startedAt ??
+            segHead.message.timestamp;
+          if (startedAt !== undefined && Number.isFinite(startedAt)) {
+            if (firstStartedAt === undefined || startedAt < firstStartedAt) {
+              firstStartedAt = startedAt;
+            }
+            if (lastStartedAt === undefined || startedAt > lastStartedAt) {
+              lastStartedAt = startedAt;
+            }
+          }
+        }
+        for (let k = seg.start; k < seg.end; k++) {
+          const entry = items[k]!;
+          if (entry.type === 'message') {
+            hiddenMessageIds.push(entry.message.id);
+            if (entry.message.role === 'tool_group') {
+              for (const tool of entry.message.tools) {
+                hiddenToolCallIds.push(tool.callId);
+                if (tool.subTools) {
+                  for (const sub of tool.subTools) {
+                    hiddenToolCallIds.push(sub.callId);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      const summary: BackgroundRoundGroupSummary = {
+        groupId,
+        turnId,
+        roundCount: span.segs.length,
+        ...(commonKind && !kindMixed ? { kind: commonKind } : {}),
+        ...(lastLabel ? { label: lastLabel } : {}),
+        ...(firstStartedAt !== undefined ? { firstStartedAt } : {}),
+        ...(lastStartedAt !== undefined ? { lastStartedAt } : {}),
+        collapsed,
+        markerIds,
+        hiddenMessageIds,
+        hiddenToolCallIds,
+        hiddenMessageIdSet: new Set(hiddenMessageIds),
+        hiddenToolCallIdSet: new Set(hiddenToolCallIds),
+      };
+      result.push({
+        type: 'background_round_collapse',
+        key: groupId,
+        backgroundRoundCollapse: summary,
+      });
+      if (!collapsed) {
+        for (let k = span.start; k < span.end; k++) {
+          result.push(items[k]!);
+        }
+      }
+      cursor = span.end;
+    }
+    while (cursor < sliceEnd) {
+      result.push(items[cursor]!);
+      cursor += 1;
+    }
+  }
+
+  return changed ? result : items;
+}
+
+// A call id can repeat across loaded windows; the persisted records of the
+// hidden rows are what tell the two folded containers apart.
+function hiddenRecordsMatch(
+  hiddenMessageIdSet: ReadonlySet<string>,
+  records: readonly string[] | undefined,
+  recordSourceItems: readonly DisplayItem[] | undefined,
+): boolean {
+  if (!records?.length || !recordSourceItems) return true;
+  return recordSourceItems.some(
+    (entry) =>
+      entry.type === 'message' &&
+      hiddenMessageIdSet.has(entry.message.id) &&
+      entry.message.sourceRecordIds?.some((id) => records.includes(id)),
+  );
+}
+
+// Records live on the node that owns the call: a parent agent's records
+// exclude its sub-agent blocks, so a nested call id must be checked against
+// the sub-node's own records (id-only when the node carries none).
+function toolNodeMatchesCallId(
+  tool: ACPToolCall,
+  callId: string,
+  records?: readonly string[],
+): boolean {
+  if (tool.callId === callId) {
+    return (
+      !records?.length ||
+      !tool.sourceRecordIds?.length ||
+      tool.sourceRecordIds.some((id) => records.includes(id))
+    );
+  }
+  return (
+    tool.subTools?.some((sub) => toolNodeMatchesCallId(sub, callId, records)) ??
+    false
+  );
+}
+
+export function findCollapsedBackgroundRoundGroupId(
+  items: readonly DisplayItem[],
+  messageId: string,
+  callId?: string,
+  records?: readonly string[],
+  recordSourceItems?: readonly DisplayItem[],
+): string | null {
+  const collapsedSummaries = items.filter(
+    (
+      item,
+    ): item is Extract<DisplayItem, { type: 'background_round_collapse' }> =>
+      item.type === 'background_round_collapse' &&
+      item.backgroundRoundCollapse.collapsed,
+  );
+  // The message id is the stronger identity: a call id can sit in several
+  // folded containers at once, so it only decides after no id matched.
+  for (const item of collapsedSummaries) {
+    const { groupId, hiddenMessageIdSet } = item.backgroundRoundCollapse;
+    if (
+      messageId &&
+      hiddenMessageIdSet.has(messageId) &&
+      hiddenRecordsMatch(hiddenMessageIdSet, records, recordSourceItems)
+    ) {
+      return groupId;
+    }
+  }
+  for (const item of collapsedSummaries) {
+    const { groupId, hiddenMessageIdSet, hiddenToolCallIdSet } =
+      item.backgroundRoundCollapse;
+    if (
+      callId &&
+      hiddenToolCallIdSet.has(callId) &&
+      hiddenRecordsMatch(hiddenMessageIdSet, records, recordSourceItems)
+    ) {
+      return groupId;
+    }
+  }
+  // A records-only target (folded thought, parallel agent) has neither id
+  // nor call id in the hidden sets; the hidden rows' records still name it.
+  if (records?.length) {
+    for (const item of collapsedSummaries) {
+      if (
+        hiddenRecordsMatch(
+          item.backgroundRoundCollapse.hiddenMessageIdSet,
+          records,
+          recordSourceItems,
+        )
+      ) {
+        return item.backgroundRoundCollapse.groupId;
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -2327,52 +2811,108 @@ export function findDisplayItemIndex(
   items: readonly DisplayItem[],
   messageId: string,
   callId?: string,
+  records?: readonly string[],
 ): number {
+  const recordsMatch = (ids?: readonly string[]) =>
+    !records?.length || !!ids?.some((id) => records.includes(id));
+  // Call id first: splitting keeps the original id on segment 0, so an
+  // exact-id scan would land on the sibling segment. When the caller knows
+  // the persisted records, require them on every hit so a call id repeated
+  // across loaded windows cannot land on the wrong occurrence.
   if (callId) {
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       if (
-        (item.type === 'message' &&
-          item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) =>
-            toolContainsCallId(tool, callId),
-          )) ||
-        (item.type === 'parallel_agents' &&
-          item.agents.some((agent) => toolContainsCallId(agent, callId)))
+        item.type === 'message' &&
+        item.message.role === 'tool_group' &&
+        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+        recordsMatch(item.message.sourceRecordIds)
+      ) {
+        return i;
+      }
+      if (
+        item.type === 'parallel_agents' &&
+        item.agents.some((agent) =>
+          toolNodeMatchesCallId(agent, callId, records),
+        )
       ) {
         return i;
       }
     }
-    return -1;
   }
-
+  // The exact display identity outranks a records match: a thought or
+  // assistant row can share its record with the tool card that folded it,
+  // and a records-only scan would retarget the jump onto that card.
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    if (item.type === 'message' && item.message.id === messageId) {
+    if (
+      item.type === 'message' &&
+      (item.message.id === messageId ||
+        (item.message.role === 'tool_group' &&
+          item.message.thoughts?.some((t) => t.id === messageId)))
+    ) {
       return i;
     }
   }
+  if (records?.length) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (
+        item.type === 'message' &&
+        item.message.role === 'tool_group' &&
+        item.message.sourceRecordIds?.some((id) => records.includes(id))
+      ) {
+        return i;
+      }
+      if (
+        item.type === 'parallel_agents' &&
+        item.agents.some((agent) =>
+          agent.sourceRecordIds?.some((id) => records.includes(id)),
+        )
+      ) {
+        return i;
+      }
+    }
+  }
+  // A call id that matches nothing must not fall back to the message id:
+  // the id may name a sibling segment or another occurrence entirely.
+  if (callId) return -1;
   return -1;
 }
 
-function displayItemMatchesLocateTarget(
+export function displayItemMatchesLocateTarget(
   item: DisplayItem,
   target: LocateFlashTarget | null,
 ): boolean {
   if (!target) return false;
   const callId = target.callId;
+  const records = target.records;
+  const recordsMatch = (ids?: readonly string[]) =>
+    !records?.length || !!ids?.some((id) => records.includes(id));
+  const recordsHit = (ids?: readonly string[]) =>
+    !!records?.length && !!ids?.some((id) => records.includes(id));
   if (item.type === 'message') {
-    return callId
-      ? item.message.role === 'tool_group' &&
-          item.message.tools.some((tool) => toolContainsCallId(tool, callId))
-      : item.message.id === target.messageId;
-  }
-  if (item.type === 'parallel_agents') {
+    if (callId) {
+      return (
+        item.message.role === 'tool_group' &&
+        item.message.tools.some((tool) => toolContainsCallId(tool, callId)) &&
+        recordsMatch(item.message.sourceRecordIds)
+      );
+    }
     return (
-      !!callId && item.agents.some((agent) => toolContainsCallId(agent, callId))
+      item.message.id === target.messageId ||
+      (item.message.role === 'tool_group' &&
+        recordsHit(item.message.sourceRecordIds))
     );
   }
-  if (item.type === 'turn_outputs') return false;
+  if (item.type === 'parallel_agents') {
+    if (callId) {
+      return item.agents.some((agent) =>
+        toolNodeMatchesCallId(agent, callId, records),
+      );
+    }
+    return item.agents.some((agent) => recordsHit(agent.sourceRecordIds));
+  }
   return false;
 }
 
@@ -2391,6 +2931,12 @@ function displayItemSourceBlockIds(
         )
       );
     }
+    if (item.type === 'background_round_collapse') {
+      return item.backgroundRoundCollapse.hiddenMessageIdSet.has(message.id);
+    }
+    if (watchFixUi.isWatchFixDisplayItem(item)) {
+      return watchFixUi.matchesCollapsedWatchFixMessage(item, message.id);
+    }
     return (
       message.id ===
       (item.type === 'turn_outputs' ? item.turnId : item.turnCollapse.turnId)
@@ -2407,12 +2953,22 @@ export interface MessageListHandle {
    * Scroll the transcript so the given message is visible and briefly
    * highlight it. Returns false when the message is not in the list.
    */
-  scrollToMessage: (messageId: string, callId?: string) => boolean;
+  scrollToMessage: (
+    messageId: string,
+    callId?: string,
+    searchMatch?: ConversationSearchMatch,
+    records?: readonly string[],
+    passive?: boolean,
+  ) => boolean;
   /** 定位持久化历史搜索结果；调用方可取消仍在加载的选择。 */
   scrollToSearchHit?: (
-    hit: import('../daemon/session/turn-navigation-store').ConversationSearchHit,
+    hit: ConversationSearchHit,
     isCurrent?: () => boolean,
   ) => Promise<boolean | 'cancelled'>;
+  /** Jump to an indexed or provisional turn by ordinal in the daemon viewport. */
+  scrollToTurnOrdinal?: (ordinal: number) => void;
+  /** Read the turn ordinal currently centered in the viewport, if indexed. */
+  getCurrentTurnOrdinal?: () => number | undefined;
   /** Resume bottom-follow mode and scroll to the latest output. */
   scrollToBottom: (behavior?: ScrollBehavior) => void;
 }
@@ -2434,56 +2990,6 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-export function shouldAdjustVirtualScrollPosition(
-  itemEnd: number,
-  scrollOffset: number,
-): boolean {
-  return itemEnd <= scrollOffset;
-}
-
-type Translate = (
-  key: string,
-  vars?: Record<string, string | number>,
-) => string;
-
-function durationMetricText(elapsedMs: number | undefined): string {
-  return elapsedMs !== undefined && elapsedMs >= 0
-    ? formatTurnDuration(elapsedMs)
-    : '';
-}
-
-function tokenMetricText(collapse: TurnCollapseHead, t: Translate): string {
-  if (
-    collapse.inputTokens === undefined ||
-    collapse.outputTokens === undefined
-  ) {
-    return '';
-  }
-  const cachedTokens = collapse.cachedTokens ?? 0;
-  const cached =
-    cachedTokens > 0 && collapse.inputTokens > 0
-      ? ` (${formatContextTokens(cachedTokens)} ${t('turn.cached')}, ${Math.round(
-          (cachedTokens / collapse.inputTokens) * 100,
-        )}%)`
-      : '';
-  return `↑${formatContextTokens(collapse.inputTokens)}${cached} ↓${formatContextTokens(
-    collapse.outputTokens,
-  )}`;
-}
-
-function turnMetricsText(collapse: TurnCollapseHead, t: Translate): string {
-  const parts: string[] = [];
-  const tokenMetric = tokenMetricText(collapse, t);
-  if (tokenMetric) parts.push(tokenMetric);
-  if (collapse.toolCallCount !== undefined && collapse.toolCallCount > 0) {
-    parts.push(t('turn.toolCalls', { count: collapse.toolCallCount }));
-  }
-  if (collapse.thinkingCount !== undefined && collapse.thinkingCount > 0) {
-    parts.push(t('turn.thinkingCount', { count: collapse.thinkingCount }));
-  }
-  return parts.join(' · ');
-}
-
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
   return (
     (collapse.inputTokens !== undefined &&
@@ -2493,8 +2999,10 @@ function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
 }
 
 interface TurnCollapseRowProps {
+  tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
+  layout: ReturnType<typeof getTurnLayout>;
 }
 
 function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
@@ -2506,10 +3014,13 @@ function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
 }
 
 const TurnCollapseRow = memo(function TurnCollapseRow({
+  tools,
   turnCollapse,
   onToggleCollapse,
+  layout,
 }: TurnCollapseRowProps) {
-  const { t } = useI18n();
+  const narrow = layout === 'phone';
+  const { t, language } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
   const liveStartedAt = turnCollapse.liveStartedAt;
   const showMetadataRow = hasTurnMetadataRow(turnCollapse);
@@ -2536,14 +3047,10 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     displayElapsedMs = undefined;
   }
 
-  const visibleMetrics = durationMetricText(displayElapsedMs);
-  const hiddenMetrics = turnMetricsText(turnCollapse, t);
-  const summaryMetrics = turnMetricsText(turnCollapse, t);
-  const statusLabel =
-    liveStartedAt !== undefined ? t('turn.processing') : t('turn.processed');
-  const showVisibleMetrics = !!visibleMetrics && showMetadataRow;
-  const showHiddenMetrics = !!hiddenMetrics && showMetadataRow;
-  const showSummaryMetrics = !!summaryMetrics && showMetadataRow;
+  const [rowFocusVisible, setRowFocusVisible] = useState(false);
+  if (narrow && rowFocusVisible) {
+    setRowFocusVisible(false);
+  }
 
   if (!showMetadataRow) return null;
   const toggleExpanded = () => {
@@ -2551,6 +3058,17 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     const nextExpanded = turnCollapse.collapsed;
     onToggleCollapse(turnCollapse.turnId, nextExpanded);
   };
+  const turnSummaryData =
+    !narrow || hasToggle
+      ? deriveDesktopTurnSummary(
+          tools,
+          turnCollapse,
+          displayElapsedMs,
+          t,
+          language,
+        )
+      : undefined;
+  const desktopSummaryData = !narrow ? turnSummaryData : undefined;
 
   return (
     <div
@@ -2569,17 +3087,26 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
             : t('turn.collapse')
           : undefined
       }
-      title={
+      aria-description={hasToggle ? turnSummaryData?.fallbackTitle : undefined}
+      onClick={hasToggle ? toggleExpanded : undefined}
+      onPointerDown={hasToggle ? () => setRowFocusVisible(false) : undefined}
+      onFocus={
         hasToggle
-          ? turnCollapse.collapsed
-            ? t('turn.expand')
-            : t('turn.collapse')
+          ? (event) => {
+              if (!narrow && isFocusVisibleElement(event.currentTarget)) {
+                setRowFocusVisible(true);
+              }
+            }
           : undefined
       }
-      onClick={hasToggle ? toggleExpanded : undefined}
+      onBlur={hasToggle ? () => setRowFocusVisible(false) : undefined}
       onKeyDown={
         hasToggle
           ? (event) => {
+              if (event.key === 'Escape') {
+                setRowFocusVisible(false);
+                return;
+              }
               if (event.key !== 'Enter' && event.key !== ' ') return;
               event.preventDefault();
               toggleExpanded();
@@ -2587,35 +3114,11 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           : undefined
       }
     >
-      <span className={turnCollapseStyles.collapseLabel}>
-        <span className={turnCollapseStyles.processedLabel}>
-          {statusLabel}
-          {showVisibleMetrics && (
-            <span className={turnCollapseStyles.processedMeta}>
-              {' '}
-              {visibleMetrics}
-            </span>
-          )}
-        </span>
-        {showSummaryMetrics && (
-          <span className={turnCollapseStyles.summaryMetrics}>
-            {summaryMetrics}
-          </span>
-        )}
-        {showHiddenMetrics && (
-          <span className={turnCollapseStyles.hiddenMetrics}>
-            {hiddenMetrics}
-          </span>
-        )}
-      </span>
       {hasToggle && (
         <span
           data-testid={`toggle-${turnCollapse.turnId}`}
           className={turnCollapseStyles.collapseIcon}
-          onClick={(event) => {
-            event.stopPropagation();
-            toggleExpanded();
-          }}
+          title={turnCollapse.collapsed ? t('turn.expand') : t('turn.collapse')}
         >
           <span
             className={
@@ -2627,12 +3130,112 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
           />
         </span>
       )}
+      <TurnCollapseLabel
+        tools={tools}
+        turnCollapse={turnCollapse}
+        displayElapsedMs={displayElapsedMs}
+        isLive={liveStartedAt !== undefined}
+        narrow={narrow}
+        compact={layout === 'compact'}
+        interactiveParent={hasToggle}
+        rowFocusVisible={!narrow && rowFocusVisible}
+        desktopSummaryData={desktopSummaryData}
+      />
+    </div>
+  );
+});
+
+const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
+  summary,
+  onToggle,
+}: {
+  summary: BackgroundRoundGroupSummary;
+  onToggle: (
+    groupId: string,
+    nextExpanded: boolean,
+    markerIds: readonly string[],
+  ) => void;
+}) {
+  const { t } = useI18n();
+  const countKey =
+    summary.kind === 'shell'
+      ? 'background.rounds.shell'
+      : summary.kind === 'monitor'
+        ? 'background.rounds.monitor'
+        : summary.kind === 'agent'
+          ? 'background.rounds.agent'
+          : summary.kind === 'workflow'
+            ? 'background.rounds.workflow'
+            : 'background.rounds.generic';
+  const countLabel = t(countKey, { count: summary.roundCount });
+  const durationLabel =
+    summary.firstStartedAt !== undefined &&
+    summary.lastStartedAt !== undefined &&
+    summary.lastStartedAt > summary.firstStartedAt
+      ? formatDuration(summary.lastStartedAt - summary.firstStartedAt)
+      : undefined;
+  const toggleLabel = summary.collapsed
+    ? t('background.rounds.expand')
+    : t('background.rounds.collapse');
+  const toggleExpanded = () =>
+    onToggle(summary.groupId, summary.collapsed, summary.markerIds);
+
+  return (
+    <div
+      className={turnCollapseStyles.backgroundRoundRow}
+      data-background-round-collapse={summary.groupId}
+      data-collapsed={summary.collapsed ? 'true' : 'false'}
+      role="button"
+      tabIndex={0}
+      aria-expanded={!summary.collapsed}
+      aria-label={`${toggleLabel}: ${countLabel}`}
+      title={toggleLabel}
+      onClick={toggleExpanded}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        toggleExpanded();
+      }}
+    >
+      <span className={turnCollapseStyles.collapseIcon} aria-hidden="true">
+        <span
+          className={
+            summary.collapsed
+              ? turnCollapseStyles.chevronRight
+              : turnCollapseStyles.chevronDown
+          }
+        />
+      </span>
+      <span className={turnCollapseStyles.backgroundRoundCount}>
+        {countLabel}
+      </span>
+      {summary.label && (
+        <>
+          <span
+            className={turnCollapseStyles.backgroundRoundSep}
+            aria-hidden="true"
+          >
+            ·
+          </span>
+          <span
+            className={turnCollapseStyles.backgroundRoundDetail}
+            title={summary.label}
+          >
+            {summary.label}
+          </span>
+        </>
+      )}
+      {durationLabel && (
+        <span className={turnCollapseStyles.backgroundRoundDuration}>
+          {durationLabel}
+        </span>
+      )}
     </div>
   );
 });
 
 function getChatRowClassName(item: DisplayItem): string | undefined {
-  if (item.type === 'turn_collapse') return styles.turnStatusRow;
+  if (watchFixUi.isStatusCollapseType(item.type)) return styles.turnStatusRow;
   if (item.type === 'turn_outputs') return styles.turnContentRow;
   if (item.type !== 'message') return undefined;
   if (item.turnCollapse) return styles.turnAnswerRow;
@@ -2652,7 +3255,8 @@ const SESSION_TIMELINE_KIND_LABEL: Record<TurnTimelineNodeKind, string> = {
 type SessionTimelineTooltip = {
   entry: SessionTimelineEntry;
   top: number;
-  left: number;
+  left?: number;
+  right?: number;
   clamped: boolean;
   themeVars: CSSProperties;
 };
@@ -2683,7 +3287,7 @@ const SessionTimeline = memo(function SessionTimeline({
   onSelect: (turnId: string) => void;
 }) {
   const portalRoot = useWebShellPortalRoot();
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -2711,11 +3315,16 @@ const SessionTimeline = memo(function SessionTimeline({
       if (!panel) return null;
       const computedStyle = getComputedStyle(panel);
       const rect = el.getBoundingClientRect();
+      // Anchor to the 28px hovered tick, not the full-width button. The tick
+      // sits at the button's inline start: rect.left in LTR, rect.right in RTL,
+      // where the card opens toward the content from the right edge instead.
+      const anchor = isRtl
+        ? { right: window.innerWidth - (rect.right - 28 - 8) }
+        : { left: rect.left + 28 + 8 };
       return {
         entry,
         top: rect.top + rect.height / 2,
-        // Anchor to the 28px hovered tick, not the full-width button.
-        left: rect.left + 28 + 8,
+        ...anchor,
         clamped: false,
         themeVars: Object.fromEntries(
           SESSION_TIMELINE_TOOLTIP_THEME_VARS.map((name) => [
@@ -2725,7 +3334,7 @@ const SessionTimeline = memo(function SessionTimeline({
         ) as CSSProperties,
       };
     },
-    [],
+    [isRtl],
   );
 
   const findTooltipAnchor = useCallback((entry: SessionTimelineEntry) => {
@@ -2965,6 +3574,7 @@ const SessionTimeline = memo(function SessionTimeline({
                 ...tooltip.themeVars,
                 top: tooltip.top,
                 left: tooltip.left,
+                right: tooltip.right,
               }}
             >
               <span className={styles.sessionTimelineDetailsTitle}>
@@ -3033,13 +3643,64 @@ function LoadingTranscriptSkeleton({ label }: { label: string }) {
   );
 }
 
+function GeneratedUiRevisionsProvider({
+  messages,
+  scrollToMessage,
+  children,
+}: {
+  messages: readonly Message[];
+  scrollToMessage: (messageId: string, callId: string) => boolean;
+  children: ReactNode;
+}) {
+  const parentRevealStore = useToolRevealStore();
+  const revealStore = useMemo(
+    () => parentRevealStore ?? createToolRevealStore(),
+    [parentRevealStore],
+  );
+  // Keyed by content so streaming updates elsewhere keep the same value.
+  const revisionKey = useMemo(
+    () => JSON.stringify([...collectCardRevisions(messages)]),
+    [messages],
+  );
+  const revisions = useMemo<GeneratedUiRevisions>(
+    () => ({
+      replacedBy: new Map(
+        JSON.parse(revisionKey) as Array<[string, GeneratedUiRevision]>,
+      ),
+      locate: ({ messageId, callId }) => {
+        const scroll = () => scrollToMessage(messageId, callId);
+        revealStore.request(callId, (target) => {
+          target.focus({ preventScroll: true });
+          scroll();
+        });
+        if (!scroll()) revealStore.cancel(callId);
+      },
+    }),
+    [revisionKey, revealStore, scrollToMessage],
+  );
+
+  return (
+    <ToolRevealProvider store={revealStore}>
+      <GeneratedUiRevisionsContext.Provider value={revisions}>
+        {children}
+      </GeneratedUiRevisionsContext.Provider>
+    </ToolRevealProvider>
+  );
+}
+
 export const MessageList = memo(
   forwardRef<MessageListHandle, MessageListProps>(function MessageList(
     {
       messages,
       deletion,
+      trajectorySessionId,
+      trajectoryOpenFromChat,
       frozenViewport = false,
+      historicalAnchor,
+      hookStatisticsSessionId,
+      activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
+      sessionReading,
       terminalBackgroundShellTaskIds,
       pendingApproval,
       onShowContextDetail,
@@ -3047,11 +3708,13 @@ export const MessageList = memo(
       onImagePreview,
       onAttachmentPreview,
       onInsightReportOpen,
+      userShellActions,
       onEditUserMessage,
       onSubmitUserMessageEdit,
       loadingTranscript,
       catchingUp,
       hasOlderHistory = false,
+      historyBoundary,
       loadingOlderHistory = false,
       historyCapacityReached = false,
       historyPaginationError = false,
@@ -3067,10 +3730,12 @@ export const MessageList = memo(
       workspaceCwd,
       tailContent,
       tailKey = 'tail',
+      onLocateTail,
       virtualScrollThreshold = VIRTUAL_SCROLL_THRESHOLD,
       autoScrollTailIntoView = false,
       bottomOverlayInset = 0,
       hideSessionTimeline = false,
+      disableChatNoiseFilter = false,
       timelineAction,
       hideFirstUserMessage = false,
       firstTurnMetrics,
@@ -3078,6 +3743,7 @@ export const MessageList = memo(
       showRetryHint = false,
       onRetryClick,
       failedPromptMessageId,
+      failedPromptStatus,
       onRetryFailedPrompt,
       onBranchSession,
       onCanScrollToBottomChange,
@@ -3090,6 +3756,7 @@ export const MessageList = memo(
       turnScheduledTasks,
       onReviewChanges,
       onOpenArtifact,
+      onDownloadArtifact,
       onOpenScheduledTask,
       onTurnOutputOpen,
       onToolResultOpen,
@@ -3100,6 +3767,8 @@ export const MessageList = memo(
   ) {
     const frozenViewportRef = useRef(frozenViewport);
     frozenViewportRef.current = frozenViewport;
+    const readAloudSessionKey = sessionKey ?? sourceSessionId;
+    useReadAloudTranscriptTeardown(readAloudSessionKey, messages);
     const { t } = useI18n();
     const transcriptRenderMode = useTranscriptRenderMode();
     const compactMode = useContext(CompactModeContext);
@@ -3108,25 +3777,22 @@ export const MessageList = memo(
       let lastId: string | undefined;
       let turnIndex = 0;
       for (const message of messages) {
-        if (message.role !== 'user') continue;
+        if (message.role !== 'user' || message.agentMessage?.sentTo) continue;
         turnIndexById.set(message.id, turnIndex);
         lastId = message.id;
         turnIndex += 1;
       }
       return { lastId, turnIndexById };
     }, [messages]);
-    const historicalEdgeTurns = useMemo(() => {
-      if (!frozenViewport) return undefined;
-      const ids = [...editableUserTurn.turnIndexById.keys()];
-      return new Set(
-        ids.filter((_, index) => index === 0 || index === ids.length - 1),
-      );
-    }, [editableUserTurn, frozenViewport]);
+    const historicalTurns = useHistoricalTurns(
+      messages,
+      frozenViewport ? editableUserTurn.turnIndexById : undefined,
+    );
     // Render-phase caches below are reusable only against this post-commit
     // identity. An abandoned render cannot advance it, so its cache writes are
     // rejected by the next committed render.
     const previousMessagesRef = useRef<Message[] | undefined>(undefined);
-    const streamingTailContentOnly = isStreamingTailContentOnlyUpdate(
+    const streamingTailPosition = streamingTailUpdatePosition(
       previousMessagesRef.current,
       messages,
     );
@@ -3159,23 +3825,27 @@ export const MessageList = memo(
     );
     const mergedMessages = useMemo(() => {
       const cached = mergedMessagesCache.current;
-      const tail = messages[messages.length - 1];
       let value: Message[] | undefined;
       if (
-        streamingTailContentOnly &&
+        streamingTailPosition &&
         cached?.sourceMessages === previousMessagesRef.current &&
         cached?.compactMode === compactMode &&
         cached.pendingApproval === pendingApproval
       ) {
+        const tail = messages.at(streamingTailPosition);
         if (
           tail?.role === 'assistant' &&
-          cached.value[cached.value.length - 1]?.id === tail.id
+          cached.value.at(streamingTailPosition)?.id === tail.id
         ) {
           value = cached.value.slice();
-          value[value.length - 1] = tail;
+          value[value.length + streamingTailPosition] = tail;
         } else if (tail?.role === 'thinking') {
           value = compactMode
-            ? updateCompactStreamingThinkingTail(cached.value, tail)
+            ? updateCompactStreamingThinkingTail(
+                cached.value,
+                tail,
+                streamingTailPosition,
+              )
             : splitStandaloneToolGroups(messages);
         }
       }
@@ -3296,7 +3966,7 @@ export const MessageList = memo(
       messages,
       pendingApproval,
       sessionKey,
-      streamingTailContentOnly,
+      streamingTailPosition,
     ]);
     useLayoutEffect(() => {
       const pending = pendingSettledMessagesRef.current;
@@ -3325,10 +3995,9 @@ export const MessageList = memo(
     >(undefined);
     const displayItems = useMemo(() => {
       const cached = displayItemsCache.current;
-      const tail = mergedMessages[mergedMessages.length - 1];
       let value: DisplayItem[] | undefined;
       if (
-        streamingTailContentOnly &&
+        streamingTailPosition &&
         isResponding &&
         cached?.sourceMessages === previousMessagesRef.current &&
         cached?.compactMode === compactMode &&
@@ -3338,13 +4007,15 @@ export const MessageList = memo(
         cached.turnArtifacts === turnArtifacts &&
         cached.turnScheduledTasks === turnScheduledTasks
       ) {
-        const previousTail = cached.value[cached.value.length - 1];
+        const tail = mergedMessages.at(streamingTailPosition);
+        const previousTail = cached.value.at(streamingTailPosition);
         if (
+          tail &&
           previousTail?.type === 'message' &&
           previousTail.message.id === tail.id
         ) {
           value = cached.value.slice();
-          value[value.length - 1] = {
+          value[value.length + streamingTailPosition] = {
             ...previousTail,
             message: tail,
           };
@@ -3371,7 +4042,7 @@ export const MessageList = memo(
     }, [
       mergedMessages,
       messages,
-      streamingTailContentOnly,
+      streamingTailPosition,
       compactMode,
       pendingApproval,
       isResponding,
@@ -3625,6 +4296,7 @@ export const MessageList = memo(
     const isSessionTimelineVisible = useChatNavigationVisible(
       containerRef,
       !hideSessionTimeline,
+      'timeline',
     );
     const [automaticallyExpandedAgentKeys, setAutomaticallyExpandedAgentKeys] =
       useState<ReadonlySet<string>>(() => new Set());
@@ -3693,7 +4365,7 @@ export const MessageList = memo(
       const cached = finalAssistantTurnIdsCache.current;
       let value: ReadonlyMap<string, string>;
       if (
-        streamingTailContentOnly &&
+        streamingTailPosition &&
         isResponding &&
         cached?.sourceMessages === previousMessagesRef.current &&
         cached?.isResponding === isResponding &&
@@ -3719,10 +4391,33 @@ export const MessageList = memo(
     }, [
       displayItems,
       messages,
-      streamingTailContentOnly,
+      streamingTailPosition,
       gateBackgroundAgentStatus,
       isResponding,
       latestTurnAwaitsAgentSummary,
+    ]);
+    // A page can start with the end of an earlier turn. Give its completed
+    // answer the usual footer space before its prompt arrives. Turn-specific
+    // controls still require the actual prompt.
+    const splitAnswerId = useMemo(() => {
+      if (!hasOlderHistory && !frozenViewport) return;
+      const next = displayItems.findIndex(
+        (item) => item.type === 'message' && isTurnStartMessage(item.message),
+      );
+      if (
+        next <= 0 ||
+        (gateBackgroundAgentStatus &&
+          turnHasActiveBackgroundAgent(displayItems, 0, next - 1))
+      )
+        return;
+      const answer =
+        displayItems[findFinalAnswerIndex(displayItems, -1, next - 1, false)];
+      return answer?.type === 'message' ? answer.message.id : undefined;
+    }, [
+      displayItems,
+      hasOlderHistory,
+      frozenViewport,
+      gateBackgroundAgentStatus,
     ]);
     const latestFinalAssistantTurnId = useMemo(() => {
       let latest: string | undefined;
@@ -3739,8 +4434,17 @@ export const MessageList = memo(
     // (collapsed once complete). `displayItems` stays the full, pre-collapse
     // list — used only to locate rows hidden inside a collapsed turn — while
     // `visibleItems` is what actually renders.
-    const { collapseCompletedTurns, sourceReferences, assistantFeedback } =
-      useWebShellCustomization();
+    const {
+      collapseCompletedTurns,
+      markdown,
+      sourceReferences,
+      assistantFeedback,
+      overscan = 15,
+    } = useWebShellCustomization();
+    const chartRegistry = resolveAssistantChartRegistry(
+      markdown,
+      transcriptRenderMode === 'document',
+    );
     // `sourceSessionId` is the transcript's own session, which is what a mark
     // belongs to.
     const {
@@ -3758,11 +4462,27 @@ export const MessageList = memo(
       }
       return heads;
     }, [messages]);
+    const hookSession = hookStatisticsSessionId ?? sourceSessionId;
+    const hookTurns = useMemo(() => {
+      if (!hookSession || transcriptRenderMode === 'document')
+        return new Map<string, HookStatisticsTurn>();
+      return collectHookStatisticsTurns(
+        messages,
+        hookSession,
+        activeHookPrompt,
+      );
+    }, [messages, hookSession, transcriptRenderMode, activeHookPrompt]);
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,
       sessionId: sourceSessionId,
       options: assistantFeedback,
     });
+    const [turnLayout, setTurnLayout] =
+      useState<TurnCollapseRowProps['layout']>('wide');
+    const syncNarrowTurnHeader = useCallback((el: HTMLElement | null) => {
+      if (!el) return;
+      setTurnLayout(getTurnLayout(el.clientWidth));
+    }, []);
     // Kept in a ref so a host passing the options object inline does not
     // invalidate the handler (and therefore every rendered message) per render.
     const assistantFeedbackOptionsRef = useRef(assistantFeedback);
@@ -3805,7 +4525,7 @@ export const MessageList = memo(
         sourceReferences,
       ] as const;
       const cached = sourcesByTurnCache.current;
-      return streamingTailContentOnly &&
+      return streamingTailPosition &&
         isResponding &&
         cached &&
         cached.sourceMessages === previousMessagesRef.current &&
@@ -3824,7 +4544,7 @@ export const MessageList = memo(
       workspaceCwd,
       sourceSessionId,
       sourceReferences,
-      streamingTailContentOnly,
+      streamingTailPosition,
       isResponding,
     ]);
     useLayoutEffect(() => {
@@ -3850,7 +4570,34 @@ export const MessageList = memo(
     const collapseEnabled = collapseCompletedTurns ?? true;
     const [collapseOverrides, setCollapseOverrides] = useState<
       ReadonlyMap<string, boolean>
+    >(() => restoreTurnFolds(messages, sessionReading?.initial));
+    const [backgroundRoundOverrides, setBackgroundRoundOverrides] = useState<
+      ReadonlyMap<string, boolean>
     >(() => new Map());
+    const {
+      reset: resetWatch,
+      apply: foldWatch,
+      expandForAnchor,
+      expandContainer,
+      renderRow: renderWatch,
+    } = watchFixUi.useWatchFixCheckCollapse(
+      findDisplayItemIndex,
+      findTurnIdForIndex,
+      collapseOverrides,
+      setCollapseOverrides,
+    );
+    const chatNoise = useChatNoiseModeFilter({
+      sessionKey,
+      disabled: disableChatNoiseFilter || transcriptRenderMode === 'document',
+      isResponding,
+      activeTurnStartedAt,
+      pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+      chartRegistry,
+    });
+    const chatNoiseRef = useRef(chatNoise);
+    useLayoutEffect(() => {
+      chatNoiseRef.current = chatNoise;
+    }, [chatNoise]);
     // Turns kept expanded despite being complete. Two sources: pagination
     // split-turn detection (tail was on screen before the user prompt
     // arrived), and the anchor fallback (a turn collapsed while a history
@@ -3865,16 +4612,13 @@ export const MessageList = memo(
     const pendingPaginationTurnCompares = useRef(
       new Map<number, { ids: Set<string>; resolved: boolean }>(),
     );
-    const [turnLayoutPending, startTurnLayoutTransition] = useTransition();
-    const turnLayoutTransitionStarted = useRef(false);
-    const turnLayoutRowTops = useRef(new Map<string, number>());
-    const turnLayoutAnimationTimer = useRef<number | undefined>(undefined);
-    const turnLayoutAnimations = useRef<Animation[]>([]);
     const shouldFollow = useRef(true);
     if (frozenViewport) shouldFollow.current = false;
     const followPausedByUserRef = useRef(false);
     const userScrollIntentUntil = useRef(0);
+    const userScrollGeneration = useRef(0);
     const lastScrollTop = useRef(0);
+    const plainRowHeights = useRef(new Map<string, number>());
     const olderHistoryLoadInFlight = useRef(false);
     const olderHistoryLoadGeneration = useRef(0);
     const scrollCooldown = useRef(false);
@@ -3883,6 +4627,7 @@ export const MessageList = memo(
       null,
     );
     const pendingBottomFollowAfterCooldown = useRef(false);
+    const initialBottomFollowPending = useRef(true);
     const sessionTimelineFrame = useRef<number | null>(null);
     const lastReportedCanScrollToBottom = useRef<boolean | null>(null);
     const didTrackLastUserMsgRef = useRef(false);
@@ -3890,10 +4635,6 @@ export const MessageList = memo(
     const pendingNewUserSmoothScroll = useRef(false);
     const prevLoadingTranscript = useRef(loadingTranscript);
     const pendingTranscriptBottomScroll = useRef(Boolean(loadingTranscript));
-    const transcriptBottomScrollFrame = useRef<number | undefined>(undefined);
-    const transcriptBottomScrollSettleFrame = useRef<number | undefined>(
-      undefined,
-    );
     const prevBottomOverlayInset = useRef(bottomOverlayInset);
     const prevActiveExecutionKey = useRef<string | null>(null);
     const prevCatchingUp: MutableRefObject<boolean | undefined> =
@@ -3926,20 +4667,31 @@ export const MessageList = memo(
       transcriptReloadPaused || frozenViewport;
     const lastUnderfillAutoLoad = useRef<{
       loader: typeof onLoadOlderHistory;
-      totalVirtualSize: number;
+      position: string | number;
+      pages: number;
     } | null>(null);
+    const beforePrepend = useRef<HistoryPosition | null>(null);
+    // /recap pins local messages above the actual paging boundary.
+    const historyHead = messages.find(
+      (message) => !message?.id.startsWith('local-'),
+    )?.id;
     const [olderHistoryAnchor, setOlderHistoryAnchor] = useState<{
-      scrollHeight: number;
-      scrollTop: number;
+      position: HistoryPosition;
+      head?: string;
+      ready?: () => void;
       messageCount: number;
       virtual: boolean;
       settled: boolean;
       generation: number;
-      rowKey?: string;
-      rowTop?: number;
+      fallbackKey?: string;
     } | null>(null);
     const restoringOlderHistoryRef = useRef(false);
     restoringOlderHistoryRef.current = olderHistoryAnchor?.virtual === true;
+    // A prefetched page may reach the external store before React commits
+    // the scroll handler's state. Install the anchor before consuming it.
+    useLayoutEffect(() => {
+      olderHistoryAnchor?.ready?.();
+    }, [olderHistoryAnchor]);
     const mergedMessageCountRef = useRef(mergedMessages.length);
     useLayoutEffect(() => {
       mergedMessageCountRef.current = mergedMessages.length;
@@ -3953,30 +4705,29 @@ export const MessageList = memo(
       setSuppressOlderHistoryLoadingStatus,
     ] = useState(false);
 
+    const pendingScrollRef = useRef<LocateFlashTarget | null>(null);
+    const cancelBottomScrollRef = useRef<() => void>(() => {});
+
     // Shared subset of the per-session reset performed by the render-phase
     // session switch below and the /clear effect; each caller keeps its
     // remaining resets at the call site.
     const resetSessionScopedViewState = useCallback(() => {
+      plainRowHeights.current.clear();
+      lastScrollTop.current = 0;
+      cancelBottomScrollRef.current();
       if (pendingFollowRecheckFrame.current !== undefined) {
         window.cancelAnimationFrame(pendingFollowRecheckFrame.current);
         pendingFollowRecheckFrame.current = undefined;
       }
       pendingFollowRecheck.current = false;
-      if (turnLayoutAnimationTimer.current !== undefined) {
-        window.clearTimeout(turnLayoutAnimationTimer.current);
-        turnLayoutAnimationTimer.current = undefined;
-      }
-      turnLayoutTransitionStarted.current = false;
-      turnLayoutRowTops.current.clear();
-      for (const animation of turnLayoutAnimations.current) {
-        animation.cancel();
-      }
-      turnLayoutAnimations.current = [];
       followPausedByUserRef.current = false;
+      initialBottomFollowPending.current = true;
       pendingPaginationTurnCompares.current.clear();
       setCollapseOverrides((prev) => (prev.size ? new Map() : prev));
+      setBackgroundRoundOverrides((prev) => (prev.size ? new Map() : prev));
+      resetWatch();
       setPaginatedExpandedTurns((prev) => (prev.size ? new Set() : prev));
-    }, []);
+    }, [resetWatch]);
 
     // Shipped routes either remount this list on a session change or, on the
     // managed route, render an empty transcript first so the /clear leg below
@@ -3993,6 +4744,7 @@ export const MessageList = memo(
       olderHistoryLoadGeneration.current += 1;
       olderHistoryLoadInFlight.current = false;
       olderHistoryRetryBlocked.current = false;
+      lastUnderfillAutoLoad.current = null;
       setOlderHistoryAnchor(null);
     }
 
@@ -4005,10 +4757,10 @@ export const MessageList = memo(
 
     const reportCanScrollToBottom = useCallback(() => {
       const el = containerRef.current;
-      const distanceFromBottom = el
-        ? el.scrollHeight - el.scrollTop - el.clientHeight
-        : 0;
-      const canScrollToBottom = !shouldFollow.current && distanceFromBottom > 1;
+      const canScrollToBottom =
+        !shouldFollow.current &&
+        el !== null &&
+        el.scrollHeight - el.scrollTop - el.clientHeight > 1;
       if (lastReportedCanScrollToBottom.current === canScrollToBottom) return;
       lastReportedCanScrollToBottom.current = canScrollToBottom;
       onCanScrollToBottomChange?.(canScrollToBottom);
@@ -4045,8 +4797,11 @@ export const MessageList = memo(
     const visibleItems = useMemo(() => {
       reusedVisibleStreamingTailRef.current = false;
       const dependencies = [
-        historicalEdgeTurns,
+        historicalTurns,
         collapseOverrides,
+        backgroundRoundOverrides,
+        foldWatch,
+        deletion?.active,
         isResponding,
         activeTurnStartedAt,
         terminalBackgroundShellTaskIds,
@@ -4055,6 +4810,7 @@ export const MessageList = memo(
         unmatchedCompletionGraceExpired,
         orderedSummaryGraceExpired,
         collapseEnabled,
+        chartRegistry,
         hideFirstUserMessage,
         firstTurnMetrics,
         includeSubagentToolUsageInMetrics,
@@ -4065,16 +4821,18 @@ export const MessageList = memo(
         turnArtifacts,
         turnScheduledTasks,
         paginatedExpandedTurns,
+        chatNoise,
       ] as const;
       const cached = visibleItemsCache.current;
-      const currentTail = displayItems[displayItems.length - 1];
+      const currentTail = displayItems.at(streamingTailPosition ?? -1);
       if (
-        streamingTailContentOnly &&
+        streamingTailPosition &&
         isResponding &&
         cached &&
         cached.sourceMessages === previousMessagesRef.current &&
         sameIdentities(cached.dependencies, dependencies) &&
-        currentTail?.type === 'message'
+        currentTail?.type === 'message' &&
+        currentTail.message === mergedMessages.at(streamingTailPosition)
       ) {
         const key = getDisplayItemVirtualKey(currentTail);
         let index = -1;
@@ -4084,23 +4842,27 @@ export const MessageList = memo(
             break;
           }
         }
-        if (index >= 0) {
-          const previousTail = cached.value[index];
-          if (previousTail?.type === 'message') {
-            const value = cached.value.slice();
-            value[index] = {
-              ...previousTail,
-              message: currentTail.message,
-            };
-            visibleItemsCache.current = {
-              sourceMessages: messages,
-              dependencies,
-              value,
-              virtualizerItems: cached.virtualizerItems,
-            };
-            reusedVisibleStreamingTailRef.current = true;
-            return value;
-          }
+        const previousTail = index >= 0 ? cached.value[index] : undefined;
+        let value: DisplayItem[] | null = null;
+        if (
+          previousTail?.type === 'message' &&
+          (chatNoise.mode === 'show-all' ||
+            currentTail.message.role !== 'tool_group')
+        ) {
+          value = cached.value.slice();
+          value[index] = { ...previousTail, message: currentTail.message };
+        } else if (index < 0 && chatNoise.isHiddenStreamingTail(currentTail)) {
+          value = cached.value;
+        }
+        if (value) {
+          visibleItemsCache.current = {
+            ...cached,
+            sourceMessages: messages,
+            dependencies,
+            value,
+          };
+          reusedVisibleStreamingTailRef.current = true;
+          return value;
         }
       }
       const turnItems = applyTurnCollapse(displayItems, {
@@ -4116,17 +4878,18 @@ export const MessageList = memo(
         automaticallyExpandedAgentKeys,
         pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
         includeSubagentToolUsageInMetrics,
-        paginatedExpanded: historicalEdgeTurns
-          ? new Set([...paginatedExpandedTurns, ...historicalEdgeTurns])
+        paginatedExpanded: historicalTurns
+          ? historicalTurns.expanded
           : paginatedExpandedTurns,
+        chartRegistry,
         enabled: collapseEnabled,
       });
-      const collapsedItems = historicalEdgeTurns
+      const collapsedItems = historicalTurns
         ? turnItems.map((item) => {
             if (
               !('turnCollapse' in item) ||
               !item.turnCollapse ||
-              !historicalEdgeTurns.has(item.turnCollapse.turnId)
+              !historicalTurns.edges.has(item.turnCollapse.turnId)
             )
               return item;
             const { turnId, collapsed, hiddenCount } = item.turnCollapse;
@@ -4162,28 +4925,53 @@ export const MessageList = memo(
             };
           })
         : collapsedItems;
-      const pinnedItems = pinActiveParallelAgentsToTurnEnd(
-        itemsWithMetrics,
-        automaticallyExpandedAgentKeys,
+      const bgOpts = {
+        overrides: backgroundRoundOverrides,
+        pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+        chartRegistry,
+        enabled: collapseEnabled,
+      };
+      const pinnedItems = applyBackgroundRoundCollapse(
+        pinActiveParallelAgentsToTurnEnd(
+          itemsWithMetrics,
+          automaticallyExpandedAgentKeys,
+        ),
+        bgOpts,
       );
-      if (!hideFirstUserMessage) {
-        visibleItemsCache.current = {
-          sourceMessages: messages,
-          dependencies,
-          value: pinnedItems,
-          virtualizerItems: pinnedItems,
-        };
-        return pinnedItems;
-      }
-      const firstUserId = mergedMessages.find(
-        (message) => message.role === 'user',
-      )?.id;
+      const firstUserId = hideFirstUserMessage
+        ? mergedMessages.find((message) => message.role === 'user')?.id
+        : undefined;
+      const watchEnabled = collapseEnabled && !deletion?.active;
+      const watchSourceItems =
+        watchEnabled && watchFixUi.hasWatchFixTrigger(displayItems)
+          ? applyBackgroundRoundCollapse(
+              pinActiveParallelAgentsToTurnEnd(
+                watchFixUi.preserveTurnCollapseMarkers(
+                  displayItems,
+                  itemsWithMetrics,
+                ),
+                automaticallyExpandedAgentKeys,
+              ),
+              bgOpts,
+            )
+          : displayItems;
+      const watchItems = foldWatch({
+        items: pinnedItems,
+        sourceItems: watchSourceItems,
+        enabled: watchEnabled,
+        isResponding,
+        pendingApprovalCallId: pendingApproval?.toolCallId ?? null,
+        historicalEdgeTurns: historicalTurns?.expanded,
+        paginatedExpandedTurns,
+        firstUserId,
+      });
+      const noiseItems = chatNoise.apply(watchItems, displayItems);
       const value = firstUserId
-        ? pinnedItems.filter(
+        ? noiseItems.filter(
             (item) =>
               item.type !== 'message' || item.message.id !== firstUserId,
           )
-        : pinnedItems;
+        : noiseItems;
       visibleItemsCache.current = {
         sourceMessages: messages,
         dependencies,
@@ -4193,8 +4981,11 @@ export const MessageList = memo(
       return value;
     }, [
       displayItems,
-      streamingTailContentOnly,
+      streamingTailPosition,
       collapseOverrides,
+      backgroundRoundOverrides,
+      foldWatch,
+      deletion?.active,
       isResponding,
       activeTurnStartedAt,
       terminalBackgroundShellTaskIds,
@@ -4203,7 +4994,8 @@ export const MessageList = memo(
       unmatchedCompletionGraceExpired,
       orderedSummaryGraceExpired,
       collapseEnabled,
-      historicalEdgeTurns,
+      chartRegistry,
+      historicalTurns,
       hideFirstUserMessage,
       firstTurnMetrics,
       includeSubagentToolUsageInMetrics,
@@ -4216,6 +5008,7 @@ export const MessageList = memo(
       turnArtifacts,
       turnScheduledTasks,
       paginatedExpandedTurns,
+      chatNoise,
     ]);
     const virtualizerItems =
       visibleItemsCache.current?.sourceMessages === messages
@@ -4283,25 +5076,20 @@ export const MessageList = memo(
     //      visual flash when the model just started replying with a
     //      short first chunk.
     //
-    // Implementation: three refs, three effects, one scroll handler.
-    //
     //   - `shouldFollow`      — whether auto-scroll is active
     //   - `lastScrollTop`     — previous scrollTop for direction detection
     //   - `prevLastUserMsgId` — tracks when a new user message appears
     //   - `prevCatchingUp`    — tracks the catchingUp → ready transition
-    //
-    // The single auto-scroll driver is a `useLayoutEffect` on
-    // `totalVirtualSize` (the virtualizer's computed content height).
-    // Every height change — streaming text, card expand, approval
-    // appearance — flows through this one effect.
     // ─────────────────────────────────────────────────────────────────────
 
     const hasTailContent = tailContent !== undefined && tailContent !== null;
-    const showLoadingSkeleton = Boolean(loadingTranscript);
     const hasHeader = !!welcomeHeader;
     const headerOffset = hasHeader ? 1 : 0;
     const tailContentIndex = headerOffset + visibleItems.length;
     const totalCount = tailContentIndex + (hasTailContent ? 1 : 0);
+    const isEmpty = totalCount === 0;
+    const showLoadingSkeleton =
+      loadingTranscript || (loadingOlderHistory && isEmpty);
     const uncollapsedTotalCount =
       headerOffset + displayItems.length + (hasTailContent ? 1 : 0);
     const useVirtualScroll = shouldUseVirtualScroll(
@@ -4324,7 +5112,11 @@ export const MessageList = memo(
     }, [scheduleScrollOverflowReport, setShouldFollow]);
 
     const markUserScrollIntent = useCallback(() => {
+      // A pending restore settle must not yank the viewport back down once the
+      // user has taken over the scroll position.
+      cancelBottomScrollRef.current();
       userScrollIntentUntil.current = Date.now() + 1000;
+      userScrollGeneration.current += 1;
     }, []);
 
     const cancelTranscriptReloadTimer = useCallback(() => {
@@ -4458,130 +5250,49 @@ export const MessageList = memo(
           window.cancelAnimationFrame(olderHistoryTopCheckFrame.current);
         }
         cancelTranscriptReload();
-        if (transcriptBottomScrollFrame.current !== undefined) {
-          window.cancelAnimationFrame(transcriptBottomScrollFrame.current);
-        }
-        if (transcriptBottomScrollSettleFrame.current !== undefined) {
-          window.cancelAnimationFrame(
-            transcriptBottomScrollSettleFrame.current,
-          );
-        }
       },
       [cancelTranscriptReload],
     );
 
     const handleToggleCollapse = useCallback(
       (turnId: string, nextExpanded: boolean) => {
-        // Expanding/collapsing a turn is an explicit reading action. Pause
-        // follow so streaming output does not yank the viewport back to the
-        // tail while the user is inspecting history.
+        // Commit the rows with the click so the follow check sees the new layout.
+        followPausedByUserRef.current = true;
+        setShouldFollow(false);
+        setPaginatedExpandedTurns((prev) => {
+          if (!prev.has(turnId)) return prev;
+          const next = new Set(prev);
+          next.delete(turnId);
+          return next;
+        });
+        setCollapseOverrides((prev) => new Map(prev).set(turnId, nextExpanded));
+        scheduleFollowRecheck();
+      },
+      [scheduleFollowRecheck, setShouldFollow],
+    );
+
+    const handleToggleBackgroundRoundCollapse = useCallback(
+      (
+        groupId: string,
+        nextExpanded: boolean,
+        markerIds: readonly string[] = [],
+      ) => {
         const el = containerRef.current;
-        // If there is no scrollbar yet, there is no meaningful "not at
-        // bottom" state to report. The toggle may create overflow though, so
-        // re-check after the expanded/collapsed rows have been laid out.
         if (!el || el.scrollHeight > el.clientHeight + 1) {
           followPausedByUserRef.current = true;
           setShouldFollow(false);
         }
         scheduleFollowRecheck();
-        if (turnLayoutAnimationTimer.current !== undefined) {
-          window.clearTimeout(turnLayoutAnimationTimer.current);
-        }
-        turnLayoutRowTops.current.clear();
-        containerRef.current
-          ?.querySelectorAll<HTMLElement>('[data-message-row-key]')
-          .forEach((row) => {
-            const key = row.dataset.messageRowKey;
-            if (key) {
-              turnLayoutRowTops.current.set(
-                key,
-                row.getBoundingClientRect().top,
-              );
-            }
-          });
-        turnLayoutTransitionStarted.current = true;
-        startTurnLayoutTransition(() => {
-          // An explicit toggle is the user's own decision: it wins over the
-          // pagination keep-open and returns the turn to normal collapse
-          // semantics.
-          setPaginatedExpandedTurns((prev) => {
-            if (!prev.has(turnId)) return prev;
-            const next = new Set(prev);
-            next.delete(turnId);
-            return next;
-          });
-          setCollapseOverrides((prev) => {
-            const next = new Map(prev);
-            next.set(turnId, nextExpanded);
-            return next;
-          });
+        setBackgroundRoundOverrides((prev) => {
+          const next = new Map(prev);
+          for (const id of markerIds) {
+            if (id !== groupId) next.delete(id);
+          }
+          next.set(groupId, nextExpanded);
+          return next;
         });
       },
       [scheduleFollowRecheck, setShouldFollow],
-    );
-
-    useLayoutEffect(() => {
-      if (turnLayoutPending || !turnLayoutTransitionStarted.current) return;
-      turnLayoutTransitionStarted.current = false;
-      for (const animation of turnLayoutAnimations.current) {
-        animation.cancel();
-      }
-      turnLayoutAnimations.current = [];
-      const reduceMotion =
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (!reduceMotion) {
-        containerRef.current
-          ?.querySelectorAll<HTMLElement>('[data-message-row-key]')
-          .forEach((row) => {
-            if (typeof row.animate !== 'function') return;
-            const key = row.dataset.messageRowKey;
-            const previousTop = key
-              ? turnLayoutRowTops.current.get(key)
-              : undefined;
-            if (previousTop === undefined) {
-              turnLayoutAnimations.current.push(
-                row.animate([{ opacity: 0 }, { opacity: 1 }], {
-                  duration: TURN_LAYOUT_ANIMATION_MS,
-                  easing: 'ease-out',
-                }),
-              );
-              return;
-            }
-            const delta = previousTop - row.getBoundingClientRect().top;
-            if (Math.abs(delta) < 1) return;
-            turnLayoutAnimations.current.push(
-              row.animate(
-                [{ translate: `0 ${delta}px` }, { translate: '0 0' }],
-                {
-                  duration: TURN_LAYOUT_ANIMATION_MS,
-                  easing: 'ease-out',
-                },
-              ),
-            );
-          });
-      }
-      turnLayoutRowTops.current.clear();
-      turnLayoutAnimationTimer.current = window.setTimeout(
-        () => {
-          turnLayoutAnimationTimer.current = undefined;
-          scheduleFollowRecheck();
-        },
-        reduceMotion ? 0 : TURN_LAYOUT_ANIMATION_MS,
-      );
-    }, [scheduleFollowRecheck, turnLayoutPending]);
-
-    useEffect(
-      () => () => {
-        if (turnLayoutAnimationTimer.current !== undefined) {
-          window.clearTimeout(turnLayoutAnimationTimer.current);
-        }
-        for (const animation of turnLayoutAnimations.current) {
-          animation.cancel();
-        }
-        turnLayoutAnimations.current = [];
-      },
-      [],
     );
 
     const handleDisclosureClickCapture = useCallback(
@@ -4616,13 +5327,18 @@ export const MessageList = memo(
     );
     const estimateItemSize = useCallback(
       (index: number) => {
+        const measured = plainRowHeights.current.get(getItemKey(index));
+        if (measured !== undefined) return measured;
         if (hasHeader && index === HEADER_INDEX) return ESTIMATE_HEADER;
         if (hasTailContent && index === tailContentIndex) return ESTIMATE_TAIL;
         const item = virtualizerItems[index - headerOffset];
-        if (item?.type === 'turn_collapse') return ESTIMATE_TURN_COLLAPSE;
+        if (item && watchFixUi.isStatusCollapseType(item.type)) {
+          return ESTIMATE_TURN_COLLAPSE;
+        }
         return ESTIMATE_MESSAGE;
       },
       [
+        getItemKey,
         hasHeader,
         hasTailContent,
         headerOffset,
@@ -4631,47 +5347,30 @@ export const MessageList = memo(
       ],
     );
 
-    // Rule 6: skip if content doesn't overflow (no scrollbar).
-    const scrollToBottom = useCallback(
-      (behavior: ScrollBehavior = 'auto') => {
-        if (frozenViewportRef.current) return;
+    const releaseScrollCooldown = useCallback(
+      (generation: number) => {
+        if (scrollCooldownCount.current !== generation) return;
+        scrollCooldown.current = false;
+        if (!pendingBottomFollowAfterCooldown.current) return;
+        pendingBottomFollowAfterCooldown.current = false;
+        if (
+          catchingUpRef.current ||
+          followPausedByUserRef.current ||
+          frozenViewportRef.current
+        ) {
+          return;
+        }
         const el = getScrollElement();
         if (!el) return;
-        if (el.scrollHeight <= el.clientHeight) return;
-        pendingBottomFollowAfterCooldown.current = false;
-        scrollCooldownCount.current += 1;
-        const gen = scrollCooldownCount.current;
-        scrollCooldown.current = true;
-        if (behavior === 'smooth') {
-          el.scrollTo({ top: el.scrollHeight, behavior });
-        } else {
-          el.scrollTop = el.scrollHeight;
-        }
+        const height = el.scrollHeight;
+        const bottom = height - el.clientHeight;
+        if (bottom <= 0) return;
+        lastScrollTop.current = bottom;
+        if (Math.abs(el.scrollTop - bottom) <= 1) return;
+        setShouldFollow(true);
+        el.scrollTop = height;
         scheduleScrollOverflowReport();
-        lastScrollTop.current = Math.max(0, el.scrollHeight - el.clientHeight);
         reportCanScrollToBottom();
-        const releaseCooldown = () => {
-          if (scrollCooldownCount.current !== gen) return;
-          scrollCooldown.current = false;
-          if (!pendingBottomFollowAfterCooldown.current) return;
-          pendingBottomFollowAfterCooldown.current = false;
-          if (catchingUpRef.current || followPausedByUserRef.current) return;
-          const current = getScrollElement();
-          if (!current || current.scrollHeight <= current.clientHeight) return;
-          setShouldFollow(true);
-          current.scrollTop = current.scrollHeight;
-          scheduleScrollOverflowReport();
-          lastScrollTop.current = Math.max(
-            0,
-            current.scrollHeight - current.clientHeight,
-          );
-          reportCanScrollToBottom();
-        };
-        if (behavior === 'smooth') {
-          setTimeout(releaseCooldown, 350);
-        } else {
-          requestAnimationFrame(releaseCooldown);
-        }
       },
       [
         getScrollElement,
@@ -4681,63 +5380,221 @@ export const MessageList = memo(
       ],
     );
 
+    // Rule 6: skip if content doesn't overflow (no scrollbar).
+    const scrollToBottom = useCallback(
+      (behavior: ScrollBehavior = 'auto') => {
+        if (frozenViewportRef.current) return;
+        const el = getScrollElement();
+        if (!el) return;
+        const scrollHeight = el.scrollHeight;
+        const bottom = scrollHeight - el.clientHeight;
+        if (bottom <= 0) return;
+        const effectiveBehavior = resolveScrollBehavior(behavior);
+        if (
+          effectiveBehavior === 'auto' &&
+          Math.abs(el.scrollTop - bottom) <= 1
+        ) {
+          lastScrollTop.current = bottom;
+          return;
+        }
+        pendingBottomFollowAfterCooldown.current = false;
+        scrollCooldownCount.current += 1;
+        const gen = scrollCooldownCount.current;
+        scrollCooldown.current = true;
+        if (effectiveBehavior === 'smooth') {
+          el.scrollTo({ top: scrollHeight, behavior: effectiveBehavior });
+        } else {
+          el.scrollTop = scrollHeight;
+        }
+        scheduleScrollOverflowReport();
+        lastScrollTop.current = bottom;
+        reportCanScrollToBottom();
+        const releaseCooldown = () => releaseScrollCooldown(gen);
+        if (effectiveBehavior === 'smooth') {
+          setTimeout(releaseCooldown, 350);
+        } else {
+          requestAnimationFrame(releaseCooldown);
+        }
+      },
+      [
+        getScrollElement,
+        releaseScrollCooldown,
+        reportCanScrollToBottom,
+        scheduleScrollOverflowReport,
+      ],
+    );
+
+    const discardOlderHistoryAnchor = useCallback(() => {
+      olderHistoryLoadGeneration.current += 1;
+      olderHistoryLoadInFlight.current = false;
+      pendingOlderHistoryTopLoad.current = undefined;
+      setSuppressOlderHistoryLoadingStatus(false);
+      setOlderHistoryAnchor(null);
+    }, []);
+
     const resumeBottomFollow = useCallback(
       (behavior: ScrollBehavior = 'smooth') => {
+        // A pending page can still prepend its messages after explicit
+        // navigation, but must not restore the position we just left.
+        discardOlderHistoryAnchor();
         followPausedByUserRef.current = false;
         setShouldFollow(true);
         scrollToBottom(behavior);
       },
-      [scrollToBottom, setShouldFollow],
+      [discardOlderHistoryAnchor, scrollToBottom, setShouldFollow],
     );
 
+    const {
+      cancel: cancelTranscriptBottomScrollFrames,
+      schedule: scheduleTranscriptBottomScrollSettle,
+    } = useTranscriptBottomScrollSettle({
+      catchingUpRef,
+      followPausedByUserRef,
+      hasPendingScroll: () => pendingScrollRef.current !== null,
+      setShouldFollow,
+      scrollToBottom,
+    });
+    cancelBottomScrollRef.current = cancelTranscriptBottomScrollFrames;
+
+    const pauseForReading = useCallback(() => {
+      cancelTranscriptBottomScrollFrames();
+      pendingTranscriptBottomScroll.current = false;
+      initialBottomFollowPending.current = false;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+    }, [cancelTranscriptBottomScrollFrames, setShouldFollow]);
+    const initialReading = useSessionReading(
+      sessionReading,
+      containerRef,
+      messages,
+      collapseOverrides,
+      userScrollGeneration,
+      pauseForReading,
+      (id) => {
+        const index = findDisplayItemIndex(visibleItems, id);
+        return index < 0 ? -1 : index + headerOffset;
+      },
+      estimateItemSize,
+    );
+    // TanStack otherwise starts at zero when enabled on an existing list.
+    // Reuse the plain rows' sizes so the same offset still identifies the
+    // same content, including when the reader is halfway through a table.
+    const virtualScrollActive = useRef(useVirtualScroll);
+    const prepended =
+      !!olderHistoryAnchor && historyHead !== olderHistoryAnchor.head;
+    const pagePosition = prepended
+      ? olderHistoryAnchor.position
+      : historicalAnchor?.current?.position;
+    const historyRowIndex = useMemo(() => {
+      if (!useVirtualScroll || !pagePosition) return -1;
+      const keys = new Set(pagePosition.rows.map((row) => row.key));
+      const index = virtualizerItems.findIndex((item) =>
+        keys.has(getDisplayItemVirtualKey(item)),
+      );
+      return index < 0 ? -1 : index + headerOffset;
+    }, [useVirtualScroll, pagePosition, virtualizerItems, headerOffset]);
     const virtualizer = useVirtualizer({
+      ...initialReading,
+      initialOffset: () =>
+        plainRowHeights.current.size
+          ? lastScrollTop.current
+          : (initialReading?.initialOffset ?? 0),
       count: totalCount,
       enabled: useVirtualScroll,
       getScrollElement,
       getItemKey,
       estimateSize: estimateItemSize,
-      overscan: 20,
+      measureElement: (element, entry, instance) => {
+        if (
+          entry ||
+          !shouldFollow.current ||
+          olderHistoryLoadInFlight.current ||
+          restoringOlderHistoryRef.current ||
+          frozenViewportRef.current ||
+          !element.ownerDocument.defaultView?.ResizeObserver
+        ) {
+          return measureVirtualElement(element, entry, instance);
+        }
+        // When following the tail, let the observer measure newly mounted
+        // rows after layout instead of reading each height during commit.
+        const index = instance.indexFromElement(element);
+        return (
+          instance.itemSizeCache.get(getItemKey(index)) ??
+          estimateItemSize(index)
+        );
+      },
+      overscan,
+      ...(historyRowIndex >= 0
+        ? {
+            rangeExtractor: (range) =>
+              historyRange(
+                range,
+                historicalAnchor && !historicalAnchor.current?.position
+                  ? -1
+                  : historyRowIndex,
+              ),
+          }
+        : {}),
       anchorTo: 'end',
       useFlushSync: false,
       useAnimationFrameWithResizeObserver: true,
       directDomUpdates: true,
     });
-    virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
-      item,
-      _delta,
-      instance,
-    ) =>
-      shouldAdjustVirtualScrollPosition(
-        item.end,
-        containerRef.current?.scrollTop ?? instance.scrollOffset ?? 0,
-      );
+    useLayoutEffect(() => {
+      const entering = useVirtualScroll && !virtualScrollActive.current;
+      if (!useVirtualScroll && virtualScrollActive.current) {
+        plainRowHeights.current.clear();
+      }
+      virtualScrollActive.current = useVirtualScroll;
+      if (
+        entering &&
+        !catchingUp &&
+        !followPausedByUserRef.current &&
+        shouldFollow.current &&
+        !pendingScrollRef.current &&
+        !olderHistoryLoadInFlight.current
+      ) {
+        scrollToBottom();
+      }
+    }, [useVirtualScroll, catchingUp, scrollToBottom]);
     const measureVirtualRow = useCallback(
       (node: HTMLDivElement | null) => {
         virtualizer.measureElement(node);
-        if (!node || !restoringOlderHistoryRef.current) return;
+        if (
+          !node ||
+          (!pagePosition &&
+            !olderHistoryLoadInFlight.current &&
+            !restoringOlderHistoryRef.current)
+        )
+          return;
         const index = Number(node.dataset.index);
         if (
           Number.isFinite(index) &&
-          !virtualizer.itemSizeCache.has(getItemKey(index))
+          (historicalAnchor?.current?.position ||
+            !virtualizer.itemSizeCache.has(getItemKey(index)))
         ) {
           virtualizer.resizeItem(index, node.offsetHeight);
         }
       },
-      [getItemKey, virtualizer],
+      [getItemKey, pagePosition, virtualizer, historicalAnchor],
     );
     useLayoutEffect(() => {
-      if (!olderHistoryAnchor) return;
-      const current = containerRef.current;
       if (
-        olderHistoryAnchor.rowKey &&
-        !hasVisibleRowKey(olderHistoryAnchor.rowKey)
-      ) {
+        !olderHistoryAnchor ||
+        olderHistoryAnchor.generation !== olderHistoryLoadGeneration.current
+      )
+        return;
+      const current = containerRef.current;
+      const position = beforePrepend.current ?? olderHistoryAnchor.position;
+      const { rows } = position;
+      const firstRow = rows[0];
+      if (firstRow && !hasVisibleRowKey(firstRow.key)) {
         // The anchor row can vanish because its turn collapsed while the page
         // was loading (a turn completed by pagination). Re-expand that turn so
         // the anchor can be restored instead of dropping the reader's position.
         const anchorTurnId = turnIdOfMessageRow(
           rawMessagesRef.current,
-          olderHistoryAnchor.rowKey,
+          firstRow.key,
         );
         if (
           anchorTurnId !== undefined &&
@@ -4756,36 +5613,62 @@ export const MessageList = memo(
             setPaginatedExpandedTurns((prev) =>
               prev.has(anchorTurnId) ? prev : new Set(prev).add(anchorTurnId),
             );
-            // A page extending the turn's aggregated run re-keys the captured
-            // row, so anchor on the turn's user row instead: the re-expanded
-            // turn always renders it, and the restore path then adjusts the
-            // scroll position rather than dropping the anchor.
             setOlderHistoryAnchor((anchor) =>
-              anchor ? { ...anchor, rowKey: `msg:${anchorTurnId}` } : anchor,
+              anchor
+                ? { ...anchor, fallbackKey: `msg:${anchorTurnId}` }
+                : anchor,
             );
             return;
           }
+          discardOlderHistoryAnchor();
+          return;
+        }
+        // Or the anchor row vanished because the prepended page grew a
+        // background-round run past MIN_FOLDED_BACKGROUND_ROUNDS and folded
+        // the anchor into a newly-collapsed group. Re-expand that group unless
+        // the user explicitly collapsed it so the reader's position holds.
+        if (firstRow.key.startsWith('msg:')) {
+          const anchorMsgId = firstRow.key.slice('msg:'.length);
+          const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
+            visibleItems,
+            anchorMsgId,
+          );
+          if (
+            collapsedBgGroupId &&
+            backgroundRoundOverrides.get(collapsedBgGroupId) !== false
+          ) {
+            setBackgroundRoundOverrides((prev) => {
+              if (prev.get(collapsedBgGroupId) === true) return prev;
+              const next = new Map(prev);
+              next.set(collapsedBgGroupId, true);
+              return next;
+            });
+            return;
+          }
+          if (expandForAnchor(visibleItems, anchorMsgId)) return;
         }
         if (
-          olderHistoryAnchor.generation === olderHistoryLoadGeneration.current
+          !rows.slice(1).some((row) => hasVisibleRowKey(row.key)) &&
+          !(
+            olderHistoryAnchor.fallbackKey &&
+            hasVisibleRowKey(olderHistoryAnchor.fallbackKey)
+          )
         ) {
-          olderHistoryLoadGeneration.current += 1;
+          discardOlderHistoryAnchor();
+          return;
         }
-        olderHistoryLoadInFlight.current = false;
-        pendingOlderHistoryTopLoad.current = undefined;
-        setSuppressOlderHistoryLoadingStatus(false);
-        setOlderHistoryAnchor(null);
-        return;
       }
-      if (!olderHistoryAnchor.settled) return;
+      if (!olderHistoryAnchor.settled && !prepended) return;
       if (!current) {
         olderHistoryLoadInFlight.current = false;
         setOlderHistoryAnchor(null);
         return;
       }
-      const unchanged = olderHistoryAnchor.virtual
-        ? mergedMessages.length === olderHistoryAnchor.messageCount
-        : current.scrollHeight === olderHistoryAnchor.scrollHeight;
+      const unchanged =
+        !prepended &&
+        (olderHistoryAnchor.virtual
+          ? mergedMessages.length === olderHistoryAnchor.messageCount
+          : current.scrollHeight === position.scrollHeight);
       if (unchanged) {
         olderHistoryLoadInFlight.current = false;
         if (olderHistoryAnchorFrame.current !== undefined) return;
@@ -4822,45 +5705,39 @@ export const MessageList = memo(
         cancelAnimationFrame(olderHistoryAnchorFrame.current);
         olderHistoryAnchorFrame.current = undefined;
       }
-      olderHistoryAnchorFrame.current = requestAnimationFrame(() => {
-        olderHistoryAnchorFrame.current = undefined;
-        if (
-          olderHistoryAnchor.generation !== olderHistoryLoadGeneration.current
-        ) {
-          return;
-        }
-        if (
-          olderHistoryAnchor.rowKey &&
-          !hasVisibleRowKey(olderHistoryAnchor.rowKey)
-        ) {
+      restoreHistoryPosition(current, position, olderHistoryAnchor.fallbackKey);
+      if (!olderHistoryAnchor.settled) return;
+      if (
+        useVirtualScroll &&
+        historyRowIndex >= 0 &&
+        Math.abs(current.scrollTop - (virtualizer.scrollOffset ?? 0)) > 1
+      ) {
+        olderHistoryAnchorFrame.current = requestAnimationFrame(() => {
+          olderHistoryAnchorFrame.current = undefined;
+          if (
+            olderHistoryAnchor.generation !== olderHistoryLoadGeneration.current
+          )
+            return;
           olderHistoryLoadInFlight.current = false;
           setOlderHistoryAnchor(null);
-          return;
-        }
-        const anchorRow = olderHistoryAnchor.rowKey
-          ? Array.from(
-              current.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-            ).find(
-              (row) => row.dataset.messageRowKey === olderHistoryAnchor.rowKey,
-            )
-          : undefined;
-        if (anchorRow && olderHistoryAnchor.rowTop !== undefined) {
-          current.scrollTop +=
-            anchorRow.getBoundingClientRect().top - olderHistoryAnchor.rowTop;
-        } else {
-          current.scrollTop =
-            olderHistoryAnchor.scrollTop +
-            Math.max(0, current.scrollHeight - olderHistoryAnchor.scrollHeight);
-        }
-        olderHistoryLoadInFlight.current = false;
-        setOlderHistoryAnchor(null);
-      });
+        });
+        return;
+      }
+      olderHistoryLoadInFlight.current = false;
+      setOlderHistoryAnchor(null);
     }, [
+      discardOlderHistoryAnchor,
       hasVisibleRowKey,
+      prepended,
+      historyRowIndex,
+      useVirtualScroll,
+      virtualizer,
       mergedMessages.length,
       olderHistoryAnchor,
       visibleItems,
       collapseOverrides,
+      backgroundRoundOverrides,
+      expandForAnchor,
       paginatedExpandedTurns,
     ]);
     const virtualItems = virtualizer.getVirtualItems();
@@ -4983,33 +5860,72 @@ export const MessageList = memo(
       isSessionTimelineVisible,
     ]);
 
-    // Imperative scroll-to-message (e.g. the floating TodoPanel's "show in
-    // transcript" button) with a brief highlight on the target message.
-    const [flashTarget, setFlashTarget] = useState<LocateFlashTarget | null>(
-      null,
+    const { flashTarget, flashMessage } = useMessageLocate({
+      containerRef,
+      frozenViewportRef,
+      scrollGeneration: scrollCooldownCount,
+      userScrollGeneration,
+      useVirtualScroll,
+      virtualItems,
+      virtualizer,
+    });
+
+    const beginLocateScroll = useCallback(() => {
+      // Explicit navigation away from the tail — pause follow so the
+      // auto-scroll driver doesn't yank the viewport straight back down,
+      // and engage the same cooldown scrollToBottom uses so the scroll
+      // events this triggers short-circuit handleScroll. Without it, Rule 3
+      // (near-bottom → resume follow) would re-enable follow whenever the
+      // target sits near the bottom, and the next streaming height change
+      // would pull the viewport back to the tail.
+      cancelTranscriptBottomScrollFrames();
+      pendingTranscriptBottomScroll.current = false;
+      initialBottomFollowPending.current = false;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+      scrollCooldownCount.current += 1;
+      const gen = scrollCooldownCount.current;
+      scrollCooldown.current = true;
+      return gen;
+    }, [cancelTranscriptBottomScrollFrames, setShouldFollow]);
+
+    const scheduleLocateRelease = useCallback(
+      (gen: number) => {
+        // Release once the scroll has settled (the virtualizer may re-scroll
+        // a frame or two later after measuring the target row). An instant
+        // (non-smooth) scroll keeps that cooldown window short and
+        // deterministic.
+        if (locateScrollTimer.current !== null) {
+          clearTimeout(locateScrollTimer.current);
+        }
+        locateScrollTimer.current = setTimeout(() => {
+          locateScrollTimer.current = null;
+          if (scrollCooldownCount.current === gen) {
+            releaseScrollCooldown(gen);
+            scheduleSessionTimelineRangeUpdate();
+            scheduleScrollOverflowReport();
+          }
+        }, 150);
+      },
+      [
+        releaseScrollCooldown,
+        scheduleSessionTimelineRangeUpdate,
+        scheduleScrollOverflowReport,
+      ],
     );
-    useEffect(() => {
-      if (!flashTarget) return;
-      const timer = setTimeout(() => setFlashTarget(null), 1600);
-      return () => clearTimeout(timer);
-    }, [flashTarget]);
+
+    // A tool group expands in place and scrolls its own row into view, so it
+    // pauses tail follow before the height change lands.
+    const pauseFollowForToolReveal = useCallback(() => {
+      const gen = beginLocateScroll();
+      scheduleLocateRelease(gen);
+    }, [beginLocateScroll, scheduleLocateRelease]);
 
     // Scroll a visible row to center and flash the target message inside it.
     const performScrollToRow = useCallback(
       (rowIndex: number, target: LocateFlashTarget) => {
-        // Explicit navigation away from the tail — pause follow so the
-        // auto-scroll driver doesn't yank the viewport straight back down,
-        // and engage the same cooldown scrollToBottom uses so the scroll
-        // events this triggers short-circuit handleScroll. Without it, Rule 3
-        // (near-bottom → resume follow) would re-enable follow whenever the
-        // target sits near the bottom, and the next streaming height change
-        // would pull the viewport back to the tail. An instant (non-smooth)
-        // scroll keeps that cooldown window short and deterministic.
-        followPausedByUserRef.current = true;
-        setShouldFollow(false);
-        scrollCooldownCount.current += 1;
-        const gen = scrollCooldownCount.current;
-        scrollCooldown.current = true;
+        const gen = beginLocateScroll();
+        const userGen = userScrollGeneration.current;
         if (useVirtualScroll) {
           if (frozenViewportRef.current) {
             // The viewport restores its own pixel anchor; index reconciliation
@@ -5025,28 +5941,17 @@ export const MessageList = memo(
             ?.querySelector(`[data-index="${rowIndex}"]`)
             ?.scrollIntoView({ block: 'center' });
         }
-        // Release once the scroll has settled (the virtualizer may re-scroll
-        // a frame or two later after measuring the target row).
-        if (locateScrollTimer.current !== null) {
-          clearTimeout(locateScrollTimer.current);
-        }
-        locateScrollTimer.current = setTimeout(() => {
-          locateScrollTimer.current = null;
-          if (scrollCooldownCount.current === gen) {
-            scrollCooldown.current = false;
-            scheduleSessionTimelineRangeUpdate();
-            scheduleScrollOverflowReport();
-          }
-        }, 150);
-        setFlashTarget(null);
-        requestAnimationFrame(() => setFlashTarget(target));
+        scheduleLocateRelease(gen);
+        if (!target.passive)
+          flashMessage(target, getItemKey(rowIndex), gen, userGen);
       },
       [
         useVirtualScroll,
         virtualizer,
-        setShouldFollow,
-        scheduleSessionTimelineRangeUpdate,
-        scheduleScrollOverflowReport,
+        getItemKey,
+        flashMessage,
+        beginLocateScroll,
+        scheduleLocateRelease,
       ],
     );
 
@@ -5070,41 +5975,99 @@ export const MessageList = memo(
 
     // A scroll target that currently sits inside a collapsed turn: expand the
     // turn, then finish the scroll once its rows materialize in `visibleItems`.
-    const pendingScrollRef = useRef<LocateFlashTarget | null>(null);
-
     const scrollToMessage = useCallback(
-      (messageId: string, callId?: string): boolean => {
+      (
+        messageId: string,
+        callId?: string,
+        searchMatch?: ConversationSearchMatch,
+        records?: readonly string[],
+        passive = false,
+      ): boolean => {
         const { visibleItems, displayItems, headerOffset, performScrollToRow } =
           scrollToMessageState.current;
+        const target = { messageId, callId, searchMatch, records, passive };
+        const { isTargetVisible, revealTarget } = chatNoiseRef.current;
         const visibleIndex = findDisplayItemIndex(
           visibleItems,
           messageId,
           callId,
+          records,
         );
-        if (visibleIndex >= 0) {
+        if (
+          visibleIndex >= 0 &&
+          isTargetVisible(visibleItems, target, displayItems)
+        ) {
           pendingScrollRef.current = null;
-          performScrollToRow(visibleIndex + headerOffset, {
-            messageId,
-            callId,
-          });
+          performScrollToRow(visibleIndex + headerOffset, target);
           return true;
         }
-        // Not on screen — it may be folded inside a collapsed turn. Locate it
-        // in the full list, expand that turn, and defer the scroll.
-        const fullIndex = findDisplayItemIndex(displayItems, messageId, callId);
+        const deferLocate = () => {
+          cancelTranscriptBottomScrollFrames();
+          pendingTranscriptBottomScroll.current = false;
+          initialBottomFollowPending.current = false;
+          followPausedByUserRef.current = true;
+          setShouldFollow(false);
+          pendingScrollRef.current = target;
+          return true;
+        };
+        const noiseRevealed = revealTarget(target, displayItems);
+        // Not on screen — it may sit inside a collapsed background-round group
+        // or a collapsed turn. Expand whichever container hides it and defer
+        // the scroll until the row materializes.
+        const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
+          visibleItems,
+          messageId,
+          callId,
+          records,
+          displayItems,
+        );
+        if (
+          expandContainer(
+            visibleItems,
+            target,
+            displayItems,
+            collapsedBgGroupId,
+            setBackgroundRoundOverrides,
+            setCollapseOverrides,
+          )
+        ) {
+          return deferLocate();
+        }
+        const fullIndex = findDisplayItemIndex(
+          displayItems,
+          messageId,
+          callId,
+          records,
+        );
         if (fullIndex < 0) return false;
         const turnId = findTurnIdForIndex(displayItems, fullIndex);
-        if (!turnId) return false;
-        pendingScrollRef.current = { messageId, callId };
+        if (!turnId) return noiseRevealed ? deferLocate() : false;
+        // Expanding the turn cannot reveal a row a collapsed background
+        // round still hides; reporting success would arm a stale pending
+        // scroll that yanks the viewport later.
+        const hiddenByRound = visibleItems.some(
+          (item) =>
+            item.type === 'background_round_collapse' &&
+            item.backgroundRoundCollapse.collapsed &&
+            (item.backgroundRoundCollapse.hiddenMessageIdSet.has(messageId) ||
+              (!!callId &&
+                item.backgroundRoundCollapse.hiddenToolCallIdSet.has(callId) &&
+                hiddenRecordsMatch(
+                  item.backgroundRoundCollapse.hiddenMessageIdSet,
+                  records,
+                  displayItems,
+                ))),
+        );
+        if (hiddenByRound && !noiseRevealed) return false;
         setCollapseOverrides((prev) => {
           if (prev.get(turnId) === true) return prev;
           const next = new Map(prev);
           next.set(turnId, true);
           return next;
         });
-        return true;
+        return deferLocate();
       },
-      [],
+      [cancelTranscriptBottomScrollFrames, setShouldFollow, expandContainer],
     );
 
     useImperativeHandle(
@@ -5121,14 +6084,33 @@ export const MessageList = memo(
         visibleItems,
         pending.messageId,
         pending.callId,
+        pending.records,
       );
-      if (idx < 0) return;
+      const displayItems = scrollToMessageState.current.displayItems;
+      const { isTargetVisible } = chatNoiseRef.current;
+      if (idx < 0 || !isTargetVisible(visibleItems, pending, displayItems)) {
+        expandContainer(
+          visibleItems,
+          pending,
+          displayItems,
+          findCollapsedBackgroundRoundGroupId(
+            visibleItems,
+            pending.messageId,
+            pending.callId,
+            pending.records,
+            displayItems,
+          ),
+          setBackgroundRoundOverrides,
+          setCollapseOverrides,
+        );
+        return;
+      }
       pendingScrollRef.current = null;
       performScrollToRow(idx + headerOffset, pending);
-    }, [visibleItems, headerOffset, performScrollToRow]);
+    }, [visibleItems, headerOffset, performScrollToRow, expandContainer]);
 
     const loadOlderHistory = useCallback(
-      async (allowRetry = false, force = false) => {
+      async (userInitiated = false, force = false) => {
         const el = containerRef.current;
         if (
           !el ||
@@ -5136,7 +6118,7 @@ export const MessageList = memo(
           loadingOlderHistory ||
           olderHistoryLoadInFlight.current ||
           (historyPaginationError && !force) ||
-          (olderHistoryRetryBlocked.current && !allowRetry)
+          (olderHistoryRetryBlocked.current && !userInitiated)
         ) {
           return;
         }
@@ -5148,50 +6130,23 @@ export const MessageList = memo(
           olderHistoryAnchorFrame.current = undefined;
         }
         setSuppressOlderHistoryLoadingStatus(!force);
-        let virtualAnchor:
-          | {
-              rowKey: string;
-              rowTop: number;
-            }
-          | undefined;
         if (useVirtualScroll) {
-          const firstMessageKey = String(getItemKey(headerOffset));
-          let remainingFrames = OLDER_HISTORY_ANCHOR_WAIT_FRAMES;
-          virtualAnchor = await new Promise<
-            | {
-                rowKey: string;
-                rowTop: number;
-              }
-            | undefined
-          >((resolve) => {
-            const waitForTopRange = () => {
-              olderHistoryAnchorWaitFrame.current = undefined;
-              if (
-                generation !== olderHistoryLoadGeneration.current ||
-                containerRef.current !== el ||
-                !hasVisibleRowKey(firstMessageKey) ||
-                remainingFrames-- <= 0
-              ) {
-                resolve(undefined);
-                return;
-              }
-              const firstMessageRow = Array.from(
-                el.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-              ).find((row) => row.dataset.messageRowKey === firstMessageKey);
-              if (firstMessageRow) {
-                resolve({
-                  rowKey: firstMessageKey,
-                  rowTop: firstMessageRow.getBoundingClientRect().top,
-                });
-              } else {
-                olderHistoryAnchorWaitFrame.current =
-                  requestAnimationFrame(waitForTopRange);
-              }
-            };
-            olderHistoryAnchorWaitFrame.current =
-              requestAnimationFrame(waitForTopRange);
-          });
-          if (!virtualAnchor) {
+          // A leading tool group can change its key when the page arrives.
+          const first = scrollToMessageState.current.visibleItems.findIndex(
+            (item) => getDisplayItemVirtualKey(item).startsWith('msg:'),
+          );
+          const key = String(getItemKey(headerOffset + Math.max(0, first)));
+          const topMounted = await waitForHistoryRow(
+            el,
+            key,
+            olderHistoryAnchorWaitFrame,
+            OLDER_HISTORY_ANCHOR_WAIT_FRAMES,
+            () =>
+              generation === olderHistoryLoadGeneration.current &&
+              containerRef.current === el &&
+              hasVisibleRowKey(key),
+          );
+          if (!topMounted) {
             if (generation === olderHistoryLoadGeneration.current) {
               olderHistoryLoadInFlight.current = false;
               pendingOlderHistoryTopLoad.current = undefined;
@@ -5200,37 +6155,30 @@ export const MessageList = memo(
             return;
           }
         }
-        const previousHeight = el.scrollHeight;
-        const previousTop = el.scrollTop;
-        const viewportTop = el.getBoundingClientRect().top;
-        const anchorRow = virtualAnchor
-          ? undefined
-          : Array.from(
-              el.querySelectorAll<HTMLElement>('[data-message-row-key]'),
-            ).find((row) => {
-              const key = row.dataset.messageRowKey;
-              return (
-                key !== undefined &&
-                key.startsWith('msg:') &&
-                row.getBoundingClientRect().bottom > viewportTop
-              );
-            });
+        const position = captureHistoryPosition(el);
+        beforePrepend.current = null;
         followPausedByUserRef.current = true;
-        setOlderHistoryAnchor({
-          scrollHeight: previousHeight,
-          scrollTop: previousTop,
+        const anchor = {
+          position,
+          head: historyHead,
           messageCount: mergedMessages.length,
           virtual: useVirtualScroll,
           settled: false,
           generation,
-          ...(virtualAnchor ??
-            (anchorRow
-              ? {
-                  rowKey: anchorRow.dataset.messageRowKey,
-                  rowTop: anchorRow.getBoundingClientRect().top,
-                }
-              : {})),
-        });
+        };
+        if (userInitiated) {
+          await new Promise<void>((ready) => {
+            setOlderHistoryAnchor({ ...anchor, ready });
+          });
+          if (
+            generation !== olderHistoryLoadGeneration.current ||
+            containerRef.current !== el
+          )
+            return;
+        } else {
+          // Underfill already runs during layout, with no reading offset to lose.
+          setOlderHistoryAnchor(anchor);
+        }
         try {
           // Remember which messages were on screen before the page arrives so
           // a turn the daemon split across pages (tail shown first, head
@@ -5272,6 +6220,7 @@ export const MessageList = memo(
         loadingOlderHistory,
         onLoadOlderHistory,
         historyPaginationError,
+        historyHead,
         getItemKey,
         hasVisibleRowKey,
         headerOffset,
@@ -5291,14 +6240,7 @@ export const MessageList = memo(
     useLayoutEffect(() => {
       const pending = pendingPaginationTurnCompares.current;
       if (pending.size === 0) return;
-      // Skip locally-injected messages (recap ids `local-*`): /recap re-pins
-      // them at index 0 on every render and pagination cannot move them, so
-      // they never reflect a page landing and would pin the head-change check
-      // forever, wedging split-turn detection for the rest of the session.
-      const first = messages.find(
-        (message) => !message?.id.startsWith('local-'),
-      );
-      if (!first) return;
+      if (!historyHead) return;
       const oldest = pending.entries().next().value;
       if (!oldest) return;
       const [generation, compare] = oldest;
@@ -5309,28 +6251,8 @@ export const MessageList = memo(
       // Compare raw message ids, not the compact-mode aggregate ids: a page
       // that extends an aggregated run re-keys the synthetic summary id, but
       // the run members keep their daemon ids.
-      if (compare.ids.has(first.id)) return;
-      const newTurnIds: string[] = [];
-      for (let i = 0; i < messages.length; i++) {
-        const message = messages[i];
-        if (
-          !message ||
-          !isTurnStartMessage(message) ||
-          compare.ids.has(message.id)
-        ) {
-          continue;
-        }
-        let tailShown = false;
-        for (let j = i + 1; j < messages.length; j++) {
-          const next = messages[j];
-          if (isTurnStartMessage(next)) break;
-          if (compare.ids.has(next.id)) {
-            tailShown = true;
-            break;
-          }
-        }
-        if (tailShown) newTurnIds.push(message.id);
-      }
+      if (compare.ids.has(historyHead)) return;
+      const newTurnIds = splitTurnIds(messages, compare.ids);
       if (newTurnIds.length === 0) {
         // A changed head while the load is resolved is the page landing, so
         // consume the snapshot even when it completed no split turn —
@@ -5362,7 +6284,7 @@ export const MessageList = memo(
           if (message) remaining.ids.add(message.id);
         }
       }
-    }, [messages]);
+    }, [historyHead, messages]);
 
     useEffect(() => {
       const pendingGeneration = pendingOlderHistoryTopLoad.current;
@@ -5418,6 +6340,8 @@ export const MessageList = memo(
       if (curr < prev - 1) {
         // Container resizes can clamp scrollTop downward while the viewport is
         // still at the tail. Treat that as follow mode, not a manual scroll-up.
+        // Any other upward scroll away from the tail pauses follow, including
+        // programmatic scrolls, so layout observers cannot pull it back.
         const isNearBottom = distanceFromBottom < FOLLOW_BOTTOM_THRESHOLD_PX;
         if (hasUserScrollIntent) {
           cancelTranscriptReload();
@@ -5428,6 +6352,7 @@ export const MessageList = memo(
           setShouldFollow(true);
         } else if (!followPausedByUserRef.current) {
           cancelTranscriptReload();
+          followPausedByUserRef.current = true;
           setShouldFollow(false);
         }
         return;
@@ -5463,42 +6388,59 @@ export const MessageList = memo(
     const loadOlderHistoryIfUnderfilled = useCallback(() => {
       if (
         !hasOlderHistory ||
+        !onLoadOlderHistory ||
         loadingOlderHistory ||
+        historyPaginationError ||
+        olderHistoryLoadInFlight.current ||
+        olderHistoryAnchor?.settled === false ||
         catchingUp ||
         showLoadingSkeleton
       ) {
         return;
       }
       const el = getScrollElement();
-      if (!el || el.scrollHeight > el.clientHeight + 1) return;
-      const previousLoad = lastUnderfillAutoLoad.current;
-      if (
-        previousLoad !== null &&
-        previousLoad.loader === onLoadOlderHistory &&
-        previousLoad.totalVirtualSize === totalVirtualSize
-      ) {
-        olderHistoryRetryBlocked.current = true;
+      if (!el || !el.clientHeight) return;
+      if (el.scrollHeight > el.clientHeight + 1) {
+        lastUnderfillAutoLoad.current = null;
         return;
+      }
+      // A page of timing or lifecycle records advances history without
+      // changing the height of the list.
+      const position = historyBoundary ?? totalVirtualSize;
+      const previousLoad = lastUnderfillAutoLoad.current;
+      const sameLoader = previousLoad?.loader === onLoadOlderHistory;
+      if (sameLoader) {
+        if (previousLoad.position === position) return;
+        if (previousLoad.pages >= WEB_SHELL_HISTORICAL_MAX_PAGES) return;
       }
       lastUnderfillAutoLoad.current = {
         loader: onLoadOlderHistory,
-        totalVirtualSize,
+        position,
+        pages: sameLoader ? previousLoad.pages + 1 : 1,
       };
       void loadOlderHistory();
     }, [
       catchingUp,
       getScrollElement,
       hasOlderHistory,
+      historyBoundary,
+      historyPaginationError,
       loadOlderHistory,
       loadingOlderHistory,
+      olderHistoryAnchor?.settled,
       onLoadOlderHistory,
       showLoadingSkeleton,
       totalVirtualSize,
     ]);
 
+    // Start the next read before paint so a metadata-only page can't flash blank.
+    useLayoutEffect(() => {
+      if (isEmpty) loadOlderHistoryIfUnderfilled();
+    }, [isEmpty, loadOlderHistoryIfUnderfilled]);
+
     useEffect(() => {
-      loadOlderHistoryIfUnderfilled();
-    }, [loadOlderHistoryIfUnderfilled, totalVirtualSize]);
+      if (!isEmpty) loadOlderHistoryIfUnderfilled();
+    }, [isEmpty, loadOlderHistoryIfUnderfilled, totalVirtualSize]);
 
     useEffect(() => {
       const el = getScrollElement();
@@ -5584,44 +6526,50 @@ export const MessageList = memo(
       markUserScrollIntent,
     ]);
 
-    useEffect(() => {
-      const el = getScrollElement();
-      if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver(() => {
-        scheduleScrollOverflowReport();
-        loadOlderHistoryIfUnderfilled();
-        if (catchingUpRef.current || followPausedByUserRef.current) return;
-        setShouldFollow(true);
-        scrollToBottom();
-      });
-      observer.observe(el);
-      for (const child of Array.from(el.children)) {
-        observer.observe(child);
-      }
-      const mutationObserver = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          for (const node of Array.from(mutation.addedNodes)) {
-            if (node instanceof HTMLElement) observer.observe(node);
-          }
-          for (const node of Array.from(mutation.removedNodes)) {
-            if (node instanceof HTMLElement) observer.unobserve(node);
-          }
+    useLayoutEffect(() => {
+      syncNarrowTurnHeader(getScrollElement());
+    }, [getScrollElement, syncNarrowTurnHeader]);
+
+    const handleTranscriptResize = useCallback(
+      (el: HTMLElement, entries: ResizeObserverEntry[]) => {
+        if (entries.some((entry) => entry.target === el)) {
+          syncNarrowTurnHeader(el);
+          scheduleSessionTimelineRangeUpdate();
         }
         scheduleScrollOverflowReport();
-      });
-      mutationObserver.observe(el, { childList: true });
-      scheduleScrollOverflowReport();
-      return () => {
-        observer.disconnect();
-        mutationObserver.disconnect();
-      };
-    }, [
+        loadOlderHistoryIfUnderfilled();
+        if (
+          catchingUpRef.current ||
+          followPausedByUserRef.current ||
+          pendingFollowRecheck.current
+        ) {
+          return;
+        }
+        if (scrollCooldown.current) {
+          pendingBottomFollowAfterCooldown.current = true;
+          return;
+        }
+        setShouldFollow(true);
+        scrollToBottom();
+      },
+      [
+        loadOlderHistoryIfUnderfilled,
+        scheduleScrollOverflowReport,
+        scheduleSessionTimelineRangeUpdate,
+        scrollToBottom,
+        setShouldFollow,
+        syncNarrowTurnHeader,
+      ],
+    );
+    useTranscriptRowMeasurements({
       getScrollElement,
-      loadOlderHistoryIfUnderfilled,
+      virtual: useVirtualScroll,
+      virtualScrollActive,
+      interactive: transcriptRenderMode === 'interactive',
+      plainRowHeights,
+      onResize: handleTranscriptResize,
       scheduleScrollOverflowReport,
-      scrollToBottom,
-      setShouldFollow,
-    ]);
+    });
 
     // Clear screen (e.g. /clear) → reset to follow mode, drop stale per-turn
     // collapse overrides, and disarm any deferred scroll so it can't fire
@@ -5630,8 +6578,8 @@ export const MessageList = memo(
       if (messages.length === 0) {
         // Without this a stale pre-clear snapshot survives into the next
         // session and can mislabel a complete turn as keep-open (block ids
-        // are per-session ordinals), and an old follow recheck or turn-layout
-        // timer reads the next transcript's geometry as a user reading pause.
+        // are per-session ordinals), and an old follow recheck reads the
+        // next transcript's geometry as a user reading pause.
         resetSessionScopedViewState();
         pendingBottomFollowAfterCooldown.current = false;
         setShouldFollow(true);
@@ -5640,28 +6588,6 @@ export const MessageList = memo(
         pendingSettledMessagesRef.current = undefined;
       }
     }, [messages.length, resetSessionScopedViewState, setShouldFollow]);
-
-    // Container-resize guard: when floating panels (e.g. TodoPanel)
-    // appear or disappear the scroll container's clientHeight changes.
-    // Snap back to bottom so the user doesn't lose their place while
-    // follow mode is active.
-    useEffect(() => {
-      const el = containerRef.current;
-      if (!el) return;
-      const observer = new ResizeObserver(() => {
-        scheduleSessionTimelineRangeUpdate();
-        if (catchingUpRef.current) return;
-        if (followPausedByUserRef.current) return;
-        setShouldFollow(true);
-        requestAnimationFrame(() => {
-          if (!catchingUpRef.current && !followPausedByUserRef.current) {
-            scrollToBottom();
-          }
-        });
-      });
-      observer.observe(el);
-      return () => observer.disconnect();
-    }, [scrollToBottom, scheduleSessionTimelineRangeUpdate, setShouldFollow]);
 
     // Rule 4: new user message → force follow on so the model's reply
     // scrolls into view as it streams in.
@@ -5704,13 +6630,20 @@ export const MessageList = memo(
       if (
         prevCatchingUp.current &&
         !catchingUp &&
-        !followPausedByUserRef.current
+        !followPausedByUserRef.current &&
+        pendingScrollRef.current === null
       ) {
         setShouldFollow(true);
         scrollToBottom('auto');
+        scheduleTranscriptBottomScrollSettle();
       }
       prevCatchingUp.current = catchingUp;
-    }, [catchingUp, scrollToBottom, setShouldFollow]);
+    }, [
+      catchingUp,
+      scheduleTranscriptBottomScrollSettle,
+      scrollToBottom,
+      setShouldFollow,
+    ]);
 
     useLayoutEffect(() => {
       if (loadingTranscript) {
@@ -5721,35 +6654,17 @@ export const MessageList = memo(
       if (catchingUp || messages.length === 0) return;
 
       pendingTranscriptBottomScroll.current = false;
-      followPausedByUserRef.current = false;
+      if (followPausedByUserRef.current || pendingScrollRef.current !== null) {
+        return;
+      }
       setShouldFollow(true);
-      pendingScrollRef.current = null;
-
-      if (transcriptBottomScrollFrame.current !== undefined) {
-        window.cancelAnimationFrame(transcriptBottomScrollFrame.current);
-      }
-      if (transcriptBottomScrollSettleFrame.current !== undefined) {
-        window.cancelAnimationFrame(transcriptBottomScrollSettleFrame.current);
-      }
-      const scrollIfStillFollowing = () => {
-        if (catchingUpRef.current || followPausedByUserRef.current) return;
-        setShouldFollow(true);
-        scrollToBottom('auto');
-      };
-
-      transcriptBottomScrollFrame.current = window.requestAnimationFrame(() => {
-        transcriptBottomScrollFrame.current = undefined;
-        scrollIfStillFollowing();
-        transcriptBottomScrollSettleFrame.current =
-          window.requestAnimationFrame(() => {
-            transcriptBottomScrollSettleFrame.current = undefined;
-            scrollIfStillFollowing();
-          });
-      });
+      scrollToBottom('auto');
+      scheduleTranscriptBottomScrollSettle();
     }, [
       catchingUp,
       loadingTranscript,
       messages.length,
+      scheduleTranscriptBottomScrollSettle,
       scrollToBottom,
       setShouldFollow,
     ]);
@@ -5762,11 +6677,8 @@ export const MessageList = memo(
       if (catchingUp) return;
       if (followPausedByUserRef.current) return;
       setShouldFollow(true);
-      requestAnimationFrame(() => {
-        if (!catchingUpRef.current && !followPausedByUserRef.current) {
-          scrollToBottom('auto');
-        }
-      });
+      // Follow before the resize-clamped scrollTop can be mistaken for a scroll up.
+      scrollToBottom('auto');
     }, [bottomOverlayInset, catchingUp, scrollToBottom, setShouldFollow]);
 
     const runningExecutionKey = useMemo(
@@ -5875,17 +6787,21 @@ export const MessageList = memo(
           }
 
           if (displayItem.type === 'turn_outputs') {
+            // attachTurnOutputs never emits these rows in static HTML.
+            if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return null;
             return (
               <TurnOutputs
                 changes={displayItem.changes}
                 turnId={displayItem.turnId}
                 artifacts={displayItem.artifacts}
+                omittedArtifacts={displayItem.omittedArtifacts}
                 sourceSessionId={sourceSessionId}
                 scheduledTasks={displayItem.scheduledTasks}
                 workspaceCwd={workspaceCwd}
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
-                onOpenArtifact={onOpenArtifact ?? noopTurnOutputAction}
+                onOpenArtifact={onOpenArtifact}
+                onDownloadArtifact={onDownloadArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
                 }
@@ -5897,12 +6813,26 @@ export const MessageList = memo(
           if (displayItem.type === 'turn_collapse') {
             return (
               <TurnCollapseRow
+                tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
+                layout={turnLayout}
               />
             );
           }
 
+          if (displayItem.type === 'background_round_collapse') {
+            return (
+              <BackgroundRoundCollapseRow
+                summary={displayItem.backgroundRoundCollapse}
+                onToggle={handleToggleBackgroundRoundCollapse}
+              />
+            );
+          }
+
+          if (watchFixUi.isWatchFixDisplayItem(displayItem)) {
+            return renderWatch(displayItem);
+          }
           const finalAssistantTurnId =
             displayItem.message.role === 'assistant'
               ? finalAssistantTurnIdByAssistantId.get(displayItem.message.id)
@@ -5965,6 +6895,11 @@ export const MessageList = memo(
           return (
             <MessageItem
               message={displayItem.message}
+              overflowKey={historicalTurns?.promptKeys.get(
+                displayItem.message.id,
+              )}
+              sessionKey={readAloudSessionKey}
+              hookTurn={hookTurns.get(displayItem.message.id)}
               onLocateBackgroundSource={
                 displayItem.message.role === 'system' &&
                 displayItem.message.source ===
@@ -5999,6 +6934,7 @@ export const MessageList = memo(
               onTurnOutputOpen={onTurnOutputOpen}
               onToolResultOpen={onToolResultOpen}
               onInsightReportOpen={onInsightReportOpen}
+              userShellActions={userShellActions}
               onEditUserMessage={
                 onEditUserMessage && userMessageEditTarget
                   ? () =>
@@ -6024,12 +6960,19 @@ export const MessageList = memo(
                 displayItem.message.role === 'user' &&
                 displayItem.message.id === failedPromptMessageId
               }
+              sendFailedStatus={
+                displayItem.message.role === 'user' &&
+                displayItem.message.id === failedPromptMessageId
+                  ? failedPromptStatus
+                  : undefined
+              }
               onRetrySend={onRetryFailedPrompt}
               onBranchSession={onBranchSession}
               branchRecordId={branchRecordId}
               showAssistantActions={
                 displayItem.message.role === 'assistant' &&
                 (agentReply ||
+                  splitAnswerId === displayItem.message.id ||
                   finalAssistantTurnIdByAssistantId.has(displayItem.message.id))
               }
               assistantFooterAlwaysVisible={
@@ -6040,6 +6983,7 @@ export const MessageList = memo(
               showAssistantBranch={
                 displayItem.message.role === 'assistant' &&
                 !agentReply &&
+                finalAssistantTurnId !== undefined &&
                 !isResponding &&
                 branchRecordId !== undefined
               }
@@ -6062,6 +7006,10 @@ export const MessageList = memo(
               isLocateFlashing={displayItemMatchesLocateTarget(
                 displayItem,
                 flashTarget,
+              )}
+              expandOnSearch={Boolean(
+                flashTarget?.searchMatch &&
+                  displayItem.message.id === flashTarget.messageId,
               )}
               assistantTurnFooterInfo={assistantTurnFooterInfo}
               turnSources={
@@ -6090,6 +7038,7 @@ export const MessageList = memo(
         return renderDisplayItem(item);
       },
       [
+        renderWatch,
         hasHeader,
         welcomeHeader,
         hasTailContent,
@@ -6107,9 +7056,11 @@ export const MessageList = memo(
         onOpenMemoryFile,
         displayItems,
         scrollToMessage,
+        readAloudSessionKey,
         onImagePreview,
         onAttachmentPreview,
         onInsightReportOpen,
+        userShellActions,
         onEditUserMessage,
         deletion,
         onSubmitUserMessageEdit,
@@ -6121,9 +7072,12 @@ export const MessageList = memo(
         visibleItems,
         flashTarget,
         finalAssistantTurnIdByAssistantId,
+        splitAnswerId,
         latestFinalAssistantTurnId,
         assistantFeedbackEnabled,
         assistantFeedbackHeadById,
+        hookTurns,
+        historicalTurns,
         assistantFeedbackRatings,
         handleAssistantFeedbackRate,
         frozenViewport,
@@ -6131,11 +7085,15 @@ export const MessageList = memo(
         showRetryHint,
         onRetryClick,
         failedPromptMessageId,
+        failedPromptStatus,
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
+        turnLayout,
+        handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
+        onDownloadArtifact,
         onOpenScheduledTask,
         onReviewChanges,
         onTurnOutputOpen,
@@ -6148,27 +7106,36 @@ export const MessageList = memo(
 
     const getRowClassName = useCallback(
       (item?: DisplayItem): string | undefined =>
-        item ? getChatRowClassName(item) : undefined,
-      [],
+        collapseEnabled &&
+        item?.type === 'message' &&
+        item.message.id === splitAnswerId
+          ? styles.turnAnswerRow
+          : item
+            ? getChatRowClassName(item)
+            : undefined,
+      [collapseEnabled, splitAnswerId],
     );
     const autoScrollContentSignal = useVirtualScroll
       ? totalVirtualSize
       : messages;
 
-    // ── Single auto-scroll driver (rules 1, 5, 6) ──────────────────────
-    // Fires whenever the virtualizer's total content height changes —
-    // this captures every scenario: streaming tokens appending, tool
-    // cards expanding/collapsing, approval cards appearing, etc.
-    //
-    // Rule 5: during replay (catchingUp) → skip, avoid fighting rapid
-    //         transcript replay. The catchingUp→ready transition effect
-    //         above handles the final scroll.
-    // Rule 1: when shouldFollow is true → scroll to bottom.
-    // Rule 6: scrollToBottom itself checks scrollHeight <= clientHeight
-    //         and is a no-op when there's no overflow.
+    // Appended plain rows are observed before paint. A virtual list can
+    // replace a row without resizing its sizer, so still scroll it explicitly.
     useLayoutEffect(() => {
       if (catchingUp) return;
       const isNewUserMessage = pendingNewUserSmoothScroll.current;
+      const isInitialContent =
+        initialBottomFollowPending.current && messages.length > 0;
+      if (isInitialContent) initialBottomFollowPending.current = false;
+      if (
+        (!isNewUserMessage ||
+          (!useVirtualScroll && !pendingFollowRecheck.current)) &&
+        !isInitialContent &&
+        typeof ResizeObserver !== 'undefined'
+      ) {
+        pendingNewUserSmoothScroll.current = false;
+        return;
+      }
       if (scrollCooldown.current && !isNewUserMessage) {
         if (!followPausedByUserRef.current) {
           pendingBottomFollowAfterCooldown.current = true;
@@ -6183,19 +7150,37 @@ export const MessageList = memo(
         isNewUserMessage ||
         !followPausedByUserRef.current
       ) {
+        if (isInitialContent && pendingScrollRef.current !== null) return;
         if (!followPausedByUserRef.current) {
           setShouldFollow(true);
         }
-        scrollToBottom(isNewUserMessage ? 'smooth' : 'auto');
+        scrollToBottom('auto');
+        if (isInitialContent && !followPausedByUserRef.current) {
+          scheduleTranscriptBottomScrollSettle();
+        }
         pendingNewUserSmoothScroll.current = false;
       }
     }, [
       autoScrollContentSignal,
+      useVirtualScroll,
       totalCount,
       catchingUp,
+      messages.length,
+      scheduleTranscriptBottomScrollSettle,
       scrollToBottom,
       setShouldFollow,
     ]);
+
+    const tailMounted =
+      hasTailContent &&
+      (!useVirtualScroll || virtualItems.at(-1)?.index === tailContentIndex);
+    useLayoutEffect(() => {
+      const viewport = containerRef.current;
+      if (!onLocateTail || !tailMounted || !viewport) return;
+      followPausedByUserRef.current = true;
+      setShouldFollow(false);
+      onLocateTail(viewport);
+    }, [onLocateTail, setShouldFollow, tailMounted]);
 
     useLayoutEffect(() => {
       scheduleScrollOverflowReport();
@@ -6210,7 +7195,11 @@ export const MessageList = memo(
             ? item.message.id
             : item.type === 'turn_collapse'
               ? item.turnCollapse.turnId
-              : item.turnId;
+              : item.type === 'background_round_collapse'
+                ? item.backgroundRoundCollapse.turnId
+                : watchFixUi.isWatchFixDisplayItem(item)
+                  ? watchFixUi.getWatchFixTurnId(item)
+                  : item.turnId;
         return (
           deletion.groupByMessage.get(messageId) ??
           deletion.groupByMessage.get(
@@ -6234,7 +7223,10 @@ export const MessageList = memo(
       }
       let turnId = 'unowned';
       for (const item of visibleItems) {
-        if (item.type === 'turn_collapse' || item.type === 'turn_outputs')
+        if (
+          watchFixUi.isStatusCollapseType(item.type) ||
+          item.type === 'turn_outputs'
+        )
           continue;
         const group = groupOf(item);
         if (item.type === 'message' && isTurnStartMessage(item.message)) {
@@ -6270,123 +7262,151 @@ export const MessageList = memo(
       );
     };
 
-    return (
+    const list = (
       <McpAppSessionContext.Provider value={mcpAppSessionId}>
-        <div className={styles.listFrame}>
-          <SessionTimeline
-            action={timelineAction}
-            entries={sessionTimelineEntries}
-            currentTurnId={currentTimelineTurnId}
-            currentRange={sessionTimelineRange}
-            hidden={
-              !isSessionTimelineVisible || !hasEnoughSessionTimelineEntries
-            }
-            onSelect={scrollToMessage}
-          />
-          <div
-            ref={containerRef}
-            className={joinClassNames(
-              styles.list,
-              deletion?.active ? styles.deletionMode : undefined,
-              hasHeader && centerWelcomeHeader
-                ? styles.listWithWelcomeHeader
-                : undefined,
-            )}
-            data-web-shell-message-list
-            onClickCapture={handleDisclosureClickCapture}
-          >
-            {showLoadingSkeleton && (
-              <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
-            )}
-            {loadingOlderHistory &&
-              !showLoadingSkeleton &&
-              !suppressOlderHistoryLoadingStatus && (
+        <OpenTrajectoryScope
+          sessionId={trajectorySessionId}
+          openFromChat={trajectoryOpenFromChat}
+        >
+          <div className={styles.listFrame}>
+            <SessionTimeline
+              action={timelineAction}
+              entries={sessionTimelineEntries}
+              currentTurnId={currentTimelineTurnId}
+              currentRange={sessionTimelineRange}
+              hidden={
+                !isSessionTimelineVisible || !hasEnoughSessionTimelineEntries
+              }
+              onSelect={scrollToMessage}
+            />
+            <div
+              ref={containerRef}
+              tabIndex={-1}
+              className={joinClassNames(
+                styles.list,
+                deletion?.active ? styles.deletionMode : undefined,
+                hasHeader && centerWelcomeHeader
+                  ? styles.listWithWelcomeHeader
+                  : undefined,
+              )}
+              data-web-shell-message-list
+              onClickCapture={handleDisclosureClickCapture}
+            >
+              <HistoryScrollSnapshot
+                head={historyHead}
+                list={containerRef}
+                pending={!!olderHistoryAnchor}
+                position={beforePrepend}
+              />
+              {showLoadingSkeleton && (
+                <LoadingTranscriptSkeleton label={t('editor.sessionLoading')} />
+              )}
+              {loadingOlderHistory &&
+                !showLoadingSkeleton &&
+                !suppressOlderHistoryLoadingStatus && (
+                  <div className={styles.historyStatus} role="status">
+                    {t('history.loadingEarlier')}
+                  </div>
+                )}
+              {historyCapacityReached && !showLoadingSkeleton && (
                 <div className={styles.historyStatus} role="status">
-                  {t('history.loadingEarlier')}
+                  {t('history.capacityReached')}
                 </div>
               )}
-            {historyCapacityReached && !showLoadingSkeleton && (
-              <div className={styles.historyStatus} role="status">
-                {t('history.capacityReached')}
-              </div>
-            )}
-            {historyPaginationError &&
-              !showLoadingSkeleton &&
-              !historyCapacityReached && (
-                <div className={styles.historyStatus}>
-                  <span role="status">{t('history.paginationError')}</span>
-                  {onLoadOlderHistory && (
-                    <button
-                      type="button"
-                      className={styles.historyRetryButton}
-                      onClick={retryOlderHistory}
-                    >
-                      {t('history.retry')}
-                    </button>
-                  )}
-                </div>
-              )}
-            {useVirtualScroll ? (
-              <div
-                ref={virtualizer.containerRef}
-                className={styles.virtualSizer}
-              >
-                {virtualItems.map((virtualRow) => (
-                  <div
-                    key={virtualRow.key}
-                    data-index={virtualRow.index}
-                    ref={measureVirtualRow}
-                    className={joinClassNames(
-                      styles.virtualRow,
-                      getRowClassName(
+              {historyPaginationError &&
+                !showLoadingSkeleton &&
+                !historyCapacityReached && (
+                  <div className={styles.historyStatus}>
+                    <span role="status">{t('history.paginationError')}</span>
+                    {onLoadOlderHistory && (
+                      <button
+                        type="button"
+                        className={styles.historyRetryButton}
+                        onClick={retryOlderHistory}
+                      >
+                        {t('history.retry')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              {useVirtualScroll ? (
+                <div
+                  ref={virtualizer.containerRef}
+                  className={styles.virtualSizer}
+                >
+                  {virtualItems.map((virtualRow) => (
+                    <div
+                      key={virtualRow.key}
+                      data-index={virtualRow.index}
+                      ref={measureVirtualRow}
+                      className={joinClassNames(
+                        styles.virtualRow,
+                        getRowClassName(
+                          visibleItems[virtualRow.index - headerOffset],
+                        ),
+                      )}
+                      data-message-row-key={String(
+                        getItemKey(virtualRow.index),
+                      )}
+                      data-source-block-ids={displayItemSourceBlockIds(
                         visibleItems[virtualRow.index - headerOffset],
-                      ),
-                    )}
-                    data-message-row-key={String(getItemKey(virtualRow.index))}
-                    data-source-block-ids={displayItemSourceBlockIds(
-                      visibleItems[virtualRow.index - headerOffset],
-                      messages,
-                    )}
-                    data-web-shell-message-row
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                    }}
-                  >
-                    {renderSelection(
-                      visibleItems[virtualRow.index - headerOffset],
-                    )}
-                    {renderVirtualItem(virtualRow.index)}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              Array.from({ length: totalCount }, (_, index) => {
-                const key = getItemKey(index);
-                const item = visibleItems[index - headerOffset];
-                return (
-                  <div
-                    key={key}
-                    data-index={index}
-                    className={getRowClassName(item)}
-                    data-message-row-key={String(key)}
-                    data-source-block-ids={displayItemSourceBlockIds(
-                      item,
-                      messages,
-                    )}
-                    data-web-shell-message-row
-                  >
-                    {renderSelection(item)}
-                    {renderVirtualItem(index)}
-                  </div>
-                );
-              })
-            )}
+                        messages,
+                      )}
+                      data-web-shell-message-row
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                      }}
+                    >
+                      {renderSelection(
+                        visibleItems[virtualRow.index - headerOffset],
+                      )}
+                      {renderVirtualItem(virtualRow.index)}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                Array.from({ length: totalCount }, (_, index) => {
+                  const key = getItemKey(index);
+                  const item = visibleItems[index - headerOffset];
+                  return (
+                    <div
+                      key={key}
+                      data-index={index}
+                      className={getRowClassName(item)}
+                      data-message-row-key={String(key)}
+                      data-source-block-ids={displayItemSourceBlockIds(
+                        item,
+                        messages,
+                      )}
+                      data-web-shell-message-row
+                    >
+                      {renderSelection(item)}
+                      {renderVirtualItem(index)}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           </div>
-        </div>
+        </OpenTrajectoryScope>
       </McpAppSessionContext.Provider>
+    );
+
+    return import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode !== 'document' ? (
+      <ToolRevealFollowPauseProvider pause={pauseFollowForToolReveal}>
+        <GeneratedUiRevisionsProvider
+          messages={messages}
+          scrollToMessage={scrollToMessage}
+        >
+          <TurnTooltipProvider>{list}</TurnTooltipProvider>
+        </GeneratedUiRevisionsProvider>
+      </ToolRevealFollowPauseProvider>
+    ) : (
+      list
     );
   }),
 );

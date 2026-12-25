@@ -1,0 +1,24 @@
+# 托管网关选项
+
+[English](managed-gateway-options.md) | [简体中文](managed-gateway-options.zh-CN.md)
+
+## 范围与迁移
+
+#22269 合入后，`serve --managed` 启动网关子进程时忽略独立网关的 `WORKER_GATEWAY_*` 变量。继续保持隔离，避免旧 Java 地址或令牌改变控制面或鉴权行为。管理鉴权请使用 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN`。
+
+对于托管启动的网关（`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` 并指定 `ENTRY`），使用前缀 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_` 配合以下后缀：
+
+| 后缀                      | 值                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `ALLOW_ANONYMOUS_PAIRING` | 布尔值。设为 `false` 禁止匿名发起配对；网关默认允许。                                                        |
+| `MIN_PROTOCOL_VERSION`    | 正安全整数                                                                                                   |
+| `MIN_CLIENT_VERSION`      | 两段或三段数字，例如 `1.2.3`；可选的 `v` 前缀和预发布、构建后缀不参与比较                                    |
+| `MAX_PAYLOAD_BYTES`       | 正安全整数，单位为字节；有效范围为 65,536–2,147,418,111（下限 64 KiB；超出 ws 有符号 32 位上限的值会被拒绝） |
+
+重启时需再次提供配置。留空或未设置时沿用网关默认值。这些选项不会启用网关，也不会配置外部进程。
+
+需要向 Java 注册工作区时，请独立运行网关，配置 `WORKER_GATEWAY_JAVA_API_URL`、`WORKER_GATEWAY_JAVA_OPERATOR_TOKEN` 和可选的 `WORKER_GATEWAY_JAVA_OPERATOR_HEADER`。托管 CLI 无对应选项。将 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL` 设为其公共端点，并在相同托管前缀下配置与网关匹配的 `PROVIDER_URL`、`PROVIDER_TOKEN` 和 `PROVIDER_ID`。请验证工作区注册，不要仅检查健康状态。
+
+## 实现与验收
+
+在 `packages/serve/src/managed-local-worker-gateway.ts` 中仅为托管启动解析选项，在重启停止守护进程前完成校验，过滤继承配置后写入规范化的子进程变量。独立 CLI 保持不变。验证显式关闭、整数边界、版本传递、缺省和残留设置、非法重启输入及外部模式。使用真实网关验证配对。

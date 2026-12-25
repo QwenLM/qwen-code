@@ -70,6 +70,64 @@ describe('JavaManagedAgentClient', () => {
     });
   });
 
+  it('queries workspace artifacts through the authenticated WebShell POST', async () => {
+    const page = { data: [], nextCursor: null, hasMore: false };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse(page));
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example/gateway',
+      getHeaders: () => ({ authorization: 'Bearer scoped' }),
+      fetch: fetchImpl,
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await client.listWorkspaceArtifacts(
+        { workspaceId: 'ws-1', cursor: 'next', limit: 50 },
+        signal,
+      ),
+    ).toEqual(page);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(
+      'https://product.example/gateway/api/agent/web-shell/v1/workspaces/artifacts/query',
+    );
+    expect(init?.method).toBe('POST');
+    expect(init?.signal).toBe(signal);
+    expect(new Headers(init?.headers).get('authorization')).toBe(
+      'Bearer scoped',
+    );
+    expect(JSON.parse(String(init?.body))).toEqual({
+      workspaceId: 'ws-1',
+      cursor: 'next',
+      limit: 50,
+    });
+    await client.listWorkspaceArtifacts({ workspaceId: 'ws-1' });
+    expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toEqual({
+      workspaceId: 'ws-1',
+    });
+  });
+
+  it('maps workspace artifact refusals to typed HTTP errors', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        jsonResponse(
+          { error: { code: 'workspace_not_found', message: 'gone' } },
+          404,
+        ),
+      );
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+    await expect(
+      client.listWorkspaceArtifacts({ workspaceId: 'ws-1' }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'workspace_not_found',
+    });
+  });
+
   it('mints a terminal ticket through the authenticated WebShell POST', async () => {
     const result = { ticket: 'eyJ_abc-123', expiresInSeconds: 30 };
     const fetchImpl = vi
@@ -1462,6 +1520,49 @@ describe('JavaManagedAgentClient', () => {
     );
   });
 
+  it('captures traceId from error.trace_id body or X-Trace-Id header', async () => {
+    const bodyTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const headerTraceId = '11111111111111111111111111111111';
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: 'turn_conflict',
+              message: 'busy',
+              request_id: 'req-1',
+              trace_id: bodyTraceId,
+            },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response('<html>err</html>', {
+          status: 503,
+          headers: { 'x-trace-id': headerTraceId },
+        }),
+      );
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+    await expect(client.getSession('s1')).rejects.toEqual(
+      expect.objectContaining<Partial<JavaManagedAgentHttpError>>({
+        status: 409,
+        code: 'turn_conflict',
+        traceId: bodyTraceId,
+      }),
+    );
+    await expect(client.getSession('s1')).rejects.toEqual(
+      expect.objectContaining<Partial<JavaManagedAgentHttpError>>({
+        status: 503,
+        traceId: headerTraceId,
+      }),
+    );
+  });
+
   it('rejects a null event-stream body as unavailable', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
@@ -1476,6 +1577,47 @@ describe('JavaManagedAgentClient', () => {
     ).rejects.toEqual(
       expect.objectContaining<Partial<JavaManagedAgentHttpError>>({
         code: 'agent_api_stream_unavailable',
+      }),
+    );
+  });
+
+  it('posts model health queries to /model-health/query with optional workspaceId', async () => {
+    const snapshot = {
+      v: 1,
+      generatedAt: 1000,
+      windowMs: 900_000,
+      activeSessionWindowMs: 300_000,
+      routes: [],
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(snapshot), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(snapshot), { status: 200 }),
+      );
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+
+    await expect(client.queryModelHealth()).resolves.toEqual(snapshot);
+    await expect(
+      client.queryModelHealth({ workspaceId: 'ws-1' }),
+    ).resolves.toEqual(snapshot);
+
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      'https://product.example/api/agent/web-shell/v1/model-health/query',
+      expect.objectContaining({ method: 'POST', body: '{}' }),
+    );
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      'https://product.example/api/agent/web-shell/v1/model-health/query',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ workspaceId: 'ws-1' }),
       }),
     );
   });
