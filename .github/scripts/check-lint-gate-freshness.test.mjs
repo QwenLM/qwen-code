@@ -2224,6 +2224,7 @@ test('trial-merged base tip never satisfies .github/workflows/ci.yml', async () 
 });
 
 test('working-tree gate change newer than trial-merged base tip fails closed without headSha narrowing', async () => {
+  const calls = [];
   const stale = await findStaleGateFiles({
     ...ESLINT_OPTS,
     trialMergeBaseTipSha: TRIAL_TIP_SHA,
@@ -2235,9 +2236,13 @@ test('working-tree gate change newer than trial-merged base tip fails closed wit
       ],
     ]),
     fetchText: async (path) => {
+      calls.push(path);
       throw new Error(`must not narrow against headSha: ${path}`);
     },
   });
+  // The throwing fetchText alone cannot pin the guard: narrowing's catch-all
+  // keeps the verdict either way, so assert the narrowing never starts.
+  assert.deepEqual(calls, [], 'the fail-closed guard must not start narrowing');
   assert.equal(stale.length, 1);
   assert.equal(stale[0].file, 'eslint.config.js');
 });
