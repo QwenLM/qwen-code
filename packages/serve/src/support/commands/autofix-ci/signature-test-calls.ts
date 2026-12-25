@@ -409,13 +409,32 @@ function extractLineParamNames(line: string): string[] {
 export function testExtendRhsStatus(
   rhs: string,
 ): 'none' | 'balanced' | 'unclosed' {
-  const match =
-    /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\?\.|\.)\s*extend\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?\(/.exec(
+  const head =
+    /^\s*\(*\s*(?:<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>\s*)?(?:it|test|describe|suite)(?:\s+(?:as|satisfies)\s+(?:\([^()\n]*\)|[^;()\n])+)?\s*\)*\s*!*\s*(?:\?\.|\.)\s*extend\b/.exec(
       rhs,
     );
-  if (!match) return 'none';
+  if (!head) return 'none';
+  let idx = head[0].length;
+  while (idx < rhs.length && /\s/.test(rhs[idx]!)) idx++;
+  if (rhs[idx] === '<') {
+    let angle = 0;
+    for (let i = idx; i < rhs.length; i++) {
+      const ch = rhs[i]!;
+      if (ch === '<') angle++;
+      else if (ch === '>' && rhs[i - 1] !== '=') {
+        angle--;
+        if (angle === 0) {
+          idx = i + 1;
+          break;
+        }
+      }
+    }
+    if (angle !== 0) return 'unclosed';
+    while (idx < rhs.length && /\s/.test(rhs[idx]!)) idx++;
+  }
+  if (rhs[idx] !== '(') return 'none';
   let depth = 0;
-  for (let i = match[0].length - 1; i < rhs.length; i++) {
+  for (let i = idx; i < rhs.length; i++) {
     const ch = rhs[i]!;
     if (ch === '(') depth++;
     else if (ch === ')') {
@@ -429,18 +448,27 @@ export function testExtendRhsStatus(
 export function extractCallbackHeaderParamFallback(
   line: string,
 ): string[] | null {
-  const arrowIdx = line.indexOf('=>');
-  if (arrowIdx < 0) return null;
   let bestOpen = -1;
   let bestClose = -1;
   for (
     let open = line.indexOf('(');
-    open >= 0 && open < arrowIdx;
+    open >= 0;
     open = line.indexOf('(', open + 1)
   ) {
+    let prevIdx = open - 1;
+    while (prevIdx >= 0 && /\s/.test(line[prevIdx]!)) prevIdx--;
+    if (prevIdx >= 0) {
+      const prev = line[prevIdx]!;
+      if (prev === ':' || prev === '=' || prev === ')' || prev === ']') {
+        continue;
+      }
+      if (/[\w$]/.test(prev) && !/\basync$/.test(line.slice(0, prevIdx + 1))) {
+        continue;
+      }
+    }
     let depth = 0;
     let close = -1;
-    for (let i = open; i <= arrowIdx; i++) {
+    for (let i = open; i < line.length; i++) {
       if (line[i] === '(') depth++;
       else if (line[i] === ')') {
         depth--;
@@ -450,13 +478,10 @@ export function extractCallbackHeaderParamFallback(
         }
       }
     }
-    if (
-      close >= 0 &&
-      /^\s*(?::[^=;{}]*)?$/.test(line.slice(close + 1, arrowIdx))
-    ) {
-      bestOpen = open;
-      bestClose = close;
-    }
+    if (close < 0) continue;
+    if (!/=>/.test(line.slice(close + 1))) continue;
+    bestOpen = open;
+    bestClose = close;
   }
   if (bestOpen < 0) return null;
   const raw = line
@@ -477,26 +502,60 @@ function isAliasNameShadowedAt(
     return tokens.includes(name);
   };
   for (const match of line.matchAll(
-    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(([^)]*)\)[^{;]*/g,
+    /\bfunction\b(?:\s*\*?\s*[A-Za-z_$][\w$]*)?\s*\(/g,
   )) {
-    if (!paramsIncludeName(match[1] ?? '')) continue;
-    let brace = match.index + match[0].length;
-    while (brace < line.length && /\s/.test(line[brace]!)) brace++;
-    if (line[brace] !== '{') continue;
-    let depth = 0;
-    let close = -1;
-    for (let i = brace; i < line.length; i++) {
-      if (line[i] === '{') depth++;
-      else if (line[i] === '}') {
-        depth--;
-        if (depth === 0) {
-          close = i;
+    const openParen = match.index + match[0].length - 1;
+    let parenDepth = 0;
+    let closeParen = -1;
+    for (let i = openParen; i < line.length; i++) {
+      if (line[i] === '(') parenDepth++;
+      else if (line[i] === ')') {
+        parenDepth--;
+        if (parenDepth === 0) {
+          closeParen = i;
           break;
         }
       }
     }
-    const end = close >= 0 ? close + 1 : line.length;
-    if (index >= match.index && index < end) return true;
+    if (closeParen < 0) continue;
+    if (!paramsIncludeName(line.slice(openParen + 1, closeParen))) continue;
+    let bodyStart = -1;
+    let bodyEnd = line.length;
+    for (let i = closeParen + 1; i < line.length; i++) {
+      if (line[i] !== '{') continue;
+      let depth = 0;
+      let close = -1;
+      for (let j = i; j < line.length; j++) {
+        if (line[j] === '{') depth++;
+        else if (line[j] === '}') {
+          depth--;
+          if (depth === 0) {
+            close = j;
+            break;
+          }
+        }
+      }
+      if (close < 0) {
+        bodyStart = i;
+        break;
+      }
+      let next = close + 1;
+      while (next < line.length && /\s/.test(line[next]!)) next++;
+      const nextCh = line[next];
+      if (
+        nextCh === '{' ||
+        nextCh === '>' ||
+        nextCh === '|' ||
+        nextCh === '&'
+      ) {
+        i = close;
+        continue;
+      }
+      bodyStart = i;
+      bodyEnd = close + 1;
+      break;
+    }
+    if (bodyStart >= 0 && index >= bodyStart && index < bodyEnd) return true;
   }
   for (const match of line.matchAll(
     /(?:\(([^()]*)\)|([A-Za-z_$][\w$]*))\s*=>/g,
@@ -530,6 +589,18 @@ function isAliasNameShadowedAt(
           brace === 0 &&
           bracket === 0
         ) {
+          end = i;
+          break;
+        }
+        if (ch === ')' && paren === 0 && brace === 0 && bracket === 0) {
+          end = i;
+          break;
+        }
+        if (ch === '}' && brace === 0 && paren === 0 && bracket === 0) {
+          end = i;
+          break;
+        }
+        if (ch === ']' && bracket === 0 && paren === 0 && brace === 0) {
           end = i;
           break;
         }

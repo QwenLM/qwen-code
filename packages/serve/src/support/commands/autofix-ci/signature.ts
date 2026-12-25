@@ -1507,13 +1507,13 @@ const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function extractCallbackHeaderParams(line: string): string[] | null {
+  const fallback = extractCallbackHeaderParamFallback(line);
+  if (fallback !== null) return fallback;
   const paren =
     /(?:async\s+)?\(\s*([A-Za-z_$][\w$]*)?\s*(?::[^)]*)?(?:=[^)]*)?\)\s*(?::[^=;{}]*)?=>/.exec(
       line,
     );
   if (paren) return paren[1] ? [paren[1]] : [];
-  const fallback = extractCallbackHeaderParamFallback(line);
-  if (fallback !== null) return fallback;
   const single = /(?:async\s+)?\b([A-Za-z_$][\w$]*)\s*=>/.exec(line);
   if (single) return [single[1]!];
   const fn =

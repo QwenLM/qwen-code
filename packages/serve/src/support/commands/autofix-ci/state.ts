@@ -23,6 +23,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   HOSTNAME_RE,
   normalizeGhHostForUrl,
@@ -34,8 +35,10 @@ import {
   getSystemSettingsPath,
 } from '@qwen-code/settings/config/settings.js';
 import {
-  getWorkspaceTrustStatus,
+  getTrustFileDecisionBelowIdeRoot,
+  getTrustedFoldersPath,
   loadTrustedFoldersFresh,
+  LoadedTrustedFolders,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
@@ -442,15 +445,35 @@ function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
     const enabled = system.value ?? user.value ?? defaults.value ?? false;
     if (!enabled) return true;
     const folders = loadTrustedFoldersFresh();
-    if (folders.errors.length > 0) return false;
-    const status = getWorkspaceTrustStatus(
-      { security: { folderTrust: { enabled } } } as Parameters<
-        typeof getWorkspaceTrustStatus
-      >[0],
-      root,
-      { ...folders.user.config },
+    const ideScope = ideContextStore.getWorkspaceTrustScope(root);
+    if (folders.errors.length > 0) {
+      return Boolean(
+        ideScope &&
+          (ideScope.root === undefined || ideScope.root === root) &&
+          ideScope.isTrusted,
+      );
+    }
+    const trustConfig = { ...folders.user.config };
+    if (ideScope) {
+      const fileDecision = getTrustFileDecisionBelowIdeRoot(
+        { security: { folderTrust: { enabled } } } as Parameters<
+          typeof getTrustFileDecisionBelowIdeRoot
+        >[0],
+        root,
+        ideScope.root,
+        trustConfig,
+      );
+      if (fileDecision !== undefined) return fileDecision;
+      return ideScope.isTrusted;
+    }
+    const trusted = new LoadedTrustedFolders(
+      {
+        path: getTrustedFoldersPath(),
+        config: trustConfig,
+      },
+      [],
     );
-    return status.effective.state === 'trusted';
+    return trusted.isPathTrusted(root) === true;
   } catch {
     return false;
   }
