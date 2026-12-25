@@ -267,37 +267,53 @@ async function runGit(
   }
 }
 
-async function collectMergeDriverOverrides(
+const MAX_MERGE_CONFIG_OVERRIDES = 128;
+
+async function collectMergeSafetyEnv(
   context: GitContext,
   deadlineMs: number,
   signal?: AbortSignal,
 ): Promise<
-  { kind: 'ok'; args: string[] } | { kind: 'timeout' | 'aborted' | 'error' }
+  | { kind: 'ok'; env: NodeJS.ProcessEnv }
+  | { kind: 'timeout' | 'aborted' | 'error' }
 > {
   const res = await runGit(
     context,
-    ['config', '--name-only', '--get-regexp', '^merge\\.'],
+    ['config', '--null', '--name-only', '--get-regexp', '^merge\\.'],
     deadlineMs,
     signal,
   );
   if (res.kind === 'timeout' || res.kind === 'aborted') {
     return { kind: res.kind };
   }
-  if (res.kind === 'exit' && res.code === 1) {
-    return { kind: 'ok', args: ['-c', 'merge.default=false'] };
-  }
-  if (res.kind !== 'ok') {
+  const keys = new Set<string>();
+  if (res.kind === 'ok') {
+    for (const rawKey of res.stdout.split('\0')) {
+      if (!rawKey) continue;
+      if (/^merge\..*\.driver$/i.test(rawKey)) keys.add(rawKey);
+    }
+  } else if (!(res.kind === 'exit' && res.code === 1)) {
     return { kind: 'error' };
   }
-  const keys = new Set<string>(['merge.default']);
-  for (const line of res.stdout.split(/\r?\n/)) {
-    const key = line.trim();
-    if (/^merge\..+\.driver$/i.test(key)) keys.add(key);
+  // Custom merge drivers are user code; preflight must not execute them.
+  // `-c key=value` splits at the first `=`, so override all keys through
+  // Git's config environment instead (handles `=` and empty subsections).
+  const overrides: Array<[string, string]> = [
+    ['merge.renormalize', 'false'],
+    ['merge.default', 'false'],
+    ...Array.from(keys, (key): [string, string] => [key, 'false']),
+  ];
+  if (overrides.length > MAX_MERGE_CONFIG_OVERRIDES) {
+    return { kind: 'error' };
   }
-  return {
-    kind: 'ok',
-    args: [...keys].flatMap((key) => ['-c', `${key}=false`]),
-  };
+  const env: NodeJS.ProcessEnv = { ...context.env };
+  delete env['GIT_CONFIG_PARAMETERS'];
+  env['GIT_CONFIG_COUNT'] = String(overrides.length);
+  overrides.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return { kind: 'ok', env };
 }
 
 function formatRefLabel(ref: string): string {
@@ -682,22 +698,17 @@ export async function preflightMergeConflicts(
   const behindCount = Number(countMatch[1]);
   const aheadCount = Number(countMatch[2]);
 
-  const mergeDriverOverrides = await collectMergeDriverOverrides(
-    context,
-    deadlineMs,
-    signal,
-  );
-  if (mergeDriverOverrides.kind !== 'ok') {
-    return unavailable(mergeDriverOverrides.kind, {
+  const mergeSafety = await collectMergeSafetyEnv(context, deadlineMs, signal);
+  if (mergeSafety.kind !== 'ok') {
+    return unavailable(mergeSafety.kind, {
       ...resolvedMeta,
       behindCount,
       aheadCount,
     });
   }
   const mergeTreeRes = await runGit(
-    context,
+    { ...context, env: mergeSafety.env },
     [
-      ...mergeDriverOverrides.args,
       'merge-tree',
       '--write-tree',
       '--name-only',

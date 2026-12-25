@@ -1226,7 +1226,11 @@ export function usePrSuggestions(
 
   useEffect(() => {
     const pending = pendingDispatchRef.current;
-    if (!pending || !options) return;
+    if (!pending) return;
+    if (!options) {
+      pendingWasBlockedRef.current = true;
+      return;
+    }
     if (
       activeSessionId !== pending.sessionId ||
       activeWorkspaceCwd !== pending.workspaceCwd
@@ -1253,6 +1257,10 @@ export function usePrSuggestions(
       if (!pendingWasBlockedRef.current && !observationChanged) {
         pendingObservationKeyRef.current = observationKey;
         return;
+      }
+      if (pendingRetryTimerRef.current !== undefined) {
+        clearTimeout(pendingRetryTimerRef.current);
+        pendingRetryTimerRef.current = undefined;
       }
       pendingDispatchAttemptsRef.current = 0;
       pendingAttemptedVersionRef.current = -1;
