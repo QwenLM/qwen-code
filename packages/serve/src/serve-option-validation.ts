@@ -443,23 +443,58 @@ export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+// Resolves symlinked ancestors of paths that do not exist yet, so an
+// unmaterialized reserved root can still be compared with canonical candidates.
+export function canonicalizePathIfPresent(
+  candidate: string,
+  seen: ReadonlySet<string> = new Set(),
+): string {
+  const resolved = path.resolve(candidate);
+  let current = resolved;
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      const canonical = fs.realpathSync.native(current);
+      return missing.length === 0
+        ? canonical
+        : path.join(canonical, ...missing.reverse());
+    } catch {
+      try {
+        if (!seen.has(current) && fs.lstatSync(current).isSymbolicLink()) {
+          const link = fs.readlinkSync(current);
+          const parent = path.dirname(current);
+          const destination = path.isAbsolute(link)
+            ? link
+            : path.join(canonicalizePathIfPresent(parent, seen), link);
+          return canonicalizePathIfPresent(
+            path.join(destination, ...missing.reverse()),
+            new Set([...seen, current]),
+          );
+        }
+      } catch {
+        // Not a symlink (or unreadable); walk to the parent below.
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function isReservedConversationWorkspacePath(
   candidate: string,
   conversationsRootPath: string,
 ): boolean {
   const resolvedCandidate = path.resolve(candidate);
   const resolvedRoot = path.resolve(conversationsRootPath);
-  let canonicalRoot = resolvedRoot;
-  try {
-    canonicalRoot = fs.realpathSync.native(resolvedRoot);
-  } catch {
-    // The reserved root is intentionally not materialized during startup.
-  }
+  const canonicalCandidate = canonicalizePathIfPresent(candidate);
+  const canonicalRoot = canonicalizePathIfPresent(conversationsRootPath);
   return (
     resolvedCandidate === resolvedRoot ||
     isWithinRoot(resolvedCandidate, resolvedRoot) ||
-    resolvedCandidate === canonicalRoot ||
-    isWithinRoot(resolvedCandidate, canonicalRoot)
+    canonicalCandidate === canonicalRoot ||
+    isWithinRoot(canonicalCandidate, canonicalRoot)
   );
 }
 
