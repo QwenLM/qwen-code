@@ -508,6 +508,102 @@ describe('quota-window-tracker', () => {
     });
   });
 
+  it('prefers an incoming explicit resetAt over a longer stored resetAt across writes', async () => {
+    const t0 = new Date('2026-07-15T10:00:00.000Z');
+    const t1 = new Date('2026-07-15T10:01:00.000Z');
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      await recordQuotaWindowSignals(
+        [
+          {
+            id: 'openai|gpt-4.1|cooldown',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            window: 'cooldown',
+            status: 'throttled',
+            resetAt: '2026-07-15T11:00:00.000Z',
+            observedAt: t0.toISOString(),
+            source: 'retry_after',
+          },
+        ],
+        t0,
+      );
+      await recordQuotaWindowSignals(
+        [
+          {
+            id: 'openai|gpt-4.1|cooldown',
+            provider: 'openai',
+            model: 'gpt-4.1',
+            window: 'cooldown',
+            status: 'throttled',
+            resetAt: '2026-07-15T10:03:00.000Z',
+            observedAt: t1.toISOString(),
+            source: 'retry_after',
+          },
+        ],
+        t1,
+      );
+      const activeAtT1 = await loadActiveQuotaWindows(t1);
+      expect(activeAtT1).toHaveLength(1);
+      expect(activeAtT1[0]?.resetAt).toBe('2026-07-15T10:03:00.000Z');
+      const activeAtT1004 = await loadActiveQuotaWindows(
+        new Date('2026-07-15T10:04:00.000Z'),
+      );
+      expect(activeAtT1004).toHaveLength(0);
+    });
+  });
+
+  it('does not carry expired-window utilization, remaining or limit into a new period', async () => {
+    const t0 = new Date('2026-07-15T10:00:00.000Z');
+    const t1 = new Date('2026-07-15T10:01:00.000Z');
+    await Storage.runWithResolvedRuntimeBaseDir(tempRoot, async () => {
+      await recordQuotaWindowSignals(
+        [
+          {
+            id: 'anthropic|claude-sonnet|5h',
+            provider: 'anthropic',
+            model: 'claude-sonnet',
+            window: '5h',
+            utilization: 1,
+            remaining: 0,
+            limit: 100,
+            unit: 'requests',
+            status: 'exhausted',
+            resetAt: '2026-07-15T10:00:30.000Z',
+            observedAt: t0.toISOString(),
+            source: 'ratelimit_headers',
+          },
+        ],
+        t0,
+      );
+      await recordQuotaWindowSignals(
+        [
+          {
+            id: 'anthropic|claude-sonnet|5h',
+            provider: 'anthropic',
+            model: 'claude-sonnet',
+            window: '5h',
+            status: 'normal',
+            resetAt: '2026-07-15T15:00:00.000Z',
+            observedAt: t1.toISOString(),
+            source: 'ratelimit_headers',
+          },
+        ],
+        t1,
+      );
+      const active = await loadActiveQuotaWindows(
+        new Date('2026-07-15T10:04:00.000Z'),
+      );
+      expect(active).toHaveLength(1);
+      expect(active[0]).toMatchObject({
+        status: 'normal',
+        resetAt: '2026-07-15T15:00:00.000Z',
+      });
+      expect(active[0]?.utilization).toBeUndefined();
+      expect(active[0]?.remaining).toBeUndefined();
+      expect(active[0]?.limit).toBeUndefined();
+    });
+  });
+
   it('merges across runtime roots keeping the newest observation per window id', async () => {
     const rootA = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-qw-a-'));
     const rootB = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-qw-b-'));

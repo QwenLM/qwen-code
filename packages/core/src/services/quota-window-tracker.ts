@@ -976,11 +976,18 @@ function mergeStoredQuotaWindow(
   nowMs: number,
 ): UsageQuotaWindow {
   const storedResetMs = current.resetAt ? Date.parse(current.resetAt) : NaN;
+  if (
+    current.resetAt &&
+    Number.isFinite(storedResetMs) &&
+    storedResetMs <= nowMs
+  ) {
+    return { ...incoming };
+  }
   const carriedResetAt =
     Number.isFinite(storedResetMs) && storedResetMs > nowMs
       ? current.resetAt
       : undefined;
-  const resetAt = pickLaterResetAt(carriedResetAt, incoming.resetAt);
+  const resetAt = incoming.resetAt ?? carriedResetAt;
   const merged: UsageQuotaWindow = {
     ...current,
     ...incoming,

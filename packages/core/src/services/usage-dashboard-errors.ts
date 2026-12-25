@@ -77,33 +77,39 @@ interface RecordErrorUnit {
   matched: number;
 }
 
-function pickRecordUnit(
-  units: readonly RecordErrorUnit[],
+function compareRecordUnits(
+  a: RecordErrorUnit,
+  b: RecordErrorUnit,
   tsMs: number,
-): RecordErrorUnit {
-  if (units.length === 1) return units[0]!;
+): number {
   const contains = (unit: RecordErrorUnit): boolean =>
     Number.isFinite(tsMs) &&
     Number.isFinite(unit.startTime) &&
     Number.isFinite(unit.endTime) &&
     unit.startTime <= tsMs &&
     tsMs <= unit.endTime;
-  return [...units].sort((a, b) => {
-    const aContains = contains(a) ? 1 : 0;
-    const bContains = contains(b) ? 1 : 0;
-    if (aContains !== bContains) return bContains - aContains;
-    const aDuration = a.endTime - a.startTime;
-    const bDuration = b.endTime - b.startTime;
-    if (
-      Number.isFinite(aDuration) &&
-      Number.isFinite(bDuration) &&
-      aDuration !== bDuration
-    ) {
-      return aDuration - bDuration;
-    }
-    if (a.endTime !== b.endTime) return b.endTime - a.endTime;
-    return a.day.localeCompare(b.day);
-  })[0]!;
+  const aContains = contains(a) ? 1 : 0;
+  const bContains = contains(b) ? 1 : 0;
+  if (aContains !== bContains) return bContains - aContains;
+  const aDuration = a.endTime - a.startTime;
+  const bDuration = b.endTime - b.startTime;
+  if (
+    Number.isFinite(aDuration) &&
+    Number.isFinite(bDuration) &&
+    aDuration !== bDuration
+  ) {
+    return aDuration - bDuration;
+  }
+  if (a.endTime !== b.endTime) return b.endTime - a.endTime;
+  return a.day.localeCompare(b.day);
+}
+
+function pickRecordUnit(
+  units: readonly RecordErrorUnit[],
+  tsMs: number,
+): RecordErrorUnit {
+  if (units.length === 1) return units[0]!;
+  return [...units].sort((a, b) => compareRecordUnits(a, b, tsMs))[0]!;
 }
 
 export function buildUsageDashboardErrors(params: {
@@ -217,30 +223,99 @@ export function buildUsageDashboardErrors(params: {
       if (matchedUnit) matchedUnit.matched += 1;
       else timeFallbackEntries.push(entry);
     }
+    const unitIndex = new Map<RecordErrorUnit, number>();
+    recordUnits.forEach((unit, index) => unitIndex.set(unit, index));
+    const timeFallbackItems: Array<{
+      entry: ApiErrorLedgerRecord;
+      tsMs: number;
+      unitIndices: number[];
+    }> = [];
     for (const entry of timeFallbackEntries) {
       const tsMs = Date.parse(entry.timestamp);
       const candidates = unitsBySessionModel.get(
         `${entry.sessionId}\0${entry.model}`,
       );
-      if (!candidates || candidates.length === 0) continue;
       const hasEntryId = Boolean(entry.executionId);
-      const windowMatches = candidates.filter((unit) => {
-        if (unit.matched >= unit.count) return false;
-        // When both sides carry execution IDs, a mismatch means the row
-        // belongs to a different request; only fall back to time windows
-        // when either side lacks ID evidence.
-        if (hasEntryId && unit.requestExecutionIds) return false;
-        if (
-          !Number.isFinite(tsMs) ||
-          !Number.isFinite(unit.startTime) ||
-          !Number.isFinite(unit.endTime)
-        ) {
-          return false;
+      const unitIndices = (candidates ?? [])
+        .filter((unit) => {
+          if (hasEntryId && unit.requestExecutionIds) return false;
+          if (
+            !Number.isFinite(tsMs) ||
+            !Number.isFinite(unit.startTime) ||
+            !Number.isFinite(unit.endTime)
+          ) {
+            return false;
+          }
+          return unit.startTime <= tsMs && tsMs <= unit.endTime;
+        })
+        .map((unit) => unitIndex.get(unit))
+        .filter((index): index is number => index !== undefined)
+        .sort(
+          (a, b) =>
+            compareRecordUnits(recordUnits[a]!, recordUnits[b]!, tsMs) || a - b,
+        );
+      timeFallbackItems.push({ entry, tsMs, unitIndices });
+    }
+    timeFallbackItems.sort((a, b) => {
+      if (a.unitIndices.length !== b.unitIndices.length) {
+        return a.unitIndices.length - b.unitIndices.length;
+      }
+      const aNaN = Number.isNaN(a.tsMs);
+      const bNaN = Number.isNaN(b.tsMs);
+      if (aNaN !== bNaN) return aNaN ? 1 : -1;
+      if (!aNaN && a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+      return (
+        a.entry.id.localeCompare(b.entry.id) ||
+        (a.entry.executionId ?? '').localeCompare(b.entry.executionId ?? '')
+      );
+    });
+
+    // Capacitated bipartite matching via slot expansion + augmenting paths so
+    // time fallback can relocate an earlier greedy choice when a later row only
+    // fits one run. Slots per unit are bounded by both remaining capacity and
+    // graph degree, so total slots never exceed the number of candidate edges.
+    const candidateIndices = timeFallbackItems.map((item) => item.unitIndices);
+    const degree = new Array<number>(recordUnits.length).fill(0);
+    for (const indices of candidateIndices) {
+      for (const u of indices) degree[u] = (degree[u] ?? 0) + 1;
+    }
+    const slotUnit: number[] = [];
+    const slotsByUnit: number[][] = recordUnits.map(() => []);
+    for (let u = 0; u < recordUnits.length; u++) {
+      const remaining = Math.max(
+        0,
+        recordUnits[u]!.count - recordUnits[u]!.matched,
+      );
+      const slotCount = Math.min(remaining, degree[u] ?? 0);
+      for (let i = 0; i < slotCount; i++) {
+        slotsByUnit[u]!.push(slotUnit.length);
+        slotUnit.push(u);
+      }
+    }
+    const matchSlotEntry: number[] = new Array(slotUnit.length).fill(-1);
+    const augment = (
+      entryIndex: number,
+      visitedSlots: Set<number>,
+    ): boolean => {
+      for (const u of candidateIndices[entryIndex]!) {
+        for (const slot of slotsByUnit[u]!) {
+          if (visitedSlots.has(slot)) continue;
+          visitedSlots.add(slot);
+          const current = matchSlotEntry[slot]!;
+          if (current === -1 || augment(current, visitedSlots)) {
+            matchSlotEntry[slot] = entryIndex;
+            return true;
+          }
         }
-        return unit.startTime <= tsMs && tsMs <= unit.endTime;
-      });
-      if (windowMatches.length > 0) {
-        pickRecordUnit(windowMatches, tsMs).matched += 1;
+      }
+      return false;
+    };
+    for (let e = 0; e < candidateIndices.length; e++) {
+      augment(e, new Set());
+    }
+    for (let slot = 0; slot < slotUnit.length; slot++) {
+      if (matchSlotEntry[slot] !== -1) {
+        recordUnits[slotUnit[slot]!]!.matched += 1;
       }
     }
     for (const entry of errorRecords) {

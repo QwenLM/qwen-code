@@ -705,6 +705,96 @@ describe('usage-dashboard errors and quota windows', () => {
     expect(day23.summary.requests).toBe(0);
   });
 
+  it('makes partial-overlap time matching independent of ledger row order', () => {
+    const now = new Date(2026, 11, 23, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-partial-overlap',
+        project: '/tmp/project-a',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 8, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 10, 45, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-partial-overlap',
+        project: '/tmp/project-b',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 10, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 11, 0, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const entries: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'partial-1030',
+        executionId: 'exec-partial-1030',
+        sessionId: 'sess-partial-overlap',
+        timestamp: new Date(2026, 11, 22, 10, 30, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+      makeErrorRecord({
+        id: 'partial-1050',
+        executionId: 'exec-partial-1050',
+        sessionId: 'sess-partial-overlap',
+        timestamp: new Date(2026, 11, 22, 10, 50, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    let baselineErrors: unknown;
+    for (const ordered of [entries, [...entries].reverse()]) {
+      const week = buildUsageDashboard(
+        records,
+        { range: 'week', errorRecords: ordered },
+        undefined,
+        undefined,
+        now,
+      );
+      const day = buildUsageDashboard(
+        records,
+        {
+          range: 'today',
+          date: '2026-12-22',
+          errorRecords: ordered,
+        },
+        undefined,
+        undefined,
+        now,
+      );
+      for (const dashboard of [week, day]) {
+        expect(dashboard.errors!.totalFailed).toBe(2);
+        expect(dashboard.errors!.byReason).toEqual([
+          { reason: MODEL_FAILURE_REASON_RATE_LIMITED, count: 2, share: 1 },
+        ]);
+        expect(dashboard.summary.requests).toBe(
+          dashboard.errors!.totalRequests,
+        );
+        expect(dashboard.summary.requests).toBe(2);
+      }
+      expect(
+        week.errors!.daily.find((d) => d.date === '2026-12-22')?.failed,
+      ).toBe(2);
+      if (baselineErrors === undefined) baselineErrors = week.errors;
+      else expect(week.errors).toEqual(baselineErrors);
+    }
+  });
+
   it('prefers exact execution-ID matches before time-window fallback', () => {
     const now = new Date(2026, 11, 24, 12, 0, 0);
     const modelMetrics = {
