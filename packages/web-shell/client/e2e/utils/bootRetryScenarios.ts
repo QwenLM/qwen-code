@@ -181,6 +181,13 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     title:
       'a completed boot keeps the reload budget for later navigations @smoke',
     async run(page, testInfo) {
+      const navigations = [1, 2, 3];
+      // Three aborted-and-reloaded dev-server boots each carry a
+      // BOOT_VISIBLE_TIMEOUT_MS (40 s) visibility budget, exceeding the
+      // suite's default 60 s test timeout under CI host contention.
+      testInfo.setTimeout(
+        navigations.length * BOOT_VISIBLE_TIMEOUT_MS + 60_000,
+      );
       const scenario = await openShell(page, testInfo);
 
       let entryRequests = 0;
@@ -193,7 +200,7 @@ export const bootRetryScenarios: BootRetryScenario[] = [
         await route.fallback();
       });
 
-      for (const navigation of [1, 2, 3]) {
+      for (const navigation of navigations) {
         await page.goto(
           ENTRY_URL(scenario.sessionId, `&navigation=${navigation}`),
         );
