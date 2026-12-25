@@ -16,7 +16,11 @@ import {
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { InboxEpisode } from './episode-store.js';
-import { isReplayActionableEpisode } from './policy-replay.js';
+import {
+  INBOX_REPLAY_READONLY_PLAYBOOK_ID,
+  isReadonlyDiagnosisEpisode,
+  isReplayActionableEpisode,
+} from './policy-replay.js';
 
 interface PolicyScope {
   eventKind: InboxAgentEventKind;
@@ -323,6 +327,7 @@ function playbookAppliesToScope(playbook: string, scope: PolicyScope): boolean {
         scope.refreshSignals[0] === 'conflict'
       );
     case 'maintain_pr':
+    case INBOX_REPLAY_READONLY_PLAYBOOK_ID:
       return (
         scope.refreshSignals.length > 0 &&
         scope.refreshSignals.every((signal) => ACTIONABLE_SIGNALS.has(signal))
@@ -482,6 +487,23 @@ function episodeScope(episode: InboxEpisode): PolicyScope {
   };
 }
 
+function episodePlaybookApplicable(
+  playbook: string,
+  episode: InboxEpisode,
+  scope: PolicyScope,
+): boolean {
+  if (playbook === INBOX_REPLAY_READONLY_PLAYBOOK_ID)
+    return isReadonlyDiagnosisEpisode(episode);
+  return (
+    episode.proposedAction !== 'resume_session' &&
+    (episode.eventKind !== 'pr_attention' ||
+      episode.sessionOwnership === 'agent_private' ||
+      (episode.sessionOwnership === 'developer' &&
+        episode.proposedAction === 'dispatch_playbook')) &&
+    playbookAppliesToScope(playbook, scope)
+  );
+}
+
 function episodeActionApplicable(
   action: string,
   access: EffectiveAccess,
@@ -535,16 +557,8 @@ function episodeActionApplicable(
             episode.sessionOwnership === 'developer'))
       );
     case 'dispatch_playbook':
-      return (
-        episode.proposedAction !== 'resume_session' &&
-        (episode.eventKind !== 'pr_attention' ||
-          (actionablePr &&
-            (episode.sessionOwnership === 'agent_private' ||
-              (episode.sessionOwnership === 'developer' &&
-                episode.proposedAction === 'dispatch_playbook')))) &&
-        [...access.playbooks].some((playbook) =>
-          playbookAppliesToScope(playbook, scope),
-        )
+      return [...access.playbooks].some((playbook) =>
+        episodePlaybookApplicable(playbook, episode, scope),
       );
     default:
       return false;
@@ -969,18 +983,11 @@ export function candidatePolicyActionsAreEffective(
         )
           requiredUsableActions.add(action);
       }
-      if (
-        requiredPlaybooks.length > 0 &&
-        accessAfter.actions.has('dispatch_playbook') &&
-        episode.proposedAction !== 'resume_session' &&
-        (episode.eventKind !== 'pr_attention' ||
-          (refreshActionable(scope) &&
-            episode.sessionOwnership === 'agent_private'))
-      ) {
+      if (accessAfter.actions.has('dispatch_playbook')) {
         for (const playbook of requiredPlaybooks) {
           if (
             accessAfter.playbooks.has(playbook) &&
-            playbookAppliesToScope(playbook, scope)
+            episodePlaybookApplicable(playbook, episode, scope)
           )
             requiredUsablePlaybooks.add(playbook);
         }

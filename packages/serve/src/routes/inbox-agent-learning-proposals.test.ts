@@ -180,6 +180,76 @@ async function startServer(
   return { baseUrl, state, episodeStore, experienceStore, service };
 }
 describe('registerInboxAgentLearningProposalRoutes', () => {
+  const diagnosis = INBOX_AGENT_PLAYBOOK_IDS.find(
+    (id: string) => id === 'diagnose_pr_readonly',
+  );
+  for (const kind of ['create_policy', 'update_policy'] as const) {
+    it.runIf(diagnosis)(
+      `mines, replays and accepts registered PR diagnosis through ${kind}`,
+      async ({ onTestFinished }) => {
+        const { baseUrl, state, episodeStore } =
+          await startServer(onTestFinished);
+        const learning = createInboxLearningClient(
+          new DaemonClient({ baseUrl, token: 'primary-secret' }),
+        );
+        episodeStore.clear('ws-a');
+        if (kind === 'update_policy') {
+          state.settings.policies.push({
+            id: 'ci',
+            name: 'CI',
+            enabled: true,
+            workspaceIds: ['ws-a'],
+            eventKinds: ['pr_attention'],
+            prSignals: ['failingCi', 'conflict'],
+            mode: 'assist',
+            instructions: '',
+            allowedActions: ['defer'],
+            allowedPlaybooks: [],
+          });
+        }
+        for (let i = 0; i < 3; i++) {
+          episodeStore.append({
+            source: 'live',
+            workspaceId: 'ws-a',
+            correlationKey: `diag-${i}`,
+            eventKind: 'pr_attention',
+            prSignals: ['failingCi', 'conflict'],
+            sessionOwnership: 'agent_private',
+            hadActiveWatch: false,
+            proposedAction: 'dispatch_playbook',
+            proposedPlaybook: diagnosis,
+            humanAction: 'accept',
+            outcome: 'readonly_diagnosis_ready',
+            summary: 'Diagnosed CI',
+            recordedAt: state.nowMs - 1000 + i,
+          });
+        }
+        const { created } = await learning.mineInboxProposals({
+          workspaceIds: ['ws-a'],
+        });
+        expect(created).toMatchObject([
+          {
+            kind,
+            supportCount: 3,
+            draftPolicy: { allowedPlaybooks: [diagnosis] },
+            replaySummary: { eligibleCount: 3, exactActionMatchCount: 3 },
+          },
+        ]);
+        const accepted = await learning.decideInboxProposal(created[0]!.id, {
+          settingsRevision: state.revision,
+          choice: 'accept',
+          expectedReplayId: created[0]!.replaySummary.id!,
+        });
+        expect(accepted.proposal.status).toBe('accepted');
+        expect(state.settings.policies).toMatchObject([
+          {
+            allowedActions: expect.arrayContaining(['dispatch_playbook']),
+            allowedPlaybooks: [diagnosis],
+          },
+        ]);
+      },
+    );
+  }
   it('passes real SDK learningValidators end-to-end across mine, list, snooze, accept, and rollback', async ({
     onTestFinished,
   }) => {
@@ -356,11 +426,11 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
         },
       });
     const registered: readonly string[] = INBOX_AGENT_PLAYBOOK_IDS;
-    const diagnosis = 'diagnose_pr_readonly';
     for (const [allowedPlaybooks, status] of [
       [[], 403],
       [['investigate_pr_ci'], 403],
       [['maintain_pr'], registered.includes('maintain_pr') ? 403 : 400],
+      [['diagnose_pr_readonly'], diagnosis ? 403 : 400],
       [['unregistered'], 400],
     ] as const) {
       const rEscalation = await dispatch(allowedPlaybooks);
@@ -385,11 +455,6 @@ describe('registerInboxAgentLearningProposalRoutes', () => {
         })
       ).status,
     ).toBe(404);
-    const diagnosisResponse = await dispatch([diagnosis]);
-    expect(diagnosisResponse.status).toBe(
-      registered.includes(diagnosis) ? 200 : 400,
-    );
-    expect(diagnosisResponse.headers.get('cache-control')).toBe('no-store');
     // Revoke ws-a -> 403 on workspace filter, 404 on decide
     state.visible.delete('ws-a');
     expect((await req('GET', `${base}?workspaceId=ws-a`)).status).toBe(403);

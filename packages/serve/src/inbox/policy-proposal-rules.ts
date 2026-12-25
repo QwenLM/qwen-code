@@ -41,6 +41,7 @@ import {
 } from './policy-proposal-scope.js';
 import {
   INBOX_REPLAY_READONLY_PLAYBOOK_ID,
+  isReadonlyDiagnosisEpisode,
   isReplayActionableEpisode,
   replayInboxPolicies,
   type InboxReplayReport,
@@ -737,12 +738,7 @@ function actionApplicableToEpisode(
           (strategy === 'new_per_case' && ep.sessionOwnership === 'developer'))
       );
     case 'dispatch_playbook':
-      return (
-        actionablePr &&
-        (ep.sessionOwnership === 'agent_private' ||
-          (ep.sessionOwnership === 'developer' &&
-            ep.proposedAction === 'dispatch_playbook'))
-      );
+      return isReadonlyDiagnosisEpisode(ep);
     default:
       return true;
   }
