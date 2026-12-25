@@ -59,9 +59,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
+import static com.alibaba.qwen.code.managedagent.persistence.ManagedOpsAuditStore.admitSessionCreation;
+import static com.alibaba.qwen.code.managedagent.persistence.ManagedOpsAuditStore.admitTurnUnderTenantThrottle;
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
+    private final JdbcTemplate jdbc;
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
     private final MessageHandoffReader messageHandoffReader;
@@ -145,6 +148,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
                 assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
                 assembly.executionOperations());
+        this.jdbc = assembly.jdbc();
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.messageHandoffReader = assembly.messageHandoffReader();
@@ -165,7 +169,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest) {
-        return sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, null, null);
+        return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, null, null));
     }
 
     @Override
@@ -174,7 +178,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig) {
-        return sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, null);
+        return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, null));
     }
 
     @Override
@@ -183,14 +187,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
-        return sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
-                requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
+        return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId));
     }
 
     @Override
     @Transactional
     public Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
-        return sessionAdmissions.insertWorkspaceSessionCommand(command);
+        return admitSessionCreation(jdbc, command.tenantId(), command.input(), () -> sessionAdmissions.insertWorkspaceSessionCommand(command));
     }
 
     @Transactional
@@ -217,7 +220,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String parentSessionId, String idempotencyKey,
             String requestDigest, String title, List<Map<String, Object>> input,
             String payloadDigest, StoreModels.SessionLineage lineage) {
-        return sessionAdmissions.insertChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage);
+        return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage));
     }
 
     @Override
@@ -227,7 +230,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String requestDigest, String title, List<Map<String, Object>> input,
             String payloadDigest, StoreModels.SessionLineage lineage,
             String childCwdRelative) {
-        return sessionAdmissions.insertChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage, childCwdRelative);
+        return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage, childCwdRelative));
     }
 
     @Override
@@ -235,7 +238,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public Admission insertPublicChildSessionCommand(String tenantId, String parentSessionId,
             String idempotencyKey, String requestDigest, String title, List<Map<String, Object>> input,
             String payloadDigest, StoreModels.SessionLineage lineage, JsonNode snapshot) {
-        return sessionAdmissions.insertPublicChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage, snapshot);
+        return admitSessionCreation(jdbc, tenantId, input, () -> sessionAdmissions.insertPublicChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest, title, input, payloadDigest, lineage, snapshot));
     }
 
     @Override
@@ -293,8 +296,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public Admission insertTurnCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest) {
-        return sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input,
-                payloadDigest, null);
+        return admitTurnUnderTenantThrottle(jdbc, tenantId, () -> sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, null));
     }
 
     @Transactional
@@ -302,7 +304,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest,
             String actorId) {
-        return sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId);
+        return admitTurnUnderTenantThrottle(jdbc, tenantId, () -> sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId));
     }
 
     @Transactional
@@ -596,8 +598,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
             boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
-        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId,
-                expectedRevision, supported, reasoningEffort, reasoningEffortSupported);
+        return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported, reasoningEffort, reasoningEffortSupported);
     }
 
     @Override
