@@ -522,6 +522,66 @@ it('resolves environment-configured chat models and strips runtime prefixes', as
       security: { auth: { selectedType: 'openai', apiKey: 'sk-ok' } },
     }),
   ).toMatchObject({ model: 'gpt-4o', protocol: 'openai' });
+  expect(
+    await resolveWith({
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
+      model: { name: ' $runtime|openai|gpt-4o' },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  ).toMatchObject({ model: 'gpt-4o', protocol: 'openai' });
+  expect(
+    await resolveWith({
+      model: { name: 'gpt-4o' },
+      security: { auth: { selectedType: 'openai', apiKey: 'sk-ok' } },
+    }),
+  ).toMatchObject({
+    model: 'gpt-4o',
+    protocol: 'openai',
+    endpoint: 'https://env.example/v1/chat/completions',
+  });
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [
+          { id: 'gpt-4o', envKey: 'OPENAI_API_KEY' },
+          { id: 'env-model', envKey: 'OPENAI_API_KEY' },
+        ],
+      },
+      model: { name: 'gpt-4o' },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  );
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      ...env,
+      OPENAI_MODEL: 'env-model',
+    }),
+  ).toMatchObject({ model: 'gpt-4o', protocol: 'openai' });
+  await writeFile(
+    settings,
+    JSON.stringify({ security: { auth: { selectedType: 'openai' } } }),
+  );
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_MODEL: 'anthropic:claude-sonnet-4-5',
+      ANTHROPIC_API_KEY: 'sk-ant',
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    }),
+  ).toBeUndefined();
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      ...env,
+      OPENAI_MODEL: '${MODEL}',
+    }),
+  ).toBeUndefined();
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      ...env,
+      OPENAI_MODEL: 'bad\nmodel',
+    }),
+  ).toBeUndefined();
 });
 
 it('resolves default provider endpoints and default credential variables', async () => {

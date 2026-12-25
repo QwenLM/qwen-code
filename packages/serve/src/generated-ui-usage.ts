@@ -197,6 +197,7 @@ function selectConfiguredModel(
   currentAuth: AuthType | undefined,
   enforcedAuth?: AuthType,
   allowMissingModel = false,
+  literalSelector = false,
 ): { model: AvailableModel; pinnedBaseUrl: string | undefined } | undefined {
   const trimmed = rawSelector.trim();
   if (!trimmed) return undefined;
@@ -219,7 +220,7 @@ function selectConfiguredModel(
   let targetAuths: readonly AuthType[];
   let modelId = selector;
   const colon = selector.indexOf(':');
-  if (colon > 0) {
+  if (!literalSelector && colon > 0) {
     const maybeAuth = selector.slice(0, colon).trim();
     if (AUTH_TYPE_SET.has(maybeAuth)) {
       modelId = selector.slice(colon + 1).trim();
@@ -265,6 +266,7 @@ function selectConfiguredModel(
     allowMissingModel &&
     matched.length === 0 &&
     candidates.length === 0 &&
+    baseUrl === undefined &&
     targetAuths.length === 1 &&
     PROTOCOL_BY_AUTH_TYPE.has(targetAuths[0])
   ) {
@@ -334,8 +336,8 @@ export function usageModel(
         )
       : undefined;
   }
-  const rawName = merged.model?.name;
-  const configuredName = rawName?.trim()
+  const rawName = merged.model?.name?.trim();
+  const configuredName = rawName
     ? stripRuntimeSnapshotPrefix(rawName).trim()
     : '';
   let name = configuredName;
@@ -353,13 +355,19 @@ export function usageModel(
       }
     }
   }
-  if (!name) return undefined;
+  if (
+    !name ||
+    CONTROL_CHAR_PATTERN.test(name) ||
+    UNRESOLVED_ENV_PLACEHOLDER_PATTERN.test(name)
+  )
+    return undefined;
   const chosen = selectConfiguredModel(
     registry,
     name,
     baseUrl,
     currentAuth,
     enforcedAuth,
+    true,
     fromEnv,
   );
   return chosen
