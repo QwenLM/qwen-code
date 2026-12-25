@@ -227,9 +227,10 @@ describe('delegated sessions in Sources', () => {
     const openSession = vi.fn();
     const reportError = vi.fn();
     const sessionOpenInvocationRef = { current: 0 };
-    function LocalSource() {
+    function LocalSource({ page }: { page: string }) {
       const resolve = useSessionSourceNavigation({
         parentSessionId: 'parent',
+        view: [page, null, false, undefined],
         context: {
           owner: { isCurrent: () => true },
           connectionRef: { current: { workspaceCwd: '/parent' } },
@@ -254,12 +255,15 @@ describe('delegated sessions in Sources', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
-    act(() => root!.render(<LocalSource />));
+    const renderView = (page: string) =>
+      act(() => root!.render(<LocalSource page={page} />));
+    renderView('chat');
     return {
       button: container.querySelector('button')!,
       openSession,
       reportError,
       sessionOpenInvocationRef,
+      renderView,
     };
   }
 
@@ -269,11 +273,14 @@ describe('delegated sessions in Sources', () => {
         Awaited<ReturnType<DaemonSessionActions['prepareSessionLoad']>>
       >();
     const prepare = vi.fn(() => load.promise);
-    const { button, openSession } = renderPreparedLocal(prepare);
+    const { button, openSession, renderView } = renderPreparedLocal(prepare);
     act(() => {
       button.click();
       button.click();
     });
+    renderView('settings');
+    renderView('chat');
+    act(() => button.click());
     expect(prepare).toHaveBeenCalledExactlyOnceWith(local.sessionId, {
       kind: 'workspace',
       cwd: local.workspaceCwd,
@@ -322,6 +329,25 @@ describe('delegated sessions in Sources', () => {
         discard,
       }),
     );
+    expect(discard).toHaveBeenCalledOnce();
+    expect(openSession).not.toHaveBeenCalled();
+  });
+
+  it('discards a load after leaving and returning to the original view', async () => {
+    const load =
+      Promise.withResolvers<
+        Awaited<ReturnType<DaemonSessionActions['prepareSessionLoad']>>
+      >();
+    const { button, openSession, renderView } = renderPreparedLocal(
+      () => load.promise,
+    );
+    act(() => button.click());
+    renderView('settings');
+    renderView('chat');
+
+    const session = { sessionId: local.sessionId } as DaemonSessionClient;
+    const discard = vi.fn(async () => {});
+    await act(async () => load.resolve({ session, discard }));
     expect(discard).toHaveBeenCalledOnce();
     expect(openSession).not.toHaveBeenCalled();
   });

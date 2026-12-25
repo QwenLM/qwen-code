@@ -94,6 +94,7 @@ export function sessionSourceNavigation(
 
 export function useSessionSourceNavigation({
   parentSessionId,
+  view: [mainView, activePanel, managedMode, routeRevision],
   context: { owner, connectionRef, workspaceCapabilitiesRef },
   prepareSessionLoad,
   openSession,
@@ -106,6 +107,12 @@ export function useSessionSourceNavigation({
   reportError,
 }: {
   parentSessionId: string | undefined;
+  view: readonly [
+    mainView: string,
+    activePanel: string | null,
+    managedMode: boolean,
+    routeRevision: number | undefined,
+  ];
   context: SessionSourceContext;
   prepareSessionLoad: DaemonSessionActions['prepareSessionLoad'];
   openSession: (
@@ -130,7 +137,7 @@ export function useSessionSourceNavigation({
     () => () => {
       latest.current = undefined;
     },
-    [],
+    [mainView, activePanel, managedMode, routeRevision],
   );
 
   return useMemo(

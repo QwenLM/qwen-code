@@ -20686,6 +20686,7 @@ export function App({
   );
   const resolveSessionSource = useSessionSourceNavigation({
     parentSessionId: connection.sessionId,
+    view: [mainView, activePanel, managedMode, navigation?.revision],
     context: {
       owner: sourcesState.owner,
       connectionRef,
