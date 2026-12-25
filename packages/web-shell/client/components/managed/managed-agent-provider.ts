@@ -25,6 +25,8 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import type { ManagedStatusProvider } from './status/managed-status-types';
+export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -522,6 +524,7 @@ export type ManagedModelHealthSnapshot =
   components['schemas']['ManagedModelHealthSnapshot'];
 
 export interface ManagedAgentProvider {
+  readonly status?: ManagedStatusProvider;
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
   readonly userMessages?: {

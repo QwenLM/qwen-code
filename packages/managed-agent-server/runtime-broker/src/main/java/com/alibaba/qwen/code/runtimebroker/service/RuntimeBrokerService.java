@@ -1784,6 +1784,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         observationCoordinator.close();
         scheduler.shutdownNow();
         renewalScheduler.shutdownNow();
+        bindingRegistry.releaseObservationClaims();
         provisioner.close();
     }
 
