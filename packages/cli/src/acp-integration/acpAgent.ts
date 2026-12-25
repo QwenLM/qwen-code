@@ -304,10 +304,13 @@ import {
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import type { InterruptedShellNotice } from './session/interrupted-shells.js';
 import {
+  LOAD_RESPONSE_FRAME_MARGIN_BYTES,
+  UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
   appendRecoveredShellsToReplay,
   appendReplayUpdatesWithinLimits,
   restoreBackgroundAgentsOnResume,
 } from './acp-agent-load-replay.js';
+export { UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES };
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
@@ -1337,15 +1340,6 @@ function mapSessionRestoreRequestError(
   }
   return error;
 }
-
-// Unpaged bulk session/load envelopes (`replay.kind === 'all'`) have no page
-// size and historically relied on the 64 MiB NDJSON frame ceiling
-// (`DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes`). Keep only a small wrapper margin
-// here; the complete response (including artifactSnapshot and config data) is
-// checked against the same frame ceiling before it is returned.
-const LOAD_RESPONSE_FRAME_MARGIN_BYTES = 4 * 1024;
-export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES =
-  DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes - LOAD_RESPONSE_FRAME_MARGIN_BYTES;
 
 function assertLoadResponseFitsFrame(
   sessionId: string,

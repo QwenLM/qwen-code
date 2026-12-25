@@ -11,7 +11,11 @@ import {
   LOAD_REPLAY_VERSION,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import type { Config } from '@qwen-code/qwen-code-core';
+import { DAEMON_ACP_NDJSON_LIMITS } from '@qwen-code/acp-bridge/ndJsonStream';
+import type {
+  Config,
+  SessionRestoreProjection,
+} from '@qwen-code/qwen-code-core';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   collectHistoryReplayUpdates,
@@ -19,6 +23,7 @@ import {
   HistoryReplayLimitError,
   validateLoadReplayEnvelope,
 } from './session/history-replay-page.js';
+import { HistoryReplayer } from './session/history-replayer.js';
 import {
   collectInterruptedShells,
   markInterruptedShellReported,
@@ -28,6 +33,41 @@ import {
 import type { Session } from './session/Session.js';
 
 const debugLogger = createDebugLogger('ACP_AGENT');
+// Unpaged bulk session/load envelopes (`replay.kind === 'all'`) have no page
+// size and historically relied on the 64 MiB NDJSON frame ceiling
+// (`DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes`). Keep only a small wrapper margin
+// here; the complete response (including artifactSnapshot and config data) is
+// checked against the same frame ceiling before it is returned.
+export const LOAD_RESPONSE_FRAME_MARGIN_BYTES = 4 * 1024;
+export const UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES =
+  DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes - LOAD_RESPONSE_FRAME_MARGIN_BYTES;
+const RECENT_RESUME_REPLAY_LIMIT = 200;
+const RESUME_REPLAY_UPDATE_MARGIN = 8;
+const RESUME_REPLAY_BYTE_MARGIN = 16 * 1024;
+const RESUME_RECORD_REPLAY_BYTE_MARGIN = 1024;
+
+function goalBootstrapForProjection(
+  projection: SessionRestoreProjection,
+): ReturnType<typeof HistoryReplayer.v2GoalBootstrap> {
+  const replayPage = projection.replay;
+  const sourceUuid = replayPage?.goalRecoverySourceUuid;
+  if (!replayPage || !sourceUuid) return undefined;
+  if (replayPage.records.some((record) => record.uuid === sourceUuid)) {
+    return undefined;
+  }
+  const sourceRecord = replayPage.goalBootstrapRecords?.find(
+    (record) => record.uuid === sourceUuid,
+  );
+  if (sourceRecord?.subtype !== 'goal_state') return undefined;
+  const payload =
+    sourceRecord.systemPayload && typeof sourceRecord.systemPayload === 'object'
+      ? (sourceRecord.systemPayload as Record<string, unknown>)
+      : undefined;
+  return HistoryReplayer.v2GoalBootstrap(
+    payload?.['snapshot'],
+    payload?.['cause'],
+  );
+}
 
 /**
  * Append updates a load publishes after its replayed page, unless that would
@@ -97,23 +137,36 @@ export interface RecoveredShellNotices {
   liveNotices: InterruptedShellNotice[];
 }
 
-async function buildReplayCapacityEnvelope(
+async function buildReplayEnvelopeForSelection(
   config: Config,
   sessionId: string,
+  selection:
+    | { kind: 'all'; hideInheritedHistory: boolean }
+    | { kind: 'recent'; limit: number; hideInheritedHistory: boolean },
+  maxReplayBytes: number,
 ): Promise<BridgeLoadReplayEnvelope | undefined> {
   try {
-    const records = await config
-      .getChatRecordingService?.()
-      ?.readActiveTranscriptChain?.();
-    if (!records) return undefined;
+    const projection = await config
+      .getSessionService?.()
+      ?.readRestoreProjection?.(sessionId, { replay: selection });
+    const replayPage = projection?.replay;
+    if (!projection || !replayPage) return undefined;
+    const goalBootstrap = goalBootstrapForProjection(projection);
     const replay = await collectHistoryReplayUpdates({
       sessionId,
       config,
-      records: [...records],
-      gaps: [],
+      records: replayPage.records,
+      gaps: replayPage.gaps,
       cumulativeUsage: createReplayCumulativeUsage(),
+      replayState: replayPage.replay,
+      ...(goalBootstrap ? { goalBootstrap } : {}),
+      ...(replayPage.branchPointsByAssistantUuid
+        ? {
+            branchPointsByAssistantUuid: replayPage.branchPointsByAssistantUuid,
+          }
+        : {}),
       limits: {
-        maxBytes: LOAD_REPLAY_MAX_BYTES,
+        maxBytes: maxReplayBytes,
         maxUpdates: LOAD_REPLAY_MAX_UPDATES,
       },
       finalizeDangling: true,
@@ -124,7 +177,7 @@ async function buildReplayCapacityEnvelope(
       v: LOAD_REPLAY_VERSION,
       updates: replay.updates,
     };
-    validateLoadReplayEnvelope(sessionId, envelope, LOAD_REPLAY_MAX_BYTES);
+    validateLoadReplayEnvelope(sessionId, envelope, maxReplayBytes);
     return envelope;
   } catch (error) {
     debugLogger.debug(
@@ -134,6 +187,36 @@ async function buildReplayCapacityEnvelope(
     );
     return undefined;
   }
+}
+
+async function buildReplayCapacityEnvelope(
+  config: Config,
+  sessionId: string,
+): Promise<
+  { envelope: BridgeLoadReplayEnvelope; maxBytes: number } | undefined
+> {
+  const full = await buildReplayEnvelopeForSelection(
+    config,
+    sessionId,
+    { kind: 'all', hideInheritedHistory: false },
+    UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
+  );
+  if (full) {
+    return { envelope: full, maxBytes: UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES };
+  }
+  const recent = await buildReplayEnvelopeForSelection(
+    config,
+    sessionId,
+    {
+      kind: 'recent',
+      limit: RECENT_RESUME_REPLAY_LIMIT,
+      hideInheritedHistory: false,
+    },
+    LOAD_REPLAY_MAX_BYTES,
+  );
+  return recent
+    ? { envelope: recent, maxBytes: LOAD_REPLAY_MAX_BYTES }
+    : undefined;
 }
 
 async function stageResumedShellNotices(
@@ -146,18 +229,24 @@ async function stageResumedShellNotices(
   const notices = await collectInterruptedShells(config);
   const markReported = new Set<string>();
   if (notices.length === 0) return { liveNotices: [], markReported };
-  const envelope = await buildReplayCapacityEnvelope(config, sessionId);
-  if (!envelope) {
+  const capacity = await buildReplayCapacityEnvelope(config, sessionId);
+  if (!capacity) {
     for (const notice of notices) markReported.add(notice.taskId);
     return { liveNotices: notices, markReported };
   }
+  const { envelope, maxBytes } = capacity;
+  const byteMargin =
+    RESUME_REPLAY_BYTE_MARGIN +
+    notices.length * RESUME_RECORD_REPLAY_BYTE_MARGIN;
   for (const notice of notices) {
     if (
+      envelope.updates.length + 1 + RESUME_REPLAY_UPDATE_MARGIN <=
+        LOAD_REPLAY_MAX_UPDATES &&
       appendReplayUpdatesWithinLimits(
         sessionId,
         envelope,
         [notice.update],
-        LOAD_REPLAY_MAX_BYTES,
+        maxBytes - byteMargin,
       )
     ) {
       recordInterruptedShellNotice(config, notice);

@@ -473,4 +473,84 @@ describe('cold load replay with recovered shells', () => {
       await rm(temp, { recursive: true, force: true });
     }
   });
+
+  it('records a resumed notice through a recent replay page when the full chain overflows', async () => {
+    const messages = [{ role: 'user', parts: [{ text: 'hi' }] }];
+    const temp = await mkdtemp(join(tmpdir(), 'shell-resume-recent-'));
+    const dir = join(temp, 'background-shells', 'persisted-1');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'shell-bg_aaaa0001.status'),
+      JSON.stringify({
+        id: 'bg_aaaa0001',
+        status: 'cancelled',
+        interruptedBy: 'daemon_shutdown',
+        command: 'sleep 30',
+        cwd: temp,
+        startTime: 100,
+        endTime: 200,
+        toolUseId: 'call-launch',
+      }),
+    );
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages },
+    });
+    const recordBackgroundTaskCompleted = vi.fn();
+    const originalRecorder = innerConfig.getChatRecordingService();
+    Object.assign(innerConfig, {
+      getChatRecordingService: vi.fn().mockReturnValue({
+        ...originalRecorder,
+        readActiveTranscriptChain: vi.fn(async () => [
+          {
+            type: 'tool_result',
+            toolCallResult: { callId: 'call-launch' },
+            message: {
+              parts: [
+                {
+                  functionResponse: {
+                    id: 'call-launch',
+                    name: 'run_shell_command',
+                    response: {
+                      output: 'Background shell started.\nid: bg_aaaa0001',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ]),
+        recordBackgroundTaskCompleted,
+      }),
+    });
+    Object.assign(innerConfig.storage, {
+      getProjectTempDir: () => temp,
+      getProjectDir: () => temp,
+    });
+    mockHistoryReplay
+      .mockImplementationOnce(
+        async (context: { sendUpdate: (update: unknown) => Promise<void> }) => {
+          for (let i = 0; i < 10001; i++) {
+            await context.sendUpdate({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `c${i}` },
+            });
+          }
+        },
+      )
+      .mockImplementationOnce(async () => {});
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.resumeSession({ cwd: '/tmp', sessionId: 'persisted-1' });
+      expect(recordBackgroundTaskCompleted).toHaveBeenCalledOnce();
+      expect(lastSessionMock?.sendUpdate).toHaveBeenCalledTimes(1);
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
 });

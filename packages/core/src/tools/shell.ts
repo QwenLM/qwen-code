@@ -5317,6 +5317,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ? noTrailingAmp
       : this.addAttributionToPR(this.addCoAuthorToGitCommit(noTrailingAmp));
     const cwd = this.params.directory || this.config.getTargetDir();
+    const owner = await shellOwnerIdentity(this.config);
+    if (signal.aborted) {
+      return {
+        llmContent: 'Command was cancelled by user before it could start.',
+        returnDisplay: 'Command cancelled by user.',
+      };
+    }
 
     // Output goes under the project temp dir (which `ReadFileTool`
     // auto-allows by default), so the LLM can `Read` the captured output
@@ -5354,7 +5361,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     });
 
     const startTime = Date.now();
-    const owner = await shellOwnerIdentity(this.config);
     const registration: ShellTaskRegistration = {
       shellId,
       command: processedCommand,

@@ -16,7 +16,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
-import { runWithAgentContext } from '../agents/runtime/agent-context.js';
+import {
+  getAgentMetaPath,
+  writeAgentMeta,
+} from '../agents/agent-transcript.js';
+import {
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from '../agents/runtime/agent-context.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { ShellTool } from './shell.js';
@@ -322,5 +329,61 @@ describe('background shell status sidecar (integration, real spawn)', () => {
         }),
       ).toBeNull();
     });
+  });
+
+  it('does not spawn when cancelled while owner identity is resolved', async () => {
+    const sessionId = mockConfig.getSessionId();
+    writeAgentMeta(
+      getAgentMetaPath(
+        mockConfig.storage.getProjectDir(),
+        sessionId,
+        'agent-delayed',
+      ),
+      {
+        agentId: 'agent-delayed',
+        agentType: 'general-purpose',
+        description: 'delayed',
+        parentSessionId: sessionId,
+        toolUseId: 'call_delayed',
+        rootPromptId: `${sessionId}########1`,
+        parentAgentId: null,
+        createdAt: new Date().toISOString(),
+      },
+    );
+    let release: ((records: unknown[]) => void) | undefined;
+    const readStarted = new Promise<void>((resolveStarted) => {
+      (
+        mockConfig as unknown as {
+          getChatRecordingService: () => unknown;
+        }
+      ).getChatRecordingService = () => ({
+        readActiveTranscriptChain: () =>
+          new Promise<unknown[]>((resolve) => {
+            release = resolve;
+            resolveStarted();
+          }),
+      });
+    });
+    const controller = new AbortController();
+    const invocation = shellTool.build({
+      command: `node -e "setTimeout(() => {}, 60000)"`,
+      is_background: true,
+    });
+    const pending = runWithAgentLaunchPromptId(
+      sessionId,
+      `${sessionId}########1`,
+      () =>
+        runWithAgentContext('agent-delayed', () =>
+          invocation.execute(controller.signal),
+        ),
+    );
+    await readStarted;
+    controller.abort();
+    release?.([]);
+    const result = await pending;
+    expect(String(result.llmContent)).toContain(
+      'cancelled by user before it could start',
+    );
+    expect(registry.getAll()).toEqual([]);
   });
 });
