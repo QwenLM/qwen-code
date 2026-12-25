@@ -256,7 +256,7 @@ class LocalManagedHookModelScope {
           executionDiagnosticsRef?: ManagedSessionDurableRef;
         }
       | undefined;
-    const finish = async (
+    const commitOutput = async (
       success: boolean,
       usage: unknown,
       finalChatRecord?: ChatRecord,
@@ -423,6 +423,15 @@ class LocalManagedHookModelScope {
         { class: 'harness', activation },
       );
     };
+    const finish = async (
+      success: boolean,
+      usage: unknown,
+      finalChatRecord?: ChatRecord,
+    ) => {
+      await commitOutput(success, usage, finalChatRecord);
+      if (success && kind === 'hosted' && this.turnId)
+        diagnostics?.commitMainRound(this.turnId, attemptId);
+    };
     return (success, usage, finalChatRecord) =>
       diagnostics
         ? diagnostics.serialCommit(() =>
@@ -455,13 +464,7 @@ class LocalManagedHookModelScope {
       const authority = this.session.authority;
       const attemptId = `${operation.operationId}:model`;
       if (
-        authority
-          .eventsInSequenceRange(1, authority.committedSequence)
-          .some(
-            (event) =>
-              event.kind === 'model.attempt' &&
-              event.payload['attemptId'] === attemptId,
-          )
+        authority.hasCommittedEvent(managedCommandId(`${attemptId}:started`))
       ) {
         throw new ManagedSessionConflictError(
           'Prompt Hook model attempt already exists; recovery cannot replay it.',

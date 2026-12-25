@@ -18571,6 +18571,33 @@ describe('useLlmStream', () => {
             )
             .map(([item]) => (item as { text: string }).text);
 
+        it('isolates recorded video notifications from each other', async () => {
+          const hosts = await import('./video-task-host.js');
+          const host = vi.spyOn(hosts, 'createCliVideoHost');
+          const delivered = vi.fn();
+          Object.assign(mockConfig, {
+            getVideoTaskManager: () => ({ setHost: vi.fn() }),
+            getChatRecordingService: () => ({
+              recordBackgroundNotificationDelivery: delivered,
+            }),
+          });
+          renderTestHook([]);
+          const show = host.mock.calls[0]![1];
+          act(() => {
+            show('first:completed', 'first video');
+            show('second:completed', 'second video');
+          });
+          await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
+          expect(delivered).toHaveBeenNthCalledWith(1, 'first:completed', true);
+          const first = mockSendMessageStream.mock.calls[0];
+          expect(JSON.stringify(first[0])).toContain('first video');
+          expect(JSON.stringify(first[0])).not.toContain('second video');
+          expect(first).toContainEqual(
+            expect.objectContaining({ userTurn: expect.anything() }),
+          );
+          host.mockRestore();
+        });
+
         it('evicts a queued monitor pulse before any other notification', async () => {
           const { goalQueueRef, release } = blockedDrain();
           const { rerender, client } = renderQueuedNotifications(goalQueueRef);
@@ -19111,8 +19138,9 @@ describe('useLlmStream', () => {
           Object.assign(goalQueueRef.current, {
             getWaitingShellId: () => (when === 'late' ? 'bg_main' : undefined),
           });
+          let status = 'running';
           Object.assign(mockBackgroundShellRegistry, {
-            get: () => ({ status: 'completed' }),
+            get: () => ({ status }),
           });
           const { result, rerender, client } =
             renderQueuedNotifications(goalQueueRef);
@@ -19144,6 +19172,9 @@ describe('useLlmStream', () => {
               });
             }
           });
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          status = 'completed';
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(false);
           await act(async () => {
             shellCallback('awaited', '<awaited />', {
               shellId: 'bg_main',

@@ -26,22 +26,23 @@ function committed(
   return {
     authority: {
       committedSequence: 1,
-      eventsInSequenceRange: () => [
-        {
-          kind: 'input.accepted',
-          payload: {
-            inputId: 'prompt',
-            source,
-            admissionRef: {
-              resourceId: 'admission',
-              kind: 'managed-admission',
-              schemaVersion: 1,
-              byteLength: bytes.length,
-              digest: '0'.repeat(64),
+      findLastEvent: (matches: (event: unknown) => boolean) =>
+        [
+          {
+            kind: 'input.accepted',
+            payload: {
+              inputId: 'prompt',
+              source,
+              admissionRef: {
+                resourceId: 'admission',
+                kind: 'managed-admission',
+                schemaVersion: 1,
+                byteLength: bytes.length,
+                digest: '0'.repeat(64),
+              },
             },
           },
-        },
-      ],
+        ].findLast(matches),
     },
     resources: { read: async () => bytes },
   } as unknown as ManagedSession;

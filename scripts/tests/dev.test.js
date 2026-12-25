@@ -327,6 +327,12 @@ describe('scripts/dev.js launcher', () => {
       source: 'packages/settings/src/config/environment-snapshot.ts',
       deepPath: '@qwen-code/settings/config/environment-snapshot.js',
     },
+    {
+      name: 'acp-protocol',
+      load: () => import('../dev.js?acp-protocol-source-map'),
+      source: 'packages/acp-protocol/src/child/methods.ts',
+      deepPath: '@qwen-code/acp-protocol/child/methods.js',
+    },
   ])(
     'resolves $name package deep paths to its src',
     async ({ load, source, deepPath }) => {

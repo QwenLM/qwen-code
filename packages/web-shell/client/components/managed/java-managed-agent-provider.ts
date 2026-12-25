@@ -204,6 +204,29 @@ export function createJavaManagedAgentProvider(
   }
   let contentSearchUnsupported = false;
   return {
+    status: {
+      getSummary: (query, request) =>
+        client.getStatusSummary(query, request.signal),
+      queryUsage: (query, request) =>
+        client.queryStatusUsage(query, request.signal),
+      queryPerformance: (query, request) =>
+        client.queryStatusPerformance(query, request.signal),
+      querySessions: (query, request) =>
+        client.queryStatusSessions(query, request.signal),
+      queryIncidents: (query, request) =>
+        client.queryStatusIncidents(query, request.signal),
+      retryChannelDeliveries: (request, command) =>
+        client.retryStatusChannelDeliveries(
+          {
+            channelId: request.channelId,
+            ...(request.deliveryIds === undefined
+              ? {}
+              : { deliveryIds: request.deliveryIds }),
+            idempotencyKey: command.idempotencyKey,
+          },
+          command.signal,
+        ),
+    },
     sideQueries: {
       context: (sessionId, options) =>
         client.sideQueryContext(sessionId, options.signal),
@@ -285,6 +308,8 @@ export function createJavaManagedAgentProvider(
         client.queryWorkspaceFiles(request, command.signal),
       read: (request, command) =>
         client.readWorkspaceFile(request, command.signal),
+      save: (request, command) =>
+        client.saveWorkspaceFile(request, command.signal),
       upload: (request, data, command) =>
         client.uploadWorkspaceFile(request, data, command.signal),
       queryUpload: (uploadId, command) =>
@@ -298,6 +323,23 @@ export function createJavaManagedAgentProvider(
         client.getRecovery(sessionId, request.signal),
       recheck: (sessionId, turnId, request) =>
         client.recheckRecovery(sessionId, turnId, request.signal),
+      async confirmReattach(sessionId, request) {
+        const result = await client.confirmSessionReattach(
+          {
+            sessionId,
+            idempotencyKey: request.idempotencyKey,
+            ...(request.reason !== undefined ? { reason: request.reason } : {}),
+            ...(request.requestId !== undefined
+              ? { requestId: request.requestId }
+              : {}),
+          },
+          request.signal,
+        );
+        if (!result.operationId || result.sessionId !== sessionId) {
+          throw new Error('External reattach recovery identity mismatch');
+        }
+        return result;
+      },
     },
     async queryCancelOperation(sessionId, operationId, request) {
       const operation = await client.queryOperation(

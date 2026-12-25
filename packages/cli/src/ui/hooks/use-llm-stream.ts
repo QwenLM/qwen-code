@@ -97,11 +97,14 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import {
   type QueuedNotification,
+  createVideoNotifier,
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
+  pruneCancelledCronNotifications,
   restoreNotifications,
 } from './use-llm-stream-notifications.js';
 import type {
@@ -185,6 +188,7 @@ import { t } from '../../i18n/index.js';
 import { useDualOutput } from '../../dualOutput/DualOutputContext.js';
 import { shouldDisplayGoalStateCause } from '../utils/goal-runtime.js';
 import { sanitizeDisplayText } from '../../utils/extension-mention.js';
+import { createCliVideoHost, publishCliArtifacts } from './video-task-host.js';
 import { useSessionReferences } from './use-session-references.js';
 import process from 'node:process';
 import {
@@ -4252,6 +4256,7 @@ export const useLlmStream = (
       submitType: SendMessageType = SendMessageType.UserQuery,
       prompt_id?: string,
       metadata?: {
+        recordedVideoTaskId?: string;
         notificationDisplayText?: string;
         todoWorkChainId?: string;
         onDelivered?: () => void;
@@ -4577,12 +4582,26 @@ export const useLlmStream = (
           promptSubmitted?: PromptSubmitted;
         };
         try {
+          const goalTurn =
+            submitType === SendMessageType.Goal && queuedGoal
+              ? config.isGoalStagesEnabled?.()
+                ? {
+                    ...queuedGoal,
+                    goalStages: {
+                      enabled: true,
+                      stages: await readGoalStages(
+                        config.getSessionId?.() ?? '',
+                      ),
+                    },
+                  }
+                : queuedGoal
+              : undefined;
           preparedQuery =
             submitType === SendMessageType.Goal
-              ? queuedGoal
+              ? goalTurn
                 ? {
                     queryToSend: renderGoalContinuationTurn(
-                      queuedGoal,
+                      goalTurn,
                       config.getToolRegistry?.(),
                     ),
                     shouldProceed: true,
@@ -4979,6 +4998,9 @@ export const useLlmStream = (
                     setModTurnId(turn.id);
                   },
                 }
+              : {}),
+            ...(metadata?.recordedVideoTaskId
+              ? { userTurn: { promptId: prompt_id! } }
               : {}),
             notificationDisplayText: metadata?.notificationDisplayText,
             todoWorkChainId: metadata?.todoWorkChainId,
@@ -6690,6 +6712,12 @@ export const useLlmStream = (
         );
       });
 
+      await publishCliArtifacts(config, llmTools);
+      if (!isCurrentSession()) {
+        if (toolGoalBinding) releaseGoalTurn(toolGoalBinding);
+        return;
+      }
+
       // Only a batch the shared loop awaits sends a next round. The loop
       // abandons a batch only when its turn is cancelled, so the late results
       // of one reach here without it and are paired as cancelled.
@@ -7795,6 +7823,9 @@ export const useLlmStream = (
    */
   const admitNotification = useCallback(
     (item: QueuedNotification): void => {
+      if (item.cancelSignal?.aborted) {
+        return;
+      }
       if (
         item.kind === 'shell' &&
         item.taskId &&
@@ -7805,6 +7836,7 @@ export const useLlmStream = (
         return;
       }
       const queue = notificationQueueRef.current;
+      pruneCancelledCronNotifications(queue);
       const admission = decideNotificationAdmission(queue, item, {
         max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
         isProtected: isProtectedNotification,
@@ -7942,6 +7974,9 @@ export const useLlmStream = (
       // Unmount may have happened during the await above; the cleanup below
       // already ran scheduler.stop(), so do not (re)install onFire.
       if (stopped) return;
+      scheduler.setJobCancelledListener?.(() => {
+        pruneCancelledCronNotifications(notificationQueueRef.current);
+      });
       scheduler.start(
         (job: {
           id?: string;
@@ -7949,6 +7984,7 @@ export const useLlmStream = (
           cronExpr?: string;
           missed?: boolean;
           todoWorkChainId?: string;
+          cancelSignal?: AbortSignal;
         }) => {
           const source = job.cronExpr === '@wakeup' ? 'Loop' : 'Cron';
           const autonomousMode = detectAutonomousSentinel(job.prompt);
@@ -7967,6 +8003,7 @@ export const useLlmStream = (
               kind: 'cron',
               taskId: job.id,
               todoWorkChainId: job.todoWorkChainId,
+              cancelSignal: job.cancelSignal,
               onDelivered: () => resolver.markDelivered(),
             });
             return;
@@ -7978,6 +8015,7 @@ export const useLlmStream = (
             kind: 'cron',
             taskId: job.id,
             todoWorkChainId: job.todoWorkChainId,
+            cancelSignal: job.cancelSignal,
           });
         },
       );
@@ -7985,6 +8023,7 @@ export const useLlmStream = (
 
     return () => {
       stopped = true;
+      scheduler.setJobCancelledListener?.(null);
       const summary = scheduler.getExitSummary();
       scheduler.stop();
       if (summary) {
@@ -8015,6 +8054,13 @@ export const useLlmStream = (
       registry.setNotificationCallback(undefined);
     };
   }, [admitNotification, config]);
+
+  useEffect(() => {
+    if (!isConfigInitialized) return;
+    const show = createVideoNotifier(addItem, admitNotification);
+    const manager = config.getVideoTaskManager?.();
+    return manager?.setHost(createCliVideoHost(config, show));
+  }, [addItem, admitNotification, config, isConfigInitialized]);
 
   // Register background shell terminal notification callback onto the shared queue.
   useEffect(() => {
@@ -8106,6 +8152,7 @@ export const useLlmStream = (
         awaitedShellResult,
         (text) => addItem({ type: 'notification', text }, Date.now()),
       );
+      pruneCancelledCronNotifications(notificationQueueRef.current);
       if (!notificationQueueRef.current.length && !awaitedShellResult.current)
         return;
       // #10818: interim monitor pulses arrive at whatever rate the monitored
@@ -8161,6 +8208,7 @@ export const useLlmStream = (
             queue.splice(i, 1);
           }
         }
+        pruneCancelledCronNotifications(queue);
         if (queue.length === 0) {
           return;
         }
@@ -8231,12 +8279,16 @@ export const useLlmStream = (
               item.onDeliveryFailed?.();
             },
             onAdmissionFailed: () => {
-              queue.unshift(item);
+              if (!item.cancelSignal?.aborted) {
+                queue.unshift(item);
+              }
               restoreDroppedSummary();
             },
             claimGoalTurn: admission.claimGoalTurn,
             onGoalClaimDeferred: () => {
-              queue.unshift(item);
+              if (!item.cancelSignal?.aborted) {
+                queue.unshift(item);
+              }
               restoreDroppedSummary();
               setNotificationTrigger((n) => n + 1);
             },
@@ -8251,6 +8303,9 @@ export const useLlmStream = (
         while (
           splitIdx < queue.length &&
           queue[splitIdx]!.sendMessageType === targetType &&
+          (splitIdx === 0 ||
+            (queue[0]!.kind !== 'video' &&
+              queue[splitIdx]!.kind !== 'video')) &&
           queue[splitIdx]!.todoWorkChainId === queue[0]!.todoWorkChainId
         ) {
           splitIdx++;
@@ -8268,6 +8323,9 @@ export const useLlmStream = (
           targetType,
           undefined,
           {
+            ...(batch[0]?.kind === 'video'
+              ? { recordedVideoTaskId: batch[0].taskId }
+              : {}),
             notificationDisplayText: combinedDisplayText,
             todoWorkChainId: batch[0]?.todoWorkChainId,
             onAdmissionFailed: () => {
@@ -8282,6 +8340,11 @@ export const useLlmStream = (
             },
             onRequestStarted: () => {
               const now = Date.now();
+              if (batch[0]?.kind === 'video' && batch[0].taskId) {
+                config
+                  .getChatRecordingService()
+                  ?.recordBackgroundNotificationDelivery(batch[0].taskId, true);
+              }
               displayDroppedSummary(now);
               for (const item of batch) {
                 if (!item.displayed) {

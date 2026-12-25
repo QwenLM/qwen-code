@@ -211,9 +211,9 @@ describe('<SubagentProgressDisplay />', () => {
       <SubagentProgressDisplay progress={progress} terminalWidth={100} />,
     );
 
-    expect(lastFrame()).toContain('Reached the maximum turn limit (150).');
-    expect(lastFrame()).toContain('Increase maxTurns');
-    expect(lastFrame()).toContain('configuration and retry.');
+    expect(lastFrame()).toContain(
+      'Reached the maximum turn limit (150); partial progress returned.',
+    );
     expect(lastFrame()).toContain('Partial review result');
   });
 

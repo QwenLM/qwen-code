@@ -10,6 +10,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -1417,6 +1418,14 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
   >();
+  expectTypeOf<DaemonSessionPrActivity['changesRequestedBy']>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadAuthors']
+  >().toEqualTypeOf<
+    DaemonSessionPrUnresolvedReviewThreadAuthor[] | undefined
+  >();
 });
 
 it('exports model route health types from the published root entry', () => {
@@ -1477,4 +1486,39 @@ it('exports workspace PR file diff contracts from the root and daemon entries', 
   expectTypeOf<Public.DaemonGitHubPrFileDiff>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiff>();
   expectTypeOf<Public.DaemonGitHubPrFileDiffResponse>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiffResponse>();
   expectTypeOf<Public.DaemonWorkspacePrFileDiffOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrFileDiffOptions>();
+});
+
+it('exports workspace PR discussion action contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY).toBe(
+    'workspace_github_pr_discussion_actions',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY).toBe(
+    'workspace_github_pr_discussion_actions',
+  );
+  expect(Public.DAEMON_GITHUB_PR_REACTION_CONTENTS).toBe(
+    DaemonPublic.DAEMON_GITHUB_PR_REACTION_CONTENTS,
+  );
+  expect(Public.replyToWorkspaceGitHubPrReviewThread).toBe(
+    DaemonPublic.replyToWorkspaceGitHubPrReviewThread,
+  );
+  expect(Public.setWorkspaceGitHubPrReviewThreadResolution).toBe(
+    DaemonPublic.setWorkspaceGitHubPrReviewThreadResolution,
+  );
+  expect(Public.setWorkspaceGitHubPrReaction).toBe(
+    DaemonPublic.setWorkspaceGitHubPrReaction,
+  );
+  expect(Public.isDaemonWorkspacePrReviewThreadReplyResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReviewThreadReplyResult,
+  );
+  expect(Public.isDaemonWorkspacePrReviewThreadResolutionResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReviewThreadResolutionResult,
+  );
+  expect(Public.isDaemonWorkspacePrReactionResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReactionResult,
+  );
+  expectTypeOf<Public.DaemonGitHubPrReactionContent>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReactionContent>();
+  expectTypeOf<Public.DaemonGitHubPrReactionGroup>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReactionGroup>();
+  expectTypeOf<Public.DaemonWorkspacePrReviewThreadReplyResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReviewThreadReplyResult>();
+  expectTypeOf<Public.DaemonWorkspacePrReviewThreadResolutionResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReviewThreadResolutionResult>();
+  expectTypeOf<Public.DaemonWorkspacePrReactionResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReactionResult>();
 });

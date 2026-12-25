@@ -220,6 +220,8 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 卡片动作会标为 Preview，因为宿主可能自行渲染其内容；未提供回调时，这类产物
 在默认面板只有元信息，卡片保持 Open。
 
+`getSessionSourceOpener({ parentSessionId, locator })` 用于「来源」面板中的外部会话和超出锁定工作区的本地会话。Web Shell 在渲染和点击时都会调用它。宿主根据当前用户权限同步返回打开函数，无权限或尚未确认权限时返回 `undefined`。请将实际导航放在返回的函数里。未提供打开函数时，面板只展示会话信息。普通本地会话沿用 Web Shell 的会话导航。远程会话通过浏览器已连接的 daemon 打开，在锁定工作区或未提供远程连接能力时仅展示。
+
 `filterArtifact(artifact, { turnId, sourceSessionId })` 返回是否展示消息末尾的
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
 它不删除产物记录、不改变会话产物同步结果，也不隐藏文件变更卡片。
@@ -915,6 +917,14 @@ load/catch-up 结束；同 Session 短暂断线保留去重基线并主动对账
 隐藏后，Sidebar 的会话目录固定查询 `sourceType: "default"`；独立 WebShell 和未配置
 该选项的宿主仍默认展示来源切换。
 
+### 钩子统计
+
+嵌入宿主可通过 `showHookStatisticsManageButton` 控制每轮对话的「钩子统计」弹窗底部是否显示「管理 Hooks」。该按钮默认显示。
+
+```tsx
+<WebShellWithProviders showHookStatisticsManageButton={false} />
+```
+
 ### 方向键历史寻回
 
 用户可在 **设置 → 界面** 中关闭**用上下键寻回历史消息**。浏览器会保存选择，默认开启。
@@ -1188,7 +1198,7 @@ Live 和频道右侧标题都为「设置」，左栏标题与首页品牌名共
 
 `WebShellSettingsOptions.includeItems` 与 `excludeItems` 接受 `WebShellSettingItemId` 值。可导入 `WEB_SHELL_SETTING_ITEM_IDS` 获取受支持的只读列表。这些 ID 是经过整理的别名，而不是 daemon 的配置路径：`setting:language` 对应语言控件（界面语言），`setting:output-language` 对应模型输出语言（用户作用域，仅用户标签页显示），`setting:fast-model` 对应快速模型选择器。即使内部 schema 路径变化，别名也保持稳定。设置本身被删除时，它的别名会一并从 `WebShellSettingItemId` 中移除，TypeScript 宿主需要同时从 `includeItems` 和 `excludeItems` 中删掉该 ID。未知的运行时 ID 不匹配任何条目；配置白名单后，尚无公开别名的字段也会隐藏。
 
-前端内置块有自己的 ID：`builtin:chat-width`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
+前端内置块有自己的 ID：`builtin:chat-width`、`builtin:chat-noise-mode`、`builtin:font-size`、`builtin:care-mode`、`builtin:arrow-key-history`、`builtin:browser-notifications`、`builtin:read-aloud`、`builtin:markdown-selection-actions`、`builtin:live-setup`、`builtin:local-control`、`builtin:connections`、`builtin:archived-sessions`、`builtin:desktop-conversations` 和 `builtin:model-management`。`builtin:connections` 区块仅在 standalone 构建中渲染，而 standalone 入口不接收 `settings` 呈现配置，因此该 ID 目前对嵌入方没有作用。`builtin:desktop-conversations` 区块仅在打包桌面壳内渲染（设置 → 桌面 → 会话文件夹），用于选择独立会话的工作目录根；普通浏览器与嵌入宿主不显示。模型管理块与普通 Model 字段独立过滤；仅排除普通 Model 字段时，模型列表与选择仍然可用；配置白名单时需包含 `builtin:model-management` 才会显示该块。浏览器通知与聊天宽度相互独立。既有的能力和隐藏限制仍然适用，白名单不能强制显示不可用的控件，也不会改变排序。
 
 归档会话管理位于 **设置 → 归档会话**，直接展示现有归档列表及工作区分组；侧边栏不再常驻“已归档”区块。只有进入该分类时才加载归档，离开后停止相关订阅。该分类沿用原有侧边栏归档功能的能力限制，禁用侧边栏的嵌入宿主不展示此分类；可通过 `builtin:archived-sessions` 控制其设置入口。嵌入宿主需在 `sidebar.footer.items` 中提供 `settings`，使用设置白名单时需加入 `builtin:archived-sessions`；既有白名单升级后不会自动加入该入口，隐藏设置入口或排除此分类会隐藏归档管理界面，底层归档 API 不受影响。支持来源元数据时，归档页内可独立切换任务／频道，不改变侧边栏活跃会话的筛选。
 
@@ -1273,6 +1283,10 @@ mount 成功则使用宿主内容；省略、返回 `null`/`undefined` 或同步
 hover。Web Shell 保留搜索、选择、禁用状态、原生选中/禁用标记以及卡片下半区的思考强度控制。该配置同时适用于
 主输入框、分屏、侧边任务和托管会话的输入框选择器。
 
+原生 Web Shell 的「模型管理」按钮位于可滚动列表下方，点击后打开当前工作区的「设置 → 模型」。
+嵌入宿主传入 `modelPicker.onManageModels` 即可显示该按钮并自行决定点击行为，省略时隐藏。
+点击会关闭选择器并保留当前模型。回调接收当前输入框的 `WebShellModelPickerContext`，其中不含临时的 `overlayContainer`。
+
 ```ts
 import type { WebShellModelPickerOptions } from '@qwen-code/web-shell';
 
@@ -1311,8 +1325,9 @@ const modelPicker: WebShellModelPickerOptions = {
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
 `0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
-（含不可用模型）时在顶部显示搜索框。搜索框（及移动端的底部思考强度滑块）保持固定，
-宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+（含不可用模型）时在顶部显示搜索框。桌面浮层将宿主头部固定在最顶部（搜索框上方），
+底部面板将搜索框（及底部思考强度滑块）保持固定，宿主头部放在滚动列表最前面。
+`currentModelId` 始终来自所属输入框实际选中的模型。
 
 桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，

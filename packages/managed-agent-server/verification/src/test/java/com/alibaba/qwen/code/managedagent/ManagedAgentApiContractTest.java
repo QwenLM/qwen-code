@@ -234,6 +234,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,
                             List.of("WebShellWorkspaceFileReadRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileSaveController.SaveRequest.class,
+                            List.of("WebShellWorkspaceFileSaveRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.UploadQueryRequest.class,
                             List.of("WebShellWorkspaceFileUploadQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.QueryResult.class,
@@ -277,6 +279,9 @@ class ManagedAgentApiContractTest {
                     entry(ApiModels.SessionRecoveryActions.class, List.of("SessionRecoveryActions")),
                     entry(ApiModels.RecoveryRecheckRequest.class, List.of("RecoveryRecheckRequest")),
                     entry(ApiModels.WebShellRecoveryRecheckRequest.class, List.of("WebShellRecoveryRecheckRequest")),
+                    entry(ApiModels.ConfirmExternalReattachRequest.class, List.of("ConfirmExternalReattachRequest")),
+                    entry(ApiModels.WebShellConfirmExternalReattachRequest.class, List.of("WebShellConfirmExternalReattachRequest")),
+                    entry(ApiModels.ExternalReattachResult.class, List.of("ExternalReattachResult")),
                     entry(PublicCommandOperation.class,
                             List.of("PublicCommandOperation")),
                     entry(ApiModels.PublicSessionCloseProof.class,
@@ -1008,6 +1013,9 @@ class ManagedAgentApiContractTest {
                  "input":[{"type":"input_text","text":"hello"}]}
                 """)).get("id").asText();
         legacyState(tenant, sessionId);
+        exchange(drift, "retryInitialWorkspaceRuntime", 409,
+                post("/v1/agents/sessions/{id}/runtime/retry", sessionId).header(TENANT, tenant).principal(actor(tenant)),
+                null);
         exchange(drift, "getSessionRecovery", 200,
                 get("/v1/agents/sessions/{id}/recovery", sessionId).header(TENANT, tenant), null);
         exchange(drift, "queryWebShellSessionRecovery", 200,
@@ -1019,6 +1027,14 @@ class ManagedAgentApiContractTest {
         exchange(drift, "recheckWebShellSessionRecovery", 409,
                 post(WEB_SHELL + "/session-recovery/recheck").header(TENANT, tenant),
                 "{\"sessionId\":\"" + sessionId + "\",\"turnId\":\"turn_stale\"}");
+        exchange(drift, "confirmExternalSessionReattach", 409,
+                post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TENANT, tenant).header("Idempotency-Key", "contract-confirm-reattach-1"),
+                "{\"reason\":\"contract probe\"}");
+        exchange(drift, "confirmWebShellExternalSessionReattach", 409,
+                post(WEB_SHELL + "/session-recovery/confirm-reattach").header(TENANT, tenant),
+                "{\"sessionId\":\"" + sessionId
+                        + "\",\"idempotencyKey\":\"contract-ws-confirm-reattach-1\",\"reason\":\"contract probe\"}");
         JsonNode createdDeliverable = objectMapper.readTree(exchange(drift, "createDeliverable", 200,
                 post("/v1/agents/sessions/{id}/deliverables", sessionId).header(TENANT, tenant),
                 "{\"title\":\"Contract Deliverable\",\"storage\":\"external_url\","
@@ -1816,6 +1832,16 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWorkspace", 200,
                 get("/v1/agents/workspaces/ws-default")
                         .header(TENANT, workspaceTenant).principal(actor), null);
+        jdbc.update("UPDATE ma_workspace SET instructions_revision = 1, instructions_source = 'IMPORTED',"
+                        + " instructions_text = '--- Context from: QWEN.md ---\nroot\n--- End of Context from: QWEN.md ---',"
+                        + " instructions_files = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?",
+                "{\"revision\":1,\"files\":[{\"name\":\"QWEN.md\",\"text\":\"root\"},"
+                        + "{\"name\":\"packages/a/QWEN.md\",\"text\":\"mod\"}],\"truncated\":false}",
+                workspaceTenant, "ws-a");
+        exchange(drift, "getWorkspaceInstructions", 200,
+                get("/v1/agents/workspaces/ws-a/instructions")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
         exchange(drift, "getWorkspaceInstructions", 200,
                 get("/v1/agents/workspaces/ws-default/instructions")
                         .header(TENANT, workspaceTenant).principal(actor), null);
@@ -1853,6 +1879,12 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/workspaces/files/read")
                         .header(TENANT, workspaceTenant).principal(actor),
                 "{\"workspaceId\":\"ws-default\",\"cwdRelative\":\".\",\"path\":\"a.txt\",\"expectedScopeRevision\":\"old\"}");
+        exchange(drift, "webShellWorkspaceFilesSave", 409,
+                post(WEB_SHELL + "/workspaces/files/save").header(TENANT, workspaceTenant).principal(actor),
+                """
+                {"workspaceId":"ws-default","cwdRelative":".","path":"a.txt","expectedScopeRevision":"%s",
+                 "expectedSha256":"%s","text":"updated","uploadId":"%s"}
+                """.formatted("a".repeat(64), "b".repeat(64), UUID.randomUUID()));
         exchange(drift, "webShellWorkspaceFilesUpload", 409,
                 post(WEB_SHELL + "/workspaces/files/upload")
                         .header(TENANT, workspaceTenant).principal(actor)
@@ -2174,6 +2206,24 @@ class ManagedAgentApiContractTest {
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
         exchange(drift, "deleteAcpConnection", 404, delete("/acp").header(TENANT, tenant)
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
+        exchange(drift, "queryManagedStatusSummary", 200,
+                post(WEB_SHELL + "/status/summary").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusSessions", 200,
+                post(WEB_SHELL + "/status/sessions/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusIncidents", 200,
+                post(WEB_SHELL + "/status/incidents/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "retryManagedStatusChannelDeliveries", 404,
+                post(WEB_SHELL + "/status/channel-deliveries/retry").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"channelId\":\"missing-channel\",\"deliveryId\":\"missing-delivery\",\"idempotencyKey\":\"contract-retry\"}");
+        exchange(drift, "queryManagedStatusUsage", 200,
+                post(WEB_SHELL + "/status/usage/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"range\":\"today\",\"heatmapDays\":365}");
+        exchange(drift, "queryManagedStatusPerformance", 200,
+                post(WEB_SHELL + "/status/performance/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"window\":\"1h\"}");
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(

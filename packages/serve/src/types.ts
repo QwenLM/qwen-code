@@ -652,6 +652,8 @@ export interface CapabilitiesEnvelope {
   shell?: 'bash' | 'powershell' | 'cmd';
   /** Process-wide live-state polling interval in milliseconds; older daemons omit it. */
   sessionLiveStatePollIntervalMs?: number;
+  /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
+  sessionCloseRequireIdle?: true;
   mode: ServeMode;
   features: string[];
   /**
@@ -690,9 +692,11 @@ export interface CapabilitiesEnvelope {
     trusted: boolean;
     /** New whenever the workspace is registered again; routing only. */
     workspaceGeneration?: string;
+    scopedFiles?: boolean;
     crossWorkspaceSessionReferences?: boolean;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
+    codexDiagnostics?: boolean;
     workflowsEnabled?: boolean;
     removable?: boolean;
     startup?: boolean;

@@ -462,13 +462,6 @@ public class ManagedAgentProperties
             throw new IllegalStateException(
                     "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
         }
-        // Pull channels no longer forward this value to the SDK builder, so its
-        // refusal has to live here or a negative override would bind silently.
-        Duration harnessHeartbeat = harness.getHeartbeatInterval();
-        if (harnessHeartbeat == null || harnessHeartbeat.isNegative()) {
-            throw new IllegalStateException(
-                    "qwen.managed-agent.harness.heartbeat-interval must be zero or positive");
-        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -624,14 +617,14 @@ public class ManagedAgentProperties
 
     /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
-        if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
+        if (!runtimeBroker.isExternalWorkspaceEnabled()
                 || !harness.isWorkspaceFilesEnabled() || !harness.isEnabled()
-                || !sessionStore.isEnabled() || !runtimeBroker.isEnabled()) {
+                || !sessionStore.isEnabled()) {
             return false;
         }
         try {
             new RuntimeProviderRegistry()
-                    .require(runtimeBroker.getProvisioner())
+                    .require(RuntimeProviderKinds.EXTERNAL_WORKSPACE)
                     .validateProfile(this);
             return harness.getApprovalMode() != null
                     && Set.of("yolo", "default", "auto-edit").contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
@@ -833,8 +826,6 @@ public class ManagedAgentProperties
         private Duration requestTimeout = Duration.ofSeconds(30);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration loadTimeout = Duration.ofSeconds(120);
-        @DurationUnit(ChronoUnit.SECONDS)
-        private Duration heartbeatInterval = Duration.ZERO;
         /**
          * Turn-level deadline passed to the Harness at prompt admission. An
          * admitted Turn outliving it is settled by the Harness as a
@@ -1133,8 +1124,6 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readGrantRecheckInterval = Duration.ofSeconds(5);
         @DurationUnit(ChronoUnit.MILLIS)
-        private Duration batchInterval = Duration.ofMillis(75);
-        @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
         /**
          * How long the background materializer waits before folding continuing
@@ -1181,6 +1170,9 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
+        private boolean externalWorkspaceCompanionEnabled;
+        private boolean externalWebTerminal;
+        private boolean externalOwnerRecoveryEnabled;
         private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;

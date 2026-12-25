@@ -353,16 +353,18 @@ public class SurfaceAdmissionAcceptanceTest {
     }
 
     public static Stream<SurfaceRegistry> everyRoute() {
-        // The client-files MCP leg and the Harness work routes carry no tenant
-        // context by design: the relay credential or the Harness token is
-        // their only admission (probed in the rule-class matrix), so a
-        // cross-tenant principal is not a meaningful probe.
+        // The client-files MCP leg, the Harness work routes, and the
+        // cluster-wide internal ops routes carry no tenant context by design:
+        // their relay, Harness, or loopback operator credential is their only
+        // admission (probed in the rule-class matrix), so a cross-tenant
+        // principal is not a meaningful probe.
         return Stream.of(SurfaceRegistry.values())
                 .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON
-                        && entry != SurfaceRegistry.INTERNAL_MANAGED_OPS_STATUS);
+                        && entry != SurfaceRegistry.INTERNAL_MANAGED_OPS_STATUS
+                        && !entry.template().startsWith("/internal/managed-ops/v1/"));
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -590,6 +592,9 @@ public class SurfaceAdmissionAcceptanceTest {
                         expect(entry, OPERATOR, 409, "unsupported_feature");
                         expect(entry, OWNER_RANK, 409, "unsupported_feature");
                     }
+                } else if (entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)) {
+                    expect(entry, OPERATOR, 409, "runtime_retry_unavailable");
+                    expect(entry, OWNER_RANK, 409, "runtime_retry_unavailable");
                 } else if (entry.capabilities().contains(Capability.DELIVERABLE_CREATE)
                         || entry.capabilities().contains(Capability.DELIVERABLE_DELETE)) {
                     expectAdmitted(entry, OPERATOR);
@@ -608,6 +613,7 @@ public class SurfaceAdmissionAcceptanceTest {
                         || entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_QUERY)
+                        || entry.capabilities().contains(Capability.SESSION_RUNTIME_RETRY)
                         || entry.capabilities().contains(Capability.USER_MESSAGE_COMMAND);
                 expect(entry, null, actorRequired ? 401 : 404,
                         actorRequired
@@ -681,6 +687,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_OPTIONS ->
                 expect(entry, null, 401, "actor_required");
             case INTERNAL_OPERATOR -> expect(entry, null, 403, "operator_credential_required");
+            case INTERNAL_OPERATOR_ASSET -> expect(entry, null, 200, null);
             case INTERNAL_CHANNEL_ADAPTER -> {
                 // The tenant header admits the trusted adapter; the channel
                 // is the first domain gate. Registration is the one route
@@ -1899,6 +1906,8 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("slot", "0");
         variables.put("ordinal", "0");
         variables.put("requestId", "request-probe");
+        variables.put("instanceId", "harness-probe");
+        variables.put("tenantId", "tenant-probe");
         String path = entry.template();
         for (Map.Entry<String, String> variable : variables.entrySet()) {
             String placeholder = "{" + variable.getKey() + "}";
@@ -2143,6 +2152,11 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_RECOVERY_RECHECK -> publicSurface
                     ? "{\"turnId\":\"turn_0000000000000000\"}"
                     : "{\"sessionId\":\"" + session + "\",\"turnId\":\"turn_0000000000000000\"}";
+            case SESSION_RECOVERY_CONFIRM_REATTACH -> publicSurface
+                    ? "{\"reason\":\"host restarted\"}"
+                    : "{\"sessionId\":\"" + session + "\",\"idempotencyKey\":\"" + nextKey()
+                            + "\",\"reason\":\"host restarted\"}";
+            case SESSION_RUNTIME_RETRY -> "";
             case TRANSCRIPT_QUERY, ITEM_LIST, SESSION_RESOURCES, SESSION_AGENT_TRACE,
                     SESSION_TURN_TIMINGS -> "{\"sessionId\":\"" + session + "\"}";
             case TAIL_EVENTS -> "{\"sessionId\":\"" + session
@@ -2190,6 +2204,10 @@ public class SurfaceAdmissionAcceptanceTest {
             case WORKSPACE_CREATE -> "{\"displayName\":\"New workspace\",\"idempotencyKey\":\"create-key\"}";
             case WORKSPACE_FILES_QUERY -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"directory\":\".\"}";
             case WORKSPACE_FILES_READ -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\",\"path\":\"file.txt\",\"expectedScopeRevision\":\"revision\"}";
+            case WORKSPACE_FILES_SAVE -> """
+                    {"workspaceId":"workspace","cwdRelative":".","path":"file.txt","expectedScopeRevision":"%s",
+                     "expectedSha256":"%s","text":"updated","uploadId":"11111111-1111-4111-8111-111111111111"}
+                    """.formatted("a".repeat(64), "b".repeat(64));
             case WORKSPACE_FILES_UPLOAD_QUERY -> "{\"uploadId\":\"11111111-1111-4111-8111-111111111111\"}";
             case WORKSPACE_DIRECTORIES -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\"}";
             case SESSION_OPTIONS -> "{\"agentId\":\"qwen-code\"}";

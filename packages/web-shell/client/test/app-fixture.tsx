@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 
 import type { ArtifactPanel } from '../components/artifacts/ArtifactPanel';
+import type { RestoredPromptLinkAttribution } from '../utils/prompt-link-restore';
 import type { WebShellSettingsOptions } from '../settings';
 import type { WebShellModelManagementOptions } from '../modelManagement';
 import type { WebShellModelPickerOptions } from '../model-picker';
@@ -367,6 +368,7 @@ function activeGoalSnapshot(
 
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
+  onDraftReplaced?: () => void;
   btwEnabled?: boolean;
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
@@ -406,6 +408,9 @@ type ChatEditorTestProps = {
     text?: string;
   }) => void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (
+    markers: readonly { token: string; active: boolean }[],
+  ) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
@@ -429,6 +434,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  modelPolicyHint?: string;
   onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
@@ -514,7 +520,10 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
-  setText: (text: string) => void;
+  setText: (
+    text: string,
+    options?: { isolateHistory?: boolean; fillToken?: string },
+  ) => void;
   isShellMode: () => boolean;
   editShellCommand: (command: string) => void;
   saveCurrentDraftToHistory: () => void;
@@ -585,6 +594,18 @@ function sessionWorkflowSetting(): DaemonSettingDescriptor {
     label: 'Session Workflow Plan & Review',
     category: 'Experimental',
     requiresRestart: false,
+    default: false,
+    values: { effective: true },
+  };
+}
+
+function goalStagesSetting(): DaemonSettingDescriptor {
+  return {
+    key: 'experimental.goalStages',
+    type: 'boolean',
+    label: 'Goal Stages Workflow',
+    category: 'Experimental',
+    requiresRestart: true,
     default: false,
     values: { effective: true },
   };
@@ -898,6 +919,9 @@ const {
     getGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
+    getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
+    getTeam: vi.fn().mockResolvedValue({ state: 'not_found', team: null }),
+    acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
@@ -1124,6 +1148,16 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestCommandPalette: null as
+        | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
+        | null,
+      latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      latestSidebarOnSelectWorkspace: undefined as
+        | ((workspaceCwd: string | undefined) => void)
+        | undefined,
+      lastChatEditorSetTextOptions: undefined as
+        | { isolateHistory?: boolean; fillToken?: string }
+        | undefined,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
@@ -1547,6 +1581,9 @@ const {
     queuedTexts: [] as string[],
     editLastQueuedPrompt: vi.fn(() => false),
     clearQueuedPrompts: vi.fn(() => false),
+    onRestorePromptLink: undefined as
+      | ((restore: RestoredPromptLinkAttribution) => void)
+      | undefined,
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
@@ -1814,7 +1851,6 @@ vi.mock('../components/ConversationSearch', () => ({
 }));
 
 vi.mock('../hooks/useMessages', () => ({
-  projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
   useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
     blocks === testState.liveBlocks && testState.streamingTailMessages
@@ -1901,6 +1937,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     writeBlocked?: boolean;
     streamingState: string;
     sessionHasActivePrompt?: boolean;
+    onRestorePromptLink?: (restore: RestoredPromptLinkAttribution) => void;
   }) => {
     testState.queuedPromptDispatchError = args.getPromptDispatchError;
     testState.queuedPromptWriteBlocked = args.writeBlocked === true;
@@ -1910,6 +1947,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     testState.queuedPromptStreamingState = args.streamingState;
     testState.queuedPromptSessionHasActivePrompt =
       args.sessionHasActivePrompt === true;
+    testState.onRestorePromptLink = args.onRestorePromptLink;
     return {
       queuedPrompts: testState.queuedPrompts,
       queuedTexts,
@@ -2075,11 +2113,18 @@ vi.mock('../components/ChatEditor', async () => {
               return true;
             },
             getText: () => testState.prompt,
-            setText: (text) => {
+            setText: (text, options) => {
               testState.prompt = text;
+              testState.lastChatEditorSetTextOptions = options;
+              if (options?.fillToken) {
+                latestPropsRef.current.onPromptLinkFillMarkers?.([
+                  { token: options.fillToken, active: true },
+                ]);
+              }
             },
             isShellMode: () => testState.chatEditorShellMode,
             editShellCommand: (command) => {
+              latestPropsRef.current.onDraftReplaced?.();
               editorSaveDraftHistory();
               const draft = testState.prompt.trim();
               if (draft) {
@@ -2752,7 +2797,12 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       managedWorkspaces?: ReactNode;
       onSearchQueryChange?: (query: string) => void;
       currentSessionActive?: boolean;
+      selectedWorkspaceCwd?: string;
+      commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
     }) => {
+      testState.latestCommandPalette = props.commandPalette ?? null;
+      testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
@@ -4923,6 +4973,9 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestCommandPalette = null;
+  testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
@@ -5125,6 +5178,12 @@ beforeEach(() => {
   mockSessionActions.getGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
+  mockSessionActions.getGoalStages.mockResolvedValue({ stages: [] });
+  mockSessionActions.getTeam.mockResolvedValue({
+    state: 'not_found',
+    team: null,
+  });
+  mockSessionActions.acknowledgeGoalStage.mockResolvedValue({ stages: [] });
   mockSessionActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
@@ -5385,6 +5444,7 @@ export {
   voiceSetting,
   voiceWorkspaceStatus,
   sessionWorkflowSetting,
+  goalStagesSetting,
   mockCollectSystemInfo,
   mockConnection,
   mockPaneSessionActions,

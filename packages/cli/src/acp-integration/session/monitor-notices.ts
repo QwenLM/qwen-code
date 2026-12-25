@@ -15,10 +15,6 @@ import type {
 import { truncateNotificationLabel } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import type { BackgroundNotificationQueueItem } from './Session.js';
 
-type MonitorNotice = BackgroundNotificationQueueItem & {
-  continuesTodoStopGuardWorkChain: boolean;
-};
-
 const isInterim = (
   item: Pick<BackgroundNotificationQueueItem, 'kind' | 'status'>,
 ) => item.kind === 'monitor' && item.status === 'running';
@@ -33,8 +29,7 @@ export function queueMonitorNotice(
   entry: MonitorTask | undefined,
   notice: { displayText: string; modelText: string },
   meta: MonitorNotificationMeta,
-  continuesTodoStopGuardWorkChain: () => boolean,
-  enqueue: (item: MonitorNotice) => void,
+  enqueue: (item: BackgroundNotificationQueueItem) => void,
 ): void {
   const policy = backgroundNoticePolicy('acp', {
     interim: meta.status === 'running',
@@ -64,7 +59,6 @@ export function queueMonitorNotice(
     sourceTurnId: meta.sourceTurnId,
     status: meta.status,
     kind: 'monitor',
-    continuesTodoStopGuardWorkChain: continuesTodoStopGuardWorkChain(),
     toolUseId: meta.toolUseId,
     label,
     todoWorkChainId: meta.todoWorkChainId,

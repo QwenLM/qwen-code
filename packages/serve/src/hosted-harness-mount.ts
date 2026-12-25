@@ -9,6 +9,7 @@ import type { DaemonLogger } from './daemon-logger.js';
 import type { HostedHarnessContract } from './hosted-harness-contract.js';
 import {
   hostedHarnessDrainTimeoutMs,
+  hostedHarnessMaxImports,
   hostedHarnessMaxSessions,
   hostedHarnessMaxTurns,
 } from './hosted-harness-profile.js';
@@ -18,6 +19,7 @@ import {
   resolveHostedHarnessWorkUrl,
 } from './hosted-harness-work-poll.js';
 import { registerHostedPackagePreparation } from './hosted-package-preparation.js';
+import { registerHostedSessionImport } from './hosted-session-import.js';
 import { registerHostedSideQueryRoutes } from './hosted-side-query.js';
 import { formatHostForAuthority } from './loopback-binds.js';
 import type { SseAdmissionCaps } from './daemon-status.js';
@@ -39,6 +41,7 @@ export interface MountHostedHarnessSubsystemInput {
 
 export interface MountedHostedHarnessSubsystem {
   stopHostedPackagePreparation?: () => Promise<void>;
+  stopHostedSessionImport?: () => Promise<void>;
   stopHostedWorkPoll?: () => Promise<void>;
   drainHostedHarness?: () => Promise<void>;
 }
@@ -102,6 +105,18 @@ export function mountHostedHarnessSubsystem(
     ordinary,
   );
   const stopHostedPackagePreparation = preparation.close;
+  const sessionImports = registerHostedSessionImport(
+    routeTarget,
+    hostedHarness,
+    ordinary,
+    {
+      maxConcurrentImports: hostedHarnessMaxImports(),
+      ...(workUrl?.protocol === 'http:'
+        ? { insecureOrigin: workUrl.origin }
+        : {}),
+    },
+  );
+  const stopHostedSessionImport = sessionImports.close;
   registerHostedSideQueryRoutes(routeTarget, hostedHarness, ordinary);
 
   if (workUrl !== undefined && instanceId !== undefined) {
@@ -116,11 +131,13 @@ export function mountHostedHarnessSubsystem(
       drainTimeoutMs: hostedHarnessDrainTimeoutMs,
       ordinary,
       preparation,
+      sessionImports,
     }));
   }
 
   return {
     stopHostedPackagePreparation,
+    stopHostedSessionImport,
     stopHostedWorkPoll,
     drainHostedHarness,
   };

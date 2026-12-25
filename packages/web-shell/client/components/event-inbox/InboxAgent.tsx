@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import {
   createDaemonTranscriptState,
@@ -12,10 +19,12 @@ import {
   reduceDaemonTranscriptEvents,
   type DaemonClient,
   type DaemonInboxAgentState,
+  type DaemonInboxAgentStatus,
   type DaemonInboxAnalysis,
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
   type DaemonInboxAutopilotStatus,
+  type DaemonInboxCase,
   type DaemonInboxEvent,
   type DaemonInboxProposedAction,
   type DaemonTranscriptBlock,
@@ -29,9 +38,31 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
-import { InboxScheduler } from './InboxScheduler';
+import type { InboxBriefing } from './inbox-briefing';
+import type { CaseWakeContext } from './inbox-case-wake';
+import type {
+  InboxAnalysisRequestGate,
+  InboxAskManualHandoff,
+} from './inbox-ask-context';
+import { analyzeInboxWithBusyRetry } from './inbox-ask-request';
+import { InboxScheduler, type Bucket } from './InboxScheduler';
+import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 
-function isExecutableAction(action: DaemonInboxProposedAction): boolean {
+export function canInspectInboxSource(
+  event: DaemonInboxEvent,
+  workspaces?: readonly DaemonWorkspaceCapability[],
+): boolean {
+  return Boolean(
+    event.workspaceId &&
+      event.sessionId &&
+      !['.', '..'].includes(event.sessionId) &&
+      workspaces?.some(
+        (entry) => entry.trusted && entry.id === event.workspaceId,
+      ),
+  );
+}
+
+export function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
     action.executable &&
     (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
@@ -42,7 +73,7 @@ function isActionSettled(status?: DaemonInboxAuditStatus): boolean {
   return status === 'succeeded' || status === 'undone';
 }
 
-function resolveDefaultModelId(
+export function resolveDefaultModelId(
   state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
 ): string {
   if (
@@ -87,7 +118,7 @@ function auditStatusBadgeVariant(
   return 'outline';
 }
 
-function riskBadgeVariant(
+export function riskBadgeVariant(
   risk: DaemonInboxProposedAction['risk'],
 ): 'secondary' | 'outline' {
   return risk === 'low' ? 'secondary' : 'outline';
@@ -257,7 +288,49 @@ export function InboxAgent({
   workspaces,
   narrow,
   onClose,
+  onEvents = onClose,
+  onExitInbox,
+  onOpenAsk,
+  decisions,
+  start,
+  attention,
+  wakeContext,
+  briefing,
+  onDismissBriefing,
+  onRetryDecisions,
+  onRefreshSessions,
+  onOpenSession,
+  resolveOpenSessionCwd,
+  onSelectedCaseChange,
+  onViewContextChange,
+  onStatusChange,
+  manualTrigger = 0,
+  manualHandoff,
+  analysisSequence,
+  advanceAnalysisSequence,
+  analysisRequestGate,
 }: {
+  onEvents?: () => void;
+  onExitInbox?: () => void;
+  onOpenAsk?: () => void;
+  start?: Bucket;
+  decisions?: InboxDecisionSnapshot;
+  attention?: React.ReactNode;
+  wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
+  onRetryDecisions?: () => void;
+  onRefreshSessions?: () => void;
+  onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
+  onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
+  onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
+  manualTrigger?: number;
+  manualHandoff?: InboxAskManualHandoff & { seq: number };
+  analysisSequence?: number;
+  advanceAnalysisSequence?: () => number;
+  analysisRequestGate?: InboxAnalysisRequestGate;
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
@@ -265,7 +338,14 @@ export function InboxAgent({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [schedulerOpen, setSchedulerOpen] = useState(false);
+  const [schedulerOpen, setSchedulerOpen] = useState(
+    Boolean(decisions?.available),
+  );
+  const [caseDetailOpen, setCaseDetailOpen] = useState(false);
+  const closeCaseDetailRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (manualTrigger > 0) setSchedulerOpen(false);
+  }, [manualTrigger]);
   const actionIdPrefix = useId();
   const [model, setModel] = useState(() => resolveDefaultModelId(initial));
   const userSelectedModel = useRef(false);
@@ -313,12 +393,131 @@ export function InboxAgent({
   const planGenRef = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const appliedHandoffRef = useRef(0);
+  const resultSeqRef = useRef(-1);
+  const latestSequenceRef = useRef(analysisSequence ?? 0);
+  latestSequenceRef.current = analysisSequence ?? latestSequenceRef.current;
+
+  const selectedModel = initial.models.some((entry) => entry.id === model)
+    ? model
+    : '';
+  const resetModelResult = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    if (result && result === manualHandoff?.result) {
+      advanceAnalysisSequence?.();
+    }
+    planGenRef.current += 1;
+    resultSeqRef.current = -1;
+    setResult(undefined);
+    setSource(undefined);
+    setFailed(false);
+    setSelectedActionIds(new Set());
+    setActionOutcomes({});
+    setExecuteError(false);
+  }, [advanceAnalysisSequence, manualHandoff?.result, result]);
 
   useEffect(() => {
-    if (userSelectedModel.current || model) return;
-    const next = resolveDefaultModelId(initial);
-    if (next) setModel(next);
-  }, [initial, model]);
+    const stillValid = Boolean(
+      model && initial.models.some((entry) => entry.id === model),
+    );
+    if (stillValid) return;
+    if (model) {
+      userSelectedModel.current = false;
+      resetModelResult();
+      setModel(resolveDefaultModelId(initial));
+      return;
+    }
+    if (!userSelectedModel.current) {
+      const next = resolveDefaultModelId(initial);
+      if (next) setModel(next);
+    }
+  }, [initial, model, resetModelResult]);
+
+  useEffect(() => {
+    if (!manualHandoff || manualHandoff.seq <= appliedHandoffRef.current) {
+      return;
+    }
+    appliedHandoffRef.current = manualHandoff.seq;
+    const handoffSequence =
+      manualHandoff.analysisSequence ?? latestSequenceRef.current;
+    if (
+      analysisSequence !== undefined &&
+      handoffSequence !== latestSequenceRef.current
+    ) {
+      return;
+    }
+    if (result && resultSeqRef.current === handoffSequence) {
+      setSchedulerOpen(false);
+      return;
+    }
+    resultSeqRef.current = handoffSequence;
+    planGenRef.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    if (initial.models.some((entry) => entry.id === manualHandoff.model)) {
+      userSelectedModel.current = true;
+      setModel(manualHandoff.model);
+    }
+    setSource(undefined);
+    setFailed(false);
+    setResult(manualHandoff.result);
+    setSelectedActionIds(
+      defaultSelectedActionIds(manualHandoff.result.actions),
+    );
+    setActionOutcomes({});
+    setExecuteError(false);
+    setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+    setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+    setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+    const nextActions = manualHandoff.result.actions ?? [];
+    const nextEscalationCount = nextActions.filter(
+      (action) => action.kind === 'escalate_human',
+    ).length;
+    const nextDeferredCount = nextActions.filter(
+      (action) =>
+        !isExecutableAction(action) && action.kind !== 'escalate_human',
+    ).length;
+    const knownEventIds = new Set(
+      manualHandoff.result.events.map((event) => event.id),
+    );
+    const nextGroupEventCount = manualHandoff.result.groups.reduce(
+      (sum, group) =>
+        sum +
+        [...new Set(group.eventIds)].filter((id) => knownEventIds.has(id))
+          .length,
+      0,
+    );
+    setEscalationsExpanded(nextEscalationCount <= AUTO_COLLAPSE_THRESHOLD);
+    setDeferredExpanded(nextDeferredCount <= AUTO_COLLAPSE_THRESHOLD);
+    setGroupsExpanded(
+      nextActions.length === 0 ||
+        nextGroupEventCount <= AUTO_COLLAPSE_THRESHOLD,
+    );
+    setExpandedGroupKeys(new Set());
+    setSchedulerOpen(false);
+  }, [analysisSequence, initial.models, manualHandoff, result]);
+
+  useEffect(() => {
+    if (analysisSequence === undefined) return;
+    if (resultSeqRef.current === analysisSequence) return;
+    planGenRef.current += 1;
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(false);
+    setResult(undefined);
+    setSource(undefined);
+    setFailed(false);
+    setSelectedActionIds(new Set());
+    setActionOutcomes({});
+    setExecuteError(false);
+    setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+    setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+    setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+    setExpandedGroupKeys(new Set());
+  }, [analysisSequence]);
 
   useEffect(() => {
     if (!source) backButton.current?.focus();
@@ -328,6 +527,7 @@ export function InboxAgent({
     const undoMap = undoingRefs.current;
     return () => {
       pending.current?.abort();
+      pending.current = null;
       executingRef.current?.abort();
       for (const controller of undoMap.values()) controller.abort();
       undoMap.clear();
@@ -384,18 +584,41 @@ export function InboxAgent({
     selectedExecutableIds.length === runnableExecutableIds.length;
 
   async function submit() {
-    if (!model || pending.current || executingRef.current) return;
+    if (!selectedModel || pending.current || executingRef.current) return;
     const controller = new AbortController();
+    const requestToken = analysisRequestGate?.begin(controller);
     pending.current = controller;
     setBusy(true);
     setFailed(false);
     const text = question.trim();
     try {
-      const reply = await client.analyzeInbox(
-        { modelServiceId: model, ...(text ? { question: text } : {}) },
+      const reply = await analyzeInboxWithBusyRetry(
+        client,
+        {
+          modelServiceId: selectedModel,
+          ...(text ? { question: text } : {}),
+        },
         controller.signal,
+        {
+          canRetry: () =>
+            pending.current === controller &&
+            (requestToken === undefined ||
+              analysisRequestGate?.isCurrent(requestToken) !== false),
+        },
       );
       if (controller.signal.aborted) return;
+      if (
+        requestToken !== undefined &&
+        !analysisRequestGate?.isCurrent(requestToken)
+      ) {
+        return;
+      }
+      const committedSequence = advanceAnalysisSequence?.();
+      if (committedSequence !== undefined) {
+        resultSeqRef.current = committedSequence;
+      } else if (analysisSequence !== undefined) {
+        resultSeqRef.current = latestSequenceRef.current;
+      }
       const turn = [
         { role: 'user' as const, text: text || t('eventInbox.agent.analyze') },
         { role: 'assistant' as const, text: reply.answer },
@@ -435,10 +658,19 @@ export function InboxAgent({
       );
       setExpandedGroupKeys(new Set());
     } catch {
-      if (!controller.signal.aborted) setFailed(true);
+      if (
+        !controller.signal.aborted &&
+        (requestToken === undefined ||
+          analysisRequestGate?.isCurrent(requestToken))
+      ) {
+        setFailed(true);
+      }
     } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setBusy(false);
+      if (requestToken !== undefined) analysisRequestGate?.end(requestToken);
+      if (pending.current === controller) {
+        pending.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -500,6 +732,7 @@ export function InboxAgent({
       if (!controller.signal.aborted) setExecuteError(true);
     } finally {
       executingRef.current = null;
+      decisions?.refresh();
       if (!controller.signal.aborted) setExecuting(false);
     }
   }
@@ -546,6 +779,7 @@ export function InboxAgent({
       }
     } finally {
       undoingRefs.current.delete(executionId);
+      decisions?.refresh();
       if (!controller.signal.aborted) {
         setUndoingIds((prev) => {
           if (!prev.has(executionId)) return prev;
@@ -558,21 +792,17 @@ export function InboxAgent({
   }
 
   const events = new Map(result?.events.map((event) => [event.id, event]));
-  const trusted = new Set(
-    workspaces?.filter((w) => w.trusted).map((w) => w.id),
-  );
   const canInspect = (event: DaemonInboxEvent) =>
-    Boolean(
-      event.workspaceId &&
-        trusted.has(event.workspaceId) &&
-        event.sessionId &&
-        !['.', '..'].includes(event.sessionId),
-    );
+    canInspectInboxSource(event, workspaces);
   const inspecting = source && canInspect(source);
   useEffect(() => {
     if (source && !inspecting) setSource(undefined);
   }, [inspecting, source]);
   function back() {
+    if (schedulerOpen && closeCaseDetailRef.current) {
+      closeCaseDetailRef.current();
+      return;
+    }
     if (source && inspecting) {
       setSource(undefined);
       return;
@@ -585,6 +815,7 @@ export function InboxAgent({
     <section
       className="absolute inset-0 z-30 flex bg-background text-sm"
       aria-label={t('eventInbox.agent.title')}
+      data-testid="event-inbox-agent"
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
@@ -596,17 +827,42 @@ export function InboxAgent({
       <div
         className={`${narrow && inspecting ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col gap-3 p-3`}
       >
-        <header className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t('common.back')}
-            ref={backButton}
-            onClick={back}
-          >
-            <ArrowLeftIcon size={16} />
-          </Button>
+        <header className="flex shrink-0 flex-wrap items-center gap-2">
+          {!schedulerOpen ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              ref={backButton}
+              onClick={back}
+            >
+              <ArrowLeftIcon size={16} />
+            </Button>
+          ) : onExitInbox && !caseDetailOpen ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('common.back')}
+              title={t('common.back')}
+              data-testid="event-inbox-back"
+              ref={backButton}
+              onClick={onExitInbox}
+            >
+              <ArrowLeftIcon size={16} />
+            </Button>
+          ) : null}
           <strong>{t('eventInbox.agent.title')}</strong>
+          {onOpenAsk && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="event-inbox-ask-ai-button"
+              onClick={onOpenAsk}
+            >
+              {t('eventInbox.ask.title')}
+            </Button>
+          )}
           <InboxAutopilotControl
             client={client}
             initialStatus={initial.autopilot}
@@ -616,9 +872,24 @@ export function InboxAgent({
         </header>
         <InboxScheduler
           client={client}
+          decisions={decisions}
+          start={start}
+          attention={attention}
+          wakeContext={wakeContext}
+          briefing={briefing}
+          onDismissBriefing={onDismissBriefing}
+          onRetryDecisions={onRetryDecisions}
+          onRefreshSessions={onRefreshSessions}
+          onOpenSession={onOpenSession}
+          resolveOpenSessionCwd={resolveOpenSessionCwd}
+          onSelectedCaseChange={onSelectedCaseChange}
+          onViewContextChange={onViewContextChange}
+          onStatusChange={onStatusChange}
           open={schedulerOpen}
           onOpen={setSchedulerOpen}
-          onEvents={onClose}
+          onEvents={onEvents}
+          onDetailOpenChange={setCaseDetailOpen}
+          closeDetailRef={closeCaseDetailRef}
           events={result?.events}
         />
         <div
@@ -1276,17 +1547,11 @@ export function InboxAgent({
             <select
               className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
               aria-label={t('eventInbox.agent.model')}
-              value={model}
+              value={selectedModel}
               disabled={busy || executing}
               onChange={(event) => {
                 userSelectedModel.current = true;
-                planGenRef.current += 1;
-                setResult(undefined);
-                setSource(undefined);
-                setFailed(false);
-                setSelectedActionIds(new Set());
-                setActionOutcomes({});
-                setExecuteError(false);
+                resetModelResult();
                 setModel(event.target.value);
               }}
             >
@@ -1314,7 +1579,10 @@ export function InboxAgent({
                 value={question}
                 onChange={(event) => setQuestion(event.target.value)}
               />
-              <Button type="submit" disabled={!model || busy || executing}>
+              <Button
+                type="submit"
+                disabled={!selectedModel || busy || executing}
+              >
                 {busy
                   ? t('common.loading')
                   : question.trim()
@@ -1337,7 +1605,7 @@ export function InboxAgent({
   );
 }
 
-function SourcePreview({
+export function SourcePreview({
   client,
   source,
   onBack,
@@ -1380,7 +1648,10 @@ function SourcePreview({
     };
   }, [client, source]);
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col border-s">
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col border-s"
+      data-vaul-no-drag
+    >
       <header className="flex items-center gap-2 border-b p-3">
         <Button
           size="icon-sm"

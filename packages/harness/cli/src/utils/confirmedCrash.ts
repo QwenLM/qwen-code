@@ -4,7 +4,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { sessionLogger, type CliCrashReportParams } from '@qwen-code/core';
+import { sessionLogger } from '@qwen-code/core';
 
 const OOM_ERROR_CODES = new Set(['ENOMEM', 'ERR_WORKER_OUT_OF_MEMORY']);
 const OOM_MESSAGE_PATTERN =
@@ -17,11 +17,20 @@ function isString(value: unknown): value is string {
   return typeof value === 'string';
 }
 
-export type CliCrashType = CliCrashReportParams['crashType'];
+export type CliCrashType =
+  | 'panic'
+  | 'uncaught_exception'
+  | 'unhandled_rejection'
+  | 'oom'
+  | 'signal';
 
-export interface ConfirmedCliCrashReportParams
-  extends Omit<CliCrashReportParams, 'crashType'> {
+export interface ConfirmedCliCrashReportParams {
   fallbackCrashType: CliCrashType;
+  error?: unknown;
+  errorOrigin: 'cli' | 'core' | 'tool' | 'model' | 'mcp' | 'unknown';
+  errorLocation: string;
+  exitCode: number;
+  exitReason: 'error' | 'signal_term';
 }
 
 /**

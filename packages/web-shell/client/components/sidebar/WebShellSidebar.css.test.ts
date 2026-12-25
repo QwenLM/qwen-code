@@ -892,7 +892,7 @@ describe('detailed row branch badge truncation', () => {
 
   it('keeps action-sheet detailed rows and the status dot tied to the scaled title', () => {
     const actionText = declsOf(
-      '.sidebar[data-action-sheet] .detailedRow:not(:has(.sessionTreeToggle)) .sessionText',
+      ".sidebar[data-action-sheet] .detailedRow:not([data-has-tree-toggle='true']) .sessionText",
     );
     expect(actionText.get('line-height')).toBe('1.23077');
     expect(
