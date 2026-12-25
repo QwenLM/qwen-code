@@ -7,6 +7,7 @@
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  hasNetworkTransport,
   MCPServerStatus,
   McpClient,
   type SendSdkMcpMessage,
@@ -18,6 +19,11 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import {
+  McpPoolReconnects,
+  type PendingReconnect,
+} from './mcp-pool-reconnects.js';
+import { isAuthError } from './mcp-retry.js';
 import {
   getMCPServerStatus,
   redactMcpServerError,
@@ -142,6 +148,10 @@ export class McpTransportPool {
    * of entries the pool has already given up. `drainAll` waits for them.
    */
   private readonly settling = new Set<Promise<unknown>>();
+  // Another attempt changes neither missing access nor a full budget.
+  private readonly reconnects = new McpPoolReconnects(
+    (error) => error instanceof BudgetExhaustedError || isAuthError(error),
+  );
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -341,6 +351,27 @@ export class McpTransportPool {
   }
 
   /**
+   * Has `connect` called after a delay, and again until it resolves, the
+   * attempts are used up or the caller cancels. Sessions that wait for the
+   * same connection identity share the attempts.
+   */
+  reconnectLater(
+    id: ConnectionId,
+    cfg: MCPServerConfig,
+    sessionId: string,
+    connect: () => Promise<void>,
+  ): PendingReconnect {
+    // Without a URL a configuration starts its command, whatever else it sets.
+    const transport = hasNetworkTransport(cfg) ? mcpTransportOf(cfg) : 'stdio';
+    return this.reconnects.add(
+      id,
+      this.opts.entryOptions(transport),
+      sessionId,
+      connect,
+    );
+  }
+
+  /**
    * Drop every lease `sessionId` holds on `id`. Starts the drain grace
    * timer if that was the last lease. Idempotent on unknown id.
    */
@@ -349,11 +380,12 @@ export class McpTransportPool {
   }
 
   /**
-   * Release everything `sessionId` holds and end the acquires it is still
-   * waiting on. The id itself stays usable: a session loaded again under the
+   * Release everything `sessionId` holds and end the acquires and reconnects
+   * it is still waiting on. The id itself stays usable: a session loaded again under the
    * same id acquires as usual.
    */
   releaseSession(sessionId: string): void {
+    this.reconnects.releaseSession(sessionId);
     for (const wait of [...(this.sessionWaits.get(sessionId) ?? [])]) {
       wait.abort();
     }
@@ -608,6 +640,7 @@ export class McpTransportPool {
     // attempting to attach mid-drain doesn't end up holding a handle
     // to an entry that's about to be force-closed.
     this.draining = true;
+    this.reconnects.stop();
     const deadline = Date.now() + timeoutMs;
 
     // Wait for in-flight spawn promises to settle BEFORE taking the
@@ -746,6 +779,7 @@ export class McpTransportPool {
       this.sessionLeases.set(sessionId, leases);
     }
     leases.add(lease);
+    if (!entry.catalogFailure) this.reconnects.connected(entry.transportId);
     return lease;
   }
 
@@ -959,6 +993,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      true,
     );
 
     // The callback resolves the entry at fire time: it does not exist yet
@@ -1117,6 +1152,7 @@ export class McpTransportPool {
       this.opts.workspaceContext,
       this.opts.debugMode,
       this.opts.sendSdkMcpMessage,
+      true,
     );
     const entryRef: { current: PoolEntry | undefined } = {
       current: undefined,

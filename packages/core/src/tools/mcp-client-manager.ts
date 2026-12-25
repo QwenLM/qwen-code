@@ -15,6 +15,7 @@ import {
   addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   getMCPServerStatus,
+  hasNetworkTransport,
   populateMcpServerCommand,
   probeMcpServerForOAuth,
   removeMCPServerStatus,
@@ -66,6 +67,7 @@ import {
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
+import { isAuthError } from './mcp-retry.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -604,6 +606,7 @@ export class McpClientManager {
           resources: this.cliConfig.getResourceRegistry(),
         }),
         () => this.eventEmitter?.emit('mcp-client-update', this.clients),
+        (name) => this.restorePooledConnection(name),
       );
     }
 
@@ -1933,8 +1936,17 @@ export class McpClientManager {
             }
             // The shared pool is injected by the ACP daemon, where opening
             // a local browser is invalid. Record the OAuth requirement so a
-            // mediated client can authenticate, but do not auto-retry here.
-            await probeMcpServerForOAuth(name, config);
+            // mediated client can authenticate.
+            const needsLogin = await probeMcpServerForOAuth(name, config);
+            // A command that does not start is usually wrong or missing; a
+            // remote server may only be down.
+            if (
+              !needsLogin &&
+              !isAuthError(result.error) &&
+              hasNetworkTransport(config)
+            ) {
+              pooled.reconnectLater(name, connectionIdOf(name, config));
+            }
             debugLogger.error(
               `Pool acquire failed for ${name}: ${redactMcpServerError(name, getErrorMessage(result.error))}`,
             );

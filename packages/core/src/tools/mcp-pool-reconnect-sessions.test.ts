@@ -1,0 +1,593 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// How sessions get a server back that they lost or could not reach, over the
+// real pool, budget, managers and registries and a faked MCP SDK client.
+
+import * as GenAiLib from '@google/genai';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MCPServerConfig } from '../config/config.js';
+import {
+  fake,
+  fakeMcpToTool,
+  holdConnect,
+  resetFake,
+} from '../test-utils/mcp-fake-sdk.js';
+import {
+  add,
+  http,
+  openTargets,
+  remove,
+  runningProcesses,
+  sdk,
+  settle,
+  stdio,
+  toolsOf,
+  world,
+  type Session,
+} from '../test-utils/mcp-pool-world.js';
+import { MCPServerStatus } from './mcp-client.js';
+import { McpLoginRequiredError } from './mcp-errors.js';
+import { getMCPServerStatus, removeMCPServerStatus } from './mcp-status.js';
+
+vi.mock('@modelcontextprotocol/client', async (importOriginal) =>
+  (await import('../test-utils/mcp-fake-sdk.js')).fakeClientModule(
+    importOriginal,
+  ),
+);
+vi.mock('@modelcontextprotocol/client/stdio', async () =>
+  (await import('../test-utils/mcp-fake-sdk.js')).fakeStdioModule(),
+);
+vi.mock('../mcp/oauth-token-storage.js', () => ({
+  MCPOAuthTokenStorage: vi.fn(() => ({ getCredentials: async () => null })),
+}));
+vi.mock('@google/genai', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  mcpToTool: vi.fn(),
+}));
+
+const DELAY = 5;
+/** Longer than any test waits: only what does not wait for a timer happens. */
+const NEVER = 60_000;
+const refused = () => new McpLoginRequiredError('sign in first');
+
+/** Long enough for several attempts. */
+const later = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 6 * DELAY));
+  await settle();
+};
+const discover = (session: Session) =>
+  session.manager.discoverAllMcpToolsIncremental(session.config);
+/** Sessions that are connected to `server` under the name `srv`. */
+const connected = async (
+  { open }: ReturnType<typeof world>,
+  server: MCPServerConfig,
+  ids = ['a', 'b'],
+) => {
+  const sessions = ids.map((id) => open(id, { srv: server }));
+  await Promise.all(sessions.map(discover));
+  return sessions;
+};
+const drop = (target: string, how: 'fails' | 'closes' = 'fails') => {
+  for (const connection of [...fake.live]) {
+    if (connection.target !== target) continue;
+    if (how === 'fails') connection.drop?.(false);
+    else connection.hangUp?.();
+  }
+};
+const unreachable = new Map<string, boolean | Error>();
+const down = (target: string, error: boolean | Error = true) => {
+  unreachable.set(target, error);
+  drop(target);
+};
+const up = (target: string) => unreachable.delete(target);
+
+beforeEach(() => {
+  resetFake();
+  unreachable.clear();
+  fake.plan = (target) => ({
+    ticks: 0,
+    fail: unreachable.get(target) ?? false,
+  });
+  vi.mocked(GenAiLib.mcpToTool).mockImplementation(
+    fakeMcpToTool as unknown as typeof GenAiLib.mcpToTool,
+  );
+  // The probe for a login of a server that could not be reached.
+  vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('fetch failed'));
+});
+
+afterEach(() => {
+  for (const name of ['srv', 'other']) removeMCPServerStatus(name);
+  vi.restoreAllMocks();
+});
+
+describe('a server whose connection is lost', () => {
+  it.each(['fails', 'closes'] as const)(
+    'comes back in every session when a shared process %s',
+    async (how) => {
+      const w = world({ reconnectDelayMs: DELAY });
+      const [a, b] = await connected(w, stdio('one'));
+
+      drop('one', how);
+      expect([toolsOf(a!), toolsOf(b!)]).toEqual([[], []]);
+      expect(getMCPServerStatus('srv')).toBe(MCPServerStatus.DISCONNECTED);
+      await later();
+
+      expect([toolsOf(a!), toolsOf(b!)]).toEqual([['one_v0'], ['one_v0']]);
+      expect(getMCPServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+      expect(fake.connects).toEqual(['one', 'one']);
+      expect(runningProcesses()).toEqual(['one']);
+      const tool = a!.registry
+        .getAllTools()
+        .find((t) => t.name.includes('one'));
+      const result = await tool!
+        .build({})
+        .execute(new AbortController().signal);
+      expect(result.error).toBeUndefined();
+    },
+  );
+
+  it('comes back after an outage, with one connection per session', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a, b] = await connected(w, http('far'));
+
+    down('far');
+    await later();
+    const tried = fake.connects.length;
+    expect(tried).toBeGreaterThan(4);
+    expect(openTargets()).toEqual([]);
+    up('far');
+    await later();
+    await later();
+
+    expect([toolsOf(a!), toolsOf(b!)]).toEqual([['far_v0'], ['far_v0']]);
+    expect(openTargets()).toEqual(['far', 'far']);
+    const reached = fake.connects.length;
+    await later();
+    expect(fake.connects).toHaveLength(reached);
+  });
+
+  it('comes back with the filters the session has by then', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const config = { ...http('far') } as MCPServerConfig;
+    const [a, b] = await connected(w, config);
+    down('far');
+    vi.spyOn(a!.config, 'getMcpServers').mockReturnValue({
+      srv: { ...config, excludeTools: ['far_v0'] } as MCPServerConfig,
+    });
+    up('far');
+    await later();
+
+    expect([toolsOf(a!), toolsOf(b!)]).toEqual([[], ['far_v0']]);
+    expect(a!.manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it('is tried again when its process ends while it lists its tools', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a, b] = await connected(w, stdio('one'));
+
+    fake.hangsUp.add('one');
+    drop('one');
+
+    await vi.waitFor(
+      () => expect(fake.connects).toEqual(['one', 'one', 'one']),
+      { timeout: 5_000 },
+    );
+    await later();
+    expect([toolsOf(a!), toolsOf(b!)]).toEqual([['one_v0'], ['one_v0']]);
+    expect(runningProcesses()).toEqual(['one']);
+  });
+
+  it('is given up when a process does not start three times', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a] = await connected(w, stdio('one'));
+
+    down('one');
+    await later();
+    await later();
+    expect(fake.connects).toHaveLength(1 + 3);
+
+    up('one');
+    await later();
+    expect(toolsOf(a!)).toEqual([]);
+    await a!.manager.restorePooledConnection('srv');
+    expect(toolsOf(a!)).toEqual(['one_v0']);
+  });
+
+  it('comes back however often someone reconnected it by hand', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a] = await connected(w, stdio('one'), ['a']);
+
+    for (let i = 0; i < 4; i++) {
+      drop('one');
+      await a!.manager.restorePooledConnection('srv');
+      expect(toolsOf(a!)).toEqual(['one_v0']);
+      await later();
+    }
+    drop('one');
+    await later();
+
+    expect(toolsOf(a!)).toEqual(['one_v0']);
+  });
+
+  it('is tried again after a restart by hand that failed', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a, b] = await connected(w, stdio('one'));
+
+    const restart = holdConnect('one');
+    const restarted = w.pool.restartByName('srv');
+    await settle();
+    restart.fail();
+    expect((await restarted)[0]!.restarted).toBe(false);
+    await later();
+
+    expect([toolsOf(a!), toolsOf(b!)]).toEqual([['one_v0'], ['one_v0']]);
+  });
+});
+
+describe('a server that is down when a session starts', () => {
+  it('is connected once a remote server answers', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    down('far');
+    const [a] = await connected(w, http('far'), ['a']);
+    expect(toolsOf(a!)).toEqual([]);
+
+    up('far');
+    await later();
+
+    expect(toolsOf(a!)).toEqual(['far_v0']);
+  });
+
+  it('is not tried again when it turns out to need a login', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    vi.mocked(globalThis.fetch).mockImplementation(
+      async () =>
+        new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer realm="far"' },
+        }),
+    );
+    down('far');
+    const [a] = await connected(w, http('far'), ['a']);
+    up('far');
+    await later();
+
+    expect(fake.connects).toEqual(['far']);
+    expect(toolsOf(a!)).toEqual([]);
+  });
+
+  it('is not tried again when it is a command that does not start', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    down('one');
+    const [a] = await connected(w, stdio('one'), ['a']);
+    up('one');
+    await later();
+
+    expect(fake.connects).toEqual(['one']);
+    expect(toolsOf(a!)).toEqual([]);
+  });
+
+  it('is not tried again when it was added at runtime and rolled back', async () => {
+    const { open } = world({ reconnectDelayMs: DELAY });
+    const a = open('a');
+    down('far');
+    await expect(
+      a.manager.addRuntimeMcpServer('srv', http('far'), 'client'),
+    ).rejects.toThrow();
+    up('far');
+    await later();
+
+    expect(fake.connects).toEqual(['far']);
+  });
+});
+
+describe('a session that waits for a server', () => {
+  const ends: Array<[string, (session: Session) => unknown]> = [
+    ['disables it', (s) => s.registry.disableMcpServer('srv')],
+    ['signs out of it', (s) => s.registry.disconnectServer('srv')],
+    ['stops', (s) => s.manager.stop()],
+    [
+      'no longer has it configured',
+      (s) => {
+        vi.spyOn(s.config, 'getMcpServers').mockReturnValue({});
+        return discover(s);
+      },
+    ],
+    [
+      'is no longer trusted',
+      (s) => vi.spyOn(s.config, 'isTrustedFolder').mockReturnValue(false),
+    ],
+    [
+      'has to approve it again',
+      (s) => {
+        vi.spyOn(s.config, 'isMcpServerPendingApproval').mockReturnValue(true);
+      },
+    ],
+  ];
+
+  it.each(ends)('does not get it back when it %s', async (_, end) => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a, b] = await connected(w, http('far'));
+    down('far');
+    // A request that fails meanwhile must not leave a second wait behind.
+    await discover(a!);
+    await end(a!);
+    const waiting = vi.spyOn(w.pool, 'acquire');
+    up('far');
+    await later();
+
+    expect([toolsOf(a!), toolsOf(b!)]).toEqual([[], ['far_v0']]);
+    expect(openTargets()).toEqual(['far']);
+    expect(waiting.mock.calls.map((call) => call[2])).toEqual(['b']);
+  });
+
+  it.each(ends.slice(0, 4))(
+    'does not get it back when it %s during an attempt',
+    async (_, end) => {
+      const w = world({ reconnectDelayMs: DELAY });
+      const [a] = await connected(w, http('far'), ['a']);
+      const attempt = holdConnect('far');
+      drop('far');
+      await later();
+      expect(fake.connects).toEqual(['far', 'far']);
+
+      await end(a!);
+      attempt.open();
+      await later();
+
+      expect(toolsOf(a!)).toEqual([]);
+      expect(openTargets()).toEqual([]);
+      expect(fake.connects).toEqual(['far', 'far']);
+    },
+  );
+
+  it.each(ends.slice(0, 4))(
+    'does not start to wait when it %s before the first connect fails',
+    async (_, end) => {
+      const { open } = world({ reconnectDelayMs: DELAY });
+      const a = open('a', { srv: http('far') });
+      const first = holdConnect('far');
+      const discovered = discover(a);
+      await settle();
+
+      const ended = end(a);
+      first.fail();
+      await Promise.all([ended, discovered]);
+      await later();
+
+      expect(fake.connects).toEqual(['far']);
+      expect(toolsOf(a)).toEqual([]);
+    },
+  );
+
+  it.each<[string, (session: Session) => Promise<unknown>, string[]]>([
+    ['signs out', (s) => s.registry.disconnectServer('srv'), []],
+    [
+      'gets it by another request',
+      (s) => {
+        up('far');
+        return s.manager.restorePooledConnection('srv');
+      },
+      ['far_v0'],
+    ],
+    [
+      'asks for another server',
+      (s) => s.manager.addRuntimeMcpServer('srv', http('new'), 'client'),
+      ['new_v0'],
+    ],
+  ])(
+    'does not start to wait when it %s while a login is probed',
+    async (_, end, tools) => {
+      const { open, pool } = world({ reconnectDelayMs: DELAY });
+      const waits = vi.spyOn(pool, 'reconnectLater');
+      const a = open('a', { srv: http('far') });
+      let answer!: () => void;
+      vi.mocked(globalThis.fetch).mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            answer = () => reject(new Error('fetch failed'));
+          }),
+      );
+      down('far');
+      const discovered = discover(a);
+      await settle();
+
+      await end(a);
+      answer();
+      await discovered;
+      up('far');
+      await later();
+
+      expect(waits).not.toHaveBeenCalled();
+      expect(toolsOf(a)).toEqual(tools);
+    },
+  );
+
+  it('gets it back when it is enabled again during the attempt it gave up', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a] = await connected(w, http('far'), ['a']);
+    const attempt = holdConnect('far');
+    drop('far');
+    await later();
+
+    await a!.registry.disableMcpServer('srv');
+    a!.config.setExcludedMcpServers([]);
+    await a!.registry.discoverToolsForServer('srv');
+    attempt.open();
+    await later();
+
+    expect(toolsOf(a!)).toEqual(['far_v0']);
+    expect(openTargets()).toEqual(['far']);
+  });
+
+  it.each([
+    ['another server', http('new'), ['new_v0'], ['new']],
+    ['a server of its client', sdk(), ['sdk_v0'], ['sdk']],
+  ])(
+    'keeps %s that takes the name, before and during an attempt',
+    async (_, server, tools, targets) => {
+      for (const during of [false, true]) {
+        const w = world({ reconnectDelayMs: DELAY });
+        const [a] = await connected(w, http('far'), ['a']);
+        const attempt = during ? holdConnect('far') : undefined;
+        if (during) drop('far');
+        else down('far');
+        if (during) await later();
+
+        await a!.manager.addRuntimeMcpServer('srv', server, 'client');
+        attempt?.open();
+        up('far');
+        await later();
+
+        expect(toolsOf(a!)).toEqual(tools);
+        expect(openTargets()).toEqual(targets);
+        await w.close(a!);
+        await w.pool.drainAll({ force: true });
+        resetFake();
+      }
+    },
+  );
+
+  it('gets it back once when a runtime server is added again meanwhile', async () => {
+    const { open } = world({ reconnectDelayMs: DELAY });
+    const a = open('a');
+    await add(a, 'one');
+    const attempt = holdConnect('one');
+    drop('one');
+    await later();
+
+    const added = add(a, 'one');
+    await settle();
+    attempt.open();
+    await added;
+    await later();
+
+    expect(toolsOf(a)).toEqual(['one_v0']);
+    expect(fake.connects).toEqual(['one', 'one']);
+    await remove(a);
+    await later();
+    expect(openTargets()).toEqual([]);
+    expect(fake.connects).toEqual(['one', 'one']);
+  });
+
+  it('goes on waiting when a reconnect by hand fails', async () => {
+    const w = world({ reconnectDelayMs: 4 * DELAY });
+    const [a] = await connected(w, http('far'), ['a']);
+    down('far');
+    await expect(a!.manager.restorePooledConnection('srv')).rejects.toThrow();
+    await discover(a!);
+    expect(fake.connects).toHaveLength(3);
+    up('far');
+    await later();
+    await later();
+
+    expect(toolsOf(a!)).toEqual(['far_v0']);
+    expect(openTargets()).toEqual(['far']);
+  });
+
+  it('stops waiting when a reconnect by hand works', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a] = await connected(w, stdio('one'), ['a']);
+    drop('one');
+    await a!.manager.restorePooledConnection('srv');
+    await later();
+
+    expect(toolsOf(a!)).toEqual(['one_v0']);
+    expect(fake.connects).toEqual(['one', 'one']);
+  });
+
+  it('follows at once when the server is connected for a new session', async () => {
+    const w = world({ reconnectDelayMs: NEVER });
+    const [a, b] = await connected(w, http('far'));
+    down('far');
+    up('far');
+    await later();
+    expect(openTargets()).toEqual([]);
+
+    const [c] = await connected(w, http('far'), ['c']);
+    await later();
+
+    expect([a!, b!, c!].map((s) => toolsOf(s))).toEqual([
+      ['far_v0'],
+      ['far_v0'],
+      ['far_v0'],
+    ]);
+    await w.pool.drainAll({ force: true });
+  });
+});
+
+describe('a server that refuses access', () => {
+  it('is not asked again until someone reconnects it', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a, b] = await connected(w, http('far'));
+    down('far', refused());
+    await later();
+    expect(fake.connects).toHaveLength(2 + 1);
+    // A new session asks for itself, once.
+    const [c] = await connected(w, http('far'), ['c']);
+    await later();
+    expect(fake.connects).toHaveLength(2 + 1 + 1);
+
+    up('far');
+    await later();
+    expect(openTargets()).toEqual([]);
+    for (const session of [a!, b!, c!]) {
+      await session.registry.discoverToolsForServer('srv');
+    }
+    expect([a!, b!, c!].map((s) => toolsOf(s))).toEqual([
+      ['far_v0'],
+      ['far_v0'],
+      ['far_v0'],
+    ]);
+  });
+
+  it('is connected again automatically when it is lost after that', async () => {
+    const w = world({ reconnectDelayMs: DELAY });
+    const [a] = await connected(w, http('far'), ['a']);
+    down('far', refused());
+    await later();
+    up('far');
+    await a!.registry.discoverToolsForServer('srv');
+
+    drop('far');
+    await later();
+
+    expect(toolsOf(a!)).toEqual(['far_v0']);
+  });
+});
+
+describe('the limit on servers', () => {
+  it('ends the attempts when another server took the place', async () => {
+    const w = world({ cap: 1, reconnectDelayMs: 4 * DELAY });
+    const [a] = await connected(w, stdio('one'), ['a']);
+    drop('one');
+    await add(a!, 'two', 'other');
+    await later();
+    await later();
+
+    expect(toolsOf(a!)).toEqual([]);
+    expect(toolsOf(a!, 'other')).toEqual(['two_v0']);
+    expect(fake.connects).toEqual(['one', 'two']);
+  });
+});
+
+it('nothing is tried again after every session closed, or the pool', async () => {
+  const w = world({ reconnectDelayMs: DELAY });
+  const [a, b] = await connected(w, http('far'));
+  down('far');
+  await w.close(a!);
+  await w.close(b!);
+  up('far');
+  await later();
+  expect(fake.connects).toHaveLength(2);
+
+  const v = world({ reconnectDelayMs: DELAY });
+  await connected(v, http('far'), ['c']);
+  drop('far');
+  await v.pool.drainAll({ force: true });
+  await later();
+  expect(fake.connects).toHaveLength(3);
+});

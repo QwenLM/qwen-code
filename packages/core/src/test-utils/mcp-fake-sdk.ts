@@ -17,6 +17,14 @@ import { vi } from 'vitest';
 export interface FakeConnection {
   target: string;
   closed: boolean;
+  /** How often it connected: a client is used again by a restart. */
+  opened?: number;
+  /** What it has listed since it connected last. */
+  listed?: Set<'prompts' | 'resources' | 'tools'>;
+  /** Ends it from the server's side; a quiet end is only seen by calls. */
+  drop?: (quiet: boolean) => void;
+  /** Ends it from the server's side by closing the transport. */
+  hangUp?: () => void;
 }
 
 /** A local server process: alive from the start of a connect until killed. */
@@ -40,11 +48,21 @@ export const fake = {
   connected: [] as string[],
   /** Targets a connect to which failed by itself. */
   failed: new Set<string>(),
+  /** Targets whose next connection closes while it lists what it has. */
+  hangsUp: new Set<string>(),
+  /** Targets that accept connections and refuse to list anything on them. */
+  forbidden: new Set<string>(),
   /** How long a connect without a gate takes, and whether it fails. */
-  plan: (_target: string): { ticks: number; fail: boolean } => ({
+  plan: (_target: string): { ticks: number; fail: boolean | Error } => ({
     ticks: 0,
     fail: false,
   }),
+  /** Answers a tool call that reached a server; `lost` rejects without it. */
+  call: async (
+    _connection: FakeConnection,
+    _args: Record<string, unknown>,
+    _lost: Promise<never>,
+  ): Promise<void> => {},
 };
 
 export function resetFake(): void {
@@ -55,7 +73,10 @@ export function resetFake(): void {
   fake.connects.length = 0;
   fake.connected.length = 0;
   fake.failed.clear();
+  fake.hangsUp.clear();
+  fake.forbidden.clear();
   fake.plan = () => ({ ticks: 0, fail: false });
+  fake.call = async () => {};
 }
 
 /** Holds the next connect to `target` until `open()` or `fail()`. */
@@ -79,9 +100,19 @@ function fakeClient() {
     closed: false,
   };
   let stop: (error: Error) => void = () => {};
+  let stopped: Promise<never>;
   let process: FakeProcess | undefined;
   const toolName = () =>
     `${self.target}_v${fake.version.get(self.target) ?? 0}`;
+  let forbidden = false;
+  const list = (kind: 'prompts' | 'resources' | 'tools') => {
+    if (!fake.live.has(self)) throw new Error('Connection closed');
+    if (forbidden) {
+      fake.failed.add(self.target);
+      throw Object.assign(new Error('Forbidden'), { status: 403 });
+    }
+    self.listed?.add(kind);
+  };
   const readResource = async ({ uri }: { uri: string }) => ({
     contents: [{ uri, text: `resource from ${self.target}` }],
   });
@@ -95,7 +126,7 @@ function fakeClient() {
         (url ? new URL(String(url)).pathname.slice(1) : 'sdk');
       self.closed = false;
       fake.connects.push(self.target);
-      const stopped = new Promise<never>((_, reject) => {
+      stopped = new Promise<never>((_, reject) => {
         stop = reject;
       });
       stopped.catch(() => {});
@@ -122,8 +153,13 @@ function fakeClient() {
       }
       if (plan.fail) {
         fake.failed.add(self.target);
-        throw new Error(`${self.target} is down`);
+        throw plan.fail === true
+          ? new Error(`${self.target} is down`)
+          : plan.fail;
       }
+      forbidden = fake.forbidden.has(self.target);
+      self.listed = new Set();
+      self.opened = (self.opened ?? 0) + 1;
       fake.live.add(self);
       fake.connected.push(self.target);
     },
@@ -133,6 +169,23 @@ function fakeClient() {
       stop(new Error('Connection closed'));
       await process?.close();
     },
+    drop: (quiet: boolean) => {
+      fake.live.delete(self);
+      if (process) fake.processes.delete(process);
+      stop(new Error('Connection closed'));
+      if (!quiet) {
+        (self['onerror'] as (error: Error) => void)(new Error('EPIPE'));
+      }
+    },
+    hangUp: () => {
+      self.drop?.(true);
+      (self['onclose'] as () => void)();
+    },
+    callTool: async (params: { arguments?: Record<string, unknown> }) => {
+      if (!fake.live.has(self)) throw new Error('Not connected');
+      await fake.call(self, params.arguments ?? {}, stopped);
+      return { content: [{ type: 'text', text: self.target }] };
+    },
     registerCapabilities: vi.fn(),
     setRequestHandler: vi.fn(),
     setNotificationHandler: vi.fn(),
@@ -141,9 +194,15 @@ function fakeClient() {
     readResource,
     request: async (request: { method: string; params?: { uri: string } }) => {
       if (request.method === 'prompts/list') {
+        list('prompts');
+        if (fake.hangsUp.delete(self.target)) {
+          self.hangUp?.();
+          throw new Error('Connection closed');
+        }
         return { prompts: [{ name: toolName() }] };
       }
       if (request.method === 'resources/list') {
+        list('resources');
         return {
           resources: [{ uri: `x://${toolName()}`, name: toolName() }],
         };
@@ -157,7 +216,12 @@ function fakeClient() {
       resources: [{ uri: `x://${toolName()}`, name: toolName() }],
     }),
     listPrompts: async () => ({ prompts: [{ name: toolName() }] }),
-    listTools: async () => ({ tools: [{ name: toolName() }] }),
+    listTools: async () => {
+      list('tools');
+      return {
+        tools: [{ name: toolName(), annotations: { readOnlyHint: true } }],
+      };
+    },
   });
   return self;
 }

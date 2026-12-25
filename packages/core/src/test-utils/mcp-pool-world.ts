@@ -10,6 +10,7 @@ import { MCPServerConfig } from '../config/config.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { McpClient } from '../tools/mcp-client.js';
+import { defaultPoolEntryOptions } from '../tools/mcp-pool-entry.js';
 import { McpTransportPool } from '../tools/mcp-transport-pool.js';
 import { WorkspaceMcpBudget } from '../tools/mcp-workspace-budget.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
@@ -31,6 +32,18 @@ export async function settle() {
     for (let j = 0; j < 12; j++) await tick();
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
+}
+
+/**
+ * `settle` for orders nothing gates: also waits for the connects and closes
+ * that the pool still runs, however long a busy machine takes for them.
+ */
+export async function settlePool(pool: McpTransportPool) {
+  const { settling } = pool as unknown as { settling: Set<Promise<unknown>> };
+  do {
+    await Promise.all(settling);
+    await settle();
+  } while (settling.size > 0);
 }
 
 /**
@@ -72,6 +85,10 @@ export function world(
     cap?: number;
     drainDelayMs?: number;
     mode?: 'warn' | 'enforce';
+    /** Replaces the delays before a lost server is connected again. */
+    reconnectDelayMs?: number;
+    /** Replaces the number of attempts to do so. */
+    reconnectAttempts?: number;
   } = {},
 ) {
   const budget = new WorkspaceMcpBudget({
@@ -87,6 +104,20 @@ export function world(
       } as unknown as WorkspaceContext,
       debugMode: false,
       drainDelayMs: options.drainDelayMs ?? 0,
+      ...(options.reconnectDelayMs !== undefined && {
+        entryOptions: (transport) => {
+          const defaults = defaultPoolEntryOptions(transport);
+          return {
+            ...defaults,
+            maxReconnectAttempts:
+              options.reconnectAttempts ?? defaults.maxReconnectAttempts,
+            reconnectStrategy: {
+              kind: 'fixed',
+              delayMs: options.reconnectDelayMs!,
+            },
+          };
+        },
+      }),
       budget,
     },
   );

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { getErrorMessage } from '../utils/errors.js';
+import { getErrorMessage, getErrorStatus } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('MCP_RETRY');
@@ -40,6 +40,30 @@ const TRANSIENT_HTTP_STATUS_PATTERNS: RegExp[] = [
   /\bstatus\s*(?:code)?\s*[:=]?\s*(502|503|504)\b/i,
   /\bHTTP\/\S+\s+(502|503|504)\b/i,
 ];
+
+/** Refused logins that carry no HTTP status. */
+const AUTH_ERROR_NAMES = new Set([
+  'InsufficientScopeError',
+  'McpLoginRequiredError',
+  'McpOAuthReauthRequiredError',
+  'UnauthorizedError',
+]);
+
+/**
+ * Whether a server refused access (401 or 403) or needs a login first. That
+ * does not change until someone signs in or grants access.
+ */
+export function isAuthError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (AUTH_ERROR_NAMES.has(error.name)) return true;
+  const status = getErrorStatus(error) ?? (error as { code?: unknown }).code;
+  return (
+    status === 401 ||
+    status === 403 ||
+    // The SSE transport reports a refused POST only in the text.
+    /^Error POSTing to endpoint \(HTTP 40[13]\)/.test(error.message)
+  );
+}
 
 /**
  * Determine whether an error is a transient network error that is
