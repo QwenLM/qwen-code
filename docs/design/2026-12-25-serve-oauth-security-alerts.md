@@ -136,9 +136,11 @@ Both leave the alerts and `acknowledgedAt` unchanged.
   runtime logs one `oauth.probe_spike` warning with `count` and `windowMs`.
   Further rejections above the threshold do not repeat the warning.
 - Untrusted callback error parameters and thrown provider error messages are
-  stripped of control characters (including CR/LF) and length-bounded before
-  interpolation into a `daemonLog.warn` message, so they cannot forge extra log
-  lines. Rejected identity details remain host-log-only (see non-goals).
+  passed through the package's shared `sanitizeForStderr` character set
+  (C0/C1/DEL plus Unicode line-separator, zero-width, and bidi controls),
+  collapsed to single spaces, and length-bounded before interpolation into a
+  `daemonLog.warn` message, so they cannot forge extra log lines. Rejected
+  identity details remain host-log-only (see non-goals).
 - `registerRemoteOAuthPreAuthRoutes` logs:
   - `oauth.login.succeeded` (`info`): `providerId`, `providerType`, `sessionId`, `subject`.
   - `oauth.login.cancelled` (`info`): `providerId`, `providerType`, `code: 'access_denied'`.

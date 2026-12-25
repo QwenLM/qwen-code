@@ -842,10 +842,11 @@ describe('remote OAuth security alerts and structured logging', () => {
       providerBaseUrl: fakeProvider.baseUrl,
     });
 
-    // Untrusted callback error query parameter containing CR/LF and excess length.
+    // Untrusted callback error query parameter containing CR/LF, Unicode
+    // line/bidi controls, C1 controls, and excess length.
     const login1 = await request(app).get('/auth/oauth/login/github');
     const tx1 = extractTxCookieAndState(login1);
-    const rawError = `bad\nforged-line\r${'x'.repeat(400)}`;
+    const rawError = `bad\nforged-line\r\u2028\u202e\u009b${'x'.repeat(400)}`;
     const cb1 = await request(app)
       .get(
         `/auth/oauth/callback/github?state=${tx1.state}&error=${encodeURIComponent(rawError)}`,
@@ -862,17 +863,37 @@ describe('remote OAuth security alerts and structured logging', () => {
     expect(cb2.status).toBe(302);
     expect(cb2.headers['location']).toContain('oauth_error=not_authorized');
 
+    // Login-initiation failure path sanitizes thrown provider error messages.
+    vi.spyOn(
+      runtime.providerClient,
+      'buildAuthorizationUrl',
+    ).mockRejectedValueOnce(
+      new Error(`discovery\r\nforged\u2028\u202e${'y'.repeat(400)}`),
+    );
+    const initFailed = await request(app).get('/auth/oauth/login/github');
+    expect(initFailed.status).toBe(302);
+    expect(initFailed.headers['location']).toContain(
+      'oauth_error=provider_error',
+    );
+
     const failedLogs = records.filter(
       (r) => r.context?.['event'] === 'oauth.login.failed',
     );
-    expect(failedLogs.length).toBeGreaterThanOrEqual(2);
+    expect(failedLogs.length).toBeGreaterThanOrEqual(3);
     for (const record of failedLogs) {
-      expect(record.message).not.toMatch(/[\r\n]/);
+      expect(record.message).not.toMatch(/[\r\n\u2028\u2029\u202e\u009b]/);
       expect(record.message.length).toBeLessThan(400);
     }
     expect(failedLogs.some((r) => r.message.includes('bad forged-line'))).toBe(
       true,
     );
+    expect(
+      failedLogs.some(
+        (r) =>
+          r.message.includes('OAuth login initiation failed') &&
+          r.message.includes('discovery'),
+      ),
+    ).toBe(true);
     const identityLog = failedLogs.find((r) =>
       r.message.includes('not_authorized'),
     );

@@ -68,7 +68,7 @@
 ### 4. 结构化 `daemonLog` 覆盖
 
 - 主监听器的 HTTP/WS 拒绝次数在 15 分钟内达到 20 次时，运行时记录一条包含 `count` 和 `windowMs` 的 `oauth.probe_spike` 警告。超过阈值后继续发生的拒绝不会重复写入该警告。
-- 不可信的回调错误参数与抛出提供商错误信息在插值进 `daemonLog.warn` 消息前会先清除控制字符（含 CR/LF）并做长度截断，防止伪造额外日志行；被拒身份详情仅保留在宿主机日志中（见非目标）。
+- 不可信的回调错误参数与抛出提供商错误信息在插值进 `daemonLog.warn` 消息前，先复用包内共享的 `sanitizeForStderr` 字符集（C0/C1/DEL 及 Unicode 行分隔符、零宽字符与 bidi 控制符），折叠为单个空格并做长度截断，防止伪造额外日志行；被拒身份详情仅保留在宿主机日志中（见非目标）。
 - `registerRemoteOAuthPreAuthRoutes` 记录：
   - `oauth.login.succeeded`（`info`）：`providerId`、`providerType`、`sessionId`、`subject`。
   - `oauth.login.cancelled`（`info`）：`providerId`、`providerType`、`code: 'access_denied'`。

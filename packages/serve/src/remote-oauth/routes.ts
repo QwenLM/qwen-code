@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { sanitizeForStderr } from '../auth/device-flow.js';
 import {
   CredentialStore,
   type BrowserSessionAuthenticator,
@@ -176,12 +177,14 @@ function mapCallbackError(
 const MAX_LOGGED_OAUTH_ERROR_LENGTH = 200;
 
 // Provider error parameters and thrown provider messages can contain caller
-// controlled CR/LF sequences; keep each log record on a single bounded line.
+// controlled control characters or Unicode line/bidi controls; reuse the
+// package's shared stderr sanitizer classification, collapse scrubbed runs to
+// spaces, and keep each log record on a single bounded line.
 function sanitizeLoggedOAuthError(value: string): string {
+  const scrubbed = sanitizeForStderr(value);
   let sanitized = '';
   for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
+    if (scrubbed[i] !== value[i]) {
       if (!sanitized.endsWith(' ')) {
         sanitized += ' ';
       }
