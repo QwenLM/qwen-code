@@ -612,6 +612,7 @@ export function bearerAuth(
         listener,
       );
       if (!browserSession) {
+        credentials.recordAuthRejection?.(listener);
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -621,6 +622,7 @@ export function bearerAuth(
           credentials.trustedBrowserOrigin?.(listener),
         )
       ) {
+        credentials.recordAuthRejection?.(listener);
         markPreAuthReject(res);
         res.status(403).json({ error: 'Cross-site request rejected' });
         return;
@@ -656,6 +658,7 @@ export function bearerAuth(
       return;
     }
     if (credentials.allowsBearer?.(listener) === false) {
+      credentials.recordAuthRejection?.(listener);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -671,11 +674,13 @@ export function bearerAuth(
     // are O(n) total with no backtracking.
     const schemeEnd = header.indexOf(' ');
     if (schemeEnd <= 0) {
+      credentials.recordAuthRejection?.(listener);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     const scheme = header.slice(0, schemeEnd).toLowerCase();
     if (scheme !== 'bearer') {
+      credentials.recordAuthRejection?.(listener);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -697,10 +702,12 @@ export function bearerAuth(
     }
     const presented = header.slice(credStart);
     if (presented.length === 0) {
+      credentials.recordAuthRejection?.(listener);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
     if (!credentials.verify(presented, listener)) {
+      credentials.recordAuthRejection?.(listener);
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }

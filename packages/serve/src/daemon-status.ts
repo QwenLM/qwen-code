@@ -152,6 +152,10 @@ export interface DaemonStatusIssue {
     | 'mcp_budget_warning'
     | 'mcp_budget_exhausted'
     | 'rate_limit_hits'
+    | 'oauth_unauthorized_attempt'
+    | 'oauth_probe_spike'
+    | 'oauth_provider_error'
+    | 'oauth_session_evicted'
     | 'workspace_status_unavailable'
     | 'channel_worker_exited'
     | 'channel_worker_partial_connect'
@@ -230,6 +234,7 @@ export interface BuildDaemonStatusOptions {
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
   oauthEnabled?: boolean;
+  getOAuthSecurityIssues?: () => readonly DaemonStatusIssue[];
   startup?: DaemonStartupSnapshot;
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
@@ -1988,6 +1993,10 @@ function pushRuntimeIssues(
       severity: 'warning',
       message: `${sumRateHits(rateLimitHits)} request(s) have been rejected by rate limiting since start.`,
     });
+  }
+
+  for (const oauthIssue of input.getOAuthSecurityIssues?.() ?? []) {
+    issues.push(oauthIssue);
   }
 
   const groupedWorkers =

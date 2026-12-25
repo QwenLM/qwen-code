@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { resolveDaemonIssueNavigation } from './daemon-issue-navigation';
+import {
+  OAUTH_SECURITY_ISSUE_CODES,
+  isOAuthSecurityIssueCode,
+  resolveDaemonIssueNavigation,
+} from './daemon-issue-navigation';
 
 describe('daemon-issue-navigation', () => {
   it('routes pending permissions to the diagnostics session filter', () => {
@@ -37,13 +41,18 @@ describe('daemon-issue-navigation', () => {
     }
   });
 
-  it('routes log degradation to the logs card', () => {
-    expect(
-      resolveDaemonIssueNavigation({ code: 'daemon_log_degraded' }),
-    ).toEqual({
-      target: { tab: 'diagnostics', section: 'logs' },
-      actionKey: 'daemon.issue.action.logs',
-    });
+  it('routes log degradation and OAuth security alert issues to the logs card', () => {
+    for (const code of ['daemon_log_degraded', ...OAUTH_SECURITY_ISSUE_CODES]) {
+      expect(resolveDaemonIssueNavigation({ code })).toEqual({
+        target: { tab: 'diagnostics', section: 'logs' },
+        actionKey: 'daemon.issue.action.logs',
+      });
+    }
+    for (const code of OAUTH_SECURITY_ISSUE_CODES) {
+      expect(isOAuthSecurityIssueCode(code)).toBe(true);
+    }
+    expect(isOAuthSecurityIssueCode('daemon_log_degraded')).toBe(false);
+    expect(isOAuthSecurityIssueCode('rate_limit_hits')).toBe(false);
   });
 
   it('routes workspace diagnostics issues to the workspace card', () => {

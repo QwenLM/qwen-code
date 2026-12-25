@@ -20,12 +20,28 @@ export interface OAuthSessionItem {
   current?: boolean;
 }
 
+export interface OAuthSecurityAlertItem {
+  code: string;
+  severity: 'warning';
+  count: number;
+  capped?: boolean;
+  lastOccurredAt: number;
+  providers?: readonly string[];
+  message: string;
+}
+
+export interface OAuthSecurityAlertsSnapshot {
+  alerts: readonly OAuthSecurityAlertItem[];
+  acknowledgedAt: number | null;
+}
+
 export interface OAuthSessionSnapshot {
   enabled: boolean;
   allowBearer: boolean;
   authenticatedVia: 'oauth' | 'bearer';
   currentSession: OAuthSessionItem | null;
   sessions: OAuthSessionItem[];
+  alerts?: OAuthSecurityAlertsSnapshot;
 }
 
 function formatTimestamp(ms: number): string {
@@ -36,18 +52,38 @@ function formatTimestamp(ms: number): string {
   }
 }
 
+function isValidTimestamp(ms: unknown): ms is number {
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0;
+}
+
 export function OAuthSessionCard({
   onSignedOut = () => window.location.reload(),
+  showAlerts = true,
 }: {
   onSignedOut?: () => void;
+  showAlerts?: boolean;
 } = {}) {
   const { baseUrl, token, client } = useWorkspace();
   const available = useDaemonAvailability() === 'available';
   const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<OAuthSessionSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
+  const [acknowledging, setAcknowledging] = useState(false);
   const [error, setError] = useState('');
   const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const targetBaseUrlRef = useRef(baseUrl);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    targetBaseUrlRef.current = baseUrl;
+    setBusy(false);
+    setAcknowledging(false);
+  }, [baseUrl]);
 
   const loadSnapshot = useCallback(
     async (isCancelled?: () => boolean) => {
@@ -71,6 +107,16 @@ export function OAuthSessionCard({
           setSnapshot(null);
           return;
         }
+        const alerts =
+          data.alerts && Array.isArray(data.alerts.alerts)
+            ? {
+                alerts: data.alerts.alerts,
+                acknowledgedAt:
+                  typeof data.alerts.acknowledgedAt === 'number'
+                    ? data.alerts.acknowledgedAt
+                    : null,
+              }
+            : undefined;
         setSnapshot({
           enabled: true,
           allowBearer: data.allowBearer !== false,
@@ -78,6 +124,7 @@ export function OAuthSessionCard({
             data.authenticatedVia === 'oauth' ? 'oauth' : 'bearer',
           currentSession: data.currentSession ?? null,
           sessions: data.sessions,
+          ...(alerts ? { alerts } : {}),
         });
         setError('');
       } catch {
@@ -99,6 +146,41 @@ export function OAuthSessionCard({
   if (!snapshot) return null;
 
   const hasOtherSessions = snapshot.sessions.some((item) => !item.current);
+  const activeAlerts = showAlerts ? (snapshot.alerts?.alerts ?? []) : [];
+
+  const handleAcknowledgeAlerts = async () => {
+    const targetBaseUrl = baseUrl;
+    setBusy(true);
+    setAcknowledging(true);
+    setError('');
+    try {
+      const response = await createDaemonRestRequest(
+        targetBaseUrl,
+        token,
+        client,
+      )('/auth/oauth/alerts/ack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!mountedRef.current || targetBaseUrlRef.current !== targetBaseUrl) {
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      await loadSnapshot();
+    } catch {
+      if (mountedRef.current && targetBaseUrlRef.current === targetBaseUrl) {
+        setError(t('oauthSession.ackFailed'));
+      }
+    } finally {
+      if (mountedRef.current && targetBaseUrlRef.current === targetBaseUrl) {
+        setBusy(false);
+        setAcknowledging(false);
+      }
+    }
+  };
 
   const handleSignOut = async () => {
     setBusy(true);
@@ -214,6 +296,38 @@ export function OAuthSessionCard({
         </p>
       )}
 
+      {activeAlerts.length > 0 && (
+        <div
+          role="status"
+          data-oauth-security-alerts="true"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs"
+        >
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="font-medium text-foreground">
+              {t('oauthSession.alertsSummary', { count: activeAlerts.length })}
+            </span>
+            <span
+              className="truncate text-muted-foreground"
+              title={activeAlerts.map((item) => item.message).join(' ')}
+            >
+              {activeAlerts[0]?.message}
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            data-oauth-alerts-ack="all"
+            onClick={() => void handleAcknowledgeAlerts()}
+          >
+            {acknowledging
+              ? t('oauthSession.acknowledging')
+              : t('oauthSession.acknowledgeAlert')}
+          </Button>
+        </div>
+      )}
+
       {error && (
         <p role="alert" className="text-xs text-destructive">
           {error}
@@ -244,8 +358,19 @@ export function OAuthSessionCard({
                   )}
                 </div>
                 <span className="text-muted-foreground">
-                  {t('oauthSession.expiresAt')}:{' '}
-                  {formatTimestamp(session.expiresAt)}
+                  {[
+                    isValidTimestamp(session.createdAt)
+                      ? `${t('oauthSession.signedInAt')}: ${formatTimestamp(session.createdAt)}`
+                      : null,
+                    isValidTimestamp(session.lastSeenAt)
+                      ? `${t('oauthSession.lastSeenAt')}: ${formatTimestamp(session.lastSeenAt)}`
+                      : null,
+                    isValidTimestamp(session.expiresAt)
+                      ? `${t('oauthSession.expiresAt')}: ${formatTimestamp(session.expiresAt)}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </span>
                 {session.userAgent && (
                   <span className="truncate text-muted-foreground">

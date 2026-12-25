@@ -25,6 +25,7 @@ import {
   type DaemonPerfSnapshot,
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
+  type DaemonStatusIssue,
   type DaemonTurnTimingSummary,
   parseDaemonStatusQuery,
   summarizeNativeScannerHealth,
@@ -66,6 +67,7 @@ interface RegisterDaemonStatusRoutesDeps {
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
   oauthEnabled?: boolean;
+  getOAuthSecurityIssues?: () => readonly DaemonStatusIssue[];
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures?: () => readonly ChannelRestoreFailure[];

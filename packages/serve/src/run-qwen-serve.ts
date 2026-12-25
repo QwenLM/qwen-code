@@ -2676,6 +2676,9 @@ export function createBootstrapServeApp(input: {
     // this route never waits for it, so this is the only response that can
     // carry them during the cold window.
     pushChannelRestoreIssues(issues, getChannelRestoreFailures());
+    if (remoteOAuth) {
+      issues.push(...remoteOAuth.alertMonitor.toDaemonIssues());
+    }
     if (daemonLogStatus.health === 'degraded') {
       issues.push({
         code: 'daemon_log_degraded',

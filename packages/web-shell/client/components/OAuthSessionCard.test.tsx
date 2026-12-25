@@ -64,7 +64,13 @@ const OAUTH_SESSION_KEYS = [
   'oauthSession.noSessions',
   'oauthSession.actionFailed',
   'oauthSession.provider',
+  'oauthSession.signedInAt',
+  'oauthSession.lastSeenAt',
   'oauthSession.expiresAt',
+  'oauthSession.alertsSummary',
+  'oauthSession.acknowledgeAlert',
+  'oauthSession.acknowledging',
+  'oauthSession.ackFailed',
   'daemon.connection.oauthSessionExpired',
   'daemon.connection.relogin',
 ] as const;
@@ -560,5 +566,105 @@ describe('OAuthSessionCard', () => {
 
     expect(container.textContent).toContain('Alice Ding');
     expect(container.textContent).toContain('dingtalk');
+    expect(container.textContent).toContain('Signed in:');
+    expect(container.textContent).toContain('Last active:');
+    expect(container.textContent).toContain('Expires:');
+    expect(container.querySelector('[data-oauth-security-alerts]')).toBeNull();
+  });
+
+  it('renders a compact alert strip when alerts exist, clears on acknowledge, and hides when showAlerts is false', async () => {
+    const now = Date.now();
+    const session: OAuthSessionItem = {
+      id: 'sess-1',
+      providerId: 'dingtalk',
+      providerType: 'dingtalk',
+      subject: 'union-alice',
+      displayName: 'Alice Ding',
+      createdAt: now - 60_000,
+      lastSeenAt: now - 5_000,
+      expiresAt: now + 3_600_000,
+      idleExpiresAt: now + 1_800_000,
+      current: true,
+    };
+    let activeAlerts = [
+      {
+        code: 'oauth_unauthorized_attempt',
+        severity: 'warning' as const,
+        count: 2,
+        lastOccurredAt: now - 1_000,
+        providers: ['dingtalk'],
+        message:
+          '2 unauthorized OAuth sign-in attempt(s) blocked (providers: dingtalk). Check the daemon log for details.',
+      },
+    ];
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/auth/oauth/session') && method === 'GET') {
+          return jsonResponse({
+            enabled: true,
+            allowBearer: false,
+            authenticatedVia: 'oauth',
+            currentSession: session,
+            sessions: [session],
+            alerts: { alerts: activeAlerts, acknowledgedAt: null },
+          });
+        }
+        if (url.endsWith('/auth/oauth/alerts/ack') && method === 'POST') {
+          activeAlerts = [];
+          return jsonResponse({
+            acknowledgedAt: now,
+            alerts: { alerts: [], acknowledgedAt: now },
+          });
+        }
+        return jsonResponse({}, 404);
+      },
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    // When showAlerts=false, alert banner must not render.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard showAlerts={false} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.querySelector('[data-oauth-security-alerts]')).toBeNull();
+    expect(container.textContent).toContain('登录时间:');
+    expect(container.textContent).toContain('最近活跃:');
+
+    // With default showAlerts=true, compact alert strip appears and clears on ack.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const banner = container.querySelector('[data-oauth-security-alerts]');
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('1 条 OAuth 安全告警');
+    expect(banner?.textContent).toContain('unauthorized OAuth');
+
+    const ackBtn = container.querySelector<HTMLButtonElement>(
+      '[data-oauth-alerts-ack="all"]',
+    );
+    expect(ackBtn).not.toBeNull();
+    await act(async () => {
+      ackBtn!.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.querySelector('[data-oauth-security-alerts]')).toBeNull();
   });
 });
