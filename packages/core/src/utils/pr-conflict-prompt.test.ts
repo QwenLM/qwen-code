@@ -131,6 +131,15 @@ describe('buildPrConflictResolutionPrompt', () => {
     });
     expect(shallowOptionLike).toContain('git fetch --deepen=1000');
     expect(shallowOptionLike).not.toContain('git fetch --all');
+
+    const shallowOriginOptionLike = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'origin/--all',
+      baseRefResolved: true,
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowOriginOptionLike).not.toContain('origin --all');
+    expect(shallowOriginOptionLike).toContain('<remote> <base-branch>');
   });
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {

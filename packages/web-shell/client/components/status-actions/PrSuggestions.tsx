@@ -528,6 +528,7 @@ function computePrSuggestions({
   const startPrecompress = (
     input: RunPrActionPrecompressInput,
     onFinished: () => void,
+    onAborted?: () => void,
   ): boolean => {
     const targetKey = `${input.sessionId}\u0000${input.workspaceCwd ?? ''}`;
     const runs = precompressRunsRef.current;
@@ -553,8 +554,12 @@ function computePrSuggestions({
         if (mountedRef.current) {
           setPrecompressBusyKey(targetKey, false);
         }
-        if (!controller.signal.aborted && mountedRef.current) {
-          onFinished();
+        if (mountedRef.current) {
+          if (!controller.signal.aborted) {
+            onFinished();
+          } else {
+            onAborted?.();
+          }
         }
       });
     return true;
@@ -1045,8 +1050,14 @@ function computePrSuggestions({
                 options.precompress &&
                 isFixSubmitKind(action.kind)
               ) {
-                return startPrecompress(options.precompress, () => {
-                  fill();
+                const precompress = options.precompress;
+                return new Promise<boolean>((resolve) => {
+                  const started = startPrecompress(
+                    precompress,
+                    () => resolve(fill()),
+                    () => resolve(false),
+                  );
+                  if (!started) resolve(false);
                 });
               }
               return fill();

@@ -54,6 +54,46 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
     expect(prompt).toContain('Do not create a recurring keepalive cron');
   });
 
+  it('does not trust preflight hints unless a matching remote base ref was resolved', () => {
+    const prompt = formatAutofixCentralPrompt(makeConflictEvent(), {
+      status: 'conflicting',
+      baseRef: 'refs/remotes/origin/main',
+      baseSha: '1'.repeat(40),
+      headRef: 'feat/web-shell-unified-changes-panel',
+      headSha: 'b'.repeat(40),
+      behindCount: 7,
+      aheadCount: 1,
+      conflictedFiles: ['secret-from-wrong-fork.ts'],
+      totalConflictedFiles: 1,
+      truncated: false,
+      isShallow: false,
+    });
+    expect(prompt).not.toContain('origin/main');
+    expect(prompt).not.toContain('secret-from-wrong-fork.ts');
+    expect(prompt).toContain("Verify the PR's base repository");
+
+    const trusted = formatAutofixCentralPrompt(
+      makeConflictEvent(),
+      {
+        status: 'conflicting',
+        baseRef: 'refs/remotes/upstream/main',
+        baseSha: '1'.repeat(40),
+        headRef: 'feat/web-shell-unified-changes-panel',
+        headSha: 'b'.repeat(40),
+        behindCount: 7,
+        aheadCount: 1,
+        conflictedFiles: ['shared.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+        isShallow: false,
+      },
+      'refs/remotes/upstream/main',
+    );
+    expect(trusted).toContain('upstream/main');
+    expect(trusted).toContain('shared.ts');
+    expect(trusted).toContain('7');
+  });
+
   it('delivers structured conflict prompts through AutofixCentralDriver when merge_conflict transitions arrive', async () => {
     const delivered: string[] = [];
     const runtime = {

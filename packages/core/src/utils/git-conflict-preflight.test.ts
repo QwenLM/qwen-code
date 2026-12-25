@@ -778,6 +778,24 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     expect(missingBlobs()).toBe(missingBefore);
   });
 
+  it('treats multi-valued promisor config with any true value as a partial clone', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'a.txt': 'a\n' }, 'base');
+    git(repo, 'config', '--add', 'remote.origin.promisor', 'true');
+    git(repo, 'config', '--add', 'remote.origin.promisor', 'false');
+    const oldGitEnv = fakeGitEnv(
+      'case " $* " in *" --version "*) echo "git version 2.43.0"; exit 0;; esac\nexec __REAL_GIT__ "$@"',
+    );
+    const result = await preflightMergeConflicts(repo, {
+      baseRef: 'main',
+      env: oldGitEnv,
+    });
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      reason: 'git_too_old',
+    });
+  });
+
   it('detects shallow_unrelated_histories and partialCloneFilter in a real shallow-clone repo with disconnected history', async () => {
     const upstream = initRepo('main');
     writeAndCommit(upstream, { 'file.txt': 'v1\n' }, 'c1');

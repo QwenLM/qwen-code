@@ -738,40 +738,64 @@ async function readPartialCloneFilter(
   | { kind: 'timeout' }
   | { kind: 'aborted' }
 > {
-  const remotes =
-    remoteName &&
-    remoteName !== 'origin' &&
-    SAFE_REMOTE_NAME_RE.test(remoteName)
-      ? [remoteName, 'origin']
-      : ['origin'];
   let isPartialClone = false;
-  for (const remote of remotes) {
-    const res = await runGit(
-      context,
-      ['config', '--get', `remote.${remote}.partialclonefilter`],
-      deadlineMs,
-      signal,
-    );
-    if (res.kind === 'timeout' || res.kind === 'aborted') {
-      return res;
+  let filterValue: string | undefined;
+
+  // Use --get-regexp so every configured remote and every multi-valued
+  // promisor entry is considered: Git treats any `promisor = true` as active.
+  const filtersRes = await runGit(
+    context,
+    ['config', '--get-regexp', '^remote\\..*\\.partialclonefilter$'],
+    deadlineMs,
+    signal,
+  );
+  if (filtersRes.kind === 'timeout' || filtersRes.kind === 'aborted') {
+    return filtersRes;
+  }
+  if (filtersRes.kind === 'ok' && filtersRes.stdout.trim()) {
+    const filters = new Map<string, string>();
+    for (const line of filtersRes.stdout.split('\n')) {
+      const space = line.indexOf(' ');
+      if (space <= 0) continue;
+      const key = line.slice(0, space);
+      const value = line.slice(space + 1).trim();
+      const match = /^remote\.(.*)\.partialclonefilter$/.exec(key);
+      if (match?.[1] && value) filters.set(match[1], value);
     }
-    if (res.kind === 'ok') {
-      const value = res.stdout.trim();
-      if (value) return { kind: 'ok', value, isPartialClone: true };
-    }
-    const promisor = await runGit(
-      context,
-      ['config', '--bool', '--get', `remote.${remote}.promisor`],
-      deadlineMs,
-      signal,
-    );
-    if (promisor.kind === 'timeout' || promisor.kind === 'aborted') {
-      return promisor;
-    }
-    if (promisor.kind === 'ok' && promisor.stdout.trim() === 'true') {
-      isPartialClone = true;
+    const preferred =
+      (remoteName && filters.get(remoteName) ? remoteName : undefined) ??
+      (filters.has('origin') ? 'origin' : filters.keys().next().value);
+    if (preferred) {
+      filterValue = filters.get(preferred);
+      if (filterValue) isPartialClone = true;
     }
   }
+
+  const promisorsRes = await runGit(
+    context,
+    ['config', '--bool', '--get-regexp', '^remote\\..*\\.promisor$'],
+    deadlineMs,
+    signal,
+  );
+  if (promisorsRes.kind === 'timeout' || promisorsRes.kind === 'aborted') {
+    return promisorsRes;
+  }
+  if (promisorsRes.kind === 'ok' && promisorsRes.stdout.trim()) {
+    for (const line of promisorsRes.stdout.split('\n')) {
+      const space = line.indexOf(' ');
+      if (
+        space > 0 &&
+        line
+          .slice(space + 1)
+          .trim()
+          .toLowerCase() === 'true'
+      ) {
+        isPartialClone = true;
+        break;
+      }
+    }
+  }
+
   const extension = await runGit(
     context,
     ['config', '--get', 'extensions.partialclone'],
@@ -784,7 +808,7 @@ async function readPartialCloneFilter(
   if (extension.kind === 'ok' && extension.stdout.trim()) {
     isPartialClone = true;
   }
-  return { kind: 'ok', value: undefined, isPartialClone };
+  return { kind: 'ok', value: filterValue, isPartialClone };
 }
 
 async function supportsNoLazyFetch(

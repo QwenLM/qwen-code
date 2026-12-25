@@ -9,6 +9,7 @@ import {
   preflightMergeConflicts,
   type GitConflictPreflightResult,
 } from '@qwen-code/qwen-code-core/utils/git-conflict-preflight.js';
+import { fetchGitRemotes } from '@qwen-code/qwen-code-core/utils/git-remotes.js';
 import { buildPrConflictResolutionPrompt } from '@qwen-code/qwen-code-core/utils/pr-conflict-prompt.js';
 import type {
   WorkspaceRegistry,
@@ -343,19 +344,85 @@ function hasActionableReviewDelta(
   return false;
 }
 
+function parsePrRepositoryFromUrl(
+  prUrl: string,
+): { host: string; repoPath: string } | undefined {
+  try {
+    const url = new URL(prUrl);
+    const match = /^\/([^/]+)\/([^/]+)\/pull\/\d+\/?$/i.exec(url.pathname);
+    if (!match?.[1] || !match[2]) return undefined;
+    return {
+      host: url.hostname.toLowerCase(),
+      repoPath: `${match[1]}/${match[2]}`.toLowerCase().replace(/\.git$/i, ''),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function parseRemoteRepositoryUrl(
+  fetchUrl: string,
+): { host: string; repoPath: string } | undefined {
+  const trimmed = fetchUrl.trim();
+  if (!trimmed) return undefined;
+  let host: string;
+  let repoPath: string;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      host = url.hostname.toLowerCase();
+      repoPath = url.pathname.replace(/^\/+/, '');
+    } catch {
+      return undefined;
+    }
+  } else {
+    const match = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(trimmed);
+    if (!match?.[1] || !match[2]) return undefined;
+    host = match[1].toLowerCase();
+    repoPath = match[2].replace(/^\/+/, '');
+  }
+  repoPath = repoPath.replace(/\/+$/, '').replace(/\.git$/i, '');
+  if (!host || !repoPath) return undefined;
+  return { host, repoPath: repoPath.toLowerCase() };
+}
+
+async function resolveAutofixConflictBaseRef(
+  event: AutofixCentralEvent,
+  env: NodeJS.ProcessEnv | undefined,
+): Promise<string | undefined> {
+  if (!event.baseRefName) return undefined;
+  const target = parsePrRepositoryFromUrl(event.prUrl);
+  if (!target) return undefined;
+  const remotes = await fetchGitRemotes(
+    event.worktreePath ?? event.workspaceCwd,
+    env,
+  );
+  for (const remote of remotes) {
+    for (const url of [remote.effectiveFetchUrl, remote.fetchUrl]) {
+      if (!url) continue;
+      const parsed = parseRemoteRepositoryUrl(url);
+      if (
+        parsed &&
+        parsed.host === target.host &&
+        parsed.repoPath === target.repoPath
+      ) {
+        return `refs/remotes/${remote.name}/${event.baseRefName}`;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function formatAutofixCentralPrompt(
   event: AutofixCentralEvent,
   preflight?: GitConflictPreflightResult,
+  resolvedBaseRef?: string,
 ): string {
   if (event.reason === 'audit_findings' && event.auditFindingsPrompt) {
     return event.auditFindingsPrompt;
   }
   if (event.reason === 'merge_conflict') {
-    const resolvedBase = preflight?.baseRef;
-    const resolvedBaseIsRemote =
-      resolvedBase !== undefined &&
-      (resolvedBase.startsWith('origin/') ||
-        resolvedBase.startsWith('refs/remotes/'));
+    const trustedPreflight = resolvedBaseRef ? preflight : undefined;
     const header = [
       `[Daemon Central PR Watch] Actionable update detected for ${event.prKey} (${event.prUrl}).`,
       `Reason: ${event.reason}`,
@@ -366,24 +433,24 @@ export function formatAutofixCentralPrompt(
         {
           number: event.prNumber,
           url: event.prUrl,
-          headRefName: preflight?.headRef ?? event.headRefName,
-          baseRefName: resolvedBase ?? event.baseRefName,
-          ...(resolvedBaseIsRemote ? { baseRefResolved: true } : {}),
-          ...(preflight && 'behindCount' in preflight
-            ? { behindCount: preflight.behindCount }
+          headRefName: trustedPreflight?.headRef ?? event.headRefName,
+          baseRefName: resolvedBaseRef ?? event.baseRefName,
+          ...(resolvedBaseRef ? { baseRefResolved: true } : {}),
+          ...(trustedPreflight && 'behindCount' in trustedPreflight
+            ? { behindCount: trustedPreflight.behindCount }
             : {}),
-          ...(preflight?.partialCloneFilter
-            ? { partialCloneFilter: preflight.partialCloneFilter }
+          ...(trustedPreflight?.partialCloneFilter
+            ? { partialCloneFilter: trustedPreflight.partialCloneFilter }
             : {}),
-          ...(preflight?.status === 'conflicting'
+          ...(trustedPreflight?.status === 'conflicting'
             ? {
-                conflictedFiles: preflight.conflictedFiles,
-                conflictedFilesTotal: preflight.totalConflictedFiles,
-                conflictedFilesTruncated: preflight.truncated,
+                conflictedFiles: trustedPreflight.conflictedFiles,
+                conflictedFilesTotal: trustedPreflight.totalConflictedFiles,
+                conflictedFilesTruncated: trustedPreflight.truncated,
               }
             : {}),
-          ...(preflight?.status === 'unavailable' &&
-          preflight.reason === 'shallow_unrelated_histories'
+          ...(trustedPreflight?.status === 'unavailable' &&
+          trustedPreflight.reason === 'shallow_unrelated_histories'
             ? { shallowUnrelatedHistories: true }
             : {}),
         },
@@ -1470,19 +1537,30 @@ export class AutofixCentralDriver {
         }
       }
       let conflictPreflight: GitConflictPreflightResult | undefined;
+      let conflictBaseRef: string | undefined;
       if (event.reason === 'merge_conflict') {
-        conflictPreflight = await preflightMergeConflicts(
-          event.worktreePath ?? event.workspaceCwd,
-          { baseRef: event.baseRefName, timeoutMs: 5_000 },
+        conflictBaseRef = await resolveAutofixConflictBaseRef(
+          event,
+          runtime.env?.effectiveEnv,
         ).catch(() => undefined);
-        runtime.generationGuard?.assertOpen();
-        assertCurrent();
+        if (conflictBaseRef) {
+          conflictPreflight = await preflightMergeConflicts(
+            event.worktreePath ?? event.workspaceCwd,
+            { baseRef: conflictBaseRef, timeoutMs: 5_000 },
+          ).catch(() => undefined);
+          runtime.generationGuard?.assertOpen();
+          assertCurrent();
+        }
       }
       const delivery = await this.deps.deliverPrompt({
         runtime,
         assertCurrent,
         sessionId: event.sessionId,
-        promptText: formatAutofixCentralPrompt(event, conflictPreflight),
+        promptText: formatAutofixCentralPrompt(
+          event,
+          conflictPreflight,
+          conflictBaseRef,
+        ),
         idempotencyKey: buildIdempotencyKey(dedupeKey),
         prUrl: event.prUrl,
       });

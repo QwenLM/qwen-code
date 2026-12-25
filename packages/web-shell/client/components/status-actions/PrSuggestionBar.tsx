@@ -182,7 +182,9 @@ export interface PrSuggestionBarProps {
   readonly actions: readonly PrSuggestionBarAction[];
   readonly individualActions?: readonly PrSuggestionBarAction[];
   readonly directActions?: PrBarDirectActions;
-  readonly onFill: (action: PrSuggestionBarAction) => boolean;
+  readonly onFill: (
+    action: PrSuggestionBarAction,
+  ) => boolean | Promise<boolean>;
   readonly onInspect?: (button: HTMLButtonElement) => void;
   readonly inspectOpensPanel?: boolean;
   readonly onRefresh?: () => Promise<void>;
@@ -288,6 +290,13 @@ export function PrSuggestionBar({
   >();
 
   const actionGate = useBarActionGate();
+  const fillAliveRef = useRef(true);
+  useEffect(() => {
+    fillAliveRef.current = true;
+    return () => {
+      fillAliveRef.current = false;
+    };
+  }, []);
   const stateKeyRef = useRef(effectiveStateKey);
   stateKeyRef.current = effectiveStateKey;
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -412,14 +421,37 @@ export function PrSuggestionBar({
 
   const handleFill = (action: PrSuggestionBarAction): boolean => {
     if (resolvingConflict && action.kind !== 'analyze') return false;
-    const filled = onFill(action);
-    setFillBlocked(!filled);
-    if (filled) {
-      setDirectFeedback(null);
-      setRefreshError(null);
-      setLocalWatchError(null);
+    let result: boolean | Promise<boolean>;
+    try {
+      result = onFill(action);
+    } catch {
+      result = false;
     }
-    return filled;
+    if (typeof result === 'boolean') {
+      setFillBlocked(!result);
+      if (result) {
+        setDirectFeedback(null);
+        setRefreshError(null);
+        setLocalWatchError(null);
+      }
+      return result;
+    }
+    setFillBlocked(false);
+    void Promise.resolve(result).then(
+      (filled) => {
+        if (!fillAliveRef.current) return;
+        setFillBlocked(!filled);
+        if (filled) {
+          setDirectFeedback(null);
+          setRefreshError(null);
+          setLocalWatchError(null);
+        }
+      },
+      () => {
+        if (fillAliveRef.current) setFillBlocked(true);
+      },
+    );
+    return true;
   };
 
   const handleWatch = () => {

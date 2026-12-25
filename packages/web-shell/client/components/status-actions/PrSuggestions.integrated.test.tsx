@@ -164,6 +164,57 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     expect(clear).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a blocked composer when fill fails after async pre-compression', async () => {
+    const fill = vi.fn(() => false);
+    const compactSession = vi.fn(async () => undefined);
+    render(
+      <Harness
+        session={makeConflictSession()}
+        language="en"
+        options={{
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          conflictPreflight: {
+            status: 'conflicting',
+            headSha: '91c4e2b156ed',
+            conflictedFiles: ['a.ts'],
+            totalConflictedFiles: 1,
+            truncated: false,
+          },
+          precompress: {
+            sessionId: 'sess-conflict-int',
+            workspaceCwd: '/repo/qwen-code',
+            tokenCount: 329_118,
+            modelSwitchedSinceLastTurn: true,
+            contextWindow: 1_000_000,
+            cooldownStore: new Map(),
+            compactSession,
+          },
+        }}
+      />,
+    );
+    const barFixButton = screen
+      .getByTestId('bar')
+      .querySelector(
+        'button[data-web-shell-pr-suggestion-action="conflict"]',
+      ) as HTMLButtonElement | null;
+    expect(barFixButton).not.toBeNull();
+    fireEvent.click(barFixButton!);
+    await waitFor(() => {
+      expect(compactSession).toHaveBeenCalledTimes(1);
+      expect(fill).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          'Exit shell mode or clear the leading / or ! command to fill the prompt',
+        ),
+      ).toBeTruthy();
+    });
+  });
+
   it('shows optimistic resolving state across re-render at same observedAt and clears when observedAt advances', async () => {
     const submit = vi.fn((_prompt: string, commit?: () => void) => {
       commit?.();

@@ -769,12 +769,11 @@ async function readBoundedRegularFile(
   maxBytes: number,
   options?: { allowHardLinks?: boolean },
 ): Promise<string | null> {
-  // `allowHardLinks` is for the session sidecar only: createWorktreeSession
-  // publishes by linking the staged sibling onto the sidecar path and only
-  // then unlinking the sibling, so a crash leaves a complete, fsync'd
-  // sidecar at nlink 2 (matching core's readWorktreeSession, which
-  // deliberately omits the nlink check). The marker and gitdir readers keep
-  // the nlink === 1 gate.
+  // `allowHardLinks` covers hard-link publication windows: both the session
+  // sidecar and the worktree session marker are published by linking a
+  // complete, fsync'd staged file into place and unlinking the sibling, so a
+  // crash can leave a valid file at nlink 2. The gitdir backpointer keeps the
+  // nlink === 1 gate.
   const pathStat = await fsPromises.lstat(filePath);
   if (
     !pathStat.isFile() ||
@@ -1099,6 +1098,7 @@ export async function resolveSessionManagedGitCwd(
         await readBoundedRegularFile(
           path.join(managedRoot, slug, WORKTREE_SESSION_FILE),
           256,
+          { allowHardLinks: true },
         )
       )?.trim();
     }

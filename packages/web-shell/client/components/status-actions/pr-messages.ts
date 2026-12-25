@@ -159,6 +159,9 @@ function parseRemoteBranch(
   const branch = rest.slice(slash + 1);
   if (
     !branch ||
+    branch.startsWith('-') ||
+    branch.includes('..') ||
+    !/^[A-Za-z0-9._/-]+$/.test(branch) ||
     !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) ||
     remote.includes('..')
   ) {
