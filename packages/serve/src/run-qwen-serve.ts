@@ -6842,8 +6842,8 @@ async function runQwenServeImpl(
         ),
       queryWorkspaceStatus: (method, idle, params) =>
         bridge.queryWorkspaceStatus(method, idle, params),
-      invokeWorkspaceCommand: (method, params, invokeOpts) =>
-        bridge.invokeWorkspaceCommand(method, params, invokeOpts),
+      invokeWorkspaceCommand: (method, ...args) =>
+        bridge.invokeWorkspaceCommand(method, ...args),
       refreshExtensionsForAllSessions: (sessionIds) =>
         sessionIds === undefined
           ? bridge.refreshExtensionsForAllSessions()
@@ -7526,8 +7526,8 @@ async function runQwenServeImpl(
           ),
         queryWorkspaceStatus: (method, idle, params) =>
           secondaryBridge.queryWorkspaceStatus(method, idle, params),
-        invokeWorkspaceCommand: (method, params, invokeOpts) =>
-          secondaryBridge.invokeWorkspaceCommand(method, params, invokeOpts),
+        invokeWorkspaceCommand: (method, ...args) =>
+          secondaryBridge.invokeWorkspaceCommand(method, ...args),
         refreshExtensionsForAllSessions: (sessionIds) =>
           sessionIds === undefined
             ? secondaryBridge.refreshExtensionsForAllSessions()
@@ -8351,8 +8351,8 @@ async function runQwenServeImpl(
             ),
           queryWorkspaceStatus: (method, idle, params) =>
             wsBridge.queryWorkspaceStatus(method, idle, params),
-          invokeWorkspaceCommand: (method, params, invokeOpts) =>
-            wsBridge.invokeWorkspaceCommand(method, params, invokeOpts),
+          invokeWorkspaceCommand: (method, ...args) =>
+            wsBridge.invokeWorkspaceCommand(method, ...args),
           refreshExtensionsForAllSessions: (sessionIds) =>
             sessionIds === undefined
               ? wsBridge.refreshExtensionsForAllSessions()
