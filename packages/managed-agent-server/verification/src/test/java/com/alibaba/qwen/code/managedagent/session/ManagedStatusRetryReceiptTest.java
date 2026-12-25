@@ -252,7 +252,7 @@ class ManagedStatusRetryReceiptTest {
                 + "\"delivery_id\":\"delivery-bsnake\","
                 + "\"resent_delivery_id\":\"delivery-bsnake:resent\","
                 + "\"state\":\"resending\",\"accepted_count\":1,"
-                + "\"skipped_count\":0,\"replayed\":false,"
+                + "\"skipped_count\":1,\"replayed\":false,"
                 + "\"legacy_field\":\"ignored\"},"
                 + "\"target_delivery_ids\":[\"delivery-bsnake\"]}";
 
@@ -293,11 +293,126 @@ class ManagedStatusRetryReceiptTest {
         assertThat(replayed.resentDeliveryId()).isEqualTo("delivery-bsnake:resent");
         assertThat(replayed.state()).isEqualTo("resending");
         assertThat(replayed.acceptedCount()).isEqualTo(1);
-        assertThat(replayed.skippedCount()).isEqualTo(0);
+        assertThat(replayed.skippedCount()).isEqualTo(1);
         assertThat(replayed.replayed()).isTrue();
+        verify(store).isSessionHiddenByOwnerOnly(tenantId, "sess-bsnake", actorId);
         verify(channelService, never()).resend(anyString(), anyString(), anyString(), anyString());
         verify(store, never()).completeDeliveryRetryReceipt(
                 anyString(), anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void legacySnakeBatchReplayRejectsATargetWhoseSessionIsNowHidden() {
+        String tenantId = "tenant-bhidden";
+        String actorId = "operator-bhidden";
+        String channelId = "ch-bhidden";
+        String deliveryId = "delivery-bhidden";
+        String workspaceId = "ws-bhidden";
+        String idempotencyKey = "batch-hidden";
+        String requestDigest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenantId, channelId, deliveryId);
+        String storedResult = "{\"result\":{\"channel_id\":\"ch-bhidden\","
+                + "\"delivery_id\":\"delivery-bhidden\","
+                + "\"resent_delivery_id\":\"delivery-bhidden:resent\","
+                + "\"state\":\"resending\",\"accepted_count\":1,"
+                + "\"skipped_count\":0,\"replayed\":false},"
+                + "\"target_delivery_ids\":[\"delivery-bhidden\"]}";
+
+        StatusQueryStore store = mock(StatusQueryStore.class);
+        when(store.listReadableWorkspaces(tenantId, actorId, workspaceId))
+                .thenReturn(List.of(new ReadableWorkspaceRow(
+                        workspaceId, "Hidden Batch WS", "ACTIVE", "LOCAL", "REGISTERED",
+                        WorkspaceAccess.OPERATOR)));
+        when(store.findChannelTarget(tenantId, channelId))
+                .thenReturn(Optional.of(new ChannelTargetRow(channelId, workspaceId, "CONNECTED")));
+        when(store.findDeliveryRetryReceipt(tenantId, channelId, idempotencyKey))
+                .thenReturn(Optional.of(new DeliveryRetryReceipt(
+                        requestDigest, storedResult, "COMPLETED", actorId)));
+        when(store.findChannelDelivery(tenantId, channelId, deliveryId))
+                .thenReturn(Optional.of(new ChannelDeliveryRow(
+                        channelId, deliveryId, "sess-bhidden", "seg-0", 0, 1,
+                        "rejected", "{}", 123L)));
+        when(store.isSessionHiddenByOwnerOnly(tenantId, "sess-bhidden", actorId))
+                .thenReturn(true);
+
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ManagedChannelService> provider = mock(ObjectProvider.class);
+        ManagedStatusService service = new ManagedStatusService(
+                store, mock(TenantQuotaStore.class), mock(ManagedAgentSettings.class),
+                provider);
+
+        assertThatThrownBy(() -> service.retryChannelDeliveries(
+                new TenantContext(tenantId, actorId), channelId,
+                List.of(deliveryId), idempotencyKey))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException ex = (ManagedAgentException) error;
+                    assertThat(ex.getStatus()).isEqualTo(404);
+                    assertThat(ex.getCode()).isEqualTo("delivery_not_found");
+                });
+        verify(store).isSessionHiddenByOwnerOnly(tenantId, "sess-bhidden", actorId);
+    }
+
+    @Test
+    void legacySnakePendingBatchPlanResumesStoredTargets() {
+        String tenantId = "tenant-bpending";
+        String actorId = "operator-bpending";
+        String channelId = "ch-bpending";
+        String deliveryId = "delivery-bpending";
+        String workspaceId = "ws-bpending";
+        String idempotencyKey = "batch-pending";
+        String requestDigest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenantId, channelId, deliveryId);
+        String storedPlan = "{\"result\":null,"
+                + "\"target_delivery_ids\":[\"delivery-bpending\"]}";
+
+        StatusQueryStore store = mock(StatusQueryStore.class);
+        when(store.listReadableWorkspaces(tenantId, actorId, workspaceId))
+                .thenReturn(List.of(new ReadableWorkspaceRow(
+                        workspaceId, "Pending Batch WS", "ACTIVE", "LOCAL", "REGISTERED",
+                        WorkspaceAccess.OPERATOR)));
+        when(store.findChannelTarget(tenantId, channelId))
+                .thenReturn(Optional.of(new ChannelTargetRow(channelId, workspaceId, "CONNECTED")));
+        when(store.findChannelDelivery(tenantId, channelId, deliveryId))
+                .thenReturn(Optional.of(new ChannelDeliveryRow(
+                        channelId, deliveryId, "sess-bpending", "seg-0", 0, 1,
+                        "rejected", "{}", 123L)));
+        when(store.isSessionHiddenByOwnerOnly(tenantId, "sess-bpending", actorId))
+                .thenReturn(false);
+        when(store.findDeliveryRetryReceipt(tenantId, channelId, idempotencyKey))
+                .thenReturn(Optional.of(new DeliveryRetryReceipt(
+                        requestDigest, storedPlan, "PENDING", actorId)));
+        when(store.tryReserveDeliveryRetryReceipt(
+                eq(tenantId), eq(actorId), eq(channelId), anyString(),
+                anyString(), isNull(), anyLong())).thenReturn(true);
+
+        ManagedAgentSettings settings = mock(ManagedAgentSettings.class);
+        ManagedAgentSettings.Harness harness = mock(ManagedAgentSettings.Harness.class);
+        when(settings.getHarness()).thenReturn(harness);
+        when(harness.isEnabled()).thenReturn(true);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ManagedChannelService> provider = mock(ObjectProvider.class);
+        ManagedChannelService channelService = mock(ManagedChannelService.class);
+        when(channelService.resend(eq(tenantId), eq(channelId), eq(deliveryId), anyString()))
+                .thenAnswer(invocation -> new ResendResponse(
+                        deliveryId + ":resent", deliveryId, true, null));
+        when(provider.getIfAvailable()).thenReturn(channelService);
+
+        ManagedStatusService service = new ManagedStatusService(
+                store, mock(TenantQuotaStore.class), settings, provider);
+
+        ChannelDeliveryBatchRetryResult resumed = service.retryChannelDeliveries(
+                new TenantContext(tenantId, actorId), channelId,
+                List.of(deliveryId), idempotencyKey);
+        assertThat(resumed.channelId()).isEqualTo(channelId);
+        assertThat(resumed.deliveryId()).isEqualTo(deliveryId);
+        assertThat(resumed.resentDeliveryId()).isEqualTo(deliveryId + ":resent");
+        assertThat(resumed.state()).isEqualTo("planned");
+        assertThat(resumed.acceptedCount()).isEqualTo(1);
+        assertThat(resumed.skippedCount()).isEqualTo(0);
+        assertThat(resumed.replayed()).isFalse();
+        verify(channelService, times(1)).resend(
+                eq(tenantId), eq(channelId), eq(deliveryId), anyString());
     }
 
     @Test
