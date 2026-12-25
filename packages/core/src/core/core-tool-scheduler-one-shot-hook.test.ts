@@ -32,6 +32,7 @@ vi.mock('../permissions/autoMode.js', async (importOriginal) => ({
 }));
 
 const WRITE = { name: ToolNames.WRITE_FILE, args: { file_path: '/repo/a' } };
+const READ = { name: ToolNames.READ_FILE, args: { file_path: '/repo/a' } };
 const TOUCH = { name: ToolNames.SHELL, args: { command: 'touch x.txt' } };
 const FETCH = {
   name: ToolNames.WEB_FETCH,
@@ -40,6 +41,7 @@ const FETCH = {
 const MCP = { name: 'mcp__repo__save', args: {} };
 const DETAILS = {
   [ToolNames.WRITE_FILE]: 'edit',
+  [ToolNames.READ_FILE]: 'info',
   [ToolNames.SHELL]: 'exec',
   [ToolNames.MONITOR]: 'exec',
   [ToolNames.WEB_FETCH]: 'info',
@@ -223,6 +225,24 @@ describe('PermissionRequest hook in a one-shot run', () => {
 
     const approved = await runOnce(TOUCH, { inputFormat, decision: ALLOW });
     expect(approved.executed).toEqual([TOUCH.args]);
+  });
+
+  it('lets a PermissionRequest hook decide an Auto ask rule in direct stream-json', async () => {
+    const options = {
+      mode: ApprovalMode.AUTO,
+      inputFormat: InputFormat.STREAM_JSON,
+      ask: ['Read'],
+      auto: { via: 'fallback', reason: 'ask_rule' } as const,
+    };
+
+    const declined = await runOnce(READ, options);
+    expect(declined.asked).toBe(1);
+    expect(declined.executed).toEqual([]);
+    expect(declined.error).toContain('was not run: it needs the user');
+
+    const approved = await runOnce(READ, { ...options, decision: ALLOW });
+    expect(approved.asked).toBe(1);
+    expect(approved.executed).toEqual([READ.args]);
   });
 
   it('decides about any other call that would ask', async () => {
