@@ -43,4 +43,5 @@ export interface DaemonStatusReportSecurity {
   allowOriginMode: string;
   sessionShellCommandEnabled: boolean;
   oauthEnabled?: boolean;
+  canAcknowledgeOAuthAlerts?: boolean;
 }
