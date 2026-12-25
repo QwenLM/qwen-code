@@ -238,14 +238,45 @@ function maskForBraceScan(source: string): string {
   return out;
 }
 
-function looksLikeFunctionBrace(masked: string, braceIndex: number): boolean {
+function looksLikeFunctionBrace(
+  masked: string,
+  braceIndex: number,
+  parentKind: string,
+): boolean {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
   if (/=>\s*$/.test(before)) return true;
   if (/\bfunction\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) return true;
   if (/\bstatic\s*$/.test(before)) return true;
-  return /(?:^|[;{},\n])\s*(?:@[A-Za-z_$][\w$]*(?:\([^()]*\))?\s*)*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\]|(?=\())\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
-    before,
-  );
+  if (
+    !/(?:^|[;{},\n])\s*(?:@[A-Za-z_$][\w$]*(?:\([^()]*\))?\s*)*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\]|(?=\())\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
+      before,
+    )
+  ) {
+    return false;
+  }
+  // A bare name with a complete call and the brace on a later line is a call
+  // statement plus a bare block at statement position; only class/object
+  // bodies make that shape a (Allman-style) method head.
+  if (
+    parentKind !== 'class' &&
+    parentKind !== 'object' &&
+    /\)\s*(?::[^{};]*)?\s*\n\s*$/.test(before)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function frameKindBeforeBrace(masked: string, braceIndex: number): string {
+  const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
+  if (/\bclass\b[^{};]*$/.test(before)) return 'class';
+  if (
+    /[=(:,[?&|]\s*$/.test(before) ||
+    /\b(?:return|default|yield|throw|void|typeof|of|in|case)\s*$/.test(before)
+  ) {
+    return 'object';
+  }
+  return 'other';
 }
 
 export function prepareSourceLines(
@@ -262,6 +293,7 @@ export function prepareSourceLines(
     // Module-level var cannot legitimately shadow an import alias; leaving it
     // unclosed keeps desynced brace scans (e.g. /}/) fail-closed.
     closed: false,
+    kind: 'other',
   };
   const stack = [moduleBlock];
   const varDeclarations: Array<{
@@ -279,7 +311,12 @@ export function prepareSourceLines(
       stack.push({
         startLine: line,
         endLine: lines.length,
-        isFunction: looksLikeFunctionBrace(masked, i),
+        isFunction: looksLikeFunctionBrace(
+          masked,
+          i,
+          stack[stack.length - 1]!.kind,
+        ),
+        kind: frameKindBeforeBrace(masked, i),
         closed: false,
       });
       continue;
