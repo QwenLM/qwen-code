@@ -60,6 +60,10 @@
   overflow-wrap: anywhere;
 }
 
+.dayRowNoSessions {
+  grid-template-columns: 1fr 1.4fr 1fr;
+}
+
 .dayRow > :first-child,
 .dayRow time {
   text-align: start;
@@ -168,6 +172,14 @@ button.dayRow {
     align-items: stretch;
     gap: 4px;
   }
+}
+
+.dimensionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .heroLabel {

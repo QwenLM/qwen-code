@@ -359,9 +359,9 @@ final class AgentTurnExecution {
                 || !storeRows.holdsTurnLease(turn, owner)) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
-        if (eventEpoch.equals(turn.harnessEventEpoch())
-                && turn.harnessLastEventId() != null
+        if (eventEpoch.equals(turn.harnessEventEpoch()) && turn.harnessLastEventId() != null
                 && turn.harnessLastEventId() >= lastEventId) {
+            AgentTurnHandOff.clearHarnessBlock(jdbc, turn, now);
             return;
         }
         if (!turn.submissionAttempted()

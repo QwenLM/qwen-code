@@ -200,6 +200,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
     Object.assign(primary, { trusted: true });
     const first = await request(app).get('/capabilities').expect(200);
     expect(first.body.firstTaskAvailable).toBe(true);
+    expect(first.body.sessionCloseRequireIdle).toBe(true);
     fs.mkdirSync(path.join(home, 'projects', 'other'), { recursive: true });
     const next = await request(app)
       .get('/capabilities')
