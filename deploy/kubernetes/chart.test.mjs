@@ -372,6 +372,22 @@ test('passes an optional resident Session limit to Harness Pods and fails closed
   }
 });
 
+test('parks waiting Turns only when server.actionParking is on', async () => {
+  for (const [args, value] of [
+    [[], 'false'],
+    [['--set', 'server.actionParking=true'], 'true'],
+  ]) {
+    const { spec } = find(await render(args), 'Deployment', 'fixture').spec
+      .template;
+    const serverEnv = env(spec.containers[0]);
+    assert.equal(
+      serverEnv.QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED.value,
+      value,
+    );
+    assert.equal(serverEnv.QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED.value, value);
+  }
+});
+
 test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async (t) => {
   const drain = async (args) => {
     const { spec } = find(await render(args), 'Deployment', 'fixture-harness')
