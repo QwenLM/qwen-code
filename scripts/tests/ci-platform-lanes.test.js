@@ -421,7 +421,7 @@ it('keeps the Chrome package scan on shard one for full and extension builds', (
     (step) => step.name === 'Package and scan Chrome extension artifacts',
   );
   expect(scan.if).toContain(
-    "matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension')",
+    "matrix.shard == 1 && needs.classify_pr.outputs.skip_unit_tests != 'true' && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension')",
   );
   expect(scan.run).toContain(
     'npm -w packages/chrome-extension run scan:artifacts',
