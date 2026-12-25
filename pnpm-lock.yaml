@@ -2002,16 +2002,31 @@ importers:
       '@qwen-code/resource':
         specifier: workspace:*
         version: link:../harness/resource
+      '@qwen-code/serve':
+        specifier: workspace:*
+        version: link:../serve
+      '@qwen-code/settings':
+        specifier: workspace:*
+        version: link:../settings
       dotenv:
         specifier: ^17.1.0
         version: 17.4.2
       react:
         specifier: ^19.2.4
         version: 19.2.4
+      strip-json-comments:
+        specifier: ^3.1.1
+        version: 3.1.1
+      yargs:
+        specifier: ^17.7.2
+        version: 17.7.2
     devDependencies:
       '@types/react':
         specifier: ^19.2.0
         version: 19.2.10
+      '@types/yargs':
+        specifier: ^17.0.32
+        version: 17.0.33
       typescript:
         specifier: 5.8.3
         version: 5.8.3
