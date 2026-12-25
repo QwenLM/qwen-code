@@ -524,6 +524,7 @@ it.skipIf(process.platform === 'win32').each([
   'timed-out-stderr-held-open',
   'never-started',
   'promoted',
+  'cancelled-without-a-stop',
   // A leftover child holds the pipe and may still write to the Workspace.
   'stdout-held-open',
   'stderr-held-open',
@@ -542,7 +543,8 @@ it.skipIf(process.platform === 'win32').each([
     sink.finish('stderr', !missing.endsWith('stderr-held-open')),
   ]);
   groupProbe(missing.startsWith('timed-out-std') ? 'gone' : 'alive');
-  await expect(sink.finalize('error', [])).rejects.toThrow();
+  const status = missing.startsWith('cancelled') ? 'cancelled' : 'error';
+  await expect(sink.finalize(status, [])).rejects.toThrow();
 });
 
 const finalizedFixture: ToolResultEnvelope = {
