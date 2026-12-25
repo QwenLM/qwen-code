@@ -3171,7 +3171,7 @@ export function useComposerCore(
             !!draft ||
             hasInput() ||
             submitGuardsBlock() ||
-            /^\s*[!/]/.test(text);
+            shellModeInput.isCommandPrefix(text);
           setText(draft + text);
           if (needsReview) collapsedVoice?.onTranscriptInserted?.();
         } else {

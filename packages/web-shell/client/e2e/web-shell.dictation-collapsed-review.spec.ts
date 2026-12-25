@@ -282,6 +282,7 @@ test('expanding after Stop preserves the selection made before final', async ({
   );
   await finalize();
   await expect(editor).toHaveValue(`${combined} `);
+  await expect(editor).not.toBeFocused();
   expect(submissions).toEqual([]);
 });
 
@@ -392,33 +393,21 @@ test('an empty ordinary draft can discard then send a batch transcript in place 
   await expectSent(spoken);
 });
 
-test('a command prefix in the final transcript requires review after direct Send @smoke', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice, finalize, expectEditing } = await openSession(
+for (const command of ['!pwd', ' !pwd', '　！pwd']) {
+  test(`a ${JSON.stringify(command)} final requires review after direct Send @smoke`, async ({
     page,
     baseURL,
-  );
-  await start(true);
-  await voice('send').tap();
-  await finalize('!pwd');
-  await expectEditing('!pwd');
-});
-
-test('a leading-whitespace command final requires review after direct Send @smoke', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice, finalize, expectEditing } = await openSession(
-    page,
-    baseURL,
-  );
-  await start(true);
-  await voice('send').tap();
-  await finalize(' !pwd');
-  await expectEditing('!pwd');
-});
+  }) => {
+    const { start, voice, finalize, expectEditing } = await openSession(
+      page,
+      baseURL,
+    );
+    await start(true);
+    await voice('send').tap();
+    await finalize(command);
+    await expectEditing(command.trimStart());
+  });
+}
 
 test('a hidden draft arriving during direct Send is retained for review @smoke', async ({
   page,
@@ -433,11 +422,13 @@ test('a hidden draft arriving during direct Send is retained for review @smoke',
   await expectEditing(combined);
 });
 
-test('a command preview hides direct Send during recording @smoke', async ({
-  page,
-  baseURL,
-}) => {
-  const { start, voice } = await openSession(page, baseURL);
-  await start(true, '!pwd');
-  await expect(voice('send')).toHaveCount(0);
-});
+for (const command of ['!pwd', '！pwd']) {
+  test(`a ${command} preview hides direct Send during recording @smoke`, async ({
+    page,
+    baseURL,
+  }) => {
+    const { start, voice } = await openSession(page, baseURL);
+    await start(true, command);
+    await expect(voice('send')).toHaveCount(0);
+  });
+}

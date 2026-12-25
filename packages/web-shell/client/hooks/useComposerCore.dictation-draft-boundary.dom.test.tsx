@@ -35,7 +35,26 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function startSend(
+async function startSend(...args: Parameters<typeof mountDictation>) {
+  const mounted = await mountDictation(...args);
+  mounted.begin();
+  return mounted;
+}
+
+it.each([
+  { planMode: true },
+  { workflowMode: { requested: true, available: true, effective: true } },
+])('requires review for collapsed dictation in %j', async (props) => {
+  const { directSend, insertVoice, onSubmit, onTranscriptInserted, ref } =
+    await mountDictation(true, false, '', true, undefined, props);
+  expect(directSend).toBeUndefined();
+  act(() => insertVoice('transcript', { focus: false }));
+  expect(ref.current!.getText()).toBe('transcript ');
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(onTranscriptInserted).toHaveBeenCalledOnce();
+});
+
+async function mountDictation(
   touch = false,
   enter = false,
   initial = 'draft',
@@ -111,26 +130,6 @@ async function startSend(
     ref.current!.setText(initial);
     active(true);
   });
-  act(() => {
-    if (collapsed) {
-      directSend!();
-    } else if (enter) {
-      editor.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    } else {
-      send.click();
-    }
-    expect(flush).toHaveBeenCalledOnce();
-    send.click();
-  });
-  expect(flush).toHaveBeenCalledOnce();
-  expect(onSubmit).not.toHaveBeenCalled();
-  expect(send.disabled).toBe(true);
   return {
     ref,
     send,
@@ -140,6 +139,29 @@ async function startSend(
     onTranscriptInserted,
     insertVoice,
     render,
+    directSend,
+    begin: () => {
+      act(() => {
+        if (collapsed) {
+          directSend!();
+        } else if (enter) {
+          editor.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Enter',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        } else {
+          send.click();
+        }
+        expect(flush).toHaveBeenCalledOnce();
+        send.click();
+      });
+      expect(flush).toHaveBeenCalledOnce();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(send.disabled).toBe(true);
+    },
     finish: async (text = ' transcript ') => {
       await act(async () => {
         active(false);
