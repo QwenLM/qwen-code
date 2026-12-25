@@ -404,8 +404,8 @@ function evaluateEpisode(
 
   if (
     actionablePr &&
-    settings.executionModelServiceId === undefined &&
     match.allows('create_session') &&
+    settings.executionModelServiceId === undefined &&
     allowCreate &&
     useWorktree === false &&
     strategy !== 'existing_only' &&
