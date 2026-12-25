@@ -374,7 +374,14 @@ export function getLinterPath({
   tempDir = TEMP_DIR,
 } = {}) {
   const nodeBin = join(cwd, 'node_modules', '.bin');
-  let path = `${nodeBin}:${tempDir}/actionlint:${tempDir}/shellcheck:${env.PATH}`;
+  // Windows drive letters contain ':', so its PATH is ';'-separated.
+  const sep = platform === 'win32' ? ';' : ':';
+  let path = [
+    nodeBin,
+    `${tempDir}/actionlint`,
+    `${tempDir}/shellcheck`,
+    env.PATH,
+  ].join(sep);
   if (platform === 'darwin') {
     path = `${path}:${env.HOME}/Library/Python/3.12/bin`;
   } else if (platform === 'linux') {
@@ -600,7 +607,6 @@ async function main() {
     scope.full ? `Full lint: ${scope.reason}` : 'Incremental PR lint.',
   );
   announceHistoryFallback(scope);
-  if (args.length === 0 || args.includes('--setup')) setupLinters(scope);
   const lanes = {
     eslint: () => {
       if (scope.full) {
@@ -661,6 +667,15 @@ async function main() {
             scope.prettier,
           ),
   };
+  const validFlags = ['--setup', ...Object.keys(lanes).map((n) => `--${n}`)];
+  const unknown = args.filter((arg) => !validFlags.includes(arg));
+  if (unknown.length > 0) {
+    console.error(
+      `Unknown argument(s): ${unknown.join(', ')}\nValid flags: ${validFlags.join(' ')}`,
+    );
+    process.exit(1);
+  }
+  if (args.length === 0 || args.includes('--setup')) setupLinters(scope);
   for (const [name, run] of Object.entries(lanes)) {
     if (args.length === 0 || args.includes(`--${name}`)) run();
   }

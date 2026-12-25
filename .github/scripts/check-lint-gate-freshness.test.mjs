@@ -1466,7 +1466,6 @@ test('extracts the lint gate from the real workflow', () => {
     'node scripts/lint.js --actionlint',
     'node scripts/lint.js --shellcheck',
     'node scripts/lint.js --yamllint',
-    'node scripts/lint.js --sensitive-keywords',
   ]) {
     assert.ok(slice.includes(linter), `slice dropped ${linter}`);
   }

@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -54,6 +55,123 @@ describe('entry-point guard (import purity)', () => {
     );
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('IMPORT-PURE');
+  });
+});
+
+describe('unknown flag rejection', () => {
+  const repoRoot = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../..',
+  );
+  const runLint = (...args) =>
+    spawnSync(process.execPath, ['scripts/lint.js', ...args], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+
+  // A rejected run must stop before setup and every lane; only the scope
+  // banner may precede the check.
+  const expectNothingRan = (r) => {
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).not.toContain('Setting up linters');
+    expect(r.stdout).not.toContain('Running');
+    expect(r.stdout).not.toContain('Skipping');
+  };
+
+  it('exits non-zero naming the unknown flag and the valid ones', () => {
+    const r = runLint('--sensitive-keywords');
+    expectNothingRan(r);
+    expect(r.stderr).toContain('--sensitive-keywords');
+    for (const flag of [
+      '--setup',
+      '--eslint',
+      '--actionlint',
+      '--shellcheck',
+      '--yamllint',
+      '--prettier',
+    ]) {
+      expect(r.stderr).toContain(flag);
+    }
+  });
+
+  // Stub linters on PATH make setup's availability checks pass, and
+  // RUNNER_TEMP moves the linter temp dir into a throwaway root, so a
+  // regression that runs setup first can neither install anything nor wipe
+  // the real temp dir; it can only create or touch the throwaway one.
+  it.skipIf(process.platform === 'win32')(
+    'rejects before setup touches the linter temp dir',
+    async () => {
+      const { getLinterTempDir } = await import('../lint.js');
+      const root = mkdtempSync(path.join(tmpdir(), 'lint-unknown-setup-'));
+      try {
+        const binDir = path.join(root, 'bin');
+        mkdirSync(binDir);
+        for (const tool of ['actionlint', 'shellcheck', 'yamllint']) {
+          const toolPath = path.join(binDir, tool);
+          writeFileSync(toolPath, '#!/bin/sh\nexit 0\n');
+          chmodSync(toolPath, 0o755);
+        }
+        const scratch = path.join(root, 'scratch');
+        mkdirSync(scratch);
+        const env = {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          RUNNER_TEMP: scratch,
+        };
+        expect(
+          toPosix(getLinterTempDir({ cwd: repoRoot, env })).startsWith(
+            toPosix(scratch),
+          ),
+        ).toBe(true);
+        const r = spawnSync(
+          process.execPath,
+          ['scripts/lint.js', '--setup', '--bogus'],
+          { cwd: repoRoot, env, encoding: 'utf8', timeout: 30_000 },
+        );
+        expectNothingRan(r);
+        expect(r.stderr).toContain('--bogus');
+        expect(readdirSync(scratch)).toEqual([]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('runs nothing when a valid flag is mixed with an unknown one', () => {
+    const r = runLint('--prettier', '--bogus');
+    expectNothingRan(r);
+    expect(r.stderr).toContain('--bogus');
+  });
+
+  it('rejects a bare word that is not a flag', () => {
+    const r = runLint('prettier');
+    expectNothingRan(r);
+    expect(r.stderr).toContain('prettier');
+  });
+
+  // Keeps the workflows from drifting back to a flag lint.js ignores: the
+  // valid list comes from the rejection message, so no linter is started.
+  it('accepts every lint.js flag the workflows pass', () => {
+    const valid = new Set(
+      runLint('--bogus').stderr.match(/--[a-z][a-z-]*/g) ?? [],
+    );
+    valid.delete('--bogus');
+    expect(valid.size).toBeGreaterThan(1);
+    const workflows = path.join(repoRoot, '.github', 'workflows');
+    const used = new Set();
+    for (const file of readdirSync(workflows)) {
+      const text = readFileSync(path.join(workflows, file), 'utf8');
+      for (const [, flags] of text.matchAll(
+        /scripts\/lint\.js((?: --[a-z-]+)+)/g,
+      )) {
+        for (const flag of flags.trim().split(' ')) used.add(flag);
+      }
+    }
+    expect(used.size).toBeGreaterThan(0);
+    for (const flag of used) {
+      expect(valid, `workflow passes ${flag}`).toContain(flag);
+    }
   });
 });
 
@@ -882,11 +1000,22 @@ describe('git-sourced lint lanes', () => {
       darwin.indexOf('/usr/bin'),
     );
 
-    const win32 = toPosix(
-      getLinterPath({ env, platform: 'win32', cwd: '/repo' }),
-    );
+    const win32 = getLinterPath({
+      env: { HOME: 'C:\\Users\\runner', PATH: 'C:\\Windows;C:\\tools' },
+      platform: 'win32',
+      cwd: 'C:\\repo',
+      tempDir: 'C:\\linters',
+    });
     expect(win32).not.toContain('.local/bin');
-    expect(win32.endsWith(':/usr/bin:/bin')).toBe(true);
+    expect(win32.endsWith(';C:\\Windows;C:\\tools')).toBe(true);
+    // ':' would split the drive letters, so no separator may be one.
+    expect(win32.split(';')).toEqual([
+      expect.stringContaining('node_modules'),
+      expect.stringContaining('actionlint'),
+      expect.stringContaining('shellcheck'),
+      'C:\\Windows',
+      'C:\\tools',
+    ]);
   });
 
   // The suite's only no-argument call, which is how production's runCommand
