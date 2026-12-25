@@ -440,11 +440,13 @@ public final class StoreModels {
         }
     }
 
-    public record MessageHandoffPage(List<ItemRecord> items, boolean hasMore,
-            String nextCursor, long coveredSequence, long throughSequence,
+    /** {@code usage} holds a settled Turn's usage, keyed by its assistant Item. */
+    public record MessageHandoffPage(List<ItemRecord> items, Map<String, Map<String, Object>> usage,
+            boolean hasMore, String nextCursor, long coveredSequence, long throughSequence,
             long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail) {
         public MessageHandoffPage {
             items = items == null ? List.of() : List.copyOf(items);
+            usage = usage == null ? Map.of() : Map.copyOf(usage);
             unprojectedTail = unprojectedTail == null ? UnprojectedTail.EMPTY : unprojectedTail;
         }
     }
