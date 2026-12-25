@@ -20688,7 +20688,7 @@ export function App({
     () =>
       sessionSourceNavigation(
         connection.sessionId,
-        sourcesState.owner,
+        { owner: sourcesState.owner, connectionRef, workspaceCapabilitiesRef },
         handleOpenSessionFromOverview,
         daemonTarget ? openRemoteSession : undefined,
         lockedWorkspaceCwd,

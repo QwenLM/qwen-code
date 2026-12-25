@@ -251,7 +251,11 @@ describe('session links to a linked daemon', () => {
       function Source() {
         const navigate = sessionSourceNavigation(
           'parent',
-          { isCurrent: () => current },
+          {
+            owner: { isCurrent: () => current },
+            connectionRef: { current: {} },
+            workspaceCapabilitiesRef: { current: undefined },
+          },
           vi.fn(),
           useOpenRemoteSession(open, closedPanel),
         );

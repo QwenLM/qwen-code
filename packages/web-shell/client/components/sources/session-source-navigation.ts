@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { SessionSource } from '@qwen-code/sdk/daemon';
+import type { DaemonCapabilities, SessionSource } from '@qwen-code/sdk/daemon';
 import type { useOpenRemoteSession } from '../../hooks/use-open-remote-session';
 
 export type SessionLocator = Extract<
@@ -18,7 +18,17 @@ export const SessionSourceNavigation = createContext<
 
 export function sessionSourceNavigation(
   parentSessionId: string | undefined,
-  owner: { isCurrent(): boolean },
+  {
+    owner,
+    connectionRef,
+    workspaceCapabilitiesRef,
+  }: {
+    owner: { isCurrent(): boolean };
+    connectionRef: { readonly current: { workspaceCwd?: string } };
+    workspaceCapabilitiesRef: {
+      readonly current: Pick<DaemonCapabilities, 'workspaces'> | undefined;
+    };
+  },
   openLocal: (sessionId: string, workspaceCwd: string) => void,
   openRemote: ReturnType<typeof useOpenRemoteSession> | undefined,
   lockedWorkspaceCwd?: string,
@@ -43,8 +53,17 @@ export function sessionSourceNavigation(
       locator.scope === 'local' &&
       (!lockedWorkspaceCwd || lockedWorkspaceCwd === locator.workspaceCwd)
     ) {
+      const canOpen = () => {
+        const catalog = workspaceCapabilitiesRef.current?.workspaces;
+        return catalog === undefined
+          ? locator.workspaceCwd === connectionRef.current.workspaceCwd
+          : catalog.some(
+              (entry) => entry.cwd === locator.workspaceCwd && entry.trusted,
+            );
+      };
+      if (!canOpen()) return;
       return () => {
-        if (owner.isCurrent())
+        if (owner.isCurrent() && canOpen())
           openLocal(locator.sessionId, locator.workspaceCwd);
       };
     }

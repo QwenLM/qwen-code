@@ -73,6 +73,12 @@ describe('delegated sessions in Sources', () => {
     sessionId: 'child',
     workspaceCwd: '/a & b',
   } as const;
+  const localWorkspace = {
+    id: 'local-workspace',
+    cwd: local.workspaceCwd,
+    primary: false,
+    trusted: true,
+  };
   const remote = {
     type: 'session',
     scope: 'remote',
@@ -88,7 +94,11 @@ describe('delegated sessions in Sources', () => {
     targetKey: 'host-ref',
   } as const;
 
-  function render(locked?: string, resolve?: HostSessionSourceOpener) {
+  function render(
+    locked?: string,
+    resolve?: HostSessionSourceOpener,
+    workspaces = [localWorkspace],
+  ) {
     const state = supportedState();
     state.sources = [local, remote, external].map((locator) => ({
       id: locator.sessionId,
@@ -104,13 +114,18 @@ describe('delegated sessions in Sources', () => {
     const onOpen = vi.fn();
     const openLocal = vi.fn();
     const openRemote = vi.fn();
+    const workspaceCapabilitiesRef = { current: { workspaces } };
     act(() =>
       root!.render(
         <I18nProvider language="en">
           <SessionSourceNavigation.Provider
             value={sessionSourceNavigation(
               'parent',
-              state.owner,
+              {
+                owner: state.owner,
+                connectionRef: { current: { workspaceCwd: '/parent' } },
+                workspaceCapabilitiesRef,
+              },
               openLocal,
               openRemote,
               locked,
@@ -131,6 +146,7 @@ describe('delegated sessions in Sources', () => {
       openLocal,
       openRemote,
       state,
+      workspaceCapabilitiesRef,
     };
   }
 
@@ -168,12 +184,34 @@ describe('delegated sessions in Sources', () => {
   it('leaves remote sessions inactive without a daemon target provider', () => {
     const resolve = sessionSourceNavigation(
       'parent',
-      supportedState().owner,
+      {
+        owner: supportedState().owner,
+        connectionRef: { current: { workspaceCwd: local.workspaceCwd } },
+        workspaceCapabilitiesRef: { current: undefined },
+      },
       vi.fn(),
       undefined,
     );
     expect(resolve(remote)).toBeUndefined();
     expect(resolve(local)).toBeTypeOf('function');
+  });
+
+  it('keeps a local source readable when its workspace is unavailable', () => {
+    const { button, onOpen, state } = render(undefined, undefined, []);
+    expect(button('Open session local')).toBeNull();
+    const details = button('Source details local')!;
+    expect(details.closest('li')?.textContent).toContain('Display only');
+    details.click();
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(state.sources[0]);
+  });
+
+  it('rechecks local workspace availability when clicking a rendered opener', () => {
+    const { button, openLocal, workspaceCapabilitiesRef } = render();
+    workspaceCapabilitiesRef.current = {
+      workspaces: [{ ...localWorkspace, trusted: false }],
+    };
+    button('Open session local')!.click();
+    expect(openLocal).not.toHaveBeenCalled();
   });
 
   it('honors workspace locks and delegates external access to the host while the parent is current', () => {
