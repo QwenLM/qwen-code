@@ -14,6 +14,10 @@ import {
 } from '../../test/sidebarHarness';
 import type { ActivityEntry } from './activity-model';
 
+const capturedPalette = vi.hoisted(() => ({
+  onOpenSettings: undefined as (() => void) | undefined,
+}));
+
 const { connection, workspace, workspaceActions, active, activity } =
   vi.hoisted(() => {
     const active = {
@@ -173,41 +177,46 @@ vi.mock('./SessionSearchDialog', () => ({
       onOpenWorkspacesOverview?: () => void;
       onOpenDaemonStatus?: () => void;
       onOpenSettings?: () => void;
+      onOpenSkills?: () => void;
     };
-  }) => (
-    <button
-      data-testid="session-search-result"
-      data-has-workflows={String(
-        Boolean(props.commandPalette?.onOpenWorkflows),
-      )}
-      data-selected-workspace={
-        props.commandPalette?.selectedWorkspaceCwd ?? 'none'
-      }
-      data-palette-actions={Object.entries({
-        plugins: props.commandPalette?.onOpenPlugins,
-        scheduledTasks: props.commandPalette?.onOpenScheduledTasks,
-        eventInbox: props.commandPalette?.onOpenEventInbox,
-        prWatches: props.commandPalette?.onOpenPrWatches,
-        goals: props.commandPalette?.onOpenGoals,
-        artifacts: props.commandPalette?.onOpenArtifacts,
-        sessions: props.commandPalette?.onOpenSessions,
-        workspacesOverview: props.commandPalette?.onOpenWorkspacesOverview,
-        daemonStatus: props.commandPalette?.onOpenDaemonStatus,
-        settings: props.commandPalette?.onOpenSettings,
-      })
-        .filter(([, value]) => Boolean(value))
-        .map(([key]) => key)
-        .join(',')}
-      onClick={() =>
-        props.onSelect({
-          session: { sessionId: 'search-hit' },
-          workspaceCwd: '/tmp/project',
+  }) => {
+    capturedPalette.onOpenSettings = props.commandPalette?.onOpenSettings;
+    return (
+      <button
+        data-testid="session-search-result"
+        data-has-workflows={String(
+          Boolean(props.commandPalette?.onOpenWorkflows),
+        )}
+        data-selected-workspace={
+          props.commandPalette?.selectedWorkspaceCwd ?? 'none'
+        }
+        data-palette-actions={Object.entries({
+          skills: props.commandPalette?.onOpenSkills,
+          plugins: props.commandPalette?.onOpenPlugins,
+          scheduledTasks: props.commandPalette?.onOpenScheduledTasks,
+          eventInbox: props.commandPalette?.onOpenEventInbox,
+          prWatches: props.commandPalette?.onOpenPrWatches,
+          goals: props.commandPalette?.onOpenGoals,
+          artifacts: props.commandPalette?.onOpenArtifacts,
+          sessions: props.commandPalette?.onOpenSessions,
+          workspacesOverview: props.commandPalette?.onOpenWorkspacesOverview,
+          daemonStatus: props.commandPalette?.onOpenDaemonStatus,
+          settings: props.commandPalette?.onOpenSettings,
         })
-      }
-    >
-      Search result
-    </button>
-  ),
+          .filter(([, value]) => Boolean(value))
+          .map(([key]) => key)
+          .join(',')}
+        onClick={() =>
+          props.onSelect({
+            session: { sessionId: 'search-hit' },
+            workspaceCwd: '/tmp/project',
+          })
+        }
+      >
+        Search result
+      </button>
+    );
+  },
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -776,6 +785,7 @@ describe('WebShellSidebar session grouping', () => {
       onOpenSettingTarget: vi.fn(),
       onRunCommand: vi.fn(),
       onNewSession: vi.fn(() => true),
+      onOpenSkills: vi.fn(),
       shortcutDisabled: false,
     };
     renderSidebar({
@@ -802,6 +812,54 @@ describe('WebShellSidebar session grouping', () => {
         .querySelector('[data-testid="session-search-result"]')
         ?.getAttribute('data-palette-actions'),
     ).toBe('');
+  });
+
+  it('routes the palette settings action through the host footer settings override', async () => {
+    connection.sessionId = undefined;
+    connection.sessionContext = undefined;
+    connection.workspaceCwd = '/tmp/project';
+    const appPalette = {
+      workspaceSettings: [],
+      settingsAvailable: true,
+      projectFeaturesAvailable: true,
+      workspaceSettingsWritable: true,
+      hasLiveSetup: false,
+      hasModelManagement: false,
+      commands: [],
+      onOpenSettingTarget: vi.fn(),
+      onRunCommand: vi.fn(),
+      onNewSession: vi.fn(() => true),
+      shortcutDisabled: false,
+    };
+    const onCustomSettings = vi.fn();
+    const onOpenSettings = vi.fn();
+    renderSidebar({
+      commandPalette: appPalette,
+      primaryNav: { items: ['newTask'] },
+      footer: { items: ['settings'], onOpenSettings: onCustomSettings },
+      onOpenSettings,
+    });
+    const search = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search sessions"]',
+    )!;
+    await act(async () => search.click());
+    expect(capturedPalette.onOpenSettings).toBe(onCustomSettings);
+    capturedPalette.onOpenSettings?.();
+    expect(onCustomSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+
+    renderSidebar({
+      commandPalette: appPalette,
+      primaryNav: { items: ['newTask'] },
+      footer: { items: ['settings'] },
+      onOpenSettings,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(capturedPalette.onOpenSettings).toBe(onOpenSettings);
+    capturedPalette.onOpenSettings?.();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
   it('switches modes, persists the choice, and restores workspace sections', async () => {

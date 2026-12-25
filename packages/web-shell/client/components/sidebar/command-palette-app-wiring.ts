@@ -232,6 +232,9 @@ export function mergeSidebarCommandPalette(
     true;
   const navHas = (key: string) => nav?.primaryNavItems.has(key) ?? true;
   const footerHas = (key: string) => nav?.footerItems.has(key) ?? true;
+  const openPlugins =
+    appPalette.onOpenPlugins ??
+    (project && navHas('plugins') ? sidebar.onOpenPlugins : undefined);
   return {
     ...appPalette,
     onNewSession: appPalette.onNewSession ?? sidebar.onNewSession,
@@ -249,9 +252,11 @@ export function mergeSidebarCommandPalette(
       !footerHas('settings')
         ? undefined
         : sidebar.onOpenSettings),
-    onOpenPlugins:
-      appPalette.onOpenPlugins ??
-      (project && navHas('plugins') ? sidebar.onOpenPlugins : undefined),
+    onOpenPlugins: openPlugins,
+    onOpenSkills:
+      appPalette.onOpenSkills && openPlugins
+        ? appPalette.onOpenSkills
+        : undefined,
     onOpenScheduledTasks:
       appPalette.onOpenScheduledTasks ??
       (project && navHas('scheduledTasks')

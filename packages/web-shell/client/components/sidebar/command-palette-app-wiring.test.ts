@@ -300,6 +300,36 @@ describe('mergeSidebarCommandPalette', () => {
     expect(noSettingsFooter.onOpenSettings).toBeUndefined();
   });
 
+  it('gates the app skills action with the resolved plugins action', () => {
+    const onOpenSkills = vi.fn();
+    const allowed = mergeSidebarCommandPalette(
+      makeAppPalette({ onOpenSkills }),
+      makeBridge({
+        paletteNav: navInfo(true, new Set(['plugins']), new Set(['settings'])),
+      }),
+    )!;
+    expect(allowed.onOpenSkills).toBe(onOpenSkills);
+
+    const hidden = mergeSidebarCommandPalette(
+      makeAppPalette({ onOpenSkills }),
+      makeBridge({
+        paletteNav: navInfo(true, new Set(['newTask']), new Set(['settings'])),
+      }),
+    )!;
+    expect(hidden.onOpenPlugins).toBeUndefined();
+    expect(hidden.onOpenSkills).toBeUndefined();
+
+    const appPlugins = vi.fn();
+    const appOverride = mergeSidebarCommandPalette(
+      makeAppPalette({ onOpenSkills, onOpenPlugins: appPlugins }),
+      makeBridge({
+        paletteNav: navInfo(true, new Set(['newTask']), new Set(['settings'])),
+      }),
+    )!;
+    expect(appOverride.onOpenPlugins).toBe(appPlugins);
+    expect(appOverride.onOpenSkills).toBe(onOpenSkills);
+  });
+
   it('gates project-scoped sidebar callbacks behind project features and session overview state', () => {
     const sidebar = makeBridge();
     const projectOff = mergeSidebarCommandPalette(

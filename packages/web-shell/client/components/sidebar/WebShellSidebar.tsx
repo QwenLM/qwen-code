@@ -8964,6 +8964,9 @@ export function WebShellSidebar({
     !sectionView && sessionContent === undefined && (!collapsed || mobileOpen);
   const sessionActionButtonClassName =
     'size-8 shrink-0 cursor-pointer rounded-lg p-[7px] hover:bg-accent';
+  const footerOptions =
+    footer && typeof footer === 'object' ? footer : undefined;
+  const customSettingsHandler = footerOptions?.onOpenSettings;
   const searchEnabled = !liveView && !hideProjectHeader;
   const resolvedCommandPalette = useSidebarPalette(
     commandPalette,
@@ -8977,7 +8980,7 @@ export function WebShellSidebar({
       overloadPaused,
       onSelectWorkspace,
       selectedWorkspaceCwd: workflowWorkspaceCwd,
-      onOpenSettings,
+      onOpenSettings: customSettingsHandler ?? onOpenSettings,
       onOpenPlugins,
       onOpenScheduledTasks,
       onOpenEventInbox,
@@ -9246,9 +9249,6 @@ export function WebShellSidebar({
       onCollapsedChange={onCollapsedChange}
     />
   );
-  const footerOptions =
-    footer && typeof footer === 'object' ? footer : undefined;
-  const customSettingsHandler = footerOptions?.onOpenSettings;
   const settingsEntryEnabled =
     footer !== false &&
     footerItems.has('settings') &&
