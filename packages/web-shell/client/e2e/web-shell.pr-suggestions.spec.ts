@@ -21,7 +21,7 @@ for (const { width, lifecycle, keyboard, details } of [
     : details
       ? 'PR header details send the edited prompt and preserve the draft'
       : `PR suggestion bar fills the composer without sending at ${width}px`;
-  test(`${title}`, async ({ page }, testInfo) => {
+  test(title, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     if (lifecycle) await page.clock.install();
     const sessionId = 'pr-suggestions';
