@@ -187,7 +187,7 @@ export function policyScopeCovers(
 }
 
 export function candidatePolicyActionsAreEffective(
-  kind: 'create_policy' | 'update_policy',
+  kind: 'create_policy' | 'update_policy' | 'tighten_policy',
   settings: InboxAgentSettings,
   workspaceId: string,
   candidate: InboxAgentPolicy,
@@ -198,7 +198,7 @@ export function candidatePolicyActionsAreEffective(
   },
 ): boolean {
   if (
-    kind === 'update_policy' &&
+    kind !== 'create_policy' &&
     (!targetPolicy ||
       !settings.policies.some((policy) => policy.id === targetPolicy.id))
   ) {
@@ -235,6 +235,20 @@ export function candidatePolicyActionsAreEffective(
   );
   return relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
+    if (kind === 'tighten_policy') {
+      const before = scopeAccess(
+        settings,
+        settings.policies,
+        workspaceId,
+        scope,
+      );
+      const usable = (item: EffectiveAccess) =>
+        item.actions.size > 0 &&
+        [...item.actions].some(
+          (action) => action !== 'dispatch_playbook' || item.playbooks.size > 0,
+        );
+      return !usable(before) || usable(access);
+    }
     const requiredModeRank = access.uncovered
       ? Math.min(modeRank(candidate.mode), modeRank('assist'))
       : modeRank(candidate.mode);

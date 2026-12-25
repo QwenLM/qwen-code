@@ -366,18 +366,20 @@ export function InboxLearningPanel({
                 proposalStatus,
                 experienceStatus,
               );
-              const stillPending =
-                editingProposalId !== null &&
-                latest?.some(
-                  (proposal) =>
-                    proposal.id === editingProposalId &&
-                    proposal.status === 'pending' &&
-                    proposal.draftPolicy !== undefined,
-                );
-              if (!stillPending) {
+              const editingItem =
+                editingProposalId === null
+                  ? undefined
+                  : latest?.find(
+                      (proposal) => proposal.id === editingProposalId,
+                    );
+              const editingStale =
+                editingItem !== undefined &&
+                (editingItem.status !== 'pending' ||
+                  editingItem.draftPolicy === undefined);
+              if (editingStale) {
                 setEditingProposalId(null);
                 setEditedPolicy(null);
-              } else if (preserveEditOnConflict) {
+              } else if (editingItem && preserveEditOnConflict) {
                 setReplays({});
               }
             }

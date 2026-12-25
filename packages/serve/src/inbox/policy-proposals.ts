@@ -38,8 +38,6 @@ import {
 import {
   ExperienceStoreError,
   MAX_EXPERIENCE_EVIDENCE_IDS,
-  MAX_EXPERIENCE_GUIDANCE_BYTES,
-  MAX_EXPERIENCE_TITLE_BYTES,
   type InboxExperienceEntry,
   type InboxExperienceStore,
 } from './experience-store.js';
@@ -56,6 +54,7 @@ import {
   MIN_CORRECTION_SUPPORT,
   MIN_INBOX_PROPOSAL_SNOOZE_DAYS,
   assertDraftPolicyNoEscalation,
+  buildExperienceCandidate,
   cmp,
   experienceContentMatches,
   experienceEvidenceIds,
@@ -71,15 +70,18 @@ import {
   modeRank,
   opaqueId,
   policyId,
+  policyNarrowed,
+  positiveCutoffForChoice,
   proposalFingerprint,
   round4,
   sameSet,
   sanitizeProposalText,
-  truncateUtf8Bytes,
   uniqSorted,
+  type CandidateDraft,
   type EpisodeGroup,
   type InboxExperienceDraft,
   type InboxProposalKind,
+  type NarrowedPolicyHistoryEntry,
 } from './policy-proposal-rules.js';
 export {
   DEFAULT_INBOX_PROPOSAL_SNOOZE_DAYS,
@@ -394,84 +396,13 @@ function derivePolicyId(
   return `learned-${randomUUID().slice(0, 12)}`;
 }
 
-interface CandidateDraft {
-  kind: InboxProposalKind;
-  workspaceId: string;
-  targetPolicyId?: string;
-  draftPolicy?: InboxAgentPolicy;
-  draftExperience?: InboxExperienceDraft;
-  deterministicRationale: string;
-  evidenceEpisodeIds: string[];
-  supportCount: number;
-  agreementRate: number;
-  contradictionCount: number;
-  positiveGroup?: Pick<EpisodeGroup, 'eventKind' | 'prSignals'>;
-}
-
-function buildExperienceCandidate(
-  g: EpisodeGroup,
-  corrections: readonly InboxEpisode[],
-  contradictionCount: number,
-  rationale: string,
-  targetPolicy?: InboxAgentPolicy,
-): CandidateDraft {
-  const sig =
-    g.eventKind === 'pr_attention' && g.prSignals.length > 0
-      ? ` (${g.prSignals.join(', ')})`
-      : '';
-  const pol = targetPolicy
-    ? ` on policy ${targetPolicy.name} [${targetPolicy.id}]`
-    : '';
-  const breakdown = [
-    ...new Set(
-      corrections.map((ep) => {
-        const target = ep.proposedAction
-          ? `:${ep.proposedAction}${ep.proposedPlaybook ? `/${ep.proposedPlaybook}` : ''}`
-          : '';
-        return `${ep.humanAction}${target}`;
-      }),
-    ),
-  ]
-    .sort(cmp)
-    .join(', ');
-  const evidenceEpisodeIds = corrections
-    .map((ep) => ep.id)
-    .slice(0, MAX_EXPERIENCE_EVIDENCE_IDS);
-  const supportCount = corrections.length;
-  return {
-    kind: 'experience_candidate',
-    workspaceId: g.workspaceId,
-    draftExperience: {
-      workspaceId: g.workspaceId,
-      eventKinds: [g.eventKind],
-      ...(g.eventKind === 'pr_attention' && g.prSignals.length > 0
-        ? { prSignals: [...g.prSignals] }
-        : {}),
-      title: truncateUtf8Bytes(
-        `Avoid repeated corrections for ${g.eventKind}${sig}`,
-        MAX_EXPERIENCE_TITLE_BYTES,
-      ),
-      guidance: truncateUtf8Bytes(
-        `Operator repeatedly corrected ${g.eventKind}${sig} (${g.sessionOwnership} session)${pol}: ${breakdown}. Escalate or defer instead of repeating rejected actions.`,
-        MAX_EXPERIENCE_GUIDANCE_BYTES,
-      ),
-      evidenceEpisodeIds,
-      status: 'active',
-    },
-    deterministicRationale: sanitizeProposalText(rationale),
-    evidenceEpisodeIds,
-    supportCount,
-    agreementRate: round4(supportCount / (supportCount + contradictionCount)),
-    contradictionCount,
-  };
-}
-
 function buildTightenCandidate(
   g: EpisodeGroup,
   policy: InboxAgentPolicy,
   corrections: readonly InboxEpisode[],
   contradictionCount: number,
   settings: InboxAgentSettings,
+  plannedSettings: InboxAgentSettings,
   isWorkspaceVisible: (workspaceId: string) => boolean,
 ): CandidateDraft {
   const supportCount = corrections.length;
@@ -504,24 +435,24 @@ function buildTightenCandidate(
   }
   const playbooks = uniqSorted(policy.allowedPlaybooks);
   const actions = uniqSorted(policy.allowedActions);
-  const clampedMode = minMode(
-    policy.mode === 'automatic' &&
-      !hasAutoGrant(settings, g.workspaceId, {
-        ...policy,
-        allowedActions: actions,
-        allowedPlaybooks: playbooks,
-      })
-      ? 'assist'
-      : policy.mode,
-    settings.mode,
-  );
-  const baseDraft = (): InboxAgentPolicy => ({
+  const rawBase = (): InboxAgentPolicy => ({
     ...structuredClone(policy),
     workspaceIds: [g.workspaceId],
-    mode: clampedMode,
     allowedActions: actions,
     allowedPlaybooks: playbooks,
   });
+  const withClampedMode = (draft: InboxAgentPolicy): InboxAgentPolicy => ({
+    ...draft,
+    mode: minMode(
+      draft.mode === 'automatic' &&
+        !hasAutoGrant(settings, g.workspaceId, draft)
+        ? 'assist'
+        : draft.mode,
+      settings.mode,
+    ),
+  });
+  const baseDraft = () => withClampedMode(rawBase());
+  const clampedMode = baseDraft().mode;
   const tryTighten = (
     draftPolicy: InboxAgentPolicy,
     rationale: string,
@@ -535,6 +466,16 @@ function buildTightenCandidate(
         isWorkspaceVisible,
         targetPolicy: policy,
       });
+      if (
+        !candidatePolicyActionsAreEffective(
+          'tighten_policy',
+          plannedSettings,
+          g.workspaceId,
+          draftPolicy,
+          policy,
+        )
+      )
+        return undefined;
       return tighten(draftPolicy, rationale);
     } catch {
       return undefined;
@@ -551,7 +492,7 @@ function buildTightenCandidate(
     );
     if (remaining.length > 0 && remaining.length < policy.prSignals!.length) {
       const candidate = tryTighten(
-        { ...baseDraft(), prSignals: remaining },
+        withClampedMode({ ...rawBase(), prSignals: remaining }),
         `Tighten policy ${policy.name}: remove PR signal(s) ${g.prSignals.join(', ')} after ${supportCount} operator corrections.`,
       );
       if (candidate) return candidate;
@@ -589,11 +530,11 @@ function buildTightenCandidate(
     (keptActs.length < actions.length || keptPbs.length < playbooks.length)
   ) {
     const candidate = tryTighten(
-      {
-        ...baseDraft(),
+      withClampedMode({
+        ...rawBase(),
         allowedActions: keptActs,
         allowedPlaybooks: keptActs.includes('dispatch_playbook') ? keptPbs : [],
-      },
+      }),
       `Tighten policy ${policy.name}: remove rejected action(s) after ${supportCount} operator corrections on ${g.eventKind}.`,
     );
     if (candidate) return candidate;
@@ -665,52 +606,6 @@ function findUpdatablePolicies(
     .sort((a, b) => cmp(a.id, b.id));
 }
 
-interface NarrowedPolicyHistoryEntry {
-  workspaceId: string;
-  updatedAt: number;
-  previousPolicy: InboxAgentPolicy;
-}
-function policyNarrowed(
-  prev: InboxAgentPolicy,
-  next: InboxAgentPolicy,
-): boolean {
-  const signalsNarrowed =
-    next.prSignals !== undefined &&
-    (prev.prSignals === undefined ||
-      prev.prSignals.some((s) => !next.prSignals!.includes(s)));
-  return (
-    prev.eventKinds.some((k) => !next.eventKinds.includes(k)) ||
-    prev.allowedActions.some((a) => !next.allowedActions.includes(a)) ||
-    prev.allowedPlaybooks.some((pb) => !next.allowedPlaybooks.includes(pb)) ||
-    signalsNarrowed ||
-    modeRank(next.mode) < modeRank(prev.mode) ||
-    (prev.enabled && !next.enabled)
-  );
-}
-function positiveCutoffForGroup(
-  g: EpisodeGroup,
-  history: readonly NarrowedPolicyHistoryEntry[],
-): number | undefined {
-  let cutoff: number | undefined;
-  for (const entry of history) {
-    const prev = entry.previousPolicy;
-    if (
-      entry.workspaceId !== g.workspaceId ||
-      !prev.enabled ||
-      !prev.eventKinds.includes(g.eventKind)
-    )
-      continue;
-    if (
-      g.eventKind === 'pr_attention' &&
-      g.prSignals.length > 0 &&
-      prev.prSignals &&
-      !g.prSignals.some((s) => prev.prSignals!.includes(s))
-    )
-      continue;
-    cutoff = Math.max(cutoff ?? 0, entry.updatedAt);
-  }
-  return cutoff;
-}
 function buildPositiveCandidate(
   g: EpisodeGroup,
   settings: InboxAgentSettings,
@@ -721,58 +616,95 @@ function buildPositiveCandidate(
 ): CandidateDraft | undefined {
   if (g.eventKind === 'pr_attention' && g.prSignals.length === 0)
     return undefined;
-  const cutoff = positiveCutoffForGroup(g, narrowedHistory);
-  const eligibleEpisodes =
-    cutoff === undefined
-      ? g.episodes
-      : g.episodes.filter((ep) => ep.recordedAt > cutoff);
-  const votes = new Map<
-    string,
-    {
-      action: InboxAgentAction;
-      playbook?: InboxAgentPlaybook;
-      episodes: InboxEpisode[];
+  const collectVotes = (episodes: readonly InboxEpisode[]) => {
+    const votes = new Map<
+      string,
+      {
+        action: InboxAgentAction;
+        playbook?: InboxAgentPlaybook;
+        episodes: InboxEpisode[];
+      }
+    >();
+    for (const ep of episodes) {
+      const ext = extractPositiveAction(ep, settings);
+      if (!ext) continue;
+      const key = `${ext.action}:${ext.playbook ?? ''}`;
+      const b = votes.get(key) ?? { ...ext, episodes: [] };
+      b.episodes.push(ep);
+      votes.set(key, b);
     }
-  >();
-  for (const ep of eligibleEpisodes) {
-    const ext = extractPositiveAction(ep, settings);
-    if (!ext) continue;
-    const key = `${ext.action}:${ext.playbook ?? ''}`;
-    const b = votes.get(key) ?? { ...ext, episodes: [] };
-    b.episodes.push(ep);
-    votes.set(key, b);
+    const dom = [...votes.values()].sort(
+      (a, b) =>
+        b.episodes.length - a.episodes.length ||
+        cmp(a.action, b.action) ||
+        cmp(a.playbook ?? '', b.playbook ?? ''),
+    )[0];
+    if (!dom) return undefined;
+    const supportCount = dom.episodes.length;
+    const total = episodes.length;
+    if (
+      supportCount < learning.minPatternSupport ||
+      supportCount / total < learning.minAgreementRate
+    )
+      return undefined;
+    const actions: InboxAgentAction[] = [dom.action];
+    const playbooks: InboxAgentPlaybook[] =
+      dom.action === 'dispatch_playbook' && dom.playbook ? [dom.playbook] : [];
+    const desiredMode: InboxAgentMode =
+      dom.episodes.every((ep) => ep.proposedMode === 'automatic') &&
+      settings.mode === 'automatic' &&
+      hasAutoGrant(settings, g.workspaceId, {
+        eventKinds: [g.eventKind],
+        prSignals: g.prSignals.length ? g.prSignals : undefined,
+        allowedActions: actions,
+        allowedPlaybooks: playbooks,
+      })
+        ? 'automatic'
+        : minMode('assist', settings.mode);
+    return {
+      dom,
+      actions,
+      playbooks,
+      desiredMode,
+      supportCount,
+      total,
+      contradictionCount: total - supportCount,
+      agreementRate: round4(supportCount / total),
+    };
+  };
+  let eligibleEpisodes = g.episodes;
+  let choice = collectVotes(eligibleEpisodes);
+  if (!choice) return undefined;
+  let cutoff: number | undefined;
+  for (let i = 0; i < 4; i++) {
+    const nextCutoff = positiveCutoffForChoice(
+      g,
+      choice.dom.action,
+      choice.dom.playbook,
+      choice.desiredMode,
+      narrowedHistory,
+    );
+    if (
+      nextCutoff === undefined ||
+      (cutoff !== undefined && nextCutoff <= cutoff)
+    )
+      break;
+    cutoff = nextCutoff;
+    eligibleEpisodes = g.episodes.filter((ep) => ep.recordedAt > cutoff!);
+    const next = collectVotes(eligibleEpisodes);
+    if (!next) return undefined;
+    choice = next;
   }
-  const dom = [...votes.values()].sort(
-    (a, b) =>
-      b.episodes.length - a.episodes.length ||
-      cmp(a.action, b.action) ||
-      cmp(a.playbook ?? '', b.playbook ?? ''),
-  )[0];
-  if (!dom) return undefined;
-  const supportCount = dom.episodes.length;
-  const total = eligibleEpisodes.length;
-  const contradictionCount = total - supportCount;
-  if (
-    supportCount < learning.minPatternSupport ||
-    supportCount / total < learning.minAgreementRate
-  ) {
-    return undefined;
-  }
-  const agreementRate = round4(supportCount / total);
-  const actions: InboxAgentAction[] = [dom.action];
-  const playbooks: InboxAgentPlaybook[] =
-    dom.action === 'dispatch_playbook' && dom.playbook ? [dom.playbook] : [];
-  const desiredMode: InboxAgentMode =
-    dom.episodes.every((ep) => ep.proposedMode === 'automatic') &&
-    settings.mode === 'automatic' &&
-    hasAutoGrant(settings, g.workspaceId, {
-      eventKinds: [g.eventKind],
-      prSignals: g.prSignals.length ? g.prSignals : undefined,
-      allowedActions: actions,
-      allowedPlaybooks: playbooks,
-    })
-      ? 'automatic'
-      : minMode('assist', settings.mode);
+  const {
+    dom,
+    actions,
+    playbooks,
+    desiredMode,
+    supportCount,
+    total,
+    agreementRate,
+    contradictionCount,
+  } = choice;
   if (
     policyScopeCovers(
       settings,
@@ -977,6 +909,11 @@ function collectWorkspaceCandidates(
     ...settings,
     policies: structuredClone([...plannedPolicies]),
   };
+  const planPolicyUpdate = (draftPolicy: InboxAgentPolicy) => {
+    plannedSettings.policies = plannedSettings.policies.map((policy) =>
+      policy.id === draftPolicy.id ? structuredClone(draftPolicy) : policy,
+    );
+  };
   for (const g of groupEpisodes(episodes)) {
     const corrections = g.episodes
       .filter((ep) => CORRECTION_ACTIONS.has(ep.humanAction))
@@ -1008,16 +945,23 @@ function collectWorkspaceCandidates(
             (ep.humanAction === 'accept' ||
               ep.humanAction === 'manual_archive'),
         ).length;
-        push(
-          buildTightenCandidate(
-            g,
-            pol,
-            polCorr,
-            pos,
-            settings,
-            isWorkspaceVisible,
-          ),
+        const tightenDraft = buildTightenCandidate(
+          g,
+          pol,
+          polCorr,
+          pos,
+          settings,
+          plannedSettings,
+          isWorkspaceVisible,
         );
+        push(tightenDraft);
+        if (
+          tightenDraft.kind === 'tighten_policy' &&
+          tightenDraft.draftPolicy &&
+          !dismissedFps.has(proposalFingerprint(tightenDraft))
+        ) {
+          planPolicyUpdate(tightenDraft.draftPolicy);
+        }
         emitted = true;
       }
       if (!emitted) {
@@ -1062,11 +1006,7 @@ function collectWorkspaceCandidates(
         if (posDraft.kind === 'create_policy') {
           plannedSettings.policies.push(structuredClone(posDraft.draftPolicy));
         } else if (posDraft.kind === 'update_policy') {
-          plannedSettings.policies = plannedSettings.policies.map((policy) =>
-            policy.id === posDraft.draftPolicy!.id
-              ? structuredClone(posDraft.draftPolicy!)
-              : policy,
-          );
+          planPolicyUpdate(posDraft.draftPolicy);
         }
       }
     }
@@ -1373,6 +1313,48 @@ export function createInboxPolicyProposalService(
         req.workspaceIds ?? [...authorizedSet],
       );
       reconcileWithView(view);
+      const nowMs = getNow();
+      const planningEpisodes = new Map<string, readonly InboxEpisode[]>();
+      const episodesFor = (ws: string): readonly InboxEpisode[] => {
+        let list = planningEpisodes.get(ws);
+        if (!list) {
+          list = loadEpisodes(ws);
+          planningEpisodes.set(ws, list);
+        }
+        return list;
+      };
+      const cleaned = new Map(rows);
+      let staleSuperseded = false;
+      for (const proposal of rows.values()) {
+        if (
+          proposal.kind !== 'experience_candidate' ||
+          (proposal.status !== 'pending' && proposal.status !== 'snoozed') ||
+          !scopedWorkspaces.includes(proposal.workspaceId)
+        )
+          continue;
+        const ids = proposal.draftExperience
+          ? experienceEvidenceIds(
+              proposal.draftExperience,
+              proposal.evidenceEpisodeIds,
+            )
+          : proposal.evidenceEpisodeIds;
+        const live = new Set(
+          episodesFor(proposal.workspaceId).map((episode) => episode.id),
+        );
+        if (ids.length === 0 || ids.some((id) => !live.has(id))) {
+          const { snoozeUntil: _s, ...rest } = proposal;
+          cleaned.set(proposal.id, {
+            ...rest,
+            status: 'superseded',
+            updatedAt: Math.max(proposal.updatedAt, nowMs),
+          });
+          staleSuperseded = true;
+        }
+      }
+      if (staleSuperseded) {
+        persist(cleaned);
+        rows = cleaned;
+      }
       const consumedByPolicy = new Map<string, Set<string>>();
       const narrowedHistory: NarrowedPolicyHistoryEntry[] = [];
       for (const proposal of rows.values()) {
@@ -1401,15 +1383,31 @@ export function createInboxPolicyProposalService(
               workspaceId: proposal.workspaceId,
               updatedAt: proposal.updatedAt,
               previousPolicy: proposal.previousPolicy,
+              nextPolicy: proposal.draftPolicy,
             });
           }
         }
       }
-      const dismissedFps = new Set(
-        [...rows.values()]
-          .filter((p) => p.status === 'dismissed')
-          .map(proposalFingerprint),
-      );
+      const dismissedFps = new Set<string>();
+      for (const proposal of rows.values()) {
+        if (proposal.status !== 'dismissed') continue;
+        if (
+          proposal.kind === 'experience_candidate' &&
+          scopedWorkspaces.includes(proposal.workspaceId)
+        ) {
+          const ids = proposal.draftExperience
+            ? experienceEvidenceIds(
+                proposal.draftExperience,
+                proposal.evidenceEpisodeIds,
+              )
+            : proposal.evidenceEpisodeIds;
+          const live = new Set(
+            episodesFor(proposal.workspaceId).map((episode) => episode.id),
+          );
+          if (ids.length === 0 || ids.some((id) => !live.has(id))) continue;
+        }
+        dismissedFps.add(proposalFingerprint(proposal));
+      }
       const existingIds = new Set(view.settings.policies.map((p) => p.id));
       const plannedPolicies = structuredClone(view.settings.policies);
       for (const proposal of [...rows.values()].sort((a, b) =>
@@ -1437,13 +1435,12 @@ export function createInboxPolicyProposalService(
           }
         }
       }
-      const nowMs = getNow();
       const candidates = scopedWorkspaces.flatMap((ws) =>
         collectWorkspaceCandidates(
           ws,
           view.settings,
           learning,
-          loadEpisodes(ws),
+          episodesFor(ws),
           existingIds,
           nowMs,
           deps.isWorkspaceVisible,
@@ -1472,7 +1469,8 @@ export function createInboxPolicyProposalService(
             (p) =>
               p.status === 'pending' ||
               p.status === 'snoozed' ||
-              p.status === 'dismissed',
+              (p.status === 'dismissed' &&
+                dismissedFps.has(proposalFingerprint(p))),
           )
           .map(proposalFingerprint),
       );
@@ -1727,6 +1725,17 @@ export function createInboxPolicyProposalService(
           };
         }
         const contentEntry = matchingEntries[0];
+        if (
+          contentEntry &&
+          contentEntry.evidenceEpisodeIds.some(
+            (id) => liveEpisodeIds.has(id) && !evidenceIds.includes(id),
+          )
+        ) {
+          throw new InboxProposalError(
+            409,
+            'Experience entry has newer evidence; refresh and confirm again',
+          );
+        }
         let createdId: string | undefined;
         let previousEntry: InboxExperienceEntry | undefined;
         try {
@@ -1735,7 +1744,9 @@ export function createInboxPolicyProposalService(
             ...(contentEntry ? { id: contentEntry.id } : {}),
             workspaceId: existing.workspaceId,
             evidenceEpisodeIds: evidenceIds,
-            status: de.status ?? 'active',
+            status: contentEntry
+              ? contentEntry.status
+              : (de.status ?? 'active'),
           });
           if (contentEntry) previousEntry = contentEntry;
           else createdId = saved.id;
