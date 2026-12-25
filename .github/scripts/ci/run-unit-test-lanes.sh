@@ -455,7 +455,7 @@ run_extra_tests() {
       return 1
     fi
     seen=0
-    for existing in "${ws_order[@]}"; do
+    for existing in "${ws_order[@]+"${ws_order[@]}"}"; do
       if [ "$existing" = "$ws" ]; then
         seen=1
         break
@@ -467,7 +467,7 @@ run_extra_tests() {
   done
   local status=0 attempt
   local -a files=()
-  for ws in "${ws_order[@]}"; do
+  for ws in "${ws_order[@]+"${ws_order[@]}"}"; do
     files=()
     for entry in "${entries[@]}"; do
       [ -n "$entry" ] || continue
