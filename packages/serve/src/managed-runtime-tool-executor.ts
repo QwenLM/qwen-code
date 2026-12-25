@@ -1457,11 +1457,6 @@ export class ManagedToolExecutor {
         if (existing.pending) return existing.pending;
         const status = this.mcp.toolStatus(reference.sessionId, existing.input);
         if (status.state === 'settled') return mcpPayload(status);
-        if (status.state !== 'running') {
-          throw new ManagedMcpToolUnknownError(
-            'Managed MCP execution outcome is unknown.',
-          );
-        }
         return this.runMcpToolCall(existing);
       }
       this.assertAdmissionOpen();
@@ -1518,36 +1513,44 @@ export class ManagedToolExecutor {
         },
       };
     this.assertAdmissionOpen();
-    const tools =
-      input['managedExtension'] === undefined
-        ? await this.resolveTools(reference)
-        : await this.resolveTools(reference, { toolName, input });
-    this.assertLegacySession(reference.sessionId);
-    // A concurrent execute of the same call may have journaled it meanwhile.
-    const joined = this.entries.get(reference.callId);
-    if (joined) {
-      if (joined.version !== 2 || joined.measure !== measure) {
-        throw new ManagedToolConflictError(
-          'Managed Runtime protocol conflicts.',
+    const pendingLoad = this.beginPendingLoad(reference, 2);
+    let tool: AnyDeclarativeTool | undefined;
+    let tools: ManagedToolSet | undefined;
+    try {
+      tools =
+        input['managedExtension'] === undefined
+          ? await this.resolveTools(reference)
+          : await this.resolveTools(reference, { toolName, input });
+      this.assertLegacySession(reference.sessionId);
+      // A concurrent execute of the same call may have journaled it meanwhile.
+      const joined = this.entries.get(reference.callId);
+      if (joined) {
+        if (joined.version !== 2 || joined.measure !== measure) {
+          throw new ManagedToolConflictError(
+            'Managed Runtime protocol conflicts.',
+          );
+        }
+        return join(joined, reference, toolName, inputJson);
+      }
+      if (!this.isAdmissionOpen) {
+        throw new ManagedToolUnavailableError(
+          'Managed Runtime worker is closing.',
         );
       }
-      return join(joined, reference, toolName, inputJson);
-    }
-    if (!this.isAdmissionOpen) {
-      throw new ManagedToolUnavailableError(
-        'Managed Runtime worker is closing.',
-      );
-    }
-    if (tools === undefined || tools.isActive?.() === false) {
-      throw new ManagedToolUnavailableError(
-        'Managed context directory is unavailable.',
-      );
-    }
-    let tool: AnyDeclarativeTool | undefined;
-    const pendingLoad = tools.resolveTool
-      ? this.beginPendingLoad(reference, 2)
-      : undefined;
-    try {
+      if (tools === undefined || tools.isActive?.() === false) {
+        throw new ManagedToolUnavailableError(
+          'Managed context directory is unavailable.',
+        );
+      }
+      if (pendingLoad.cancelled) {
+        return this.settleCancelledV2(
+          reference,
+          toolName,
+          input,
+          inputJson,
+          measure,
+        );
+      }
       tool = tools.resolveTool
         ? await tools.resolveTool(toolName)
         : tools.tools.get(toolName);
@@ -1585,7 +1588,7 @@ export class ManagedToolExecutor {
           }
           return join(racedAfterRevalidate, reference, toolName, inputJson);
         }
-        if (pendingLoad?.cancelled) {
+        if (pendingLoad.cancelled) {
           return this.settleCancelledV2(
             reference,
             toolName,
@@ -1602,7 +1605,12 @@ export class ManagedToolExecutor {
         }
       }
     } finally {
-      if (pendingLoad) this.endPendingLoad(reference.callId, pendingLoad);
+      this.endPendingLoad(reference.callId, pendingLoad);
+    }
+    if (!tools) {
+      throw new ManagedToolUnavailableError(
+        'Managed context directory is unavailable.',
+      );
     }
     if (!tool && !this.isConfined) {
       throw new ManagedToolConflictError(
@@ -1748,72 +1756,83 @@ export class ManagedToolExecutor {
         'Tool v3 capture is not available.',
       );
     }
-    const tools =
-      input['managedExtension'] === undefined
-        ? await this.resolveTools(reference)
-        : await this.resolveTools(reference, { toolName, input });
-    this.assertLegacySession(reference.sessionId);
-    const joined = this.entries.get(reference.callId);
-    if (joined) return this.executeV3(request);
-    if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false) {
-      throw new ManagedToolUnavailableError(
-        'Managed context directory is unavailable.',
-      );
-    }
-    // The native Monitor wire shape names its own tool: it needs no Shell
-    // tool instance — the monitor admission owns its validation.
-    if (toolName === 'monitor') {
-      return runWithManagedToolContext(
-        tools.sessionId,
-        reference.promptId,
-        reference.callId,
-        () => this.executeV3Monitor(request, tools, structuredClone(input)),
-        tools.projectDir,
-        tools.sessionModel,
-      );
-    }
-    const normalized = structuredClone(input);
-    delete normalized['managedExtension'];
-    if (
-      input['managedExtension'] !== undefined &&
-      (normalized['is_background'] === true ||
-        normalized['is_monitor'] === true)
-    )
-      throw new ManagedToolConflictError(
-        'Extension Shell requires a foreground invocation.',
-      );
-    // The background and monitor families reject long waits' shell-side
-    // policies such as the foreground sleep guard — they exist exactly so
-    // that a wait is durable rather than blocked. Validate with their own
-    // admission instead of the foreground Shell tool's parameters.
-    if (normalized['is_background'] === true) {
-      return runWithManagedToolContext(
-        tools.sessionId,
-        reference.promptId,
-        reference.callId,
-        () => this.executeV3Background(request, tools, normalized),
-        tools.projectDir,
-        tools.sessionModel,
-      );
-    }
-    if (normalized['is_monitor'] === true) {
-      return runWithManagedToolContext(
-        tools.sessionId,
-        reference.promptId,
-        reference.callId,
-        () => this.executeV3Monitor(request, tools, normalized),
-        tools.projectDir,
-        tools.sessionModel,
-      );
-    }
+    const pendingLoad = this.beginPendingLoad(reference, 3);
+    let tools: ManagedToolSet | undefined;
     let tool: AnyDeclarativeTool | undefined;
     let prepared:
       | Awaited<ReturnType<ManagedShellCapturePublisher['prepare']>>
       | undefined;
-    const pendingLoad = tools.resolveTool
-      ? this.beginPendingLoad(reference, 3)
-      : undefined;
     try {
+      tools =
+        input['managedExtension'] === undefined
+          ? await this.resolveTools(reference)
+          : await this.resolveTools(reference, { toolName, input });
+      this.assertLegacySession(reference.sessionId);
+      const joined = this.entries.get(reference.callId);
+      if (joined) return this.executeV3(request);
+      if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false) {
+        throw new ManagedToolUnavailableError(
+          'Managed context directory is unavailable.',
+        );
+      }
+      if (pendingLoad.cancelled) {
+        await this.releaseCancelledCapture(capture);
+        return this.settleCancelledV3(
+          reference,
+          toolName,
+          input,
+          inputJson,
+          capture,
+          request.measure,
+          this.capturePublisher,
+        );
+      }
+      // The native Monitor wire shape names its own tool: it needs no Shell
+      // tool instance — the monitor admission owns its validation.
+      if (toolName === 'monitor') {
+        return runWithManagedToolContext(
+          tools.sessionId,
+          reference.promptId,
+          reference.callId,
+          () => this.executeV3Monitor(request, tools, structuredClone(input)),
+          tools.projectDir,
+          tools.sessionModel,
+        );
+      }
+      const normalized = structuredClone(input);
+      delete normalized['managedExtension'];
+      if (
+        input['managedExtension'] !== undefined &&
+        (normalized['is_background'] === true ||
+          normalized['is_monitor'] === true)
+      )
+        throw new ManagedToolConflictError(
+          'Extension Shell requires a foreground invocation.',
+        );
+      // The background and monitor families reject long waits' shell-side
+      // policies such as the foreground sleep guard — they exist exactly so
+      // that a wait is durable rather than blocked. Validate with their own
+      // admission instead of the foreground Shell tool's parameters.
+      if (normalized['is_background'] === true) {
+        return runWithManagedToolContext(
+          tools.sessionId,
+          reference.promptId,
+          reference.callId,
+          () => this.executeV3Background(request, tools, normalized),
+          tools.projectDir,
+          tools.sessionModel,
+        );
+      }
+      if (normalized['is_monitor'] === true) {
+        return runWithManagedToolContext(
+          tools.sessionId,
+          reference.promptId,
+          reference.callId,
+          () => this.executeV3Monitor(request, tools, normalized),
+          tools.projectDir,
+          tools.sessionModel,
+        );
+      }
       tool = tools.resolveTool
         ? await tools.resolveTool(toolName)
         : tools.tools.get(toolName);
@@ -1831,7 +1850,7 @@ export class ManagedToolExecutor {
           );
         }
         await this.assertToolSetActive(tools);
-        if (pendingLoad?.cancelled) {
+        if (pendingLoad.cancelled) {
           if (this.entries.has(reference.callId))
             return this.executeV3(request);
           await this.releaseCancelledCapture(capture);
@@ -1905,7 +1924,7 @@ export class ManagedToolExecutor {
         if (this.entries.has(reference.callId)) {
           return this.executeV3(request);
         }
-        if (pendingLoad?.cancelled) {
+        if (pendingLoad.cancelled) {
           if (this.entries.has(reference.callId))
             return this.executeV3(request);
           return this.settleCancelledV3(
@@ -1942,7 +1961,7 @@ export class ManagedToolExecutor {
         if (!committed) discardPrepared();
       }
     } finally {
-      if (pendingLoad) this.endPendingLoad(reference.callId, pendingLoad);
+      this.endPendingLoad(reference.callId, pendingLoad);
     }
   }
 
