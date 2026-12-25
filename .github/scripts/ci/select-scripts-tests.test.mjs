@@ -9,7 +9,11 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DIST_REQUIRED_CI_META_TESTS,
+  isCiMetaOnlyScriptTest,
   isCiMetaScriptTest,
+  selectCiMetaScriptsTests,
+  selectCiMetaScriptsTestsForChangedFiles,
   selectProductScriptsTests,
 } from './select-scripts-tests.mjs';
 
@@ -58,5 +62,53 @@ describe('select-scripts-tests', () => {
     ]) {
       assert.equal(selected.has(kept), true, `expected ${kept} to be retained`);
     }
+  });
+
+  it('excludes dist-requiring tests from ci_meta_only selection', () => {
+    for (const distTest of DIST_REQUIRED_CI_META_TESTS) {
+      assert.equal(isCiMetaOnlyScriptTest(distTest), false, distTest);
+    }
+    const ciMeta = new Set(selectCiMetaScriptsTests(REPO_ROOT));
+    assert.ok(ciMeta.has('scripts/tests/qwen-pr-review-workflow.test.js'));
+    assert.ok(!ciMeta.has('scripts/tests/bench-transcript-index.test.js'));
+    assert.ok(!ciMeta.has('scripts/tests/acp-serve-boundary-guard.test.js'));
+  });
+
+  it('selects matching CI-meta scripts/tests for changed files', () => {
+    // #22427: workflow + meta-test edit selects referencing suites plus workflow guards.
+    const reviewSuites = selectCiMetaScriptsTestsForChangedFiles(REPO_ROOT, [
+      '.github/workflows/qwen-code-pr-review.yml',
+      'scripts/tests/qwen-pr-review-workflow.test.js',
+    ]);
+    assert.ok(
+      reviewSuites.includes('scripts/tests/qwen-pr-review-workflow.test.js'),
+    );
+    assert.ok(reviewSuites.includes('scripts/tests/workflow-size.test.js'));
+    assert.ok(reviewSuites.includes('scripts/tests/action-pins.test.js'));
+    assert.ok(reviewSuites.length < 30);
+
+    // #19109: managed-agent-server/README.md selects the suites that read it.
+    const readmeSuites = selectCiMetaScriptsTestsForChangedFiles(REPO_ROOT, [
+      'packages/managed-agent-server/README.md',
+    ]);
+    assert.ok(readmeSuites.includes('scripts/tests/managed-agent-dev.test.js'));
+    assert.ok(
+      readmeSuites.includes('scripts/tests/managed-agent-server-e2e.test.js'),
+    );
+    assert.ok(readmeSuites.length < 20);
+
+    // Satellite desktop changes always include desktop-isolation.test.js.
+    const desktopSuites = selectCiMetaScriptsTestsForChangedFiles(REPO_ROOT, [
+      'packages/desktop/src-tauri/src/main.rs',
+    ]);
+    assert.ok(
+      desktopSuites.includes('scripts/tests/desktop-isolation.test.js'),
+    );
+
+    // Empty input fails closed to the full non-dist CI-meta suite list.
+    assert.deepEqual(
+      selectCiMetaScriptsTestsForChangedFiles(REPO_ROOT, []),
+      selectCiMetaScriptsTests(REPO_ROOT),
+    );
   });
 });

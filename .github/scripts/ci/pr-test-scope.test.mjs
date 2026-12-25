@@ -18,6 +18,8 @@ describe('classifyPrTestScope', () => {
     const expected = {
       run_ci_meta_tests: true,
       affected_workspaces: [],
+      extra_tests: [],
+      skip_unit_tests: false,
       skip_no_ak_integration: false,
       unit_test_only: false,
     };
@@ -138,9 +140,244 @@ describe('classifyPrTestScope', () => {
       'packages/web-shell/client/sw.js',
       'packages/serve/src/support/commands/autofix-pr/fix.ts',
       'packages/cli/src/commands/review/run.ts',
+      'integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.js',
     ]) {
       const scope = classifyPrTestScope([mod(file)], REPO_ROOT);
       assert.equal(scope.run_ci_meta_tests, true, file);
     }
+  });
+
+  it('breaks web-shell -> core poison via targeted extra_tests (#21848)', () => {
+    const scope = classifyPrTestScope(
+      [mod('packages/acp-bridge/src/index.ts')],
+      REPO_ROOT,
+    );
+    assert.equal(scope.run_ci_meta_tests, false);
+    assert.equal(scope.skip_unit_tests, false);
+    assert.equal(scope.skip_no_ak_integration, false);
+    assert.ok(scope.affected_workspaces.includes('packages/acp-bridge'));
+    assert.ok(scope.affected_workspaces.includes('packages/web-shell'));
+    assert.ok(scope.affected_workspaces.includes('packages/serve'));
+    assert.ok(scope.affected_workspaces.includes('packages/cli'));
+    assert.ok(!scope.affected_workspaces.includes('packages/core'));
+    assert.deepEqual(scope.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    ]);
+  });
+
+  it('treats non-docs test-free Markdown as inert (#22377, #22367)', () => {
+    const webShell = classifyPrTestScope(
+      [
+        mod('packages/web-shell/client/App.tsx'),
+        mod('packages/web-shell/README.md'),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(webShell.run_ci_meta_tests, false);
+    assert.ok(webShell.affected_workspaces.includes('packages/web-shell'));
+    assert.ok(!webShell.affected_workspaces.includes('packages/core'));
+    assert.deepEqual(webShell.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    ]);
+
+    const serveWithDeployReadme = classifyPrTestScope(
+      [
+        mod('packages/serve/src/routes/sessions.ts'),
+        mod('deploy/kubernetes/README.md'),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(serveWithDeployReadme.run_ci_meta_tests, false);
+    assert.deepEqual(serveWithDeployReadme.affected_workspaces, [
+      'packages/cli',
+      'packages/qwen',
+      'packages/serve',
+      'packages/vscode-ide-companion',
+    ]);
+
+    // Test-read Markdown (settings.md) is NOT inert and fails closed.
+    const poisoned = classifyPrTestScope(
+      [
+        mod('packages/cli/src/ui/App.tsx'),
+        mod('docs/users/configuration/settings.md'),
+      ],
+      REPO_ROOT,
+    );
+    assert.deepEqual(poisoned.affected_workspaces, []);
+  });
+
+  it('scopes mixed Java + TS PRs while keeping CI meta-tests enabled', () => {
+    const mixed = classifyPrTestScope(
+      [
+        mod('packages/serve/src/routes/sessions.ts'),
+        mod(
+          'packages/managed-agent-server/server/src/main/java/com/alibaba/Foo.java',
+        ),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(mixed.run_ci_meta_tests, true);
+    assert.equal(mixed.unit_test_only, false);
+    assert.deepEqual(mixed.affected_workspaces, [
+      'packages/cli',
+      'packages/qwen',
+      'packages/serve',
+      'packages/vscode-ide-companion',
+    ]);
+
+    // Mixing pure Java with TS unit tests must NOT set unit_test_only (which
+    // skips scripts/tests in run-unit-test-lanes.sh).
+    const mixedUnit = classifyPrTestScope(
+      [
+        mod('packages/serve/src/routes/sessions.test.ts'),
+        mod(
+          'packages/managed-agent-server/server/src/main/java/com/alibaba/Foo.java',
+        ),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(mixedUnit.run_ci_meta_tests, true);
+    assert.equal(mixedUnit.unit_test_only, false);
+    assert.deepEqual(mixedUnit.affected_workspaces, [
+      'packages/cli',
+      'packages/qwen',
+      'packages/serve',
+      'packages/vscode-ide-companion',
+    ]);
+
+    // Touching a TS-read Java OpenAPI contract fails closed to full unit suite.
+    const mixedOpenApi = classifyPrTestScope(
+      [
+        mod('packages/serve/src/routes/sessions.ts'),
+        mod(
+          'packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json',
+        ),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(mixedOpenApi.run_ci_meta_tests, true);
+    assert.deepEqual(mixedOpenApi.affected_workspaces, []);
+  });
+
+  it('recognizes non-src workspace test/conformance/e2e dirs (#22418)', () => {
+    // #22418: acp-protocol/conformance/initialize-request.json scopes without core.
+    const conformance = classifyPrTestScope(
+      [mod('packages/acp-protocol/conformance/initialize-request.json')],
+      REPO_ROOT,
+    );
+    assert.equal(conformance.run_ci_meta_tests, false);
+    assert.equal(conformance.skip_unit_tests, false);
+    assert.equal(conformance.skip_no_ak_integration, false);
+    assert.ok(
+      conformance.affected_workspaces.includes('packages/acp-protocol'),
+    );
+    assert.ok(conformance.affected_workspaces.includes('packages/acp-bridge'));
+    assert.ok(!conformance.affected_workspaces.includes('packages/core'));
+    assert.deepEqual(conformance.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    ]);
+
+    const sdkUnit = classifyPrTestScope(
+      [mod('packages/sdk-typescript/test/unit/client.test.ts')],
+      REPO_ROOT,
+    );
+    assert.equal(sdkUnit.unit_test_only, true);
+    assert.equal(sdkUnit.skip_no_ak_integration, true);
+    assert.deepEqual(sdkUnit.affected_workspaces, ['packages/sdk-typescript']);
+
+    const mem0Test = classifyPrTestScope(
+      [mod('integrations/external-context-mem0/test/index.test.ts')],
+      REPO_ROOT,
+    );
+    assert.equal(mem0Test.unit_test_only, true);
+    assert.deepEqual(mem0Test.affected_workspaces, [
+      'integrations/external-context-mem0',
+    ]);
+
+    const qwenE2e = classifyPrTestScope(
+      [
+        mod('packages/qwen/e2e/smoke.test.ts'),
+        mod('packages/cli/src/ui/a.test.ts'),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(qwenE2e.unit_test_only, true);
+    assert.deepEqual(qwenE2e.affected_workspaces, [
+      'packages/cli',
+      'packages/qwen',
+    ]);
+  });
+
+  it('skips workspace unit tests for integration-tests/**-only PRs', () => {
+    const intOnly = classifyPrTestScope(
+      [mod('integration-tests/cli/qwen-serve-routes.test.ts')],
+      REPO_ROOT,
+    );
+    assert.deepEqual(intOnly, {
+      run_ci_meta_tests: false,
+      affected_workspaces: [],
+      extra_tests: [],
+      skip_unit_tests: true,
+      skip_no_ak_integration: false,
+      unit_test_only: false,
+    });
+
+    // CI-meta-referenced integration-tests keep run_ci_meta_tests: true.
+    const terminalCapture = classifyPrTestScope(
+      [mod('integration-tests/terminal-capture/capture.test.ts')],
+      REPO_ROOT,
+    );
+    assert.equal(terminalCapture.run_ci_meta_tests, true);
+    assert.equal(terminalCapture.skip_unit_tests, true);
+    assert.equal(terminalCapture.skip_no_ak_integration, false);
+  });
+
+  it('skips unit tests and no-AK for web-shell E2E-only PRs', () => {
+    const specOnly = classifyPrTestScope(
+      [mod('packages/web-shell/client/e2e/composer.spec.ts')],
+      REPO_ROOT,
+    );
+    assert.deepEqual(specOnly, {
+      run_ci_meta_tests: false,
+      affected_workspaces: [],
+      extra_tests: [],
+      skip_unit_tests: true,
+      skip_no_ak_integration: true,
+      unit_test_only: false,
+    });
+
+    // Editing playwright.config.ts or global-setup.ts also runs mockDaemon-fixture.test.ts.
+    const configEdit = classifyPrTestScope(
+      [
+        mod('packages/web-shell/playwright.config.ts'),
+        mod('packages/web-shell/client/e2e/composer.spec.ts'),
+      ],
+      REPO_ROOT,
+    );
+    assert.deepEqual(configEdit, {
+      run_ci_meta_tests: false,
+      affected_workspaces: [],
+      extra_tests: ['packages/web-shell:client/mockDaemon-fixture.test.ts'],
+      skip_unit_tests: true,
+      skip_no_ak_integration: true,
+      unit_test_only: false,
+    });
+
+    // Mixing serve production changes + a web-shell E2E spec keeps serve scoped.
+    const servePlusE2e = classifyPrTestScope(
+      [
+        mod('packages/serve/src/routes/sessions.ts'),
+        mod('packages/web-shell/client/e2e/sessions.spec.ts'),
+      ],
+      REPO_ROOT,
+    );
+    assert.equal(servePlusE2e.skip_unit_tests, false);
+    assert.equal(servePlusE2e.skip_no_ak_integration, false);
+    assert.deepEqual(servePlusE2e.affected_workspaces, [
+      'packages/cli',
+      'packages/qwen',
+      'packages/serve',
+      'packages/vscode-ide-companion',
+    ]);
   });
 });

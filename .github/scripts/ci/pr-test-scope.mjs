@@ -8,7 +8,12 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getWorkspacePackageJsonPaths } from '../../../scripts/workspaces.js';
-import { CI_PROFILES, classifyChangedFiles } from './classify-profile.mjs';
+import {
+  SATELLITE_ONLY_ROOTS,
+  isInertMarkdownFile,
+  isJavaOnlyFile,
+  isSatelliteOnlyFile,
+} from './classify-profile.mjs';
 
 const VALID_CHANGE_STATUSES = new Set([
   'added',
@@ -31,6 +36,8 @@ const CI_META_READ_PREFIXES = [
   'packages/managed-agent-server/',
   'packages/sdk-java/',
   'integration-tests/terminal-capture/',
+  'integration-tests/concurrent-runner/',
+  ...SATELLITE_ONLY_ROOTS,
 ];
 
 const CI_META_READ_EXACT = new Set([
@@ -75,9 +82,48 @@ const FULL_SUITE_TRIGGER_WORKSPACES = new Set(['packages/core']);
 
 // Audited non-manifest reverse runtime edges (consumer loads source directly
 // or tests cross-package contracts without a direct manifest dependency).
+// Note: packages/core is deliberately NOT listed here — the sole core test that
+// reads packages/web-shell is targeted via EXTRA_TARGETED_TESTS below so
+// upstream packages (acp-bridge, acp-protocol, sdk-typescript, channels/*) do
+// not transitively trip FULL_SUITE_TRIGGER_WORKSPACES.
 const EXTRA_REVERSE_EDGES = {
-  'packages/web-shell': ['packages/cli', 'packages/serve', 'packages/core'],
+  'packages/web-shell': ['packages/cli', 'packages/serve'],
 };
+
+// Audited cross-package single-file unit tests executed when a workspace is in
+// the affected closure and the test's own workspace is not already running full.
+const EXTRA_TARGETED_TESTS = {
+  'packages/web-shell': [
+    'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+  ],
+};
+
+// Non-`src/` test, E2E, and conformance directories owned by specific
+// workspaces.
+const EXTRA_WORKSPACE_SOURCE_PREFIXES = {
+  'packages/sdk-typescript': ['packages/sdk-typescript/test/'],
+  'packages/acp-protocol': ['packages/acp-protocol/conformance/'],
+  'packages/qwen': ['packages/qwen/e2e/'],
+  'packages/cua-driver/typescript': ['packages/cua-driver/typescript/test/'],
+  'integrations/external-context-mem0': [
+    'integrations/external-context-mem0/test/',
+  ],
+};
+
+const WEB_SHELL_E2E_CONFIG_FILES = new Set([
+  'packages/web-shell/playwright.config.ts',
+  'packages/web-shell/playwright.visuals.config.ts',
+]);
+
+// Files in web-shell's E2E layer that are directly asserted by
+// packages/web-shell/client/mockDaemon-fixture.test.ts.
+const WEB_SHELL_E2E_UNIT_TESTED_FILES = new Set([
+  'packages/web-shell/playwright.config.ts',
+  'packages/web-shell/client/e2e/utils/global-setup.ts',
+]);
+
+const WEB_SHELL_MOCK_DAEMON_TEST =
+  'packages/web-shell:client/mockDaemon-fixture.test.ts';
 
 const UNIT_TEST_FILE_RE =
   /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)__snapshots__\/)/;
@@ -99,7 +145,20 @@ function entryPaths(entry) {
 
 function isInertDocsEntry(entry) {
   if (!isValidEntry(entry)) return false;
-  return classifyChangedFiles([entry]) === CI_PROFILES.DOCS_ONLY;
+  return entryPaths(entry).every(isInertMarkdownFile);
+}
+
+function isNonTsIgnoredEntry(entry) {
+  if (!isValidEntry(entry)) return false;
+  const paths = entryPaths(entry);
+  return paths.every(isJavaOnlyFile) || paths.every(isSatelliteOnlyFile);
+}
+
+function isWebShellE2ePath(path) {
+  return (
+    path.startsWith('packages/web-shell/client/e2e/') ||
+    WEB_SHELL_E2E_CONFIG_FILES.has(path)
+  );
 }
 
 function isProductTreePath(path) {
@@ -133,7 +192,9 @@ function isWorkspaceSourcePath(dir, path) {
       !path.startsWith('packages/web-shell/client/e2e/')
     );
   }
-  return path.startsWith(`${dir}/src/`);
+  if (path.startsWith(`${dir}/src/`)) return true;
+  const extras = EXTRA_WORKSPACE_SOURCE_PREFIXES[dir];
+  return Boolean(extras?.some((prefix) => path.startsWith(prefix)));
 }
 
 function loadWorkspaceGraph(root) {
@@ -189,10 +250,28 @@ function findOwningWorkspace(path, dirsBySpecificity) {
   );
 }
 
+function collectExtraTests(closure, affectedTestable, extraCandidates = []) {
+  const runningFull = new Set(affectedTestable);
+  const extras = new Set();
+  for (const dir of closure) {
+    for (const spec of EXTRA_TARGETED_TESTS[dir] ?? []) {
+      const ws = spec.slice(0, spec.indexOf(':'));
+      if (!runningFull.has(ws)) extras.add(spec);
+    }
+  }
+  for (const spec of extraCandidates) {
+    const ws = spec.slice(0, spec.indexOf(':'));
+    if (!runningFull.has(ws)) extras.add(spec);
+  }
+  return [...extras].sort();
+}
+
 /**
  * Classifies a PR's changed files (trusted base compare API entries) into:
  * - run_ci_meta_tests: whether workflow/helper meta-tests need to run
  * - affected_workspaces: scoped workspace dirs for unit tests ([] = full suite)
+ * - extra_tests: targeted `workspace:testPath` entries to run beside scoped suites
+ * - skip_unit_tests: whether all workspace unit suites can be skipped
  * - skip_no_ak_integration: whether no-AK integration tests can be skipped
  * - unit_test_only: whether every non-doc change is a workspace unit test
  */
@@ -200,6 +279,8 @@ export function classifyPrTestScope(files, root) {
   const failClosed = {
     run_ci_meta_tests: true,
     affected_workspaces: [],
+    extra_tests: [],
+    skip_unit_tests: false,
     skip_no_ak_integration: false,
     unit_test_only: false,
   };
@@ -220,18 +301,86 @@ export function classifyPrTestScope(files, root) {
   const allCodePaths = codeFiles.flatMap(entryPaths);
   const runCiMetaTests = allCodePaths.some(needsCiMetaTestsForPath);
 
+  // Pure Java and satellite-tree files are tested by their dedicated workflows
+  // and scripts/tests (kept active via run_ci_meta_tests), so ignore them when
+  // computing the TypeScript workspace test scope.
+  const tsCodeFiles = codeFiles.filter((entry) => !isNonTsIgnoredEntry(entry));
+  const hasIgnoredNonTsFiles = tsCodeFiles.length < codeFiles.length;
+  if (!tsCodeFiles.length) {
+    return {
+      run_ci_meta_tests: runCiMetaTests,
+      affected_workspaces: [],
+      extra_tests: [],
+      skip_unit_tests: false,
+      skip_no_ak_integration: false,
+      unit_test_only: false,
+    };
+  }
+
+  const tsCodePaths = tsCodeFiles.flatMap(entryPaths);
+
+  // Dedicated lightweight scope: web-shell Playwright E2E / config-only PRs
+  // keep test_build + web_shell_e2e_smoke and skip unit suites + no-AK
+  // (running mockDaemon-fixture.test.ts only when global-setup.ts or
+  // playwright.config.ts changed).
+  if (tsCodePaths.every(isWebShellE2ePath)) {
+    const extraTests = tsCodePaths.some((p) =>
+      WEB_SHELL_E2E_UNIT_TESTED_FILES.has(p),
+    )
+      ? [WEB_SHELL_MOCK_DAEMON_TEST]
+      : [];
+    return {
+      run_ci_meta_tests: runCiMetaTests,
+      affected_workspaces: [],
+      extra_tests: extraTests,
+      skip_unit_tests: true,
+      skip_no_ak_integration: true,
+      unit_test_only: false,
+    };
+  }
+
+  // Dedicated lightweight scope: integration-tests/**-only PRs skip workspace
+  // unit tests while keeping test_build + integration_no_ak (+
+  // typecheck:integration).
+  if (tsCodePaths.every((p) => p.startsWith('integration-tests/'))) {
+    return {
+      run_ci_meta_tests: runCiMetaTests,
+      affected_workspaces: [],
+      extra_tests: [],
+      skip_unit_tests: true,
+      skip_no_ak_integration: false,
+      unit_test_only: false,
+    };
+  }
+
   const { dirsBySpecificity, manifestsByDir, reverseDeps } =
     loadWorkspaceGraph(root);
 
-  // Every code file must belong to a known workspace's source tree to qualify
-  // for workspace-scoped unit testing.
+  // Separate web-shell E2E paths mixed with other workspace changes so adding a
+  // Playwright spec beside a serve/cli fix does not blow up workspace scoping.
+  const e2eExtraCandidates = [];
+  const workspacePaths = [];
+  for (const path of tsCodePaths) {
+    if (isWebShellE2ePath(path)) {
+      if (WEB_SHELL_E2E_UNIT_TESTED_FILES.has(path)) {
+        e2eExtraCandidates.push(WEB_SHELL_MOCK_DAEMON_TEST);
+      }
+      continue;
+    }
+    workspacePaths.push(path);
+  }
+
+  // Every remaining TS code file must belong to a known workspace's source tree
+  // to qualify for workspace-scoped unit testing.
   const touchedWorkspaces = new Set();
-  for (const path of allCodePaths) {
+  for (const path of workspacePaths) {
     const owner = findOwningWorkspace(path, dirsBySpecificity);
     if (!owner) {
       return {
         run_ci_meta_tests: runCiMetaTests,
         affected_workspaces: [],
+        extra_tests: [],
+        skip_unit_tests: false,
         skip_no_ak_integration: false,
         unit_test_only: false,
       };
@@ -239,9 +388,11 @@ export function classifyPrTestScope(files, root) {
     touchedWorkspaces.add(owner);
   }
 
-  const unitTestOnly = allCodePaths.every((path) =>
-    UNIT_TEST_FILE_RE.test(path),
-  );
+  const unitTestOnly =
+    !hasIgnoredNonTsFiles &&
+    !runCiMetaTests &&
+    workspacePaths.length === tsCodePaths.length &&
+    workspacePaths.every((path) => UNIT_TEST_FILE_RE.test(path));
 
   if (unitTestOnly) {
     // Pure unit-test changes inside workspace source trees need only the
@@ -254,6 +405,8 @@ export function classifyPrTestScope(files, root) {
       return {
         run_ci_meta_tests: runCiMetaTests,
         affected_workspaces: [],
+        extra_tests: [],
+        skip_unit_tests: false,
         skip_no_ak_integration: false,
         unit_test_only: false,
       };
@@ -261,6 +414,8 @@ export function classifyPrTestScope(files, root) {
     return {
       run_ci_meta_tests: runCiMetaTests,
       affected_workspaces: testable,
+      extra_tests: [],
+      skip_unit_tests: false,
       skip_no_ak_integration: true,
       unit_test_only: true,
     };
@@ -286,6 +441,8 @@ export function classifyPrTestScope(files, root) {
       return {
         run_ci_meta_tests: runCiMetaTests,
         affected_workspaces: [],
+        extra_tests: [],
+        skip_unit_tests: false,
         skip_no_ak_integration: false,
         unit_test_only: false,
       };
@@ -300,6 +457,8 @@ export function classifyPrTestScope(files, root) {
     return {
       run_ci_meta_tests: runCiMetaTests,
       affected_workspaces: [],
+      extra_tests: [],
+      skip_unit_tests: false,
       skip_no_ak_integration: false,
       unit_test_only: false,
     };
@@ -308,10 +467,17 @@ export function classifyPrTestScope(files, root) {
   const touchesNoAkSurface = [...closure].some((dir) =>
     NO_AK_INTEGRATION_WORKSPACES.has(dir),
   );
+  const extraTests = collectExtraTests(
+    closure,
+    affectedTestable,
+    e2eExtraCandidates,
+  );
 
   return {
     run_ci_meta_tests: runCiMetaTests,
     affected_workspaces: affectedTestable,
+    extra_tests: extraTests,
+    skip_unit_tests: false,
     skip_no_ak_integration: !touchesNoAkSurface,
     unit_test_only: false,
   };

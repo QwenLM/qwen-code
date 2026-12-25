@@ -436,6 +436,78 @@ run_scripts_unit_lane() {
     run_suite npm run test:scripts:unit -- "${extra_args[@]}"
 }
 
+# Run audited targeted cross-package tests passed via QWEN_CI_EXTRA_TESTS
+# (comma-separated `workspace:testPath` specs). Groups files by workspace and
+# fails closed on malformed specs.
+run_extra_tests() {
+  local raw="${QWEN_CI_EXTRA_TESTS:-}"
+  [ -n "$raw" ] || return 0
+  local -a entries=()
+  IFS=',' read -r -a entries <<< "$raw"
+  local -a ws_order=()
+  local entry ws test_file seen existing
+  for entry in "${entries[@]}"; do
+    [ -n "$entry" ] || continue
+    ws="${entry%%:*}"
+    test_file="${entry#*:}"
+    if [ -z "$ws" ] || [ -z "$test_file" ] || [ "$ws" = "$entry" ]; then
+      echo "::error::Invalid QWEN_CI_EXTRA_TESTS entry '${entry}' (expected workspace:testPath)."
+      return 1
+    fi
+    seen=0
+    for existing in "${ws_order[@]}"; do
+      if [ "$existing" = "$ws" ]; then
+        seen=1
+        break
+      fi
+    done
+    if [ "$seen" -eq 0 ]; then
+      ws_order+=("$ws")
+    fi
+  done
+  local status=0 attempt
+  local -a files=()
+  for ws in "${ws_order[@]}"; do
+    files=()
+    for entry in "${entries[@]}"; do
+      [ -n "$entry" ] || continue
+      if [ "${entry%%:*}" = "$ws" ]; then
+        files+=("${entry#*:}")
+      fi
+    done
+    NODE_OPTIONS="$workspace_node_options" VITEST_MAX_FORKS="$side_forks" \
+      VITEST_MAX_THREADS="$side_threads" \
+      run_suite npm run test:ci "--workspace=${ws}" -- "${files[@]}" "${suite_args[@]}"
+    attempt=$?
+    if [ "$status" -eq 0 ] && [ "$attempt" -ne 0 ]; then
+      status="$attempt"
+    fi
+  done
+  return "$status"
+}
+
+# The trusted base proved no workspace unit suite is affected (for example
+# integration-tests/**-only or web-shell Playwright E2E-only PRs). Run only
+# any targeted extra tests and (when CI-meta files changed) scripts/tests.
+if [ "${QWEN_CI_SKIP_UNIT_TESTS:-}" = '1' ]; then
+  rc=0
+  if [ -n "${QWEN_CI_EXTRA_TESTS:-}" ]; then
+    run_extra_tests || rc=$?
+  fi
+  if [ "${QWEN_CI_SKIP_WORKFLOW_TESTS:-}" != '1' ]; then
+    scripts_args=("${suite_args[@]}")
+    if [ "${GITHUB_JOB:-}" = test ] && [ -z "${VITEST:-}" ]; then
+      scripts_args+=(--reporter=default --reporter=junit --outputFile.junit=scripts/tests/junit.xml)
+    fi
+    NODE_OPTIONS="$base_node_options" run_suite npm run test:scripts:unit -- "${scripts_args[@]}"
+    scripts_rc=$?
+    if [ "$rc" -eq 0 ] && [ "$scripts_rc" -ne 0 ]; then
+      rc=$scripts_rc
+    fi
+  fi
+  exit "$rc"
+fi
+
 # The trusted base narrowed the PR to a transitive affected workspace closure
 # (comma-separated workspace dirs). Split heavy workspaces across the main and
 # side lanes so e.g. serve and cli run concurrently instead of serially.
@@ -494,6 +566,11 @@ if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
         run_lane_suites "${affected_side[@]}"
       side_ws_rc=$?
     fi
+    extra_rc=0
+    if [ -n "${QWEN_CI_EXTRA_TESTS:-}" ]; then
+      run_extra_tests
+      extra_rc=$?
+    fi
     standalone_rc=0
     if [ "$needs_standalone" -eq 1 ] && [ -z "${QWEN_CI_SKIP_STANDALONE_RUNTIMES:-}" ]; then
       NODE_OPTIONS="$base_node_options" npm run test:standalone:runtimes:ci
@@ -508,7 +585,7 @@ if [ -n "${QWEN_CI_AFFECTED_WORKSPACES:-}" ]; then
       run_scripts_unit_lane "${scripts_args[@]}"
       scripts_rc=$?
     fi
-    for lane_rc in "$side_ws_rc" "$standalone_rc" "$scripts_rc"; do
+    for lane_rc in "$side_ws_rc" "$extra_rc" "$standalone_rc" "$scripts_rc"; do
       if [ "$lane_rc" -ne 0 ]; then
         exit "$lane_rc"
       fi

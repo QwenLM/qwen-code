@@ -784,8 +784,10 @@ const gateRunsOn = (...args) => Boolean(gateValue(...args));
 it.each([
   ['docs_only', {}, false, 'skipped'],
   ['github_ci_only', {}, false, 'skipped'],
+  ['ci_meta_only', {}, false, 'skipped'],
   ['java_only', {}, false, 'skipped'],
   ['docs_only', { lint_and_static: 'failure' }, false, 'success'],
+  ['ci_meta_only', { lint_and_static: 'failure' }, false, 'success'],
   ['java_only', { lint_and_static: 'skipped' }, false, 'success'],
   ['docs_only', { classify_pr: 'failure' }, true, 'success'],
   ['docs_only', { skip_ci: 'true' }, true, 'success'],
@@ -1309,14 +1311,16 @@ describe('post-merge push lane', () => {
     expect(lintRun).toContain(
       'java_only)\n    profile=full\n    scripts_unit=true',
     );
-    expect(testRun).toContain('docs_only|github_ci_only|java_only|full) ;;');
+    expect(testRun).toContain(
+      'docs_only|github_ci_only|ci_meta_only|java_only|full) ;;',
+    );
     // Strip lint's java_only additions; what is left is test's step.
     const lintBase = lintRun
       .replace('scripts_unit=false\n', '')
       .replace(/\n {2}# A change confined[\s\S]*?java_only\)\n[\s\S]*?;;/, '')
       .replace(
-        'docs_only|github_ci_only|full',
-        'docs_only|github_ci_only|java_only|full',
+        'docs_only|github_ci_only|ci_meta_only|full',
+        'docs_only|github_ci_only|ci_meta_only|java_only|full',
       )
       .replace(
         'echo "scripts_unit=${scripts_unit}" >> "${GITHUB_OUTPUT}"\n',
@@ -1361,7 +1365,7 @@ describe('post-merge push lane', () => {
       expect(String(lintStep.if), `${n}: lint gate widened off contract`).toBe(
         String(testStep.if).replace(
           "steps.ci_profile.outputs.ci_profile == 'full'",
-          "(steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only')",
+          "(steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only')",
         ),
       );
     }
@@ -1375,12 +1379,11 @@ describe('post-merge push lane', () => {
     );
     // Positive pin on the widening this lane depends on: byName strips the
     // install `if` (the build guard differs) and PRELUDE_IF_DIVERGENCE excludes
-    // Install, so without this assertion deleting the `|| docs_only` or
-    // `|| github_ci_only` arm here would pass every suite while silently
-    // dropping the install that provides Prettier on those profiles
-    // (#16872, #16899).
+    // Install, so without this assertion deleting any profile arm here would
+    // pass every suite while silently dropping the install that provides
+    // Prettier/ESLint/HELPER_TESTS on those profiles (#16872, #16899).
     expect(String(install('lint_and_static')?.if ?? '')).toBe(
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}",
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}",
     );
     // Name-keyed maps are order-blind, and order is load-bearing here: the
     // `steps` context only exposes steps that have already run, and a
@@ -1841,6 +1844,20 @@ ${run}`;
     expect(javaSuites.run).toContain(
       'npm run test:scripts:unit -- "${suites[@]}"',
     );
+    // A ci_meta_only change runs matching scripts/tests here instead of in the
+    // unit shards.
+    const ciMetaSuites = stepByName.get(
+      'Run scripts/tests for a CI-meta change',
+    );
+    expect(ciMetaSuites.if).toBe(
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'ci_meta_only' }}",
+    );
+    expect(ciMetaSuites.run).toContain(
+      'node .github/scripts/ci/select-scripts-tests.mjs --ci-meta-for-files',
+    );
+    expect(ciMetaSuites.run).toContain(
+      'npm run test:scripts:unit -- "${suites[@]}"',
+    );
     const testNames = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     const prelude = new Set((ci.jobs.test.steps ?? []).map((x) => x.name));
     // Order and completeness in one shot: the full-gated steps that are not
@@ -1986,19 +2003,34 @@ ${run}`;
     // add their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
+    const NON_JAVA_FULL_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
+    const CI_META_LINT_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}";
     const PRETTIER_GATE =
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}";
     const ESLINT_GATE =
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}";
     const PR_FULL_NON_JAVA_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
     const HELPER_TESTS_GATE =
-      "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && needs.classify_pr.outputs.run_ci_meta_tests != 'false' }}";
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && steps.ci_profile.outputs.scripts_unit != 'true' && needs.classify_pr.outputs.run_ci_meta_tests != 'false' }}";
     const PROFILE_GATES = {
       [ratchetStep]: PR_FULL_NON_JAVA_GATE,
       [folderShapeStep]: PR_FULL_NON_JAVA_GATE,
-      'Run Prettier': PRETTIER_GATE,
+      'Audit critical runtime dependencies': NON_JAVA_FULL_GATE,
+      'Check lockfile': NON_JAVA_FULL_GATE,
+      'Check package boundaries': NON_JAVA_FULL_GATE,
+      'Install linters': CI_META_LINT_GATE,
       'Run ESLint': ESLINT_GATE,
+      'Run actionlint': CI_META_LINT_GATE,
+      'Run shellcheck and yamllint': CI_META_LINT_GATE,
+      'Run Prettier': PRETTIER_GATE,
+      'Run sensitive keyword linter': CI_META_LINT_GATE,
+      'Run i18n check': NON_JAVA_FULL_GATE,
+      'Generate Web Shell and VS Code companion notices': NON_JAVA_FULL_GATE,
+      'Check Web Shell and VS Code companion notices are up-to-date':
+        NON_JAVA_FULL_GATE,
       'Run .github/scripts helper tests': HELPER_TESTS_GATE,
     };
     for (const n of FULL_PAYLOAD) {

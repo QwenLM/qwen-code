@@ -42,30 +42,87 @@ PR changes a single package or a few unit tests:
   - `run_ci_meta_tests`: `false` only when every non-doc change is under
     `packages/`, `integrations/`, or `integration-tests/`, touches no
     `package.json` or `qwen-extension.json`, and touches none of the explicit
-    product files read by CI/workflow meta-tests.
-  - `affected_workspaces`: For changes confined to workspace source trees
-    (`<dir>/src/` or `packages/web-shell/client/`), computes the transitive
+    product files read by CI/workflow meta-tests (including
+    `integration-tests/concurrent-runner/`, Java roots, and satellite trees).
+  - `affected_workspaces` & `extra_tests`: For changes confined to workspace
+    source trees (`<dir>/src/`, `packages/web-shell/client/`, plus non-`src/`
+    workspace test/conformance/E2E trees `packages/sdk-typescript/test/`,
+    `packages/acp-protocol/conformance/`, `packages/qwen/e2e/`,
+    `packages/cua-driver/typescript/test/`, and
+    `integrations/external-context-mem0/test/`), computes the transitive
     reverse-dependency closure from trusted workspace manifests plus audited
-    non-manifest runtime edges (`packages/web-shell -> cli/serve/core`).
-    Foundation changes touching `packages/core` production sources keep the
-    full unit suite. Pure unit-test-only PRs (`*.test.*`, `*.spec.*`,
-    `__snapshots__/`) restrict unit tests to only the directly touched
-    workspace(s).
-  - `skip_no_ak_integration`: `true` only for pure unit-test-only PRs or
+    non-manifest runtime edges (`packages/web-shell -> cli/serve`). Instead of
+    adding `packages/core` to `EXTRA_REVERSE_EDGES['packages/web-shell']`
+    (which previously tripped `FULL_SUITE_TRIGGER_WORKSPACES` for every
+    `acp-bridge`, `acp-protocol`, `sdk-typescript`, `channels/*`, and
+    `web-shell+serve` PR), emits the single cross-package core contract test
+    (`packages/core:src/managed-runtime/managed-event-envelope.test.ts`) via
+    `extra_tests` (`QWEN_CI_EXTRA_TESTS`). Foundation changes touching
+    `packages/core` production sources keep the full unit suite. Pure
+    unit-test-only PRs (`*.test.*`, `*.spec.*`, `__snapshots__/`) restrict unit
+    tests to only the directly touched workspace(s). Test-free Markdown outside
+    `docs/` (such as `packages/web-shell/README.md`) is treated as inert in both
+    `isolated-workspace.mjs` and `pr-test-scope.mjs`, and pure `java_only` or
+    satellite files are ignored when scoping TypeScript workspaces on mixed PRs
+    (while keeping `run_ci_meta_tests: true`).
+  - `skip_unit_tests` & `skip_no_ak_integration`: Dedicated lightweight scopes
+    handle `integration-tests/**`-only PRs (`skip_unit_tests: true`, keeping
+    `test_build` + `integration_no_ak` + `typecheck:integration`) and
+    `packages/web-shell/client/e2e/**` (+ `playwright*.config.ts`)-only PRs
+    (`skip_unit_tests: true`, `skip_no_ak_integration: true`, keeping
+    `test_build` + `web_shell_e2e_smoke`, plus `mockDaemon-fixture.test.ts` via
+    `extra_tests` when `playwright.config.ts` or `global-setup.ts` changes).
+    `skip_no_ak_integration` is also `true` for pure unit-test-only PRs or
     scoped closures that do not touch any package exercised by the no-AK
     integration suite.
-- **Product-only `scripts/tests` selector (`.github/scripts/ci/select-scripts-tests.mjs`)**:
+- **`ci_meta_only` profile, narrowed Java carve-out, and `java_only` lint trimming (`.github/scripts/ci/classify-profile.mjs` + `ci.yml`)**:
+  - Introduces `ci_meta_only` (strictly fail-closed) for PRs confined to
+    non-core-CI `.github/workflows/*.yml` (excluding `ci.yml`, `e2e.yml`,
+    `codeql.yml`, `build-*.yml`, and `qwen-autofix.yml`), non-core-CI
+    `.github/scripts/**` (excluding `ci.yml`'s own gate/classifier/runner
+    scripts and product-read scripts), non-`dist` CI-meta `scripts/tests`,
+    `CI_META_READ_MARKDOWN` (the 30 verified Markdown files read only by
+    `scripts/tests` / `.github/scripts`), and audited non-workspace satellite
+    trees (`packages/sdk-python/`, `packages/mobile-shell/`,
+    `packages/desktop/`, `packages/live-host/`, `packages/cua-driver/python/`,
+    `docs-site/`, `deploy/`). `ci_meta_only` skips `test_build`, unit shards,
+    `integration_no_ak`, and `web_shell_e2e_smoke`, while running
+    ESLint/Prettier/actionlint/shellcheck/yamllint, full `HELPER_TESTS`, and
+    the referencing `scripts/tests` suites (`select-scripts-tests.mjs
+    --ci-meta-for-files`) inside `lint_and_static`.
+  - Removes the verified path-string false-positive READMEs from
+    `TEST_READ_MARKDOWN` and upgrades `classify-profile.test.mjs` to enforce
+    fs-reading test coverage across every profile boundary.
+  - Narrows `JAVA_FILES_READ_BY_TYPESCRIPT` from all of
+    `packages/managed-agent-server/contracts/` to the exact TS-read paths
+    (OpenAPI resources, `WorkspaceToolProfiles.java`,
+    `DefaultManagedExtensionPermissionPolicy.java`, `ManagedLoopSkill.java`,
+    and `verification/src/test/resources/`).
+  - Trims JS-only steps (`Audit critical runtime dependencies`,
+    `Check lockfile`, `Check package boundaries`, `Run i18n check`,
+    Web Shell/VS Code notices, and `Run .github/scripts helper tests`) on
+    `java_only` inside `lint_and_static` while preserving Flyway, schema,
+    contract, incremental lint/Prettier, and Java-referencing `scripts/tests`
+    checks (mixing Java with helper-tested `.github` files fails closed to
+    `full`).
+- **Product-only & CI-meta `scripts/tests` selector (`.github/scripts/ci/select-scripts-tests.mjs`)**:
   When `QWEN_CI_SKIP_WORKFLOW_TESTS=1`, `run-unit-test-lanes.sh` filters out
   CI/workflow/release/autofix/triage/verify-pr/Java-CI/benchmark meta-tests
-  while keeping every product-contract script test. `Lint & Static` likewise
-  gates `Run .github/scripts helper tests` on `run_ci_meta_tests != 'false'`.
-  Post-merge `main` pushes, `merge_group`, `workflow_dispatch`, and any PR
-  touching `.github/`, `scripts/`, manifests, or CI-referenced files keep the
-  full meta-test and helper batteries.
-- **Parallel affected-workspace execution in `run-unit-test-lanes.sh`**:
-  When `QWEN_CI_AFFECTED_WORKSPACES` is set, heavy workspaces (`packages/serve`,
-  `packages/core`) run in the main lane concurrently with secondary workspaces
-  (`packages/cli`, channels, leaves) in the side lane, and
+  while keeping every product-contract script test. On `ci_meta_only`,
+  `select-scripts-tests.mjs --ci-meta-for-files` selects only the non-`dist`
+  `scripts/tests` suites edited by or referencing the PR diff (failing closed
+  to `--ci-meta` when the base diff is unavailable). `Lint & Static` gates
+  `Run .github/scripts helper tests` on `(full || ci_meta_only) && scripts_unit
+  != 'true' && run_ci_meta_tests != 'false'`. Post-merge `main` pushes,
+  `merge_group`, `workflow_dispatch`, and any PR touching core CI files keep
+  the full meta-test and helper batteries.
+- **Parallel affected-workspace and targeted extra-test execution in `run-unit-test-lanes.sh`**:
+  When `QWEN_CI_SKIP_UNIT_TESTS=1`, skips all workspace unit suites and runs
+  only `QWEN_CI_EXTRA_TESTS` (if set) plus `scripts/tests` when CI-meta tests
+  are required. When `QWEN_CI_AFFECTED_WORKSPACES` is set, heavy workspaces
+  (`packages/serve`, `packages/core`) run in the main lane concurrently with
+  secondary workspaces (`packages/cli`, channels, leaves) and targeted
+  `QWEN_CI_EXTRA_TESTS` specs in the side lane, and
   `test:standalone:runtimes:ci` runs only when `cli`/`core`/`serve` production
   sources are in scope.
 - **Parallel `packages/web-shell` build and faster built-tree archive**:

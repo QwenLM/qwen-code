@@ -80,9 +80,17 @@ describe('standalone workspace CI', () => {
     const app = changed(webShell + '/client/App.tsx');
     const designDoc = changed('docs/design/2026-12-14-web-shell-ux.md');
     const designDocZh = changed('docs/design/2026-12-14-web-shell-ux.zh-CN.md');
+    const readme = changed(webShell + '/README.md');
+    const e2eSpec = changed(webShell + '/client/e2e/composer.spec.ts');
 
     expect(select([app])).toBe(webShell);
     expect(select([app, designDoc, designDocZh])).toBe(webShell);
+    // #22377: test-free Markdown outside docs/ is inert alongside workspace code.
+    expect(select([app, readme])).toBe(webShell);
+    // Mixing client code + E2E spec keeps web-shell isolation; pure E2E skips
+    // isolatedWorkspace so pr-test-scope.mjs can skip unit tests + no-AK.
+    expect(select([app, e2eSpec])).toBe(webShell);
+    expect(select([e2eSpec])).toBe('');
     expect(select([file, designDoc])).toBe(aone);
     expect(select([designDoc])).toBe('');
 
@@ -512,6 +520,46 @@ describe('standalone workspace CI', () => {
         expect(unitOnly.calls).toEqual([
           'npm run test:ci --workspace=packages/cli -- --shard=1/2 --passWithNoTests workers=4/6',
         ]);
+
+        // Targeted cross-package extra tests run in the side lane beside affected workspaces.
+        const withExtra = run('with-extra', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/acp-bridge,packages/web-shell',
+          QWEN_CI_EXTRA_TESTS:
+            'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+        });
+        expect(withExtra.status, withExtra.stdout + withExtra.stderr).toBe(0);
+        expect(withExtra.calls).toContain(
+          'npm run test:ci --workspace=packages/core -- src/managed-runtime/managed-event-envelope.test.ts --shard=1/2 --passWithNoTests workers=2/3',
+        );
+
+        // Malformed QWEN_CI_EXTRA_TESTS fails closed instead of silently skipping.
+        const badExtra = run('bad-extra', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/acp-bridge',
+          QWEN_CI_EXTRA_TESTS: 'packages/core-missing-colon',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+        });
+        expect(badExtra.status).toBe(1);
+
+        // QWEN_CI_SKIP_UNIT_TESTS skips all workspace unit suites while honoring extra_tests.
+        const skipUnit = run('skip-unit', {
+          QWEN_CI_SKIP_UNIT_TESTS: '1',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+          QWEN_CI_EXTRA_TESTS:
+            'packages/web-shell:client/mockDaemon-fixture.test.ts',
+        });
+        expect(skipUnit.status, skipUnit.stdout + skipUnit.stderr).toBe(0);
+        expect(skipUnit.calls).toEqual([
+          'npm run test:ci --workspace=packages/web-shell -- client/mockDaemon-fixture.test.ts --shard=1/2 --passWithNoTests workers=2/3',
+        ]);
+
+        // QWEN_CI_SKIP_UNIT_TESTS with no extra tests and skipped workflow tests runs zero suites.
+        const skipAll = run('skip-all', {
+          QWEN_CI_SKIP_UNIT_TESTS: '1',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+        });
+        expect(skipAll.status, skipAll.stdout + skipAll.stderr).toBe(0);
+        expect(skipAll.calls).toEqual([]);
 
         // Side-lane failure propagates even when the main lane passes.
         const sideFail = run('side-fail', {
