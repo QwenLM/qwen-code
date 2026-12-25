@@ -591,15 +591,23 @@ describe('PrReviewGuideSection', () => {
           resolveGenerate = resolve;
         }),
     );
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: '/repo',
+        status: 'empty',
+        stale: false,
+        cached: false,
+        inFlight: false,
+        guide: null,
+      } satisfies DaemonGitHubPrReviewGuideResponse)
+      .mockResolvedValueOnce({
+        ...SAMPLE_GUIDE_RESPONSE,
+        status: 'stale',
+        stale: true,
+        currentHeadSha: HEAD_SHA_2,
+      } satisfies DaemonGitHubPrReviewGuideResponse);
 
     mount({
       fetchGuide,
@@ -631,6 +639,7 @@ describe('PrReviewGuideSection', () => {
     });
     await flush();
 
+    expect(fetchGuide.mock.calls[1]![0]).not.toHaveProperty('headSha');
     const banner = byId('pr-guide-stale-banner');
     expect(banner).not.toBeNull();
     expect(banner?.textContent).toContain('1111111');
@@ -680,9 +689,7 @@ describe('PrReviewGuideSection', () => {
     await flush();
 
     expect(fetchGuide).toHaveBeenCalledTimes(2);
-    expect(fetchGuide.mock.calls[1]![0]).toMatchObject({
-      headSha: HEAD_SHA_2,
-    });
+    expect(fetchGuide.mock.calls[1]![0]).not.toHaveProperty('headSha');
     expect(byId('pr-guide-stale-banner')).not.toBeNull();
   });
 
@@ -738,11 +745,10 @@ describe('PrReviewGuideSection', () => {
       stale: true,
       currentHeadSha: HEAD_SHA_2,
     };
-    const fetchGuide = vi.fn(async (options?: { headSha?: string }) =>
-      options?.headSha === HEAD_SHA_2
-        ? staleHead2Response
-        : SAMPLE_GUIDE_RESPONSE,
-    );
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValueOnce(SAMPLE_GUIDE_RESPONSE)
+      .mockResolvedValueOnce(staleHead2Response);
     mount({ fetchGuide, currentHeadSha: undefined, refreshSeq: 0 });
     await flush();
     expect(byId('pr-guide-stale-banner')).toBeNull();

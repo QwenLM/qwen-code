@@ -131,6 +131,63 @@ afterEach(() => {
 });
 
 describe('PrReviewGuideSection head guards', () => {
+  it.each(['before GET', 'after GET', 'during POST', 'after POST'])(
+    'keeps the newer guide when cached metadata arrives %s',
+    async (order) => {
+      const fresh = guideResponse(HEAD_SHA_2, 'Head B stop');
+      const old = guideResponse(HEAD_SHA_1, 'Head A stop');
+      const fetchGuide = vi.fn(async (options?: { headSha?: string }) =>
+        options?.headSha === HEAD_SHA_1 ? old : fresh,
+      );
+      const generateGuide = vi.fn(async () => fresh);
+      const props = { fetchGuide, generateGuide };
+      mount({ ...props, currentHeadSha: undefined });
+      if (order !== 'before GET') await flush();
+      if (order.endsWith('POST')) {
+        act(() => byId('pr-guide-regenerate-btn')!.click());
+        if (order === 'after POST') await flush();
+      }
+      rerender({ ...props, currentHeadSha: HEAD_SHA_1 });
+      await flush();
+
+      expect(byId('pr-guide-active-stop')?.textContent).toContain(
+        'Head B stop',
+      );
+      expect(byId('pr-guide-stale-banner')).toBeNull();
+      expect(fetchGuide).toHaveBeenCalledTimes(2);
+      expect(fetchGuide.mock.calls[1]![0]).not.toHaveProperty('headSha');
+      expect(generateGuide).toHaveBeenCalledTimes(
+        order.endsWith('POST') ? 1 : 0,
+      );
+    },
+  );
+
+  it('does not reuse a conflicting head on retry or refresh', async () => {
+    const fresh = guideResponse(HEAD_SHA_2, 'Head B stop');
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValueOnce(fresh)
+      .mockRejectedValueOnce(new Error('Metadata unavailable'))
+      .mockImplementation(async (options?: { headSha?: string }) =>
+        options?.headSha === HEAD_SHA_1
+          ? guideResponse(HEAD_SHA_1, 'Head A stop')
+          : fresh,
+      );
+    mount({ fetchGuide, currentHeadSha: undefined });
+    await flush();
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_1 });
+    await flush();
+    expect(byId('pr-guide-error')?.textContent).toContain(
+      'Metadata unavailable',
+    );
+    await act(async () => byId('pr-guide-retry-btn')!.click());
+    expect(byId('pr-guide-active-stop')?.textContent).toContain('Head B stop');
+    rerender({ fetchGuide, currentHeadSha: HEAD_SHA_1, refreshSeq: 1 });
+    await flush();
+    expect(fetchGuide).toHaveBeenCalledTimes(4);
+    expect(byId('pr-guide-active-stop')?.textContent).toContain('Head B stop');
+  });
+
   it('re-queries when a headless cache read returns an older guide without currentHeadSha after the head arrives', async () => {
     let resolveInitial!: (value: DaemonGitHubPrReviewGuideResponse) => void;
     const initialPromise = new Promise<DaemonGitHubPrReviewGuideResponse>(
@@ -159,9 +216,7 @@ describe('PrReviewGuideSection head guards', () => {
     await flush();
 
     expect(fetchGuide).toHaveBeenCalledTimes(2);
-    expect(fetchGuide.mock.calls[1]![0]).toMatchObject({
-      headSha: HEAD_SHA_2,
-    });
+    expect(fetchGuide.mock.calls[1]![0]).not.toHaveProperty('headSha');
     expect(byId('pr-guide-stale-banner')).toBeNull();
     expect(byId('pr-guide-active-stop')?.textContent).toContain('Head B stop');
   });

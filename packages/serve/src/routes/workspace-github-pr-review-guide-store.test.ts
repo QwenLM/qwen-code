@@ -194,6 +194,39 @@ describe('workspace-github-pr-review-guide store', () => {
     expect(different.guide?.headSha).toBe(upperSha);
   });
 
+  it.each([
+    ['a', 'A'],
+    ['A', 'a'],
+  ])(
+    'reads the newer legacy guide when the SHA casing changed from %s to %s',
+    async (first, second) => {
+      const key = baseKey('ws-duplicates', 104);
+      const fresh = makeGuide(second.repeat(40), '2026-12-22T07:00:00.000Z');
+      const older = makeGuide(first.repeat(40), '2026-12-22T06:00:00.000Z');
+      await writeCachedPrReviewGuide(root, key, fresh);
+      const file = path.join(
+        reviewGuideStoreDir(root),
+        reviewGuideCacheFileName(key),
+      );
+      const record = JSON.parse(fs.readFileSync(file, 'utf8')) as object;
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          ...record,
+          guides: { [older.headSha]: older, [fresh.headSha]: fresh },
+        }),
+      );
+
+      for (const sha of [older.headSha, fresh.headSha]) {
+        expect(await readCachedPrReviewGuide(root, key, sha)).toEqual({
+          status: 'ready',
+          stale: false,
+          guide: fresh,
+        });
+      }
+    },
+  );
+
   it('replaces a legacy uppercase key when writing the same head in lowercase', async () => {
     const runtimeBaseDir = path.join(root, 'store-case-replace-test');
     const key = baseKey('ws-case-replace', 103);

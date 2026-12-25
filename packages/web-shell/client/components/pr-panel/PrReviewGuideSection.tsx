@@ -122,7 +122,6 @@ export function PrReviewGuideSection({
   const aliveRef = useRef(true);
   const identityRef = useRef('');
   const generatingRef = useRef(false);
-  const loadCachedGuideRef = useRef<() => Promise<void>>(async () => {});
   const readAbortRef = useRef<AbortController | null>(null);
   const postAbortRef = useRef<AbortController | null>(null);
   const responseRef = useRef(response);
@@ -148,78 +147,78 @@ export function PrReviewGuideSection({
     };
   }, []);
 
-  const loadCachedGuide = useCallback(async () => {
-    if (!supported) return;
-    // Ignore cache refreshes while a generate POST is in flight so the POST
-    // retains ownership of response/loading cleanup and never sticks in flight.
-    if (generatingRef.current) return;
-    readAbortRef.current?.abort();
-    const controller = new AbortController();
-    readAbortRef.current = controller;
-    const gen = ++genRef.current;
-    const requestHeadSha = headShaRef.current;
-    setLoading(true);
-    setError(null);
+  const loadCachedGuide = useCallback(
+    async function readGuide(headHint?: string) {
+      if (!supported) return;
+      // Ignore cache refreshes while a generate POST is in flight so the POST
+      // retains ownership of response/loading cleanup and never sticks in flight.
+      if (generatingRef.current) return;
+      readAbortRef.current?.abort();
+      const controller = new AbortController();
+      readAbortRef.current = controller;
+      const gen = ++genRef.current;
+      const requestHeadSha = headShaRef.current;
+      setLoading(true);
+      setError(null);
 
-    const opts: DaemonWorkspacePrReviewGuideFetchOptions = {
-      ...(repo ? { repo } : {}),
-      ...(requestHeadSha ? { headSha: requestHeadSha } : {}),
-      signal: controller.signal,
-    };
+      const opts: DaemonWorkspacePrReviewGuideFetchOptions = {
+        ...(repo ? { repo } : {}),
+        ...(headHint ? { headSha: headHint } : {}),
+        signal: controller.signal,
+      };
 
-    try {
-      const customFetch = fetchGuideRef.current;
-      const res = customFetch
-        ? await customFetch(opts)
-        : await fetchWorkspaceGitHubPrReviewGuide(
-            clientRef.current,
-            workspaceCwd,
-            prNumber,
-            opts,
-          );
-      if (
-        controller.signal.aborted ||
-        genRef.current !== gen ||
-        !aliveRef.current
-      ) {
-        return;
+      try {
+        const customFetch = fetchGuideRef.current;
+        const res = customFetch
+          ? await customFetch(opts)
+          : await fetchWorkspaceGitHubPrReviewGuide(
+              clientRef.current,
+              workspaceCwd,
+              prNumber,
+              opts,
+            );
+        if (
+          controller.signal.aborted ||
+          genRef.current !== gen ||
+          !aliveRef.current
+        ) {
+          return;
+        }
+        const latestHeadSha = headShaRef.current;
+        const responseHeadSha = res.currentHeadSha ?? res.guide?.headSha;
+        if (
+          latestHeadSha &&
+          latestHeadSha !== requestHeadSha &&
+          responseHeadSha &&
+          responseHeadSha !== latestHeadSha
+        ) {
+          // The first decision may itself be cached. On conflict, omit the
+          // hint so the daemon resolves the live head instead of reading by SHA.
+          void readGuide(requestHeadSha ? latestHeadSha : undefined);
+          return;
+        }
+        setResponse(res);
+        setPropHeadOverride(null);
+        setActiveStopIndex(0);
+        setStopListOpen(false);
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          genRef.current !== gen ||
+          !aliveRef.current
+        ) {
+          return;
+        }
+        setErrorSource('load');
+        setError(extractErrorMessage(err, tRef.current('prPanel.guide.error')));
+      } finally {
+        if (genRef.current === gen && aliveRef.current) {
+          setLoading(false);
+        }
       }
-      const latestHeadSha = headShaRef.current;
-      const responseHeadSha = res.currentHeadSha ?? res.guide?.headSha;
-      if (
-        latestHeadSha &&
-        latestHeadSha !== requestHeadSha &&
-        responseHeadSha &&
-        responseHeadSha !== latestHeadSha
-      ) {
-        // This cache read started before the parent supplied a newer head (or
-        // before the first head arrived). Discard it and re-query against the
-        // latest head so a late response cannot clear an already-shown stale
-        // banner.
-        void loadCachedGuideRef.current();
-        return;
-      }
-      setResponse(res);
-      setPropHeadOverride(null);
-      setActiveStopIndex(0);
-      setStopListOpen(false);
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        genRef.current !== gen ||
-        !aliveRef.current
-      ) {
-        return;
-      }
-      setErrorSource('load');
-      setError(extractErrorMessage(err, tRef.current('prPanel.guide.error')));
-    } finally {
-      if (genRef.current === gen && aliveRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [prNumber, repo, supported, workspaceCwd]);
-  loadCachedGuideRef.current = loadCachedGuide;
+    },
+    [prNumber, repo, supported, workspaceCwd],
+  );
 
   const handleGenerate = useCallback(
     async (force = false) => {
@@ -235,6 +234,7 @@ export function PrReviewGuideSection({
       setGenerating(true);
       setLastGenerateForce(force);
       setError(null);
+      let recheckHead = false;
 
       const opts: DaemonWorkspacePrReviewGuideGenerateOptions = {
         ...(repo ? { repo } : {}),
@@ -261,18 +261,16 @@ export function PrReviewGuideSection({
         }
         const latestHeadSha = headShaRef.current;
         const responseHeadSha = res.currentHeadSha ?? res.guide?.headSha;
-        const propAdvancedDuringGenerate = Boolean(
-          latestHeadSha && latestHeadSha !== requestHeadSha,
-        );
-        setResponse(res);
-        setPropHeadOverride(
-          propAdvancedDuringGenerate &&
-            responseHeadSha &&
-            latestHeadSha &&
-            responseHeadSha !== latestHeadSha
+        const conflictingHead =
+          latestHeadSha &&
+          latestHeadSha !== requestHeadSha &&
+          responseHeadSha &&
+          responseHeadSha !== latestHeadSha
             ? latestHeadSha
-            : null,
-        );
+            : null;
+        recheckHead = !requestHeadSha && !!conflictingHead;
+        setResponse(res);
+        setPropHeadOverride(recheckHead ? null : conflictingHead);
         setActiveStopIndex(0);
         setStopListOpen(false);
       } catch (err) {
@@ -289,10 +287,11 @@ export function PrReviewGuideSection({
         if (genRef.current === gen && aliveRef.current) {
           generatingRef.current = false;
           setGenerating(false);
+          if (recheckHead) void loadCachedGuide();
         }
       }
     },
-    [prNumber, repo, supported, workspaceCwd],
+    [loadCachedGuide, prNumber, repo, supported, workspaceCwd],
   );
 
   // Reset local state only when the PR identity changes; an explicit refresh
@@ -303,6 +302,7 @@ export function PrReviewGuideSection({
     identityRef.current = nextIdentity;
     readAbortRef.current?.abort();
     if (identityChanged) {
+      prevPropHeadRef.current = headShaRef.current;
       postAbortRef.current?.abort();
       generatingRef.current = false;
       setGenerating(false);
@@ -315,14 +315,14 @@ export function PrReviewGuideSection({
       setMechanicalOpen(false);
     }
     if (supported) {
-      void loadCachedGuide();
+      const head = headShaRef.current;
+      const useHint =
+        identityChanged || responseRef.current?.currentHeadSha === head;
+      void loadCachedGuide(useHint ? head : undefined);
     }
   }, [loadCachedGuide, prNumber, refreshSeq, repo, supported, workspaceCwd]);
 
-  // If the parent supplies a newer PR head (e.g. after a PR metadata refresh or
-  // branch update) while the displayed response lags behind, mark the guide
-  // stale against the new head without discarding an already newer server
-  // response (such as right after a POST that fetched the latest commit).
+  // Only a change from a known head establishes that the parent advanced.
   useEffect(() => {
     const prev = prevPropHeadRef.current;
     prevPropHeadRef.current = currentHeadSha;
@@ -332,17 +332,14 @@ export function PrReviewGuideSection({
       responseRef.current?.guide?.headSha;
     if (currentHeadSha && serverHead) {
       const mismatch = currentHeadSha !== serverHead;
-      setPropHeadOverride(mismatch ? currentHeadSha : null);
+      setPropHeadOverride(mismatch && prev ? currentHeadSha : null);
       if (mismatch) {
-        // A completed cache read may have used the previous head (e.g. a
-        // refresh whose metadata arrived after the guide GET); re-read the
-        // cache for the new head so an existing fresh guide is picked up.
-        void loadCachedGuideRef.current();
+        void loadCachedGuide(prev ? currentHeadSha : undefined);
       }
     } else {
       setPropHeadOverride(null);
     }
-  }, [currentHeadSha]);
+  }, [currentHeadSha, loadCachedGuide]);
 
   const guide = response?.guide ?? null;
   const staleByServer = response?.stale === true;

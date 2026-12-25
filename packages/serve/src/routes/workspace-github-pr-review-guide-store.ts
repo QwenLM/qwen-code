@@ -160,11 +160,18 @@ export async function readCachedPrReviewGuide(
 
   const normalizedHead = currentHeadSha?.trim().toLowerCase();
   if (normalizedHead) {
-    const exactKey = Object.keys(record.guides).find(
-      (sha) => sha.trim().toLowerCase() === normalizedHead,
-    );
-    const exact = exactKey ? record.guides[exactKey] : undefined;
-    if (exact && isDaemonGitHubPrReviewGuide(exact)) {
+    // Older writers could persist multiple casings of the same commit.
+    let exact: PrReviewGuide | undefined;
+    for (const [sha, guide] of Object.entries(record.guides)) {
+      if (
+        sha.trim().toLowerCase() === normalizedHead &&
+        isDaemonGitHubPrReviewGuide(guide) &&
+        (!exact || guide.generatedAt > exact.generatedAt)
+      ) {
+        exact = guide;
+      }
+    }
+    if (exact) {
       return { status: 'ready', stale: false, guide: exact };
     }
     const latest = record.guides[record.latestHeadSha];
