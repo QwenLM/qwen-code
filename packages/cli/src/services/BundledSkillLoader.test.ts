@@ -726,6 +726,19 @@ describe('BundledSkillLoader', () => {
     expect(commands[0].name).toBe('review');
   });
 
+  it('hides the bundled swarm skill, which the /swarm command owns', async () => {
+    mockSkillManager.listSkills.mockResolvedValue([
+      makeSkill({ name: 'review', description: 'Review code' }),
+      makeSkill({ name: 'Swarm', description: 'Swarm coordinator' }),
+    ]);
+
+    const loader = new BundledSkillLoader(mockConfig);
+    const commands = await loader.loadCommands(signal);
+
+    expect(commands).toHaveLength(1);
+    expect(commands[0].name).toBe('review');
+  });
+
   describe('skills.disabled filter', () => {
     it('omits disabled bundled skills (case-insensitive)', async () => {
       mockSkillManager.listSkills.mockResolvedValue([

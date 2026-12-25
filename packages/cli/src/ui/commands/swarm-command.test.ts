@@ -199,4 +199,30 @@ describe('swarmCommand', () => {
     expect(mockSwarmActivation.deactivate).toHaveBeenCalledTimes(1);
     expect((stopRes as { content: string }).content).toContain('Swarm stopped');
   });
+
+  it('keeps stop and status reachable after experimental.swarm is turned off mid-session', async () => {
+    mockSwarmActivation.deactivate.mockResolvedValueOnce(true);
+    const stopRes = await swarmCommand.action!(
+      makeContext({ swarmEnabled: false }),
+      'stop',
+    );
+    expect(mockSwarmActivation.deactivate).toHaveBeenCalledTimes(1);
+    expect((stopRes as { content: string }).content).toContain('Swarm stopped');
+
+    const statusRes = (await swarmCommand.action!(
+      makeContext({
+        swarmEnabled: false,
+        manager: {
+          status: vi.fn(async () => ({
+            swarmId: 'sw-1',
+            title: 'Perf audit',
+            head: 3,
+            members: [],
+          })),
+        },
+      }),
+      'status',
+    )) as { content: string };
+    expect(statusRes.content).toContain('Perf audit');
+  });
 });

@@ -162,6 +162,8 @@ describe('useLlmStream queued cron cancellation', () => {
       getMessageBus: vi.fn(() => null),
       getTeamManager: vi.fn(() => null),
       onTeamManagerChange: vi.fn(),
+      getSwarmManager: vi.fn(() => null),
+      onSwarmManagerChange: vi.fn(),
       getChatRecordingService: vi.fn(() => undefined),
       getBackgroundTaskRegistry: vi.fn(() => ({
         setNotificationCallback: mockSetAgentNotificationCallback,
