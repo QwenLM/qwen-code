@@ -275,7 +275,7 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
 
     await askWithImage(28_568, fourK);
 
-    // 17 placeholder chars beside 28 568 × 4: ceil(114 289 / 4) = 28 573.
+    // 18 placeholder chars beside 28 568 × 4: ceil(114 290 / 4) = 28 573.
     expect(sentBudget()).toBe(32_768 - 28_573);
     expect(sentParts().some((part) => part.inlineData)).toBe(false);
     expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
@@ -347,7 +347,7 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
   it('keeps the rebuilt request within what the model can output', async () => {
     // Gemini 2.0 Flash: a 16 000 sampling ceiling, a 32 768 window and an
     // 8 192 output limit. 20 668 tokens of text beside five 4K PNGs left the
-    // base 4 100 of room. Without the images the rebuilt request has 12 078,
+    // base 4 100 of room. Without the images the rebuilt request has 12 077,
     // and the Gemini builder forwards a limit that high to the SDK unclamped.
     mockConfig.getModel.mockReturnValue('gemini-2.0-flash');
     mockConfig.getContentGeneratorConfig.mockReturnValue({
@@ -527,7 +527,7 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
       promptId: 'p',
     });
 
-    // ceil((28 568 × 4 + 1 600 × 4 + 17) / 4) = 30 173 tokens.
+    // ceil((28 568 × 4 + 1 600 × 4 + 18) / 4) = 30 173 tokens.
     expect(sentBudget()).toBe(32_768 - 30_173);
     expect(sentParts().map((part) => part.inlineData !== undefined)).toEqual([
       false,
@@ -547,7 +547,7 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
       config: { thinkingConfig: { includeThoughts: true } },
     });
 
-    // Without the image: ceil((26 718 × 4 + 17) / 4) = 26 723 tokens, so
+    // Without the image: ceil((26 718 × 4 + 18) / 4) = 26 723 tokens, so
     // 6 045 of room and half of it for reasoning.
     expect(sentBudget()).toBe(6_045);
     expect(sentThinking()).toEqual({
