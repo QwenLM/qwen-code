@@ -59,6 +59,8 @@ const later = async () => {
   await new Promise((resolve) => setTimeout(resolve, 6 * DELAY));
   await settle();
 };
+const eventually = (expected: () => void) =>
+  vi.waitFor(expected, { timeout: 5_000 });
 const discover = (session: Session) =>
   session.manager.discoverAllMcpToolsIncremental(session.config);
 /** Sessions that are connected to `server` under the name `srv`. */
@@ -135,15 +137,12 @@ describe('a server whose connection is lost', () => {
     const [a, b] = await connected(w, http('far'));
 
     down('far');
-    await later();
-    const tried = fake.connects.length;
-    expect(tried).toBeGreaterThan(4);
+    await eventually(() => expect(fake.connects.length).toBeGreaterThan(4));
     expect(openTargets()).toEqual([]);
     up('far');
-    await later();
-    await later();
-
-    expect([toolsOf(a!), toolsOf(b!)]).toEqual([['far_v0'], ['far_v0']]);
+    await eventually(() =>
+      expect([toolsOf(a!), toolsOf(b!)]).toEqual([['far_v0'], ['far_v0']]),
+    );
     expect(openTargets()).toEqual(['far', 'far']);
     const reached = fake.connects.length;
     await later();
@@ -172,9 +171,8 @@ describe('a server whose connection is lost', () => {
     fake.hangsUp.add('one');
     drop('one');
 
-    await vi.waitFor(
-      () => expect(fake.connects).toEqual(['one', 'one', 'one']),
-      { timeout: 5_000 },
+    await eventually(() =>
+      expect(fake.connects).toEqual(['one', 'one', 'one']),
     );
     await later();
     expect([toolsOf(a!), toolsOf(b!)]).toEqual([['one_v0'], ['one_v0']]);
@@ -186,9 +184,7 @@ describe('a server whose connection is lost', () => {
     const [a] = await connected(w, stdio('one'));
 
     down('one');
-    await later();
-    await later();
-    expect(fake.connects).toHaveLength(1 + 3);
+    await eventually(() => expect(fake.connects).toHaveLength(1 + 3));
 
     up('one');
     await later();
@@ -481,10 +477,8 @@ describe('a session that waits for a server', () => {
     await discover(a!);
     expect(fake.connects).toHaveLength(3);
     up('far');
-    await later();
-    await later();
 
-    expect(toolsOf(a!)).toEqual(['far_v0']);
+    await eventually(() => expect(toolsOf(a!)).toEqual(['far_v0']));
     expect(openTargets()).toEqual(['far']);
   });
 

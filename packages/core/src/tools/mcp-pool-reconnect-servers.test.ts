@@ -25,7 +25,7 @@ import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
-import { MCPServerStatus } from './mcp-client.js';
+import { MCPServerStatus, type McpClient } from './mcp-client.js';
 import { defaultPoolEntryOptions } from './mcp-pool-entry.js';
 import { removeMCPServerStatus } from './mcp-status.js';
 import { McpTransportPool } from './mcp-transport-pool.js';
@@ -193,12 +193,10 @@ function session(server: Partial<MCPServerConfig>) {
       const [entry] = (
         pool as unknown as { entries: Map<string, { client: unknown }> }
       ).entries.values();
-      const { client } = entry as {
-        client: { getDirectClient(): { onerror?: (error: Error) => void } };
-      };
-      client.getDirectClient().onerror?.(new Error('ECONNRESET'));
+      const connection = (entry!.client as McpClient).getDirectClient();
+      connection.onerror?.(new Error('ECONNRESET'));
       // A 2026-07-28 connection ends when its transport closes.
-      await (client.getDirectClient() as { close?(): Promise<void> }).close?.();
+      await connection.close();
     },
   };
 }
@@ -239,9 +237,9 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
         : undefined;
     state.requests.length = 0;
     await s.lose();
+    await vi.waitFor(() => expect(state.requests).not.toEqual([]), 5000);
     await attempts();
     const asked = state.requests.length;
-    expect(asked).toBeGreaterThan(0);
     await attempts();
 
     expect(state.requests).toHaveLength(asked);
@@ -337,6 +335,12 @@ describe('a server with a stored login', () => {
 
         Object.assign(tokens, { valid: 't', failure: undefined });
         state.refuse = () => undefined;
+        if (again) {
+          await vi.waitFor(
+            () => expect(s.tools()).toEqual(['mcp__srv__ping']),
+            5000,
+          );
+        }
         await attempts();
         expect(s.tools()).toEqual(again ? ['mcp__srv__ping'] : []);
       }

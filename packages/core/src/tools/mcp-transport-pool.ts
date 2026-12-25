@@ -381,8 +381,8 @@ export class McpTransportPool {
 
   /**
    * Release everything `sessionId` holds and end the acquires and reconnects
-   * it is still waiting on. The id itself stays usable: a session loaded again under the
-   * same id acquires as usual.
+   * it is still waiting on. The id itself stays usable: a session loaded
+   * again under the same id acquires as usual.
    */
   releaseSession(sessionId: string): void {
     this.reconnects.releaseSession(sessionId);

@@ -95,11 +95,9 @@ export type PoolEvent =
        *     `mcp-pool-entry.ts` observes `McpClient.onerror` writing
        *     DISCONNECTED to the global registry from outside our
        *     restart machinery (server crash, EPIPE, network reset).
-       *     Pool mode has no health monitor so there is no
-       *     reconnect-budget concept; this case carries a synthetic
-       *     marker string instead of the upstream cause (threading
-       *     the real `McpClient` error to this emit is tracked as a
-       *     follow-up.
+       *     Carries a marker string and the transport's own error.
+       * The sessions that still want the server wait for a new connection,
+       * which gets an entry of its own (`McpPoolReconnects`).
        * SDK consumers writing reducers around `'failed'` should NOT
        * assume "reconnect was attempted and exhausted"; the entry is
        * simply terminal and every session's binding has let go of its

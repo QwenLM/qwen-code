@@ -96,15 +96,15 @@ async function sequence(seed: number): Promise<string[]> {
   // The third session does anything; the others only want their server.
   const c = open('c', random(2) ? { srv: own } : {});
   const unreachable = new Map<string, true | Error>();
-  let refused = false;
   let connects = 0;
   let transports = 0;
   transportTurns = () => (seed * 13 + ++transports * 7) % 4;
   fake.plan = (target) => {
     const roll = (seed * 31 + ++connects * 7919) % 97;
-    const fail = unreachable.get(target) ?? roll % 13 === 0;
-    if (fail instanceof Error && target === main) refused = true;
-    return { ticks: roll % 5, fail };
+    return {
+      ticks: roll % 5,
+      fail: unreachable.get(target) ?? roll % 13 === 0,
+    };
   };
   const recover = () => {
     unreachable.clear();
@@ -170,9 +170,12 @@ async function sequence(seed: number): Promise<string[]> {
     }
   };
   let closed = false;
+  // Signing out leaves the server in the configuration.
+  let signedOut = false;
   const requestStep = () => {
     if (closed) return;
     const pick = random(9);
+    signedOut = pick === 4 || (signedOut && pick === 8);
     if (pick <= 1) {
       run(`c:add ${TARGETS[pick]}`, add(c, TARGETS[pick]!));
     } else if (pick === 2) run('c:remove', remove(c));
@@ -201,10 +204,9 @@ async function sequence(seed: number): Promise<string[]> {
     else for (let gap = random(13); gap > 0; gap--) await Promise.resolve();
     if (random(4) === 0) await settle();
   }
-  // Orders after a refused listing or connect end the attempts on purpose.
-  refused ||= fake.forbidden.has(main) && fake.failed.has(main);
   recover();
-  const forbiddenOnce = steps.some((step) => step === `${main} refuses`);
+  // A refusal ends the attempts on purpose.
+  const refused = steps.includes(`${main} refuses`);
   await Promise.all(running);
   steps.push('recovered');
 
@@ -212,7 +214,7 @@ async function sequence(seed: number): Promise<string[]> {
   // by now asks once more. From here on nobody has to ask.
   const live = closed ? [a, b] : [a, b, c];
   await settlePool(pool);
-  if (main === 'far' && !refused && !forbiddenOnce) {
+  if (main === 'far' && !refused) {
     for (const session of [a, b]) {
       check(
         await until(() => showsWant(session)),
@@ -224,6 +226,7 @@ async function sequence(seed: number): Promise<string[]> {
   fake.hangsUp.clear();
   // Asking during an attempt from before joins it, and fails with it.
   await settlePool(pool);
+  signedOut = false;
   for (const session of live) await pass(session);
   for (const session of live) {
     check(
@@ -264,8 +267,8 @@ async function sequence(seed: number): Promise<string[]> {
 
   if (!closed) {
     check(
-      toolsOf(c).every((tool) => tool === `${wantOf(c)}_v0`),
-      `c wants ${wantOf(c)} and shows ${toolsOf(c)}`,
+      toolsOf(c).every((tool) => !signedOut && tool === `${wantOf(c)}_v0`),
+      `c wants ${signedOut ? null : wantOf(c)} and shows ${toolsOf(c)}`,
     );
   }
   const alive = closed ? [a, b] : [a, b, c];
