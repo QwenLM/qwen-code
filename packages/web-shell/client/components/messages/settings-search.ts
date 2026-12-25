@@ -205,6 +205,7 @@ export function matchesLocalSettingQuery(
   localKey: LocalSettingKey,
   normalizedQuery: string,
   t: TranslateFn,
+  localAppearance = true,
 ): boolean {
   if (!normalizedQuery) return true;
   if (localKey === 'appearance') {
@@ -215,17 +216,23 @@ export function matchesLocalSettingQuery(
       'theme',
       'accent',
       'font',
-      'mobileBrandName',
+      ...(localAppearance ? ['mobileBrandName', 'mobileBrandNameHint'] : []),
       'background',
       'foreground',
       'advanced',
       'reset',
-    ].some(
-      (key) =>
-        t('appearance.' + key)
-          .toLowerCase()
-          .includes(normalizedQuery) || key.includes(normalizedQuery),
-    );
+    ].some((key) => {
+      const label = t('appearance.' + key).toLowerCase();
+      const normalizedKey = key.toLowerCase();
+      const spacedKey = key
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .toLowerCase();
+      return (
+        label.includes(normalizedQuery) ||
+        normalizedKey.includes(normalizedQuery) ||
+        spacedKey.includes(normalizedQuery)
+      );
+    });
   }
   if (localKey === 'careMode') {
     const terms = [

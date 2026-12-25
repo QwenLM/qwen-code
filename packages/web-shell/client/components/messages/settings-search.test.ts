@@ -116,13 +116,37 @@ describe('matchesLocalSettingQuery', () => {
     const zh = getTranslator('zh-CN');
 
     expect(matchesLocalSettingQuery('appearance', 'brand name', en)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'mobile brand', en)).toBe(
+      true,
+    );
+    expect(
+      matchesLocalSettingQuery('appearance', 'mobile brand name', en),
+    ).toBe(true);
     expect(
       matchesLocalSettingQuery('appearance', 'show brand name on mobile', en),
     ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'mobilebrandname', en)).toBe(
+      true,
+    );
+    expect(matchesLocalSettingQuery('appearance', 'sidebar logo', en)).toBe(
+      true,
+    );
+    expect(matchesLocalSettingQuery('appearance', 'brand name', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'brand', zh)).toBe(true);
     expect(matchesLocalSettingQuery('appearance', '品牌名称', zh)).toBe(true);
     expect(
       matchesLocalSettingQuery('appearance', '移动端显示品牌名称', zh),
     ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', '侧边栏', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'nonexistent-xyz', en)).toBe(
+      false,
+    );
+    expect(
+      matchesLocalSettingQuery('appearance', 'brand name', en, false),
+    ).toBe(false);
+    expect(matchesLocalSettingQuery('appearance', 'theme', en, false)).toBe(
+      true,
+    );
   });
 });
 
