@@ -828,6 +828,8 @@ export interface CreateSessionRequest {
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;
+    /** Internal hint to defer checkout for eligible default Web Shell sessions. */
+    lazy?: boolean;
   };
   /**
    * Create a new git branch and check it out before starting the

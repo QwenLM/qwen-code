@@ -869,6 +869,7 @@ async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {
 export async function resolveSessionManagedGitCwd(
   req: Request,
   runtime: WorkspaceRuntime,
+  options?: { materialize?: boolean },
 ): Promise<string | null> {
   const rawCwd = req.query['cwd'];
   if (rawCwd === undefined) return runtime.workspaceCwd;
@@ -1041,6 +1042,7 @@ export async function resolveSessionManagedGitCwd(
     if (actualGitFile !== expectedGitFile) return null;
     if (
       runtime.trusted &&
+      options?.materialize !== false &&
       req.method &&
       !['GET', 'HEAD'].includes(req.method)
     ) {
@@ -1068,10 +1070,11 @@ export async function resolveSessionManagedGitCwdForRoute(
   runtime: WorkspaceRuntime,
   route: string,
   sendBridgeError: SendBridgeError,
+  options?: { materialize?: boolean },
 ): Promise<string | undefined> {
   let cwd: string | null;
   try {
-    cwd = await resolveSessionManagedGitCwd(req, runtime);
+    cwd = await resolveSessionManagedGitCwd(req, runtime, options);
     runtime.generationGuard?.assertOpen();
   } catch (error) {
     sendBridgeError(res, error, { route });

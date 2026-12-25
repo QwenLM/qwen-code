@@ -16,6 +16,20 @@ import {
 import type { HookSettingsForConfig } from '@qwen-code/settings/config/hook-settings.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 
+export async function needsExtensionCheckout(
+  extensionsDir: string,
+  storeDir: string,
+): Promise<boolean> {
+  const { ExtensionStore } = await import(
+    '@qwen-code/qwen-code-core/extension/extension-store.js'
+  );
+  const { status } = await new ExtensionStore({
+    extensionsDir,
+    storeDir,
+  }).inspectEmptiness();
+  return status !== 'empty';
+}
+
 export function needsStartupHooks({
   systemHooks,
   userHooks,
@@ -34,7 +48,12 @@ export function needsStartupHooks({
       // ACP materializes before scheduling these hooks, including approval and failure paths.
       if (
         HOOKS_CONFIG_FIELDS.includes(event) ||
-        ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].includes(event)
+        [
+          'PreToolUse',
+          'PostToolUse',
+          'PostToolUseFailure',
+          'PostToolBatch',
+        ].includes(event)
       )
         continue;
       if (!Array.isArray(definitions)) return true;

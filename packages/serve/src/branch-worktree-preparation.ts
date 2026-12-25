@@ -31,7 +31,6 @@ import {
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
-import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 
 const execFileAsync = promisify(execFile);
@@ -807,7 +806,6 @@ export async function resolveBranchWorktreeBaseCheckout(args: {
     ) {
       return null;
     }
-    await materializeLazyWorktree(canonicalCheckoutTop);
   } else if (!isWithinRoot(effectiveCwd, canonicalRepoTop)) {
     return null;
   }

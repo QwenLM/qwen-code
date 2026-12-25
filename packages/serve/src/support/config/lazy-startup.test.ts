@@ -4,10 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { needsMcpCheckout, needsStartupHooks } from './lazy-startup.js';
+import {
+  needsExtensionCheckout,
+  needsMcpCheckout,
+  needsStartupHooks,
+} from './lazy-startup.js';
 
 const command = {
   type: HookType.Command as const,
@@ -15,6 +22,25 @@ const command = {
   name: 'example',
 };
 const SessionStart = [{ hooks: [command] }];
+
+describe('extension checkout dependencies', () => {
+  it('ignores control files and detects installed or versioned extensions', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'qwen-lazy-ext-'));
+    try {
+      const extensionsDir = join(root, 'extensions');
+      const storeDir = join(root, 'extension-store');
+      await mkdir(extensionsDir, { recursive: true });
+      await writeFile(join(extensionsDir, 'extension-enablement.json'), '{}');
+      expect(await needsExtensionCheckout(extensionsDir, storeDir)).toBe(false);
+      await mkdir(join(root, 'extension-versions/demo/v1'), {
+        recursive: true,
+      });
+      expect(await needsExtensionCheckout(extensionsDir, storeDir)).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('startup dependencies', () => {
   it('defers empty groups and tool events without interpreting commands', () => {
@@ -25,6 +51,7 @@ describe('startup dependencies', () => {
           PreToolUse: SessionStart,
           PostToolUse: SessionStart,
           PostToolUseFailure: SessionStart,
+          PostToolBatch: SessionStart,
           disabled: ['unused'],
         },
       }),

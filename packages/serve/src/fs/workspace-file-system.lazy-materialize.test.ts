@@ -1,0 +1,133 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import { promises as fsp } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import {
+  createWorkspaceFileSystemFactory,
+  type WorkspaceFileSystemFactory,
+} from './index.js';
+import { canonicalizeWorkspace } from './paths.js';
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+async function createLazyHarness(): Promise<{
+  scratch: string;
+  workspace: string;
+  worktree: string;
+  worktreeRel: string;
+  factory: WorkspaceFileSystemFactory;
+}> {
+  const scratch = await fsp.mkdtemp(
+    path.join(tmpdir(), 'qwen-wfs-lazy-materialize-'),
+  );
+  const workspace = canonicalizeWorkspace(path.join(scratch, 'ws'));
+  await fsp.mkdir(workspace);
+  git(workspace, 'init', '-q', '-b', 'main');
+  git(
+    workspace,
+    'config',
+    'core.hooksPath',
+    path.join(workspace, '.git/hooks'),
+  );
+  git(workspace, 'config', 'user.name', 'Test');
+  git(workspace, 'config', 'user.email', 'test@example.invalid');
+  await fsp.writeFile(path.join(workspace, 'AGENTS.md'), 'Use local tools');
+  await fsp.mkdir(path.join(workspace, 'src'));
+  await fsp.writeFile(path.join(workspace, 'src/a'), 'original');
+  await fsp.writeFile(path.join(workspace, 'README.md'), 'readme');
+  git(workspace, 'add', '.');
+  git(workspace, 'commit', '-qm', 'initial');
+  const base = git(workspace, 'rev-parse', 'HEAD');
+  const result = await new GitWorktreeService(workspace).createUserWorktree(
+    'lazy',
+    base,
+    { detached: true, lazy: true },
+  );
+  expect(result.success).toBe(true);
+  const worktree = result.worktree!.path;
+  expect(await isLazyWorktree(worktree)).toBe(true);
+  const factory = createWorkspaceFileSystemFactory({
+    boundWorkspaces: [workspace],
+    trusted: true,
+    emit: () => {},
+  });
+  return {
+    scratch,
+    workspace,
+    worktree,
+    worktreeRel: path.relative(workspace, worktree),
+    factory,
+  };
+}
+
+describe.runIf(process.platform === 'linux')(
+  'WorkspaceFileSystem lazy materialization',
+  () => {
+    let scratch: string | undefined;
+    afterEach(async () => {
+      if (scratch) {
+        await fsp.rm(scratch, { recursive: true, force: true });
+        scratch = undefined;
+      }
+    });
+
+    it('materializes before createDirectory can poison a deferred path', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      await expect(
+        fs.createDirectory!(path.join(h.worktreeRel, 'README.md')),
+      ).rejects.toMatchObject({ kind: 'file_already_exists' });
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('readme');
+    });
+
+    it('materializes before deleting a deferred file', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      await fs.deleteFile!(path.join(h.worktreeRel, 'src/a'));
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      await expect(
+        fsp.stat(path.join(h.worktree, 'src/a')),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('materializes before same-host tool writes', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await h.factory.writeSameHostToolText?.(
+        { originatorClientId: 'client', sessionId: 'session', route: 'TEST' },
+        {
+          path: path.join(h.worktreeRel, 'README.md'),
+          content: 'updated',
+        },
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('updated');
+    });
+  },
+);

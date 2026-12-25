@@ -15,7 +15,14 @@ import {
 } from '../extension/agent-plugins-v1/hook-protocol.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import {
@@ -31,6 +38,7 @@ import {
 } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
+import { lazyWorktreePendingPath } from '../services/lazy-worktree-paths.js';
 import { blockOnFailure } from './hook-on-failure.js';
 import type {
   HookConfig,
@@ -913,13 +921,16 @@ export class HookRunner {
     try {
       if (
         hookConfig.type === HookType.Command &&
-        hookConfig.requiresCheckout === true
+        hookConfig.requiresCheckout !== false
       ) {
-        const { materializeLazyWorktree } = await import(
-          '../services/lazy-worktree.js'
-        );
-        await materializeLazyWorktree(input.cwd);
-        signal?.throwIfAborted();
+        const pending = lazyWorktreePendingPath(input.cwd);
+        if (pending && existsSync(pending)) {
+          const { materializeLazyWorktree } = await import(
+            '../services/lazy-worktree.js'
+          );
+          await materializeLazyWorktree(input.cwd);
+          signal?.throwIfAborted();
+        }
       }
       // Check if this is an async command hook
       if (this.isAsyncHook(hookConfig)) {

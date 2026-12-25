@@ -24,8 +24,14 @@ import {
   DEFAULT_CONTEXT_FILENAME,
   AGENT_CONTEXT_FILENAME,
   LOCAL_CONTEXT_FILENAME,
-} from '../utils/memory-constants.js';
+} from '../utils/memory-filenames.js';
 import { getQwenIgnoreFileNames } from '../utils/qwenIgnoreParser.js';
+import {
+  findLazyWorktreeRoot,
+  lazyWorktreePendingPath as pendingPath,
+} from './lazy-worktree-paths.js';
+
+export { isLazyWorktree } from './lazy-worktree-paths.js';
 
 const startup = new Set([
   AGENT_CONTEXT_FILENAME,
@@ -122,6 +128,20 @@ export async function planLazyCheckout(
     if (
       !(await fs.lstat(gitDir)).isDirectory() ||
       (await fs.realpath(root)) !== root
+    )
+      return 'unsupported-root';
+    const managedWorktrees = path.join(root, '.qwen', 'worktrees');
+    if ((await fs.realpath(managedWorktrees)) !== managedWorktrees)
+      return 'unsupported-root';
+    const adminRoot = path.join(gitDir, 'worktrees');
+    const adminRootStat = await fs.lstat(adminRoot).catch((error) => {
+      if (isNodeError(error) && error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (
+      adminRootStat &&
+      (!adminRootStat.isDirectory() ||
+        (await fs.realpath(adminRoot)) !== adminRoot)
     )
       return 'unsupported-root';
     if (
@@ -238,29 +258,6 @@ export async function planLazyCheckout(
   }
 }
 
-function pendingPath(cwd: string) {
-  const parent = path.dirname(cwd);
-  if (
-    path.basename(parent) !== 'worktrees' ||
-    path.basename(path.dirname(parent)) !== '.qwen'
-  )
-    return undefined;
-  return path.join(
-    parent,
-    '..',
-    '..',
-    '.git',
-    'worktrees',
-    path.basename(cwd),
-    'qwen-lazy',
-  );
-}
-
-export async function isLazyWorktree(cwd: string) {
-  const pending = pendingPath(cwd);
-  return pending !== undefined && (await exists(pending));
-}
-
 async function gitPaths(cwd: string, args: string[], files: string[]) {
   const command = promisify(execFile)(
     'git',
@@ -339,11 +336,19 @@ export async function initializeLazyCheckout(
 ) {
   const pending = pendingPath(cwd)!;
   await verifyCheckout(cwd, pending, base);
+  if (await exists(pending))
+    throw new Error('Lazy worktree metadata already exists');
+  const identity = await checkoutIdentity(cwd, pending);
+  await atomicWriteFile(
+    pending,
+    `${base} init ${identity}${huskyRoot ? ' husky' : ''}`,
+    { mode: 0o600, noFollow: true },
+  );
   await runGit(cwd, ['read-tree', base]);
   await gitPaths(cwd, ['update-index', '--skip-worktree'], deferred);
   await runGit(cwd, ['checkout-index', '--all']);
   if (huskyRoot) await runIdleHusky(huskyRoot, cwd, base);
-  await fs.writeFile(pending, base, { flag: 'wx', mode: 0o600 });
+  await atomicWriteFile(pending, base, { mode: 0o600, noFollow: true });
 }
 
 async function checkoutIdentity(cwd: string, pending: string) {
@@ -362,7 +367,9 @@ async function verifyLazyIndex(cwd: string, pending: string, listing: string) {
   if (
     marker !== base &&
     marker !== `${base} checkout ${identity}` &&
-    marker !== `${base} index ${identity}`
+    marker !== `${base} index ${identity}` &&
+    marker !== `${base} init ${identity}` &&
+    marker !== `${base} init ${identity} husky`
   ) {
     throw new Error('Lazy worktree recovery identity changed');
   }
@@ -388,14 +395,17 @@ async function verifyLazyIndex(cwd: string, pending: string, listing: string) {
   return { base, files, initial, phase, cleared, identity };
 }
 
+type StartupCheckMode = 'initial' | 'retry' | 'initialize';
+
 async function checkStartupFiles(
   cwd: string,
   initial: Set<string>,
   files: string[],
-  retry: boolean,
+  mode: StartupCheckMode,
 ) {
   const dirs = new Set(['.']);
-  const tracked = retry ? new Set([...initial, ...files]) : initial;
+  const tracked =
+    mode === 'initial' ? initial : new Set([...initial, ...files]);
   const startupDirs = new Set(['.']);
   for (const name of tracked) {
     for (
@@ -427,7 +437,24 @@ async function checkStartupFiles(
       else present.add(name);
     }
   }
-  if (retry) {
+  const rejectDeferredCollisions = () => {
+    for (const file of files) {
+      let candidate = file;
+      while (!dirs.has(path.dirname(candidate)))
+        candidate = path.dirname(candidate);
+      if (present.has(candidate))
+        throw new Error('Lazy checkout conflicts with existing worktree files');
+    }
+  };
+  if (mode === 'initialize') {
+    rejectDeferredCollisions();
+    await verifyExistingFiles(
+      cwd,
+      [...initial].filter((name) => present.has(name)),
+    );
+    return [...initial].filter((name) => !present.has(name));
+  }
+  if (mode === 'retry') {
     await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
     for (const name of initial) {
       if (!present.has(name))
@@ -439,13 +466,15 @@ async function checkStartupFiles(
     );
     return files.filter((name) => !present.has(name));
   }
-  for (const file of files) {
-    let candidate = file;
-    while (!dirs.has(path.dirname(candidate)))
-      candidate = path.dirname(candidate);
-    if (present.has(candidate))
-      throw new Error('Lazy checkout conflicts with existing worktree files');
+  rejectDeferredCollisions();
+  for (const name of initial) {
+    if (!present.has(name))
+      throw new Error('Missing lazy worktree startup file');
   }
+  await verifyExistingFiles(
+    cwd,
+    [...initial].filter((name) => present.has(name)),
+  );
   await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
   return files;
 }
@@ -508,28 +537,121 @@ async function verifyExistingFiles(cwd: string, names: string[]) {
   }
 }
 
+function initializationMarker(marker: string) {
+  const [base, phase, identity, husky] = marker.split(' ');
+  if (phase !== 'init' || !commit.test(base) || !identity) return undefined;
+  if (
+    marker !== `${base} init ${identity}` &&
+    marker !== `${base} init ${identity} husky`
+  )
+    return undefined;
+  return { base, identity, husky: husky === 'husky' };
+}
+
+async function trackedStartupFiles(cwd: string, base: string) {
+  const listing = await runGit(
+    cwd,
+    ['ls-tree', '-r', '-z', '--name-only', base],
+    undefined,
+    64 * 1024 * 1024,
+  );
+  const initial = new Set<string>();
+  const files: string[] = [];
+  for (const name of listing.split('\0')) {
+    if (!name) continue;
+    if (name.includes('\uFFFD')) throw new Error('Lazy worktree index changed');
+    if (startupFile(name)) initial.add(name);
+    else files.push(name);
+  }
+  if (!files.length) throw new Error('Missing lazy worktree index');
+  return { initial, files };
+}
+
+async function recoverLazyInitialization(
+  root: string,
+  pending: string,
+  { base, identity, husky }: { base: string; identity: string; husky: boolean },
+) {
+  await verifyCheckout(root, pending, base);
+  if ((await checkoutIdentity(root, pending)) !== identity)
+    throw new Error('Lazy worktree recovery identity changed');
+  const { initial, files } = await trackedStartupFiles(root, base);
+  let listing = await runGit(
+    root,
+    ['ls-files', '-v', '-z'],
+    undefined,
+    64 * 1024 * 1024,
+  );
+  if (!listing) {
+    await runGit(root, ['read-tree', base]);
+    listing = await runGit(
+      root,
+      ['ls-files', '-v', '-z'],
+      undefined,
+      64 * 1024 * 1024,
+    );
+  }
+  const entries = listing.split('\0').filter(Boolean);
+  if (entries.length > 0 && entries.every((entry) => entry.startsWith('H '))) {
+    await gitPaths(root, ['update-index', '--skip-worktree'], files);
+    listing = await runGit(
+      root,
+      ['ls-files', '-v', '-z'],
+      undefined,
+      64 * 1024 * 1024,
+    );
+  }
+  await verifyLazyIndex(root, pending, listing);
+  const missing = await checkStartupFiles(root, initial, files, 'initialize');
+  if (missing.length)
+    await gitPaths(
+      root,
+      ['checkout-index', '--ignore-skip-worktree-bits'],
+      missing,
+    );
+  await checkStartupFiles(root, initial, files, 'initial');
+  if (husky) {
+    const repoRoot = path.resolve(path.dirname(pending), '../../..');
+    await runIdleHusky(repoRoot, root, base);
+  }
+  await atomicWriteFile(pending, base, { mode: 0o600, noFollow: true });
+}
+
 export async function matchesLazyIndex(cwd: string, listing: string) {
-  const pending = pendingPath(cwd);
-  if (!pending || !(await exists(pending)) || (await exists(`${pending}.lock`)))
+  const root = findLazyWorktreeRoot(cwd);
+  const pending = root ? pendingPath(root) : undefined;
+  if (
+    !root ||
+    !pending ||
+    !(await exists(pending)) ||
+    (await exists(`${pending}.lock`))
+  )
     return false;
-  await verifyLazyIndex(cwd, pending, listing);
-  return true;
+  const marker = await readFirstLineNoFollow(pending);
+  if (!marker || marker.split(' ')[1] === 'init') return false;
+  await verifyLazyIndex(root, pending, listing);
+  return !(await exists(`${pending}.lock`));
 }
 
 export async function materializeLazyWorktree(cwd: string) {
-  const pending = pendingPath(cwd);
-  if (!pending || !(await exists(pending))) return;
+  const root = findLazyWorktreeRoot(cwd);
+  const pending = root ? pendingPath(root) : undefined;
+  if (!root || !pending || !(await exists(pending))) return;
   const release = await lockfile.lock(path.dirname(pending), {
     lockfilePath: `${pending}.lock`,
     retries: { retries: 120, minTimeout: 50, maxTimeout: 1000 },
   });
   try {
     if (!(await exists(pending))) return;
+    const marker = await readFirstLineNoFollow(pending);
+    const initializing = marker ? initializationMarker(marker) : undefined;
+    if (initializing)
+      await recoverLazyInitialization(root, pending, initializing);
     const inspect = async () =>
       verifyLazyIndex(
-        cwd,
+        root,
         pending,
-        await runGit(cwd, ['ls-files', '-v', '-z']),
+        await runGit(root, ['ls-files', '-v', '-z']),
       );
     const { base, files, initial, phase, cleared, identity } = await inspect();
     const recheck = async (expectedPhase: string, expectedCleared: boolean) => {
@@ -542,7 +664,12 @@ export async function materializeLazyWorktree(cwd: string) {
       )
         throw new Error('Lazy worktree changed during recovery');
     };
-    const missing = await checkStartupFiles(cwd, initial, files, !!phase);
+    const missing = await checkStartupFiles(
+      root,
+      initial,
+      files,
+      phase ? 'retry' : 'initial',
+    );
     if (phase) await recheck(phase, cleared);
     const mark = (next: 'checkout' | 'index') =>
       atomicWriteFile(pending, `${base} ${next} ${identity}`, {
@@ -552,7 +679,7 @@ export async function materializeLazyWorktree(cwd: string) {
       if (!phase) await mark('checkout');
       if (missing.length)
         await gitPaths(
-          cwd,
+          root,
           ['checkout-index', '--ignore-skip-worktree-bits'],
           missing,
         );
@@ -561,10 +688,10 @@ export async function materializeLazyWorktree(cwd: string) {
       throw new Error('Lazy checkout files missing after checkout');
     }
     if (!cleared)
-      await gitPaths(cwd, ['update-index', '--no-skip-worktree'], files);
+      await gitPaths(root, ['update-index', '--no-skip-worktree'], files);
     await recheck('index', true);
-    if (phase) await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
-    else if (await runGit(cwd, ['ls-files', '--deleted', '-z']))
+    if (phase) await runGit(root, ['diff', '--quiet', '--no-ext-diff', '--']);
+    else if (await runGit(root, ['ls-files', '--deleted', '-z']))
       throw new Error('Lazy checkout files missing after checkout');
     await fs.unlink(pending);
   } finally {

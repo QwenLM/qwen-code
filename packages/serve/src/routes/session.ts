@@ -56,6 +56,7 @@ import {
   createWorktreeSessionMarker,
   createWorktreeSessionMarkerExclusive,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   SessionIdCaseConflictError,
   SessionStorageEntryError,
@@ -4540,6 +4541,7 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
+                await materializeLazyWorktree(base.checkoutCwd);
                 journal = await createBranchWorktreeJournal({
                   journalPath,
                   targetSessionId,

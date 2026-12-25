@@ -32,10 +32,7 @@ import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import {
-  isLazyWorktree,
-  materializeLazyWorktree,
-} from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { MAX_SUBAGENT_DEPTH_LIMIT } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
 import {
   findOutputStyle,
@@ -71,7 +68,11 @@ import {
   createDebugLogger,
   runWithDebugLogSession,
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { needsStartupHooks, needsMcpCheckout } from './lazy-startup.js';
+import {
+  needsStartupHooks,
+  needsMcpCheckout,
+  needsExtensionCheckout,
+} from './lazy-startup.js';
 import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
@@ -1550,8 +1551,9 @@ export async function loadCliConfig(
   }
 
   let checkoutDecision: string | undefined;
-  if (workingDir !== cwd && (await isLazyWorktree(workingDir))) {
+  if (await isLazyWorktree(workingDir)) {
     const reasons: string[] = [];
+    if (workingDir === cwd) reasons.push('standalone-workspace');
     if (lspEnabled) reasons.push('lsp');
     if (
       settings.context?.fileName ||
@@ -1563,10 +1565,10 @@ export async function loadCliConfig(
     if (
       argv.extensions?.length ||
       overrideExtensions?.length ||
-      (fs.existsSync(Storage.getUserExtensionsDir()) &&
-        fs
-          .readdirSync(Storage.getUserExtensionsDir())
-          .some((name) => name !== 'extension-enablement.json'))
+      (await needsExtensionCheckout(
+        Storage.getUserExtensionsDir(),
+        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
+      ))
     )
       reasons.push('extensions');
     if (
@@ -1587,6 +1589,11 @@ export async function loadCliConfig(
     )
       reasons.push('mcp-config');
     if (
+      (!bareMode &&
+        !safeMode &&
+        (settings.mcp?.serverCommand ||
+          settings.tools?.discoveryCommand ||
+          settings.tools?.callCommand)) ||
       (!bareMode && !safeMode && needsMcpCheckout(settings.mcpServers)) ||
       needsMcpCheckout(sessionMcpServers)
     )
@@ -1594,7 +1601,12 @@ export async function loadCliConfig(
     checkoutDecision = reasons.length
       ? `eager:${reasons.join(',')}`
       : 'deferred:no-startup-dependency';
-    if (reasons.length) await materializeLazyWorktree(workingDir);
+    if (reasons.length) {
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
   }
 
   const fileService = provisionalWorkspace

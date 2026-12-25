@@ -15,7 +15,13 @@ import { HookEventName, HookType } from '../hooks/types.js';
 import { loadServerHierarchicalMemory } from '../memory/memoryDiscovery.js';
 import { FileDiscoveryService } from './fileDiscoveryService.js';
 import { GitWorktreeService, worktreeHasWork } from './gitWorktreeService.js';
-import { isLazyWorktree, materializeLazyWorktree } from './lazy-worktree.js';
+import {
+  initializeLazyCheckout,
+  isLazyWorktree,
+  materializeLazyWorktree,
+  planLazyCheckout,
+  type LazyPlan,
+} from './lazy-worktree.js';
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -93,6 +99,112 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect(named.checkoutDecision).toBe('eager:unsupported-options');
     expect((await fs.readdir(named.worktree!.path)).includes('src')).toBe(true);
   });
+
+  it('falls back to eager when the default worktree root is a symlink', async () => {
+    const target = path.join(root, 'real-worktrees');
+    await fs.mkdir(path.join(root, '.qwen'), { recursive: true });
+    await fs.mkdir(target);
+    await fs.symlink(target, path.join(root, '.qwen/worktrees'));
+    const result = await new GitWorktreeService(root).createUserWorktree(
+      'linked-root',
+      base,
+      { detached: true, lazy: true },
+    );
+    expect(result.success).toBe(true);
+    expect(result.checkoutDecision).toBe('eager:unsupported-root');
+    expect(await isLazyWorktree(result.worktree!.path)).toBe(false);
+    expect(
+      await fs.readFile(path.join(result.worktree!.path, 'src/a'), 'utf8'),
+    ).toBe('original');
+  });
+
+  it('materializes from a subdirectory and recognizes its lazy root', async () => {
+    await fs.writeFile(path.join(root, 'src/AGENTS.md'), 'nested');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'nested startup');
+    base = git(root, 'rev-parse', 'HEAD');
+    const cwd = await create();
+    const subdir = path.join(cwd, 'src');
+    expect(await isLazyWorktree(subdir)).toBe(true);
+    await materializeLazyWorktree(subdir);
+    expect(await isLazyWorktree(cwd)).toBe(false);
+    expect(await isLazyWorktree(subdir)).toBe(false);
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+  });
+
+  it('blocks initial materialization when a startup file was modified', async () => {
+    const cwd = await create();
+    await fs.writeFile(path.join(cwd, 'AGENTS.md'), 'changed');
+    await expect(materializeLazyWorktree(cwd)).rejects.toThrow(/conflicts/);
+    expect(await fs.readdir(cwd)).not.toContain('src');
+    expect(await isLazyWorktree(cwd)).toBe(true);
+  });
+
+  it('blocks initial materialization when a startup file is missing', async () => {
+    const cwd = await create();
+    await fs.unlink(path.join(cwd, 'AGENTS.md'));
+    await expect(materializeLazyWorktree(cwd)).rejects.toThrow(
+      /Missing lazy worktree startup file/,
+    );
+    expect(await fs.readdir(cwd)).not.toContain('src');
+    expect(await isLazyWorktree(cwd)).toBe(true);
+  });
+
+  it.each(['update-index', 'checkout-index'] as const)(
+    'resumes an interrupted initialization before the index %s step',
+    async (stage) => {
+      const worktree = path.join(root, '.qwen/worktrees/interrupted');
+      await fs.mkdir(path.dirname(worktree), { recursive: true });
+      await fs.appendFile(
+        path.join(root, '.git/info/exclude'),
+        '\n.qwen/worktrees/\n',
+      );
+      git(
+        root,
+        'worktree',
+        'add',
+        '-q',
+        '--detach',
+        '--no-checkout',
+        worktree,
+        base,
+      );
+      const plan = await planLazyCheckout(root, base);
+      expect(typeof plan).toBe('object');
+      const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+      const bin = path.join(root, '.git/bin-init');
+      await fs.mkdir(bin);
+      const pattern =
+        stage === 'update-index'
+          ? "*'update-index --skip-worktree'*"
+          : "*'checkout-index --all'*";
+      await fs.writeFile(
+        path.join(bin, 'git'),
+        `#!/bin/sh
+case "$*" in
+  ${pattern}) exit 71;;
+esac
+exec "${real}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const originalPath = process.env['PATH'];
+      vi.stubEnv('PATH', `${bin}:${originalPath}`);
+      try {
+        await expect(
+          initializeLazyCheckout(worktree, base, plan as LazyPlan),
+        ).rejects.toMatchObject({ code: 71 });
+      } finally {
+        vi.stubEnv('PATH', originalPath);
+      }
+      expect(await isLazyWorktree(worktree)).toBe(true);
+      expect(await worktreeHasWork(worktree)).toBe(true);
+      await materializeLazyWorktree(worktree);
+      expect(await isLazyWorktree(worktree)).toBe(false);
+      expect(await fs.readFile(path.join(worktree, 'src/a'), 'utf8')).toBe(
+        'original',
+      );
+    },
+  );
 
   async function interrupt(
     stage: 'partial' | 'checkout' | 'index' | 'committed',
@@ -295,6 +407,24 @@ exec "${real}" "$@"\n`,
       expect(result.success).toBe(true);
       expect(await isLazyWorktree(cwd)).toBe(!requiresCheckout);
     }
+  });
+
+  it('materializes for a hot-reloaded command hook without a declaration', async () => {
+    const cwd = await create();
+    const runner = new HookRunner();
+    const result = await runner.executeHook(
+      { type: HookType.Command, command: 'test -f src/a' },
+      HookEventName.UserPromptSubmit,
+      {
+        cwd,
+        session_id: 'test',
+        transcript_path: '',
+        hook_event_name: HookEventName.UserPromptSubmit,
+        timestamp: new Date().toISOString(),
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(await isLazyWorktree(cwd)).toBe(false);
   });
   it('keeps instructions, clean status and a pinned checkout across concurrent readers', async () => {
     const cwd = await create();

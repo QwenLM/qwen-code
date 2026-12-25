@@ -14,7 +14,7 @@ import type {
 } from '../tools/tool-registry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getFolderStructure } from '../utils/getFolderStructure.js';
-import { isLazyWorktree } from '../services/lazy-worktree.js';
+import { isLazyWorktree } from '../services/lazy-worktree-paths.js';
 import {
   getShellConfiguration,
   getShellDisplayName,

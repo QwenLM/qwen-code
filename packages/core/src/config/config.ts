@@ -310,6 +310,7 @@ import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
+import { findLazyWorktreeRoot } from '../services/lazy-worktree-paths.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -8335,6 +8336,13 @@ export class Config {
       expected,
       this.explicitIncludeDirectories,
     );
+    const lazyRoot = findLazyWorktreeRoot(oldDir);
+    if (lazyRoot && !isSubpath(lazyRoot, expected)) {
+      const { materializeLazyWorktree } = await import(
+        '../services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(lazyRoot);
+    }
 
     if (!opts?.skipProcessChdir) {
       process.chdir(targetPath);
