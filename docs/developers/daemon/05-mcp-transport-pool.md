@@ -90,14 +90,14 @@ State machine: `spawning → active ⇄ (active ↔ reconnect) → (active → d
 interface PoolEntryOptions {
   drainDelayMs: number; // default 30_000
   maxIdleMs: number; // default 5 * 60_000
-  maxReconnectAttempts: number; // default 3 (stdio/ws) or 5 (http/sse)
+  maxReconnectAttempts: number; // default 3 (stdio) or no limit (remote)
   reconnectStrategy:
     | { kind: 'fixed'; delayMs: number }
     | { kind: 'exponential'; baseMs: number; capMs: number };
 }
 ```
 
-`defaultPoolEntryOptions(transport)` (`mcp-pool-entry.ts`) returns stdio/ws defaults `{fixed 5s, 3 attempts}` and http/sse defaults `{exponential 1s → 16s, 5 attempts}`. Remote transports get longer retry budgets because their failures are more often transient.
+`defaultPoolEntryOptions(transport)` (`mcp-pool-entry.ts`) returns stdio defaults `{fixed 5s, 3 attempts}` and remote (http/sse/ws) defaults `{exponential 1s → 30s, no limit}`. Remote servers are tried without a limit because a deployment or a sleeping laptop can take any length of time.
 
 ## Workflow
 
@@ -153,12 +153,12 @@ Three rules keep a late or repeated acquire from changing what a session shows:
 
 ### `McpPoolBindings` (per session, `mcp-pool-bindings.ts`)
 
-`McpClientManager` does not hold leases itself. `McpPoolBindings` keeps, per server name, `{ generation, connection?, attempt? }` and is the only writer of a pooled server's registrations in that session:
+`McpClientManager` does not hold leases itself. `McpPoolBindings` keeps, per server name, `{ generation, target?, connection?, attempt?, reconnect? }` and is the only writer of a pooled server's registrations in that session:
 
 - `bind(name, cfg)` — the session wants this server. A held lease on the same target only refreshes its per-session config; a pending attempt for the same target is joined; anything else bumps the generation, releases the held lease, aborts the pending attempt and starts a new one — all before the first `await`. An attempt that finishes after the generation changed releases its lease unprojected and reports `superseded`.
-- `unbind(name)` — bump the generation, release, abort.
+- `unbind(name)` — bump the generation, release, abort, stop waiting for a reconnect.
 - `close()` — unbind everything; terminal, so a stopped manager never acquires again.
-- A terminal event of the entry (`failed`, or `disconnected` with `transport_closed`) lets go of the lease if the binding still holds it.
+- A terminal event of the entry (`failed`, or `disconnected` with `transport_closed`) lets go of the lease if the binding still holds it. The target stays, and the binding waits for the pool to connect it again (see [Reconnect after a lost connection](#reconnect-after-a-lost-connection)).
 
 Discovery passes, restore, runtime add / remove, disconnect, disable and stop are all expressed as `bind` / `unbind`. Each applies what it wants synchronously, so two overlapping operations cannot interleave their decisions and the later request wins whatever order the connects finish in.
 
@@ -222,6 +222,8 @@ sequenceDiagram
     end
 ```
 
+An entry that is still connecting is not restarted: the call waits for that attempt and reports its result.
+
 The preflight budget check at the daemon HTTP layer returns `{restarted:false, skipped:true, reason:'budget_would_exceed'}` (Wave 4 mutation control) when the target's slot is not already reserved and a restart would push live count over `enforce` budget.
 
 ### `drainAll`
@@ -246,6 +248,19 @@ sequenceDiagram
 
 `settling` holds every spawn, every per-session connection attempt and every close the pool started without waiting for it, also those of entries it has already evicted. `drainAll` waits for them within its timeout before it closes the entries that are left, so it does not return while a server process is still being started.
 
+### Reconnect after a lost connection
+
+A lost connection ends its `PoolEntry`: the entry emits `failed` and leaves the pool. Each session's binding then lets go of the lease, keeps its target and calls `pool.reconnectLater(id, cfg, sessionId, connect)`. `McpPoolReconnects` (`mcp-pool-reconnects.ts`) keeps one timer per connection identity:
+
+- When the timer fires, one waiting session runs its `connect`, which is `restorePooledConnection` and so an ordinary `bind`. If that succeeds, all other sessions follow at the same time; if it fails, the next delay starts and another session leads.
+- A wait is part of the binding. `unbind`, `close`, and a `bind` to another target end it in the same step; a `bind` to the same target keeps it. `releaseSession` and `drainAll` end it as well.
+- A lease on the same connection identity, acquired by any session, makes the waiting sessions follow at once.
+- Afterwards the session's tool list is refreshed with `LlmClient.setTools()`, as after a restart by hand, because the model may have been told that the tools are gone.
+- A 401 or 403, a missing login (`isAuthError` in `mcp-retry.ts`) and a `BudgetExhaustedError` end the attempts for every waiting session. So do three attempts for stdio. The count starts over when a connection is lost 30 seconds or more after the last attempt ended and no other session still waits for it.
+- A remote server that a discovery pass cannot reach is waited for in the same way, unless it needs a login. So is a configured server that a failed runtime add had replaced.
+
+In the pool, an established connection whose transport closes counts as lost on every protocol, and a transport that closes during discovery fails the connect. Design document: [`../../design/2026-12-25-mcp-pool-reconnect.md`](../../design/2026-12-25-mcp-pool-reconnect.md).
+
 ## State & Lifecycle
 
 - Pool construction is synchronous; first `acquire` cold-starts a transport.
@@ -260,6 +275,7 @@ sequenceDiagram
 - `packages/core/src/tools/mcp-pool-entry.ts` — `PoolEntry`, `PoolEntryOptions`, `defaultPoolEntryOptions`.
 - `packages/core/src/tools/mcp-pool-key.ts` — `connectionIdOf`, `parseConnectionId`, `isPoolable`, `mcpTransportOf`, `POOLED_TRANSPORTS_DEFAULT`.
 - `packages/core/src/tools/mcp-pool-events.ts` — `ConnectionId`, `PoolEntryState`, `PoolEvent`.
+- `packages/core/src/tools/mcp-pool-reconnects.ts` — `McpPoolReconnects`, the reconnect timers.
 - `packages/core/src/tools/session-mcp-view.ts` — per-session view that filters pool snapshots.
 - `packages/core/src/tools/mcp-workspace-budget.ts` — `WorkspaceMcpBudget` (see [`06-mcp-budget-guardrails.md`](./06-mcp-budget-guardrails.md)).
 - `packages/core/src/tools/mcp-discovery-timeout.ts` — `discoveryTimeoutFor`, `runWithTimeout`.

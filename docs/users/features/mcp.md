@@ -359,6 +359,20 @@ it ends. If the server explicitly refuses, Qwen Code logs a warning and keeps
 the server connected. After three consecutive transport failures while
 reopening the stream, Qwen Code marks the server disconnected.
 
+### When the connection to a server is lost
+
+In `qwen serve` and other ACP sessions, Qwen Code reconnects by itself, and the
+server's tools come back once it is connected:
+
+- **Remote servers** (HTTP, SSE): after 1 second, then at growing
+  intervals of up to 30 seconds, until the server answers. A remote server that
+  is down when a session starts is tried in the same way.
+- **Stdio servers**: up to three times, 5 seconds apart. A server that fails to
+  start at the beginning of a session is not tried again.
+
+Qwen Code stops when the server refuses access (HTTP 401 or 403) or needs you to
+sign in. Sign in or select Reconnect to connect again.
+
 ### When a server changes its tools
 
 A server can add or remove tools while it runs, for example after you sign in
