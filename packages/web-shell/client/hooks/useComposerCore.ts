@@ -3191,7 +3191,7 @@ export function useComposerCore(
             !!draft ||
             hasInput() ||
             submitGuardsBlock() ||
-            /^\s*[!/]/.test(text);
+            shellModeInput.isCommandPrefix(text);
           setText(draft + text);
           if (needsReview) collapsedVoice?.onTranscriptInserted?.();
         } else {
@@ -4387,7 +4387,9 @@ export function useComposerCore(
     const continuationReferenceId = continuationDraft?.reference.id;
     const continuationCommand =
       continuationReferenceId &&
-      (isShellMode || text.startsWith('/') || text.startsWith('!')) &&
+      (isShellMode ||
+        text.startsWith('/') ||
+        shellModeInput.startsWithShellBang(text)) &&
       tags.some(({ id }) => id === continuationReferenceId)
         ? {
             text: isShellMode ? `!${text}` : text,
