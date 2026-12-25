@@ -1749,16 +1749,36 @@ function testRuntimeTargetMappings() {
     "mkdtempSync(path.join(runtimeDir, '.prepare-'))",
     'the staging root creation',
   );
+  const recovery = positionOf(
+    'recoverInterruptedRuntime();',
+    'the stranded-runtime recovery',
+  );
+  // Every site that can refuse — the target lookup, each gate, the build
+  // stage, the staging creation — must sit behind the recovery, not only
+  // the first one.
+  for (const [marker, what] of [
+    ['const target = desktopTarget();', 'the target lookup'],
+    ['QWEN_DESKTOP_PTY_TARBALLS', 'the PTY-tarball gate'],
+    ['assertNodeMatchesNvmrc();', 'the .nvmrc check'],
+    ['assertOfflineNodeCache(target);', 'the Node-cache gate'],
+  ]) {
+    assert.ok(
+      recovery < positionOf(marker, what),
+      `a stranded runtime must be repaired before ${what} can refuse`,
+    );
+  }
   assert.ok(
-    positionOf(
-      'recoverInterruptedRuntime();',
-      'the stranded-runtime recovery',
-    ) < firstRefusal,
+    recovery < firstRefusal,
     'a stranded runtime must be repaired before any refusal',
   );
   assert.ok(
-    firstRefusal <
-      positionOf('QWEN_DESKTOP_SKIP_BUILD', 'the skip-build switch'),
+    recovery < buildStage && recovery < stagingRootCreation,
+    'a stranded runtime must be repaired before anything is built or staged',
+  );
+  // The build stage itself, not the line that reads the skip-build switch:
+  // that read may sit anywhere above the gates without moving the stage.
+  assert.ok(
+    firstRefusal < buildStage,
     'the offline cache precondition must precede the build stage',
   );
   assert.ok(
@@ -2005,6 +2025,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.QWEN_TEST_NPM_LOG, JSON.stringify(args) + '\\n');
+// An arm may change the fixture between two stages of the child run. The
+// guard below runs after the hook, so a hook that removes a tarball is
+// caught as well.
+if (process.env.QWEN_TEST_NPM_HOOK) {
+  await import(pathToFileURL(process.env.QWEN_TEST_NPM_HOOK).href);
+}
 // Real npm fails on a tarball operand it cannot read; a stub that installed
 // anything would hide a missing-tarball path behind a green run.
 for (const operand of args) {
@@ -2012,10 +2038,6 @@ for (const operand of args) {
     console.error('npm error Could not read ' + operand + ': ENOENT');
     process.exit(1);
   }
-}
-// An arm may change the fixture between two stages of the child run.
-if (process.env.QWEN_TEST_NPM_HOOK) {
-  await import(pathToFileURL(process.env.QWEN_TEST_NPM_HOOK).href);
 }
 const modules = path.join(args[args.indexOf('--prefix') + 1], 'node_modules');
 for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
@@ -2048,6 +2070,25 @@ for (const spec of args.filter((arg) => arg.includes('@lydell'))) {
 }
 `,
   );
+  // The stub itself refuses a tarball operand it cannot read (the guard in
+  // its source above) — witnessed directly, so a missing-tarball path can
+  // never hide behind it.
+  {
+    const guardLog = path.join(directory, 'npm-guard.log');
+    const guardRefused = spawnSync(
+      process.execPath,
+      [npmStub, 'install', path.join(directory, 'missing.tgz')],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_TEST_NPM_LOG: guardLog },
+      },
+    );
+    assert.equal(guardRefused.status, 1, guardRefused.stderr);
+    assert.match(
+      guardRefused.stderr,
+      /npm error Could not read .*missing\.tgz: ENOENT/,
+    );
+  }
   fs.mkdirSync(path.join(extractedRoot, 'bin'), { recursive: true });
   fs.writeFileSync(path.join(extractedRoot, 'bin', 'node'), 'node');
   fs.writeFileSync(path.join(extractedRoot, 'LICENSE'), 'node license');
@@ -2403,6 +2444,30 @@ globalThis.fetch = async (url) => {
     return options;
   };
 
+  // Networked, the Node stage itself refuses a Node that does not match
+  // .nvmrc — the same helper the offline gate calls, at its second site.
+  {
+    const networkedNvmrcPath = path.join(directory, '.nvmrc');
+    const networkedNvmrcBefore = fs.readFileSync(networkedNvmrcPath, 'utf8');
+    fs.writeFileSync(
+      networkedNvmrcPath,
+      `${Number(process.versions.node.split('.')[0]) + 1}\n`,
+    );
+    try {
+      const wrongNodeNetworked = spawnSync(process.execPath, [testScript], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.equal(wrongNodeNetworked.status, 1, wrongNodeNetworked.stderr);
+      assert.match(
+        wrongNodeNetworked.stderr,
+        /does not match \.nvmrc major version \d+\. Run the correct Node/,
+      );
+    } finally {
+      fs.writeFileSync(networkedNvmrcPath, networkedNvmrcBefore);
+    }
+  }
+
   // Offline without an explicitly named cache is refused before anything is
   // read: the predictable tmp default must not be trusted silently. (The
   // tarball list is valid here so that the run gets as far as the cache.)
@@ -2414,6 +2479,14 @@ globalThis.fetch = async (url) => {
     .readdirSync(privateTmp)
     .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
     .sort();
+  // privateTmp belongs to this run alone, so "nothing left behind" is an
+  // absolute statement: a baseline taken here would absorb a leak from the
+  // networked arms above and never report it.
+  assert.deepEqual(
+    ptyDirsBeforeUnnamed,
+    [],
+    'no networked arm may leave a throwaway PTY install directory behind',
+  );
   const offlineNoCacheDir = {
     ...offlineBase,
     QWEN_DESKTOP_PTY_TARBALLS: stagedTarballs.join(path.delimiter),
@@ -2827,6 +2900,29 @@ globalThis.fetch = async (url) => {
   );
   assertRuntimeUntouched('a cache broken after the gate');
   restoreCache();
+  // An archive corrupted after the gate: the Node stage validates the copy
+  // it makes, keeps the corrupt archive (offline nothing is deleted) and
+  // refuses with the words the gate would have used.
+  const inStageCorrupt = runWithCacheHook(
+    `fs.writeFileSync(${JSON.stringify(cachedArchivePath)}, 'corrupt bytes');\n`,
+  );
+  assert.equal(inStageCorrupt.status, 1, inStageCorrupt.stderr);
+  assert.match(
+    inStageCorrupt.stderr,
+    /failed checksum validation \(it was kept/,
+  );
+  assert.equal(
+    fs.existsSync(cachedArchivePath),
+    true,
+    'the Node stage must keep an archive that failed validation offline',
+  );
+  assert.equal(
+    fs.readFileSync(cachedArchivePath, 'utf8'),
+    'corrupt bytes',
+    'the kept archive must be the corrupt one, untouched',
+  );
+  assertRuntimeUntouched('a cache broken after the gate');
+  restoreCache();
 
   // PTY tarball validation: count and name/version against the pins. From
   // here on, nothing may reach npm and no throwaway install directory may
@@ -2841,6 +2937,12 @@ globalThis.fetch = async (url) => {
       .filter((entry) => entry.startsWith('qwen-desktop-node-pty-'))
       .sort();
   const ptyInstallDirsBefore = ptyInstallDirs();
+  assert.deepEqual(
+    ptyInstallDirsBefore,
+    [],
+    'no offline arm before the tarball checks may leave a throwaway PTY ' +
+      'install directory behind',
+  );
   const offlineWrongCount = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
     env: {
@@ -2873,6 +2975,39 @@ globalThis.fetch = async (url) => {
     npmLogBefore,
     'the PTY-tarball gate must refuse before the build stage reaches npm',
   );
+  // A directory named like an expected tarball exists, but is not a file:
+  // the gate says so before the build stage instead of letting npm find out
+  // after it. (It carries the expected name, so the set check passes and the
+  // entry check is what refuses.)
+  const lookalikeDir = path.join(directory, 'tarball-lookalike');
+  const tarballLookalike = path.join(
+    lookalikeDir,
+    path.basename(stagedTarballs[0]),
+  );
+  fs.mkdirSync(tarballLookalike, { recursive: true });
+  try {
+    const lookalikeEnv = {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: `${tarballLookalike}${path.delimiter}${stagedTarballs[1]}`,
+    };
+    delete lookalikeEnv.QWEN_DESKTOP_SKIP_BUILD;
+    const offlineLookalike = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env: lookalikeEnv,
+    });
+    assert.equal(offlineLookalike.status, 1, offlineLookalike.stderr);
+    assert.match(
+      offlineLookalike.stderr,
+      /QWEN_DESKTOP_PTY_TARBALLS\[0\] does not point at a regular file/,
+    );
+    assert.equal(
+      fs.readFileSync(npmLog, 'utf8'),
+      npmLogBefore,
+      'a non-file tarball entry must be refused before the build stage reaches npm',
+    );
+  } finally {
+    fs.rmSync(lookalikeDir, { recursive: true, force: true });
+  }
   const renamed = path.join(ptyTarballDir, '@lydell__node-pty-9.9.9.tgz');
   fs.renameSync(stagedTarballs[0], renamed);
   const offlineWrongVersion = spawnSync(process.execPath, [testScript], {

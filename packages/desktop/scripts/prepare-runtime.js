@@ -154,10 +154,22 @@ if (process.env.QWEN_DESKTOP_OFFLINE === '1') {
             `staged tarball, got ${tarball}.`,
         );
       }
-      if (!fs.existsSync(tarball)) {
+      // A directory or a dangling entry named like a tarball exists as far as
+      // existsSync is concerned; only a regular file can be installed, and
+      // npm would say so only after the build stage has been paid for.
+      let tarballStat;
+      try {
+        tarballStat = fs.statSync(tarball);
+      } catch {
         throw new Error(
           `QWEN_DESKTOP_PTY_TARBALLS[${i}] points at a missing file: ` +
             `${tarball}.`,
+        );
+      }
+      if (!tarballStat.isFile()) {
+        throw new Error(
+          `QWEN_DESKTOP_PTY_TARBALLS[${i}] does not point at a regular ` +
+            `file: ${tarball}.`,
         );
       }
     }
@@ -444,10 +456,12 @@ function assertNodeMatchesNvmrc() {
 // before the build stage (a sandboxed build must not pay for npm when the
 // cache cannot serve it); installNodeRuntime runs it again at its point of
 // use, because a build takes minutes and the cache may change in between.
-// Content is validated here too — a corrupt archive is refused before the
-// build, not after it — and offline nothing is deleted: the list may be the
-// faulty side, and the archive could not be replaced anyway.
-function assertOfflineNodeCache(desktopTarget) {
+// The gate validates the archive's content too — a corrupt archive is
+// refused before the build, not after it — and offline nothing is deleted:
+// the list may be the faulty side, and the archive could not be replaced
+// anyway. The Node stage leaves the content to copyValidCachedArchive, which
+// validates the copy it makes and keeps a mismatching archive.
+function assertOfflineNodeCache(desktopTarget, { verifyContent = true } = {}) {
   const { archiveName, cacheDir, cachedArchivePath, cachedChecksumsPath } =
     nodeCacheExpectations(desktopTarget);
   if (!fs.existsSync(cachedChecksumsPath)) {
@@ -463,6 +477,7 @@ function assertOfflineNodeCache(desktopTarget) {
   // An unreadable archive is not a checksum mismatch: the read error
   // surfaces as its own cause.
   if (
+    verifyContent &&
     crypto
       .createHash('sha256')
       .update(fs.readFileSync(cachedArchivePath))
@@ -502,8 +517,11 @@ async function installNodeRuntime(destination, desktopTarget) {
     let checksums;
     if (offlineMode) {
       // The offline gate already refused an unusable cache before the build
-      // stage; this re-check catches a cache that changed in between.
-      assertOfflineNodeCache(desktopTarget);
+      // stage; this re-check catches a cache that changed in between — the
+      // preconditions only. The archive's content is validated where the
+      // copy is made (copyValidCachedArchive), because that is where the
+      // offline non-deletion contract lives.
+      assertOfflineNodeCache(desktopTarget, { verifyContent: false });
       checksums = fs.readFileSync(cachedChecksumsPath, 'utf8');
     } else {
       await download(`${downloadRoot}/SHASUMS256.txt`, checksumsPath);
@@ -523,10 +541,10 @@ async function installNodeRuntime(destination, desktopTarget) {
         offlineMode
           ? foreignOfflineListError(archiveName, cacheDir)
           : `SHASUMS256.txt does not list ${archiveName}; ` +
-              'the freshly fetched checksum list belongs to another archive. ' +
-              'The freshly fetched list and the archive source disagree; the ' +
-              'cached archive was kept. Verify the archiveName/downloadRoot ' +
-              'pair for this Node version.',
+            'the freshly fetched checksum list belongs to another archive. ' +
+            'The freshly fetched list and the archive source disagree; the ' +
+            'cached archive was kept. Verify the archiveName/downloadRoot ' +
+            'pair for this Node version.',
       );
     }
     const cacheState = copyValidCachedArchive(
