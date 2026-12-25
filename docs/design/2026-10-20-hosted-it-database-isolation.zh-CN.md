@@ -18,6 +18,11 @@ Workspace 挂载属于另一个 fixture，恢复无法完成。见 [#14850](http
 表定义、索引、约束以及 `flyway_schema_history` 均保留。
 catalog 必须是独立的应用 catalog；未指定 catalog 或选择 MySQL 系统 catalog 都会被拒绝。
 
+完整的 Hosted profile 要求使用 MySQL 服务器。运行时必须提供以 `jdbc:mysql://`
+开头的 URL，并通过 `-Dmysql.user` 指定用户。该 profile 将 JUnit 配置参数
+`qwen.hosted.mysql.isolation` 设为 `true`，其优先级高于 Maven 命令行传入的
+`-Dqwen.hosted.mysql.isolation=false`。测试耗时预算注释中的 MariaDB 数据来自早期测量。
+
 禁用和恢复外键检查与清空操作使用同一个短生命周期连接。清理失败会使测试类初始化失败，
 此时 Spring 和恢复扫描器尚未启动。在类初始化前清理，也能移除之前失败的测试类或上次运行遗留的数据。
 
