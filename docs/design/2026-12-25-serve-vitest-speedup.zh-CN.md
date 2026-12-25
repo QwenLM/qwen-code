@@ -63,12 +63,12 @@
 
 每个单体套件保留原文件名承载首个主题切片，将共享的非 mock 夹具逻辑抽离至同目录的 `__tests__/*-fixture.ts`（已被 `scripts/ts-file-size-ratchet.mjs` 与 `.github/scripts/check-test-file-size.mjs` 排除），仅在真正需要 mock 的切片文件顶层保留 `vi.mock()` 提升声明，并原样迁移每一条 `it` / `it.each` / `it.skipIf` / `describe` 用例。
 
-| 原单体文件                                                          | 基线耗时 | 基线行数 | 基线 `it`/`test` 调用数（运行时用例数） | 共享夹具                                                                           | 拆分后文件（均 <= 1,000 行）                                                                                  | 用例一致性           |
-| ------------------------------------------------------------------- | -------: | -------: | --------------------------------------: | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------- |
-| `packages/serve/src/managed-runtime-session-worker.process.test.ts` |    99.2s |      503 |                                   6 (7) | `src/__tests__/managed-runtime-session-worker-fixture.ts`（新增 `descendantArgs`） | 3 个文件：`.process`、`.cancel.process`、`.post-hook.process`                                                 | 6 调用（7 用例）     |
-| `packages/serve/src/server/worktree-orphan-cleanup.test.ts`         |   162.7s |    1,924 |                                 36 (43) | `src/server/__tests__/worktree-orphan-cleanup-fixture.ts`                          | 4 个文件：主文件、`.carry-overlay`、`.capture-races`、`.sparse-and-ownership`                                 | 36 调用（43 用例）   |
-| `packages/serve/src/server/worktree-retention.test.ts`              |   104.3s |    3,459 |                                 68 (88) | `src/server/__tests__/worktree-retention-fixture.ts`                               | 5 个文件：主文件、`.ownership-and-protection`、`.binding-and-capture`、`.scheduled-tasks`、`.reconfiguration` | 68 调用（88 用例）   |
-| `packages/serve/src/hosted-workspace-tool-turn.test.ts`             |   144.7s |   16,392 |                               332 (657) | `src/__tests__/hosted-workspace-tool-turn-fixture.ts`                              | 23 个主题文件：主文件 + 22 个 `hosted-workspace-tool-turn.<topic>.test.ts` 同级文件                           | 332 调用（657 用例） |
+| 原单体文件                                                          | 基线耗时 | 基线行数 | 基线 `it`/`test` 调用数（运行时用例数） | 共享夹具 / Mock 辅助模块                                                                     | 拆分后文件（均 <= 1,000 行）                                                                        | 用例一致性           |
+| ------------------------------------------------------------------- | -------: | -------: | --------------------------------------: | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------- |
+| `packages/serve/src/managed-runtime-session-worker.process.test.ts` |    99.2s |      503 |                                   6 (7) | `src/__tests__/managed-runtime-session-worker-fixture.ts`（新增 `descendantArgs`）           | 3 个文件：`.process`、`.cancel.process`、`.post-hook.process`                                       | 6 调用（7 用例）     |
+| `packages/serve/src/server/worktree-orphan-cleanup.test.ts`         |   162.7s |    1,924 |                                 36 (43) | `src/server/__tests__/worktree-orphan-cleanup-fixture.ts`                                    | 3 个文件：主文件、`.carry-overlay`、`.capture-and-sparse`                                           | 36 调用（43 用例）   |
+| `packages/serve/src/server/worktree-retention.test.ts`              |   104.3s |    3,459 |                                 68 (88) | `src/server/__tests__/worktree-retention-fixture.ts`、`worktree-retention-mocks.ts`          | 4 个文件：主文件、`.ownership-and-protection`、`.binding-and-capture`、`.tasks-and-reconfiguration` | 68 调用（88 用例）   |
+| `packages/serve/src/hosted-workspace-tool-turn.test.ts`             |   144.7s |   16,392 |                               332 (657) | `src/__tests__/hosted-workspace-tool-turn-fixture.ts`、`hosted-workspace-tool-turn-mocks.ts` | 19 个主题文件：主文件 + 18 个 `hosted-workspace-tool-turn.<topic>.test.ts` 同级文件                 | 332 调用（657 用例） |
 
 ## 设计决策与取舍理由
 
@@ -78,22 +78,22 @@
    如上文 164 处 mock 审计所证实，外置 core 会破坏 core 内部相互导入的 mock（`debugLogger`、`storage`、`managed-session-records`、`atomicFileWrite`、`session-tracing { spy: true }`）、破坏 `acp-bridge -> core` 的 mock（`facade.test.ts`），并引入复用 worker 间的原生 ESM 单例泄漏风险。因此“将别名切换至编译产物 `dist/*.js` + 保留内联”是保证零破坏 mock 的最小安全优化。
 3. **为什么在 `hosted-workspace-tool-turn` 拆分文件中保留局部 `let` 变量与访问器？**
    每个拆分文件保留 8 个局部 `let` 变量（`root`、`session`、`harness`、`turn`、`commit`、`messageFitsInline`、`waiters`、`expectWritesStopped`），通过 getter/setter 访问器接入 `useHostedWorkspaceToolTurnFixture(...)`。这样全部 332 个测试体可以原字不动直接迁移，无需改写 16,392 行测试体中的任何标识符，彻底规避误改同名局部变量的风险。
-4. **为什么将全部拆分文件控制在 1,000 行以内？**
-   `.github/scripts/check-test-file-size.mjs` 对新增测试文件设置了 2,500 行硬阻断阈值与 1,000 行软告警阈值。将全部 35 个测试文件控制在 `<= 1,000` 行以内，既能静默通过体积检查（零红牌阻断、零黄牌告警），又能把单文件最慢长尾耗时从约 100–163s 压降至约 10–40s。
+4. **为什么同时将单文件控制在 1,000 行以内并将总净增测试行数控制在 2,000 行以内？**
+   `.github/scripts/check-test-file-size.mjs` 对新增测试文件设置了 2,500 行硬阻断阈值与 1,000 行软告警阈值，而 `.github/scripts/check-test-growth.mjs` 在 `packages/` 净增测试行数 `>= 2,000` 时发出告警、`> 4,000` 时硬阻断 CI。通过抽离零依赖的 mock 工厂模块（`hosted-workspace-tool-turn-mocks.ts`、`worktree-retention-mocks.ts`），全部 29 个 serve 拆分测试文件均控制在 `<= 986` 行（`scripts/tests/unit-vitest-configs.test.ts` 也控制在 `<= 990` 行），同时 `packages/` 总净增测试行数仅为 `+1,979` 行——两项体积/增长门禁均静默全绿通过（零告警、零阻断），并把单文件最慢长尾耗时从约 100–163s 压降至约 10–55s。
 
 ## 约束、风险与缓解措施
 
 - **本地 `dist/` 过期风险**：因 `QWEN_CI_USE_BUILT_CORE` 默认关闭，本地开发与 autofix 校验默认仍读取实时 `.ts` 源码，不受过期产物影响。
 - **未构建工作区开启 `QWEN_CI_USE_BUILT_CORE=1`**：各工作区包均独立检查 `existsSync`，缺失 `dist/` 时自动回退到 `src/*.ts`。
-- **`vi.mock()` 与夹具模块循环依赖风险**：所有 `vi.hoisted()` 与 `vi.mock()` 均直接位于各测试文件顶层（绝不在 `vi.mock()` 工厂内反向导入依赖被 mock 模块的夹具），且不涉及对应 mock 钩子的切片（`worktree-orphan-cleanup` 第 2–4 个切片及 `worktree-retention.ownership-and-protection`）完全省去 `vi.mock()`。
-- **ESM 导出上的 `vi.spyOn`**：在需要 `vi.spyOn(snapshotService, 'captureWorktreeSnapshot')` 的 `worktree-retention.reconfiguration.test.ts` 中保留 `vi.mock('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js', ...)`，确保断言行为完全不变。
+- **`vi.mock()` 与夹具模块循环依赖风险**：所有 `vi.hoisted()` 与 `vi.mock()` 均直接位于各测试文件顶层，mock 工厂实现统一委托给顶层零运行时依赖的 `*-mocks.ts` 模块，且不涉及对应 mock 钩子的切片（`worktree-orphan-cleanup` 第 2–3 个切片及 `worktree-retention.ownership-and-protection`）完全省去 `vi.mock()`。
+- **ESM 导出上的 `vi.spyOn`**：在需要 `vi.spyOn(snapshotService, 'captureWorktreeSnapshot')` 的 `worktree-retention.tasks-and-reconfiguration.test.ts` 中保留 `vi.mock('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js', ...)`，确保断言行为完全不变。
 
 ## 验证计划
 
-- 对所有新增及修改文件进行静态 TypeScript 语法与严格类型检查（零语法错误、零未使用的局部变量或导入）。
+- 对所有新增及修改文件进行静态 TypeScript 语法、未使用导入与原作用域符号绑定校验（零语法错误、零未使用导入、零缺失绑定）。
 - 通过 AST 脚本校验 4 组拆分前后的 `it`/`it.each`/`test` 调用总数与用例标题集合，确保与 `origin/main` 完全 1:1 等价（`6`、`36`、`68`、`332`，共 `442` 个测试调用）。
-- 校验 `scripts/vitest-global-setup.js` 的 `aliasedSpecifiers('packages/serve/vitest.config.ts')` 输出与修改前完全一致。
-- 校验全部 35 个测试文件均满足 `.github/scripts/check-test-file-size.mjs` 绿线标准（`<= 1,000` 行）、符合 `kebab-case.ts` / `kebab-case.test.ts` 命名规范，并通过 Prettier 格式化检查（`prettier --check`）。
+- 校验 `scripts/vitest-global-setup.js` 的 `aliasedSpecifiers('packages/serve/vitest.config.ts')` 输出与修改前完全一致（`44 === 44`）。
+- 校验全部 30 个变更测试文件均满足 `.github/scripts/check-test-file-size.mjs` 绿线标准（`<= 1,000` 行，最大 `986` 行）、净增测试行数满足 `.github/scripts/check-test-growth.mjs`（`+1,979 < 2,000`，无告警无阻断）、全部文件符合 `kebab-case.ts` / `kebab-case.test.ts` 命名规范，并通过 Prettier 格式化检查（`prettier --check`）。
 - 静态与纯 Node 校验 `resolveServeWorkspaceAliases()` 全分支（默认源码模式、仅设置 `CI=true` 未开启 opt-in、`QWEN_CI_USE_BUILT_CORE=1` 且 `dist` 存在时与 `packages/core/package.json` `exports` 一一对应，以及 `dist` 缺失时的安全回退）。
 
 ## 验收标准与后续工作

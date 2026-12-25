@@ -7,7 +7,6 @@
 import type { Part } from '@google/genai';
 import { expect, it, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { readHostedFileHistory } from './hosted-file-history.js';
 import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
@@ -23,7 +22,6 @@ import {
   monitorCall,
   backgroundCall,
   capacityExhausted,
-  retentionExhausted,
   CAPACITY_ANSWER,
   BYSTANDER_ANSWER,
   answerText,
@@ -31,313 +29,64 @@ import {
   foregroundParts,
   unreachedOutcome,
   useHostedWorkspaceToolTurnFixture,
+  type HostedBrokerMock,
+  type HostedCommit,
+  type HostedHarness,
+  type HostedMessageFitsInline,
 } from './__tests__/hosted-workspace-tool-turn-fixture.js';
 
-const broker = vi.hoisted(() => ({
-  capabilityDigest:
-    'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91',
-  toolMeasurements: vi.fn(),
-  releaseToolMeasurements: vi.fn(),
-  fileHistory: vi.fn(),
-  authorizeLifecycle: vi.fn(),
-  readWorkspaceContext: vi.fn(),
-  warm: vi.fn(),
-  resolveCapabilities: vi.fn(),
-  acquire: vi.fn(),
-  prepare: vi.fn(),
-  prepareV3: vi.fn(),
-  execute: vi.fn(),
-  executeV3: vi.fn(),
-  acknowledgeV3: vi.fn(),
-  cancel: vi.fn(),
-  release: vi.fn(),
-  releaseMount: vi.fn(),
-  registerPublisher: vi.fn(),
-  acknowledge: vi.fn(),
-  backgroundProcessStatus: vi.fn(),
-  status: vi.fn(),
-  monitorControl: vi.fn(),
-}));
+const broker = vi.hoisted(() => {
+  const fns: Record<string, unknown> = { capabilityDigest: '' };
+  return new Proxy(fns, {
+    get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
+  }) as unknown as HostedBrokerMock;
+});
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./hosted-workspace-broker.js')>()),
-  HostedWorkspaceBroker: class {
-    readonly runtimeSessionId = 'prompt';
-    readonly capabilityDigest = broker.capabilityDigest;
-    private claim?: string;
-    mountClaim = () => this.claim;
-    toolMeasurements = broker.toolMeasurements;
-    releaseToolMeasurements = broker.releaseToolMeasurements;
-    fileHistory = broker.fileHistory;
-    authorizeLifecycle = broker.authorizeLifecycle;
-    readWorkspaceContext = broker.readWorkspaceContext;
-    warm = broker.warm;
-    resolveCapabilities = broker.resolveCapabilities;
-    acquire = (...args: unknown[]) => {
-      this.claim = `claim-${broker.acquire.mock.calls.length + 1}`;
-      return broker.acquire(...args);
-    };
-    prepare = broker.prepare;
-    prepareV3 = broker.prepareV3;
-    execute = broker.execute;
-    executeV3 = broker.executeV3;
-    acknowledgeV3 = broker.acknowledgeV3;
-    cancel = broker.cancel;
-    release = broker.release;
-    releaseMount = broker.releaseMount;
-    registerPublisher = broker.registerPublisher;
-    acknowledge = broker.acknowledge;
-    backgroundProcessStatus = broker.backgroundProcessStatus;
-    status = broker.status;
-    monitorControl = broker.monitorControl;
-  },
-}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
+  (
+    await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+  ).mockHostedWorkspaceBroker(importOriginal, broker),
+);
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js')
-      >();
-    return {
-      ...actual,
-      assertManagedSessionDomainEnabled: (
-        domain: Parameters<typeof actual.assertManagedSessionDomainEnabled>[0],
-      ) => {
-        if (domain === 'monitor_run' && !enablement.monitorRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain monitor_run is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionDomainEnabled(domain);
-      },
-      assertManagedSessionChildRunKindEnabled: (kind: string) => {
-        if (kind === 'shell' && !enablement.childRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain child_run kind shell is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionChildRunKindEnabled(kind);
-      },
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+    ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string;
-let session: ManagedSession;
-let harness: ReturnType<typeof createManagedHarnessHandle>;
-let turn: HostedWorkspaceToolTurn;
-let commit: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4];
-const messageFitsInline = vi.fn<
-  ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
->(() => true);
-let waiters: HostedApprovalWaiters;
-let expectWritesStopped: boolean;
-const fixtureAccessors = {
-  get root() {
-    return root;
-  },
-  set root(value: string) {
-    root = value;
-  },
-  get session() {
-    return session;
-  },
-  set session(value: ManagedSession) {
-    session = value;
-  },
-  get harness() {
-    return harness;
-  },
-  set harness(value: ReturnType<typeof createManagedHarnessHandle>) {
-    harness = value;
-  },
-  get turn() {
-    return turn;
-  },
-  set turn(value: HostedWorkspaceToolTurn) {
-    turn = value;
-  },
-  get commit() {
-    return commit;
-  },
-  set commit(value: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4]) {
-    commit = value;
-  },
-  messageFitsInline,
-  get waiters() {
-    return waiters;
-  },
-  set waiters(value: HostedApprovalWaiters) {
-    waiters = value;
-  },
-  get expectWritesStopped() {
-    return expectWritesStopped;
-  },
-  set expectWritesStopped(value: boolean) {
-    expectWritesStopped = value;
-  },
-};
+let root: string,
+  session: ManagedSession,
+  harness: HostedHarness,
+  turn: HostedWorkspaceToolTurn,
+  commit: HostedCommit,
+  waiters: HostedApprovalWaiters,
+  expectWritesStopped: boolean;
+const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
 const {
+  createTurn,
   backgroundTurnRig,
   monitorTurnRig,
   brokerStatusThroughCancel,
   runtimeItemStates,
   toolResultCount,
-} = useHostedWorkspaceToolTurnFixture(broker, enablement, fixtureAccessors);
-
-it('settles an in-turn dispatch with no publication and no durable process row', async () => {
-  const stderr = vi
-    .spyOn(stdio, 'writeStderrLineSafe')
-    .mockImplementation(() => {});
-  const { call, parts } = backgroundCall();
-  const rig = backgroundTurnRig(
-    { executionStatus: 'success', responseParts: [], capture: null },
-    { reserveRefused: true, publicationMissing: true },
-  );
-  turn = rig.turn;
-  broker.backgroundProcessStatus.mockResolvedValue(undefined);
-  await expect(
-    turn.execute([call], parts, 'model', new AbortController().signal),
-  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
-
-  expect(broker.executeV3).not.toHaveBeenCalled();
-  expect(rig.order).toContain('close_not_started');
-  expect(rig.orchestrator.calls.at(-1)).toEqual([
-    'settleFailed',
-    {
-      id: 'shell-execution',
-      params: { stopReason: 'start_failed', started: false },
-    },
-  ]);
-  expect(broker.backgroundProcessStatus).toHaveBeenCalledWith(
-    'shell-execution',
-  );
-  expect(stderr).toHaveBeenCalledWith(
-    'qwen serve: Settled never-started background child run shell-execution from durable process-ledger absence.',
-  );
-  stderr.mockRestore();
-});
-
-it('answers a capacity-refused foreground Shell as not started and lets the turn go on', async () => {
-  const rig = backgroundTurnRig(unreachedOutcome, {
-    refuse: capacityExhausted,
-  });
-  turn = rig.turn;
-  brokerStatusThroughCancel();
-  const resolve = harness.resolveAwaitRuntime.bind(harness);
-  vi.spyOn(harness, 'resolveAwaitRuntime').mockImplementation(
-    async (...args) => {
-      rig.order.push('resolve');
-      return resolve(...args);
-    },
-  );
-  const responses = await turn.execute(
-    [foregroundShell],
-    foregroundParts,
-    'model',
-    new AbortController().signal,
-  );
-
-  expect(broker.executeV3).not.toHaveBeenCalled();
-  expect(broker.cancel).toHaveBeenCalledWith('shell-execution');
-  expect(responses.map((part) => part.functionResponse?.id)).toEqual([
-    'foreground-call',
-  ]);
-  expect(answerText(responses)).toEqual([CAPACITY_ANSWER]);
-  expect(
-    (responses[0]?.functionResponse?.response as Record<string, unknown>)[
-      'executionStatus'
-    ],
-  ).toBe('not_started');
-  // The 429 is retried, the close finds no row, and the answer journals
-  // before its await_runtime item resolves.
-  expect(rig.order).toEqual([
-    'assistant',
-    'reserve',
-    'reserve',
-    'reserve',
-    'close_not_started',
-    'tool_result',
-    'resolve',
-  ]);
-  expect(await runtimeItemStates()).toEqual(['settled']);
-  expect(session.authority.latestCheckpoint?.boundary).toBeNull();
-  await expect(turn.finish()).resolves.toBeUndefined();
-});
-
-it('answers a retention-refused Shell at once and says a retry will not help', async () => {
-  const rig = backgroundTurnRig(unreachedOutcome, {
-    refuse: retentionExhausted,
-  });
-  turn = rig.turn;
-  brokerStatusThroughCancel();
-  const responses = await turn.execute(
-    [foregroundShell],
-    foregroundParts,
-    'model',
-    new AbortController().signal,
-  );
-
-  expect(answerText(responses)).toEqual([
-    'This call was not started: Tool publication reservation refused at the session_bytes limit. Tool output already retained fills that limit and stays charged until the Session that produced it is deleted, so retrying now will not succeed.',
-  ]);
-  expect(rig.order.filter((item) => item === 'reserve')).toHaveLength(1);
-  expect(await runtimeItemStates()).toEqual(['settled']);
-});
-
-it.each([
-  [
-    'a 429 that is not a limit refusal',
-    () =>
-      new ManagedSessionStoreHttpError(
-        429,
-        'managed_tool_publication_busy',
-        'Tool publication entry capacity is exhausted',
-      ),
-  ],
-  [
-    'a limit code under another status',
-    () =>
-      new ManagedSessionStoreHttpError(
-        400,
-        'managed_tool_publication_capacity_exhausted',
-        'Tool publication reservation refused at the active_captures limit',
-      ),
-  ],
-  [
-    'the retention code under another status',
-    () =>
-      new ManagedSessionStoreHttpError(
-        429,
-        'managed_tool_publication_retention_exhausted',
-        'Tool publication reservation refused at the session_bytes limit',
-      ),
-  ],
-  [
-    'a 409 that is not a limit refusal',
-    () =>
-      new ManagedSessionStoreHttpError(
-        409,
-        'managed_session_writer_conflict',
-        'The Session writer changed',
-      ),
-  ],
-])('keeps a batch recovery-blocked for %s', async (_label, refusal) => {
-  const rig = backgroundTurnRig(unreachedOutcome, { refuse: refusal });
-  turn = rig.turn;
-  brokerStatusThroughCancel();
-  await expect(
-    turn.execute(
-      [foregroundShell],
-      foregroundParts,
-      'model',
-      new AbortController().signal,
-    ),
-  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
-  expect(await runtimeItemStates()).toEqual(['in_progress']);
-  expect(await toolResultCount()).toBe(0);
-});
+} = useHostedWorkspaceToolTurnFixture(
+  broker,
+  enablement,
+  () => ({
+    root,
+    session,
+    harness,
+    turn,
+    commit,
+    waiters,
+    expectWritesStopped,
+  }),
+  (s) =>
+    ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
+      s),
+  messageFitsInline,
+);
 
 it('answers a capacity-refused background Shell once its process ledger proves it never started', async () => {
   const stderr = vi
@@ -925,4 +674,256 @@ it('keeps the retention answer for a batch its Session could never hold, and fre
     'This call was not started: another call in its batch was refused before any call ran (Tool publication reservation refused at the tenant_bytes limit). This call needs no tool output capacity, so it can be retried in a batch without the refused calls.',
   ]);
   expect(rig.order.filter((item) => item === 'reserve')).toHaveLength(1);
+});
+
+it('probes every inconclusive background binding within one timeout window', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  vi.useFakeTimers();
+  let guard: ReturnType<typeof realSetTimeout> | undefined;
+  try {
+    const template = backgroundCall().call;
+    const backgroundCalls = [1, 2].map((index) => ({
+      ...template,
+      callId: `background-call-${index}`,
+    }));
+    const backgroundParts: Part[] = backgroundCalls.map((call) => ({
+      functionCall: {
+        id: call.callId,
+        name: call.name,
+        args: call.args,
+      },
+    }));
+    const rig = backgroundTurnRig(
+      { executionStatus: 'success', responseParts: [], capture: null },
+      {
+        publicationMissing: true,
+        executionCallIds: ['shell-execution-1', 'shell-execution-2'],
+      },
+    );
+    turn = rig.turn;
+    broker.executeV3.mockRejectedValue(new Error('trigger recovery'));
+    let resolveBothProbes!: () => void;
+    const bothProbesStarted = new Promise<void>((resolve) => {
+      resolveBothProbes = resolve;
+    });
+    broker.backgroundProcessStatus.mockImplementation(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          if (broker.backgroundProcessStatus.mock.calls.length === 2)
+            resolveBothProbes();
+          setTimeout(
+            () => reject(new DOMException('timed out', 'TimeoutError')),
+            30_000,
+          );
+        }),
+    );
+    let completed = false;
+    const outcome = turn
+      .execute(
+        backgroundCalls,
+        backgroundParts,
+        'model',
+        new AbortController().signal,
+      )
+      .then(
+        () => ({ rejection: undefined }),
+        (rejection: unknown) => ({ rejection }),
+      )
+      .finally(() => {
+        completed = true;
+      });
+    // A deadlock guard, not a latency assertion: the probes are mock calls
+    // that only need to be in flight together, and a shared runner under load
+    // can spend more than a second scheduling them (release run 39192115354
+    // failed this guard on all three attempts while every other test passed).
+    const guardedStart = new Promise<never>((_resolve, reject) => {
+      guard = realSetTimeout(
+        () => reject(new Error('both probes did not start concurrently')),
+        10_000,
+      );
+    });
+
+    await Promise.race([bothProbesStarted, guardedStart]);
+    if (guard !== undefined) realClearTimeout(guard);
+    guard = undefined;
+    expect(broker.backgroundProcessStatus).toHaveBeenCalledTimes(2);
+    expect(completed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(completed).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const { rejection } = await outcome;
+    expect(completed).toBe(true);
+    expect(rejection).toBeInstanceOf(HostedToolRecoveryRequiredError);
+    expect(
+      rig.order.filter((item) => item === 'close_not_started'),
+    ).toHaveLength(2);
+    expect(
+      rig.orchestrator.calls.filter(([name]) => name === 'settleFailed'),
+    ).toHaveLength(0);
+  } finally {
+    if (guard !== undefined) realClearTimeout(guard);
+    vi.useRealTimers();
+    turn = createTurn();
+  }
+});
+
+it('settles grant-proven bindings before waiting for process probes', async () => {
+  const stderr = vi
+    .spyOn(stdio, 'writeStderrLineSafe')
+    .mockImplementation(() => {});
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  vi.useFakeTimers();
+  let guard: ReturnType<typeof realSetTimeout> | undefined;
+  try {
+    const template = backgroundCall().call;
+    const backgroundCalls = [1, 2].map((index) => ({
+      ...template,
+      callId: `background-call-${index}`,
+    }));
+    const backgroundParts: Part[] = backgroundCalls.map((call) => ({
+      functionCall: {
+        id: call.callId,
+        name: call.name,
+        args: call.args,
+      },
+    }));
+    const rig = backgroundTurnRig(
+      { executionStatus: 'success', responseParts: [], capture: null },
+      {
+        closeResults: ['NOT_STARTED', 'MISSING'],
+        executionCallIds: ['shell-execution-1', 'shell-execution-2'],
+      },
+    );
+    turn = rig.turn;
+    broker.executeV3.mockRejectedValue(new Error('trigger recovery'));
+    let resolveProbeStarted!: () => void;
+    const probeStarted = new Promise<void>((resolve) => {
+      resolveProbeStarted = resolve;
+    });
+    broker.backgroundProcessStatus.mockImplementation(() => {
+      resolveProbeStarted();
+      return new Promise<undefined>((_resolve, reject) => {
+        setTimeout(
+          () => reject(new DOMException('timed out', 'TimeoutError')),
+          30_000,
+        );
+      });
+    });
+    const outcome = turn
+      .execute(
+        backgroundCalls,
+        backgroundParts,
+        'model',
+        new AbortController().signal,
+      )
+      .then(
+        () => ({ rejection: undefined }),
+        (rejection: unknown) => ({ rejection }),
+      );
+    const guardedStart = new Promise<never>((_resolve, reject) => {
+      guard = realSetTimeout(
+        () => reject(new Error('process probe did not start')),
+        10_000,
+      );
+    });
+
+    await Promise.race([probeStarted, guardedStart]);
+    if (guard !== undefined) realClearTimeout(guard);
+    guard = undefined;
+    expect(broker.backgroundProcessStatus).toHaveBeenCalledOnce();
+    expect(rig.orchestrator.calls.at(-1)).toEqual([
+      'settleFailed',
+      {
+        id: 'shell-execution-1',
+        params: { stopReason: 'start_failed', started: false },
+      },
+    ]);
+    // Grant-owner proof is not process-ledger proof.
+    expect(stderr).not.toHaveBeenCalledWith(
+      expect.stringContaining('from durable process-ledger absence'),
+    );
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    const { rejection } = await outcome;
+    expect(rejection).toBeInstanceOf(HostedToolRecoveryRequiredError);
+    expect(
+      rig.orchestrator.calls.filter(([name]) => name === 'settleFailed'),
+    ).toHaveLength(1);
+  } finally {
+    if (guard !== undefined) realClearTimeout(guard);
+    vi.useRealTimers();
+    turn = createTurn();
+  }
+});
+
+it('settles only the binding whose own probe proves absence in a mixed fan-out', async () => {
+  const stderr = vi
+    .spyOn(stdio, 'writeStderrLineSafe')
+    .mockImplementation(() => {});
+  try {
+    const template = backgroundCall().call;
+    const backgroundCalls = [1, 2].map((index) => ({
+      ...template,
+      callId: `background-call-${index}`,
+    }));
+    const backgroundParts: Part[] = backgroundCalls.map((call) => ({
+      functionCall: {
+        id: call.callId,
+        name: call.name,
+        args: call.args,
+      },
+    }));
+    const rig = backgroundTurnRig(
+      { executionStatus: 'success', responseParts: [], capture: null },
+      {
+        publicationMissing: true,
+        executionCallIds: ['shell-execution-1', 'shell-execution-2'],
+      },
+    );
+    turn = rig.turn;
+    broker.executeV3.mockRejectedValue(new Error('trigger recovery'));
+    broker.backgroundProcessStatus.mockImplementation(async () =>
+      broker.backgroundProcessStatus.mock.calls.length === 1
+        ? { state: 'executing' }
+        : undefined,
+    );
+    const outcome = turn
+      .execute(
+        backgroundCalls,
+        backgroundParts,
+        'model',
+        new AbortController().signal,
+      )
+      .then(
+        () => ({ rejection: undefined }),
+        (rejection: unknown) => ({ rejection }),
+      );
+
+    const { rejection } = await outcome;
+    expect(rejection).toBeInstanceOf(HostedToolRecoveryRequiredError);
+    expect(broker.backgroundProcessStatus).toHaveBeenCalledTimes(2);
+    expect(
+      rig.orchestrator.calls.filter(([name]) => name === 'settleFailed'),
+    ).toEqual([
+      [
+        'settleFailed',
+        {
+          id: 'shell-execution-2',
+          params: { stopReason: 'start_failed', started: false },
+        },
+      ],
+    ]);
+    expect(stderr).toHaveBeenCalledWith(
+      'qwen serve: Background process absence could not be confirmed for shell-execution-1 (ambiguous_state (executing)).',
+    );
+    expect(stderr).toHaveBeenCalledWith(
+      'qwen serve: Settled never-started background child run shell-execution-2 from durable process-ledger absence.',
+    );
+  } finally {
+    stderr.mockRestore();
+  }
 });

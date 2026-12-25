@@ -44,54 +44,34 @@ import { HostedSkillCatalog } from '../hosted-skill-catalog.js';
 import { isSlowTestHost } from '../support/test-utils/slow-test-host.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from '../managed-workspace-activation.js';
 
-export interface HostedBrokerMock {
-  capabilityDigest: string;
-  toolMeasurements: Mock;
-  releaseToolMeasurements: Mock;
-  fileHistory: Mock;
-  authorizeLifecycle: Mock;
-  readWorkspaceContext: Mock;
-  warm: Mock;
-  resolveCapabilities: Mock;
-  acquire: Mock;
-  prepare: Mock;
-  prepareV3: Mock;
-  execute: Mock;
-  executeV3: Mock;
-  acknowledgeV3: Mock;
-  cancel: Mock;
-  release: Mock;
-  releaseMount: Mock;
-  registerPublisher: Mock;
-  acknowledge: Mock;
-  backgroundProcessStatus: Mock;
-  status: Mock;
-  monitorControl: Mock;
+import {
+  HOSTED_BROKER_METHODS,
+  type HostedBrokerMock,
+  type HostedEnablementFlags,
+} from './hosted-workspace-tool-turn-mocks.js';
+
+export type { HostedBrokerMock, HostedEnablementFlags };
+export type HostedHarness = ReturnType<typeof createManagedHarnessHandle>;
+export type HostedCommit = ConstructorParameters<
+  typeof HostedWorkspaceToolTurn
+>[4];
+export type HostedMessageFitsInline = ConstructorParameters<
+  typeof HostedWorkspaceToolTurn
+>[5];
+
+export interface HostedTurnState {
+  root: string;
+  session: ManagedSession;
+  harness: HostedHarness;
+  turn: HostedWorkspaceToolTurn;
+  commit: HostedCommit;
+  waiters: HostedApprovalWaiters;
+  expectWritesStopped: boolean;
 }
 
-export interface HostedEnablementFlags {
-  childRun: boolean;
-  monitorRun: boolean;
-}
-
-export interface HostedTurnStateAccessors {
-  get root(): string;
-  set root(value: string);
-  get session(): ManagedSession;
-  set session(value: ManagedSession);
-  get harness(): ReturnType<typeof createManagedHarnessHandle>;
-  set harness(value: ReturnType<typeof createManagedHarnessHandle>);
-  get turn(): HostedWorkspaceToolTurn;
-  set turn(value: HostedWorkspaceToolTurn);
-  get commit(): ConstructorParameters<typeof HostedWorkspaceToolTurn>[4];
-  set commit(value: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4]);
-  readonly messageFitsInline: Mock<
-    ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
-  >;
-  get waiters(): HostedApprovalWaiters;
-  set waiters(value: HostedApprovalWaiters);
-  get expectWritesStopped(): boolean;
-  set expectWritesStopped(value: boolean);
+export interface HostedTurnHandles {
+  readonly messageFitsInline: Mock<HostedMessageFitsInline>;
+  state: HostedTurnState;
 }
 
 export const calls = ['read_file', 'edit'].map((name, index) => ({
@@ -280,8 +260,22 @@ export const unreachedOutcome: ToolResultEnvelope = {
 export function useHostedWorkspaceToolTurnFixture(
   broker: HostedBrokerMock,
   enablement: HostedEnablementFlags,
-  state: HostedTurnStateAccessors,
+  readState: () => HostedTurnState,
+  onReset: (next: HostedTurnState) => void,
+  messageFitsInline: Mock<HostedMessageFitsInline>,
 ) {
+  const state = new Proxy(
+    {} as HostedTurnState & {
+      messageFitsInline: Mock<HostedMessageFitsInline>;
+    },
+    {
+      get: (_target, prop) =>
+        prop === 'messageFitsInline'
+          ? messageFitsInline
+          : readState()[prop as keyof HostedTurnState],
+    },
+  );
+
   function createTurn(
     shell = false,
     approval?: {
@@ -367,10 +361,10 @@ export function useHostedWorkspaceToolTurnFixture(
   }
 
   beforeEach(async () => {
+    for (const method of HOSTED_BROKER_METHODS) void broker[method];
     vi.resetAllMocks();
     broker.capabilityDigest = WORKSPACE_CAPABILITY_DIGEST;
     broker.backgroundProcessStatus.mockResolvedValue({ state: 'unknown' });
-    state.expectWritesStopped = false;
     for (const method of [
       broker.authorizeLifecycle,
       broker.warm,
@@ -382,7 +376,6 @@ export function useHostedWorkspaceToolTurnFixture(
     ])
       method.mockResolvedValue(undefined);
     const root = await mkdtemp(path.join(tmpdir(), 'hosted-tool-turn-'));
-    state.root = root;
     const sessionKey = {
       tenantId: 'tenant',
       workspaceId: 'workspace',
@@ -411,14 +404,12 @@ export function useHostedWorkspaceToolTurnFixture(
       activationLeaseDurationMs: 60_000,
       create: { definitionRef, rootSnapshotRef, createdBy: 'test' },
     });
-    state.session = session;
     broker.fileHistory.mockResolvedValue({
       ownerSessionId: sessionKey.sessionId,
       snapshots: [],
       files: {},
     });
     const harness = createManagedHarnessHandle(session);
-    state.harness = harness;
     await harness.ensureRunnable();
     broker.readWorkspaceContext.mockResolvedValue({
       cwdRelative: '.',
@@ -429,7 +420,13 @@ export function useHostedWorkspaceToolTurnFixture(
       executionStatus: 'success',
       responseParts: [{ text: 'original result' }],
     });
-    state.commit = async (type, messageParts, model, identity, diagnostics) => {
+    const commit: HostedCommit = async (
+      type,
+      messageParts,
+      model,
+      identity,
+      diagnostics,
+    ) => {
       const uuid = identity?.uuid ?? randomUUID();
       await session.sink.write(
         {
@@ -457,8 +454,26 @@ export function useHostedWorkspaceToolTurnFixture(
     state.messageFitsInline.mockReturnValue(true);
     broker.registerPublisher.mockResolvedValue('1');
     broker.acknowledge.mockResolvedValue(undefined);
-    state.waiters = new HostedApprovalWaiters();
-    state.turn = createTurn();
+    const waiters = new HostedApprovalWaiters();
+    onReset({
+      root,
+      session,
+      harness,
+      turn: undefined as unknown as HostedWorkspaceToolTurn,
+      commit,
+      waiters,
+      expectWritesStopped: false,
+    });
+    const turn = createTurn();
+    onReset({
+      root,
+      session,
+      harness,
+      turn,
+      commit,
+      waiters,
+      expectWritesStopped: false,
+    });
   });
 
   afterEach(async () => {

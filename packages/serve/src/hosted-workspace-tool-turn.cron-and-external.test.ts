@@ -6,354 +6,82 @@
 
 import { expect, it, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { ManagedSessionStoreHttpError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
 import {
   HostedWorkspaceToolTurn,
+  cronExecutionId,
   cronListDescription,
   cronDeleteDescription,
   cronDeleteIdDescription,
 } from './hosted-workspace-tool-turn.js';
-import { HostedApprovalWaiters } from './hosted-tool-approval.js';
 import {
-  HostedLoopSession,
-  LOOP_PROMPT_MAX_CHARS,
-} from './hosted-loop-session.js';
+  HostedApprovalWaiters,
+  resolveHostedAction,
+} from './hosted-tool-approval.js';
+import { HostedLoopSession } from './hosted-loop-session.js';
 import { HostedCronSession } from './hosted-cron-session.js';
+import * as hostedPlan from './hosted-plan-mode.js';
+import {
+  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CAPABILITY_DIGEST,
+} from './managed-workspace-activation.js';
 import {
   calls,
   parts,
+  answer,
   useHostedWorkspaceToolTurnFixture,
+  type HostedBrokerMock,
+  type HostedCommit,
+  type HostedHarness,
+  type HostedMessageFitsInline,
 } from './__tests__/hosted-workspace-tool-turn-fixture.js';
 
-const broker = vi.hoisted(() => ({
-  capabilityDigest:
-    'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91',
-  toolMeasurements: vi.fn(),
-  releaseToolMeasurements: vi.fn(),
-  fileHistory: vi.fn(),
-  authorizeLifecycle: vi.fn(),
-  readWorkspaceContext: vi.fn(),
-  warm: vi.fn(),
-  resolveCapabilities: vi.fn(),
-  acquire: vi.fn(),
-  prepare: vi.fn(),
-  prepareV3: vi.fn(),
-  execute: vi.fn(),
-  executeV3: vi.fn(),
-  acknowledgeV3: vi.fn(),
-  cancel: vi.fn(),
-  release: vi.fn(),
-  releaseMount: vi.fn(),
-  registerPublisher: vi.fn(),
-  acknowledge: vi.fn(),
-  backgroundProcessStatus: vi.fn(),
-  status: vi.fn(),
-  monitorControl: vi.fn(),
-}));
+const broker = vi.hoisted(() => {
+  const fns: Record<string, unknown> = { capabilityDigest: '' };
+  return new Proxy(fns, {
+    get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
+  }) as unknown as HostedBrokerMock;
+});
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./hosted-workspace-broker.js')>()),
-  HostedWorkspaceBroker: class {
-    readonly runtimeSessionId = 'prompt';
-    readonly capabilityDigest = broker.capabilityDigest;
-    private claim?: string;
-    mountClaim = () => this.claim;
-    toolMeasurements = broker.toolMeasurements;
-    releaseToolMeasurements = broker.releaseToolMeasurements;
-    fileHistory = broker.fileHistory;
-    authorizeLifecycle = broker.authorizeLifecycle;
-    readWorkspaceContext = broker.readWorkspaceContext;
-    warm = broker.warm;
-    resolveCapabilities = broker.resolveCapabilities;
-    acquire = (...args: unknown[]) => {
-      this.claim = `claim-${broker.acquire.mock.calls.length + 1}`;
-      return broker.acquire(...args);
-    };
-    prepare = broker.prepare;
-    prepareV3 = broker.prepareV3;
-    execute = broker.execute;
-    executeV3 = broker.executeV3;
-    acknowledgeV3 = broker.acknowledgeV3;
-    cancel = broker.cancel;
-    release = broker.release;
-    releaseMount = broker.releaseMount;
-    registerPublisher = broker.registerPublisher;
-    acknowledge = broker.acknowledge;
-    backgroundProcessStatus = broker.backgroundProcessStatus;
-    status = broker.status;
-    monitorControl = broker.monitorControl;
-  },
-}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
+  (
+    await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+  ).mockHostedWorkspaceBroker(importOriginal, broker),
+);
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js')
-      >();
-    return {
-      ...actual,
-      assertManagedSessionDomainEnabled: (
-        domain: Parameters<typeof actual.assertManagedSessionDomainEnabled>[0],
-      ) => {
-        if (domain === 'monitor_run' && !enablement.monitorRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain monitor_run is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionDomainEnabled(domain);
-      },
-      assertManagedSessionChildRunKindEnabled: (kind: string) => {
-        if (kind === 'shell' && !enablement.childRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain child_run kind shell is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionChildRunKindEnabled(kind);
-      },
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+    ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string;
-let session: ManagedSession;
-let harness: ReturnType<typeof createManagedHarnessHandle>;
-let turn: HostedWorkspaceToolTurn;
-let commit: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4];
-const messageFitsInline = vi.fn<
-  ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
->(() => true);
-let waiters: HostedApprovalWaiters;
-let expectWritesStopped: boolean;
-const fixtureAccessors = {
-  get root() {
-    return root;
-  },
-  set root(value: string) {
-    root = value;
-  },
-  get session() {
-    return session;
-  },
-  set session(value: ManagedSession) {
-    session = value;
-  },
-  get harness() {
-    return harness;
-  },
-  set harness(value: ReturnType<typeof createManagedHarnessHandle>) {
-    harness = value;
-  },
-  get turn() {
-    return turn;
-  },
-  set turn(value: HostedWorkspaceToolTurn) {
-    turn = value;
-  },
-  get commit() {
-    return commit;
-  },
-  set commit(value: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4]) {
-    commit = value;
-  },
-  messageFitsInline,
-  get waiters() {
-    return waiters;
-  },
-  set waiters(value: HostedApprovalWaiters) {
-    waiters = value;
-  },
-  get expectWritesStopped() {
-    return expectWritesStopped;
-  },
-  set expectWritesStopped(value: boolean) {
-    expectWritesStopped = value;
-  },
-};
-useHostedWorkspaceToolTurnFixture(broker, enablement, fixtureAccessors);
-
-it.each(['hosted-workspace-files/4', 'hosted-workspace-team-lead/2'])(
-  'declares and drives cron_create on %s',
-  async (profile) => {
-    const automation = {
-      id: 'asch_p',
-      sessionId: 'session-a',
-      cron: '*/5 * * * *',
-      timezone: 'UTC',
-      goal: 'check',
-      state: 'active',
-      enabled: true,
-    };
-    const created: Array<{ key: string }> = [];
-    const store = {
-      automationsCreate: async (_d: unknown, key: string) => {
-        created.push({ key });
-        return { automation, replayed: false };
-      },
-      automationsList: async () => ({
-        data: [],
-        hasMore: false,
-        nextCursor: null,
-      }),
-      automationsRetire: async () => ({ automation, replayed: false }),
-    };
-    const crons = new HostedCronSession(store, undefined, {
-      classify: async () => ({ allowed: true, reason: null }),
-    });
-    turn = new HostedWorkspaceToolTurn(
-      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-      session,
-      harness,
-      'prompt',
-      commit,
-      messageFitsInline,
-      undefined,
-      undefined,
-      undefined,
-      { profile, crons },
-    );
-    const declared = await turn.declarations(new AbortController().signal);
-    expect(declared.map((tool) => tool.name)).toContain('cron_create');
-    const call = {
-      ...calls[0],
-      callId: 'call-cron_create',
-      name: 'cron_create',
-      args: { cron: '*/5 * * * *', prompt: '/loop check', recurring: true },
-    };
-    const responses = await turn.execute(
-      [call],
-      [
-        {
-          functionCall: {
-            id: call.callId,
-            name: 'cron_create',
-            args: call.args,
-          },
-        },
-      ],
-      'model',
-      new AbortController().signal,
-    );
-    expect(responses[0].functionResponse?.response?.['executionStatus']).toBe(
-      'success',
-    );
-    expect(created).toHaveLength(1);
-  },
-);
-
-it('cron_list stays within the inline bound at full capacity with large goals', async () => {
-  const goal = 'g'.repeat(4096);
-  const definitions = Array.from({ length: 32 }, (_, i) => ({
-    id: `asch_${i}`,
-    sessionId: 'session-a',
-    cron: '*/5 * * * *',
-    timezone: 'UTC',
-    goal,
-    state: 'active',
-    enabled: true,
-  }));
-  const store = {
-    automationsCreate: async () => ({
-      automation: definitions[0],
-      replayed: false,
-    }),
-    automationsList: async () => ({
-      data: definitions,
-      hasMore: false,
-      nextCursor: null,
-    }),
-    automationsRetire: async () => ({
-      automation: definitions[0],
-      replayed: false,
-    }),
-  };
-  // A near-cap wakeup beside the 32 definitions: its prompt is admitted up
-  // to LOOP_PROMPT_MAX_CHARS, and CJK encodes at 3 bytes per character, so
-  // carrying it whole in the text and the payload overran the inline bound.
-  const loops = {
-    list: async () => [
-      {
-        id: 'loop:wakeup-cap',
-        fireAt: 1_700_000_000_000,
-        prompt: '中'.repeat(LOOP_PROMPT_MAX_CHARS),
-      },
-    ],
-    cancel: async () => false,
-  } as unknown as HostedLoopSession;
-  const crons = new HostedCronSession(store, loops, {
-    classify: async () => ({ allowed: true, reason: null }),
-  });
-  const originalCommit = commit;
-  const committedTexts: string[] = [];
-  commit = async (...args) => {
-    if (args[0] === 'tool_result') {
-      committedTexts.push(JSON.stringify(args[1]));
-    }
-    return originalCommit(...args);
-  };
-  turn = new HostedWorkspaceToolTurn(
-    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+let root: string,
+  session: ManagedSession,
+  harness: HostedHarness,
+  turn: HostedWorkspaceToolTurn,
+  commit: HostedCommit,
+  waiters: HostedApprovalWaiters,
+  expectWritesStopped: boolean;
+const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
+const { createTurn, requested } = useHostedWorkspaceToolTurnFixture(
+  broker,
+  enablement,
+  () => ({
+    root,
     session,
     harness,
-    'prompt',
+    turn,
     commit,
-    messageFitsInline,
-    undefined,
-    undefined,
-    undefined,
-    { profile: 'hosted-workspace-shell/4', crons },
-  );
-  await turn.declarations(new AbortController().signal);
-  // Enforce the real inline bound on every message of this drive (a one-shot
-  // mock would be consumed by an earlier small call and never check the
-  // cron_list tool_result): carrying each 4 KiB goal in the text or the payload
-  // would exceed the bound at full capacity.
-  messageFitsInline.mockImplementation(
-    (_type, parts) =>
-      Buffer.byteLength(JSON.stringify(parts), 'utf8') <= 64 * 1024,
-  );
-  try {
-    const call = {
-      ...calls[0],
-      callId: 'call-cron_list',
-      name: 'cron_list',
-      args: {},
-    };
-    const responses = await turn.execute(
-      [call],
-      [{ functionCall: { id: call.callId, name: 'cron_list', args: {} } }],
-      'model',
-      new AbortController().signal,
-    );
-    const response = responses[0].functionResponse?.response;
-    expect(response?.['executionStatus']).toBe('success');
-    const listed = response?.['definitions'] as Array<Record<string, unknown>>;
-    expect(listed).toHaveLength(32);
-    for (const definition of listed) {
-      // The goal travels as a byte-bounded label slice, never the full 4 KiB.
-      const label = definition['goal'] as string;
-      expect(label.length).toBeGreaterThan(0);
-      expect(Buffer.byteLength(label, 'utf8')).toBeLessThanOrEqual(256);
-    }
-    const wakeups = response?.['wakeups'] as Array<Record<string, unknown>>;
-    expect(wakeups).toHaveLength(1);
-    expect(wakeups[0]!['id']).toBe('loop:wakeup-cap');
-    expect(wakeups[0]!['fireAt']).toBe(1_700_000_000_000);
-    expect(
-      Buffer.byteLength(wakeups[0]!['prompt'] as string, 'utf8'),
-    ).toBeLessThanOrEqual(256);
-    // The text line carries the slice too, not the whole prompt: with the
-    // payload already bounded, a full-prompt text alone can stay under the
-    // inline bound, so the bound check cannot pin it — assert the cut direct.
-    const text = committedTexts.join('\n');
-    expect(text).toContain('中'.repeat(85));
-    expect(text).not.toContain('中'.repeat(86));
-  } finally {
-    messageFitsInline.mockImplementation(() => true);
-    commit = originalCommit;
-  }
-});
+    waiters,
+    expectWritesStopped,
+  }),
+  (s) =>
+    ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
+      s),
+  messageFitsInline,
+);
 
 it('cron_list labels distinguish same-cron schedules and cut on code points', async () => {
   const definitions = [
@@ -948,4 +676,224 @@ it('a definitive cron_create store 4xx settles as a terminal tool error', async 
   // The terminal answer must carry the store's refusal text: an empty
   // tool_result would leave the model without the reason it can act on.
   expect(response?.['error']).toBe('capacity');
+});
+
+it('scopes the cron idempotency identity to Session, turn and call', () => {
+  // A re-drive of the same call reuses the identity.
+  expect(cronExecutionId('session-a', 'turn-1', 'call_qwen_1')).toBe(
+    cronExecutionId('session-a', 'turn-1', 'call_qwen_1'),
+  );
+  // Two Sessions in a tenant sharing a model call id must not collide: the
+  // control plane's idempotency scope is tenant + key, not Session + key.
+  expect(cronExecutionId('session-a', 'turn-1', 'call_qwen_1')).not.toBe(
+    cronExecutionId('session-b', 'turn-1', 'call_qwen_1'),
+  );
+  // A different turn with the same call id is a different execution.
+  expect(cronExecutionId('session-a', 'turn-1', 'call_qwen_1')).not.toBe(
+    cronExecutionId('session-a', 'turn-2', 'call_qwen_1'),
+  );
+  // The derived key stays within the 1-128 printable-ASCII idempotency bound.
+  const key = `loop:${cronExecutionId('session-a', 'turn-1', 'call_qwen_1')}:create`;
+  expect(key.length).toBeLessThanOrEqual(128);
+  expect(key).toMatch(/^loop:[0-9a-f]{64}:create$/u);
+});
+
+it('a lone loop_wakeup batch acquires no Runtime mount', async () => {
+  const gateKey = 'QWEN_MANAGED_AGENT_LOOP_ENABLED';
+  const gateBefore = process.env[gateKey];
+  process.env[gateKey] = 'true';
+  try {
+    const loops = new HostedLoopSession(
+      {
+        authority: session.authority,
+        resources: session.resources,
+        sink: session.sink,
+      },
+      session.authority.sessionHeader.sessionKey,
+      { cwd: root, classify: async () => ({ allowed: true, reason: null }) },
+    );
+    turn = new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      'prompt',
+      commit,
+      messageFitsInline,
+      undefined,
+      undefined,
+      undefined,
+      { profile: 'hosted-workspace-shell/3', loops, wakeKick: () => {} },
+    );
+    await turn.declarations(new AbortController().signal);
+    const call = {
+      ...calls[0],
+      callId: 'call-lone-loop',
+      name: 'loop_wakeup',
+      args: { delaySeconds: 60, prompt: '/loop tick' },
+    };
+    await turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
+      'model',
+      new AbortController().signal,
+    );
+    // The arm only appends to the journal; it must not reserve a Runtime or
+    // take a mount a child could need.
+    expect(broker.acquire).not.toHaveBeenCalled();
+  } finally {
+    if (gateBefore === undefined) delete process.env[gateKey];
+    else process.env[gateKey] = gateBefore;
+  }
+});
+
+it('an auto-mode arm is classified once by the funnel, not the approval path', async () => {
+  const gateKey = 'QWEN_MANAGED_AGENT_LOOP_ENABLED';
+  const gateBefore = process.env[gateKey];
+  process.env[gateKey] = 'true';
+  try {
+    const approvalClassifier = vi.fn(
+      async (): Promise<
+        import('@qwen-code/qwen-code-core/permissions/classifier.js').ClassifierResult
+      > => ({
+        shouldBlock: false,
+        unavailable: false,
+        reason: '',
+        model: 'classifier',
+        stage: 'fast',
+        durationMs: 0,
+      }),
+    );
+    const funnelClassify = vi.fn(async () => ({ allowed: true, reason: null }));
+    const loops = new HostedLoopSession(
+      {
+        authority: session.authority,
+        resources: session.resources,
+        sink: session.sink,
+      },
+      session.authority.sessionHeader.sessionKey,
+      { cwd: root, classify: funnelClassify },
+    );
+    turn = new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      'prompt',
+      commit,
+      messageFitsInline,
+      undefined,
+      undefined,
+      { settings: { mode: 'auto', timeoutMs: 60_000 }, waiters },
+      { profile: 'hosted-workspace-shell/3', loops, wakeKick: () => {} },
+    );
+    turn.setPermissionClassifier(approvalClassifier);
+    await turn.declarations(new AbortController().signal);
+    const call = {
+      ...calls[0],
+      callId: 'call-auto-arm',
+      name: 'loop_wakeup',
+      args: { delaySeconds: 60, prompt: '/loop tick' },
+    };
+    await turn.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
+      'model',
+      new AbortController().signal,
+    );
+    // The funnel admission review is the single classification; the approval
+    // path must not run the generic classifier on the same arm.
+    expect(approvalClassifier).not.toHaveBeenCalled();
+    expect(funnelClassify).toHaveBeenCalledTimes(1);
+  } finally {
+    if (gateBefore === undefined) delete process.env[gateKey];
+    else process.env[gateKey] = gateBefore;
+  }
+});
+
+it.each([WORKSPACE_CAPABILITY_DIGEST, RESIDENT_WORKSPACE_CAPABILITY_DIGEST])(
+  'uses the existing warm capability after a legacy route 404 (%s)',
+  async (digest) => {
+    broker.capabilityDigest = digest;
+    broker.warm.mockClear();
+    turn = createTurn();
+    broker.resolveCapabilities.mockRejectedValueOnce(
+      new HostedWorkspaceBrokerRejection(404, 'not_found'),
+    );
+    const names = (await turn.declarations(new AbortController().signal)).map(
+      (tool) => tool.name,
+    );
+    expect(names).toEqual([
+      'read_file',
+      'write_file',
+      'edit',
+      ...(digest === WORKSPACE_CAPABILITY_DIGEST ? ['web_fetch'] : []),
+    ]);
+    expect(broker.warm).toHaveBeenCalledOnce();
+    expect(broker.acquire).not.toHaveBeenCalled();
+  },
+);
+
+it.each([403, 503])(
+  'does not downgrade a capability HTTP %s to completed warm metadata',
+  async (status) => {
+    const refusal = new HostedWorkspaceBrokerRejection(status, 'unavailable');
+    broker.resolveCapabilities.mockRejectedValueOnce(refusal);
+    await expect(turn.declarations(new AbortController().signal)).rejects.toBe(
+      refusal,
+    );
+    expect(broker.acquire).not.toHaveBeenCalled();
+  },
+);
+
+it('preserves resident public Plan approval before restoring file mutations', async () => {
+  broker.capabilityDigest = RESIDENT_WORKSPACE_CAPABILITY_DIGEST;
+  const active = vi
+    .spyOn(hostedPlan, 'hostedPublicPlanActive')
+    .mockResolvedValue(true);
+  turn = createTurn(
+    false,
+    { mode: 'auto-edit' },
+    undefined,
+    undefined,
+    'public',
+  );
+  const signal = new AbortController().signal;
+  expect((await turn.declarations(signal)).map((tool) => tool.name)).toEqual([
+    'read_file',
+    'exit_plan_mode',
+  ]);
+  expect(
+    JSON.stringify(await turn.execute([calls[1]], [parts[1]], 'model', signal)),
+  ).toContain('Plan mode is read-only');
+  const plan = {
+    ...calls[0],
+    name: 'exit_plan_mode',
+    callId: 'plan',
+    args: { plan: 'Read the file, then edit it after approval.' },
+  };
+  const running = turn.execute(
+    [plan],
+    [{ functionCall: { id: plan.callId, name: plan.name, args: plan.args } }],
+    'model',
+    signal,
+  );
+  const requestId = await requested();
+  active.mockResolvedValue(false);
+  await resolveHostedAction(session, waiters, requestId, answer('allow'));
+  expect(JSON.stringify(await running)).toContain('The user approved the plan');
+  expect(broker.prepare).not.toHaveBeenCalled();
+  expect(broker.execute).not.toHaveBeenCalled();
+  expect((await turn.declarations(signal)).map((tool) => tool.name)).toEqual([
+    'read_file',
+    'write_file',
+    'edit',
+    'exit_plan_mode',
+  ]);
+  const edit = { ...calls[1], callId: 'approved-edit' };
+  await turn.execute(
+    [edit],
+    [{ functionCall: { id: edit.callId, name: edit.name, args: edit.args } }],
+    'model',
+    signal,
+  );
+  expect(broker.execute).toHaveBeenCalledOnce();
 });

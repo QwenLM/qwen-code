@@ -17,7 +17,6 @@ import {
   WORKTREE_SESSION_FILE,
   writeWorktreeSessionMarker,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
 import { type RetentionFailureBackoff } from './worktree-retention.js';
 import {
@@ -39,34 +38,10 @@ const failedJsonWrite = vi.hoisted(() => ({
 }));
 vi.mock(
   '@qwen-code/qwen-code-core/utils/atomicFileWrite.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/utils/atomicFileWrite.js')
-      >();
-    return {
-      ...actual,
-      atomicWriteJSON: vi.fn(
-        async (
-          filePath: string,
-          data: unknown,
-          options?: Parameters<typeof actual.atomicWriteJSON>[2],
-        ) => {
-          if (filePath === failedJsonWrite.filePath) {
-            if (failedJsonWrite.failAfterWrite) {
-              failedJsonWrite.filePath = undefined;
-              failedJsonWrite.failAfterWrite = false;
-              failedJsonWrite.threwAfterWrite = true;
-              await actual.atomicWriteJSON(filePath, data, options);
-              throw new Error('injected post-write persistence failure');
-            }
-            throw new Error('injected binding persistence failure');
-          }
-          return actual.atomicWriteJSON(filePath, data, options);
-        },
-      ),
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/worktree-retention-mocks.js')
+    ).mockAtomicFileWrite(importOriginal, failedJsonWrite),
 );
 const captureGate = vi.hoisted(() => ({
   barrier: undefined as
@@ -79,43 +54,13 @@ const appearingDirectory = vi.hoisted(() => ({
 }));
 vi.mock(
   '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
-      >();
-    const capture = actual.captureWorktreeSnapshot;
-    return {
-      ...actual,
-      captureWorktreeSnapshot: vi.fn(
-        async (
-          options: Parameters<typeof actual.captureWorktreeSnapshot>[0],
-        ) => {
-          if (captureGate.fails) {
-            throw new Error('injected capture failure');
-          }
-          const result = await capture(options);
-          if (captureGate.barrier) {
-            captureGate.barrier.captured();
-            await captureGate.barrier.release;
-          }
-          return result;
-        },
-      ),
-      selectWorktreeSnapshot: vi.fn(
-        async (
-          options: Parameters<typeof actual.selectWorktreeSnapshot>[0],
-        ) => {
-          const result = await actual.selectWorktreeSnapshot(options);
-          if (result && appearingDirectory.worktreePath) {
-            fs.mkdirSync(appearingDirectory.worktreePath, { recursive: true });
-            appearingDirectory.worktreePath = undefined;
-          }
-          return result;
-        },
-      ),
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/worktree-retention-mocks.js')
+    ).mockWorktreeSnapshotService(importOriginal, {
+      captureGate,
+      appearingDirectory,
+    }),
 );
 let root: string;
 const { sweep } = useWorktreeRetentionFixture({

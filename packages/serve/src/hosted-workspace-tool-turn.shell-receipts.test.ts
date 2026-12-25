@@ -8,13 +8,11 @@ import { randomUUID } from 'node:crypto';
 import type { Part } from '@google/genai';
 import { expect, it, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import {
   assertManagedSessionDurableRef,
   type ManagedSessionDurableRef,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { type HttpToolPublicationOwner } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import { HostedHookSession } from './hosted-hook-session.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
 import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
 import {
@@ -29,196 +27,57 @@ import {
   calls,
   parts,
   useHostedWorkspaceToolTurnFixture,
+  type HostedBrokerMock,
+  type HostedCommit,
+  type HostedHarness,
+  type HostedMessageFitsInline,
 } from './__tests__/hosted-workspace-tool-turn-fixture.js';
 
-const broker = vi.hoisted(() => ({
-  capabilityDigest:
-    'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91',
-  toolMeasurements: vi.fn(),
-  releaseToolMeasurements: vi.fn(),
-  fileHistory: vi.fn(),
-  authorizeLifecycle: vi.fn(),
-  readWorkspaceContext: vi.fn(),
-  warm: vi.fn(),
-  resolveCapabilities: vi.fn(),
-  acquire: vi.fn(),
-  prepare: vi.fn(),
-  prepareV3: vi.fn(),
-  execute: vi.fn(),
-  executeV3: vi.fn(),
-  acknowledgeV3: vi.fn(),
-  cancel: vi.fn(),
-  release: vi.fn(),
-  releaseMount: vi.fn(),
-  registerPublisher: vi.fn(),
-  acknowledge: vi.fn(),
-  backgroundProcessStatus: vi.fn(),
-  status: vi.fn(),
-  monitorControl: vi.fn(),
-}));
+const broker = vi.hoisted(() => {
+  const fns: Record<string, unknown> = { capabilityDigest: '' };
+  return new Proxy(fns, {
+    get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
+  }) as unknown as HostedBrokerMock;
+});
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./hosted-workspace-broker.js')>()),
-  HostedWorkspaceBroker: class {
-    readonly runtimeSessionId = 'prompt';
-    readonly capabilityDigest = broker.capabilityDigest;
-    private claim?: string;
-    mountClaim = () => this.claim;
-    toolMeasurements = broker.toolMeasurements;
-    releaseToolMeasurements = broker.releaseToolMeasurements;
-    fileHistory = broker.fileHistory;
-    authorizeLifecycle = broker.authorizeLifecycle;
-    readWorkspaceContext = broker.readWorkspaceContext;
-    warm = broker.warm;
-    resolveCapabilities = broker.resolveCapabilities;
-    acquire = (...args: unknown[]) => {
-      this.claim = `claim-${broker.acquire.mock.calls.length + 1}`;
-      return broker.acquire(...args);
-    };
-    prepare = broker.prepare;
-    prepareV3 = broker.prepareV3;
-    execute = broker.execute;
-    executeV3 = broker.executeV3;
-    acknowledgeV3 = broker.acknowledgeV3;
-    cancel = broker.cancel;
-    release = broker.release;
-    releaseMount = broker.releaseMount;
-    registerPublisher = broker.registerPublisher;
-    acknowledge = broker.acknowledge;
-    backgroundProcessStatus = broker.backgroundProcessStatus;
-    status = broker.status;
-    monitorControl = broker.monitorControl;
-  },
-}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
+  (
+    await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+  ).mockHostedWorkspaceBroker(importOriginal, broker),
+);
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js')
-      >();
-    return {
-      ...actual,
-      assertManagedSessionDomainEnabled: (
-        domain: Parameters<typeof actual.assertManagedSessionDomainEnabled>[0],
-      ) => {
-        if (domain === 'monitor_run' && !enablement.monitorRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain monitor_run is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionDomainEnabled(domain);
-      },
-      assertManagedSessionChildRunKindEnabled: (kind: string) => {
-        if (kind === 'shell' && !enablement.childRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain child_run kind shell is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionChildRunKindEnabled(kind);
-      },
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+    ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string;
-let session: ManagedSession;
-let harness: ReturnType<typeof createManagedHarnessHandle>;
-let turn: HostedWorkspaceToolTurn;
-let commit: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4];
-const messageFitsInline = vi.fn<
-  ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
->(() => true);
-let waiters: HostedApprovalWaiters;
-let expectWritesStopped: boolean;
-const fixtureAccessors = {
-  get root() {
-    return root;
-  },
-  set root(value: string) {
-    root = value;
-  },
-  get session() {
-    return session;
-  },
-  set session(value: ManagedSession) {
-    session = value;
-  },
-  get harness() {
-    return harness;
-  },
-  set harness(value: ReturnType<typeof createManagedHarnessHandle>) {
-    harness = value;
-  },
-  get turn() {
-    return turn;
-  },
-  set turn(value: HostedWorkspaceToolTurn) {
-    turn = value;
-  },
-  get commit() {
-    return commit;
-  },
-  set commit(value: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4]) {
-    commit = value;
-  },
+let root: string,
+  session: ManagedSession,
+  harness: HostedHarness,
+  turn: HostedWorkspaceToolTurn,
+  commit: HostedCommit,
+  waiters: HostedApprovalWaiters,
+  expectWritesStopped: boolean;
+const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
+const { actionIds } = useHostedWorkspaceToolTurnFixture(
+  broker,
+  enablement,
+  () => ({
+    root,
+    session,
+    harness,
+    turn,
+    commit,
+    waiters,
+    expectWritesStopped,
+  }),
+  (s) =>
+    ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
+      s),
   messageFitsInline,
-  get waiters() {
-    return waiters;
-  },
-  set waiters(value: HostedApprovalWaiters) {
-    waiters = value;
-  },
-  get expectWritesStopped() {
-    return expectWritesStopped;
-  },
-  set expectWritesStopped(value: boolean) {
-    expectWritesStopped = value;
-  },
-};
-const { createTurn, actionIds, hookSession } =
-  useHostedWorkspaceToolTurnFixture(broker, enablement, fixtureAccessors);
-
-it('settles the turn over a held Runtime and owes it to the close (#13856)', async () => {
-  // The broker refuses the routine release with the designed hold: a live
-  // background run keeps its Runtime, the turn settles clean, and the
-  // Session's close owes the drain.
-  broker.release.mockRejectedValueOnce(
-    new HostedWorkspaceBrokerRejection(409, 'runtime_session_held'),
-  );
-  await turn.execute(calls, parts, 'model', new AbortController().signal);
-  await turn.consumeResults();
-  await expect(turn.finish()).resolves.toBeUndefined();
-  expect(turn.runtimeHeld).toBe(true);
-});
-
-it('keeps a foreground Hook turn out of both detach and ordinary drain obligations', async () => {
-  const hooks = hookSession(vi.fn() as unknown as HostedHookSession['fire']);
-  turn = createTurn(false, undefined, hooks);
-  broker.release.mockRejectedValueOnce(
-    new HostedWorkspaceBrokerRejection(409, 'runtime_session_held'),
-  );
-  await turn.execute(calls, parts, 'model', new AbortController().signal);
-  await turn.consumeResults();
-  await turn.finish();
-  expect(broker.release).not.toHaveBeenCalled();
-  expect(hooks.recordBackgroundShell).not.toHaveBeenCalled();
-  expect(turn.runtimeHeld).toBe(false);
-});
-
-it('keeps the honesty contract for a busy refusal (#13856)', async () => {
-  // The unproven busy refusal keeps its exact old meaning: the turn cannot
-  // prove its outcome, so the Session parks — only the held arm is soft.
-  broker.release.mockRejectedValueOnce(
-    new HostedWorkspaceBrokerRejection(409, 'runtime_session_busy'),
-  );
-  await turn.execute(calls, parts, 'model', new AbortController().signal);
-  await turn.consumeResults();
-  await expect(turn.finish()).rejects.toBeInstanceOf(
-    HostedToolRecoveryRequiredError,
-  );
-  expect(turn.runtimeHeld).toBe(false);
-});
+);
 
 async function shellReceiptScenario(
   mode:
@@ -908,3 +767,130 @@ it('answers a background Shell start failure as not_started when the process led
     'shell-start-background',
   );
 });
+
+it('closes proven unstarted reservations after a later batch reservation fails', async () => {
+  const shellCalls = [0, 1].map((index) => ({
+    ...calls[index],
+    name: 'run_shell_command',
+    args: { command: `printf ${index}` },
+  }));
+  const shellParts: Part[] = shellCalls.map((call) => ({
+    functionCall: { id: call.callId, name: call.name, args: call.args },
+  }));
+  broker.prepareV3.mockImplementation(async () => ({
+    executionCallId: `shell-execution-${broker.prepareV3.mock.calls.length}`,
+    runtimeBindingId: 'binding-1',
+    bindingGeneration: '1',
+  }));
+  const events: string[] = [];
+  const request = vi.fn(async (route: string, body: unknown) => {
+    expect(route).toBe('/grants');
+    const operation = (body as { operation: string }).operation;
+    events.push(operation);
+    if (
+      operation === 'reserve' &&
+      events.filter((e) => e === 'reserve').length === 2
+    )
+      throw new Error('Publication capacity exhausted');
+    return {
+      state: operation === 'close_not_started' ? 'NOT_STARTED' : 'OPEN',
+    };
+  });
+  broker.cancel.mockImplementation(async () => {
+    events.push('cancel');
+  });
+  const owner = {
+    owner: async () => ({ writerId: 'worker', writerGeneration: 1 }),
+    request,
+  } as unknown as HttpToolPublicationOwner;
+  const shellTurn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    async (type, messageParts) => {
+      const uuid = randomUUID();
+      await session.sink.write({
+        uuid,
+        parentUuid: null,
+        sessionId: session.authority.sessionHeader.sessionKey.sessionId,
+        timestamp: new Date().toISOString(),
+        type,
+        cwd: root,
+        version: 'test',
+        daemonPromptId: 'prompt',
+        message: { role: 'model', parts: messageParts },
+      });
+      return uuid;
+    },
+    () => true,
+    { owner, captureBytes: 1024 * 1024 },
+  );
+  await expect(
+    shellTurn.execute(
+      shellCalls,
+      shellParts,
+      'model',
+      new AbortController().signal,
+    ),
+  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+  expect(events).toEqual([
+    'reserve',
+    'reserve',
+    'cancel',
+    'cancel',
+    'close_not_started',
+    'close_not_started',
+  ]);
+  expect(
+    request.mock.calls
+      .filter(
+        ([, body]) =>
+          (body as { operation: string }).operation === 'close_not_started',
+      )
+      .map(([, body]) => (body as { publicationId: string }).publicationId)
+      .sort(),
+  ).toEqual(broker.prepareV3.mock.calls.map((call) => call[3]).sort());
+  expect(broker.executeV3).not.toHaveBeenCalled();
+});
+
+it.each(['input', 'intent', 'wait', 'result'] as const)(
+  'blocks without inventing settlement after %s persistence failure',
+  async (point) => {
+    if (point === 'intent') {
+      const append = session.authority.appendExecutionEvent.bind(
+        session.authority,
+      );
+      vi.spyOn(session.authority, 'appendExecutionEvent').mockImplementation(
+        async (command, event, actor) => {
+          if (command.operation === 'toolIntent') throw new Error('store down');
+          return append(command, event, actor);
+        },
+      );
+    } else if (point === 'wait')
+      vi.spyOn(harness, 'commitAwaitRuntimeBatch').mockRejectedValue(
+        new Error('store down'),
+      );
+    else {
+      const publish = session.resources.publish.bind(session.resources);
+      vi.spyOn(session.resources, 'publish').mockImplementation(
+        async (kind, bytes) => {
+          if (
+            kind ===
+            (point === 'input' ? 'managed-tool-input' : 'managed-tool-outcome')
+          )
+            throw new Error('store down');
+          return publish(kind, bytes);
+        },
+      );
+    }
+    await expect(
+      turn.execute(calls, parts, 'model', new AbortController().signal),
+    ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+    expect(broker.execute).toHaveBeenCalledTimes(point === 'result' ? 1 : 0);
+    expect(broker.release).not.toHaveBeenCalled();
+    await expect(turn.finish()).rejects.toBeInstanceOf(
+      HostedToolRecoveryRequiredError,
+    );
+  },
+);

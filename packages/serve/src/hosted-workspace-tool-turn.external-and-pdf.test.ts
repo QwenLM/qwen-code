@@ -5,404 +5,80 @@
  */
 
 import { createHash } from 'node:crypto';
+import type { Part } from '@google/genai';
 import { expect, it, vi } from 'vitest';
 import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
-import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { PDF_MAX_PAGES_PER_READ } from '@qwen-code/qwen-code-core/utils/pdf.js';
 import { type HttpToolPublicationOwner } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
-import { HostedWorkspaceBrokerRejection } from './hosted-workspace-broker.js';
 import {
   HostedWorkspaceToolTurn,
+  HostedToolRecoveryRequiredError,
   HOSTED_WORKSPACE_FILE_TOOLS,
-  cronExecutionId,
 } from './hosted-workspace-tool-turn.js';
 import {
   HostedApprovalWaiters,
   resolveHostedAction,
 } from './hosted-tool-approval.js';
-import { HostedLoopSession } from './hosted-loop-session.js';
-import * as hostedPlan from './hosted-plan-mode.js';
-import {
-  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
-  WORKSPACE_CAPABILITY_DIGEST,
-} from './managed-workspace-activation.js';
+import { RESIDENT_WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import {
   calls,
-  parts,
   publishedSkills,
   answer,
   useHostedWorkspaceToolTurnFixture,
+  type HostedBrokerMock,
+  type HostedCommit,
+  type HostedHarness,
+  type HostedMessageFitsInline,
 } from './__tests__/hosted-workspace-tool-turn-fixture.js';
 
-const broker = vi.hoisted(() => ({
-  capabilityDigest:
-    'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91',
-  toolMeasurements: vi.fn(),
-  releaseToolMeasurements: vi.fn(),
-  fileHistory: vi.fn(),
-  authorizeLifecycle: vi.fn(),
-  readWorkspaceContext: vi.fn(),
-  warm: vi.fn(),
-  resolveCapabilities: vi.fn(),
-  acquire: vi.fn(),
-  prepare: vi.fn(),
-  prepareV3: vi.fn(),
-  execute: vi.fn(),
-  executeV3: vi.fn(),
-  acknowledgeV3: vi.fn(),
-  cancel: vi.fn(),
-  release: vi.fn(),
-  releaseMount: vi.fn(),
-  registerPublisher: vi.fn(),
-  acknowledge: vi.fn(),
-  backgroundProcessStatus: vi.fn(),
-  status: vi.fn(),
-  monitorControl: vi.fn(),
-}));
+const broker = vi.hoisted(() => {
+  const fns: Record<string, unknown> = { capabilityDigest: '' };
+  return new Proxy(fns, {
+    get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
+  }) as unknown as HostedBrokerMock;
+});
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./hosted-workspace-broker.js')>()),
-  HostedWorkspaceBroker: class {
-    readonly runtimeSessionId = 'prompt';
-    readonly capabilityDigest = broker.capabilityDigest;
-    private claim?: string;
-    mountClaim = () => this.claim;
-    toolMeasurements = broker.toolMeasurements;
-    releaseToolMeasurements = broker.releaseToolMeasurements;
-    fileHistory = broker.fileHistory;
-    authorizeLifecycle = broker.authorizeLifecycle;
-    readWorkspaceContext = broker.readWorkspaceContext;
-    warm = broker.warm;
-    resolveCapabilities = broker.resolveCapabilities;
-    acquire = (...args: unknown[]) => {
-      this.claim = `claim-${broker.acquire.mock.calls.length + 1}`;
-      return broker.acquire(...args);
-    };
-    prepare = broker.prepare;
-    prepareV3 = broker.prepareV3;
-    execute = broker.execute;
-    executeV3 = broker.executeV3;
-    acknowledgeV3 = broker.acknowledgeV3;
-    cancel = broker.cancel;
-    release = broker.release;
-    releaseMount = broker.releaseMount;
-    registerPublisher = broker.registerPublisher;
-    acknowledge = broker.acknowledge;
-    backgroundProcessStatus = broker.backgroundProcessStatus;
-    status = broker.status;
-    monitorControl = broker.monitorControl;
-  },
-}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
+  (
+    await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+  ).mockHostedWorkspaceBroker(importOriginal, broker),
+);
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js')
-      >();
-    return {
-      ...actual,
-      assertManagedSessionDomainEnabled: (
-        domain: Parameters<typeof actual.assertManagedSessionDomainEnabled>[0],
-      ) => {
-        if (domain === 'monitor_run' && !enablement.monitorRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain monitor_run is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionDomainEnabled(domain);
-      },
-      assertManagedSessionChildRunKindEnabled: (kind: string) => {
-        if (kind === 'shell' && !enablement.childRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain child_run kind shell is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionChildRunKindEnabled(kind);
-      },
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+    ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string;
-let session: ManagedSession;
-let harness: ReturnType<typeof createManagedHarnessHandle>;
-let turn: HostedWorkspaceToolTurn;
-let commit: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4];
-const messageFitsInline = vi.fn<
-  ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
->(() => true);
-let waiters: HostedApprovalWaiters;
-let expectWritesStopped: boolean;
-const fixtureAccessors = {
-  get root() {
-    return root;
-  },
-  set root(value: string) {
-    root = value;
-  },
-  get session() {
-    return session;
-  },
-  set session(value: ManagedSession) {
-    session = value;
-  },
-  get harness() {
-    return harness;
-  },
-  set harness(value: ReturnType<typeof createManagedHarnessHandle>) {
-    harness = value;
-  },
-  get turn() {
-    return turn;
-  },
-  set turn(value: HostedWorkspaceToolTurn) {
-    turn = value;
-  },
-  get commit() {
-    return commit;
-  },
-  set commit(value: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4]) {
-    commit = value;
-  },
-  messageFitsInline,
-  get waiters() {
-    return waiters;
-  },
-  set waiters(value: HostedApprovalWaiters) {
-    waiters = value;
-  },
-  get expectWritesStopped() {
-    return expectWritesStopped;
-  },
-  set expectWritesStopped(value: boolean) {
-    expectWritesStopped = value;
-  },
-};
-const { createTurn, requested, toolInputOf } =
-  useHostedWorkspaceToolTurnFixture(broker, enablement, fixtureAccessors);
-
-it('scopes the cron idempotency identity to Session, turn and call', () => {
-  // A re-drive of the same call reuses the identity.
-  expect(cronExecutionId('session-a', 'turn-1', 'call_qwen_1')).toBe(
-    cronExecutionId('session-a', 'turn-1', 'call_qwen_1'),
-  );
-  // Two Sessions in a tenant sharing a model call id must not collide: the
-  // control plane's idempotency scope is tenant + key, not Session + key.
-  expect(cronExecutionId('session-a', 'turn-1', 'call_qwen_1')).not.toBe(
-    cronExecutionId('session-b', 'turn-1', 'call_qwen_1'),
-  );
-  // A different turn with the same call id is a different execution.
-  expect(cronExecutionId('session-a', 'turn-1', 'call_qwen_1')).not.toBe(
-    cronExecutionId('session-a', 'turn-2', 'call_qwen_1'),
-  );
-  // The derived key stays within the 1-128 printable-ASCII idempotency bound.
-  const key = `loop:${cronExecutionId('session-a', 'turn-1', 'call_qwen_1')}:create`;
-  expect(key.length).toBeLessThanOrEqual(128);
-  expect(key).toMatch(/^loop:[0-9a-f]{64}:create$/u);
-});
-
-it('a lone loop_wakeup batch acquires no Runtime mount', async () => {
-  const gateKey = 'QWEN_MANAGED_AGENT_LOOP_ENABLED';
-  const gateBefore = process.env[gateKey];
-  process.env[gateKey] = 'true';
-  try {
-    const loops = new HostedLoopSession(
-      {
-        authority: session.authority,
-        resources: session.resources,
-        sink: session.sink,
-      },
-      session.authority.sessionHeader.sessionKey,
-      { cwd: root, classify: async () => ({ allowed: true, reason: null }) },
-    );
-    turn = new HostedWorkspaceToolTurn(
-      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+let root: string,
+  session: ManagedSession,
+  harness: HostedHarness,
+  turn: HostedWorkspaceToolTurn,
+  commit: HostedCommit,
+  waiters: HostedApprovalWaiters,
+  expectWritesStopped: boolean;
+const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
+const { createTurn, actionIds, requested, toolInputOf } =
+  useHostedWorkspaceToolTurnFixture(
+    broker,
+    enablement,
+    () => ({
+      root,
       session,
       harness,
-      'prompt',
+      turn,
       commit,
-      messageFitsInline,
-      undefined,
-      undefined,
-      undefined,
-      { profile: 'hosted-workspace-shell/3', loops, wakeKick: () => {} },
-    );
-    await turn.declarations(new AbortController().signal);
-    const call = {
-      ...calls[0],
-      callId: 'call-lone-loop',
-      name: 'loop_wakeup',
-      args: { delaySeconds: 60, prompt: '/loop tick' },
-    };
-    await turn.execute(
-      [call],
-      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
-      'model',
-      new AbortController().signal,
-    );
-    // The arm only appends to the journal; it must not reserve a Runtime or
-    // take a mount a child could need.
-    expect(broker.acquire).not.toHaveBeenCalled();
-  } finally {
-    if (gateBefore === undefined) delete process.env[gateKey];
-    else process.env[gateKey] = gateBefore;
-  }
-});
-
-it('an auto-mode arm is classified once by the funnel, not the approval path', async () => {
-  const gateKey = 'QWEN_MANAGED_AGENT_LOOP_ENABLED';
-  const gateBefore = process.env[gateKey];
-  process.env[gateKey] = 'true';
-  try {
-    const approvalClassifier = vi.fn(
-      async (): Promise<
-        import('@qwen-code/qwen-code-core/permissions/classifier.js').ClassifierResult
-      > => ({
-        shouldBlock: false,
-        unavailable: false,
-        reason: '',
-        model: 'classifier',
-        stage: 'fast',
-        durationMs: 0,
-      }),
-    );
-    const funnelClassify = vi.fn(async () => ({ allowed: true, reason: null }));
-    const loops = new HostedLoopSession(
-      {
-        authority: session.authority,
-        resources: session.resources,
-        sink: session.sink,
-      },
-      session.authority.sessionHeader.sessionKey,
-      { cwd: root, classify: funnelClassify },
-    );
-    turn = new HostedWorkspaceToolTurn(
-      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-      session,
-      harness,
-      'prompt',
-      commit,
-      messageFitsInline,
-      undefined,
-      undefined,
-      { settings: { mode: 'auto', timeoutMs: 60_000 }, waiters },
-      { profile: 'hosted-workspace-shell/3', loops, wakeKick: () => {} },
-    );
-    turn.setPermissionClassifier(approvalClassifier);
-    await turn.declarations(new AbortController().signal);
-    const call = {
-      ...calls[0],
-      callId: 'call-auto-arm',
-      name: 'loop_wakeup',
-      args: { delaySeconds: 60, prompt: '/loop tick' },
-    };
-    await turn.execute(
-      [call],
-      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
-      'model',
-      new AbortController().signal,
-    );
-    // The funnel admission review is the single classification; the approval
-    // path must not run the generic classifier on the same arm.
-    expect(approvalClassifier).not.toHaveBeenCalled();
-    expect(funnelClassify).toHaveBeenCalledTimes(1);
-  } finally {
-    if (gateBefore === undefined) delete process.env[gateKey];
-    else process.env[gateKey] = gateBefore;
-  }
-});
-
-it.each([WORKSPACE_CAPABILITY_DIGEST, RESIDENT_WORKSPACE_CAPABILITY_DIGEST])(
-  'uses the existing warm capability after a legacy route 404 (%s)',
-  async (digest) => {
-    broker.capabilityDigest = digest;
-    broker.warm.mockClear();
-    turn = createTurn();
-    broker.resolveCapabilities.mockRejectedValueOnce(
-      new HostedWorkspaceBrokerRejection(404, 'not_found'),
-    );
-    const names = (await turn.declarations(new AbortController().signal)).map(
-      (tool) => tool.name,
-    );
-    expect(names).toEqual([
-      'read_file',
-      'write_file',
-      'edit',
-      ...(digest === WORKSPACE_CAPABILITY_DIGEST ? ['web_fetch'] : []),
-    ]);
-    expect(broker.warm).toHaveBeenCalledOnce();
-    expect(broker.acquire).not.toHaveBeenCalled();
-  },
-);
-
-it.each([403, 503])(
-  'does not downgrade a capability HTTP %s to completed warm metadata',
-  async (status) => {
-    const refusal = new HostedWorkspaceBrokerRejection(status, 'unavailable');
-    broker.resolveCapabilities.mockRejectedValueOnce(refusal);
-    await expect(turn.declarations(new AbortController().signal)).rejects.toBe(
-      refusal,
-    );
-    expect(broker.acquire).not.toHaveBeenCalled();
-  },
-);
-
-it('preserves resident public Plan approval before restoring file mutations', async () => {
-  broker.capabilityDigest = RESIDENT_WORKSPACE_CAPABILITY_DIGEST;
-  const active = vi
-    .spyOn(hostedPlan, 'hostedPublicPlanActive')
-    .mockResolvedValue(true);
-  turn = createTurn(
-    false,
-    { mode: 'auto-edit' },
-    undefined,
-    undefined,
-    'public',
+      waiters,
+      expectWritesStopped,
+    }),
+    (s) =>
+      ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
+        s),
+    messageFitsInline,
   );
-  const signal = new AbortController().signal;
-  expect((await turn.declarations(signal)).map((tool) => tool.name)).toEqual([
-    'read_file',
-    'exit_plan_mode',
-  ]);
-  expect(
-    JSON.stringify(await turn.execute([calls[1]], [parts[1]], 'model', signal)),
-  ).toContain('Plan mode is read-only');
-  const plan = {
-    ...calls[0],
-    name: 'exit_plan_mode',
-    callId: 'plan',
-    args: { plan: 'Read the file, then edit it after approval.' },
-  };
-  const running = turn.execute(
-    [plan],
-    [{ functionCall: { id: plan.callId, name: plan.name, args: plan.args } }],
-    'model',
-    signal,
-  );
-  const requestId = await requested();
-  active.mockResolvedValue(false);
-  await resolveHostedAction(session, waiters, requestId, answer('allow'));
-  expect(JSON.stringify(await running)).toContain('The user approved the plan');
-  expect(broker.prepare).not.toHaveBeenCalled();
-  expect(broker.execute).not.toHaveBeenCalled();
-  expect((await turn.declarations(signal)).map((tool) => tool.name)).toEqual([
-    'read_file',
-    'write_file',
-    'edit',
-    'exit_plan_mode',
-  ]);
-  const edit = { ...calls[1], callId: 'approved-edit' };
-  await turn.execute(
-    [edit],
-    [{ functionCall: { id: edit.callId, name: edit.name, args: edit.args } }],
-    'model',
-    signal,
-  );
-  expect(broker.execute).toHaveBeenCalledOnce();
-});
 
 it.each(['web_fetch', 'run_shell_command', 'glob', 'todo_write', 'skill'])(
   'records a resident %s refusal before acquiring or preparing any work',
@@ -933,3 +609,239 @@ it.each([false, true])(
     expect(await session.resources.read(inputRef)).toEqual(bytes);
   },
 );
+
+// S5 (#18149): a Hooks plan resumes only on a Hooks Session, and only while
+// the journal still holds exactly the Hook results the plan recorded. An
+// occurrence with a record but no result reads as undefined.
+it.each([
+  ['a Session without Hooks', false, [] as const],
+  ['an occurrence with no result', true, undefined],
+  [
+    'a different result',
+    true,
+    [{ event: 'PreToolUse', resultDigest: 'b'.repeat(64) }] as const,
+  ],
+])('declines a saved Hooks batch on %s', async (_, hooks, current) => {
+  const call = { ...calls[0], args: { file_path: 'a.txt' } };
+  const saved = {
+    plan: {
+      promptId: 'prompt',
+      runtime: {
+        runtimeSessionId: 'extensions-components-owner',
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      },
+      calls: [
+        {
+          call,
+          hookResults: [{ event: 'PreToolUse', resultDigest: 'a'.repeat(64) }],
+        },
+      ],
+    },
+  };
+  const receiver = {
+    session,
+    hooks: hooks
+      ? { broker: { runtimeSessionId: 'extensions-components-owner' } }
+      : undefined,
+    broker: { ...broker, runtimeSessionId: 'extensions-components-owner' },
+    promptId: 'prompt',
+    savedToolHookResults: vi.fn().mockReturnValue(current),
+    executeNative: vi.fn(),
+  };
+  await expect(
+    Reflect.apply(
+      HostedWorkspaceToolTurn.prototype.resumeSavedNativeBatch,
+      receiver,
+      [saved, 1, new AbortController().signal],
+    ),
+  ).rejects.toBeInstanceOf(HostedToolRecoveryRequiredError);
+  expect(broker.acquire).not.toHaveBeenCalled();
+  expect(receiver.executeNative).not.toHaveBeenCalled();
+});
+
+// #13753 I3: the read profile's two tools dispatch like any profile's.
+it('dispatches read_file and glob on the read profile', async () => {
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    undefined,
+    { profile: 'hosted-workspace-read/1' },
+  );
+  const reads = [
+    { ...calls[0], name: 'read_file', args: { file_path: 'a.txt' } },
+    {
+      ...calls[0],
+      callId: 'call-glob',
+      name: 'glob',
+      args: { pattern: '**/*.ts' },
+    },
+  ];
+  await turn.execute(
+    reads,
+    reads.map((call) => ({
+      functionCall: { id: call.callId, name: call.name, args: call.args },
+    })),
+    'model',
+    new AbortController().signal,
+  );
+  expect(
+    broker.execute.mock.calls.map(
+      (args: unknown[]) => JSON.parse(args[1] as string).toolName,
+    ),
+  ).toEqual(['read_file', 'glob']);
+  await turn.consumeResults();
+  await turn.finish();
+});
+
+// #13753 I3: every tool that writes, and every other tool, is refused on
+// the read profile before the Broker is acquired.
+it.each([
+  ['web_fetch', { url: 'https://example.com/docs', prompt: 'Summarize' }],
+  ['write_file', { file_path: 'a.txt', content: 'x' }],
+  ['edit', { file_path: 'a.txt', old_string: 'a', new_string: 'b' }],
+  ['run_shell_command', { command: 'touch a.txt' }],
+  ['monitor', { command: 'tail -f a.txt' }],
+  ['agent', { description: 'd', prompt: 'p' }],
+  ['send_message', { to: 'parent', message: 'm' }],
+])('refuses %s on the read profile before the Broker', async (name, args) => {
+  const reader = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    { resources: session.resources, assertWritable: async () => {} },
+    undefined,
+    undefined,
+    { profile: 'hosted-workspace-read/1' },
+  );
+  await reader.declarations(new AbortController().signal);
+  const call = { ...calls[0], name, args };
+  await expect(
+    reader.execute(
+      [call],
+      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
+      'model',
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow('Hosted Workspace profile refused a tool call.');
+  expect(broker.acquire).not.toHaveBeenCalled();
+});
+
+// Native glob follows the Session profile; namespaced MCP tools still ask.
+it.each([
+  ['hosted-workspace-files/1', 'default'],
+  ['hosted-workspace-files/1', 'auto-edit'],
+  ['hosted-workspace-read/1', 'default'],
+  ['hosted-workspace-external-files/1', 'default'],
+  ['hosted-workspace-shell/1', 'default'],
+  ['hosted-workspace-shell/1', 'auto-edit'],
+] as const)(
+  'pre-approves native glob on %s in %s mode',
+  async (profile, mode) => {
+    const globCall = {
+      ...calls[0],
+      callId: 'call-glob',
+      name: 'glob',
+      args: { pattern: '**/*.ts' },
+    };
+    const globParts: Part[] = [
+      {
+        functionCall: {
+          id: globCall.callId,
+          name: globCall.name,
+          args: globCall.args,
+        },
+      },
+    ];
+    const native = new HostedWorkspaceToolTurn(
+      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+      session,
+      harness,
+      'prompt',
+      commit,
+      messageFitsInline,
+      profile === 'hosted-workspace-shell/1'
+        ? { resources: session.resources, assertWritable: async () => {} }
+        : undefined,
+      undefined,
+      { settings: { mode, timeoutMs: 60_000 }, waiters },
+      { profile },
+    );
+    const responses = await native.execute(
+      [globCall],
+      globParts,
+      'model',
+      new AbortController().signal,
+    );
+    expect(responses[0].functionResponse?.response?.['error']).toBeUndefined();
+    expect(actionIds()).toEqual([]);
+    expect(
+      broker.execute.mock.calls.map(
+        (args: unknown[]) => JSON.parse(args[1] as string).toolName,
+      ),
+    ).toEqual(['glob']);
+    await native.consumeResults();
+    await native.finish();
+  },
+);
+
+it('asks before an MCP glob on the ordinary file profile', async () => {
+  const name = `mcp_${'a'.repeat(32)}`;
+  const mcp = {
+    broker,
+    ensureReady: async () => undefined,
+    refresh: async () => undefined,
+    tools: () => [{ name, parametersJsonSchema: { type: 'object' } }],
+    toolInput: (tool: string) =>
+      tool === name ? { toolName: 'managed_mcp_call', input: {} } : undefined,
+  };
+  turn = new HostedWorkspaceToolTurn(
+    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+    session,
+    harness,
+    'prompt',
+    commit,
+    messageFitsInline,
+    undefined,
+    undefined,
+    { settings: { mode: 'default', timeoutMs: 60_000 }, waiters },
+    {
+      profile: 'hosted-workspace-files/1',
+      mcp: mcp as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+    },
+  );
+  const declarations = await turn.declarations(new AbortController().signal);
+  expect(declarations.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining(['glob', name]),
+  );
+  const call = {
+    ...calls[0],
+    callId: 'call-glob-mcp',
+    name,
+    args: { pattern: '**/*.ts' },
+  };
+  const running = turn.execute(
+    [call],
+    [{ functionCall: { id: call.callId, name, args: call.args } }],
+    'model',
+    new AbortController().signal,
+  );
+  const requestId = await requested();
+  expect(actionIds()).toEqual([requestId]);
+  expect(broker.execute).not.toHaveBeenCalled();
+  await resolveHostedAction(session, waiters, requestId, answer('allow'));
+  await running;
+  expect(broker.execute).toHaveBeenCalledOnce();
+  await turn.consumeResults();
+  await turn.finish();
+});

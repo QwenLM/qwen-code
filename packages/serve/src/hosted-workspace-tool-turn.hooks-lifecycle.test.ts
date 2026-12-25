@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import type { Part } from '@google/genai';
 import { expect, it, vi } from 'vitest';
-import { type ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import {
+  openManagedSession,
+  type ManagedSession,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import { createHttpManagedSessionStores } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import {
@@ -20,280 +24,64 @@ import {
   HostedApprovalWaiters,
   resolveHostedAction,
 } from './hosted-tool-approval.js';
+import { HostedSkillCatalog } from './hosted-skill-catalog.js';
 import {
   calls,
   parts,
   answer,
   useHostedWorkspaceToolTurnFixture,
+  type HostedBrokerMock,
+  type HostedCommit,
+  type HostedHarness,
+  type HostedMessageFitsInline,
 } from './__tests__/hosted-workspace-tool-turn-fixture.js';
 
-const broker = vi.hoisted(() => ({
-  capabilityDigest:
-    'sha256:7df3981fa14b397fe09f6ba84ed0c096c71902394da667bf47f3b315866e7f91',
-  toolMeasurements: vi.fn(),
-  releaseToolMeasurements: vi.fn(),
-  fileHistory: vi.fn(),
-  authorizeLifecycle: vi.fn(),
-  readWorkspaceContext: vi.fn(),
-  warm: vi.fn(),
-  resolveCapabilities: vi.fn(),
-  acquire: vi.fn(),
-  prepare: vi.fn(),
-  prepareV3: vi.fn(),
-  execute: vi.fn(),
-  executeV3: vi.fn(),
-  acknowledgeV3: vi.fn(),
-  cancel: vi.fn(),
-  release: vi.fn(),
-  releaseMount: vi.fn(),
-  registerPublisher: vi.fn(),
-  acknowledge: vi.fn(),
-  backgroundProcessStatus: vi.fn(),
-  status: vi.fn(),
-  monitorControl: vi.fn(),
-}));
+const broker = vi.hoisted(() => {
+  const fns: Record<string, unknown> = { capabilityDigest: '' };
+  return new Proxy(fns, {
+    get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
+  }) as unknown as HostedBrokerMock;
+});
 const enablement = vi.hoisted(() => ({ childRun: true, monitorRun: true }));
-vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./hosted-workspace-broker.js')>()),
-  HostedWorkspaceBroker: class {
-    readonly runtimeSessionId = 'prompt';
-    readonly capabilityDigest = broker.capabilityDigest;
-    private claim?: string;
-    mountClaim = () => this.claim;
-    toolMeasurements = broker.toolMeasurements;
-    releaseToolMeasurements = broker.releaseToolMeasurements;
-    fileHistory = broker.fileHistory;
-    authorizeLifecycle = broker.authorizeLifecycle;
-    readWorkspaceContext = broker.readWorkspaceContext;
-    warm = broker.warm;
-    resolveCapabilities = broker.resolveCapabilities;
-    acquire = (...args: unknown[]) => {
-      this.claim = `claim-${broker.acquire.mock.calls.length + 1}`;
-      return broker.acquire(...args);
-    };
-    prepare = broker.prepare;
-    prepareV3 = broker.prepareV3;
-    execute = broker.execute;
-    executeV3 = broker.executeV3;
-    acknowledgeV3 = broker.acknowledgeV3;
-    cancel = broker.cancel;
-    release = broker.release;
-    releaseMount = broker.releaseMount;
-    registerPublisher = broker.registerPublisher;
-    acknowledge = broker.acknowledge;
-    backgroundProcessStatus = broker.backgroundProcessStatus;
-    status = broker.status;
-    monitorControl = broker.monitorControl;
-  },
-}));
+vi.mock('./hosted-workspace-broker.js', async (importOriginal) =>
+  (
+    await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+  ).mockHostedWorkspaceBroker(importOriginal, broker),
+);
 vi.mock(
   '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js')
-      >();
-    return {
-      ...actual,
-      assertManagedSessionDomainEnabled: (
-        domain: Parameters<typeof actual.assertManagedSessionDomainEnabled>[0],
-      ) => {
-        if (domain === 'monitor_run' && !enablement.monitorRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain monitor_run is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionDomainEnabled(domain);
-      },
-      assertManagedSessionChildRunKindEnabled: (kind: string) => {
-        if (kind === 'shell' && !enablement.childRun) {
-          throw new actual.ManagedSessionRecordError(
-            'domain child_run kind shell is registered but not enabled for submission.',
-          );
-        }
-        actual.assertManagedSessionChildRunKindEnabled(kind);
-      },
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/hosted-workspace-tool-turn-mocks.js')
+    ).mockManagedSessionRecords(importOriginal, enablement),
 );
 
-let root: string;
-let session: ManagedSession;
-let harness: ReturnType<typeof createManagedHarnessHandle>;
-let turn: HostedWorkspaceToolTurn;
-let commit: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4];
-const messageFitsInline = vi.fn<
-  ConstructorParameters<typeof HostedWorkspaceToolTurn>[5]
->(() => true);
-let waiters: HostedApprovalWaiters;
-let expectWritesStopped: boolean;
-const fixtureAccessors = {
-  get root() {
-    return root;
-  },
-  set root(value: string) {
-    root = value;
-  },
-  get session() {
-    return session;
-  },
-  set session(value: ManagedSession) {
-    session = value;
-  },
-  get harness() {
-    return harness;
-  },
-  set harness(value: ReturnType<typeof createManagedHarnessHandle>) {
-    harness = value;
-  },
-  get turn() {
-    return turn;
-  },
-  set turn(value: HostedWorkspaceToolTurn) {
-    turn = value;
-  },
-  get commit() {
-    return commit;
-  },
-  set commit(value: ConstructorParameters<typeof HostedWorkspaceToolTurn>[4]) {
-    commit = value;
-  },
-  messageFitsInline,
-  get waiters() {
-    return waiters;
-  },
-  set waiters(value: HostedApprovalWaiters) {
-    waiters = value;
-  },
-  get expectWritesStopped() {
-    return expectWritesStopped;
-  },
-  set expectWritesStopped(value: boolean) {
-    expectWritesStopped = value;
-  },
-};
+let root: string,
+  session: ManagedSession,
+  harness: HostedHarness,
+  turn: HostedWorkspaceToolTurn,
+  commit: HostedCommit,
+  waiters: HostedApprovalWaiters,
+  expectWritesStopped: boolean;
+const messageFitsInline = vi.fn<HostedMessageFitsInline>(() => true);
 const { createTurn, actionIds, requested, checkpoint, hookSession } =
-  useHostedWorkspaceToolTurnFixture(broker, enablement, fixtureAccessors);
-
-it.each(['assistant-commit', 'second-call'] as const)(
-  'settles every tool refusal when cancelled before a new Hook plan (%s)',
-  async (window) => {
-    const controller = new AbortController();
-    const reason = new Error('turn cancelled');
-    const pin = {
-      catalogId: 'pre-cancel',
-      catalogRevision: 1,
-      definitionDigest: 'a'.repeat(64),
-    };
-    const hookControl = vi.fn<HostedWorkspaceBroker['hookControl']>(
-      async (operation) => {
-        if (operation.kind === 'hook-catalog')
-          return {
-            operationId: operation.operationId,
-            state: 'settled',
-            catalog: {
-              ...pin,
-              hooks: [
-                {
-                  hookId: 'before',
-                  eventName: HookEventName.PreToolUse,
-                  sequential: false,
-                  async: false,
-                  failClosed: true,
-                  onceKey: null,
-                  config: { type: 'command' },
-                },
-              ],
-            },
-          };
-        expect(operation.kind).toBe('hook-execute');
-        controller.abort(reason);
-        return {
-          operationId: operation.operationId,
-          state: 'settled',
-          result: { success: true, outcome: 'success', duration: 0 },
-        };
-      },
-    );
-    const hookBroker = {
-      ...broker,
-      runtimeSessionId: 'prompt',
-      runtime: {
-        bindingId: 'binding',
-        generation: '1',
-        workspaceGeneration: '1',
-      },
-      hookControl,
-    } as unknown as HostedWorkspaceBroker;
-    const hooks = new HostedHookSession(
-      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+  useHostedWorkspaceToolTurnFixture(
+    broker,
+    enablement,
+    () => ({
+      root,
       session,
-      pin,
-      hookBroker,
-    );
-    await hooks.ensureReady();
-    if (window === 'assistant-commit') {
-      const originalCommit = commit;
-      commit = async (...args) => {
-        const id = await originalCommit(...args);
-        if (args[0] === 'assistant') controller.abort(reason);
-        return id;
-      };
-    }
-    turn = createTurn(false, { mode: 'yolo' }, hooks);
-    await expect(
-      turn.execute(calls, parts, 'model', controller.signal),
-    ).rejects.toBe(reason);
-    await expect(turn.finish()).resolves.toBeUndefined();
-    const history = await session.sink.project();
-    expect(history.map((record) => record.type)).toEqual([
-      'assistant',
-      'tool_result',
-    ]);
-    expect(history[1].message?.parts).toEqual(
-      calls.map((call) => ({
-        functionResponse: {
-          id: call.callId,
-          name: call.name,
-          response: { error: 'Hook execution cancelled.' },
-        },
-      })),
-    );
-    expect(broker.prepare).not.toHaveBeenCalled();
-    expect(broker.execute).not.toHaveBeenCalled();
-    expect(hooks.hasPendingOperations).toBe(false);
-    const restored = new HostedHookSession(
-      { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-      session,
-      pin,
-      hookBroker,
-    );
-    for (const call of calls) {
-      expect(
-        await restored.fire(
-          HookEventName.PreToolUse,
-          `prompt:${call.callId}`,
-          {
-            tool_name: call.name,
-            tool_input: call.args,
-            tool_use_id: call.callId,
-            permission_mode: 'yolo',
-            prompt_id: 'prompt',
-          },
-          new AbortController().signal,
-          undefined,
-          undefined,
-          HOSTED_TOOL_INPUT_ORDER,
-        ),
-      ).toMatchObject({ continue: false, reason: 'Hook execution cancelled.' });
-    }
-    expect(
-      hookControl.mock.calls.filter(
-        ([operation]) => operation.kind === 'hook-execute',
-      ),
-    ).toHaveLength(window === 'assistant-commit' ? 0 : 1);
-  },
-);
+      harness,
+      turn,
+      commit,
+      waiters,
+      expectWritesStopped,
+    }),
+    (s) =>
+      ({ root, session, harness, turn, commit, waiters, expectWritesStopped } =
+        s),
+    messageFitsInline,
+  );
 
 it('recovers committed tool results through the Hook owner acquisition', async () => {
   const hooks = hookSession(vi.fn());
@@ -958,3 +746,178 @@ it('preserves a bounded Shell failure without an error field in after and batch 
   ).toMatchObject({ tool_calls: [{ status: 'error' }] });
   expect(broker.execute).toHaveBeenCalledOnce();
 });
+
+it.each([false, true])(
+  'loads a > 60 KiB Skill with chunked PostToolUse/PostToolBatch inputs and recovers (matching hook: %s)',
+  async (matchingHook) => {
+    const remote = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:1',
+      sessionKey: session.authority.sessionHeader.sessionKey,
+      writerId: 'test',
+    });
+    const publish = session.resources.publish.bind(session.resources);
+    const publishedKinds: string[] = [];
+    vi.spyOn(session.resources, 'publish').mockImplementation(
+      async (kind, bytes) => {
+        publishedKinds.push(kind);
+        await remote.resourceStore.publish(kind, bytes);
+        return publish(kind, bytes);
+      },
+    );
+    const largeSkillBody = `# Large Skill\n\n${'中文和English混合指令内容。'.repeat(2200)}`;
+    expect(Buffer.byteLength(largeSkillBody, 'utf8')).toBeGreaterThan(
+      64 * 1024,
+    );
+    const skills = new HostedSkillCatalog([
+      {
+        name: 'large-skill',
+        description: 'Large skill exceeding 60 KiB.',
+        body: largeSkillBody,
+      },
+    ]);
+    const pin = {
+      catalogId: 'large-skill-hooks',
+      catalogRevision: 1,
+      definitionDigest: 'b'.repeat(64),
+    };
+    const seenExecuteInputs: Array<{
+      hookId: string;
+      input: Record<string, unknown>;
+    }> = [];
+    const control = vi.fn<HostedWorkspaceBroker['hookControl']>(
+      async (operation) => {
+        if (operation.kind === 'hook-execute') {
+          seenExecuteInputs.push({
+            hookId: operation.hookId,
+            input: operation.input as unknown as Record<string, unknown>,
+          });
+        }
+        return {
+          operationId: operation.operationId,
+          state: 'settled',
+          ...(operation.kind === 'hook-catalog'
+            ? {
+                catalog: {
+                  ...pin,
+                  hooks: matchingHook
+                    ? [
+                        {
+                          hookId: 'post-use',
+                          eventName: HookEventName.PostToolUse,
+                          sequential: false,
+                          async: false,
+                          onceKey: null,
+                          failClosed: true,
+                          config: { type: 'command' as const },
+                        },
+                        {
+                          hookId: 'post-batch',
+                          eventName: HookEventName.PostToolBatch,
+                          sequential: false,
+                          async: false,
+                          onceKey: null,
+                          failClosed: true,
+                          config: { type: 'command' as const },
+                        },
+                      ]
+                    : [],
+                },
+              }
+            : { result: { success: true, outcome: 'success', duration: 0 } }),
+        };
+      },
+    );
+    const hookBroker = {
+      ...broker,
+      runtimeSessionId: 'prompt',
+      runtime: {
+        bindingId: 'binding',
+        generation: '1',
+        workspaceGeneration: '1',
+      },
+      hookControl: control,
+    } as unknown as HostedWorkspaceBroker;
+    const createHooks = () =>
+      new HostedHookSession(
+        { baseUrl: 'http://127.0.0.1:1', token: 'test' },
+        session,
+        pin,
+        hookBroker,
+      );
+    const skillCall = {
+      ...calls[0],
+      name: 'skill',
+      args: { skill: 'large-skill' },
+    };
+    const skillParts = [
+      {
+        functionCall: {
+          id: skillCall.callId,
+          name: skillCall.name,
+          args: skillCall.args,
+        },
+      },
+    ];
+    turn = createTurn(false, { mode: 'yolo' }, createHooks(), skills);
+    const responses = await turn.execute(
+      [skillCall],
+      skillParts,
+      'model',
+      new AbortController().signal,
+    );
+    expect(turn.hookStopReason).toBeUndefined();
+    expect(responses[0].functionResponse?.response?.['output']).toBe(
+      skills.response({ skill: 'large-skill' }),
+    );
+    expect(publishedKinds).toContain('managed-hook-input-chunks');
+    expect(publishedKinds).toContain('managed-hook-input-part');
+    if (matchingHook) {
+      expect(seenExecuteInputs.map((entry) => entry.hookId)).toEqual([
+        'post-use',
+        'post-batch',
+      ]);
+      expect(seenExecuteInputs[0].input['tool_response']).toEqual({
+        output: skills.response({ skill: 'large-skill' }),
+        llmContent: skills.response({ skill: 'large-skill' }),
+        returnDisplay: '',
+      });
+      expect(
+        (
+          seenExecuteInputs[1].input['tool_calls'] as Array<
+            Record<string, unknown>
+          >
+        )[0]['tool_response'],
+      ).toEqual({
+        output: skills.response({ skill: 'large-skill' }),
+      });
+    } else {
+      expect(seenExecuteInputs).toEqual([]);
+    }
+    const controlCallsBeforeRestore = control.mock.calls.length;
+    const key = session.authority.sessionHeader.sessionKey;
+    await turn.close();
+    await session.close();
+    session = await openManagedSession({
+      runtimeBaseDir: root,
+      cwd: root,
+      transcriptPath: path.join(root, 'transcript.jsonl'),
+      sessionId: key.sessionId,
+      sessionKey: key,
+      version: 'test',
+      workerId: 'reopened-worker',
+      activationLeaseDurationMs: 60000,
+    });
+    harness = createManagedHarnessHandle(session);
+    await harness.ensureRunnable();
+    const restored = createTurn(false, { mode: 'yolo' }, createHooks(), skills);
+    turn = restored;
+    const resumed = await restored.resumeHookResults(
+      responses,
+      'model',
+      new AbortController().signal,
+    );
+    expect(resumed).toEqual(responses);
+    expect(restored.hookStopReason).toBeUndefined();
+    expect(control).toHaveBeenCalledTimes(controlCallsBeforeRestore);
+  },
+);

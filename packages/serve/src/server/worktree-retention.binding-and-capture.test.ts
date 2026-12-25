@@ -39,8 +39,10 @@ import {
 } from '../support/test-utils/worktree-session-retention-fixtures.js';
 import {
   git,
+  persistentTask,
   snapshotFiles,
   useWorktreeRetentionFixture,
+  writeScheduledTaskFile,
 } from './__tests__/worktree-retention-fixture.js';
 
 const failedJsonWrite = vi.hoisted(() => ({
@@ -50,34 +52,10 @@ const failedJsonWrite = vi.hoisted(() => ({
 }));
 vi.mock(
   '@qwen-code/qwen-code-core/utils/atomicFileWrite.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/utils/atomicFileWrite.js')
-      >();
-    return {
-      ...actual,
-      atomicWriteJSON: vi.fn(
-        async (
-          filePath: string,
-          data: unknown,
-          options?: Parameters<typeof actual.atomicWriteJSON>[2],
-        ) => {
-          if (filePath === failedJsonWrite.filePath) {
-            if (failedJsonWrite.failAfterWrite) {
-              failedJsonWrite.filePath = undefined;
-              failedJsonWrite.failAfterWrite = false;
-              failedJsonWrite.threwAfterWrite = true;
-              await actual.atomicWriteJSON(filePath, data, options);
-              throw new Error('injected post-write persistence failure');
-            }
-            throw new Error('injected binding persistence failure');
-          }
-          return actual.atomicWriteJSON(filePath, data, options);
-        },
-      ),
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/worktree-retention-mocks.js')
+    ).mockAtomicFileWrite(importOriginal, failedJsonWrite),
 );
 const captureGate = vi.hoisted(() => ({
   barrier: undefined as
@@ -96,71 +74,10 @@ const captureInit = vi.hoisted(() => ({
 }));
 vi.mock(
   '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
-  async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
-      >();
-    const capture = actual.captureWorktreeSnapshot;
-    return {
-      ...actual,
-      captureWorktreeSnapshot: vi.fn(
-        async (
-          options: Parameters<typeof actual.captureWorktreeSnapshot>[0],
-        ) => {
-          if (captureGate.fails) {
-            throw new Error('injected capture failure');
-          }
-          const result = await capture(options);
-          if (captureGate.barrier) {
-            captureGate.barrier.captured();
-            await captureGate.barrier.release;
-          }
-          return result;
-        },
-      ),
-      verifyRestoredWorktreeSnapshot: vi.fn(
-        async (
-          options: Parameters<typeof actual.verifyRestoredWorktreeSnapshot>[0],
-        ) => {
-          const matches = await actual.verifyRestoredWorktreeSnapshot(options);
-          if (matches && captureInit.initializeAfterBinding) {
-            expect(captureInit.sidecarPath).toBeDefined();
-            const record = await readWorktreeSessionStrict(
-              captureInit.sidecarPath!,
-            );
-            if (
-              record.state !== 'valid' ||
-              record.session.worktreeRemoved === undefined
-            ) {
-              return matches;
-            }
-          }
-          if (
-            matches &&
-            captureInit.worktreePath !== undefined &&
-            !captureInit.initialized &&
-            path.resolve(options.worktreePath) ===
-              path.resolve(captureInit.worktreePath)
-          ) {
-            expect(captureInit.home).toBeDefined();
-            expect(captureInit.sourceRepo).toBeDefined();
-            expect(captureInit.objectStore).toBeDefined();
-            git(
-              options.worktreePath,
-              captureInit.home!,
-              'clone',
-              '--bare',
-              captureInit.sourceRepo!,
-              captureInit.objectStore!,
-            );
-            captureInit.initialized = true;
-          }
-          return matches;
-        },
-      ),
-    };
-  },
+  async (importOriginal) =>
+    (
+      await import('./__tests__/worktree-retention-mocks.js')
+    ).mockWorktreeSnapshotService(importOriginal, { captureGate, captureInit }),
 );
 let root: string;
 let coordinator: SessionArchiveCoordinator;
@@ -973,6 +890,69 @@ describe('worktree retention — recovery bindings and capture races', () => {
       expect(binding.session.worktreeRemoved).toBeUndefined();
     }
     expect((await sweep(target, registry)).removed).toEqual([session.id]);
+    await expectRetainedSnapshot(target, session);
+  });
+
+  it.each([
+    ['enabled', true, true, false],
+    ['disabled', false, true, true],
+    ['unbound', true, false, true],
+  ] as const)(
+    'handles scheduled-task binding %s without globally disabling retention',
+    async (_name, enabled, bound, shouldRemove) => {
+      const target = makeRetentionRepo(root, 'primary');
+      configureRetention(target, 1);
+      const session = await makeRetainedSession(target, {
+        slug: 'scheduled-binding',
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(target, {
+        slug: 'scheduled-newer-control',
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+      await writeScheduledTaskFile(target, [
+        persistentTask(bound ? session.id : undefined, enabled),
+      ]);
+
+      const result = await sweep(target);
+
+      expect(result.removed).toEqual(shouldRemove ? [session.id] : []);
+      expect(fs.existsSync(session.worktreePath)).toBe(!shouldRemove);
+      if (shouldRemove) {
+        await expectRetainedSnapshot(target, session);
+      } else {
+        expect(
+          snapshotFiles(path.dirname(session.sidecarPath), session.id),
+        ).toEqual([]);
+      }
+    },
+  );
+
+  it('pauses for an unreadable task store and treats confirmed deletion as empty', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const session = await makeRetainedSession(target, {
+      slug: 'unreadable-task-store',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'newer-readable-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const taskFile = await writeScheduledTaskFile(target, '{bad-json');
+
+    const paused = await sweep(target);
+    expect(paused.removed).toEqual([]);
+    expect(paused.issues.join('\n')).toContain('Malformed JSON');
+    expect(fs.existsSync(session.worktreePath)).toBe(true);
+    expect(
+      snapshotFiles(path.dirname(session.sidecarPath), session.id),
+    ).toEqual([]);
+
+    fs.unlinkSync(taskFile);
+    expect((await sweep(target)).removed).toEqual([session.id]);
     await expectRetainedSnapshot(target, session);
   });
 });
