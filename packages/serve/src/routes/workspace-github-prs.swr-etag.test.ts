@@ -468,7 +468,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       (fresh) => expect(fresh.body.headSha).toBe('2'.repeat(40)),
     );
   });
-  it('does not cache a files background refresh after its generation closes before commit', async () => {
+  it('does not commit background files refresh after generation close or trust revocation', async () => {
     let clock = 10_000;
     let resolveBg!: (r: FetchGitHubPullRequestFilesResult) => void;
     let guardOpen = true;
@@ -484,33 +484,27 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         guardOpen = false;
       },
     };
-    fetchFilesMock
-      .mockResolvedValueOnce(makeFilesResult('1'))
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveBg = resolve;
-          }),
-      )
-      .mockResolvedValueOnce(makeFilesResult('2'));
+    const firstFetch = () =>
+      fetchFilesMock
+        .mockResolvedValueOnce(makeFilesResult('1'))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveBg = resolve;
+            }),
+        );
+    firstFetch().mockResolvedValueOnce(makeFilesResult('2'));
     const { app } = mount(
       createWorkspaceRegistry([
         makeRuntime('primary', '/work/files-commit-guard', {
           generationGuard: guard,
         }),
       ]),
-      {
-        fetchViewedFiles: unavailableViewedFiles,
-        now: () => clock,
-      },
+      { fetchViewedFiles: unavailableViewedFiles, now: () => clock },
     );
-    const first = await getFiles(app);
-    expect(first.status).toBe(200);
-    expect(first.body.headSha).toBe('1'.repeat(40));
+    expect((await getFiles(app)).body.headSha).toBe('1'.repeat(40));
     clock = 45_000;
-    const stale = await getFiles(app);
-    expect(stale.status).toBe(200);
-    expect(stale.body.headSha).toBe('1'.repeat(40));
+    expect((await getFiles(app)).body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(2);
     guardOpen = false;
     clock = 46_000;
@@ -522,32 +516,21 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(afterClosedGeneration.status).toBe(200);
     expect(afterClosedGeneration.body.headSha).toBe('1'.repeat(40));
     expect(fetchFilesMock).toHaveBeenCalledTimes(3);
-  });
-  it('does not start a background viewed lookup after runtime trust is revoked', async () => {
-    let clock = 10_000;
-    let resolveBg!: (r: FetchGitHubPullRequestFilesResult) => void;
+    fetchFilesMock.mockReset();
+    firstFetch();
+    clock = 10_000;
     const fetchViewedFiles = vi.fn().mockResolvedValue(viewedSnapshot());
-    fetchFilesMock
-      .mockResolvedValueOnce(makeFilesResult('1'))
-      .mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            resolveBg = resolve;
-          }),
-      );
     const registry = createWorkspaceRegistry([
       makeRuntime('primary', '/work/trust-revoked-bg'),
     ]);
-    const { app } = mount(registry, {
+    const { app: trustApp } = mount(registry, {
       fetchViewedFiles,
       now: () => clock,
     });
-    const first = await getFiles(app);
-    expect(first.status).toBe(200);
+    expect((await getFiles(trustApp)).status).toBe(200);
     expect(fetchViewedFiles).toHaveBeenCalledTimes(1);
     clock = 45_000;
-    const stale = await getFiles(app);
-    expect(stale.status).toBe(200);
+    expect((await getFiles(trustApp)).status).toBe(200);
     await vi.waitFor(() => expect(fetchFilesMock).toHaveBeenCalledTimes(2));
     const entry = registry.getEntryByWorkspaceId('primary')!;
     expect(registry.beginReplacement(entry, 'rev-2')).toBe(true);
@@ -556,8 +539,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       makeRuntime('primary', '/work/trust-revoked-bg', { trusted: false }),
       'rev-2',
     );
-    const blocked = await getFiles(app);
-    expect(blocked.status).toBe(403);
+    expect((await getFiles(trustApp)).status).toBe(403);
     resolveBg(makeFilesResult('2'));
     await new Promise((r) => setTimeout(r, 15));
     expect(fetchViewedFiles).toHaveBeenCalledTimes(1);

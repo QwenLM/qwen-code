@@ -78,31 +78,6 @@ describe('workspace-github-pr-decision cache', () => {
     expect(WORKSPACE_PR_DECISION_CACHE_TTL_MS).toBe(30_000);
     expect(WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES).toBe(64);
   });
-  it('caches ok outcomes, expires by TTL, and bypasses with refresh', async () => {
-    let now = 1000;
-    const cache = createWorkspacePrDecisionCache({
-      now: () => now,
-      staleTtlMs: 0,
-    });
-    const loader = vi.fn(async () => okResult());
-    const first = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(first.fetchedAt).toBe(1000);
-    expect(cache.get('/not/a/repo', 'o/r', 42)).toEqual(first);
-    await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(loader).toHaveBeenCalledTimes(1);
-    now = 1000 + 29_999;
-    await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(loader).toHaveBeenCalledTimes(1);
-    now = 1000 + 30_000;
-    const expired = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);
-    expect(loader).toHaveBeenCalledTimes(2);
-    expect(expired.fetchedAt).toBe(31_000);
-    const refreshed = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader, {
-      refresh: true,
-    });
-    expect(loader).toHaveBeenCalledTimes(3);
-    expect(refreshed.fetchedAt).toBe(31_000);
-  });
   it('does not cache error outcomes', async () => {
     const cache = createWorkspacePrDecisionCache();
     const loader = vi

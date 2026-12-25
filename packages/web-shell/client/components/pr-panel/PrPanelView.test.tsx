@@ -54,6 +54,23 @@ const filesPayload = (
     viewedStateStatus: 'available',
     files: [{ path, additions: 1, deletions: 0, viewedState }],
   });
+const commentResult = (
+  id: string,
+  body: string,
+  overrides: Partial<Record<'author' | 'createdAt' | 'url', string>> = {},
+): PrCreateCommentResult => ({
+  v: 1,
+  workspaceCwd: '/repo',
+  prNumber: 108,
+  comment: {
+    id,
+    author: overrides.author ?? 'maintainer-a',
+    createdAt:
+      overrides.createdAt ?? new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
+    body,
+    url: overrides.url ?? `${SAMPLE_PR_URL}#issuecomment-999`,
+  },
+});
 const mockClient = {
   workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
   workspaceJsonRequest,
@@ -256,18 +273,9 @@ describe('PrPanelView', () => {
           commentsBeforeCursor: undefined,
         }),
       );
-    const createComment = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      prNumber: 108,
-      comment: {
-        id: 'IC_POSTED',
-        author: 'maintainer-a',
-        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
-        body: 'Ship it!',
-        url: `${SAMPLE_PR_URL}#issuecomment-999`,
-      },
-    } satisfies PrCreateCommentResult);
+    const createComment = vi
+      .fn()
+      .mockResolvedValue(commentResult('IC_POSTED', 'Ship it!'));
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(byId('pr-discussion-body')?.textContent).toContain('Full S2');
@@ -332,18 +340,11 @@ describe('PrPanelView', () => {
         resolveDecision = resolve;
       }),
     );
-    const createComment = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      prNumber: 108,
-      comment: {
-        id: 'IC_AFTER_DECISION',
-        author: 'wenshao',
-        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
-        body: 'comment before decision',
-        url: `${SAMPLE_PR_URL}#issuecomment-555`,
-      },
-    });
+    const createComment = vi
+      .fn()
+      .mockResolvedValue(
+        commentResult('IC_AFTER_DECISION', 'comment before decision'),
+      );
     mount({
       discussionSupported: true,
       fetchDiscussion: vi
@@ -594,18 +595,12 @@ describe('PrPanelView', () => {
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('comment across layout');
     await act(async () => {
-      resolveComment({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        comment: {
-          id: 'IC_CROSS',
+      resolveComment(
+        commentResult('IC_CROSS', 'comment across layout', {
           author: 'wenshao',
           createdAt: '2026-12-24T00:02:00Z',
-          body: 'comment across layout',
-          url: `${SAMPLE_PR_URL}#issuecomment-999`,
-        },
-      });
+        }),
+      );
       await Promise.resolve();
     });
     await flush();
@@ -1015,18 +1010,7 @@ describe('PrPanelView', () => {
     await act(async () => byId('pr-discussion-composer-submit')!.click());
     await act(async () => {
       byId('pr-panel-refresh')!.click();
-      resolveComment({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        comment: {
-          id: 'IC_POSTED',
-          author: 'maintainer-a',
-          createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
-          body: 'Ship it!',
-          url: `${SAMPLE_PR_URL}#issuecomment-999`,
-        },
-      });
+      resolveComment(commentResult('IC_POSTED', 'Ship it!'));
       await Promise.resolve();
     });
     await flush();
@@ -1267,18 +1251,11 @@ describe('PrPanelView', () => {
       .fn()
       .mockResolvedValueOnce(makeSampleDiscussionResponse())
       .mockReturnValueOnce(refreshPromise);
-    const createComment = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      prNumber: 108,
-      comment: {
-        id: 'IC_POSTED_LATE',
-        author: 'maintainer-a',
-        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
-        body: 'Late comment.',
+    const createComment = vi.fn().mockResolvedValue(
+      commentResult('IC_POSTED_LATE', 'Late comment.', {
         url: `${SAMPLE_PR_URL}#issuecomment-777`,
-      },
-    });
+      }),
+    );
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(fetchDiscussion).toHaveBeenCalledTimes(1);
@@ -1324,18 +1301,11 @@ describe('PrPanelView', () => {
           commentsBeforeCursor: undefined,
         }),
       );
-    const createComment = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      prNumber: 108,
-      comment: {
-        id: 'IC_DELETED_ON_GH',
-        author: 'maintainer-a',
-        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
-        body: 'Temporary comment deleted on GitHub.',
-        url: `${SAMPLE_PR_URL}#issuecomment-888`,
-      },
-    });
+    const result = commentResult(
+      'IC_DELETED_ON_GH',
+      'Temporary comment deleted on GitHub.',
+    );
+    const createComment = vi.fn().mockResolvedValue(result);
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     setDraft('Temporary comment deleted on GitHub.');
@@ -1660,18 +1630,9 @@ describe('PrPanelView', () => {
     await flush();
     expect(container.textContent).toContain('Other PR title');
     await act(async () => {
-      resolveComment({
-        v: 1,
-        workspaceCwd: '/repo',
-        prNumber: 108,
-        comment: {
-          id: 'IC_LATE_A',
-          author: 'dev',
-          createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
-          body: 'Late A comment',
-          url: `${SAMPLE_PR_URL}#issuecomment-999`,
-        },
-      });
+      resolveComment(
+        commentResult('IC_LATE_A', 'Late A comment', { author: 'dev' }),
+      );
       await Promise.resolve();
     });
     await flush();

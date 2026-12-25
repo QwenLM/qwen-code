@@ -8,14 +8,16 @@ import type { FetchGitHubPullRequestViewedFilesResult } from '@qwen-code/qwen-co
 export const VIEWED_TEST_HEAD_SHA = 'a'.repeat(40);
 export function singleFileFilesResult(
   prUrl: string,
+  additions = 2,
+  deletions = 0,
 ): FetchGitHubPullRequestFilesResult {
   return {
     kind: 'ok',
     files: {
-      files: [{ path: 'src/a.ts', additions: 2, deletions: 0 }],
+      files: [{ path: 'src/a.ts', additions, deletions }],
       hiddenCount: 0,
-      additions: 2,
-      deletions: 0,
+      additions,
+      deletions,
       headSha: VIEWED_TEST_HEAD_SHA,
       prUrl,
     },

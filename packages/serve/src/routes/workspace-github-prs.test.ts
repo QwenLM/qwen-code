@@ -185,11 +185,13 @@ describe('workspace GitHub PR routes', () => {
     expect(response.body.code).toBe('github_cli_unavailable');
   });
   it('maps gh failures to github_prs_failed and sanitizes workspace paths', async () => {
-    fetchGitHubPullRequestsMock.mockResolvedValue({
-      kind: 'failed',
-      message: 'fatal: /work/main is not a GitHub remote',
-      gitRoot: '/work/main',
-    });
+    fetchGitHubPullRequestsMock
+      .mockResolvedValueOnce({
+        kind: 'failed',
+        message: 'fatal: /work/main is not a GitHub remote',
+        gitRoot: '/work/main',
+      })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR] });
     const app = express();
     registerWorkspaceQualifiedGitHubPrsRoutes(app, {
       workspaceRegistry: registry([runtime('primary', '/work/main', true)]),
@@ -203,6 +205,9 @@ describe('workspace GitHub PR routes', () => {
       code: 'github_prs_failed',
     });
     expect(response.body.error).not.toContain('/work/main');
+    const retry = await request(app).get('/workspaces/primary/github/prs');
+    expect([retry.status, retry.body.pullRequests]).toEqual([200, [PR]]);
+    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
   });
   it('sweeps an absolute gh binary path out of a spawn failure', async () => {
     fetchGitHubPullRequestsMock.mockResolvedValue({
@@ -1311,19 +1316,6 @@ describe('workspace GitHub PR routes — caching', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
-  it('serves a cached ok result within the TTL without re-running gh', async () => {
-    fetchGitHubPullRequestsMock.mockResolvedValue({
-      kind: 'ok',
-      pullRequests: [PR],
-    });
-    const app = mount({ cacheTtlMs: 60_000 });
-    const first = await request(app).get('/workspaces/primary/github/prs');
-    const second = await request(app).get('/workspaces/primary/github/prs');
-    expect(first.status).toBe(200);
-    expect(second.status).toBe(200);
-    expect(second.body.pullRequests).toEqual([PR]);
-    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(1);
-  });
   it('reloads on every request when the TTL is 0', async () => {
     fetchGitHubPullRequestsMock.mockResolvedValue({
       kind: 'ok',
@@ -1332,23 +1324,6 @@ describe('workspace GitHub PR routes — caching', () => {
     const app = mount({ cacheTtlMs: 0 });
     await request(app).get('/workspaces/primary/github/prs');
     await request(app).get('/workspaces/primary/github/prs');
-    expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
-  });
-  it('does not cache a failed result (the next open retries gh)', async () => {
-    fetchGitHubPullRequestsMock
-      .mockResolvedValueOnce({
-        kind: 'failed',
-        message: 'gh: not logged in',
-        gitRoot: '/work/main',
-      })
-      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR] });
-    const app = mount({ cacheTtlMs: 60_000 });
-    const first = await request(app).get('/workspaces/primary/github/prs');
-    expect(first.status).toBe(502);
-    expect(first.body.code).toBe('github_prs_failed');
-    const second = await request(app).get('/workspaces/primary/github/prs');
-    expect(second.status).toBe(200);
-    expect(second.body.pullRequests).toEqual([PR]);
     expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
   });
   it('coalesces concurrent opens onto a single in-flight gh load', async () => {

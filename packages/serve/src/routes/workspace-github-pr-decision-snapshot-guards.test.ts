@@ -146,6 +146,32 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     resolveReports({ reports: [] });
     expect((await reportPromise).status).toBe(503);
     expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+    let resolveDiscussion!: (
+      value: FetchGitHubPullRequestDiscussionResult,
+    ) => void;
+    const fetchWorkspaceDiscussion = vi.fn(
+      (): Promise<FetchGitHubPullRequestDiscussionResult> =>
+        new Promise((resolve) => {
+          resolveDiscussion = resolve;
+        }),
+    );
+    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      mutate: passthroughMutate,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDiscussion,
+    });
+    replaceRuntime(registry, true, 'rev-5');
+    const pendingDiscussion = request(app)
+      .get('/workspaces/primary/github/prs/42/discussion')
+      .then((response) => response);
+    await vi.waitFor(() =>
+      expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1),
+    );
+    replaceRuntime(registry, false, 'rev-6');
+    resolveDiscussion(sampleDiscussion());
+    expect((await pendingDiscussion).status).toBe(503);
   });
   it('does not start background automation report queries after runtime trust is revoked', async () => {
     let now = 1_000;
@@ -280,7 +306,7 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     expect(next.body.decision.title).toBe('V2');
     expect(next.body.automationReports).toEqual([{ tag: 'reports-v2' }]);
   });
-  it('fetches workspace reports for each accepted decision load at the same SHA', async () => {
+  it('fetches workspace reports per accepted load and uses fresh scope after re-add', async () => {
     const repoRoot = path.join(tmpDir, 'repo');
     const subA = path.join(repoRoot, 'a');
     const subB = path.join(repoRoot, 'b');
@@ -288,90 +314,48 @@ describe('workspace GitHub PR decision snapshot and runtime guards', () => {
     fs.mkdirSync(subA, { recursive: true });
     fs.mkdirSync(subB, { recursive: true });
     const state = { now: 5_000, rule: 'v1' };
-    const registry = createWorkspaceRegistry([
-      makeRuntime(subA, { workspaceId: 'primary' }),
-      makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
-    ]);
-    const { app, fetchAutomationReports } = mountReportApp(registry, state);
-    const primary1 = await getDecision(app);
-    expect(primary1.body.automationReports).toEqual([{ tag: 'v1-primary' }]);
-    const secondary1 = await getDecision(app, 'secondary');
-    expect(secondary1.body.automationReports).toEqual([
-      { tag: 'v1-secondary' },
-    ]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
-    state.now += 24 * 60 * 60 * 1000;
-    state.rule = 'v2';
-    const primary2 = await getDecision(app);
-    expect(primary2.body.automationReports).toEqual([{ tag: 'v2-primary' }]);
-    const secondary2 = await getDecision(app, 'secondary');
-    expect(secondary2.body.decision.headSha).toBe('a'.repeat(40));
-    expect(secondary2.body.automationReports).toEqual([
-      { tag: 'v2-secondary' },
-    ]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(4);
-  });
-  it('uses a fresh report scope after a workspace is removed and re-added', async () => {
-    const repoRoot = path.join(tmpDir, 'repo');
-    const subB = path.join(repoRoot, 'b');
-    fs.mkdirSync(path.join(repoRoot, '.git'), { recursive: true });
-    fs.mkdirSync(subB, { recursive: true });
-    const state = { now: 5_000, rule: 'v1' };
     const secondary1 = makeRuntime(subB, {
       workspaceId: 'secondary',
       primary: false,
     });
     const registry = createWorkspaceRegistry([
-      makeRuntime(repoRoot, { workspaceId: 'primary' }),
+      makeRuntime(subA, { workspaceId: 'primary' }),
       secondary1,
     ]);
     const { app, fetchAutomationReports } = mountReportApp(registry, state);
-    const primary = await getDecision(app);
-    expect(primary.body.automationReports).toEqual([{ tag: 'v1-primary' }]);
-    const before = await getDecision(app, 'secondary');
-    expect(before.body.automationReports).toEqual([{ tag: 'v1-secondary' }]);
+    expect((await getDecision(app)).body.automationReports).toEqual([
+      { tag: 'v1-primary' },
+    ]);
+    expect(
+      (await getDecision(app, 'secondary')).body.automationReports,
+    ).toEqual([{ tag: 'v1-secondary' }]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(2);
+    state.now += 24 * 60 * 60 * 1000;
+    state.rule = 'v2';
+    expect((await getDecision(app)).body.automationReports).toEqual([
+      { tag: 'v2-primary' },
+    ]);
+    const secondary2 = await getDecision(app, 'secondary');
+    expect([
+      secondary2.body.decision.headSha,
+      secondary2.body.automationReports,
+    ]).toEqual(['a'.repeat(40), [{ tag: 'v2-secondary' }]]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(4);
     expect(registry.beginDrain(secondary1)).toBe(true);
     registry.commitDrain(secondary1);
     registry.completeDrain(secondary1);
-    state.rule = 'v2';
+    state.rule = 'v3';
     expect(
       registry.add(
         makeRuntime(subB, { workspaceId: 'secondary', primary: false }),
       ),
     ).toBeUndefined();
     const after = await getDecision(app, 'secondary');
-    expect(after.status).toBe(200);
-    expect(after.body.decision.headSha).toBe('a'.repeat(40));
-    expect(after.body.automationReports).toEqual([{ tag: 'v2-secondary' }]);
-    expect(fetchAutomationReports).toHaveBeenCalledTimes(3);
-  });
-  it('does not return discussion snapshots after runtime trust is revoked during fetch', async () => {
-    let resolveDiscussion!: (
-      value: FetchGitHubPullRequestDiscussionResult,
-    ) => void;
-    const fetchWorkspaceDiscussion = vi.fn(
-      () =>
-        new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
-          resolveDiscussion = resolve;
-        }),
-    );
-    const registry = createWorkspaceRegistry([makeRuntime(tmpDir)]);
-    const app = newApp();
-    registerWorkspaceGitHubPrDiscussionRoutes(app, {
-      workspaceRegistry: registry,
-      sendBridgeError,
-      mutate: passthroughMutate,
-      isAllowedHost: async () => true,
-      fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
-    });
-    const pending = request(app)
-      .get('/workspaces/primary/github/prs/42/discussion')
-      .then((response) => response);
-    await vi.waitFor(() =>
-      expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1),
-    );
-    replaceRuntime(registry, false, 'rev-2');
-    resolveDiscussion(sampleDiscussion());
-    expect((await pending).status).toBe(503);
+    expect([
+      after.status,
+      after.body.decision.headSha,
+      after.body.automationReports,
+    ]).toEqual([200, 'a'.repeat(40), [{ tag: 'v3-secondary' }]]);
+    expect(fetchAutomationReports).toHaveBeenCalledTimes(5);
   });
 });

@@ -64,7 +64,6 @@ export function createRuntimeWithDirs(
 export function sampleDiscussion(
   input: string | Partial<GitHubPullRequestDiscussion> = {},
 ): Extract<FetchGitHubPullRequestDiscussionResult, { kind: 'ok' }> {
-  const commentBody = typeof input === 'string' ? input : 'First comment';
   return {
     kind: 'ok',
     discussion: {
@@ -74,19 +73,14 @@ export function sampleDiscussion(
       author: 'octocat',
       body: 'Body',
       commentsHasMore: false,
-      commentsTotalCount: 1,
       reviewThreads: [],
       comments: [
         {
           id: 'IC_1',
           kind: 'issue_comment',
           author: 'octocat',
-          authorAssociation: 'MEMBER',
-          body: commentBody,
-          bodyTruncated: false,
+          body: typeof input === 'string' ? input : 'First comment',
           createdAt: '2026-12-20T00:00:00Z',
-          updatedAt: '2026-12-20T00:00:00Z',
-          url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
         },
       ],
       ...(typeof input === 'string' ? {} : input),
@@ -99,8 +93,6 @@ export function sampleDecision(
 ): GitHubPullRequestDecision {
   return {
     viewerPermission: 'write',
-    viewerLogin: 'wenshao',
-    viewerCanMergeAsAdmin: false,
     number: 42,
     url: 'https://github.com/QwenLM/qwen-code/pull/42',
     title: 'Add PR decision console',
@@ -108,17 +100,7 @@ export function sampleDecision(
     isDraft: false,
     author: 'octocat',
     headSha: 'a'.repeat(40),
-    headRefName: 'feat/pr-decision',
-    baseRefName: 'main',
-    isCrossRepository: false,
-    additions: 10,
-    deletions: 2,
-    changedFiles: 3,
-    createdAt: '2026-12-16T00:00:00Z',
-    updatedAt: '2026-12-17T00:00:00Z',
-    labels: [{ name: 'enhancement', color: '0e8a16' }],
-    mergeable: 'mergeable',
-    mergeStateStatus: 'clean',
+    labels: [],
     allowedMergeMethods: ['squash', 'merge'],
     autoMergeAllowed: true,
     autoMergeRequest: null,

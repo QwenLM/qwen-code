@@ -398,10 +398,13 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
     expect(readSpy).toHaveBeenCalledTimes(2);
   });
-  it('prevents a slow earlier scan from overwriting newer ownership after runtime status appears', async () => {
-    const { transcriptPath } = await seedSession(SESSION_A, [101]);
-    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
-    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+  const runSlowScan = async (options: {
+    transcriptPath: string;
+    duringGate: (transcriptPath: string) => Promise<void>;
+    expectNew: (out: SessionPrBindingSummary[]) => void;
+    expectOld?: (out: SessionPrBindingSummary[]) => void;
+    skipSlowScanAssertion?: boolean;
+  }) => {
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
@@ -409,48 +412,46 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const outA: SessionPrBindingSummary[] = [];
     const scanA = scanWorkspaceBindings(runtime, outA);
     await atGate;
-    await writeRuntimeStatus(runtimeStatusPath);
+    await options.duringGate(options.transcriptPath);
     fakeNow += 10_000;
     const outB: SessionPrBindingSummary[] = [];
     expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
-    expect(outB[0]?.prs.map((p) => p.number)).toEqual([101]);
+    options.expectNew(outB);
     release();
-    expect(await scanA).toBe(false);
-    expect(outA).toHaveLength(0);
+    const slow = await scanA;
+    if (!options.skipSlowScanAssertion) expect(slow).toBe(false);
+    options.expectOld?.(outA);
     for (const view of ['delivery', 'links'] as const) {
       const outC: SessionPrBindingSummary[] = [];
       expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
         false,
       );
-      expect(outC[0]?.prs.map((p) => p.number)).toEqual([101]);
+      options.expectNew(outC);
     }
+  };
+  it('prevents a slow earlier scan from overwriting newer ownership after runtime status appears', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    await runSlowScan({
+      transcriptPath,
+      duringGate: () => writeRuntimeStatus(runtimeStatusPath),
+      expectNew: (out) =>
+        expect(out[0]?.prs.map((p) => p.number)).toEqual([101]),
+      expectOld: (out) => expect(out).toHaveLength(0),
+    });
   });
   it('prevents a slow earlier scan from overwriting newer rejection after runtime status is removed', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
     await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
     const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
     await writeRuntimeStatus(runtimeStatusPath);
-    const runtime = makeRuntime(workspaceCwd);
-    let fakeNow = Date.now() + 10_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-    const { atGate, release } = gateOwnershipCheck();
-    const outA: SessionPrBindingSummary[] = [];
-    const scanA = scanWorkspaceBindings(runtime, outA);
-    await atGate;
-    await fsp.unlink(runtimeStatusPath);
-    fakeNow += 10_000;
-    const outB: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
-    expect(outB).toHaveLength(0);
-    release();
-    await scanA;
-    for (const view of ['delivery', 'links'] as const) {
-      const outC: SessionPrBindingSummary[] = [];
-      expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
-        false,
-      );
-      expect(outC).toHaveLength(0);
-    }
+    await runSlowScan({
+      transcriptPath,
+      duringGate: () => fsp.unlink(runtimeStatusPath),
+      expectNew: (out) => expect(out).toHaveLength(0),
+      skipSlowScanAssertion: true,
+    });
   });
   it('does not cache a negative ownership verdict when runtime status read fails transiently', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
@@ -480,36 +481,19 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   });
   it('prevents a slow earlier scan from overwriting ownership after transcript moves into workspace', async () => {
     const { transcriptPath } = await seedSession(SESSION_A, [101]);
-    const record = JSON.parse(
-      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
-    );
-    record.cwd = path.join(tmpRoot, 'other-repo');
-    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
-    const runtime = makeRuntime(workspaceCwd);
-    let fakeNow = Date.now() + 10_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-    const { atGate, release } = gateOwnershipCheck();
-    const outA: SessionPrBindingSummary[] = [];
-    const scanA = scanWorkspaceBindings(runtime, outA);
-    await atGate;
-    await fsp.writeFile(
+    await setTranscriptCwd(transcriptPath, path.join(tmpRoot, 'other-repo'));
+    await runSlowScan({
       transcriptPath,
-      `${JSON.stringify({ ...record, cwd: workspaceCwd })}\n`,
-      'utf8',
-    );
-    fakeNow += 10_000;
-    const outB: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
-    expect(outB[0]?.prs.map((p) => p.number)).toEqual([101]);
-    release();
-    expect(await scanA).toBe(false);
-    expect(outA).toHaveLength(0);
-    for (const view of ['delivery', 'links'] as const) {
-      const outC: SessionPrBindingSummary[] = [];
-      expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
-        false,
-      );
-      expect(outC[0]?.prs.map((p) => p.number)).toEqual([101]);
-    }
+      duringGate: async (file) => {
+        const record = JSON.parse(
+          (await fsp.readFile(file, 'utf8')).trim(),
+        ) as Record<string, unknown>;
+        record['cwd'] = workspaceCwd;
+        await fsp.writeFile(file, `${JSON.stringify(record)}\n`, 'utf8');
+      },
+      expectNew: (out) =>
+        expect(out[0]?.prs.map((p) => p.number)).toEqual([101]),
+      expectOld: (out) => expect(out).toHaveLength(0),
+    });
   });
 });

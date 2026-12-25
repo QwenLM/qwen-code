@@ -786,7 +786,7 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(response.body.decision).toBeUndefined();
     expect(fetchCachedDecision).toHaveBeenCalledTimes(1);
   });
-  it('re-validates a hidden-config decision target through gh across report waits', async () => {
+  it('re-validates hidden-config decision and discussion targets through gh', async () => {
     const hidden = '[include]\n\tpath = extra.inc\n';
     writeOrigin('a', hidden);
     const releases: Array<(value: unknown) => void> = [];
@@ -805,12 +805,33 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
         url: `https://github.com/org/a/pull/${prNumber}`,
       }),
     }));
+    let release!: () => void;
+    const fetchDiscussion = vi.fn(
+      () =>
+        new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
+          release = () => {
+            const base = sampleDiscussion();
+            resolve({
+              ...base,
+              discussion: {
+                ...base.discussion,
+                url: 'https://github.com/org/a/pull/42',
+              },
+            });
+          };
+        }),
+    );
     const { resolvePullRequestUrl, setError: setResolveError } =
       resolverFromConfig();
     const app = newApp();
     mountDecision(app, {
       fetchWorkspaceDecision: fetchDecision as never,
       fetchAutomationReports: fetchAutomationReports as never,
+      resolvePullRequestUrl: resolvePullRequestUrl as never,
+      now: () => 10_000,
+    });
+    mountDiscussion(app, {
+      fetchWorkspaceDiscussion: fetchDiscussion as never,
       resolvePullRequestUrl: resolvePullRequestUrl as never,
       now: () => 10_000,
     });
@@ -846,57 +867,29 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     expect(rateLimited.body.code).toBe('github_rate_limited');
     expect(rateLimited.body.decision).toBeUndefined();
     expect(resolvePullRequestUrl).toHaveBeenCalledTimes(4);
-  });
-  it('revalidates a hidden-config discussion target through gh', async () => {
-    const hidden = '[include]\n\tpath = extra.inc\n';
-    let release!: () => void;
-    const fetchDiscussion = vi.fn(
-      () =>
-        new Promise<FetchGitHubPullRequestDiscussionResult>((resolve) => {
-          release = () => {
-            const base = sampleDiscussion();
-            resolve({
-              ...base,
-              discussion: {
-                ...base.discussion,
-                url: 'https://github.com/org/a/pull/42',
-              },
-            });
-          };
-        }),
-    );
-    const { resolvePullRequestUrl, setError: setResolveError } =
-      resolverFromConfig();
-    const app = newApp();
-    mountDiscussion(app, {
-      fetchWorkspaceDiscussion: fetchDiscussion as never,
-      resolvePullRequestUrl: resolvePullRequestUrl as never,
-      now: () => 10_000,
-    });
+    setResolveError(false);
     const run = async (onHeld: () => void) => {
+      const before = fetchDiscussion.mock.calls.length;
       const pending = getDiscussion(app).then((response) => response);
       await vi.waitFor(() =>
-        expect(fetchDiscussion).toHaveBeenCalledTimes(
-          resolvePullRequestUrl.mock.calls.length + 1,
-        ),
+        expect(fetchDiscussion).toHaveBeenCalledTimes(before + 1),
       );
       onHeld();
       release();
       return pending;
     };
-    writeOrigin('a', hidden);
-    const unchanged = await run(() => {});
-    expect(unchanged.status).toBe(200);
-    expect(JSON.parse(unchanged.text).discussion.url).toBe(
+    const unchangedDiscussion = await run(() => {});
+    expect(unchangedDiscussion.status).toBe(200);
+    expect(JSON.parse(unchangedDiscussion.text).discussion.url).toBe(
       'https://github.com/org/a/pull/42',
     );
-    const hiddenSwitch = await run(() => writeOrigin('b', hidden));
-    expect(hiddenSwitch.status).toBe(409);
-    expect(hiddenSwitch.body.code).toBe('github_repository_changed');
-    expect(hiddenSwitch.body.discussion).toBeUndefined();
+    const hiddenDiscussionSwitch = await run(() => writeOrigin('b', hidden));
+    expect(hiddenDiscussionSwitch.status).toBe(409);
+    expect(hiddenDiscussionSwitch.body.code).toBe('github_repository_changed');
+    expect(hiddenDiscussionSwitch.body.discussion).toBeUndefined();
     setResolveError(true);
-    const rateLimited = await run(() => {});
-    expect(rateLimited.status).toBe(503);
-    expect(rateLimited.body.code).toBe('github_rate_limited');
+    const discussionRateLimited = await run(() => {});
+    expect(discussionRateLimited.status).toBe(503);
+    expect(discussionRateLimited.body.code).toBe('github_rate_limited');
   });
 });
