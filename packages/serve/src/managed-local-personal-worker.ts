@@ -90,7 +90,9 @@ export class ManagedLocalPersonalWorker {
       };
     const age = Date.now() - this.gatewayEventAt;
     if (
-      (this.gatewayState === 'online' || this.gatewayState === 'connecting') &&
+      (this.gatewayState === 'online' ||
+        this.gatewayState === 'connecting' ||
+        this.gatewayState === 'reconnecting') &&
       (age < 0 || age >= GATEWAY_ACK_TTL_MS)
     ) {
       this.gatewayState = 'unknown';

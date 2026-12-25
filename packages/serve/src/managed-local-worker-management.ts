@@ -5,6 +5,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
 import express from 'express';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
 import { signedManagedHeaders } from './managed-local-signed-headers.js';
@@ -74,10 +76,32 @@ function validateLoopbackJavaUrl(value: string, label: string): string {
   return url.origin;
 }
 
-function sameWorkspacePath(requested: string, canonical: string): boolean {
+export async function isSameWorkspacePath(
+  requested: string,
+  canonical: string,
+): Promise<boolean> {
   const trim = (value: string) =>
     value.length > 1 ? value.replace(/[\\/]+$/, '') : value;
-  return trim(requested) === trim(canonical);
+  if (trim(requested) === trim(canonical)) return true;
+  const resolved = await realpath(requested).catch(() => undefined);
+  if (resolved) {
+    const caseInsensitive =
+      process.platform === 'win32' || process.platform === 'darwin';
+    const normalize = (value: string) => {
+      const trimmed = trim(value);
+      return caseInsensitive ? trimmed.toLowerCase() : trimmed;
+    };
+    return normalize(resolved) === normalize(canonical);
+  }
+  const windowsPath =
+    /^[a-z]:[\\/]/i.test(requested) || /^[a-z]:[\\/]/i.test(canonical);
+  if (windowsPath) {
+    return (
+      path.win32.normalize(trim(requested)).toLowerCase() ===
+      path.win32.normalize(trim(canonical)).toLowerCase()
+    );
+  }
+  return path.posix.normalize(trim(requested)) === trim(canonical);
 }
 
 function parseWorkerWorkspace(
@@ -550,7 +574,7 @@ export function mountManagedLocalWorkerManagement(
             !input ||
             typeof input.path !== 'string' ||
             workspace.nodeId !== input.nodeId ||
-            !sameWorkspacePath(input.path, workspace.canonicalRoot)
+            !(await isSameWorkspacePath(input.path, workspace.canonicalRoot))
           ) {
             throw new Error('Workspace does not match the request');
           }

@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createPrimaryRuntimeCredentialGate } from './auth.js';
 import {
   isManagedLocalWorkerManagementUrl,
+  isSameWorkspacePath,
   mountManagedLocalWorkerManagement,
 } from './managed-local-worker-management.js';
 
@@ -180,6 +184,26 @@ it('projects workspace input and requires Java visibility before confirming crea
   expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);
   expect(headers.get('X-Qwen-Tenant-Id')).toBe(options.tenantId);
   expect(headers.get('X-Qwen-Actor-Id')).toBe(options.actorId);
+});
+
+it('matches canonical workspace paths across symlinks, dot segments and Windows case', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'pw-ws-path-'));
+  try {
+    const actual = path.join(base, 'actual');
+    const link = path.join(base, 'link');
+    await mkdir(actual);
+    await symlink(actual, link, 'dir');
+    expect(await isSameWorkspacePath(link, actual)).toBe(true);
+    expect(await isSameWorkspacePath(`${base}/./actual/..`, actual)).toBe(
+      false,
+    );
+    expect(
+      await isSameWorkspacePath('c:\\work\\project\\', 'C:\\Work\\Project'),
+    ).toBe(true);
+    expect(await isSameWorkspacePath('/other', '/project')).toBe(false);
+  } finally {
+    await rm(base, { recursive: true, force: true });
+  }
 });
 
 it('rejects a workspace response that does not match the requested node and path', async () => {

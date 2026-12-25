@@ -177,6 +177,14 @@ describe('ManagedLocalPersonalWorker', () => {
     await expectState('online');
     child.send('reconnecting');
     await expectState('reconnecting');
+    const reconnectClock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + 45_000);
+    try {
+      expect((await worker.status()).gatewayState).toBe('unknown');
+    } finally {
+      reconnectClock.mockRestore();
+    }
     child.send('ack');
     await expectState('online');
     child.kill('SIGKILL');
