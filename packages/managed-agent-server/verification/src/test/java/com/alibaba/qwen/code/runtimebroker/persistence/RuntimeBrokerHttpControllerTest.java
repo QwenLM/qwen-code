@@ -634,6 +634,58 @@ public class RuntimeBrokerHttpControllerTest {
         }
     }
 
+    @Test
+    void aHookRunsAtOnceAfterTheRecoveringBrokerCloses() throws Exception {
+        for (boolean warmUp : List.of(false, true)) {
+            var source = new org.h2.jdbcx.JdbcDataSource();
+            source.setURL("jdbc:h2:mem:broker-close-recovery-" + java.util.UUID.randomUUID()
+                    + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            verifyHookAfterTheRecoveringBrokerCloses(source, warmUp);
+        }
+    }
+
+    static void verifyHookAfterTheRecoveringBrokerCloses(DataSource source, boolean warmUp) throws Exception {
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var placements = new AtomicInteger();
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture closing = new Fixture(source, scope, provisioners.get(), "closing");
+                Fixture next = new Fixture(source, scope, provisioners.get(), "next")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+            String bindingId = JSON.parseObject(acquired.body()).getJSONObject("runtime").getString("bindingId");
+
+            var attestation = new CompletableFuture<Void>();
+            closing.transport.pendingAttestation = attestation;
+            if (warmUp) {
+                closing.service.warm("harness");
+            } else {
+                closing.service.control("harness", "runtime", hookExecute("closing"));
+            }
+            closing.transport.attesting.get(5, TimeUnit.SECONDS);
+            assertEquals("closing", closing.bindings.findById(bindingId).getOperationOwner());
+            closing.service.close();
+
+            HttpResponse<String> hook = next.post("/tool-sessions/runtime/control", Map.of(
+                    "protocolVersion", 1, "requestId", "next", "harnessSessionId", "harness",
+                    "operation", hookExecute("next")));
+            assertEquals(200, hook.statusCode(), hook.body());
+            RuntimeBindingRecord adopted = next.bindings.findById(bindingId);
+
+            // The closed Broker's Worker reply arrives late and must change nothing.
+            attestation.complete(null);
+            assertEquals(adopted.getVersion(), next.bindings.findById(bindingId).getVersion());
+            assertEquals(0, closing.transport.controls.get());
+            assertEquals(1, next.transport.controls.get());
+            assertEquals(1, placements.get());
+        }
+    }
+
     private static Map<String, Object> hookExecute(String operationId) {
         return Map.of("kind", "hook-execute", "operationId", operationId,
                 "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));

@@ -1577,7 +1577,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.usage.loading': 'جارٍ تحميل الاستخدام…',
   'daemon.usage.failed': 'فشل تحميل الاستخدام',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.['date'] ?? ''} · الرموز: ${v?.['tokens'] ?? '0'} · الذاكرة المؤقتة: ${v?.['cache'] ?? 0}%`,
+    `${v?.['date'] ?? ''} · الرموز: ${v?.['tokens'] ?? '0'} · الذاكرة المؤقتة: ${v?.['cache'] == null ? '—' : `${v['cache']}%`}`,
   'daemon.usage.rangeWordToday': 'اليوم',
   'daemon.usage.rangeWordWeek': '7 أيام',
   'daemon.usage.rangeWordMonth': '30 يومًا',
