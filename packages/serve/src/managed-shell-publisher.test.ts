@@ -520,6 +520,8 @@ it.skipIf(process.platform === 'win32').each([
 
 it.skipIf(process.platform === 'win32').each([
   'timed-out-group-alive',
+  'timed-out-stdout-held-open',
+  'timed-out-stderr-held-open',
   'never-started',
   'promoted',
   // A leftover child holds the pipe and may still write to the Workspace.
@@ -531,15 +533,15 @@ it.skipIf(process.platform === 'win32').each([
   if (missing !== 'never-started') sink.setStarted(recordedPid);
   sink.setProcessResult({
     ...physicalResult(),
-    aborted: missing === 'timed-out-group-alive',
+    aborted: missing.startsWith('timed-out'),
     promoted: missing === 'promoted',
   });
   await close(publisher);
   await Promise.all([
-    sink.finish('stdout', missing !== 'stdout-held-open'),
-    sink.finish('stderr', missing !== 'stderr-held-open'),
+    sink.finish('stdout', !missing.endsWith('stdout-held-open')),
+    sink.finish('stderr', !missing.endsWith('stderr-held-open')),
   ]);
-  groupProbe('alive');
+  groupProbe(missing.startsWith('timed-out-std') ? 'gone' : 'alive');
   await expect(sink.finalize('error', [])).rejects.toThrow();
 });
 

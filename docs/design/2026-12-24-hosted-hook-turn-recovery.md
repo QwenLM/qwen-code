@@ -115,8 +115,8 @@ Hooks that ran before the request do not run again, because their effect is alre
 
 The Worker keeps the result of a foreground Shell command that has ended, with the real status and exit code and the output for the model. It marks the complete output as unavailable (`producer_lost`). There are two cases:
 
-- The command ended by itself, and both output pipes are closed. A complete capture rests on the same evidence. A leftover child that still holds a pipe may still write to the Workspace, so that outcome stays "unknown" as before.
-- The command was stopped, by a cancel or by its own time limit, and its process group is proven to be gone. For a cancel this was already the rule.
+- The command ended by itself or reached its own time limit, and both output pipes are closed. A complete capture rests on the same evidence. A leftover child that still holds a pipe may still write to the Workspace, so that outcome stays "unknown" as before. After a time limit, the process group must also be proven to be gone.
+- The command was cancelled, and its process group is proven to be gone. This was already the rule.
 
 The new owner records a receipt for such a result, with its real status. Before, it did so only for a cancelled command. Without the receipt, the control plane never closes the Session, because it cannot verify what happened to the output. The receipt says that the complete output is missing, so nothing can count it as complete.
 

@@ -234,23 +234,23 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
     this.lostCaptureResult = envelope;
     return true;
   }
-  /** A command that ended by itself must have closed its output, the proof a
-   * complete capture rests on. One that was stopped, by a cancel or by its own
-   * time limit, needs its process group gone. */
+  /** Unless the user cancelled it, a command must have closed its output, the
+   * proof a complete capture rests on. One that was stopped, by a cancel or by
+   * its own time limit, also needs its process group gone. */
   private hasEnded(
     executionStatus: ToolResultEnvelope['executionStatus'],
   ): boolean {
     const physical = this.processResult;
     if (physical === null || physical.promoted) return false;
+    const drained = this.started && this.closed.stdout && this.closed.stderr;
     if (!physical.aborted)
       return (
-        this.started &&
-        this.closed.stdout &&
-        this.closed.stderr &&
+        drained &&
         (executionStatus === 'success' || executionStatus === 'error')
       );
     return (
-      (executionStatus === 'cancelled' || executionStatus === 'error') &&
+      (executionStatus === 'cancelled' ||
+        (executionStatus === 'error' && drained)) &&
       this.startedPid !== undefined &&
       (physical.pid === undefined
         ? physical.executionMethod === 'child_process'
