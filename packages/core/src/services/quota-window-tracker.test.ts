@@ -260,30 +260,76 @@ describe('quota-window-tracker', () => {
     expect(withCooldown[1]?.resetAt).toBe('2026-07-15T10:02:00.000Z');
   });
 
-  it('merges a same-id quota message reset time with header status before deciding on cooldown', () => {
-    const observedAt = new Date('2026-07-15T10:00:00.000Z');
-    const err = Object.assign(
-      new Error(
+  it.each([
+    {
+      suffix: '5h',
+      label: '5-hour',
+      message:
         '429 Your 5-hour quota has been exhausted. The quota will reset at 07-15 10:30:00 UTC.',
-      ),
-      {
+    },
+    {
+      suffix: '7d',
+      label: '7-day',
+      message:
+        '429 Your 7-day quota has been exhausted. The quota will reset at 2026-07-15T10:30:00Z.',
+    },
+  ])(
+    'merges a same-id $label quota message reset time with header status before deciding on cooldown',
+    ({ suffix, message }) => {
+      const observedAt = new Date('2026-07-15T10:00:00.000Z');
+      const err = Object.assign(new Error(message), {
         status: 429,
         headers: {
           'retry-after': '120',
-          'anthropic-ratelimit-unified-5h-status': 'rejected',
+          [`anthropic-ratelimit-unified-${suffix}-status`]: 'rejected',
         },
+      });
+      const signals = extractQuotaWindowSignalsFromError(err, {
+        provider: 'anthropic',
+        model: 'claude-sonnet-4',
+        failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+        observedAt,
+      });
+      expect(signals).toHaveLength(1);
+      expect(signals[0]).toMatchObject({
+        id: `anthropic|claude-sonnet-4|${suffix}`,
+        window: suffix,
+        status: 'exhausted',
+        utilization: 1,
+        resetAt: '2026-07-15T10:30:00.000Z',
+      });
+      expect(
+        isQuotaWindowActive(signals[0]!, observedAt.getTime() + 29 * 60_000),
+      ).toBe(true);
+      expect(
+        isQuotaWindowActive(signals[0]!, observedAt.getTime() + 31 * 60_000),
+      ).toBe(false);
+    },
+  );
+
+  it('merges duplicate requests buckets from both header families before cooldown suppression', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const err = Object.assign(new Error('Too Many Requests'), {
+      status: 429,
+      headers: {
+        'retry-after': '120',
+        'anthropic-ratelimit-requests-limit': '100',
+        'anthropic-ratelimit-requests-remaining': '0',
+        'x-ratelimit-limit-requests': '100',
+        'x-ratelimit-remaining-requests': '0',
+        'x-ratelimit-reset-requests': '1800s',
       },
-    );
+    });
     const signals = extractQuotaWindowSignalsFromError(err, {
-      provider: 'anthropic',
-      model: 'claude-sonnet-4',
-      failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      provider: 'openai',
+      model: 'gpt-4.1',
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
       observedAt,
     });
     expect(signals).toHaveLength(1);
     expect(signals[0]).toMatchObject({
-      id: 'anthropic|claude-sonnet-4|5h',
-      window: '5h',
+      id: 'openai|gpt-4.1|requests',
+      window: 'requests',
       status: 'exhausted',
       utilization: 1,
       resetAt: '2026-07-15T10:30:00.000Z',

@@ -60,7 +60,7 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - 带 `resetAt` 的窗口仅在 `Date.parse(resetAt) > nowMs` 且 `resetAt - observedAt <= 31 天` 时视为活跃；超过 31 天的未来 `resetAt` 在解析阶段即被拒绝，已过去的 `resetAt` 视为过期（活跃过滤时剔除）；
   - 不带 `resetAt` 的观测在 `observedAt` 后 24 小时内有效。
 - 排序规则：严重程度降序（`exhausted` > `critical` > `throttled` > `warning` > `normal`），其次按 `resetAt` 升序，再次按 `observedAt` 降序。
-- 同一窗口 ID 的信号（例如错误文案中的 5 小时配额窗口与 `anthropic-ratelimit-unified-5h-*` 响应头窗口）会先合并再去重冷却窗口，保留更高严重级别与明确的 `resetAt`，不再丢弃正文给出的重置时间。
+- 同一窗口 ID 的信号会先合并再去重冷却窗口，保留更高严重级别与明确的 `resetAt`，不再丢弃较早信号给出的重置时间。正文中明确写出的 `5-hour`/`5h` 与 `7-day`/`7d` 配额与统一响应头共用模型级 `5h`/`7d` ID（订阅级 `weekly` 保持独立），Anthropic 与 `x-ratelimit` 两组响应头产生的重复利用率桶也全部进入同一合并逻辑。
 - `Retry-After` 冷却提取独立于利用率桶窗口：正常利用率桶（如 20%、5 秒重置）不会屏蔽 429 的 `Retry-After: 120` 冷却窗口；仅当合并后的最终 `throttled`/`exhausted` 窗口（额度桶、订阅配额或配额错误文案）的 `resetAt >= retryAfterResetAt` 时才去重。
 
 ### 3. Dashboard 聚合与路由（`usage-dashboard-service.ts`、`usage-dashboard-errors.ts` & `usage-stats.ts`）

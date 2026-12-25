@@ -60,7 +60,7 @@ The Daemon Status **Usage** tab (`GET /usage/dashboard` and Web Shell `UsageDash
   - Windows with `resetAt` stay active strictly while `Date.parse(resetAt) > nowMs` and `resetAt - observedAt <= 31 days`; reset timestamps more than 31 days in the future are rejected at parse time, and past `resetAt` values are treated as expired (filtered out as inactive).
   - Windows without `resetAt` stay active for up to 24 hours after `observedAt`.
 - Ordering: severity descending (`exhausted` > `critical` > `throttled` > `warning` > `normal`), then earliest `resetAt`, then newest `observedAt`.
-- Signals with the same window ID (e.g. an error-message 5-hour quota window and an `anthropic-ratelimit-unified-5h-*` header window) are merged before cooldown dedupe, keeping the higher severity and any explicit `resetAt` instead of dropping the message-derived reset time.
+- Signals with the same window ID are merged before cooldown dedupe, keeping the higher severity and any explicit `resetAt` instead of dropping an earlier signal's reset time. Explicit `5-hour`/`5h` and `7-day`/`7d` error-message quotas share the model-level `5h`/`7d` IDs with the unified header windows (subscription-level `weekly` stays separate), and duplicate utilization buckets from Anthropic and `x-ratelimit` header families all flow into the same merge.
 - `Retry-After` cooldown extraction is independent of utilization bucket windows: a normal bucket (e.g. 20% with a 5s reset) does not suppress a 429 `Retry-After: 120` cooldown; dedupe only happens when a final merged `throttled`/`exhausted` window (bucket, subscription, or quota-error) has `resetAt >= retryAfterResetAt`.
 
 ### 3. Dashboard Aggregation & Route (`usage-dashboard-service.ts`, `usage-dashboard-errors.ts` & `usage-stats.ts`)

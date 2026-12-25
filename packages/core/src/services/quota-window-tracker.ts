@@ -528,7 +528,6 @@ function extractHeaderWindows(
     },
   ];
 
-  const seenIds = new Set(windows.map((w) => w.id));
   for (const spec of bucketSpecs) {
     const bucket = extractQuotaBucketFromHeaders(
       headers,
@@ -539,10 +538,7 @@ function extractHeaderWindows(
       observedAtIso,
       fallbackStatus,
     );
-    if (bucket && !seenIds.has(bucket.id)) {
-      seenIds.add(bucket.id);
-      windows.push(bucket);
-    }
+    if (bucket) windows.push(bucket);
   }
 
   return windows;
@@ -636,7 +632,10 @@ function parseQuotaMessageResetAndWindow(
 ): { resetAt?: string; window?: string; label?: string } {
   let window: string | undefined;
   let label: string | undefined;
-  if (/\b(?:1-week|weekly|7-day|7d)\b/i.test(message)) {
+  if (/\b(?:7-day|7d)\b/i.test(message)) {
+    window = '7d';
+    label = '7-day quota';
+  } else if (/\b(?:1-week|weekly)\b/i.test(message)) {
     window = 'weekly';
     label = 'Weekly quota';
   } else if (/\b(?:5-hour|5h)\b/i.test(message)) {
