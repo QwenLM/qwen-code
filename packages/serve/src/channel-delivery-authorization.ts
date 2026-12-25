@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  scheduledDeliveryId,
+  type ScheduledDeliveryStage,
+} from '@qwen-code/acp-bridge/status';
+
 export interface ChannelDeliveryAuthorizationTarget {
   channelName: string;
   type: 'user' | 'chat';
@@ -18,7 +23,7 @@ interface PromptAuthorization {
 
 interface ScheduledTaskAuthorization {
   targetKeys: ReadonlySet<string>;
-  recurring: boolean;
+  oneShotAfter?: number;
   lastConsumedAt: number;
 }
 
@@ -38,6 +43,7 @@ type DeliveryAuthorizationRequest = {
   promptId?: string;
   taskId?: string;
   firedAt?: number;
+  stage?: ScheduledDeliveryStage;
 } & (
   | {
       source: 'prompt' | 'scheduled';
@@ -72,9 +78,23 @@ function targetKey(target: ChannelDeliveryAuthorizationTarget): string {
   return JSON.stringify([target.channelName, target.type, target.id]);
 }
 
+function isExactTargetSet(
+  requested: readonly string[],
+  authorized: ReadonlySet<string>,
+): boolean {
+  return (
+    requested.length > 0 &&
+    requested.length === authorized.size &&
+    new Set(requested).size === requested.length &&
+    requested.every((key) => authorized.has(key))
+  );
+}
+
 export class ChannelDeliveryAuthorizationStore {
   readonly #prompts = new Map<string, ChannelDeliveryAuthorizationTarget>();
   readonly #scheduledTasks = new Map<string, ScheduledTaskAuthorization>();
+  /** Per task, the fires that still owe a final message, with its targets. */
+  readonly #owedFinals = new Map<string, Map<number, ReadonlySet<string>>>();
 
   authorizePrompt(
     workspaceCwd: string,
@@ -112,9 +132,12 @@ export class ChannelDeliveryAuthorizationStore {
       'targets' in authorization
         ? authorization.targets
         : [authorization.target];
+    const keys = targets.map(targetKey);
     this.#scheduledTasks.set(key, {
-      targetKeys: new Set(targets.map(targetKey)),
-      recurring: authorization.recurring,
+      targetKeys: new Set(keys),
+      oneShotAfter: authorization.recurring
+        ? undefined
+        : (authorization.lastFiredAt ?? 0),
       lastConsumedAt: current?.lastConsumedAt ?? authorization.lastFiredAt ?? 0,
     });
   }
@@ -124,9 +147,9 @@ export class ChannelDeliveryAuthorizationStore {
     sessionId: string,
     taskId: string,
   ): void {
-    this.#scheduledTasks.delete(
-      authorizationKey(workspaceCwd, sessionId, taskId),
-    );
+    const key = authorizationKey(workspaceCwd, sessionId, taskId);
+    this.#scheduledTasks.delete(key);
+    this.#owedFinals.delete(key);
   }
 
   consume(
@@ -150,7 +173,8 @@ export class ChannelDeliveryAuthorizationStore {
       typeof request.taskId !== 'string' ||
       typeof request.firedAt !== 'number' ||
       !Number.isFinite(request.firedAt) ||
-      request.deliveryId !== `${request.taskId}:${request.firedAt}`
+      request.deliveryId !==
+        scheduledDeliveryId(request.taskId, request.firedAt, request.stage)
     ) {
       return false;
     }
@@ -160,20 +184,39 @@ export class ChannelDeliveryAuthorizationStore {
       request.taskId,
     );
     const authorization = this.#scheduledTasks.get(key);
-    if (!authorization || request.firedAt <= authorization.lastConsumedAt) {
-      return false;
-    }
     const targets = 'targets' in request ? request.targets : [request.target];
     const targetKeys = targets.map(targetKey);
+    if (request.stage === 'final') {
+      const owed = this.#owedFinals.get(key);
+      const owedTargets = owed?.get(request.firedAt);
+      // The caller checks the targets against the task as it is on disk now.
+      if (!owed || !owedTargets || !isExactTargetSet(targetKeys, owedTargets)) {
+        return false;
+      }
+      owed.delete(request.firedAt);
+      if (owed.size === 0) this.#owedFinals.delete(key);
+      return true;
+    }
     if (
-      targetKeys.length === 0 ||
-      targetKeys.length !== authorization.targetKeys.size ||
-      new Set(targetKeys).size !== targetKeys.length ||
-      targetKeys.some((key) => !authorization.targetKeys.has(key))
+      !authorization ||
+      request.firedAt <= authorization.lastConsumedAt ||
+      !isExactTargetSet(targetKeys, authorization.targetKeys)
     ) {
       return false;
     }
-    if (authorization.recurring) {
+    if (request.stage === 'interim') {
+      const owed = this.#owedFinals.get(key) ?? new Map();
+      this.#owedFinals.set(
+        key,
+        owed.set(request.firedAt, authorization.targetKeys),
+      );
+    }
+    // PATCH anchors a new one-shot at the edit minute. A recurring fire
+    // already in progress must not consume the next slot's registration.
+    if (
+      authorization.oneShotAfter === undefined ||
+      request.firedAt <= authorization.oneShotAfter
+    ) {
       authorization.lastConsumedAt = request.firedAt;
     } else {
       this.#scheduledTasks.delete(key);

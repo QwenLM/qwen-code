@@ -56,11 +56,16 @@ import {
 import { FieldGroup, FieldSeparator } from '../ui/field';
 import { Spinner } from '../ui/spinner';
 import { Tabs, TabsContent } from '../ui/tabs';
-import { isItemVisible, type WebShellSettingsOptions } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  isItemVisible,
+  type WebShellSettingsOptions,
+} from '../../settings';
 import {
   collectPendingRestartLabels,
   countFilteredCategoryItems,
   isHttpUnsupportedStatus,
+  matchesCodexDiagnosticsQuery,
 } from './settings-search';
 import { CategoryIcon } from './settings/SettingsRow';
 import { SettingsCategoryNav } from './settings/SettingsCategoryNav';
@@ -87,7 +92,12 @@ import {
 
 export { formatSettingLabel };
 
-const MEDIA_MODEL_KEYS = new Set(['voiceModel', 'imageModel', 'videoModel']);
+const MEDIA_MODEL_KEYS = new Set([
+  'voiceModel',
+  ...DICTATION_SETTINGS,
+  'imageModel',
+  'videoModel',
+]);
 const MODEL_FIELDS =
   'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
@@ -133,6 +143,7 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  codexDiagnostics?: ReactNode;
   /**
    * Desktop-shell Conversations root selection (#19428). A shell-level,
    * scope-independent choice; rendered only when the host provides it.
@@ -194,6 +205,7 @@ export function SettingsMessage({
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  codexDiagnostics,
   desktopConversationsSection,
   workspaceControl,
   embedded = false,
@@ -714,6 +726,9 @@ export function SettingsMessage({
     activeGroup?.id !== 'Connections' && !showArchivedSessions;
   const showFilterToolbar =
     Boolean(activeGroup) && showScopeTabs && !showInitialLoading;
+  const showFilteredResults = Boolean(
+    activeGroup && isFiltering && showFilterToolbar,
+  );
 
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
@@ -754,8 +769,23 @@ export function SettingsMessage({
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
+  const codexAvailable =
+    scope === 'workspace' &&
+    Boolean(codexDiagnostics) &&
+    isItemVisible('builtin:local-control', presentation);
+  const showCodex = activeGroup?.id === 'Daemon' && codexAvailable;
+  const codexSearchMatch =
+    codexAvailable &&
+    !modifiedOnly &&
+    normalizedQuery.length > 0 &&
+    matchesCodexDiagnosticsQuery(normalizedQuery, t);
+  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const showCodexCard =
+    Boolean(codexDiagnostics) &&
+    (showFilteredResults ? codexSearchMatch : showCodex);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
+    showCodex ||
     showAutofixPrCard ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
@@ -792,6 +822,7 @@ export function SettingsMessage({
     hasAppearance,
     localAppearance,
     workspaceRecapWritable: settingsState.workspaceRecapWritable,
+    voiceModel: settings.find((setting) => setting.key === 'voiceModel'),
   };
   const renderRow = (item: SettingsPageItem, index: number) => (
     <SettingsPageRowItem
@@ -898,12 +929,12 @@ export function SettingsMessage({
                 </EmptyHeader>
               </Empty>
             )}
-            {activeGroup && isFiltering && showFilterToolbar && (
-              <div className="mx-auto w-full max-w-5xl space-y-4">
+            {showFilteredResults && (
+              <div className="mx-auto mb-4 w-full max-w-5xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
-                      count: filteredTotalCount,
+                      count: searchResultCount,
                     })}
                   </span>
                   <Button
@@ -919,7 +950,23 @@ export function SettingsMessage({
                     {t('settings.search.clearFilters')}
                   </Button>
                 </div>
-                {filteredCategories.length === 0 ? (
+              </div>
+            )}
+            {codexAvailable && codexDiagnostics && (
+              <div
+                className={
+                  showCodexCard ? 'mx-auto mb-4 w-full max-w-5xl' : 'hidden'
+                }
+                data-codex-diagnostics-slot=""
+              >
+                <Card>
+                  <CardContent className="p-4">{codexDiagnostics}</CardContent>
+                </Card>
+              </div>
+            )}
+            {showFilteredResults && (
+              <div className="mx-auto w-full max-w-5xl space-y-4">
+                {filteredCategories.length === 0 && !codexSearchMatch ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -1000,7 +1047,7 @@ export function SettingsMessage({
                 )}
               </div>
             )}
-            {activeGroup && (!isFiltering || !showFilterToolbar) && (
+            {activeGroup && !showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl">
                 {showModelManagement && modelManagementSectionProps && (
                   <div className={activeRows.length > 0 ? 'mb-4' : undefined}>

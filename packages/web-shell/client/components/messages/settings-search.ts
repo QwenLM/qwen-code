@@ -7,7 +7,10 @@
 import { isUserOnlySetting } from './settings-scope-policy';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WEB_SHELL_LANGUAGES, languageLabel } from '../../i18n';
-import { OUTPUT_LANGUAGE_SETTING_KEY } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  OUTPUT_LANGUAGE_SETTING_KEY,
+} from '../../settings';
 import {
   LANGUAGE_SETTING_KEY,
   THEME_SETTING_KEY,
@@ -92,6 +95,12 @@ export function isSettingVisibleInScope(
   scope: SettingsScope,
   workspaceSettingsWritable: boolean,
 ): boolean {
+  if (DICTATION_SETTINGS.has(setting.key)) {
+    return (
+      (scope === 'user' || workspaceSettingsWritable) &&
+      isSettingWritableInScope(setting, scope)
+    );
+  }
   if (
     setting.key === 'serve.newSessionModel' ||
     setting.key === 'serve.subSessionModel' ||
@@ -486,6 +495,23 @@ export function matchesSectionCardQuery(
     t('settings.localControl.title'),
     t('settings.localControl.description'),
     t('settings.scope.daemon'),
+  ];
+  return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+}
+
+export function matchesCodexDiagnosticsQuery(
+  normalizedQuery: string,
+  t: TranslateFn,
+): boolean {
+  if (!normalizedQuery) return false;
+  const terms = [
+    'codex',
+    'codex cli',
+    'codexdiagnostics',
+    'test connection',
+    t('codexDiagnostics.title'),
+    t('codexDiagnostics.description'),
+    t('codexDiagnostics.test'),
   ];
   return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
 }

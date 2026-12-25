@@ -154,6 +154,7 @@ import {
   collectAvailableSkillEntries,
   renderAvailableSkillsBlock,
   sessionSkillManager,
+  SKILL_RESTORE_EFFECTS_METADATA,
   SKILLS_ACTIVATED_OPENER,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
@@ -192,6 +193,7 @@ import {
   isPlanModeBlocked,
   isAutoEditApproved,
 } from './permissionFlow.js';
+import { resolveInteractionMode } from './prompts.js';
 import {
   claimPreDispatchedToolExecution,
   discardPreDispatchedToolExecution,
@@ -1059,6 +1061,7 @@ export function convertToFunctionResponse(
     | 'recoveryText'
     | 'persistedOutputFiles'
     | 'fallbackPersistedOutputFiles'
+    | 'skillRestoreEffects'
   >,
   config?: Pick<Config, 'getChatCompression'>,
 ): Part[] {
@@ -1084,9 +1087,19 @@ export function convertToFunctionResponse(
   } catch {
     // Optional observation metadata must not change a tool's outcome.
   }
+  const parts = convertToFunctionResponseParts(toolName, callId, llmContent);
+  const skillRestoreEffects = producerResult?.skillRestoreEffects;
   return attachToolOutputRecovery(
     attachToolOutputProvenance(
-      convertToFunctionResponseParts(toolName, callId, llmContent),
+      skillRestoreEffects === undefined
+        ? parts
+        : parts.map((part) => ({
+            ...part,
+            partMetadata: {
+              ...part.partMetadata,
+              [SKILL_RESTORE_EFFECTS_METADATA]: skillRestoreEffects,
+            },
+          })),
       {
         callId,
         toolName,
@@ -4843,7 +4856,11 @@ export class CoreToolScheduler {
               !preToolUseAsk &&
               !pmForcedAsk &&
               !planShellRequiresConfirmation &&
-              isAutoEditApproved(approvalMode, confirmationDetails)
+              isAutoEditApproved(
+                approvalMode,
+                confirmationDetails,
+                resolveInteractionMode(this.config) === 'headless',
+              )
             ) {
               this.setToolCallOutcome(
                 reqInfo.callId,
@@ -7878,6 +7895,7 @@ export class CoreToolScheduler {
             persistedOutputFiles,
             fallbackPersistedOutputFiles:
               toolResult.fallbackPersistedOutputFiles,
+            skillRestoreEffects: toolResult.skillRestoreEffects,
           },
         );
         const processedImages = await this.processToolResultImages(

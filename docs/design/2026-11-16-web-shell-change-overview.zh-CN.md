@@ -2,6 +2,12 @@
 
 语言：[English](./2026-11-16-web-shell-change-overview.md) | 中文
 
+> **已合并进统一 Changes 面板。** 本文描述的独立右侧「变更总览」页签与入口已由
+> [Web Shell 统一 Changes 面板](./2026-12-22-web-shell-unified-changes-panel.zh-CN.md)
+> 吸收整合进统一的 **Changes / 文件更改** 面板。git 交付单元数据层
+> （`useChangeOverview`、PR 文件路由、SDK 方法）继续保留并驱动统一面板内的交付
+> 单元范围。
+
 > **已被取代的边界机制。** 本文描述 #17378 交付时的设计。其 commit 兜底边界——
 > files 路由的 `git merge-base --is-ancestor` 探针（`headIsAncestor`）与 hook 的
 > 「最新祖先 head」窗口——已由跟进设计
