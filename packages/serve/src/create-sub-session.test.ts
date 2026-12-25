@@ -69,6 +69,7 @@ const {
 
 import {
   chunk,
+  expectLocalSource,
   makeFakeBridge,
   turnComplete,
   turnError,
@@ -180,6 +181,7 @@ describe('sub-session launcher', () => {
     });
     expect(fake.names[0]?.displayName).toBe('Hourly review');
     expect(fake.names[0]?.titleSource).toBe('auto');
+    expect(fake.registerSessionSource).not.toHaveBeenCalled();
     // A scheduled run has no sender, so it is not input to the target.
     expect(fake.promptContexts).toEqual([
       { userPrompt: undefined, promptSource: undefined },
@@ -1691,6 +1693,9 @@ describe('sub-session launcher', () => {
     expect(launches.map(({ stopReason }) => stopReason)).toEqual(
       Array(MAX_OUTGOING_PER_CALLER + 1).fill('timeout'),
     );
+    expect(fake.registerSessionSource).toHaveBeenCalledTimes(
+      MAX_OUTGOING_PER_CALLER + 1,
+    );
     expect(launcher.listOutgoing('parent-1')).toHaveLength(
       MAX_OUTGOING_PER_CALLER,
     );
@@ -2804,9 +2809,12 @@ describe('sub-sessions in another workspace', () => {
     await vi.waitFor(() => expect(beforeQueuedDispatch).toHaveBeenCalledOnce());
     expect(target.prompts).toEqual([]);
     expect(settled).not.toHaveBeenCalled();
+    expect(a.registerSessionSource).not.toHaveBeenCalled();
     dispatch();
     await expect(launch).resolves.toMatchObject({ sessionId: 'sub-1' });
     expect(target.prompts).toHaveLength(1);
+    expectLocalSource(a, workspace, 'sub-1');
+    expect(b.registerSessionSource).not.toHaveBeenCalled();
   });
 
   it('rolls back a named sent child rejected after admission and releases both slots', async () => {
@@ -2832,6 +2840,7 @@ describe('sub-sessions in another workspace', () => {
       await expect(launcherA.launch(input)).rejects.toThrow(
         'The queued prompt was rejected.',
       );
+      expect(a.registerSessionSource).not.toHaveBeenCalled();
       expect(b.prompts).toEqual([]);
       expect(b.closes).toEqual(['sub-1']);
       expect(removeUnusedSubSession).toHaveBeenCalledWith(
@@ -3244,6 +3253,7 @@ describe('sub-sessions in another workspace', () => {
       ).rejects.toThrow('approval mode changed during delegation');
       expect(b.prompts).toEqual([]);
       expect(b.closes).toEqual(['sub-1']);
+      expect(a.registerSessionSource).not.toHaveBeenCalled();
     },
   );
 
@@ -3763,8 +3773,10 @@ describe('launches from another daemon', () => {
     async (completion) => {
       let current = true;
       const { fake, launcher } = target({
-        beforePromptDispatch: () => {
+        blockAfterEvents: true,
+        beforeQueuedDispatch: () => {
           current = false;
+          return Promise.resolve();
         },
       });
       const { info, caller } = linkCaller('a');
@@ -4712,6 +4724,7 @@ describe('following up a sub-session', () => {
     });
     expect(res).toMatchObject({ sessionId: 'kid', workspaceCwd: WS_B });
     expect(b.prompts).toEqual([]);
+    expectLocalSource(a, WS_B, 'kid');
     expect(b.modeChanges).toEqual([]);
     releaseQueue();
     await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
@@ -5227,7 +5240,7 @@ describe('launches on a linked daemon', () => {
     );
 
     it('stops only the unlisted linked read when the first turn answers', async () => {
-      const { launcherA } = caller('https://devbox.example');
+      const { a, launcherA } = caller('https://devbox.example');
       const signals: AbortSignal[] = [];
       let settle!: () => void;
       const settled = new Promise<void>((resolve) => {
@@ -5261,6 +5274,9 @@ describe('launches on a linked daemon', () => {
           true,
         );
         expect(signals.at(-1)?.aborted).toBe(true);
+        expect(a.registerSessionSource).toHaveBeenCalledTimes(
+          MAX_OUTGOING_PER_CALLER + 1,
+        );
       } finally {
         settle();
       }
@@ -5292,13 +5308,27 @@ describe('launches on a linked daemon', () => {
 
   it('returns the first-turn result and lists the launch under the link', async () => {
     const { b, url } = await linkedTarget();
-    const { launcherA } = caller(url);
+    const { a, launcherA } = caller(url);
     await expect(launcherA.launch(launchInfo('first-turn'))).resolves.toEqual({
       sessionId: 'sub-1',
       workspaceCwd: WS_B,
       result: 'from b',
       stopReason: 'end_turn',
     });
+    expect(a.registerSessionSource).toHaveBeenCalledExactlyOnceWith('caller', {
+      title: 'ws-b',
+      description: 'devbox',
+      locator: {
+        type: 'session',
+        scope: 'remote',
+        daemonLink: 'devbox',
+        sessionId: 'sub-1',
+        workspaceId: 'ws-b',
+        workspaceGeneration: 'generation-b',
+      },
+      acceptedAt: expect.any(String),
+    });
+    expect(b.registerSessionSource).not.toHaveBeenCalled();
     expect(b.prompts).toHaveLength(1);
     await vi.waitFor(() =>
       expect(launcherA.listOutgoing('caller')).toEqual([

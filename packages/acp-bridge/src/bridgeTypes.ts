@@ -2865,6 +2865,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<SessionSourcesResult>;
 
+  /** Caller-side receipt from the daemon's launcher, without a browser client. */
+  registerSessionSource?(
+    sessionId: string,
+    input: SessionSourceInput,
+  ): Promise<void>;
+
   upsertSessionSource(
     sessionId: string,
     input: SessionSourceInput,

@@ -47,6 +47,19 @@ describe('chart numbers', () => {
   });
 });
 
+it('breaks measure ties in selection order without repeating column letters', () => {
+  const sample = chartSample({
+    source: 'TSV',
+    rowCount: 2,
+    columns: [2, 0],
+    sourceRow: (i) => i + 2,
+    heading: (c) => (c === 0 ? 'A' : 'Sales'),
+    value: (i, c) => String(i + c),
+  });
+  expect(sample.best?.index).toBe(2);
+  expect(sample.columns[1]?.label).toBe('A');
+});
+
 it('reads only the first 100 × 20 supplied coordinates, preserving raw cells and sorted record numbers', () => {
   const sourceRow = vi.fn((i: number) => 200 - i);
   const heading = vi.fn((col: number) => `Field ${col}`);

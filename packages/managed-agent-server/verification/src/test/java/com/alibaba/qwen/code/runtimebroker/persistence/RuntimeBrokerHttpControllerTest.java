@@ -52,6 +52,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -573,6 +574,69 @@ public class RuntimeBrokerHttpControllerTest {
                 assertEquals(0, coldTransport.acquisitions.get());
             }
         }
+    }
+
+    @Test
+    void aHookRefusedDuringAnotherRecoveryNeverReachesTheWorker() throws Exception {
+        for (boolean warmUp : List.of(false, true)) {
+            var source = new org.h2.jdbcx.JdbcDataSource();
+            source.setURL("jdbc:h2:mem:broker-hook-recovery-" + java.util.UUID.randomUUID()
+                    + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+            verifyHooksDuringRecoveryAcrossBrokerReplicas(source, warmUp);
+        }
+    }
+
+    static void verifyHooksDuringRecoveryAcrossBrokerReplicas(DataSource source, boolean warmUp) throws Exception {
+        ManagedSchema.initialize(source);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var placements = new AtomicInteger();
+        Supplier<RuntimeProvisioner> provisioners = () -> externalTestProvisioner(
+                RuntimeProviderKinds.EXTERNAL_WORKSPACE, placements);
+        try (Fixture original = new Fixture(source, scope, provisioners.get(), "original");
+                Fixture recovering = new Fixture(source, scope, provisioners.get(), "recovering");
+                Fixture cold = new Fixture(source, scope, provisioners.get(), "cold")) {
+            HttpResponse<String> acquired = original.post("/tool-sessions:acquire", Map.of(
+                    "protocolVersion", 1, "requestId", "acquire", "harnessSessionId", "harness",
+                    "runtimeSessionId", "runtime", "turnKind", "bootstrap"));
+            assertEquals(200, acquired.statusCode(), acquired.body());
+
+            var attestation = new CompletableFuture<Void>();
+            recovering.transport.pendingAttestation = attestation;
+            CompletionStage<?> holder = warmUp ? recovering.service.warm("harness")
+                    : recovering.service.control("harness", "runtime", hookExecute("holder"));
+            recovering.transport.attesting.get(5, TimeUnit.SECONDS);
+
+            // The Harness repeats this refusal, so it must prove that the Hook did not start.
+            var replicas = List.of(recovering, cold);
+            for (Fixture replica : replicas) {
+                HttpResponse<String> refused = replica.post("/tool-sessions/runtime/control", Map.of(
+                        "protocolVersion", 1, "requestId", "refused", "harnessSessionId", "harness",
+                        "operation", hookExecute("hook")));
+                assertEquals(503, refused.statusCode(), refused.body());
+                assertEquals("runtime_reconcile_in_progress", JSON.parseObject(refused.body()).getString("code"));
+                assertTrue(JSON.parseObject(refused.body()).getBooleanValue("retryable"));
+                assertEquals(0, replica.transport.controls.get());
+            }
+
+            attestation.complete(null);
+            holder.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            for (Fixture replica : replicas) {
+                int before = replica.transport.controls.get();
+                HttpResponse<String> repeated = replica.post("/tool-sessions/runtime/control", Map.of(
+                        "protocolVersion", 1, "requestId", "repeated", "harnessSessionId", "harness",
+                        "operation", hookExecute("hook")));
+                assertEquals(200, repeated.statusCode(), repeated.body());
+                assertEquals(before + 1, replica.transport.controls.get());
+                assertEquals(hookExecute("hook"), replica.transport.lastControl);
+            }
+            assertEquals(1, placements.get());
+        }
+    }
+
+    private static Map<String, Object> hookExecute(String operationId) {
+        return Map.of("kind", "hook-execute", "operationId", operationId,
+                "sessionKey", Map.of("tenantId", "tenant", "workspaceId", "workspace", "sessionId", "harness"));
     }
 
     @Test
@@ -2518,6 +2582,8 @@ public class RuntimeBrokerHttpControllerTest {
         private final AtomicInteger attestations = new AtomicInteger();
         private final AtomicInteger releases = new AtomicInteger();
         private volatile RuntimeBrokerException attestationFailure;
+        private final CompletableFuture<Void> attesting = new CompletableFuture<>();
+        private volatile CompletableFuture<Void> pendingAttestation = CompletableFuture.completedFuture(null);
         private volatile boolean failCancel;
         private boolean statusUnavailable;
         private boolean fail = true;
@@ -2579,7 +2645,8 @@ public class RuntimeBrokerHttpControllerTest {
             if (failure != null) {
                 return CompletableFuture.failedFuture(failure);
             }
-            return CompletableFuture.completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(),
+            attesting.complete(null);
+            return pendingAttestation.thenApply(ignored -> new RuntimeAttestation(lease.getRuntimeInstanceId(),
                     seed.getGatewayIncarnation(), lease.getLeaseId(), lease.getEpoch(), request.getScope(),
                     seed.getProvisionRequestId(), request.getStorageId()));
         }

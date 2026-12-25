@@ -9127,9 +9127,10 @@ export class DaemonClient {
   listSessionSources(
     sessionId: string,
     clientId?: string,
+    options?: { includeSessions?: boolean },
   ): Promise<SessionSourcesResult> {
     return this.jsonRequest(
-      `/session/${urlEncode(sessionId)}/sources`,
+      `/session/${urlEncode(sessionId)}/sources${options?.includeSessions ? '?includeSessions=true' : ''}`,
       'GET /session/:id/sources',
       { clientId, mode: 'rest' },
     );
