@@ -310,6 +310,68 @@ describe('UsageDashboardTab', () => {
     expect(text).not.toContain('Tokens');
   });
 
+  it('keeps a custom draft through failed refresh when Yesterday is selected', () => {
+    const recentDaily = Array.from({ length: 8 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 5, 29 + index)).toISOString().slice(0, 10),
+      tokens: 1_000,
+      sessions: 1,
+    }));
+    const generatedAt = new Date().toISOString();
+    const today = makeDashboard({ recentDaily, generatedAt });
+    const yesterday = makeDashboard({
+      recentDaily,
+      date: '2026-07-05',
+      generatedAt,
+    });
+    mockState = { dashboard: today, loading: false, error: null, reload };
+    const host = {
+      baseUrl: 'http://localhost',
+      workspace: { id: 'local', trusted: true, workspaceGeneration: 'first' },
+      request: vi.fn(),
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const render = () =>
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <UsageDashboardTab analysisHost={host} />
+          </I18nProvider>,
+        ),
+      );
+    const click = (text: string) =>
+      fireEvent.click(
+        Array.from(container!.querySelectorAll('button')).find(
+          (button) => button.textContent === text,
+        )!,
+      );
+    const field = () => container!.querySelector('textarea');
+    render();
+    click('Yesterday');
+    mockState = { dashboard: yesterday, loading: false, error: null, reload };
+    render();
+    click('Estimates');
+    click('Custom analysis');
+    fireEvent.change(field()!, { target: { value: 'keep yesterday' } });
+    click('Refresh');
+    mockState = { dashboard: undefined, loading: true, error: null, reload };
+    render();
+    mockState = {
+      dashboard: undefined,
+      loading: false,
+      error: new Error('500'),
+      reload,
+    };
+    render();
+    expect(field()).toBeNull();
+    click('Try again');
+    mockState = { dashboard: yesterday, loading: false, error: null, reload };
+    render();
+    expect(field()?.value).toBe('keep yesterday');
+    expect(host.request).not.toHaveBeenCalled();
+  });
+
   it('keeps only the same-scope custom draft through failed refresh and retry', () => {
     const dashboard = makeDashboard({ generatedAt: new Date().toISOString() });
     mockState = { dashboard, loading: false, error: null, reload };

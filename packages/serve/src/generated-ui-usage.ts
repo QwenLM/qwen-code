@@ -324,10 +324,13 @@ export function usageModel(
     return undefined;
   }
   const enforcedAuth = enforcedType as AuthType | undefined;
+  const selectedType = merged.security?.auth?.selectedType;
+  const selectedAuth =
+    selectedType !== undefined && AUTH_TYPE_SET.has(selectedType)
+      ? (selectedType as AuthType)
+      : undefined;
   const currentAuth =
-    enforcedAuth ??
-    merged.security?.auth?.selectedType ??
-    getAuthTypeFromEnv(envView);
+    enforcedAuth ?? selectedAuth ?? getAuthTypeFromEnv(envView);
   if (typeof merged.fastModel === 'string' && merged.fastModel.trim()) {
     const chosen = selectConfiguredModel(
       registry,
@@ -346,14 +349,16 @@ export function usageModel(
         )
       : undefined;
   }
-  const rawName = merged.model?.name?.trim();
+  const rawName = merged.model?.name;
+  if (rawName !== undefined && typeof rawName !== 'string') return undefined;
+  const rawBaseUrl = merged.model?.baseUrl;
+  if (rawBaseUrl !== undefined && typeof rawBaseUrl !== 'string')
+    return undefined;
   const configuredName = rawName
-    ? stripRuntimeSnapshotPrefix(rawName).trim()
+    ? stripRuntimeSnapshotPrefix(rawName.trim()).trim()
     : '';
   let name = configuredName;
-  const baseUrl = configuredName
-    ? merged.model?.baseUrl?.trim() || undefined
-    : undefined;
+  const baseUrl = configuredName ? rawBaseUrl?.trim() || undefined : undefined;
   if (!name && currentAuth) {
     for (const envVar of ENV_MODEL_VARS.get(currentAuth) ?? []) {
       const value = envView[envVar]?.trim();

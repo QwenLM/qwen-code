@@ -10,11 +10,26 @@ import { join } from 'node:path';
 import type { BundledGeneratedUiConfig } from '@qwen-code/qwen-code-core/config/generated-ui.js';
 import { isTruthy } from '@qwen-code/qwen-code-core/utils/bareMode.js';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { isWorkspaceSourcedEnvKey } from '@qwen-code/settings/config/environment.js';
 import {
   expandsAgainstHome,
   isFullyQualifiedPath,
   readEnvironmentVariable,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
+
+// Operator-scoped model environment: a project .env must not choose the
+// usage model endpoint or inject its credentials.
+export function generatedUiModelEnv(
+  environment: Readonly<NodeJS.ProcessEnv>,
+): Readonly<NodeJS.ProcessEnv> {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(environment).filter(
+        ([key, value]) => value !== undefined && !isWorkspaceSourcedEnvKey(key),
+      ),
+    ),
+  );
+}
 
 /** On by default; only an explicit `false` (or an invalid value) turns it off. */
 export function isGeneratedUiSettingEnabled(value: unknown): boolean {

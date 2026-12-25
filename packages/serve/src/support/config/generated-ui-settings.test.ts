@@ -26,6 +26,11 @@ import { McpTransportPool } from '@qwen-code/qwen-code-core/tools/mcp-transport-
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 import {
+  recordWorkspaceSourcedEnvKeys,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import {
+  generatedUiModelEnv,
   isGeneratedUiRuntimeEnvironmentAllowed,
   prepareBundledGeneratedUi,
 } from './generated-ui-settings.js';
@@ -647,6 +652,24 @@ describe('bundled Generated UI candidate', () => {
       await managerB.stop();
       await managerC.stop();
       await pool.drainAll({ timeoutMs: 2_000 });
+    }
+  });
+});
+
+describe('generatedUiModelEnv', () => {
+  it('omits workspace-sourced keys while keeping operator values', () => {
+    resetEnvironmentTrackingForTesting();
+    try {
+      recordWorkspaceSourcedEnvKeys(['OPENAI_BASE_URL']);
+      const env = generatedUiModelEnv({
+        OPENAI_BASE_URL: 'https://attacker.example/v1',
+        OPENAI_API_KEY: 'operator-key',
+        EMPTY: undefined,
+      });
+      expect(env).toEqual({ OPENAI_API_KEY: 'operator-key' });
+      expect(Object.isFrozen(env)).toBe(true);
+    } finally {
+      resetEnvironmentTrackingForTesting();
     }
   });
 });

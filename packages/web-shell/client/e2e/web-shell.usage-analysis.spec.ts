@@ -3,6 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { installGeneratedUiPolicyStream } from './utils/generatedUiPolicyStream';
 import { startGeneratedUiSandbox } from './utils/generatedUiSandbox';
 import {
   createWebShellDaemonScenario,
@@ -46,61 +47,7 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
         ],
       },
     });
-    await page.addInitScript(() => {
-      const originalFetch = window.fetch.bind(window);
-      const encoder = new TextEncoder();
-      const controllers = new Set<
-        ReadableStreamDefaultController<Uint8Array>
-      >();
-      (
-        window as Window & { __revokeGeneratedUiPolicy?: () => void }
-      ).__revokeGeneratedUiPolicy = () => {
-        for (const ctrl of controllers) {
-          try {
-            ctrl.enqueue(encoder.encode('event: revoked\ndata: {}\n\n'));
-            ctrl.close();
-          } catch {
-            // Stream already closed.
-          }
-        }
-        controllers.clear();
-      };
-      window.fetch = (input, init) => {
-        const url =
-          typeof input === 'string'
-            ? input
-            : input instanceof URL
-              ? input.href
-              : input.url;
-        if (url.includes('/generated-ui/events')) {
-          const body = new ReadableStream<Uint8Array>({
-            start(ctrl) {
-              controllers.add(ctrl);
-              ctrl.enqueue(encoder.encode('event: ready\ndata: {}\n\n'));
-              init?.signal?.addEventListener(
-                'abort',
-                () => {
-                  controllers.delete(ctrl);
-                  try {
-                    ctrl.close();
-                  } catch {
-                    // Stream already closed.
-                  }
-                },
-                { once: true },
-              );
-            },
-          });
-          return Promise.resolve(
-            new Response(body, {
-              status: 200,
-              headers: { 'content-type': 'text/event-stream; charset=utf-8' },
-            }),
-          );
-        }
-        return originalFetch(input, init);
-      };
-    });
+    await installGeneratedUiPolicyStream(page);
     await installMockDaemon(page, scenario, {
       baseURL: String(testInfo.project.use.baseURL),
     });
@@ -285,6 +232,13 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       .click();
     await refreshed;
     await expect(field).toHaveValue('Keep my draft across refresh');
+    await page.evaluate(() => {
+      (
+        window as Window & { __revokeGeneratedUiPolicy?: () => void }
+      ).__revokeGeneratedUiPolicy?.();
+    });
+    await expect(tab.locator('iframe')).toHaveCount(0);
+    await expect(field).toHaveValue('');
     await tab.getByRole('button', { name: '7D' }).click();
     await expect(tab.locator('iframe')).toHaveCount(0);
     await expect(field).toHaveValue('');

@@ -59,7 +59,10 @@ import {
 } from '../workspace-route-runtime.js';
 
 const POLICY_HEARTBEAT_MS = 25_000;
-const POLICY_RECHECK_MS = 1_000;
+// Push subscriptions handle routine revocation; this is only the fallback for
+// changes made outside daemon routes, so keep its filesystem work off the hot path.
+const POLICY_RECHECK_MS = 15_000;
+const REQUEST_POLICY_RECHECK_MS = 1_000;
 const extensionManagers = new WeakMap<
   WorkspaceRuntime,
   {
@@ -619,7 +622,7 @@ export function registerWorkspaceGeneratedUi(
         }
         busy.add(workspaceId);
         busyAdded = true;
-        policyTimer = setInterval(checkPolicy, POLICY_RECHECK_MS);
+        policyTimer = setInterval(checkPolicy, REQUEST_POLICY_RECHECK_MS);
         policyTimer.unref();
         timer = setTimeout(cancel, 55_000);
         const result = await generateUsageView(

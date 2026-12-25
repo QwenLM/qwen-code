@@ -620,8 +620,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
         'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
         'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload. ' +
-        'One more whole-object read builds the Generated UI operator model environment: it copies the loaded daemon ' +
-        'environment minus workspace-sourced keys so a project .env cannot redirect the usage model endpoint or inject credentials.',
+        'One more whole-object read hands the loaded daemon environment to generatedUiModelEnv, which copies it ' +
+        'minus workspace-sourced keys so a project .env cannot redirect the usage model endpoint or inject credentials.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,

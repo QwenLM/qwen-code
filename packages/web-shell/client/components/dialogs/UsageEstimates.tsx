@@ -24,6 +24,7 @@ export function UsageEstimates({
   refreshing,
   range,
   date,
+  dateKey,
 }: {
   id: string;
   dashboard?: DaemonUsageDashboard;
@@ -31,6 +32,7 @@ export function UsageEstimates({
   refreshing: boolean;
   range: GeneratedUiPage['usage']['range'];
   date?: string;
+  dateKey?: string;
 }) {
   const { language } = useI18n();
   const labels = usageAnalysisMessages[language];
@@ -63,7 +65,7 @@ export function UsageEstimates({
         host.workspace.id,
         host.workspace.workspaceGeneration,
         range,
-        date,
+        dateKey,
       ])}
       label="usage-analysis"
       fallback={<p role="status">{labels.failed}</p>}

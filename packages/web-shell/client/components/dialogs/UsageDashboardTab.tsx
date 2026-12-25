@@ -132,6 +132,7 @@ export function UsageDashboardTab({
         refreshing={loading}
         range={range}
         date={estimateDate}
+        dateKey={date}
       />
     </ErrorBoundary>
   );
