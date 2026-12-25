@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ListFilterIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { sessionActionMessages } from '../../i18n/session-action-queue';
+import { getShadowAwareActiveElement } from '../../utils/dom';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -106,7 +107,7 @@ export function SessionActionQueue({
     if (
       !node &&
       previous &&
-      previous.ownerDocument.activeElement === previous
+      getShadowAwareActiveElement(previous) === previous
     ) {
       status.current?.focus({ preventScroll: true });
     }
