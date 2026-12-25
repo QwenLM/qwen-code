@@ -342,6 +342,7 @@ export type ServeExecutionSandboxStartupOpts = Partial<
     | 'cdpTunnelOverWs'
     | 'enableSessionShell'
     | 'channelSelection'
+    | 'standbyOnly'
   >
 >;
 
@@ -373,6 +374,9 @@ export function assertServeExecutionSandboxStartupAllowed(
   }
   if (opts.channelSelection !== undefined) {
     unsupported.push('channel workers');
+  }
+  if (opts.standbyOnly === true) {
+    unsupported.push('standby-only mode');
   }
   if (extra.sshWorkspace) {
     unsupported.push('SSH workspaces');

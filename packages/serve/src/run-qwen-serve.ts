@@ -243,6 +243,14 @@ import {
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import {
+  formatStandbyCapabilitiesFeatures,
+  PR1_STANDBY_CAPABILITY_FLAGS,
+} from './standby-capabilities.js';
+import type {
+  PendingDirectBindRequest,
+  StandbyBindStateReader,
+} from './routes/standby-control.js';
+import {
   reclaimDetachedSessionsUnderMemoryPressure,
   summarizeManagedChildMemory,
 } from './daemon-memory-pressure.js';
@@ -2298,6 +2306,7 @@ export function currentServeFeaturesForRunQwenServe(
 function createBootstrapCapabilities(input: {
   opts: ServeOptions;
   boundWorkspace: string;
+  primaryWorkspaceTrusted?: boolean;
   qwenCodeVersion?: string;
   sessionShellCommandEnabled: boolean;
   sessionArtifactsPersistenceAvailable: boolean;
@@ -2311,6 +2320,19 @@ function createBootstrapCapabilities(input: {
   shell: CapabilitiesEnvelope['shell'];
   executionSandboxEnabled?: boolean;
 }): CapabilitiesEnvelope {
+  const serveFeatures = currentServeFeaturesForRunQwenServe(
+    input.opts,
+    input.sessionShellCommandEnabled,
+    input.sessionArtifactsPersistenceAvailable,
+    input.workspaceRuntimeAvailable,
+    input.currentSessionSchedulingAvailable,
+    input.workspaceGenerationOptionsAvailable,
+    input.env,
+    input.hostCapabilities,
+    input.gitWorkspaceCloneAvailable,
+    input.executionSandboxEnabled === true,
+  );
+  const standbyOnly = input.opts.standbyOnly === true;
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
     sessionCloseRequireIdle: true,
@@ -2320,20 +2342,26 @@ function createBootstrapCapabilities(input: {
       : {}),
     shell: input.shell,
     mode: input.opts.mode,
-    features: currentServeFeaturesForRunQwenServe(
-      input.opts,
-      input.sessionShellCommandEnabled,
-      input.sessionArtifactsPersistenceAvailable,
-      input.workspaceRuntimeAvailable,
-      input.currentSessionSchedulingAvailable,
-      input.workspaceGenerationOptionsAvailable,
-      input.env,
-      input.hostCapabilities,
-      input.gitWorkspaceCloneAvailable,
-      input.executionSandboxEnabled === true,
-    ),
+    features: standbyOnly
+      ? formatStandbyCapabilitiesFeatures(
+          serveFeatures,
+          PR1_STANDBY_CAPABILITY_FLAGS,
+        )
+      : serveFeatures,
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
+    ...(standbyOnly
+      ? {
+          workspaces: [
+            {
+              id: workspaceRegistrationId(input.boundWorkspace),
+              cwd: input.boundWorkspace,
+              primary: true,
+              trusted: input.primaryWorkspaceTrusted === true,
+            },
+          ],
+        }
+      : {}),
     transports: ['rest'],
     policy: { permission: input.permissionPolicy ?? 'first-responder' },
     limits: {
@@ -2486,6 +2514,7 @@ export function createBootstrapServeApp(input: {
   workspaceRuntimeAvailable: boolean;
   currentSessionSchedulingAvailable: boolean;
   getWorkspaceGenerationOptionsAvailable: () => Promise<boolean>;
+  getPrimaryWorkspaceTrusted?: () => Promise<boolean>;
   permissionPolicy: PermissionPolicy | undefined;
   multiWorkspaceCapabilitiesRequireRuntime: boolean;
   getRuntimeError: () => string | undefined;
@@ -2515,6 +2544,7 @@ export function createBootstrapServeApp(input: {
     workspaceRuntimeAvailable,
     currentSessionSchedulingAvailable,
     getWorkspaceGenerationOptionsAvailable,
+    getPrimaryWorkspaceTrusted,
     permissionPolicy,
     multiWorkspaceCapabilitiesRequireRuntime,
     getRuntimeError,
@@ -2615,10 +2645,14 @@ export function createBootstrapServeApp(input: {
     }
     const [
       workspaceGenerationOptionsAvailable,
+      primaryWorkspaceTrusted,
       gitWorkspaceCloneAvailable,
       { getShellConfiguration },
     ] = await Promise.all([
       getWorkspaceGenerationOptionsAvailable(),
+      getPrimaryWorkspaceTrusted
+        ? getPrimaryWorkspaceTrusted()
+        : Promise.resolve(false),
       getGitAvailability(),
       import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
     ]);
@@ -2626,6 +2660,7 @@ export function createBootstrapServeApp(input: {
       createBootstrapCapabilities({
         opts,
         boundWorkspace,
+        primaryWorkspaceTrusted,
         qwenCodeVersion,
         sessionShellCommandEnabled,
         sessionArtifactsPersistenceAvailable,
@@ -3256,7 +3291,7 @@ async function runQwenServeImpl(
     preheat: {
       status: deps.bridge
         ? 'external_bridge'
-        : shouldPreheat
+        : shouldPreheat && optsIn.standbyOnly !== true
           ? 'scheduled'
           : 'not_scheduled',
     },
@@ -4693,7 +4728,9 @@ async function runQwenServeImpl(
   let startRuntimeAfterHealth: (() => void) | undefined;
   let startRuntimeForRequest: (() => boolean) | undefined;
   const deferRuntimeUntilFirstHealth =
-    deps.resolveOnListen === true && deps.deferRuntimeUntilFirstHealth === true;
+    deps.resolveOnListen === true &&
+    deps.deferRuntimeUntilFirstHealth === true &&
+    optsIn.standbyOnly !== true;
   const runtimeReady = new Promise<void>((resolve, reject) => {
     markRuntimeReady = () => {
       resolve();
@@ -5719,8 +5756,20 @@ async function runQwenServeImpl(
         configuredRuntimeDir = undefined;
       }
     }
+    const pendingDirectBinds = new Map<string, PendingDirectBindRequest>();
+    let standbyBindStateRef: StandbyBindStateReader | undefined;
+    let hasLiveBoundChildRef: () => boolean = () => false;
     const standbyPool = runtime.createServeAcpStandbyPool({
-      enabled: shouldPreheat && !pinnedExecutionSandbox,
+      enabled:
+        (shouldPreheat || opts.standbyOnly === true) && !pinnedExecutionSandbox,
+      standbyOnly: opts.standbyOnly === true,
+      ...(opts.standbyPoolSize !== undefined
+        ? { standbyPoolSize: opts.standbyPoolSize }
+        : {}),
+      ...(opts.standbyReplenish !== undefined
+        ? { standbyReplenish: opts.standbyReplenish }
+        : {}),
+      hasLiveBoundChild: () => hasLiveBoundChildRef(),
       configuredRuntimeOutputDir: configuredRuntimeDir,
       env: daemonRuntimeBaseEnv,
       resolveEnv: (dir) =>
@@ -5787,7 +5836,18 @@ async function runQwenServeImpl(
           }),
         onQueueSaturated: warnAcpQueueSaturated,
       },
-      ...(standbyPool ? { standbyPool } : {}),
+      ...(standbyPool
+        ? {
+            standbyPool,
+            consumeDirectBindRequest: (workspaceCwd: string) => {
+              const pending = pendingDirectBinds.get(workspaceCwd);
+              if (pending) {
+                pendingDirectBinds.delete(workspaceCwd);
+              }
+              return pending;
+            },
+          }
+        : {}),
       ...(extraAcpArgs ? { extraArgs: extraAcpArgs } : {}),
     });
     const channelFactoryOptions = makeChannelFactoryOptions(
@@ -7572,6 +7632,13 @@ async function runQwenServeImpl(
         sessionOwnerIndex,
         scanUnindexedOwners: deps.bridge !== undefined,
       });
+    hasLiveBoundChildRef = () =>
+      processRegistry.committedProcessCount >
+        (standbyPool?.standbyOwnedProcessCount ?? 0) ||
+      standbyBindStateRef?.isBound() === true ||
+      workspaceRegistry
+        .listManaged()
+        .some((entry) => entry.bridge.isChannelLive?.() === true);
     workspaceRegistryForPersistence.current = workspaceRegistry;
     diskRegistry = workspaceRegistry;
     subSessionWorkspaces.register(
@@ -7883,6 +7950,11 @@ async function runQwenServeImpl(
       if (provenance === 'live-conversation') {
         await liveConversationWorkspace.assertExactRoot(cwd);
       }
+      if (provenance === 'standby-bound' && opts.standbyOnly !== true) {
+        throw new Error(
+          'Standby-bound runtime provenance is only available in --standby-only mode',
+        );
+      }
       const workflowTrustAdmission: WorkflowTrustAdmission =
         buildOptions?.snapshot
           ? (workflowTrustAdmissions.get(buildOptions.snapshot) ?? {
@@ -7895,7 +7967,9 @@ async function runQwenServeImpl(
         buildOptions?.decision ??
         trustPolicy.evaluateDaemonWorkspaceTrust(snapshot, cwd);
       const trusted =
-        provenance === 'managed-scratch' || provenance === 'live-conversation'
+        provenance === 'managed-scratch' ||
+        provenance === 'live-conversation' ||
+        provenance === 'standby-bound'
           ? true
           : (buildOptions?.trusted ?? decision.targetTrusted);
       sandbox.assertDynamicAllowed();
@@ -8392,7 +8466,9 @@ async function runQwenServeImpl(
         crossWorkspaceSessionReferences,
         provenance,
         removable:
-          buildOptions?.removable ?? provenance !== 'live-conversation',
+          buildOptions?.removable ??
+          (provenance !== 'live-conversation' &&
+            provenance !== 'standby-bound'),
         ...(buildOptions?.startup ? { startup: true } : {}),
         registrationIds: [...(buildOptions?.registrationIds ?? [])],
         env: wsEnv.metadata,
@@ -8453,6 +8529,58 @@ async function runQwenServeImpl(
         }
       }
       return wsRuntime;
+    };
+
+    const disposeUnpublishedWorkspaceRuntime = (
+      unpublished: WorkspaceRuntime,
+    ): Promise<void> => {
+      const existing = runtimeCleanupPromises.get(unpublished);
+      if (existing) return existing;
+      const cleanup = (async () => {
+        unpublished.generationGuard?.close();
+        runtime
+          .getWorkspaceRuntimeCoordinatorIfSupported(unpublished)
+          ?.dispose();
+        const stopSubSessions =
+          subSessionWorkspaces.getLauncher(unpublished)?.stop;
+        try {
+          await stopSubSessions?.('workspace_stopped');
+        } catch {
+          // Continue to bridge teardown.
+        }
+        let bridgeStopped = false;
+        try {
+          if (shutdownBridges.has(unpublished.bridge)) {
+            bridgeStopped = true;
+          } else {
+            bridgeStopped = await stopUnpublishedBridge(
+              unpublished.bridge,
+              'workspace_removed',
+            );
+          }
+        } finally {
+          if (bridgeStopped) {
+            if (stopSubSessions) {
+              removeArrayValue(subSessionStoppers, stopSubSessions);
+            }
+            removeArrayValue(runtimeBridges, unpublished.bridge);
+            removeArrayValue(
+              internalRuntimeBridgesForCleanup,
+              unpublished.bridge,
+            );
+            shutdownBridges.add(unpublished.bridge);
+            runtimeReleases.get(unpublished)?.();
+            runtimeReleases.delete(unpublished);
+          }
+        }
+      })();
+      runtimeCleanupPromises.set(unpublished, cleanup);
+      void cleanup.catch(() => {
+        if (runtimeCleanupPromises.get(unpublished) === cleanup) {
+          runtimeCleanupPromises.delete(unpublished);
+        }
+      });
+      return cleanup;
     };
 
     const serveAppForRuntimeLifecycle: {
@@ -9057,6 +9185,19 @@ async function runQwenServeImpl(
       subSessionWorkspaces,
       getSessionBridges: () => runtimeBridges,
       createWorkspaceRuntime: createDynamicWorkspaceRuntime,
+      disposeUnpublishedWorkspaceRuntime,
+      ...(standbyPool ? { standbyPool } : {}),
+      registerPendingDirectBind: (canonicalWorkspaceCwd, request) => {
+        pendingDirectBinds.set(canonicalWorkspaceCwd, request);
+        return () => {
+          if (pendingDirectBinds.get(canonicalWorkspaceCwd) === request) {
+            pendingDirectBinds.delete(canonicalWorkspaceCwd);
+          }
+        };
+      },
+      onStandbyBindStateReady: (reader) => {
+        standbyBindStateRef = reader;
+      },
       ...(workspaceTrustHotReloadAvailable
         ? {
             validateWorkspaceRuntimeForPublication,
@@ -9880,7 +10021,20 @@ async function runQwenServeImpl(
 
   cliVersion ??= await cliVersionPromise;
 
-  let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
+  let bootstrapPrimaryTrusted: Promise<boolean> | undefined;
+  const resolveBootstrapPrimaryTrusted = (): Promise<boolean> =>
+    (bootstrapPrimaryTrusted ??= Promise.all([
+      loadSettingsRuntimeModules(),
+      import('./support/config/daemon-trust-policy.js'),
+    ])
+      .then(async ([settingsRuntime, trustPolicy]) => {
+        const { trustedWorkspace } = await readBootWorkspaceTrust(
+          settingsRuntime,
+          trustPolicy,
+        );
+        return trustedWorkspace;
+      })
+      .catch(() => false));
   bootstrapApp = createBootstrapServeApp({
     opts,
     primaryOriginBoot,
@@ -9898,19 +10052,9 @@ async function runQwenServeImpl(
     currentSessionSchedulingAvailable: false,
     getWorkspaceGenerationOptionsAvailable: async () => {
       if (deps.bridge && !deps.bridge.generateWorkspaceContent) return false;
-      return (bootstrapWorkspaceGenerationOptions ??= Promise.all([
-        loadSettingsRuntimeModules(),
-        import('./support/config/daemon-trust-policy.js'),
-      ])
-        .then(async ([settingsRuntime, trustPolicy]) => {
-          const { trustedWorkspace } = await readBootWorkspaceTrust(
-            settingsRuntime,
-            trustPolicy,
-          );
-          return trustedWorkspace;
-        })
-        .catch(() => false));
+      return await resolveBootstrapPrimaryTrusted();
     },
+    getPrimaryWorkspaceTrusted: resolveBootstrapPrimaryTrusted,
     permissionPolicy,
     multiWorkspaceCapabilitiesRequireRuntime: workspaceInputs.length > 1,
     getRuntimeError: () => runtimeStartupError,
@@ -9936,7 +10080,8 @@ async function runQwenServeImpl(
   const app =
     runtimeApp ??
     createDelegatingServeApp(bootstrapApp, () => runtimeApp, {
-      waitForDeferredRuntimeRoutes: deferRuntimeUntilFirstHealth,
+      waitForDeferredRuntimeRoutes:
+        deferRuntimeUntilFirstHealth || opts.standbyOnly === true,
       startRuntime: () => startRuntimeForRequest?.() ?? false,
       runtimeReady,
       authenticateDeferredRuntimeRequest: bearerAuth(
@@ -11077,8 +11222,14 @@ async function runQwenServeImpl(
               );
               return;
             }
-            if (shouldPreheat && runtime.bridge) {
+            if (shouldPreheat && runtime.bridge && opts.standbyOnly !== true) {
               startBridgePreheat(runtime.bridge, runtime.app);
+            }
+            if (opts.standbyOnly === true) {
+              // Start standby warmup before publishing runtimeApp so early
+              // /runtime/ensure or /qwen/control/standby/bind calls see an
+              // already-warming slot without racing.
+              managedStandbyPool?.scheduleInitialWarmup();
             }
             await completeRuntimeStartup(runtime.app);
             // Arm only once startup is proven. A failed readiness path already
@@ -11252,6 +11403,9 @@ async function runQwenServeImpl(
               }
             };
             beginRuntimeCoordinatorDrains(initiallyMountedApp);
+            const initiallyMountedStandbyBind = initiallyMountedApp?.locals?.[
+              'standbyBindHandle'
+            ] as { sealAndWait?: () => Promise<void> } | undefined;
             const initiallyMountedManagement = initiallyMountedApp?.locals?.[
               'workspaceManagementHandle'
             ] as { sealAndWait?: () => Promise<void> } | undefined;
@@ -11266,6 +11420,8 @@ async function runQwenServeImpl(
             // Calling an async function runs through its first await
             // synchronously. Seal an already-mounted runtime before close()
             // yields so no management request can enter the shutdown window.
+            const initialStandbyBindWait =
+              initiallyMountedStandbyBind?.sealAndWait?.();
             const initialManagementWait =
               initiallyMountedManagement?.sealAndWait?.();
             const initiallyMountedLive = initiallyMountedApp?.locals as
@@ -11460,6 +11616,9 @@ async function runQwenServeImpl(
                     | (() => Promise<void>)
                     | undefined
                 )?.();
+                const standbyBindHandle = appForCleanup?.locals?.[
+                  'standbyBindHandle'
+                ] as { sealAndWait?: () => Promise<void> } | undefined;
                 const workspaceManagementHandle = appForCleanup?.locals?.[
                   'workspaceManagementHandle'
                 ] as { sealAndWait?: () => Promise<void> } | undefined;
@@ -11471,6 +11630,10 @@ async function runQwenServeImpl(
                 const conversationActivity = appForCleanup?.locals?.[
                   'conversationRuntimeActivity'
                 ] as { sealAndWait?: () => Promise<void> } | undefined;
+                await initialStandbyBindWait;
+                if (standbyBindHandle !== initiallyMountedStandbyBind) {
+                  await standbyBindHandle?.sealAndWait?.();
+                }
                 await initialManagementWait;
                 if (workspaceManagementHandle !== initiallyMountedManagement) {
                   await workspaceManagementHandle?.sealAndWait?.();
@@ -11905,7 +12068,7 @@ async function runQwenServeImpl(
       if (preparedRuntimeApp && bridgeRef && deps.bridge) {
         runtimeApp ??= preparedRuntimeApp;
         attachLiveDiscoveryControl(preparedRuntimeApp);
-        if (shouldPreheat) {
+        if (shouldPreheat && opts.standbyOnly !== true) {
           startBridgePreheat(bridgeRef, preparedRuntimeApp);
         }
         if (opts.channelSelection && !runtimeStartupSettled) {

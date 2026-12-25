@@ -495,6 +495,8 @@ export async function main() {
   const updateCompleteExitCode = resolveUpdateCompleteExitCode();
 
   const standbyBind = await maybeAwaitAcpStandbyBind();
+  const lightweightStandbyBootstrap =
+    standbyBind?.standbyOnlyLightweightBootstrap === true;
   if (standbyBind) {
     privateAcpParentCapability = standbyBind.privateParentCapability;
     conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
@@ -629,7 +631,12 @@ export async function main() {
     process.env[ENV_CORRUPTED_PATH] = settings.corruptedPath;
     process.env[ENV_WAS_RECOVERED] = settings.wasRecovered ? '1' : '0';
   }
-  if (!executionSandboxSettings) await cleanupCheckpoints();
+  if (
+    !executionSandboxSettings &&
+    !(isAcpMode && lightweightStandbyBootstrap)
+  ) {
+    await cleanupCheckpoints();
+  }
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
@@ -1148,10 +1155,11 @@ export async function main() {
   }
 
   {
-    // Start settings file watcher (skip in bare mode)
-    const settingsWatcher = isBareMode(argv.bare)
-      ? undefined
-      : new SettingsWatcher(settings);
+    // Start settings file watcher (skip in bare mode and standby-only lightweight ACP boot)
+    const settingsWatcher =
+      isBareMode(argv.bare) || (isAcpMode && lightweightStandbyBootstrap)
+        ? undefined
+        : new SettingsWatcher(settings);
     settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
@@ -1463,6 +1471,9 @@ export async function main() {
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
           settingsWatcher,
+          ...(lightweightStandbyBootstrap
+            ? { standbyOnlyLightweightBootstrap: true }
+            : {}),
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.

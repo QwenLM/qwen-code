@@ -103,6 +103,22 @@ describe('createServeAcpStandbyPool', () => {
     ).toBeUndefined();
     expect(
       createServeAcpStandbyPool({
+        enabled: false,
+        standbyOnly: true,
+        env: {},
+        processRegistry: registry,
+      }),
+    ).toBeUndefined();
+    expect(() =>
+      createServeAcpStandbyPool({
+        enabled: true,
+        standbyPoolSize: 0,
+        env: {},
+        processRegistry: registry,
+      }),
+    ).toThrow(RangeError);
+    expect(
+      createServeAcpStandbyPool({
         enabled: true,
         env: { [SERVE_ACP_STANDBY_ENV]: '0' },
         processRegistry: registry,

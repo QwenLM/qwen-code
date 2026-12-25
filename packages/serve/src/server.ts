@@ -265,7 +265,14 @@ import {
 import {
   registerWorkspaceQualifiedRuntimeRoutes,
   registerWorkspaceRuntimeRoutes,
+  type StandbyPrimaryReadinessProvider,
 } from './routes/workspace-runtime.js';
+import {
+  registerStandbyControlRoutes,
+  type PendingDirectBindRequest,
+  type StandbyBindStateReader,
+} from './routes/standby-control.js';
+import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
 import {
   createDaemonWorkspaceService,
   type DaemonWorkspaceService,
@@ -900,8 +907,17 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
     | Promise<DaemonTrustPolicySnapshot>;
   createWorkspaceRuntime?: (
     cwd: string,
-    options: { provenance: WorkspaceRuntimeProvenance },
+    options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
   ) => Promise<WorkspaceRuntime>;
+  disposeUnpublishedWorkspaceRuntime?: (
+    runtime: WorkspaceRuntime,
+  ) => Promise<void>;
+  standbyPool?: StandbyChannelPool;
+  registerPendingDirectBind?: (
+    canonicalWorkspaceCwd: string,
+    request: PendingDirectBindRequest,
+  ) => () => void;
+  onStandbyBindStateReady?: (reader: StandbyBindStateReader) => void;
   managedScratchRoot?: ManagedScratchRoot;
   validateWorkspaceRuntimeForPublication?: (
     runtime: WorkspaceRuntime,
@@ -3380,6 +3396,7 @@ export function createServeApp(
     codexDiagnostics,
     hostedHarness,
     executionSandboxEnabled: sandboxed,
+    standbyOnly: opts.standbyOnly === true,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
     currentServeFeatures,
@@ -3556,17 +3573,53 @@ export function createServeApp(
         )?.(runtime);
     },
   });
+  const standbyBindStateRef: { current?: StandbyBindStateReader } = {};
+  let primaryVirtualReadyObserved = false;
+  const standbyPrimaryReadiness: StandbyPrimaryReadinessProvider | undefined =
+    opts.standbyOnly === true
+      ? {
+          isReady: () => {
+            if (primaryVirtualReadyObserved) return true;
+            if (
+              deps.standbyPool?.snapshot().state === 'ready' ||
+              standbyBindStateRef.current?.isBound() === true
+            ) {
+              primaryVirtualReadyObserved = true;
+              return true;
+            }
+            return standbyBindStateRef.current?.isBinding() === true;
+          },
+          waitForReady: async (timeoutMs: number) => {
+            if (primaryVirtualReadyObserved) return true;
+            if (standbyBindStateRef.current?.isBound() === true) {
+              primaryVirtualReadyObserved = true;
+              return true;
+            }
+            if (standbyBindStateRef.current?.isBinding() === true) return true;
+            if (!deps.standbyPool) return false;
+            const ready = await deps.standbyPool.waitForReady(timeoutMs);
+            if (ready || standbyBindStateRef.current?.isBound() === true) {
+              primaryVirtualReadyObserved = true;
+              return true;
+            }
+            return standbyBindStateRef.current?.isBinding() === true;
+          },
+        }
+      : undefined;
+
   registerWorkspaceRuntimeRoutes(app, {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
+    ...(standbyPrimaryReadiness ? { standbyPrimaryReadiness } : {}),
   });
   registerWorkspaceQualifiedRuntimeRoutes(app, {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
+    ...(standbyPrimaryReadiness ? { standbyPrimaryReadiness } : {}),
   });
   registerWorkspaceGitRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
@@ -3966,6 +4019,40 @@ export function createServeApp(
   (
     app.locals as { workspaceManagementHandle?: WorkspaceManagementHandle }
   ).workspaceManagementHandle = workspaceManagementHandle;
+  const standbyBindState =
+    opts.standbyOnly === true
+      ? registerStandbyControlRoutes(app, {
+          workspaceRegistry,
+          safeBody,
+          maxRegisteredWorkspaces,
+          managedScratchRoot: deps.managedScratchRoot,
+          ...(deps.liveConversationWorkspace
+            ? {
+                reservedWorkspaceRoots: [
+                  deps.liveConversationWorkspace.rootPath,
+                ],
+              }
+            : {}),
+          isClosing: () => runtimeStopsClosing,
+          createWorkspaceRuntime: deps.createWorkspaceRuntime,
+          disposeUnpublishedRuntime: deps.disposeUnpublishedWorkspaceRuntime,
+          publishStandbyBoundRuntime:
+            workspaceManagementHandle.publishStandbyBoundRuntime,
+          runWorkspaceTrustOperation: deps.runWorkspaceTrustOperation,
+          onWorkspaceRuntimeAdded: deps.workspaceRuntimeRemoval?.runtimeAdded
+            ? (runtime) => deps.workspaceRuntimeRemoval!.runtimeAdded!(runtime)
+            : undefined,
+          registerPendingDirectBind: deps.registerPendingDirectBind,
+        })
+      : undefined;
+  if (standbyBindState) {
+    standbyBindStateRef.current = standbyBindState;
+    serveAppLifecycle.addAppDrain(() => standbyBindState.sealAndWait());
+    (
+      app.locals as { standbyBindHandle?: StandbyBindStateReader }
+    ).standbyBindHandle = standbyBindState;
+    deps.onStandbyBindStateReady?.(standbyBindState);
+  }
   (
     app.locals as {
       workspaceRuntimeRemoval?: WorkspaceRuntimeRemovalController;
@@ -5410,6 +5497,7 @@ export function createServeApp(
       if (appDrainComplete) return;
       const pendingDrains = [
         (app.locals['cleanupDaemonUpdate'] as () => Promise<void>)(),
+        standbyBindState?.sealAndWait() ?? Promise.resolve(),
         workspaceManagementHandle.sealAndWait(),
         (
           app.locals as {

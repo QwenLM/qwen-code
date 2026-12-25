@@ -21,7 +21,7 @@ export interface ServeWorkspaceRuntimeCapabilityStatus {
 export interface ServeWorkspaceRuntimeStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   workspaceCwd: string;
-  state: 'cold' | 'starting' | 'active' | 'idle' | 'stopping';
+  state: 'cold' | 'starting' | 'active' | 'idle' | 'live' | 'stopping';
   runtimeLive: boolean;
   runtimeEpoch: number;
   capabilities?: {

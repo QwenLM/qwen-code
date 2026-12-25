@@ -278,7 +278,8 @@ export function createWorkspaceTrustReconciler(
       if (
         entry.state === 'active' &&
         (current?.runtime.provenance === 'managed-scratch' ||
-          current?.runtime.provenance === 'live-conversation')
+          current?.runtime.provenance === 'live-conversation' ||
+          current?.runtime.provenance === 'standby-bound')
       ) {
         options.registry.advancePolicyRevision(entry, snapshot.revision);
         continue;

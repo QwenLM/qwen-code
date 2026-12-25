@@ -147,6 +147,9 @@ describe('managed-local front-door flag validation', () => {
       '--agent-host-workspace-id=ws-1',
       '--enable-session-shell',
       '--external-tool-guard-mode=required',
+      '--standby-only',
+      '--standby-pool-size=1',
+      '--standby-replenish=idle',
     ]) {
       expect(() => validateManagedLocalFlags(['--managed', flag])).toThrow(
         /not supported with --managed/u,

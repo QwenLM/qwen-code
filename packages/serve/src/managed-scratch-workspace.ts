@@ -12,7 +12,8 @@ import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.
 export type WorkspaceRuntimeProvenance =
   | 'existing'
   | 'managed-scratch'
-  | 'live-conversation';
+  | 'live-conversation'
+  | 'standby-bound';
 
 /** Filesystem identity captured when the daemon accepts its private root. */
 export interface ManagedScratchRoot {

@@ -2769,6 +2769,7 @@ export class Config {
   private fileReadCache: FileReadCache = new FileReadCache();
   private extensionManager!: ExtensionManager;
   private skillManager: SkillManager | null = null;
+  private skillManagerInitPromise: Promise<SkillManager | null> | null = null;
   private skipBuiltinTools = false;
   private bundledGeneratedUi: Readonly<BundledGeneratedUiConfig>;
   private prepareBundledGeneratedUi?: (
@@ -13816,6 +13817,50 @@ export class Config {
 
   getSkillManager(): SkillManager | null {
     return this.skillManager;
+  }
+
+  /**
+   * Lazily initializes the SkillManager when bootstrap skipped it (e.g.
+   * standby-only lightweight ACP bootstrap) and a later workspace skills RPC
+   * requests it. Deduplicates concurrent calls and starts watching to match
+   * Config.initialize().
+   */
+  async ensureSkillManagerInitialized(): Promise<SkillManager | null> {
+    if (this.shutdownRequested) {
+      return null;
+    }
+    if (this.skillManager) {
+      return this.skillManager;
+    }
+    this.skillManagerInitPromise ??= (async () => {
+      if (this.shutdownRequested) {
+        return null;
+      }
+      const manager = new SkillManager(this);
+      try {
+        if (
+          this.shellExecutionSandbox ||
+          this.getBareMode() ||
+          this.isSafeMode()
+        ) {
+          await manager.refreshCache();
+        } else {
+          await manager.startWatching();
+        }
+      } catch (error) {
+        manager.stopWatching();
+        throw error;
+      }
+      if (this.shutdownRequested) {
+        manager.stopWatching();
+        return null;
+      }
+      this.skillManager = manager;
+      return manager;
+    })().finally(() => {
+      this.skillManagerInitPromise = null;
+    });
+    return this.skillManagerInitPromise;
   }
 
   /**

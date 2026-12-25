@@ -892,3 +892,73 @@ function buildFetchOptionsWithDispatcher(
     return NO_DISPATCHER_FALLBACK[sdkType];
   }
 }
+
+/**
+ * Perform a bounded, best-effort HEAD preconnect against `baseUrl`'s origin
+ * using the shared undici dispatcher cached by `buildRuntimeFetchOptions` so
+ * the subsequent LLM request reuses the warm TCP+TLS socket.
+ *
+ * Returns `true` on any HTTP response (including 401/404/405) and `false` on
+ * error. Never throws.
+ */
+export async function preconnectRuntimeOrigin(
+  baseUrl: string,
+  proxyUrl?: string,
+  timeoutMs = 2_000,
+): Promise<boolean> {
+  let origin: string;
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    origin = parsed.origin;
+  } catch {
+    return false;
+  }
+  const boundedTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.floor(timeoutMs) : 2_000;
+  try {
+    await preloadRuntimeFetchModule();
+    const runtimeOptions = buildRuntimeFetchOptions('openai', proxyUrl);
+    const dispatcher = runtimeOptions?.fetchOptions?.dispatcher;
+    const signal = AbortSignal.timeout(boundedTimeoutMs);
+    if (dispatcher) {
+      // undici's `fetch()` defaults `reset = true` for HEAD requests, which
+      // sends `Connection: close` and discards the freshly handshaked socket.
+      // Use `undici.request(..., { reset: false })` on the exact cached
+      // dispatcher so the TCP/TLS socket is returned to the keep-alive pool.
+      const { request: undiciRequest } = requireUndici();
+      const response = await undiciRequest(origin, {
+        method: 'HEAD',
+        reset: false,
+        dispatcher,
+        signal,
+      });
+      await response.body.dump().catch(() => undefined);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return true;
+    }
+    const fetchFn = (runtimeOptions?.fetch ?? globalThis.fetch) as (
+      input: string,
+      init?: RequestInit & Record<string, unknown>,
+    ) => Promise<Response>;
+    const response = await fetchFn(origin, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal,
+      ...(runtimeOptions?.fetchOptions ?? {}),
+    });
+    await response.arrayBuffer().catch(() => undefined);
+    return true;
+  } catch (error) {
+    debugLogger.debug(
+      `Runtime origin preconnect failed for ${origin}: ${
+        error instanceof Error
+          ? redactProxyCredentials(error.message)
+          : String(error)
+      }`,
+    );
+    return false;
+  }
+}

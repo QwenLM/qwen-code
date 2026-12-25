@@ -168,7 +168,9 @@ async function sendArchiveAttempt(
       );
     const current = entry ? entry.current?.runtime : runtime;
     const trusted =
-      current?.provenance === 'managed-scratch' && current.trusted
+      (current?.provenance === 'managed-scratch' ||
+        current?.provenance === 'standby-bound') &&
+      current.trusted
         ? true
         : deps.getWorkspaceTrustPolicySnapshot
           ? evaluateDaemonWorkspaceTrust(

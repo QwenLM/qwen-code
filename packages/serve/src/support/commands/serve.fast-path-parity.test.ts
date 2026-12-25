@@ -158,6 +158,9 @@ describe('serve fast path parity with the yargs command', () => {
       ['rate-limit-mutation', ['--rate-limit-mutation', '30']],
       ['rate-limit-read', ['--rate-limit-read', '120']],
       ['rate-limit-window-ms', ['--rate-limit-window-ms', '60000']],
+      ['standby-only', ['--standby-only']],
+      ['standby-pool-size', ['--standby-pool-size', '1']],
+      ['standby-replenish', ['--standby-replenish', 'idle']],
       ['experimental-lsp', ['--experimental-lsp']],
       ['profile', ['--profile', 'hosted-harness']],
       [

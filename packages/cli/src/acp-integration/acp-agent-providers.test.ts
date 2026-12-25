@@ -38,6 +38,7 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
+import { SettingsWatcher } from '../config/settingsWatcher.js';
 import { AcpWorkspaceSessionCache } from './workspace/workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -1675,5 +1676,82 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('standbyOnlyLightweightBootstrap lazily initializes SkillManager for qwen/skills/{install,setEnabled,delete} and skips hooks SettingsWatcher', async () => {
+    const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-sb-skill-'));
+    vi.mocked(Storage.getGlobalQwenDir).mockReturnValue(tempHome);
+    const skillDir = path.join(tempHome, 'skills', 'demo');
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(skillDir, 'SKILL.md'),
+      '---\nname: demo\ndescription: Demo\n---\nBody\n',
+      'utf8',
+    );
+    const startWatchingSpy = vi
+      .spyOn(SettingsWatcher.prototype, 'startWatching')
+      .mockImplementation(() => {});
+    let manager: Record<string, unknown> | null = null;
+    const ensureSkillManagerInitialized = vi.fn(async () => {
+      manager = {
+        parseSkillContent: vi.fn((_c, filePath, level) => ({
+          name: 'demo',
+          description: 'Demo',
+          level,
+          filePath,
+          skillRoot: path.dirname(filePath),
+          body: 'Body',
+        })),
+        refreshCache: vi.fn().mockResolvedValue(undefined),
+      };
+      return manager;
+    });
+    setMockConfig({
+      ...mockConfig,
+      getSkillManager: vi.fn(() => manager),
+      ensureSkillManagerInitialized,
+    } as unknown as Config);
+    const settings = {
+      ...makeSessionSettings(),
+      user: { path: path.join(tempHome, 'settings.json'), settings: {} },
+      workspace: { path: path.join(tempHome, 'ws.json'), settings: {} },
+      reloadScopeFromDisk: vi.fn(),
+    } as unknown as LoadedSettings;
+    const agentPromise = runAcpAgent(mockConfig, settings, mockArgv, {
+      standbyOnlyLightweightBootstrap: true,
+    });
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      expect(startWatchingSpy).not.toHaveBeenCalled();
+      expect(mockConfig.initialize).toHaveBeenCalledWith(
+        expect.objectContaining({ skipSkillManager: true }),
+      );
+      await expect(
+        agent.extMethod('qwen/skills/setEnabled', {
+          skill: { slug: 'demo', enabled: false },
+        }),
+      ).resolves.toMatchObject({ slug: 'demo', enabled: false });
+      manager = null;
+      await expect(
+        agent.extMethod('qwen/skills/install', {
+          skill: { id: 'x', slug: 'x', name: 'X', sourceUrl: 'http://bad' },
+        }),
+      ).rejects.toThrow();
+      manager = null;
+      await expect(
+        agent.extMethod('qwen/skills/delete', { skill: { slug: 'demo' } }),
+      ).resolves.toMatchObject({ slug: 'demo', deleted: true });
+      expect(ensureSkillManagerInitialized).toHaveBeenCalledTimes(3);
+    } finally {
+      startWatchingSpy.mockRestore();
+      mockConnectionState.resolve();
+      await agentPromise;
+      await fs.rm(tempHome, { recursive: true, force: true });
+    }
   });
 });

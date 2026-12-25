@@ -3200,6 +3200,7 @@ export async function runAcpAgent(
     externalToolGuardRequired?: boolean;
     externalToolGuardProviderAttached?: boolean;
     settingsWatcher?: import('../config/settingsWatcher.js').SettingsWatcher;
+    standbyOnlyLightweightBootstrap?: boolean;
   },
 ) {
   // Conversations-runtime provenance, accepted by the CLI entry point only in
@@ -3270,6 +3271,9 @@ export async function runAcpAgent(
       // redundant subprocess leaks (W119).
       skipMcpDiscovery: true,
       disableBundledGeneratedUi: true,
+      ...(options?.standbyOnlyLightweightBootstrap
+        ? { skipSkillManager: true }
+        : {}),
       // Bind the workspace-level manager's SDK callback so a runtime-added
       // client-hosted MCP server (#5626) round-trips over the parent WS.
       sendSdkMcpMessage: bootstrapClientMcpSender,
@@ -3389,6 +3393,7 @@ export async function runAcpAgent(
         hostExecutionEngine,
         options?.managedRuntimeEnvironment,
         bootstrapEmittedWarnings,
+        options?.standbyOnlyLightweightBootstrap === true,
       );
       return agentInstance;
     }, stream);
@@ -3404,16 +3409,18 @@ export async function runAcpAgent(
     throw err;
   }
 
-  const stopHooksSettingsWatcher = config.getShellExecutionSandbox?.()
-    ? () => {}
-    : startAcpHooksSettingsWatcher(
-        settings,
-        () =>
-          agentInstance
-            ? agentInstance.applyHooksReloadToKnownConfigs(true)
-            : Promise.resolve(),
-        options?.settingsWatcher,
-      );
+  const stopHooksSettingsWatcher =
+    config.getShellExecutionSandbox?.() ||
+    options?.standbyOnlyLightweightBootstrap === true
+      ? () => {}
+      : startAcpHooksSettingsWatcher(
+          settings,
+          () =>
+            agentInstance
+              ? agentInstance.applyHooksReloadToKnownConfigs(true)
+              : Promise.resolve(),
+          options?.settingsWatcher,
+        );
   registerCleanup(stopHooksSettingsWatcher);
 
   // Both the SIGTERM handler and the IDE-initiated close path need
@@ -4535,6 +4542,7 @@ class QwenAgent implements Agent {
         errors.push(error);
       }
       try {
+        await this.ensureBootstrapSkillManager(this.config);
         await this.config
           .getSkillManager()
           ?.refreshCache(skillsOnly ? { throwOnError: true } : undefined);
@@ -5778,6 +5786,7 @@ class QwenAgent implements Agent {
     private readonly hostExecutionEngine: SessionExecutionEngine = 'legacy',
     private readonly managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'],
     bootstrapEmittedWarnings?: Set<string>,
+    private readonly standbyOnlyLightweightBootstrap = false,
   ) {
     this.workspaceSettings = settings;
     if (bootstrapEmittedWarnings) {
@@ -9370,10 +9379,21 @@ class QwenAgent implements Agent {
     }
   }
 
+  private async ensureBootstrapSkillManager(config: Config): Promise<void> {
+    if (
+      this.standbyOnlyLightweightBootstrap &&
+      config === this.config &&
+      !config.getSkillManager()
+    ) {
+      await config.ensureSkillManagerInitialized?.();
+    }
+  }
+
   private async buildWorkspaceSkillsStatus(
     config: Config,
     settings: LoadedSettings,
   ): Promise<ServeWorkspaceSkillsStatus> {
+    await this.ensureBootstrapSkillManager(config);
     const skillManager = config.getSkillManager();
     if (!skillManager) {
       // No manager means nothing has been enumerated and nothing ever will be
@@ -9917,6 +9937,7 @@ class QwenAgent implements Agent {
     // synchronously (mock-style or future Config refactor) doesn't escape
     // out of `buildAcpPreflightCells` and 500 the whole envelope.
     try {
+      await this.ensureBootstrapSkillManager(config);
       const skillManager = config.getSkillManager();
       if (!skillManager) {
         return this.acpCell('skills', {
@@ -11076,12 +11097,15 @@ class QwenAgent implements Agent {
         };
       }
       case 'qwen/skills/install': {
+        await this.ensureBootstrapSkillManager(this.config);
         return installManagedSkill(this.config, params);
       }
       case 'qwen/skills/delete': {
+        await this.ensureBootstrapSkillManager(this.config);
         return deleteManagedSkill(this.config, params);
       }
       case 'qwen/skills/setEnabled': {
+        await this.ensureBootstrapSkillManager(this.config);
         return setManagedSkillEnabled(this.config, params, requestedCwd);
       }
       case 'qwen/settings/getMemory': {
@@ -17226,6 +17250,7 @@ class QwenAgent implements Agent {
           : undefined;
         let configResults: Array<PromiseSettledResult<void>> = [];
         if (refreshContent) {
+          await this.ensureBootstrapSkillManager(this.config);
           const skillManagers = new Set(
             [this.config, ...sessions.map((session) => session.getConfig())]
               .map((config) => config.getSkillManager())

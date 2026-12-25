@@ -339,6 +339,13 @@ export function registerWorkspaceQualifiedTrustRoutes(
         });
         return;
       }
+      if (runtime.provenance === 'standby-bound') {
+        res.status(409).json({
+          error: 'Standby-bound workspace trust cannot be changed',
+          code: 'standby_bound_trust_fixed',
+        });
+        return;
+      }
       const body = safeBody(req);
       const desiredState = body['desiredState'];
       if (desiredState !== 'trusted' && desiredState !== 'untrusted') {
@@ -422,6 +429,13 @@ export function registerWorkspaceQualifiedTrustRoutes(
         res.status(409).json({
           error: 'Live conversation workspace trust cannot be changed',
           code: 'live_conversation_trust_fixed',
+        });
+        return;
+      }
+      if (runtime.provenance === 'standby-bound') {
+        res.status(409).json({
+          error: 'Standby-bound workspace trust cannot be changed',
+          code: 'standby_bound_trust_fixed',
         });
         return;
       }

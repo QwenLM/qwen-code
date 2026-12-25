@@ -5,6 +5,10 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
+import {
+  STATUS_SCHEMA_VERSION,
+  type ServeWorkspaceRuntimeStatus,
+} from '@qwen-code/acp-bridge/status';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   requireTrustedWorkspaceRuntime,
@@ -15,13 +19,54 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
+import {
+  getWorkspaceRuntimeCoordinatorIfSupported,
+  WorkspaceRuntimeStillStartingError,
+} from '../workspace-runtime-coordinator.js';
+
+const STANDBY_ENSURE_WAIT_TIMEOUT_MS = 30_000;
+
+export interface StandbyPrimaryReadinessProvider {
+  isReady(): boolean;
+  waitForReady(timeoutMs: number): Promise<boolean>;
+}
 
 interface RegisterWorkspaceRuntimeRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
   sendBridgeError: SendBridgeError;
+  standbyPrimaryReadiness?: StandbyPrimaryReadinessProvider;
+}
+
+function buildStandbyVirtualPrimaryStatus(
+  workspaceCwd: string,
+  ready: boolean,
+): ServeWorkspaceRuntimeStatus {
+  if (ready) {
+    return {
+      v: STATUS_SCHEMA_VERSION,
+      workspaceCwd,
+      state: 'live',
+      runtimeLive: true,
+      runtimeEpoch: 1,
+      capabilities: {
+        mcp: { state: 'ready', revision: 1, runtimeEpoch: 1 },
+        skills: { state: 'ready', revision: 1, runtimeEpoch: 1 },
+      },
+    };
+  }
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    workspaceCwd,
+    state: 'starting',
+    runtimeLive: false,
+    runtimeEpoch: 0,
+    capabilities: {
+      mcp: { state: 'not_started', revision: 0 },
+      skills: { state: 'not_started', revision: 0 },
+    },
+  };
 }
 
 type ResolveRuntime = (req: Request, res: Response) => WorkspaceRuntime | null;
@@ -42,10 +87,10 @@ function registerFor(
   resolveRuntime: ResolveRuntime,
   deps: Pick<
     RegisterWorkspaceRuntimeRoutesDeps,
-    'mutate' | 'safeBody' | 'sendBridgeError'
+    'mutate' | 'safeBody' | 'sendBridgeError' | 'standbyPrimaryReadiness'
   >,
 ): void {
-  const { mutate, safeBody, sendBridgeError } = deps;
+  const { mutate, safeBody, sendBridgeError, standbyPrimaryReadiness } = deps;
 
   app.post(`${base}/runtime/ensure`, mutate(), async (req, res) => {
     const runtime = resolveRuntime(req, res);
@@ -60,6 +105,32 @@ function registerFor(
       });
       return;
     }
+    if (
+      runtime.primary &&
+      standbyPrimaryReadiness &&
+      !coordinator.status().runtimeLive
+    ) {
+      try {
+        const ready =
+          standbyPrimaryReadiness.isReady() ||
+          (await standbyPrimaryReadiness.waitForReady(
+            STANDBY_ENSURE_WAIT_TIMEOUT_MS,
+          )) ||
+          standbyPrimaryReadiness.isReady();
+        if (!ready) {
+          sendBridgeError(res, new WorkspaceRuntimeStillStartingError(), {
+            route,
+          });
+          return;
+        }
+        res
+          .status(200)
+          .json(buildStandbyVirtualPrimaryStatus(runtime.workspaceCwd, true));
+      } catch (error) {
+        sendBridgeError(res, error, { route });
+      }
+      return;
+    }
     try {
       res.status(200).json(await coordinator.ensure());
     } catch (error) {
@@ -72,6 +143,21 @@ function registerFor(
     if (!runtime) return;
     const coordinator = requireRuntimeCoordinator(runtime, res);
     if (!coordinator) return;
+    if (
+      runtime.primary &&
+      standbyPrimaryReadiness &&
+      !coordinator.status().runtimeLive
+    ) {
+      res
+        .status(200)
+        .json(
+          buildStandbyVirtualPrimaryStatus(
+            runtime.workspaceCwd,
+            standbyPrimaryReadiness.isReady(),
+          ),
+        );
+      return;
+    }
     res.status(200).json(coordinator.status());
   });
 }
@@ -101,7 +187,7 @@ export function registerWorkspaceQualifiedRuntimeRoutes(
   app: Application,
   deps: Pick<
     RegisterWorkspaceRuntimeRoutesDeps,
-    'mutate' | 'safeBody' | 'sendBridgeError'
+    'mutate' | 'safeBody' | 'sendBridgeError' | 'standbyPrimaryReadiness'
   > & { workspaceRegistry: WorkspaceRegistry },
 ): void {
   registerFor(

@@ -128,6 +128,90 @@ describe('maybeAwaitAcpStandbyBind', () => {
     expect(remaining?.toString('utf8')).toBe(trailingRpc);
   });
 
+  it('applies non-protected envOverrides (including deletions), blocks LD_/DYLD_ prefixes, and refreshes stale TLS preconnect on bind', async () => {
+    const token = 'e'.repeat(64);
+    const env: NodeJS.ProcessEnv = {
+      [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+      OPENAI_BASE_URL: 'https://api.example.invalid/v1',
+      HTTPS_PROXY: 'http://proxy.example.invalid:8080',
+      STALE_VAR_TO_DELETE: 'old-value',
+    };
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const preconnectCalls: Array<{ baseUrl: string; proxyUrl?: string }> = [];
+    let currentTime = 10_000;
+
+    const parked = maybeAwaitAcpStandbyBind({
+      env,
+      argv: ['node', 'cli', '--acp'],
+      stdin,
+      stdout,
+      pid: 5151,
+      preloadModules: async () => {},
+      preconnectOrigin: async (baseUrl, proxyUrl) => {
+        preconnectCalls.push({ baseUrl, proxyUrl });
+        return true;
+      },
+      now: () => currentTime,
+      chdir: () => {},
+      resetProfiler: () => {},
+      onSignal: () => () => {},
+      exit: (code) => {
+        throw new ExitSent(code);
+      },
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(preconnectCalls).toEqual([
+      {
+        baseUrl: 'https://api.example.invalid/v1',
+        proxyUrl: 'http://proxy.example.invalid:8080',
+      },
+    ]);
+
+    // Advance past 55s staleness window before sending bind frame.
+    currentTime += 60_000;
+    stdin.write(
+      `${JSON.stringify({
+        [ACP_STANDBY_BIND_MARKER]: 1,
+        token,
+        cwd: '/workspace/bound',
+        standbyOnlyLightweightBootstrap: true,
+        envOverrides: {
+          CUSTOM_WORKSPACE_VAR: 'hello',
+          STALE_VAR_TO_DELETE: null,
+          QWEN_SERVER_TOKEN: 'must-be-ignored',
+          QWEN_DAEMON_TOKEN: 'must-be-ignored',
+          NODE_OPTIONS: '--require=evil',
+          LD_PRELOAD: '/tmp/evil.so',
+          LD_AUDIT: '/tmp/evil-audit.so',
+          DYLD_FORCE_FLAT_NAMESPACE: '1',
+          NODE_EXTRA_CA_CERTS: '/tmp/evil.pem',
+          PRIVATE_SECRET: 'must-be-ignored',
+          [PRIVATE_ACP_STANDBY_TOKEN_ENV]: 'must-be-ignored',
+        },
+      })}\n`,
+    );
+
+    const result = await parked;
+    expect(env['CUSTOM_WORKSPACE_VAR']).toBe('hello');
+    expect(env['STALE_VAR_TO_DELETE']).toBeUndefined();
+    expect(env['QWEN_SERVER_TOKEN']).toBeUndefined();
+    expect(env['QWEN_DAEMON_TOKEN']).toBeUndefined();
+    expect(env['NODE_OPTIONS']).toBeUndefined();
+    expect(env['LD_PRELOAD']).toBeUndefined();
+    expect(env['LD_AUDIT']).toBeUndefined();
+    expect(env['DYLD_FORCE_FLAT_NAMESPACE']).toBeUndefined();
+    expect(env['NODE_EXTRA_CA_CERTS']).toBeUndefined();
+    expect(env['PRIVATE_SECRET']).toBeUndefined();
+    expect(env[PRIVATE_ACP_STANDBY_TOKEN_ENV]).toBeUndefined();
+    expect(preconnectCalls).toHaveLength(2);
+    expect(result).toEqual({
+      standbyOnlyLightweightBootstrap: true,
+      conversationsRuntime: false,
+    });
+  });
+
   it('exits 0 cleanly on stdin EOF or SIGTERM while parked', async () => {
     const token = 'b'.repeat(64);
     const stdin = new PassThrough();
