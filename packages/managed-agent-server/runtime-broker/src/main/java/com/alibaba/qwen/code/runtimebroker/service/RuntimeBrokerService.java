@@ -1196,6 +1196,13 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         }));
     }
 
+    public CompletionStage<String> executionOwner(String harnessSessionId, String executionCallId) {
+        requireOpen(closed);
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
+        return mapStoreFailure(safeStage(() -> CompletableFuture.completedFuture(
+                executionState.requireOwner(harnessSessionId, executionId))));
+    }
+
     public CompletionStage<ToolExecutionRecord> getExecution(
             String harnessSessionId, String runtimeSessionId,
             String executionCallId) {

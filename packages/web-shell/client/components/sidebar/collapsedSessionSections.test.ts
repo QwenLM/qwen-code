@@ -2,8 +2,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   COLLAPSED_SESSION_SECTIONS_STORAGE_KEY,
+  EXPANDED_WORKING_SECTIONS_STORAGE_KEY,
+  readWorkingSectionExpanded,
   readWorkspaceCollapsedGroupIds,
   replaceOwnedCollapsedSessionSectionIds,
+  writeWorkingSectionExpanded,
   writeWorkspaceCollapsedGroupIds,
 } from './collapsedSessionSections';
 
@@ -62,5 +65,26 @@ describe('collapsedSessionSections helpers', () => {
       'ws:ws-1|ungrouped',
       'ws:ws-2|group:group-b',
     ]);
+  });
+
+  it('defaults working folds to collapsed and persists per-scope expansion without clobbering siblings', () => {
+    expect(readWorkingSectionExpanded('ws:alpha')).toBe(false);
+    expect(readWorkingSectionExpanded('recent')).toBe(false);
+
+    writeWorkingSectionExpanded('ws:alpha', true);
+    writeWorkingSectionExpanded('recent', true);
+    expect(readWorkingSectionExpanded('ws:alpha')).toBe(true);
+    expect(readWorkingSectionExpanded('recent')).toBe(true);
+    expect(readWorkingSectionExpanded('ws:beta')).toBe(false);
+
+    writeWorkingSectionExpanded('ws:alpha', false);
+    expect(readWorkingSectionExpanded('ws:alpha')).toBe(false);
+    expect(readWorkingSectionExpanded('recent')).toBe(true);
+    expect(
+      JSON.parse(
+        window.localStorage.getItem(EXPANDED_WORKING_SECTIONS_STORAGE_KEY) ??
+          '[]',
+      ),
+    ).toEqual(['recent']);
   });
 });

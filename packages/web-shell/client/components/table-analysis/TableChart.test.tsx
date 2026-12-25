@@ -1,138 +1,41 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n';
 import { WEB_SHELL_LANGUAGES } from '../../i18n-language';
 import { InteractionBlockContext } from '../../interactionBlockContext';
-import { WebShellPortalRootContext } from '../../portalRoot';
 import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import DelimitedTablePreview from '../artifacts/DelimitedTablePreview';
 import { EnhancedMarkdownTable } from '../messages/EnhancedMarkdownTable';
 import { useTableAnalysis } from '../../hooks/use-table-analysis';
-import { TooltipProvider } from '../ui/tooltip';
 import { TableAnalysisPanel } from './TableAnalysisPanel';
 import {
   MarkdownSourceContext,
   TableComposerProvider,
   TableSelectionAction,
-  type TableComposer,
 } from '../table-selection/TableSelectionAction';
 import type { TableSelection } from '../table-selection/selection';
 import { chartMessages } from './messages';
 import { TableChart } from './TableChart';
+import { createTableChartHarness } from '../../test/tableChartHarness';
 
-let host: HTMLElement;
-let portal: HTMLElement;
-let root: Root;
-let target: TableComposer;
-const draft = vi.fn();
-const trigger = () =>
-  host.querySelector<HTMLButtonElement>('[data-web-shell-table-chart-trigger]');
-const dialog = () =>
-  portal.querySelector<HTMLElement>('[data-web-shell-table-chart-dialog]');
-const marks = () =>
-  Array.from(
-    portal.querySelectorAll<SVGGElement>('svg [data-selection-index]'),
-    (el) => [el.dataset.selectionIndex, el.dataset.sourceRow],
-  );
-const selection: TableSelection = {
-  source: 'CSV',
-  path: 'orders.csv',
-  columns: [2, 0, 4],
-  rowCount: 4,
-  heading: (c) => ['Value', '', 'Team', '', 'Delta'][c]!,
-  sourceRow: (i) => [7, 6, 2, 4][i]!,
-  value: (i, c) =>
-    c === 2
-      ? 'East'
-      : c === 0
-        ? ['1', '-2', '0', '2'][i]!
-        : ['3', '', '1', '-1'][i]!,
-};
+const h = createTableChartHarness();
+const { draft, selection } = h;
+const {
+  trigger,
+  dialog,
+  marks,
+  render,
+  open,
+  pressEscape,
+  expectFocus,
+  choose,
+} = h;
 
-beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
-  host = document.createElement('div');
-  portal = document.createElement('div');
-  document.body.append(host, portal);
-  root = createRoot(host);
-  target = {
-    scope: 'workspace/session',
-    enabled: true,
-    isCurrent: () => true,
-    editor: {
-      current: {
-        getText: () => '',
-        isShellMode: () => false,
-        focus: vi.fn(),
-        addTags: draft,
-      },
-    },
-  };
-});
-afterEach(() => {
-  act(() => root.unmount());
-  host.remove();
-  portal.remove();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
-});
-async function render(
-  content: ReactNode = <TableSelectionAction selection={selection} />,
-  portalRoot: HTMLElement = portal,
-) {
-  await act(async () =>
-    root.render(
-      <I18nProvider language="en">
-        <WebShellPortalRootContext.Provider value={portalRoot}>
-          <TooltipProvider>
-            <TableComposerProvider value={target}>
-              {content}
-            </TableComposerProvider>
-          </TooltipProvider>
-        </WebShellPortalRootContext.Provider>
-      </I18nProvider>,
-    ),
-  );
-}
-async function open() {
-  act(() => trigger()!.focus());
-  await act(async () => trigger()!.click());
-  expect(dialog()).not.toBeNull();
-}
-async function pressEscape() {
-  await act(async () => {
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
-async function expectFocus(element: Element | null) {
-  await vi.waitFor(() => expect(document.activeElement).toBe(element));
-}
-function choose(select: HTMLSelectElement, value: string) {
-  act(() => {
-    select.value = value;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-}
+beforeEach(() => h.setup());
+afterEach(() => h.cleanup());
 
 describe('analysis panel', () => {
-  const panel = () =>
-    portal.querySelector<HTMLElement>('[data-web-shell-analysis-panel]');
-  const move = () =>
-    dialog()!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-analysis-open]',
-    );
+  const { panel, move } = h;
 
   it('keeps the original viewer without an eligible destination', async () => {
     await render();
@@ -145,12 +48,12 @@ describe('analysis panel', () => {
     function Host({ enabled = true, occupied = false, fullscreen = false }) {
       const { chat, preview } = useTableAnalysis({
         enabled,
-        dock: occupied ? null : portal,
+        dock: occupied ? null : h.portal,
         drawer: occupied,
         fullscreen,
       });
       return (
-        <TableComposerProvider value={{ ...target, analysis: chat }}>
+        <TableComposerProvider value={{ ...h.target, analysis: chat }}>
           <span data-preview-eligible={!!preview} />
           <TableSelectionAction selection={selection} />
           <TableSelectionAction selection={selection} />
@@ -166,7 +69,7 @@ describe('analysis panel', () => {
       await open();
       expect(move()).toBeNull();
       expect(
-        host
+        h.host
           .querySelector('[data-preview-eligible]')!
           .getAttribute('data-preview-eligible'),
       ).toBe(String(!!props.occupied && !props.fullscreen));
@@ -176,14 +79,14 @@ describe('analysis panel', () => {
     await open();
     await act(async () => move()!.click());
     expect(panel()).not.toBeNull();
-    const triggers = host.querySelectorAll<HTMLButtonElement>(
+    const triggers = h.host.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-table-chart-trigger]',
     );
     await act(async () => triggers[1]!.click());
     expect(panel()).toBeNull();
     await act(async () => move()!.click());
     expect(
-      portal.querySelectorAll('[data-web-shell-analysis-panel]'),
+      h.portal.querySelectorAll('[data-web-shell-analysis-panel]'),
     ).toHaveLength(1);
     await act(async () =>
       panel()!
@@ -198,12 +101,12 @@ describe('analysis panel', () => {
     async (mode) => {
       const analysis = {
         Panel: TableAnalysisPanel,
-        destination: portal,
+        destination: h.portal,
         dismiss: { current: undefined },
       };
       let current = true;
-      target.isCurrent = () => current;
-      target.analysis = analysis;
+      h.target.isCurrent = () => current;
+      h.target.analysis = analysis;
       await render();
       await open();
       act(() =>
@@ -223,14 +126,14 @@ describe('analysis panel', () => {
         current = true;
       } else if (mode === 'hidden') {
         await act(async () => {
-          host.hidden = true;
+          h.host.hidden = true;
           add.click();
         });
-        host.hidden = false;
+        h.host.hidden = false;
       } else if (mode === 'unmount') await render(null);
       else if (mode === 'sample') {
         const input = document.createElement('input');
-        portal.append(input);
+        h.portal.append(input);
         input.focus();
         await render(
           <TableSelectionAction
@@ -239,15 +142,15 @@ describe('analysis panel', () => {
         );
         expect(document.activeElement).toBe(input);
       } else {
-        target =
+        h.target =
           mode === 'scope'
-            ? { ...target, scope: 'another/session' }
-            : { ...target, analysis: undefined };
+            ? { ...h.target, scope: 'another/session' }
+            : { ...h.target, analysis: undefined };
         await render();
       }
       expect(panel()).toBeNull();
       expect(analysis.dismiss.current).toBeUndefined();
-      target = { ...target, scope: 'workspace/session', analysis };
+      h.target = { ...h.target, scope: 'workspace/session', analysis };
       await render();
       expect(panel()).toBeNull();
       expect(dialog()).toBeNull();
@@ -291,8 +194,8 @@ describe('chart point', () => {
     expect(details()).toBeNull();
     expect(add()).toBeNull();
     expect([
-      ...host.querySelectorAll('[data-web-shell-table-chart-trigger]'),
-      ...portal.querySelectorAll('[data-web-shell-table-chart-trigger]'),
+      ...h.host.querySelectorAll('[data-web-shell-table-chart-trigger]'),
+      ...h.portal.querySelectorAll('[data-web-shell-table-chart-trigger]'),
     ]).toHaveLength(1);
     clickMark(2);
     expect(point(2).getAttribute('aria-pressed')).toBe('true');
@@ -394,10 +297,10 @@ describe('chart point', () => {
     expect(point(2).tabIndex).toBe(-1);
     expect(point(3).tabIndex).toBe(-1);
     expect(add()).toBeNull();
-    const press = (target: HTMLButtonElement, key: string, modifier?: string) =>
+    const press = (button: HTMLButtonElement, key: string, modifier?: string) =>
       act(() => {
-        target.focus();
-        target.dispatchEvent(
+        button.focus();
+        button.dispatchEvent(
           new KeyboardEvent('keydown', {
             key,
             bubbles: true,
@@ -443,7 +346,7 @@ describe('chart point', () => {
       expect(add()).toBeNull();
       clickMark(1);
     }
-    target = { ...target, scope: 'another' };
+    h.target = { ...h.target, scope: 'another' };
     await render();
     expect(dialog()).toBeNull();
     await open();
@@ -491,7 +394,7 @@ describe('chart point', () => {
 
   it('passes the original editor guard through drawer close', async () => {
     const reveal = vi.fn();
-    target.reveal = reveal;
+    h.target.reveal = reveal;
     await render(
       <TableSelectionAction selection={selection} onAdded={vi.fn()} />,
     );
@@ -500,13 +403,13 @@ describe('chart point', () => {
     await act(async () => add()!.click());
     await vi.waitFor(() => expect(reveal).toHaveBeenCalledOnce());
     const [focus] = reveal.mock.calls[0]!;
-    const original = target.editor.current!;
+    const original = h.target.editor.current!;
     focus();
     expect(original.focus).toHaveBeenCalledOnce();
-    target.editor.current = { ...original, focus: vi.fn() };
+    h.target.editor.current = { ...original, focus: vi.fn() };
     focus();
     expect(original.focus).toHaveBeenCalledOnce();
-    expect(target.editor.current.focus).not.toHaveBeenCalled();
+    expect(h.target.editor.current.focus).not.toHaveBeenCalled();
   });
 
   it.each(['editor', 'owner', 'visibility'])(
@@ -515,8 +418,8 @@ describe('chart point', () => {
       const reveal = vi.fn(),
         onAdded = vi.fn();
       let current = true;
-      target.isCurrent = () => current;
-      target.reveal = reveal;
+      h.target.isCurrent = () => current;
+      h.target.reveal = reveal;
       await render(
         <TableSelectionAction selection={selection} onAdded={onAdded} />,
       );
@@ -527,9 +430,9 @@ describe('chart point', () => {
       act(() => add()!.click());
       expect(draft).toHaveBeenCalledOnce();
       expect(closed).not.toHaveBeenCalled();
-      if (lost === 'editor') target.editor.current = null;
+      if (lost === 'editor') h.target.editor.current = null;
       if (lost === 'owner') current = false;
-      if (lost === 'visibility') host.hidden = true;
+      if (lost === 'visibility') h.host.hidden = true;
       await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
       expect(reveal).not.toHaveBeenCalled();
       expect(onAdded).not.toHaveBeenCalled();
@@ -580,8 +483,8 @@ describe('chart point', () => {
     });
     await vi.waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
     expect(dialog()).toBeNull();
-    const editor = target.editor.current!;
-    target.editor.current = null;
+    const editor = h.target.editor.current!;
+    h.target.editor.current = null;
     onAdded.mock.calls[0]![0]();
     expect(editor.focus).not.toHaveBeenCalled();
   });
@@ -590,22 +493,22 @@ describe('chart point', () => {
     'rejects %s at activation',
     async (mode) => {
       let current = true;
-      target.isCurrent = () => current;
+      h.target.isCurrent = () => current;
       await render();
       await open();
       clickMark(0);
-      const editor = target.editor.current!;
+      const editor = h.target.editor.current!;
       editor.isShellMode = () => mode === 'shell';
       editor.getText = () => mode;
-      if (mode === 'missing') target.editor.current = null;
+      if (mode === 'missing') h.target.editor.current = null;
       current = mode !== 'stale';
       await act(async () => {
-        if (mode === 'hidden') host.hidden = true;
+        if (mode === 'hidden') h.host.hidden = true;
         add()!.click();
       });
       expect(draft).not.toHaveBeenCalled();
       expect(editor.focus).not.toHaveBeenCalled();
-      if (current && !host.hidden)
+      if (current && !h.host.hidden)
         expect(details()!.textContent).toContain('Switch to a message draft');
     },
   );
@@ -638,7 +541,7 @@ describe('chart point', () => {
   it('rejects a chart point after its shadow host is detached', async () => {
     const outer = document.createElement('div');
     document.body.append(outer);
-    outer.attachShadow({ mode: 'open' }).append(host);
+    outer.attachShadow({ mode: 'open' }).append(h.host);
     try {
       await render();
       await open();
@@ -660,7 +563,7 @@ describe('chart point', () => {
   it('checks a shadow host synchronously before the portaled action can escape a hidden pane', async () => {
     const outer = document.createElement('div');
     document.body.append(outer);
-    outer.attachShadow({ mode: 'open' }).append(host);
+    outer.attachShadow({ mode: 'open' }).append(h.host);
     try {
       await render();
       await open();
@@ -732,25 +635,25 @@ describe('table chart', () => {
 
   it('inspects a directly rendered chart without offering an unwired add action', async () => {
     await render(<TableChart selection={selection} />);
-    const mark = host.querySelector('svg [data-selection-index="1"]')!;
+    const mark = h.host.querySelector('svg [data-selection-index="1"]')!;
     act(() => {
       mark.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(
-      host.querySelector('[data-web-shell-chart-point-details]'),
+      h.host.querySelector('[data-web-shell-chart-point-details]'),
     ).not.toBeNull();
-    expect(host.querySelector('[data-web-shell-chart-point-add]')).toBeNull();
+    expect(h.host.querySelector('[data-web-shell-chart-point-add]')).toBeNull();
   });
 
   it('invalidates a direct chart point when a same-size sample changes', async () => {
     await render(<TableChart selection={selection} />);
     act(() => {
-      host
+      h.host
         .querySelector('svg [data-selection-index="1"]')!
         .dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(
-      host.querySelector('[data-web-shell-chart-point-details]'),
+      h.host.querySelector('[data-web-shell-chart-point-details]'),
     ).not.toBeNull();
     await render(
       <TableChart
@@ -761,7 +664,7 @@ describe('table chart', () => {
       />,
     );
     expect(
-      host.querySelector('[data-web-shell-chart-point-details]'),
+      h.host.querySelector('[data-web-shell-chart-point-details]'),
     ).toBeNull();
   });
 
@@ -779,10 +682,10 @@ describe('table chart', () => {
         }}
       />,
     );
-    expect(host.querySelector('svg line[x2="100%"]')!.getAttribute('y1')).toBe(
-      '95%',
-    );
-    const bars = [...host.querySelectorAll('rect')];
+    expect(
+      h.host.querySelector('svg line[x2="100%"]')!.getAttribute('y1'),
+    ).toBe('95%');
+    const bars = [...h.host.querySelectorAll('rect')];
     expect(
       bars.map((b) => [b.getAttribute('y'), b.getAttribute('height')]),
     ).toEqual([
@@ -828,8 +731,8 @@ describe('table chart', () => {
         }}
       />,
     );
-    expect(host.textContent).toContain('First 2 × 20');
-    expect(host.textContent).toContain('Omitted: 0 rows, 3 columns');
+    expect(h.host.textContent).toContain('First 2 × 20');
+    expect(h.host.textContent).toContain('Omitted: 0 rows, 3 columns');
   });
 
   it('defaults to the numeric column with the most valid values', async () => {
@@ -846,9 +749,11 @@ describe('table chart', () => {
         }}
       />,
     );
-    const [, measure] = host.querySelectorAll('select');
+    const [, measure] = h.host.querySelectorAll('select');
     expect(measure!.value).toBe('1');
-    expect(host.querySelectorAll('svg [data-selection-index]')).toHaveLength(2);
+    expect(h.host.querySelectorAll('svg [data-selection-index]')).toHaveLength(
+      2,
+    );
   });
 
   it('discloses both caps and preview truncation even without a numeric column', async () => {
@@ -873,8 +778,8 @@ describe('table chart', () => {
       'File preview truncated',
       'No usable numbers',
     ])
-      expect(host.textContent).toContain(text);
-    expect(host.querySelector('svg')).toBeNull();
+      expect(h.host.textContent).toContain(text);
+    expect(h.host.querySelector('svg')).toBeNull();
   });
 
   it('uses text for untrusted inputs and renders zero without a non-finite coordinate', async () => {
@@ -889,10 +794,10 @@ describe('table chart', () => {
         }}
       />,
     );
-    expect(host.textContent).toContain(unsafe);
-    expect(host.querySelector('img,script')).toBeNull();
-    expect(host.querySelector('svg')!.outerHTML).not.toMatch(/NaN|Infinity/);
-    expect(host.querySelectorAll('rect[height="0%"]')).toHaveLength(4);
+    expect(h.host.textContent).toContain(unsafe);
+    expect(h.host.querySelector('img,script')).toBeNull();
+    expect(h.host.querySelector('svg')!.outerHTML).not.toMatch(/NaN|Infinity/);
+    expect(h.host.querySelectorAll('rect[height="0%"]')).toHaveLength(4);
     for (const locale of WEB_SHELL_LANGUAGES)
       expect(Object.keys(chartMessages[locale])).toEqual(
         Object.keys(chartMessages.en),
@@ -929,7 +834,7 @@ describe('table chart', () => {
 
   it('rejects stale clicks and drops a portal on owner, selection or visibility loss', async () => {
     let current = false;
-    target.isCurrent = () => current;
+    h.target.isCurrent = () => current;
     await render();
     act(() => trigger()!.click());
     expect(dialog()).toBeNull();
@@ -944,7 +849,7 @@ describe('table chart', () => {
     await render();
     expect(dialog()).toBeNull();
     await open();
-    target = { ...target, scope: 'other' };
+    h.target = { ...h.target, scope: 'other' };
     await render();
     expect(dialog()).toBeNull();
     await open();
@@ -953,36 +858,36 @@ describe('table chart', () => {
     await render();
     await open();
     await act(async () => {
-      host.hidden = true;
+      h.host.hidden = true;
     });
     expect(dialog()).toBeNull();
     act(() => trigger()!.click());
     expect(dialog()).toBeNull();
-    host.hidden = false;
+    h.host.hidden = false;
     await render();
     expect(dialog()).toBeNull();
     await open();
     await act(async () => {
-      host.dataset.paneHidden = '';
+      h.host.dataset.paneHidden = '';
     });
     expect(dialog()).toBeNull();
-    delete host.dataset.paneHidden;
+    delete h.host.dataset.paneHidden;
     await open();
     await act(async () => {
-      host.setAttribute('inert', '');
+      h.host.setAttribute('inert', '');
     });
     expect(dialog()).toBeNull();
-    host.removeAttribute('inert');
+    h.host.removeAttribute('inert');
     await render();
     expect(dialog()).toBeNull();
     await open();
     await act(async () => {
-      host.style.display = 'none';
+      h.host.style.display = 'none';
     });
     expect(dialog()).toBeNull();
-    host.style.display = '';
+    h.host.style.display = '';
     await open();
-    target = { ...target, enabled: false };
+    h.target = { ...h.target, enabled: false };
     await render();
     expect(dialog()).toBeNull();
   });
@@ -991,9 +896,9 @@ describe('table chart', () => {
     'keeps a Markdown selection through a portaled control click and Escape (dock: %s)',
     async (dock) => {
       if (dock)
-        target.analysis = {
+        h.target.analysis = {
           Panel: TableAnalysisPanel,
-          destination: portal,
+          destination: h.portal,
           dismiss: { current: undefined },
         };
       await render(
@@ -1021,7 +926,7 @@ describe('table chart', () => {
         </MarkdownSourceContext.Provider>,
       );
       expect(trigger()).toBeNull();
-      const grid = host.querySelector('[aria-description]')!;
+      const grid = h.host.querySelector('[aria-description]')!;
       for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
         act(() => {
           grid.dispatchEvent(
@@ -1057,7 +962,7 @@ describe('table chart', () => {
       }
       await act(async () => {
         (dock
-          ? portal.querySelector('[data-web-shell-analysis-close]')!
+          ? h.portal.querySelector('[data-web-shell-analysis-close]')!
           : document
         ).dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -1101,12 +1006,12 @@ describe('table chart', () => {
       </MarkdownSourceContext.Provider>,
     );
     act(() =>
-      host
+      h.host
         .querySelector<HTMLButtonElement>('button[aria-label="Fullscreen"]')!
         .click(),
     );
-    expect(portal.querySelector('[role="dialog"]')).not.toBeNull();
-    const grid = portal.querySelector<HTMLElement>('[aria-description]')!;
+    expect(h.portal.querySelector('[role="dialog"]')).not.toBeNull();
+    const grid = h.portal.querySelector<HTMLElement>('[aria-description]')!;
     for (const key of ['Enter', 'ArrowDown', 'ArrowRight']) {
       act(() => {
         grid.dispatchEvent(
@@ -1118,7 +1023,7 @@ describe('table chart', () => {
         );
       });
     }
-    const fullscreenTrigger = portal.querySelector<HTMLButtonElement>(
+    const fullscreenTrigger = h.portal.querySelector<HTMLButtonElement>(
       '[data-web-shell-table-chart-trigger]',
     )!;
     expect(fullscreenTrigger).not.toBeNull();
@@ -1127,15 +1032,15 @@ describe('table chart', () => {
       fullscreenTrigger.click();
     });
     expect(
-      portal.querySelector('[data-web-shell-table-chart-dialog]'),
+      h.portal.querySelector('[data-web-shell-table-chart-dialog]'),
     ).not.toBeNull();
-    expect(portal.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+    expect(h.portal.querySelectorAll('[role="dialog"]')).toHaveLength(2);
     await pressEscape();
     expect(
-      portal.querySelector('[data-web-shell-table-chart-dialog]'),
+      h.portal.querySelector('[data-web-shell-table-chart-dialog]'),
     ).toBeNull();
     expect(
-      portal.querySelector('button[aria-label="Exit fullscreen"]'),
+      h.portal.querySelector('button[aria-label="Exit fullscreen"]'),
     ).not.toBeNull();
     await expectFocus(fullscreenTrigger);
   });
@@ -1163,7 +1068,7 @@ describe('table chart', () => {
       <TableSelectionAction selection={{ ...selection, value }} />
     );
     const rerender = async () => {
-      target = { ...target, isCurrent: () => true };
+      h.target = { ...h.target, isCurrent: () => true };
       await render(content());
     };
     await rerender();
@@ -1185,8 +1090,8 @@ describe('table chart', () => {
     const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
     const shadowPortal = document.createElement('div');
     shadowRoot.append(shadowPortal);
-    const originalPortal = portal;
-    portal = shadowPortal;
+    const originalPortal = h.portal;
+    h.portal = shadowPortal;
     vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
       function (this: HTMLElement) {
         if (
@@ -1256,7 +1161,7 @@ describe('table chart', () => {
       expect(backward.defaultPrevented).toBe(true);
       expect(shadowRoot.activeElement).toBe(last);
     } finally {
-      portal = originalPortal;
+      h.portal = originalPortal;
       shadowHost.remove();
     }
   });
@@ -1272,7 +1177,7 @@ describe('table chart', () => {
     await open();
     visible = false;
     await act(async () => {
-      host.style.opacity = '0.9';
+      h.host.style.opacity = '0.9';
     });
     expect(dialog()).toBeNull();
   });
@@ -1283,12 +1188,12 @@ describe('table chart', () => {
     );
     await render(preview('City,Sales\nEast,8\nWest,3'));
     act(() =>
-      host
+      h.host
         .querySelector<HTMLElement>('tr[data-index="1"] td[data-col="1"]')!
         .click(),
     );
     act(() => {
-      host
+      h.host
         .querySelector('tr[data-index="0"] td[data-col="0"]')!
         .dispatchEvent(
           new MouseEvent('click', { bubbles: true, shiftKey: true }),
@@ -1307,12 +1212,12 @@ describe('table chart', () => {
     );
     await render(preview('City,Sales,Extra\nEast,8,3\nWest,3,4'));
     act(() =>
-      host
+      h.host
         .querySelector<HTMLElement>('tr[data-index="1"] td[data-col="2"]')!
         .click(),
     );
     act(() => {
-      host
+      h.host
         .querySelector('tr[data-index="0"] td[data-col="1"]')!
         .dispatchEvent(
           new MouseEvent('click', { bubbles: true, shiftKey: true }),
@@ -1332,7 +1237,7 @@ describe('table chart', () => {
     await render(
       preview('City\tSales\tFlag\nEast\t8\tok\nNorth\t1\tprivate\nWest\t3\tok'),
     );
-    const input = host.querySelector('input')!;
+    const input = h.host.querySelector('input')!;
     act(() => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -1395,7 +1300,7 @@ describe('table chart', () => {
         ['West', '3'],
       ]),
     );
-    const grid = host.querySelector('[aria-description]')!;
+    const grid = h.host.querySelector('[aria-description]')!;
     for (const key of ['Enter', 'ArrowDown', 'ArrowRight'])
       act(() => {
         grid.dispatchEvent(
@@ -1448,13 +1353,13 @@ describe('table chart', () => {
       />,
     );
     act(() =>
-      host
+      h.host
         .querySelector<HTMLButtonElement>('[aria-label="Sort by Sales"]')!
         .click(),
     );
     expect(trigger()).toBeNull();
     const search = (text: string) => {
-      const input = host.querySelector('input')!;
+      const input = h.host.querySelector('input')!;
       act(() => {
         Object.getOwnPropertyDescriptor(
           HTMLInputElement.prototype,
