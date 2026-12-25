@@ -115,40 +115,43 @@ it('keeps an empty subdirectory snapshot and leading-space Git prefixes', () => 
   );
 });
 
-it('pins the validated commit and batches blob reads when HEAD flips mid-probe', () => {
-  const files: Record<string, string> = {
-    'state.ts': 'COMMITTED_A\n',
-    'large.ts': `${'L'.repeat(132 * 1024)}\n`,
-  };
-  for (let i = 0; i < 70; i++) files[`small/f${i}.ts`] = `small ${i}\n`;
-  const { ws, head: first } = gitWorkspace(files);
-  writeFileSync(join(ws, 'state.ts'), 'COMMITTED_B\n');
-  git(ws, 'add', '-A');
-  git(ws, 'commit', '-q', '-m', 'B');
-  const second = git(ws, 'rev-parse', 'HEAD').trim();
-  git(ws, 'reset', '--hard', first);
-  const bin = join(ws, 'bin');
-  const log = join(ws, 'cat-file.log');
-  mkdirSync(bin);
-  writeFileSync(
-    join(bin, 'git'),
-    `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = "ls-tree" ] && { "${realGit}" checkout -q "${second}"; "${realGit}" "$@"; code=$?; "${realGit}" checkout -q "${first}"; exit $code; }; [ "$arg" = "cat-file" ] && echo x >> "${log}"; done\nexec "${realGit}" "$@"\n`,
-    { mode: 0o755 },
-  );
-  const result = withGitPath(bin, () => {
-    expect(callTool(ws, 'read_file', { path: 'state.ts' }).content).toBe(
-      'COMMITTED_A',
+it.skipIf(process.platform === 'win32')(
+  'pins the validated commit and batches blob reads when HEAD flips mid-probe',
+  () => {
+    const files: Record<string, string> = {
+      'state.ts': 'COMMITTED_A\n',
+      'large.ts': `${'L'.repeat(132 * 1024)}\n`,
+    };
+    for (let i = 0; i < 70; i++) files[`small/f${i}.ts`] = `small ${i}\n`;
+    const { ws, head: first } = gitWorkspace(files);
+    writeFileSync(join(ws, 'state.ts'), 'COMMITTED_B\n');
+    git(ws, 'add', '-A');
+    git(ws, 'commit', '-q', '-m', 'B');
+    const second = git(ws, 'rev-parse', 'HEAD').trim();
+    git(ws, 'reset', '--hard', first);
+    const bin = join(ws, 'bin');
+    const log = join(ws, 'cat-file.log');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'git'),
+      `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = "ls-tree" ] && { "${realGit}" checkout -q "${second}"; "${realGit}" "$@"; code=$?; "${realGit}" checkout -q "${first}"; exit $code; }; [ "$arg" = "cat-file" ] && echo x >> "${log}"; done\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 },
     );
-    return callTool(ws, 'grep_search', { pattern: 'NO_SUCH_TEXT' });
-  });
-  expect(result).toMatchObject({
-    skippedLargeFiles: 1,
-    matches: [],
-    truncated: false,
-  });
-  const calls = readFileSync(log, 'utf8').trim().split('\n').length;
-  expect(calls).toBeLessThan(10);
-});
+    const result = withGitPath(bin, () => {
+      expect(callTool(ws, 'read_file', { path: 'state.ts' }).content).toBe(
+        'COMMITTED_A',
+      );
+      return callTool(ws, 'grep_search', { pattern: 'NO_SUCH_TEXT' });
+    });
+    expect(result).toMatchObject({
+      skippedLargeFiles: 1,
+      matches: [],
+      truncated: false,
+    });
+    const calls = readFileSync(log, 'utf8').trim().split('\n').length;
+    expect(calls).toBeLessThan(10);
+  },
+);
 
 it('applies the per-directory scan cap to snapshot glob and grep', () => {
   const files: Record<string, string> = {};

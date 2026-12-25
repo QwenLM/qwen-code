@@ -536,49 +536,51 @@ describe('transcript summary reader & case-store backward compatibility', () => 
       }),
     ).toBe('Fallback result text');
 
-    const linkSid = randomUUID();
-    const linkPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
-      createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
-        linkSid,
-      ),
-    );
-    const targetPath = join(f.base, 'outside.jsonl');
-    await writeFile(targetPath, '{"type":"system"}\n');
-    await symlink(targetPath, linkPath);
-    await writeTurnTranscript(f.rt, linkSid, {
-      promptId,
-      turnId,
-      assistantText: 'must not follow symlink',
-    });
-    expect(
-      readVerifiedReadOnlyDiagnosisSummary(f.rt, {
-        sessionId: linkSid,
+    if (process.platform !== 'win32') {
+      const linkSid = randomUUID();
+      const linkPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
+        createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
+          linkSid,
+        ),
+      );
+      const targetPath = join(f.base, 'outside.jsonl');
+      await writeFile(targetPath, '{"type":"system"}\n');
+      await symlink(targetPath, linkPath);
+      await writeTurnTranscript(f.rt, linkSid, {
         promptId,
         turnId,
-      }),
-    ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
+        assistantText: 'must not follow symlink',
+      });
+      expect(
+        readVerifiedReadOnlyDiagnosisSummary(f.rt, {
+          sessionId: linkSid,
+          promptId,
+          turnId,
+        }),
+      ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
 
-    const hardSid = randomUUID();
-    const hardPromptId = randomUUID();
-    const hardTurnId = `turn-${randomUUID().slice(0, 8)}`;
-    await writeTurnTranscript(f.rt, hardSid, {
-      promptId: hardPromptId,
-      turnId: hardTurnId,
-      assistantText: 'must not read hardlinked transcript',
-    });
-    const hardPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
-      createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
-        hardSid,
-      ),
-    );
-    await link(hardPath, join(f.base, 'hardlink.jsonl'));
-    expect(
-      readVerifiedReadOnlyDiagnosisSummary(f.rt, {
-        sessionId: hardSid,
+      const hardSid = randomUUID();
+      const hardPromptId = randomUUID();
+      const hardTurnId = `turn-${randomUUID().slice(0, 8)}`;
+      await writeTurnTranscript(f.rt, hardSid, {
         promptId: hardPromptId,
         turnId: hardTurnId,
-      }),
-    ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
+        assistantText: 'must not read hardlinked transcript',
+      });
+      const hardPath = runWithWorkspaceRuntimeStorage(f.rt, () =>
+        createWorkspaceRuntimeSessionService(f.rt).getSessionTranscriptPath(
+          hardSid,
+        ),
+      );
+      await link(hardPath, join(f.base, 'hardlink.jsonl'));
+      expect(
+        readVerifiedReadOnlyDiagnosisSummary(f.rt, {
+          sessionId: hardSid,
+          promptId: hardPromptId,
+          turnId: hardTurnId,
+        }),
+      ).toBe(READONLY_DIAGNOSIS_FALLBACK_SUMMARY);
+    }
 
     const overSid = randomUUID();
     const overPromptId = randomUUID();
