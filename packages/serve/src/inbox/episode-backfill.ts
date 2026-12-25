@@ -773,14 +773,11 @@ function scanCaseJournal(
     const firstDecisionIndex = history.findIndex(
       (entry) => entry.decisionId === attributedDecisionId,
     );
-    if (
+    const feedbackContextOverwritten =
       firstDecisionIndex >= 0 &&
       history
         .slice(firstDecisionIndex)
-        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason))
-    ) {
-      continue;
-    }
+        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason));
     const decisionContext =
       currentDecision?.id === attributedDecisionId
         ? currentDecision
@@ -795,6 +792,7 @@ function scanCaseJournal(
 
     for (const fb of row.feedback) {
       if (
+        feedbackContextOverwritten ||
         fb.at < sinceMs ||
         fb.at > untilMs ||
         fb.decisionId !== attributedDecisionId
@@ -871,7 +869,11 @@ function scanCaseJournal(
             ? decisionContext.playbookId
             : undefined),
       );
-      const ownContext = hist.decisionId === attributedDecisionId;
+      const contextOverwrittenAfter = history
+        .slice(histIndex + 1)
+        .some((entry) => CONTEXT_OVERWRITE_REASONS.has(entry.reason));
+      const ownContext =
+        hist.decisionId === attributedDecisionId && !contextOverwrittenAfter;
       const histSignals = histIntent.signals
         ? parsePrSignals(histIntent.signals)
         : ownContext

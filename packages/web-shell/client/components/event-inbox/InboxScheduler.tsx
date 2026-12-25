@@ -373,8 +373,7 @@ export function InboxScheduler({
     item?.state === 'awaiting_user' &&
     !!proposal &&
     (rejected || proposal.caseRevision === item.revision);
-  const manualNotice =
-    !proposal && historyShowsManualAttention(detail?.history ?? []);
+  const manualNotice = historyShowsManualAttention(detail?.history ?? []);
   const diagnosisReady =
     item?.state === 'awaiting_user' &&
     !proposal &&

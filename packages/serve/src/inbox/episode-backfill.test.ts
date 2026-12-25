@@ -678,6 +678,92 @@ describe('episode-backfill', () => {
             ),
           ],
         ),
+        entry(
+          'case-legacy-overwritten',
+          103,
+          'PR #103 newer title',
+          [
+            {
+              at: at - 5000,
+              state: 'ready',
+              reason: 'automatic',
+              decisionId: 'dec-l1',
+            },
+            {
+              at: at - 4000,
+              state: 'awaiting_user',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-l1',
+            },
+            { at: at - 3000, state: 'awaiting_user', reason: 'evidence' },
+            {
+              at: at - 2000,
+              state: 'awaiting_user',
+              reason: 'attempt_limit',
+            },
+          ],
+          [
+            {
+              decisionId: 'dec-l1',
+              action: 'dispatch_playbook',
+              playbookId: 'diagnose_pr_readonly',
+              receipt: { id: 'rl1' },
+            },
+          ],
+        ),
+        entry(
+          'case-d2-interposed',
+          104,
+          'PR #104 newer title',
+          [
+            {
+              at: at - 5000,
+              state: 'ready',
+              reason: 'automatic',
+              decisionId: 'dec-p1',
+            },
+            {
+              at: at - 4000,
+              state: 'awaiting_user',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-p1',
+            },
+            {
+              at: at - 3000,
+              state: 'ready',
+              reason: 'automatic',
+              decisionId: 'dec-p2',
+            },
+            {
+              at: at - 2500,
+              state: 'running',
+              reason: 'review_required',
+              decisionId: 'dec-p2',
+            },
+            {
+              at: at - 2000,
+              state: 'awaiting_user',
+              reason: 'readonly_diagnosis_ready',
+              decisionId: 'dec-p2',
+            },
+          ],
+          [
+            intent(
+              'dec-p1',
+              'rp1',
+              ['failingCi'],
+              ['policy-P1'],
+              'PR #104 first diagnosis',
+            ),
+            intent(
+              'dec-p2',
+              'rp2',
+              ['changesRequested', 'failingCi'],
+              ['policy-P2'],
+              'PR #104 second diagnosis',
+            ),
+          ],
+        ),
       ]),
       { mode: 0o600 },
     );
@@ -700,7 +786,7 @@ describe('episode-backfill', () => {
     });
     expect(
       await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 2 }),
-    ).toEqual(counts(0, 3, 0));
+    ).toEqual(counts(0, 5, 0));
     const byDecision = new Map(
       store.list().items.map((item) => [item.decisionId, item]),
     );
@@ -720,6 +806,17 @@ describe('episode-backfill', () => {
       policyIds: ['policy-O2'],
       summary: 'PR #102 updated',
     });
+    expect(byDecision.get('dec-l1')).toMatchObject({
+      prSignals: [],
+      policyIds: [],
+      summary: '',
+    });
+    expect(byDecision.get('dec-p1')).toMatchObject({
+      prSignals: ['failingCi'],
+      policyIds: ['policy-P1'],
+      summary: 'PR #104 first diagnosis',
+    });
+    expect(byDecision.has('dec-p2')).toBe(false);
   });
   it('backfills a store-written journal using each intent snapshot', async () => {
     const dir = makeTempDir('backfill-real-store-');
@@ -824,6 +921,136 @@ describe('episode-backfill', () => {
     expect(byDecision.get(d2)).toMatchObject({
       prSignals: ['changesRequested', 'failingCi'],
       policyIds: ['policy-D2'],
+      summary: 'PR #101 CI failure',
+    });
+  });
+  it('keeps an earlier diagnosis backfillable after a new event and attempt limit across reload', async () => {
+    const dir = makeTempDir('backfill-real-reload-');
+    const runtime = makeRuntime('ws-a', dir, join(dir, 'runtime'));
+    const caseFilePath = join(dir, 'cases.json');
+    const openCaseStore = () =>
+      createInboxCaseStore({
+        file: caseFilePath,
+        visible: () => true,
+        settingsRevision: () => 1,
+        canRedirect: () => true,
+      });
+    let caseStore = openCaseStore();
+    const head = 'b'.repeat(40);
+    const source = { repository: 'github.com/org/repo-a', pr: 101 };
+    const c = caseStore.ingest({
+      workspaceId: 'ws-a',
+      source,
+      event: { id: 'ci', version: '1' },
+      title: 'PR #101 CI failure',
+      summary: 'failed',
+    }).case;
+    const createAnalyzed = caseStore.analyze(
+      c.id,
+      caseStore.get(c.id).case.revision,
+    );
+    const createProposed = caseStore.propose(
+      c.id,
+      createAnalyzed.revision,
+      {
+        action: 'create_session',
+        settingsRevision: 1,
+        reason: 'connect',
+        expectedOutcome: 'bound',
+      },
+      ['policy-D1'],
+      'automatic',
+      { head, threads: [], signals: ['failingCi'] },
+    );
+    const createReserved = caseStore.reserve(
+      c.id,
+      createProposed.revision,
+      createProposed.decision!.id,
+    );
+    caseStore.acknowledge(c.id, createReserved.key, {
+      id: 'ack-create',
+      sessionId: 's',
+    });
+    const analyzed = caseStore.analyze(c.id, caseStore.get(c.id).case.revision);
+    const proposed = caseStore.propose(
+      c.id,
+      analyzed.revision,
+      {
+        action: 'dispatch_playbook',
+        playbookId: 'diagnose_pr_readonly',
+        targetSessionId: 's',
+        settingsRevision: 1,
+        reason: 'diagnose',
+        expectedOutcome: 'reported',
+      },
+      ['policy-D1'],
+      'automatic',
+      { head, threads: [], signals: ['failingCi'] },
+    );
+    const reserved = caseStore.reserve(
+      c.id,
+      proposed.revision,
+      proposed.decision!.id,
+      's',
+    );
+    caseStore.acknowledge(c.id, reserved.key, {
+      id: 'receipt-d1',
+      sessionId: 's',
+      turnId: 't1',
+    });
+    const verifying = caseStore.verify(c.id, caseStore.get(c.id).case.revision);
+    caseStore.recordReadOnlyDiagnosis(
+      c.id,
+      verifying.revision,
+      head,
+      'D1 summary',
+    );
+    const d1 = caseStore.journal(c.id).intents.at(-1)!.decisionId;
+    caseStore.ingest({
+      workspaceId: 'ws-a',
+      source,
+      event: { id: 'ci', version: '2' },
+      title: 'PR #101 updated title',
+      summary: 'new event',
+    });
+    const reanalyzed = caseStore.analyze(
+      c.id,
+      caseStore.get(c.id).case.revision,
+    );
+    caseStore.hold(c.id, reanalyzed.revision, 'attempt_limit');
+    caseStore = openCaseStore();
+    expect(caseStore.get(c.id).history.map((entry) => entry.reason)).toEqual(
+      expect.arrayContaining(['evidence', 'analysis', 'attempt_limit']),
+    );
+    const nowMs = Date.now() + 1000;
+    const learning = enabledLearning();
+    const episodes = createInboxEpisodeStore({
+      file: join(dir, 'episodes.json'),
+      visible: (ws) => ws === 'ws-a',
+      learning: () => learning,
+      now: () => nowMs,
+    });
+    const backfill = createInboxEpisodeBackfill({
+      store: episodes,
+      learning: () => learning,
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      resolveTrustedRuntime: (ws) => (ws === 'ws-a' ? runtime : undefined),
+      resolveWorkspaceRepoUrl: () => 'https://github.com/org/repo-a',
+      listWorkspaceDirectories: () => [runtime],
+      caseFilePath,
+      now: () => nowMs,
+    });
+    expect(
+      await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 2 }),
+    ).toEqual(counts(0, 1, 0));
+    expect(
+      await backfill({ workspaceIds: ['ws-a'], sinceDays: 7, maxSessions: 2 }),
+    ).toEqual(counts(0, 0, 1));
+    expect(
+      episodes.list().items.find((item) => item.decisionId === d1),
+    ).toMatchObject({
+      prSignals: ['failingCi'],
+      policyIds: ['policy-D1'],
       summary: 'PR #101 CI failure',
     });
   });
