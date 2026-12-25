@@ -50,7 +50,7 @@ export function describeCronWithZone(
 export function localTimeLabel(
   date: Date,
   t: TranslateFn,
-  language?: string,
+  language: string,
 ): string {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return `${date.toLocaleString(language)} (${t('scheduledTasks.localTime')}${zone ? ` ${zone}` : ''})`;
@@ -295,6 +295,7 @@ export function formatCountdown(msRemaining: number, t: TranslateFn): string {
 export function describeLastRun(
   task: { createdAt: number; lastFiredAt: number | null; gate?: string | null },
   t: TranslateFn,
+  language: string,
 ): string {
   const createdMinute = task.createdAt - (task.createdAt % 60_000);
   if (task.lastFiredAt === null || task.lastFiredAt <= createdMinute) {
@@ -302,7 +303,7 @@ export function describeLastRun(
   }
   let when: string;
   try {
-    when = localTimeLabel(new Date(task.lastFiredAt), t);
+    when = localTimeLabel(new Date(task.lastFiredAt), t, language);
   } catch {
     return t('scheduledTasks.never');
   }

@@ -253,17 +253,22 @@ describe('describeLastRun', () => {
   const createdMinute = created - (created % 60_000);
 
   it('reads as "never" for a fresh (creation-minute) or null stamp', () => {
-    expect(describeLastRun({ createdAt: created, lastFiredAt: null }, t)).toBe(
-      'scheduledTasks.never',
-    );
     expect(
-      describeLastRun({ createdAt: created, lastFiredAt: createdMinute }, t),
+      describeLastRun({ createdAt: created, lastFiredAt: null }, t, 'en'),
+    ).toBe('scheduledTasks.never');
+    expect(
+      describeLastRun(
+        { createdAt: created, lastFiredAt: createdMinute },
+        t,
+        'en',
+      ),
     ).toBe('scheduledTasks.never');
   });
   it('reads as a real run once lastFiredAt advances past the creation minute', () => {
     const label = describeLastRun(
       { createdAt: created, lastFiredAt: createdMinute + 60_000 },
       t,
+      'en',
     );
     expect(label.startsWith('scheduledTasks.lastFired(')).toBe(true);
   });
@@ -275,6 +280,7 @@ describe('describeLastRun', () => {
         gate: './probe.sh',
       },
       t,
+      'en',
     );
     expect(label.startsWith('scheduledTasks.lastChecked(')).toBe(true);
   });

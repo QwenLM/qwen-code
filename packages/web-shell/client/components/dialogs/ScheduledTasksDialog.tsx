@@ -82,9 +82,13 @@ import {
 } from '../../utils/autofixPrWatches';
 
 /** Localized absolute timestamp, resilient to a bad epoch value. */
-function safeLocaleString(ms: number, t: TranslateFn): string {
+function safeLocaleString(
+  ms: number,
+  t: TranslateFn,
+  language: string,
+): string {
   try {
-    return localTimeLabel(new Date(ms), t);
+    return localTimeLabel(new Date(ms), t, language);
   } catch {
     return String(ms);
   }
@@ -94,7 +98,11 @@ function safeLocaleString(ms: number, t: TranslateFn): string {
  * "skipped" tag for a legacy `withheld` entry (a fire whose precondition
  * prevented it, from before the isolated mode was removed) so it isn't shown as
  * an ordinary successful run. */
-function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn): string {
+function describeRun(
+  run: DaemonScheduledTaskRun,
+  t: TranslateFn,
+  language: string,
+): string {
   const kind =
     run.kind === 'catch-up'
       ? ` · ${t('scheduledTasks.runKind.catchUp')}`
@@ -121,7 +129,7 @@ function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn): string {
           : 'scheduledTasks.runKind.sessionDispatchFailed',
       )}`
     : '';
-  return `${safeLocaleString(run.at, t)}${kind}${withheld}${gate}${dispatchFailed}`;
+  return `${safeLocaleString(run.at, t, language)}${kind}${withheld}${gate}${dispatchFailed}`;
 }
 
 /** The card's gate line: "quiet ×41 · last delivered … · 0 failures",
@@ -130,13 +138,14 @@ function describeRun(run: DaemonScheduledTaskRun, t: TranslateFn): string {
 function describeGateStatus(
   status: DaemonScheduledTask['gateStatus'],
   t: TranslateFn,
+  language: string,
 ): string {
   if (!status) return t('scheduledTasks.gate.notRunYet');
   const counts = t('scheduledTasks.gate.status', {
     quiet: status.quietSinceDelivery,
     delivered:
       status.lastDeliveredAt !== undefined
-        ? safeLocaleString(status.lastDeliveredAt, t)
+        ? safeLocaleString(status.lastDeliveredAt, t, language)
         : t('scheduledTasks.gate.neverDelivered'),
     failures: status.consecutiveFailures,
   });
@@ -706,7 +715,7 @@ export function ScheduledTasksDialog({
   onTaskMutated,
   onError,
 }: ScheduledTasksDialogProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const workspace = useWorkspace();
   const workspaceClientRef = useRef(workspace.client);
   workspaceClientRef.current = workspace.client;
@@ -2485,7 +2494,7 @@ export function ScheduledTasksDialog({
                     className={styles.countdown}
                     data-testid="scheduled-task-next-run"
                     title={t('scheduledTasks.nextRunTooltip', {
-                      when: safeLocaleString(task.nextRunAt, t),
+                      when: safeLocaleString(task.nextRunAt, t, language),
                     })}
                   >
                     <span className={styles.hourglassIcon} aria-hidden="true">
@@ -2495,11 +2504,11 @@ export function ScheduledTasksDialog({
                   </span>
                 )}
                 <span className={styles.lastFired}>
-                  {describeLastRun(task, t)}
+                  {describeLastRun(task, t, language)}
                 </span>
                 {task.gate && (
                   <span className={styles.lastFired}>
-                    {describeGateStatus(task.gateStatus, t)}
+                    {describeGateStatus(task.gateStatus, t, language)}
                   </span>
                 )}
                 {task.sessionMode !== 'per_run' &&
@@ -2559,10 +2568,10 @@ export function ScheduledTasksDialog({
                           }
                           title={t('scheduledTasks.openRunSession')}
                         >
-                          {describeRun(run, t)}
+                          {describeRun(run, t, language)}
                         </button>
                       ) : (
-                        describeRun(run, t)
+                        describeRun(run, t, language)
                       )}
                     </li>
                   ))}

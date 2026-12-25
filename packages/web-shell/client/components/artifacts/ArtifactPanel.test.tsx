@@ -2626,16 +2626,20 @@ describe('ArtifactPanel scheduled-task ownership', () => {
       root.render(
         scheduledTaskPanel({
           ...options,
-          liveDurableScheduledTasks: [liveEntry('server A')],
+          liveDurableScheduledTasks: [
+            { ...liveEntry('server A'), schedulerTimeZone: 'UTC' },
+          ],
         }),
       ),
     );
     await flush();
+    expect(container.textContent).toContain('Schedule timezone UTC');
     const edit = Array.from(container.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === 'Edit',
     );
     act(() => edit?.click());
     const textarea = document.body.querySelector('textarea');
+    expect(document.body.textContent).toContain('Schedule timezone UTC');
     expect(textarea?.value).toBe('server A');
     act(() => {
       Object.getOwnPropertyDescriptor(
@@ -2658,6 +2662,8 @@ describe('ArtifactPanel scheduled-task ownership', () => {
     });
     expect(textarea?.value).toBe('unsaved draft');
 
+    expect(document.body.textContent).toContain('Schedule timezone unknown');
+    expect(document.body.textContent).not.toContain('Schedule timezone UTC');
     const save = Array.from(document.body.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === 'Save',
     );
