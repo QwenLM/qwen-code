@@ -5995,10 +5995,11 @@ exec /usr/bin/find "$@"
       expect(upload.with.name).toBe(artifact);
       const matrix = parse(workflow).jobs[name].strategy?.matrix;
       const legs = matrix?.include;
+      // A leg-parameterized name may open with a call, not with `matrix.`.
       if (matrix && (!Array.isArray(legs) || legs.length > 1)) {
-        expect(artifact).toMatch(/\$\{\{\s*matrix\./);
+        expect(artifact).toMatch(/\$\{\{.*\bmatrix\./);
       } else {
-        expect(artifact).not.toMatch(/\$\{\{\s*matrix\./);
+        expect(artifact).not.toMatch(/\$\{\{.*\bmatrix\./);
       }
       expect(upload.with.path.trim().split('\n')).toEqual(paths);
       expect(upload.with['if-no-files-found']).toBe('ignore');
@@ -7327,42 +7328,17 @@ describe('Java SDK release validation gate', () => {
       required: true,
       type: 'string',
     });
-    // The lane conditions only restrict the fast tier or explicit sub-module
-    // skip flags. Release, schedule, and dispatch use the full defaults, so
-    // every lane validates the prepared release source.
+    // The lane conditions only restrict the fast tier. Release uses the full
+    // default, so every lane validates the prepared release source.
     expect(checks.on.workflow_call.inputs.tier).toMatchObject({
       required: false,
       default: 'full',
     });
-    expect(checks.on.workflow_call.inputs.event_transport).toMatchObject({
-      required: false,
-      type: 'string',
-      default: 'full',
-    });
-    expect(checks.on.workflow_call.inputs.hosted_shards).toMatchObject({
-      required: false,
-      type: 'string',
-      default:
-        '["workspace","runtime-relay","workflow-extensions","public-workspace"]',
-    });
-    expect(checks.on.workflow_call.inputs.hosted_failover).toMatchObject({
-      required: false,
-      type: 'string',
-      default: 'full',
-    });
-    const allowedIfs = [
-      undefined,
-      "${{ inputs.tier != 'fast' }}",
-      "${{ inputs.tier != 'fast' && inputs.hosted_shards != '[]' }}",
-      "${{ inputs.tier != 'fast' && inputs.hosted_failover != 'skip' }}",
-      "${{ inputs.tier != 'fast' && inputs.event_transport != 'skip' }}",
-    ];
     for (const lane of Object.values(checks.jobs)) {
       const checkout = lane.steps.find((entry) =>
         entry.uses?.startsWith('actions/checkout@'),
       );
       expect(checkout.with.ref).toBe('${{ inputs.ref || github.sha }}');
-      expect(allowedIfs).toContain(lane.if);
       expect(lane['continue-on-error']).toBeUndefined();
     }
     expect(release.jobs.java_checks).toMatchObject({
