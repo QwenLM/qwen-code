@@ -67,8 +67,22 @@ export function useInboxLocalActions() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const syncFromStore = () => {
-      const next = readInboxAckMap();
-      if (sameAckMap(current.current.ackMap, next)) return;
+      const previous = current.current.ackMap;
+      const stored = readInboxAckMap();
+      const next: EventInboxAckMap = {};
+      for (const key of Object.keys(stored)) {
+        const entry = stored[key]!;
+        const prev = Object.prototype.hasOwnProperty.call(previous, key)
+          ? previous[key]
+          : undefined;
+        next[key] =
+          prev &&
+          prev.fingerprint === entry.fingerprint &&
+          prev.ackedAt === entry.ackedAt
+            ? prev
+            : entry;
+      }
+      if (sameAckMap(previous, next)) return;
       current.current.ackMap = next;
       setAckMap(next);
     };

@@ -69,6 +69,7 @@ const mockClient = {
   getInboxAgentSettings: vi.fn(),
   getInboxAgentStatus: vi.fn(),
   listInboxCases: vi.fn(),
+  decideInboxCase: vi.fn(),
   analyzeInbox: vi.fn(),
   cancel: vi.fn().mockResolvedValue(undefined),
   closeSession: vi.fn().mockResolvedValue(undefined),
@@ -365,6 +366,56 @@ describe('EventInboxPanel unified undo toast', () => {
     const remainingCards = screen.getAllByTestId('event-inbox-card');
     expect(remainingCards).toHaveLength(1);
     expect(remainingCards[0]?.textContent).toContain('Item Two');
+  });
+
+  it('keeps local Done and Undo separate from cancelling daemon PR cases', async () => {
+    const nowIso = new Date().toISOString();
+    mocks.scopedSessions = [
+      makeSummary({
+        sessionId: 'sess-pr',
+        displayName: 'PR failing CI',
+        hasTurnError: false,
+        prs: [
+          {
+            number: 77,
+            url: 'https://github.com/org/repo/pull/77',
+            state: 'open',
+            activity: {
+              observedAt: nowIso,
+              commentsObservedAt: nowIso,
+              headSha: 'a'.repeat(40),
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+    mockClient.decideInboxCase.mockClear();
+    mockClient.listInboxCases.mockClear();
+    mockClient.listInboxCases.mockResolvedValue({ items: [] });
+    renderPanel();
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    const baselineListCalls = mockClient.listInboxCases.mock.calls.length;
+
+    fireEvent.click(screen.getAllByTestId('event-inbox-card-ack')[0]!);
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(readInboxAckMap()).toEqual({});
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    expect(mockClient.listInboxCases.mock.calls.length).toBe(baselineListCalls);
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByTestId('event-inbox-card-ack')[0]!);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    expect(readInboxAckMap()).toEqual({});
+    expect(mockClient.listInboxCases.mock.calls.length).toBe(baselineListCalls);
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
   });
 
   it('restoring a resolved card dismisses an active undo toast and restores the item', () => {

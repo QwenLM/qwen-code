@@ -15,6 +15,7 @@ import {
 
 const filters = z.strictObject({
   state: caseState.optional(),
+  correlationKey: z.string().min(1).max(1024).optional(),
   cursor: z.uuid().optional(),
   limit: z
     .string()
@@ -30,6 +31,10 @@ export function registerInboxAgentCaseRoutes(
     runtimeToken?: string;
     strictGate: RequestHandler;
     store: InboxCaseStore;
+    isExpectedHeadCurrent?: (
+      caseId: string,
+      expectedHead: string,
+    ) => 'current' | 'mismatch' | 'unavailable' | 'not_allowed';
     onDecision?: (decision?: {
       caseId: string;
       workspaceId: string;
@@ -61,7 +66,10 @@ export function registerInboxAgentCaseRoutes(
         res.json(run(req));
       } catch (error) {
         if (error instanceof CaseError)
-          res.status(error.status).json({ error: error.message });
+          res.status(error.status).json({
+            error: error.message,
+            ...(error.code ? { code: error.code } : {}),
+          });
         else res.status(503).json({ error: 'Inbox cases unavailable' });
       }
     };
@@ -85,6 +93,34 @@ export function registerInboxAgentCaseRoutes(
     ...gates,
     handle((req) => {
       const caseId = String(req.params['id']);
+      const expectedHead =
+        req.body &&
+        typeof req.body === 'object' &&
+        typeof (req.body as { expectedHead?: unknown }).expectedHead ===
+          'string'
+          ? (req.body as { expectedHead: string }).expectedHead
+          : undefined;
+      if (expectedHead !== undefined && deps.isExpectedHeadCurrent) {
+        const state = deps.isExpectedHeadCurrent(caseId, expectedHead);
+        if (state === 'mismatch')
+          throw new CaseError(
+            409,
+            'expected head is no longer current',
+            'expected_head_mismatch',
+          );
+        if (state === 'unavailable')
+          throw new CaseError(
+            409,
+            'expected head binding is unavailable',
+            'expected_head_unavailable',
+          );
+        if (state === 'not_allowed')
+          throw new CaseError(
+            409,
+            'case is not auto-cancellable',
+            'auto_cancel_not_allowed',
+          );
+      }
       const result = deps.store.decide(caseId, req.body);
       const choice =
         req.body &&

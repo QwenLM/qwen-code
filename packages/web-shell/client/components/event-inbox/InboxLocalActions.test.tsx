@@ -230,3 +230,67 @@ it('syncs mounted useInboxLocalActions immediately when acks change externally o
     ackedAt: 200,
   });
 });
+
+it('restores A alone via rollbackAck after an unrelated B write while protecting a newer ack of A', () => {
+  const { result } = renderHook(useInboxLocalActions);
+  act(() => {
+    result.current.setEngineState((prev) =>
+      reconcileEventInbox(prev, {
+        cards: [card('sess-a'), card('sess-b')],
+        ackMap: result.current.ackMap,
+        now: 10,
+      }),
+    );
+  });
+  const [itemA, itemB] = result.current.engineState.activeItems;
+  let patch: EventInboxAckMap = {};
+  act(() => {
+    patch = result.current.mark([itemA!]);
+  });
+  expect(Object.keys(patch)).toEqual([itemA!.id]);
+
+  // Another component/tab rewrites localStorage with A (new object identity) plus B.
+  act(() => {
+    const current = readInboxAckMap();
+    writeInboxAckMap({
+      [itemA!.id]: { ...current[itemA!.id]! },
+      [itemB!.id]: { fingerprint: itemB!.fingerprint, ackedAt: 500 },
+    });
+  });
+
+  let restored: string[] = [];
+  act(() => {
+    restored = result.current.rollbackAck(patch);
+  });
+  expect(restored).toEqual([itemA!.id]);
+  expect(readInboxAckMap()[itemA!.id]).toBeUndefined();
+  expect(readInboxAckMap()[itemB!.id]?.fingerprint).toBe(itemB!.fingerprint);
+  expect(result.current.ackMap[itemA!.id]).toBeUndefined();
+  expect(result.current.ackMap[itemB!.id]?.fingerprint).toBe(
+    itemB!.fingerprint,
+  );
+
+  // Now a newer acknowledgement of A (new ackedAt) must not be removed by rollbackAck.
+  let patch2: EventInboxAckMap = {};
+  act(() => {
+    patch2 = result.current.mark([itemA!]);
+  });
+  expect(Object.keys(patch2)).toEqual([itemA!.id]);
+  const previousAt = readInboxAckMap()[itemA!.id]!.ackedAt;
+  act(() => {
+    writeInboxAckMap({
+      ...readInboxAckMap(),
+      [itemA!.id]: {
+        fingerprint: itemA!.fingerprint,
+        ackedAt: previousAt + 100,
+      },
+    });
+  });
+  let restored2: string[] = ['sentinel'];
+  act(() => {
+    restored2 = result.current.rollbackAck(patch2);
+  });
+  expect(restored2).toEqual([]);
+  expect(readInboxAckMap()[itemA!.id]?.ackedAt).toBe(previousAt + 100);
+  expect(result.current.ackMap[itemA!.id]?.ackedAt).toBe(previousAt + 100);
+});

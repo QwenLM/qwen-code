@@ -143,10 +143,7 @@ import {
 } from './event-inbox-attention';
 import { useInboxDecisionSnapshot } from './use-inbox-decision-snapshot';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
-import {
-  normalizePrUrlKey,
-  summarizeAutofixPrWatches,
-} from '../../utils/autofixPrWatches';
+import { summarizeAutofixPrWatches } from '../../utils/autofixPrWatches';
 import {
   InboxParent,
   InboxPrCounts,
@@ -923,30 +920,6 @@ export function EventInboxPanel({
       if (ackedIds.length === 0) return;
 
       const ackedIdSet = new Set(ackedIds);
-      const syncedPrKeys = new Set<string>();
-      for (const item of itemsToAck) {
-        if (
-          !ackedIdSet.has(item.id) ||
-          !item.ackable ||
-          (item.kind !== 'pr_attention' && item.kind !== 'pr_ready_to_merge') ||
-          !item.card?.prSummary?.prUrl
-        ) {
-          continue;
-        }
-        const normalizedPr =
-          normalizePrUrlKey(item.card.prSummary.prUrl) ??
-          item.card.prSummary.prUrl.toLowerCase();
-        const dedupeKey = `${item.card.workspaceCwd}\0${normalizedPr}`;
-        if (syncedPrKeys.has(dedupeKey)) continue;
-        syncedPrKeys.add(dedupeKey);
-        void cancelMatchingInboxAgentPrCases({
-          client: workspace.client,
-          workspaceCwd: item.card.workspaceCwd,
-          prUrl: item.card.prSummary.prUrl,
-          workspaces: registeredWorkspaces,
-        });
-      }
-
       const { advanced, nextSelectionId } = resolveNextSelection(
         ackedIdSet,
         advanceSelected,
@@ -972,15 +945,31 @@ export function EventInboxPanel({
     },
     [
       mark,
-      registeredWorkspaces,
       resolveNextSelection,
       rollbackAck,
       selectEventById,
       selectedEventId,
       showUndoToast,
       t,
-      workspace.client,
     ],
+  );
+
+  const handlePrActionHandled = useCallback(
+    (item: EventInboxItem, meta?: { headSha?: string }) => {
+      mark([item]);
+      const workspaceCwd = item.card?.workspaceCwd;
+      const prUrl = item.card?.prSummary?.prUrl;
+      const expectedHead = meta?.headSha ?? item.card?.prSummary?.headSha;
+      if (!workspaceCwd || !prUrl || !expectedHead) return;
+      void cancelMatchingInboxAgentPrCases({
+        client: workspace.client,
+        workspaceCwd,
+        prUrl,
+        expectedHead,
+        workspaces: registeredWorkspaces,
+      });
+    },
+    [mark, registeredWorkspaces, workspace.client],
   );
 
   const handleAckSingle = useCallback(
@@ -2123,6 +2112,7 @@ export function EventInboxPanel({
                 onSelectEventId={selectEventById}
                 onDoneAndNext={handleDoneAndNext}
                 onAck={handleAckSingle}
+                onPrHandled={handlePrActionHandled}
                 onSessionMutation={(target, mutation) => {
                   void handleSessionMutation(target, mutation);
                 }}

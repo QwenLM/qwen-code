@@ -46,7 +46,10 @@ export interface SessionPrRowActionsProps {
     displayedPr: DaemonSessionPrInfo,
     updatedPr: DaemonSessionPrInfo,
   ) => void;
-  onPrActionCompleted?: (action: SessionPrCompletedAction) => void;
+  onPrActionCompleted?: (
+    action: SessionPrCompletedAction,
+    context?: { prUrl: string; headSha?: string },
+  ) => void;
 }
 
 const FEEDBACK_KEEPALIVE_MS = 4_000;
@@ -160,7 +163,10 @@ export function useSessionPrRowActions({
       if (result.pr) {
         onPrUpdated(catalogPr, pr, result.pr);
       }
-      onPrActionCompleted?.('update_branch');
+      onPrActionCompleted?.('update_branch', {
+        prUrl: pr.url,
+        ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      });
       showFeedback({
         kind: 'success',
         text: t('sidebar.sessionPrUpdateBranchSucceeded'),
@@ -435,7 +441,10 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
-            onPrActionCompleted?.('dismiss_review');
+            onPrActionCompleted?.('dismiss_review', {
+              prUrl: pr.url,
+              ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+            });
             showFeedback({
               kind: 'success',
               text: t('sidebar.sessionPrDismissReviewSucceeded', {
@@ -456,7 +465,10 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
-            onPrActionCompleted?.(action);
+            onPrActionCompleted?.(action, {
+              prUrl: pr.url,
+              ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+            });
             showFeedback({
               kind: 'success',
               text:

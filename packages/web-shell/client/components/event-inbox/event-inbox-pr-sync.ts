@@ -10,6 +10,7 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { normalizePrUrlKey } from '../../utils/autofixPrWatches';
 import { deriveSessionPrSummary } from '../overview/overview-model';
 import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import { acknowledgeSessionPrEventInEventInbox } from './event-inbox-model';
@@ -26,7 +27,7 @@ const WAITING_CASE_STATES: ReadonlySet<DaemonInboxCase['state']> = new Set([
   'analyzing',
 ]);
 const PAGE_LIMIT = 100;
-const MAX_PAGES = 10;
+const MAX_PAGES = 100;
 
 export type InboxPrSyncClient = Partial<
   Pick<DaemonClient, 'listInboxCases' | 'decideInboxCase' | 'getInboxCase'>
@@ -36,7 +37,8 @@ export interface SyncSessionPrHandledOptions {
   session: Pick<DaemonSessionSummary, 'sessionId' | 'workspaceCwd' | 'prs'>;
   prUrl?: string;
   includeMergeReady?: boolean;
-  skipLocalAck?: boolean;
+  localOnly?: boolean;
+  expectedHeadSha?: string;
   client?: InboxPrSyncClient;
   workspaces?: readonly Pick<DaemonWorkspaceCapability, 'id' | 'cwd'>[];
   now?: number;
@@ -50,6 +52,7 @@ export interface SyncWorkspacePrHandledOptions {
   workspaceCwd: string;
   prUrl: string;
   includeMergeReady?: boolean;
+  expectedHeadSha?: string;
   client?: InboxPrSyncClient;
   workspaces?: readonly Pick<DaemonWorkspaceCapability, 'id' | 'cwd'>[];
   now?: number;
@@ -62,6 +65,27 @@ function isConflict(error: unknown): boolean {
     'status' in error &&
     error.status === 409
   );
+}
+
+function isNonRetryableConflict(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const codeOf = (value: unknown): unknown =>
+    typeof value === 'object' && value !== null
+      ? (value as { code?: unknown }).code
+      : undefined;
+  const code = codeOf(error) ?? codeOf((error as { body?: unknown }).body);
+  return (
+    code === 'expected_head_mismatch' || code === 'auto_cancel_not_allowed'
+  );
+}
+
+function eventRefsKey(
+  refs: readonly Pick<DaemonInboxCase['eventRefs'][number], 'id' | 'version'>[],
+): string {
+  return refs
+    .map((r) => `${r.id}\u0000${r.version}`)
+    .sort()
+    .join('\u0001');
 }
 
 export function buildInboxPrCorrelationKey(
@@ -89,33 +113,46 @@ function isWaitingMatchingPrCase(
 }
 
 async function cancelSingleCase(
-  client: DaemonClient,
+  client: InboxPrSyncClient,
   item: DaemonInboxCase,
-  workspaceId: string,
-  correlationKey: string,
+  expectedHead: string,
 ): Promise<boolean> {
+  const daemonClient = client as DaemonClient;
   try {
-    const updated = await client.decideInboxCase(item.id, {
+    const updated = await daemonClient.decideInboxCase(item.id, {
       revision: item.revision,
       choice: 'cancel',
+      expectedHead,
     });
-    syncInboxDecisionCase(client, updated);
+    syncInboxDecisionCase(daemonClient, updated);
     return true;
   } catch (error) {
-    if (!isConflict(error) || typeof client.getInboxCase !== 'function') {
+    if (
+      !isConflict(error) ||
+      isNonRetryableConflict(error) ||
+      typeof daemonClient.getInboxCase !== 'function'
+    ) {
       return false;
     }
     try {
-      const detail = await client.getInboxCase(item.id);
-      if (!isWaitingMatchingPrCase(detail.case, workspaceId, correlationKey)) {
-        syncInboxDecisionCase(client, detail.case);
+      const detail = await daemonClient.getInboxCase(item.id);
+      if (
+        eventRefsKey(detail.case.eventRefs) !== eventRefsKey(item.eventRefs) ||
+        !isWaitingMatchingPrCase(
+          detail.case,
+          item.workspaceId,
+          item.correlationKey,
+        )
+      ) {
+        syncInboxDecisionCase(daemonClient, detail.case);
         return false;
       }
-      const retried = await client.decideInboxCase(detail.case.id, {
+      const retried = await daemonClient.decideInboxCase(detail.case.id, {
         revision: detail.case.revision,
         choice: 'cancel',
+        expectedHead,
       });
-      syncInboxDecisionCase(client, retried);
+      syncInboxDecisionCase(daemonClient, retried);
       return true;
     } catch {
       return false;
@@ -127,13 +164,15 @@ export async function cancelMatchingInboxAgentPrCases(options: {
   client?: InboxPrSyncClient;
   workspaceCwd?: string;
   prUrl?: string;
+  expectedHead?: string;
   workspaces?: readonly Pick<DaemonWorkspaceCapability, 'id' | 'cwd'>[];
 }): Promise<number> {
-  const { client, workspaceCwd, prUrl, workspaces } = options;
+  const { client, workspaceCwd, prUrl, expectedHead, workspaces } = options;
   if (
     !client ||
     !workspaceCwd ||
     !prUrl ||
+    !expectedHead ||
     !workspaces?.length ||
     typeof client.listInboxCases !== 'function' ||
     typeof client.decideInboxCase !== 'function'
@@ -149,18 +188,22 @@ export async function cancelMatchingInboxAgentPrCases(options: {
   const correlationKey = buildInboxPrCorrelationKey(workspaceId, prUrl);
   if (!correlationKey) return 0;
 
-  const matching: DaemonInboxCase[] = [];
+  const matching = new Map<string, DaemonInboxCase>();
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   try {
     for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex += 1) {
       const page = await daemonClient.listInboxCases({
+        correlationKey,
         limit: PAGE_LIMIT,
         ...(cursor ? { cursor } : {}),
       });
       for (const item of page.items) {
-        if (isWaitingMatchingPrCase(item, workspaceId, correlationKey)) {
-          matching.push(item);
+        if (
+          isWaitingMatchingPrCase(item, workspaceId, correlationKey) &&
+          !matching.has(item.id)
+        ) {
+          matching.set(item.id, item);
         }
       }
       if (!page.nextCursor || seenCursors.has(page.nextCursor)) break;
@@ -172,14 +215,31 @@ export async function cancelMatchingInboxAgentPrCases(options: {
   }
 
   let cancelled = 0;
-  for (const item of matching) {
-    if (
-      await cancelSingleCase(daemonClient, item, workspaceId, correlationKey)
-    ) {
+  for (const item of matching.values()) {
+    if (await cancelSingleCase(daemonClient, item, expectedHead)) {
       cancelled += 1;
     }
   }
   return cancelled;
+}
+
+function sessionPrHeadSha(
+  session: Pick<DaemonSessionSummary, 'prs'>,
+  prUrl: string | undefined,
+): string | undefined {
+  if (!prUrl) return undefined;
+  const targetKey = normalizePrUrlKey(prUrl);
+  if (!targetKey) return undefined;
+  for (const pr of session.prs ?? []) {
+    if (
+      pr.state === 'open' &&
+      normalizePrUrlKey(pr.url ?? '') === targetKey &&
+      pr.activity?.headSha
+    ) {
+      return pr.activity.headSha;
+    }
+  }
+  return undefined;
 }
 
 export function syncSessionPrHandledInEventInbox(
@@ -189,25 +249,37 @@ export function syncSessionPrHandledInEventInbox(
     session,
     prUrl,
     includeMergeReady,
-    skipLocalAck,
+    localOnly,
+    expectedHeadSha,
     client,
     workspaces,
     now,
   } = options;
-  if (!skipLocalAck) {
-    acknowledgeSessionPrEventInEventInbox(session, {
-      prUrl,
-      includeMergeReady,
-      now,
-    });
-  }
   const targetPrUrl =
     prUrl ??
     deriveSessionPrSummary(session.sessionId, session.prs).prSummary?.prUrl;
+  const currentSessionHead = sessionPrHeadSha(session, targetPrUrl);
+  if (
+    expectedHeadSha &&
+    currentSessionHead &&
+    currentSessionHead !== expectedHeadSha
+  ) {
+    return Promise.resolve(0);
+  }
+  acknowledgeSessionPrEventInEventInbox(session, {
+    prUrl,
+    includeMergeReady,
+    now,
+    expectedHeadSha,
+  });
+  if (localOnly) return Promise.resolve(0);
+  const expectedHead =
+    expectedHeadSha ?? sessionPrHeadSha(session, targetPrUrl);
   return cancelMatchingInboxAgentPrCases({
     client,
     workspaceCwd: session.workspaceCwd,
     prUrl: targetPrUrl,
+    expectedHead,
     workspaces,
   });
 }
@@ -220,10 +292,12 @@ export function syncWorkspacePrHandledInEventInbox(
     workspaceCwd,
     prUrl,
     includeMergeReady,
+    expectedHeadSha,
     client,
     workspaces,
     now,
   } = options;
+  if (!expectedHeadSha) return Promise.resolve(0);
   if (sessions) {
     for (const session of sessions) {
       if (session.workspaceCwd !== workspaceCwd) continue;
@@ -231,6 +305,7 @@ export function syncWorkspacePrHandledInEventInbox(
         prUrl,
         includeMergeReady,
         now,
+        expectedHeadSha,
       });
     }
   }
@@ -238,6 +313,7 @@ export function syncWorkspacePrHandledInEventInbox(
     client,
     workspaceCwd,
     prUrl,
+    expectedHead: expectedHeadSha,
     workspaces,
   });
 }

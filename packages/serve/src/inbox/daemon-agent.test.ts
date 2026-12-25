@@ -1071,19 +1071,31 @@ it('auto-completes awaiting_user pr_attention when resolvedPrAttention clears an
     mode: 0o600,
   });
   const resolved = new Map<string, string>();
+  let durableFlag = true;
   const f = start(
     {
       resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
       refresh: async () => true,
     },
     [],
-    { resolvedPrAttention: () => new Map(resolved) },
+    {
+      resolvedPrAttention: () => new Map(resolved),
+      durable: () => durableFlag,
+    },
   );
   await f.enable();
   expect((await f.get('/cases?state=awaiting_user')).body.items).toMatchObject([
     { id: 'case-awaiting-ci', state: 'awaiting_user' },
   ]);
   resolved.set(prEv.id, prEv.version);
+  durableFlag = false;
+  f.emit();
+  await new Promise((r) => setTimeout(r, 300));
+  // Case completion must not outrun non-durable event removal on disk.
+  expect((await f.get('/cases/case-awaiting-ci')).body.case.state).toBe(
+    'awaiting_user',
+  );
+  durableFlag = true;
   f.emit();
   await vi.waitFor(async () =>
     expect((await f.get('/cases?state=awaiting_user')).body.items).toEqual([]),

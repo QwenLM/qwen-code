@@ -411,7 +411,9 @@ describe('inbox PR owner and freshness', () => {
         fireEvent.click(screen.getByTestId('event-inbox-pr-send'));
       });
       expect(onHandled).toHaveBeenCalledTimes(1);
-      expect(onHandled).toHaveBeenCalledWith(props.item);
+      expect(onHandled).toHaveBeenCalledWith(props.item, {
+        headSha: 'b'.repeat(40),
+      });
 
       sendPrompt.mockResolvedValueOnce(undefined);
       fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
@@ -419,7 +421,9 @@ describe('inbox PR owner and freshness', () => {
         fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
       });
       expect(onHandled).toHaveBeenCalledTimes(2);
-      expect(onHandled).toHaveBeenLastCalledWith(props.item);
+      expect(onHandled).toHaveBeenLastCalledWith(props.item, {
+        headSha: 'b'.repeat(40),
+      });
     } finally {
       unmount();
     }

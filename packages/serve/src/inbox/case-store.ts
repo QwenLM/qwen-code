@@ -146,6 +146,7 @@ export const caseChoice = z
       'retry',
     ]),
     sessionId: id.optional(),
+    expectedHead: z.string().min(1).max(512).optional(),
   })
   .refine((v) => (v.choice === 'redirect') === (v.sessionId !== undefined))
   .refine(
@@ -181,6 +182,7 @@ export class CaseError extends Error {
   constructor(
     readonly status: 400 | 403 | 404 | 409,
     detail?: string,
+    readonly code?: string,
   ) {
     super(
       detail
@@ -560,12 +562,19 @@ export function createInboxCaseStore(deps: Dependencies) {
     },
     list({
       state,
+      correlationKey,
       cursor,
       limit = 25,
-    }: { state?: State; cursor?: string; limit?: number } = {}) {
+    }: {
+      state?: State;
+      correlationKey?: string;
+      cursor?: string;
+      limit?: number;
+    } = {}) {
       const visible = [...rows.values()].filter(
         (r) =>
           (!state || r.case.state === state) &&
+          (!correlationKey || r.case.correlationKey === correlationKey) &&
           deps.visible(r.case.workspaceId),
       );
       const start = cursor
@@ -585,6 +594,19 @@ export function createInboxCaseStore(deps: Dependencies) {
     get(caseId: string) {
       const { case: c, history } = lookup(caseId);
       return structuredClone({ case: c, history });
+    },
+    canAutoCancel(caseId: string): boolean {
+      const row = rows.get(caseId);
+      return (
+        !!row &&
+        deps.visible(row.case.workspaceId) &&
+        ['pending', 'analyzing', 'awaiting_user', 'deferred', 'ready'].includes(
+          row.case.state,
+        ) &&
+        !unresolved(row) &&
+        !manualNotice(row) &&
+        !row.review
+      );
     },
     journal(caseId: string) {
       const {
@@ -1038,22 +1060,35 @@ export function createInboxCaseStore(deps: Dependencies) {
       clearPlan(row);
       return save(row, 'pending', 'retry');
     },
-    resolveByEventRefs(resolved: ReadonlyMap<string, string>, reason: string) {
+    resolveByEventRefs(
+      resolved: ReadonlyMap<string, string>,
+      reason: string,
+      livePrKeys?: ReadonlySet<string>,
+    ) {
       if (resolved.size === 0) return [] as InboxCase[];
       const next = new Map(rows);
       const settled: InboxCase[] = [];
       for (const original of rows.values()) {
         const c = original.case;
         if (
+          livePrKeys?.has(c.correlationKey) ||
           !deps.visible(c.workspaceId) ||
-          !['pending', 'awaiting_user', 'deferred', 'ready'].includes(
-            c.state,
-          ) ||
-          unresolved(original)
+          ![
+            'pending',
+            'analyzing',
+            'awaiting_user',
+            'deferred',
+            'ready',
+          ].includes(c.state) ||
+          unresolved(original) ||
+          manualNotice(original)
         )
           continue;
-        const latest = c.eventRefs.at(-1);
-        if (!latest || resolved.get(latest.id) !== latest.version) continue;
+        if (
+          c.eventRefs.length === 0 ||
+          !c.eventRefs.every((ref) => resolved.has(ref.id))
+        )
+          continue;
         const validated = transition(
           structuredClone(original),
           'completed',

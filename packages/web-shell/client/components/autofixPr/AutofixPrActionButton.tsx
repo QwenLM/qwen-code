@@ -214,6 +214,8 @@ export function AutofixPrActionButton({
                 prompt: resolved.prompt,
                 sessionId: targetSessionId,
                 workspaceCwd: surfaceCwd,
+                failureFallback: t('autofixPrWatches.startFailed'),
+                surfaceFailure: true,
               });
               onStarted?.();
             },
@@ -293,6 +295,7 @@ export function AutofixPrActionButton({
                 prompt: startPrompt,
                 workspaceCwd: startCwd,
                 sessionTitle: t('autofixPr.sessionTitle', { number: prNumber }),
+                surfaceFailure: true,
               });
               onStarted?.();
             },

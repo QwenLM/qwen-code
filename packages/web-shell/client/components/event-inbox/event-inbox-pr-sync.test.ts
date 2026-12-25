@@ -142,14 +142,24 @@ describe('event-inbox-pr-sync', () => {
       fingerprint: `pr:${normalizePrUrlKey(PR_URL)}:failingCi:2:${HEAD_SHA}`,
       ackedAt: 12_345,
     });
+    expect(listInboxCases).toHaveBeenCalledWith({
+      correlationKey: JSON.stringify([
+        'ws-a',
+        'pr',
+        'github.com/acme/repo',
+        42,
+      ]),
+      limit: 100,
+    });
     expect(decideInboxCase).toHaveBeenCalledTimes(1);
     expect(decideInboxCase).toHaveBeenCalledWith('case-match', {
       revision: 4,
       choice: 'cancel',
+      expectedHead: HEAD_SHA,
     });
   });
 
-  it('retries once on 409 conflict using getInboxCase before cancelling', async () => {
+  it('retries once on 409 revision conflict using getInboxCase when event refs are unchanged', async () => {
     const stale = makeCase({ id: 'case-race', revision: 2 });
     const fresh = makeCase({ id: 'case-race', revision: 3 });
     const cancelledCase = {
@@ -180,7 +190,6 @@ describe('event-inbox-pr-sync', () => {
       prUrl: PR_URL,
       client,
       workspaces: WORKSPACES,
-      skipLocalAck: true,
     });
 
     expect(cancelled).toBe(1);
@@ -188,10 +197,184 @@ describe('event-inbox-pr-sync', () => {
     expect(decideInboxCase).toHaveBeenNthCalledWith(1, 'case-race', {
       revision: 2,
       choice: 'cancel',
+      expectedHead: HEAD_SHA,
     });
     expect(decideInboxCase).toHaveBeenNthCalledWith(2, 'case-race', {
       revision: 3,
       choice: 'cancel',
+      expectedHead: HEAD_SHA,
+    });
+  });
+
+  it('skips conflict retry when the event references changed between list and decision', async () => {
+    const listed = makeCase({
+      id: 'case-race',
+      revision: 1,
+      eventRefs: [{ id: 'ev-42', version: 'v-A' }],
+    });
+    const movedToB = makeCase({
+      id: 'case-race',
+      revision: 2,
+      state: 'pending',
+      eventRefs: [{ id: 'ev-42', version: 'v-B' }],
+    });
+    const conflict = Object.assign(new Error('conflict'), { status: 409 });
+    const decideInboxCase = vi
+      .fn<DaemonClient['decideInboxCase']>()
+      .mockRejectedValueOnce(conflict);
+    const getInboxCase = vi.fn<DaemonClient['getInboxCase']>(async () => ({
+      case: movedToB,
+      history: [],
+    }));
+    const client = {
+      listInboxCases: vi.fn(async () => ({ items: [listed] })),
+      decideInboxCase,
+      getInboxCase,
+    } as unknown as DaemonClient;
+
+    const cancelled = await syncSessionPrHandledInEventInbox({
+      session: makeSession(),
+      prUrl: PR_URL,
+      client,
+      workspaces: WORKSPACES,
+    });
+
+    expect(cancelled).toBe(0);
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    expect(decideInboxCase).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry on expected_head_mismatch or auto_cancel_not_allowed 409 responses', async () => {
+    for (const code of ['expected_head_mismatch', 'auto_cancel_not_allowed']) {
+      const listed = makeCase({
+        id: 'case-head-b',
+        revision: 3,
+        eventRefs: [{ id: 'ev-42', version: 'v-B' }],
+      });
+      const refusal = Object.assign(new Error('refused'), {
+        status: 409,
+        body: { code },
+      });
+      const decideInboxCase = vi
+        .fn<DaemonClient['decideInboxCase']>()
+        .mockRejectedValueOnce(refusal);
+      const getInboxCase = vi.fn<DaemonClient['getInboxCase']>();
+      const client = {
+        listInboxCases: vi.fn(async () => ({ items: [listed] })),
+        decideInboxCase,
+        getInboxCase,
+      } as unknown as DaemonClient;
+
+      const cancelled = await syncSessionPrHandledInEventInbox({
+        session: makeSession(),
+        prUrl: PR_URL,
+        client,
+        workspaces: WORKSPACES,
+      });
+
+      expect(cancelled).toBe(0);
+      expect(getInboxCase).not.toHaveBeenCalled();
+      expect(decideInboxCase).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('retries once on expected_head_unavailable 409 when event refs are unchanged', async () => {
+    const listed = makeCase({ id: 'case-unavail', revision: 2 });
+    const fresh = { ...listed, revision: 3 };
+    const unavail = Object.assign(new Error('binding unavailable'), {
+      status: 409,
+      body: { code: 'expected_head_unavailable' },
+    });
+    const decideInboxCase = vi
+      .fn<DaemonClient['decideInboxCase']>()
+      .mockRejectedValueOnce(unavail)
+      .mockResolvedValueOnce({
+        ...fresh,
+        state: 'cancelled',
+        revision: 4,
+      });
+    const getInboxCase = vi.fn(async () => ({ case: fresh, history: [] }));
+    const client = {
+      listInboxCases: vi.fn(async () => ({ items: [listed] })),
+      decideInboxCase,
+      getInboxCase,
+    } as unknown as DaemonClient;
+
+    const cancelled = await syncSessionPrHandledInEventInbox({
+      session: makeSession(),
+      prUrl: PR_URL,
+      client,
+      workspaces: WORKSPACES,
+    });
+    expect(cancelled).toBe(1);
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    expect(decideInboxCase).toHaveBeenCalledTimes(2);
+  });
+
+  it('localOnly mode acknowledges locally without any backend list or cancel calls', async () => {
+    const listInboxCases = vi.fn();
+    const decideInboxCase = vi.fn();
+    const client = {
+      listInboxCases,
+      decideInboxCase,
+    } as unknown as DaemonClient;
+
+    const cancelled = await syncSessionPrHandledInEventInbox({
+      session: makeSession(),
+      prUrl: PR_URL,
+      localOnly: true,
+      client,
+      workspaces: WORKSPACES,
+      now: 999,
+    });
+    expect(cancelled).toBe(0);
+    expect(listInboxCases).not.toHaveBeenCalled();
+    expect(decideInboxCase).not.toHaveBeenCalled();
+    const acks = Object.values(readInboxAckMap());
+    expect(acks).toHaveLength(1);
+    expect(acks[0]?.ackedAt).toBe(999);
+  });
+
+  it('follows cursors from correlationKey-filtered list calls to reach target cases', async () => {
+    const completed = makeCase({ id: 'case-old', state: 'completed' });
+    const target = makeCase({ id: 'case-target', state: 'awaiting_user' });
+    const listInboxCases = vi
+      .fn<DaemonClient['listInboxCases']>()
+      .mockResolvedValueOnce({
+        items: [completed],
+        nextCursor: 'cursor-page-2',
+      })
+      .mockResolvedValueOnce({ items: [target] });
+    const decideInboxCase = vi.fn<DaemonClient['decideInboxCase']>(
+      async () => ({ ...target, state: 'cancelled', revision: 2 }),
+    );
+    const client = {
+      listInboxCases,
+      decideInboxCase,
+    } as unknown as DaemonClient;
+    const correlationKey = JSON.stringify([
+      'ws-a',
+      'pr',
+      'github.com/acme/repo',
+      42,
+    ]);
+
+    const cancelled = await syncSessionPrHandledInEventInbox({
+      session: makeSession(),
+      prUrl: PR_URL,
+      client,
+      workspaces: WORKSPACES,
+    });
+
+    expect(cancelled).toBe(1);
+    expect(listInboxCases).toHaveBeenNthCalledWith(1, {
+      correlationKey,
+      limit: 100,
+    });
+    expect(listInboxCases).toHaveBeenNthCalledWith(2, {
+      correlationKey,
+      limit: 100,
+      cursor: 'cursor-page-2',
     });
   });
 
@@ -249,6 +432,7 @@ describe('event-inbox-pr-sync', () => {
       sessions: [s1, s2, otherWs],
       workspaceCwd: '/repo-a',
       prUrl: PR_URL,
+      expectedHeadSha: HEAD_SHA,
       client,
       workspaces: WORKSPACES,
       now: 5_000,
@@ -262,5 +446,55 @@ describe('event-inbox-pr-sync', () => {
       acks[makeEventInboxId('/repo-b\0s3', 'pr_attention')],
     ).toBeUndefined();
     expect(decideInboxCase).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not acknowledge sessions whose PR moved to a newer head than expectedHeadSha', async () => {
+    const headB = 'c'.repeat(40);
+    const movedSession = makeSession({
+      sessionId: 'moved-sess',
+      workspaceCwd: '/repo-a',
+      prs: [
+        {
+          number: 42,
+          url: PR_URL,
+          state: 'open',
+          activity: {
+            headSha: headB,
+            observedAt: '2026-12-25T10:05:00Z',
+            checks: 'passing',
+            mergeable: 'conflicting',
+          },
+        },
+      ],
+    });
+    const listInboxCases = vi.fn();
+    const decideInboxCase = vi.fn();
+    const client = {
+      listInboxCases,
+      decideInboxCase,
+    } as unknown as DaemonClient;
+
+    const cancelled = await syncSessionPrHandledInEventInbox({
+      session: movedSession,
+      prUrl: PR_URL,
+      expectedHeadSha: HEAD_SHA,
+      client,
+      workspaces: WORKSPACES,
+    });
+    expect(cancelled).toBe(0);
+    expect(decideInboxCase).not.toHaveBeenCalled();
+    expect(listInboxCases).not.toHaveBeenCalled();
+    expect(readInboxAckMap()).toEqual({});
+
+    const wsCancelled = await syncWorkspacePrHandledInEventInbox({
+      sessions: [movedSession],
+      workspaceCwd: '/repo-a',
+      prUrl: PR_URL,
+      expectedHeadSha: HEAD_SHA,
+      client,
+      workspaces: WORKSPACES,
+    });
+    expect(wsCancelled).toBe(0);
+    expect(readInboxAckMap()).toEqual({});
   });
 });

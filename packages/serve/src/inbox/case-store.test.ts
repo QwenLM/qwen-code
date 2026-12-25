@@ -778,25 +778,44 @@ it('resolves waiting cases matching latest eventRef while preserving running, un
     's2',
   );
 
-  // Case that already moved to a newer event version must not match the old version.
-  const movedSignal = {
+  // Case that is not in the resolved set must stay pending.
+  const untouchedSignal = {
     ...signal,
-    event: { id: 'e-moved', version: 'v1' },
-    source: { repository: 'github.com/org/moved', pr: 11 },
+    event: { id: 'e-untouched', version: 'v1' },
+    source: { repository: 'github.com/org/untouched', pr: 12 },
   };
-  const moved = store.ingest(movedSignal).case;
-  store.ingest({
-    ...movedSignal,
-    event: { id: 'e-moved', version: 'v2' },
-  });
+  const untouched = store.ingest(untouchedSignal).case;
+
+  // Multi-ref case only completes once EVERY referenced event id is resolved.
+  const multiA = {
+    ...signal,
+    event: { id: 'e-multi-a', version: 'v1' },
+    source: { repository: 'github.com/org/multi', pr: 13 },
+  };
+  const multiCase = store.ingest(multiA).case;
+  const multiB = {
+    ...multiA,
+    event: { id: 'e-multi-b', version: 'v1' },
+  };
+  store.ingest(multiB);
+  expect(store.get(multiCase.id).case.eventRefs).toHaveLength(2);
 
   const resolved = new Map<string, string>([
     [signal.event.id, signal.event.version],
     [activeSignal.event.id, activeSignal.event.version],
-    ['e-moved', 'v1'],
+    ['e-multi-a', 'v-resolved-newer'],
   ]);
-  const settled = store.resolveByEventRefs(resolved, 'pr_attention_resolved');
-  expect(settled.map((item) => item.id)).toEqual([waiting.id]);
+  expect(
+    store
+      .resolveByEventRefs(resolved, 'pr_attention_resolved')
+      .map((c) => c.id),
+  ).toEqual([waiting.id]);
+
+  const settled = store.resolveByEventRefs(
+    new Map([...resolved, ['e-multi-b', 'v2']]),
+    'pr_attention_resolved',
+  );
+  expect(settled.map((item) => item.id)).toEqual([multiCase.id]);
   expect(settled[0]?.state).toBe('completed');
   expect(store.get(waiting.id).history.at(-1)).toMatchObject({
     state: 'completed',
@@ -804,7 +823,7 @@ it('resolves waiting cases matching latest eventRef while preserving running, un
   });
   expect(store.journal(waiting.id).feedback).toEqual([]);
   expect(store.get(active.id).case.state).toBe('dispatching');
-  expect(store.get(moved.id).case.state).toBe('pending');
+  expect(store.get(untouched.id).case.state).toBe('pending');
 
   // Re-persisted store preserves completed state and allows a new version to open fresh.
   store = open();
@@ -816,4 +835,81 @@ it('resolves waiting cases matching latest eventRef while preserving running, un
   expect(next.accepted).toBe(true);
   expect(next.case.id).not.toBe(waiting.id);
   expect(next.case.state).toBe('pending');
+});
+
+it('resolveByEventRefs preserves manual verification holds and manual human-review cases', () => {
+  const held = store.ingest({
+    ...signal,
+    event: { id: 'e-held', version: 'v-held' },
+    source: { repository: 'github.com/org/held', pr: 21 },
+  }).case;
+  store.hold(held.id, held.revision, 'pr_closed_before_verification', true);
+
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'e-human', version: 'v-human' },
+      source: { repository: 'github.com/org/human', pr: 22 },
+    },
+    true,
+  ).case;
+  expect(human.state).toBe('awaiting_user');
+
+  const normal = store.ingest({
+    ...signal,
+    event: { id: 'e-normal', version: 'v-normal' },
+    source: { repository: 'github.com/org/normal', pr: 23 },
+  }).case;
+
+  const map = new Map([
+    ['e-held', 'v-held'],
+    ['e-human', 'v-human'],
+    ['e-normal', 'v-normal'],
+  ]);
+  const settled = store.resolveByEventRefs(map, 'pr_attention_resolved');
+  expect(settled.map((c) => c.id)).toEqual([normal.id]);
+  store = open();
+  expect(store.resolveByEventRefs(map, 'pr_attention_resolved')).toEqual([]);
+  expect(store.get(held.id).case.state).toBe('awaiting_user');
+  expect(store.get(held.id).history.at(-1)?.reason).toBe(
+    'pr_closed_before_verification',
+  );
+  expect(store.get(human.id).case.state).toBe('awaiting_user');
+  expect(store.get(normal.id).case.state).toBe('completed');
+});
+
+it('canAutoCancel allows analyzing cases and resolveByEventRefs settles them when their event resolved', () => {
+  const ing = store.ingest({
+    ...signal,
+    event: { id: 'e-analyzing', version: 'v1' },
+    source: { repository: 'github.com/org/an', pr: 31 },
+  }).case;
+  const analyzing = store.analyze(ing.id, ing.revision);
+  expect(analyzing.state).toBe('analyzing');
+  expect(store.canAutoCancel(analyzing.id)).toBe(true);
+  const settled = store.resolveByEventRefs(
+    new Map([['e-analyzing', 'v-resolved']]),
+    'pr_attention_resolved',
+  );
+  expect(settled.map((c) => c.id)).toEqual([analyzing.id]);
+  expect(store.get(analyzing.id).case.state).toBe('completed');
+});
+
+it('resolveByEventRefs keeps a case open while a live pr_attention for the same correlationKey exists elsewhere', () => {
+  const c = store.ingest({
+    ...signal,
+    event: { id: 'e-live-pr', version: 'v1' },
+  }).case;
+  const map = new Map([['e-live-pr', 'v1']]);
+  const liveKeys = new Set([c.correlationKey]);
+  expect(
+    store.resolveByEventRefs(map, 'pr_attention_resolved', liveKeys),
+  ).toEqual([]);
+  expect(store.get(c.id).case.state).toBe('pending');
+  const settled = store.resolveByEventRefs(
+    map,
+    'pr_attention_resolved',
+    new Set(),
+  );
+  expect(settled.map((item) => item.id)).toEqual([c.id]);
 });

@@ -280,23 +280,35 @@ export function prReadyToMergeInboxKey(
   };
 }
 
-export function acknowledgeSessionPrEventInEventInbox(
+export interface SessionPrEventInboxAckTarget {
+  id: string;
+  fingerprint: string;
+  headSha?: string;
+}
+
+export function resolveSessionPrEventInboxAckTarget(
   session: Pick<DaemonSessionSummary, 'sessionId' | 'workspaceCwd' | 'prs'>,
   options?: {
     prUrl?: string;
     includeMergeReady?: boolean;
-    now?: number;
+    expectedHeadSha?: string;
   },
-): boolean {
+): SessionPrEventInboxAckTarget | null {
   const { hasPrNeedsAction, prSummary } = deriveSessionPrSummary(
     session.sessionId,
     session.prs,
   );
-  if (!prSummary) return false;
+  if (!prSummary) return null;
   if (options?.prUrl) {
     const targetKey = normalizePrUrlKey(options.prUrl);
     const summaryKey = normalizePrUrlKey(prSummary.prUrl ?? '');
-    if (!targetKey || !summaryKey || targetKey !== summaryKey) return false;
+    if (!targetKey || !summaryKey || targetKey !== summaryKey) return null;
+  }
+  if (
+    options?.expectedHeadSha !== undefined &&
+    prSummary.headSha !== options.expectedHeadSha
+  ) {
+    return null;
   }
   const identity: SessionIdentity = {
     sessionId: session.sessionId,
@@ -308,13 +320,31 @@ export function acknowledgeSessionPrEventInEventInbox(
   } else if (options?.includeMergeReady && prSummary.kind === 'mergeReady') {
     key = prReadyToMergeInboxKey(identity, prSummary);
   }
-  if (!key) return false;
+  if (!key) return null;
+  return {
+    id: key.id,
+    fingerprint: key.fingerprint,
+    ...(prSummary.headSha ? { headSha: prSummary.headSha } : {}),
+  };
+}
+
+export function acknowledgeSessionPrEventInEventInbox(
+  session: Pick<DaemonSessionSummary, 'sessionId' | 'workspaceCwd' | 'prs'>,
+  options?: {
+    prUrl?: string;
+    includeMergeReady?: boolean;
+    now?: number;
+    expectedHeadSha?: string;
+  },
+): boolean {
+  const target = resolveSessionPrEventInboxAckTarget(session, options);
+  if (!target) return false;
   const current = readInboxAckMap();
-  if (current[key.id]?.fingerprint === key.fingerprint) return false;
+  if (current[target.id]?.fingerprint === target.fingerprint) return false;
   writeInboxAckMap({
     ...current,
-    [key.id]: {
-      fingerprint: key.fingerprint,
+    [target.id]: {
+      fingerprint: target.fingerprint,
       ackedAt: options?.now ?? Date.now(),
     },
   });

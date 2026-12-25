@@ -5,17 +5,25 @@
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
+import { type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DaemonClient } from '@qwen-code/sdk/daemon';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, expect, it } from 'vitest';
-import { createInboxCaseStore } from '../inbox/case-store.js';
+import { createInboxCaseStore, type InboxCase } from '../inbox/case-store.js';
+import { InboxEvents } from '../inbox/events.js';
 import { registerInboxAgentCaseRoutes } from './inbox-agent-cases.js';
 const base = '/daemon/inbox/agent/cases';
 const headers = { Authorization: 'Bearer test', 'x-gate': 'yes' };
 let dir: string;
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+const servers: Server[] = [];
+afterEach(() => {
+  while (servers.length) servers.pop()!.close();
+  rmSync(dir, { recursive: true, force: true });
+});
 function setup(
   onDecision?: (decision?: {
     caseId: string;
@@ -371,4 +379,279 @@ it.each([
       expect.objectContaining({ feedback: choice, outcome: state }),
     ]),
   });
+});
+
+const HEAD_A = 'a'.repeat(40);
+const HEAD_B = 'b'.repeat(40);
+
+type PrInfo = Parameters<InboxEvents['prs']>[2][number];
+
+function prForHead(headSha: string, number = 7): PrInfo {
+  return {
+    number,
+    url: `https://github.com/o/r/pull/${number}`,
+    state: 'open',
+    activity: {
+      observedAt: new Date().toISOString(),
+      commentsObservedAt: new Date().toISOString(),
+      headSha,
+      checks: 'failing',
+      failingChecksTotal: 1,
+      failingChecks: ['unit'],
+    },
+  };
+}
+
+async function setupHeadGuardedClient() {
+  dir = mkdtempSync(join(tmpdir(), 'cases-head-guard-'));
+  const store = createInboxCaseStore({
+    file: join(dir, 'state'),
+    visible: () => true,
+    settingsRevision: () => 1,
+    canRedirect: () => false,
+  });
+  const inbox = new InboxEvents();
+  const owner = {};
+  const inboxOnlyUpdate = (ws: string, sid: string, pr: PrInfo) => {
+    inbox.prs(ws, sid, [pr], owner);
+  };
+  const ingestPr = (pr: PrInfo) => {
+    inbox.prs('w', 's1', [pr], owner);
+    const event = inbox
+      .current(new Set(['w']))
+      .find(
+        (e) =>
+          e.kind === 'pr_attention' &&
+          inbox.prBinding(e, owner)?.url === pr.url,
+      )!;
+    return store.ingest({
+      workspaceId: 'w',
+      event: { id: event.id, version: event.version },
+      source: { repository: 'github.com/o/r', pr: pr.number },
+      title: 'CI failing',
+      summary: 'CI failing',
+    }).case;
+  };
+  const app = express();
+  app.use(express.json());
+  registerInboxAgentCaseRoutes(app, {
+    store,
+    runtimeToken: 'test',
+    strictGate: (_req, _res, next) => next(),
+    isExpectedHeadCurrent: (caseId, expectedHead) => {
+      if (!store.canAutoCancel(caseId)) return 'not_allowed';
+      const currentCase = store.get(caseId).case;
+      if (!currentCase.eventRefs.length) return 'unavailable';
+      const live = inbox.current(new Set(['w']));
+      let sawLiveAttention = false;
+      for (const ref of currentCase.eventRefs) {
+        const ev = live.find((e) => e.id === ref.id);
+        if (!ev || ev.kind !== 'pr_attention') continue;
+        const head = inbox.prBinding(ev, owner)?.activity?.headSha;
+        if (head === undefined) return 'unavailable';
+        if (head !== expectedHead) return 'mismatch';
+        sawLiveAttention = true;
+      }
+      return sawLiveAttention ? 'current' : 'unavailable';
+    },
+  });
+  const server = app.listen(0);
+  servers.push(server);
+  await new Promise<void>((resolve) =>
+    server.once('listening', () => resolve()),
+  );
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const client = new DaemonClient({ baseUrl, token: 'test' });
+  return { client, ingestPr, store, inboxOnlyUpdate };
+}
+
+it('rejects head-A cancel when head B arrives between list and decision (409)', async () => {
+  const { client, ingestPr, store } = await setupHeadGuardedClient();
+  try {
+    const caseA = ingestPr(prForHead(HEAD_A));
+    const page = await client.listInboxCases({
+      correlationKey: caseA.correlationKey,
+      limit: 100,
+    });
+    const listed = page.items.find((c) => c.id === caseA.id)!;
+    expect(listed.revision).toBe(caseA.revision);
+
+    const caseB = ingestPr(prForHead(HEAD_B));
+    expect(caseB.id).toBe(caseA.id);
+    expect(caseB.eventRefs.at(-1)).not.toEqual(caseA.eventRefs.at(-1));
+
+    const error = await client
+      .decideInboxCase(listed.id, {
+        revision: listed.revision,
+        choice: 'cancel',
+        expectedHead: HEAD_A,
+      })
+      .then(
+        () => undefined,
+        (e: unknown) => e as { status?: number; body?: { code?: string } },
+      );
+    expect(error?.status).toBe(409);
+    expect(error?.body?.code).toBe('expected_head_mismatch');
+    expect(store.get(caseA.id).case.state).not.toBe('cancelled');
+  } finally {
+    client.dispose();
+  }
+});
+
+it('rejects head-A cancel when head B is already current at first list, but cancels head B on head-B action', async () => {
+  const { client, ingestPr, store } = await setupHeadGuardedClient();
+  try {
+    ingestPr(prForHead(HEAD_A));
+    const caseB = ingestPr(prForHead(HEAD_B));
+    const page = await client.listInboxCases({
+      correlationKey: caseB.correlationKey,
+      limit: 100,
+    });
+    const listed = page.items.find((c) => c.id === caseB.id)!;
+
+    await expect(
+      client.decideInboxCase(listed.id, {
+        revision: listed.revision,
+        choice: 'cancel',
+        expectedHead: HEAD_A,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(store.get(caseB.id).case.state).not.toBe('cancelled');
+
+    const cancelled = await client.decideInboxCase(listed.id, {
+      revision: listed.revision,
+      choice: 'cancel',
+      expectedHead: HEAD_B,
+    });
+    expect(cancelled.state).toBe('cancelled');
+  } finally {
+    client.dispose();
+  }
+});
+
+it('refuses auto-cancel (expectedHead) on manual holds and non-attention events but allows explicit cancel, and tolerates version bumps on same head', async () => {
+  const { client, ingestPr, store, inboxOnlyUpdate } =
+    await setupHeadGuardedClient();
+  try {
+    // Manual hold case for PR 7: auto-cancel with expectedHead must be refused, explicit cancel works.
+    const c = ingestPr(prForHead(HEAD_A));
+    const held = store.hold(
+      c.id,
+      c.revision,
+      'pr_closed_before_verification',
+      true,
+    );
+    const holdError = await client
+      .decideInboxCase(held.id, {
+        revision: held.revision,
+        choice: 'cancel',
+        expectedHead: HEAD_A,
+      })
+      .then(
+        () => undefined,
+        (e: unknown) => e as { status?: number; body?: { code?: string } },
+      );
+    expect(holdError?.status).toBe(409);
+    expect(holdError?.body?.code).toBe('auto_cancel_not_allowed');
+    expect(store.get(held.id).case.state).toBe('awaiting_user');
+
+    // Event version advances on the SAME head A without case ingest yet: auto-cancel by head still works.
+    const sameHeadPr = prForHead(HEAD_A, 8);
+    sameHeadPr.activity!.failingChecksTotal = 3;
+    const c8 = ingestPr(sameHeadPr);
+    inboxOnlyUpdate('w', 's1', {
+      ...sameHeadPr,
+      activity: { ...sameHeadPr.activity!, failingChecksTotal: 2 },
+    });
+    const stillValid = await client.decideInboxCase(c8.id, {
+      revision: c8.revision,
+      choice: 'cancel',
+      expectedHead: HEAD_A,
+    });
+    expect(stillValid.state).toBe('cancelled');
+
+    const cancelledExplicit = await client.decideInboxCase(held.id, {
+      revision: store.get(held.id).case.revision,
+      choice: 'cancel',
+    });
+    expect(cancelledExplicit.state).toBe('cancelled');
+  } finally {
+    client.dispose();
+  }
+});
+
+it('correlationKey list filter isolates a target PR from 1,000+ historical cases and pages by cursor', async () => {
+  const { client, ingestPr, store } = await setupHeadGuardedClient();
+  try {
+    // Fill > 1,000 historical terminal cases on other PRs before the target case.
+    for (let i = 0; i < 1001; i++) {
+      const c = store.ingest({
+        workspaceId: 'w',
+        event: { id: `hist-${i}`, version: 'v1' },
+        source: { repository: 'github.com/o/r', pr: 1000 + i },
+        title: 'old PR',
+        summary: 'old PR',
+      }).case;
+      store.decide(c.id, { revision: c.revision, choice: 'cancel' });
+    }
+    // Several historical terminal versions for the target PR too, to test cursor paging.
+    const targetPrNum = 99999;
+    let target: InboxCase | undefined;
+    for (let round = 0; round < 3; round++) {
+      const p = prForHead(HEAD_A, targetPrNum);
+      p.activity = {
+        ...p.activity!,
+        failingChecks: [`unit-${round}`],
+      };
+      const c = ingestPr(p);
+      if (round < 2) {
+        store.decide(c.id, { revision: c.revision, choice: 'cancel' });
+      } else {
+        const analysis = store.analyze(c.id, c.revision);
+        target = store.propose(
+          c.id,
+          analysis.revision,
+          {
+            settingsRevision: 1,
+            action: 'resume_session',
+            targetSessionId: 's1',
+            reason: 'ci',
+            expectedOutcome: 'done',
+          },
+          [],
+          'assist',
+        );
+      }
+    }
+
+    const firstPage = await client.listInboxCases({
+      correlationKey: target!.correlationKey,
+      limit: 100,
+    });
+    expect(firstPage.items).toHaveLength(3);
+    expect(
+      firstPage.items.every((c) => c.correlationKey === target!.correlationKey),
+    ).toBe(true);
+    expect(firstPage.items.some((c) => c.id === target!.id)).toBe(true);
+
+    // Cursor paging with small page size must follow matching results and exclude other PRs.
+    const allTargetIds: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await client.listInboxCases({
+        correlationKey: target!.correlationKey,
+        limit: 1,
+        ...(cursor ? { cursor } : {}),
+      });
+      for (const item of page.items) {
+        expect(item.correlationKey).toBe(target!.correlationKey);
+        allTargetIds.push(item.id);
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(allTargetIds).toHaveLength(3);
+    expect(new Set(allTargetIds).has(target!.id)).toBe(true);
+  } finally {
+    client.dispose();
+  }
 });

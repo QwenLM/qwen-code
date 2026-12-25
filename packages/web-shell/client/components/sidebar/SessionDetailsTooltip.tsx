@@ -285,11 +285,12 @@ function SessionPrDetailGroup({
     actionTabIndex,
     resetSignal,
     onPrUpdated,
-    onPrActionCompleted: (action) => {
+    onPrActionCompleted: (action, context) => {
       if (action === 'auto_merge_disabled') return;
       void syncSessionPrHandledInEventInbox({
         session,
-        prUrl: pr.url,
+        prUrl: context?.prUrl ?? pr.url,
+        expectedHeadSha: context?.headSha ?? pr.activity?.headSha,
         includeMergeReady:
           action === 'merged' || action === 'auto_merge_enabled',
         client: workspaceRuntime?.client,
@@ -511,6 +512,7 @@ function SessionPrDetailGroup({
               void syncSessionPrHandledInEventInbox({
                 session,
                 prUrl: pr.url,
+                expectedHeadSha: pr.activity?.headSha,
                 client: workspaceRuntime?.client,
                 workspaces: workspaceRuntime?.capabilities?.workspaces,
               });

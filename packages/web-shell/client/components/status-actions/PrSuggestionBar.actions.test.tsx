@@ -141,6 +141,7 @@ function TailHarness({
   watch = null,
   settings = [],
   onFill = () => true,
+  fillRecord,
 }: {
   pr: DaemonSessionPrInfo;
   portalRoot: HTMLElement;
@@ -150,6 +151,15 @@ function TailHarness({
   watch?: AutofixPrContextValue | null;
   settings?: Array<{ key: string; values: { effective?: unknown } }>;
   onFill?: (prompt: string) => boolean;
+  fillRecord?: (record: {
+    owner: string;
+    key: string;
+    kind: 'ci' | 'conflict' | 'changes' | 'review' | 'verify' | 'analyze';
+    prompt: string;
+    workspaceCwd: string;
+    sessionId: string;
+    prUrl?: string;
+  }) => boolean;
 }) {
   const { prBar } = useStatusTail({
     language: 'en',
@@ -172,6 +182,7 @@ function TailHarness({
     prOptions: {
       watch,
       fill: onFill,
+      fillRecord,
       submit: vi.fn(() => true),
       clear: vi.fn(),
     },
@@ -615,31 +626,55 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
 
     // 1. Submitting a filled "analyze" prompt must NOT ack Event Inbox; submitting "ci" DOES.
     const tracker = createPrSuggestionFillTracker();
+    const editor = {
+      getText: () => '',
+      insertText: vi.fn(),
+      isShellMode: () => false,
+      focus: vi.fn(),
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    let captured: Parameters<PrSuggestionFillTracker['fill']>[1] | undefined;
     const stage1 = mountStage();
     try {
+      const onFillRecord = (
+        record: Parameters<PrSuggestionFillTracker['fill']>[1],
+      ) => {
+        captured = record;
+        return tracker.fill(editor, record);
+      };
       stage1.render(
         <TailHarness
           pr={ciPr}
           portalRoot={stage1.portalRoot}
           prFillTracker={tracker}
+          editorRef={{ current: editor }}
+          fillRecord={onFillRecord}
         />,
       );
-      const owner = JSON.stringify(['/repo', 's1', ciPr.url]);
-      const editor = {
-        getText: () => '',
-        insertText: vi.fn(),
-        isShellMode: () => false,
+      act(() => {
+        stage1.host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="ci"]',
+          )
+          ?.click();
+      });
+      if (!captured) {
+        openDropdown(stage1.host);
+        await selectDropdownItem(
+          stage1.portalRoot.querySelector<HTMLElement>(
+            '[data-web-shell-pr-suggestion-menu-action="ci"]',
+          )!,
+        );
+      }
+      const ciRecord = captured!;
+      expect(ciRecord.kind).toBe('ci');
+
+      const recAnalyze = {
+        ...ciRecord,
+        kind: 'analyze' as const,
+        prompt: 'Analyze CI',
       };
       act(() => {
-        tracker.fill(editor, {
-          owner,
-          key: 'k-ci',
-          kind: 'analyze',
-          prUrl: ciPr.url,
-          workspaceCwd: '/repo',
-          sessionId: 's1',
-          prompt: 'Analyze CI',
-        });
+        tracker.fill(editor, recAnalyze);
         tracker.prepareSubmit('Analyze CI', {
           workspaceCwd: '/repo',
           sessionId: 's1',
@@ -650,15 +685,11 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       // Buffered fill for a different session must not ack the active session.
       act(() => {
         tracker.fill(editor, {
+          ...ciRecord,
           owner: JSON.stringify(['/repo', 'other-session', ciPr.url]),
-          key: 'k-ci',
-          kind: 'ci',
-          prUrl: ciPr.url,
-          workspaceCwd: '/repo',
           sessionId: 'other-session',
-          prompt: 'Fix CI',
         });
-        tracker.prepareSubmit('Fix CI', {
+        tracker.prepareSubmit(ciRecord.prompt, {
           workspaceCwd: '/repo',
           sessionId: 'other-session',
         })?.();
@@ -666,16 +697,8 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(readInboxAckMap()[inboxId]).toBeUndefined();
 
       act(() => {
-        tracker.fill(editor, {
-          owner,
-          key: 'k-ci',
-          kind: 'ci',
-          prUrl: ciPr.url,
-          workspaceCwd: '/repo',
-          sessionId: 's1',
-          prompt: 'Fix CI',
-        });
-        tracker.prepareSubmit('Fix CI', {
+        tracker.fill(editor, ciRecord);
+        tracker.prepareSubmit(ciRecord.prompt, {
           workspaceCwd: '/repo',
           sessionId: 's1',
         })?.();
@@ -790,6 +813,90 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(expectedFp);
     } finally {
       stage4.cleanup();
+    }
+  });
+
+  it('does not acknowledge a newer CI/conflict event when an old Fix CI draft is submitted', async () => {
+    const ciPrA = makePr(
+      { number: 123, url: 'https://github.com/owner/repo/pull/123' },
+      {
+        headSha: HEAD_SHA,
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'failing',
+        failingChecksTotal: 2,
+      },
+    );
+    const headB = 'b'.repeat(40);
+    const prB = makePr(
+      { number: 123, url: 'https://github.com/owner/repo/pull/123' },
+      {
+        headSha: headB,
+        checks: 'passing',
+        failingChecksTotal: 0,
+        mergeable: 'conflicting',
+        mergeStateStatus: 'dirty',
+      },
+    );
+    const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
+    const tracker = createPrSuggestionFillTracker();
+    const editor = {
+      getText: () => '',
+      insertText: vi.fn(),
+      isShellMode: () => false,
+      focus: vi.fn(),
+    } as unknown as Parameters<PrSuggestionFillTracker['fill']>[0];
+    let draft: Parameters<PrSuggestionFillTracker['fill']>[1] | undefined;
+    const stage = mountStage();
+    try {
+      stage.render(
+        <TailHarness
+          pr={ciPrA}
+          portalRoot={stage.portalRoot}
+          prFillTracker={tracker}
+          editorRef={{ current: editor }}
+          fillRecord={(record) => {
+            draft = record;
+            return tracker.fill(editor, record);
+          }}
+        />,
+      );
+      act(() => {
+        stage.host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="ci"]',
+          )!
+          .click();
+      });
+      expect(draft?.kind).toBe('ci');
+      expect(draft?.prompt).toBeTruthy();
+
+      // Session refreshes to head B with passing CI and a merge conflict.
+      stage.render(
+        <TailHarness
+          pr={prB}
+          portalRoot={stage.portalRoot}
+          prFillTracker={tracker}
+          editorRef={{ current: editor }}
+          fillRecord={(record) => {
+            draft = record;
+            return tracker.fill(editor, record);
+          }}
+        />,
+      );
+      expect(stage.host.textContent).toMatch(/conflict/i);
+
+      // Submit the old Fix CI draft saved before the refresh.
+      act(() => {
+        tracker.prepareSubmit(draft!.prompt, {
+          workspaceCwd: '/repo',
+          sessionId: 's1',
+        })?.();
+      });
+      expect(readInboxAckMap()[inboxId]).toBeUndefined();
+      expect(Object.keys(readInboxAckMap())).toHaveLength(0);
+    } finally {
+      stage.cleanup();
     }
   });
 });

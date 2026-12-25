@@ -245,7 +245,10 @@ interface ComputePrSuggestionsParams {
   onSyncEventInbox: (
     targetSession: DaemonSessionSummary,
     prUrl?: string,
+    expectedHeadSha?: string,
+    localOnly?: boolean,
   ) => void;
+  suggestionKeys: Map<string, string>;
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
@@ -264,6 +267,7 @@ function computePrSuggestions({
   onInspect,
   markHandled,
   onSyncEventInbox,
+  suggestionKeys,
   setBarPendingOwners,
   setWatchErrors,
   barPendingOwnersRef,
@@ -405,6 +409,7 @@ function computePrSuggestions({
         ? (entry.watch.fix?.attempt ?? entry.watch.fix?.startedAt ?? undefined)
         : undefined,
     ]);
+    suggestionKeys.set(owner, key);
     const last = handled.get(owner);
     if (key === last) continue;
     const activeKinds = kinds.filter(
@@ -485,7 +490,7 @@ function computePrSuggestions({
             return submit(edited ?? action.prompt, () => {
               markHandled(owner, key, action.kind);
               if (action.kind !== 'analyze') {
-                onSyncEventInbox(session, target.url);
+                onSyncEventInbox(session, target.url, attention.headSha);
               }
               clear();
             });
@@ -517,7 +522,7 @@ function computePrSuggestions({
             text,
             host: options.directActionsHost,
             onDirectActionSucceeded: (handledPr) =>
-              onSyncEventInbox(session, handledPr.url),
+              onSyncEventInbox(session, handledPr.url, attention.headSha),
           });
 
       const hasFixableAction = activeKinds.some(
@@ -583,7 +588,7 @@ function computePrSuggestions({
                     if (prKey && !outcome.alreadyInFlight) {
                       watch.markLocallyStarted?.(prKey);
                     }
-                    onSyncEventInbox(session, target.url);
+                    onSyncEventInbox(session, target.url, attention.headSha);
                     return undefined;
                   }
                   recordError(outcome.error ?? text.bar.watchFailed);
@@ -596,7 +601,7 @@ function computePrSuggestions({
                   surfaceFailure: true,
                 });
                 if (prKey) watch.markLocallyStarted?.(prKey);
-                onSyncEventInbox(session, target.url);
+                onSyncEventInbox(session, target.url, attention.headSha);
                 return undefined;
               } catch (error: unknown) {
                 recordError(
@@ -682,7 +687,7 @@ function computePrSuggestions({
                 return next;
               });
               dismissPrSuggestion(owner, key);
-              onSyncEventInbox(session, target.url);
+              onSyncEventInbox(session, target.url, attention.headSha, true);
             }}
             sessionId={session.sessionId}
             workspaceCwd={session.workspaceCwd}
@@ -756,13 +761,21 @@ export function usePrSuggestions(
     client: inboxSyncClient,
     workspaces: inboxSyncWorkspaces,
   };
+  const suggestionKeysRef = useRef(new Map<string, string>());
 
   const syncEventInboxForPr = useCallback(
-    (targetSession: DaemonSessionSummary, prUrl?: string) => {
+    (
+      targetSession: DaemonSessionSummary,
+      prUrl?: string,
+      expectedHeadSha?: string,
+      localOnly?: boolean,
+    ) => {
       const current = syncContextRef.current;
       void syncSessionPrHandledInEventInbox({
         session: targetSession,
         prUrl,
+        expectedHeadSha,
+        localOnly,
         client: current.client,
         workspaces: current.workspaces,
       });
@@ -796,7 +809,8 @@ export function usePrSuggestions(
         !parsedOwner ||
         !activeSession ||
         parsedOwner.sessionId !== activeSession.sessionId ||
-        parsedOwner.workspaceCwd !== (activeSession.workspaceCwd ?? '')
+        parsedOwner.workspaceCwd !== (activeSession.workspaceCwd ?? '') ||
+        suggestionKeysRef.current.get(owner) !== key
       ) {
         return;
       }
@@ -838,6 +852,7 @@ export function usePrSuggestions(
       !canStartWatch ||
       isAutofixWatchStateReady(options.watch, session.workspaceCwd)
     : false;
+  const suggestionKeys = new Map<string, string>();
   const computation =
     watchReady && options && session
       ? computePrSuggestions({
@@ -852,12 +867,14 @@ export function usePrSuggestions(
           onInspect,
           markHandled,
           onSyncEventInbox: syncEventInboxForPr,
+          suggestionKeys,
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,
           mountedRef,
         })
       : undefined;
+  suggestionKeysRef.current = suggestionKeys;
   const activeBarScope = computation?.barResult
     ? `${computation.barResult.owner}\u0000${computation.barResult.key}`
     : '';

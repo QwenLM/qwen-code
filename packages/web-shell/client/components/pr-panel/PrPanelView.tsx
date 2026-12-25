@@ -418,7 +418,8 @@ export function PrPanelView({
   const [linkCopied, flashLinkCopied] = useCopiedFlash();
 
   const syncPrHandledInEventInbox = useCallback(
-    (includeMergeReady = false) => {
+    (includeMergeReady = false, expectedHeadSha?: string) => {
+      if (!expectedHeadSha) return;
       const cachedSessions = client
         ? getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd)
         : undefined;
@@ -427,6 +428,7 @@ export function PrPanelView({
         workspaceCwd,
         prUrl,
         includeMergeReady,
+        expectedHeadSha,
         client,
         workspaces: capabilities?.workspaces,
       });
@@ -513,6 +515,7 @@ export function PrPanelView({
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
+  const actionExpectedHeadRef = useRef<string | null>(null);
   const pendingViewedMutationsRef = useRef<Map<string, PendingViewedMutation>>(
     new Map(),
   );
@@ -1275,16 +1278,26 @@ export function PrPanelView({
     () => ({
       getMergeInfo: () =>
         getWorkspaceGitHubPrMergeInfo(client, workspaceCwd, prNumber, selector),
-      merge: (_p, opts) =>
-        mergeWorkspaceGitHubPr(client, workspaceCwd, prNumber, opts, selector),
-      enableAutoMerge: (_p, opts) =>
-        enableWorkspaceGitHubPrAutoMerge(
+      merge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return mergeWorkspaceGitHubPr(
           client,
           workspaceCwd,
           prNumber,
           opts,
           selector,
-        ),
+        );
+      },
+      enableAutoMerge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return enableWorkspaceGitHubPrAutoMerge(
+          client,
+          workspaceCwd,
+          prNumber,
+          opts,
+          selector,
+        );
+      },
       disableAutoMerge: () =>
         disableWorkspaceGitHubPrAutoMerge(
           client,
@@ -1310,15 +1323,17 @@ export function PrPanelView({
           prNumber,
           selector,
         ),
-      dismissReview: (_p, reviewId, message) =>
-        dismissWorkspaceGitHubPrReview(
+      dismissReview: (_p, reviewId, message) => {
+        actionExpectedHeadRef.current = decisionHeadShaRef.current;
+        return dismissWorkspaceGitHubPrReview(
           client,
           workspaceCwd,
           prNumber,
           reviewId,
           { message },
           selector,
-        ),
+        );
+      },
     }),
     [client, workspaceCwd, prNumber, selector],
   );
@@ -1368,7 +1383,7 @@ export function PrPanelView({
         { expectedHeadSha },
         selector,
       );
-      syncPrHandledInEventInbox();
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return t('prDecision.actions.branchUpdated');
     });
   };
@@ -1454,7 +1469,7 @@ export function PrPanelView({
           }),
         };
       }
-      syncPrHandledInEventInbox();
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return `${t('prDecision.actions.rerunQueued', { count: res.rerunRunIds.length })}${extraMsg}`;
     });
   };
@@ -1915,7 +1930,9 @@ export function PrPanelView({
                       decision?.reviewDecision === 'changes_requested'
                     }
                     compact
-                    onStarted={() => syncPrHandledInEventInbox()}
+                    onStarted={() =>
+                      syncPrHandledInEventInbox(false, decisionHeadSha)
+                    }
                   />
                 )}
               </div>
@@ -2299,7 +2316,10 @@ export function PrPanelView({
               outcome.action === 'merged' ||
               outcome.action === 'auto_merge_enabled'
             ) {
-              syncPrHandledInEventInbox(true);
+              syncPrHandledInEventInbox(
+                true,
+                actionExpectedHeadRef.current ?? undefined,
+              );
             }
             handleAfterMutation(
               t(
@@ -2321,7 +2341,10 @@ export function PrPanelView({
           pr={dialogPr}
           prActions={dismissHandlers}
           onDismissed={(outcome) => {
-            syncPrHandledInEventInbox();
+            syncPrHandledInEventInbox(
+              false,
+              actionExpectedHeadRef.current ?? undefined,
+            );
             handleAfterMutation(
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,

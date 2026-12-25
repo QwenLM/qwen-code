@@ -296,6 +296,36 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
   registerInboxAgentCaseRoutes(app, {
     ...gates,
     store,
+    isExpectedHeadCurrent: (caseId, expectedHead) => {
+      try {
+        if (!store.canAutoCancel(caseId)) return 'not_allowed';
+        const currentCase = store.get(caseId).case;
+        if (!currentCase.eventRefs.length) return 'unavailable';
+        const heads: Array<string | undefined> = [];
+        if (inbox.livePrAttention) {
+          for (const p of inbox.livePrAttention()) {
+            if (p.correlationKey === currentCase.correlationKey) {
+              heads.push(p.headSha);
+            }
+          }
+        } else {
+          const live = inbox.current();
+          for (const ref of currentCase.eventRefs) {
+            const ev = live.find((e) => e.id === ref.id);
+            if (!ev || ev.kind !== 'pr_attention') continue;
+            heads.push(inbox.prBinding(ev)?.activity?.headSha);
+          }
+        }
+        if (!heads.length) return 'unavailable';
+        for (const head of heads) {
+          if (head === undefined) return 'unavailable';
+          if (head !== expectedHead) return 'mismatch';
+        }
+        return 'current';
+      } catch {
+        return 'unavailable';
+      }
+    },
     onDecision(decision) {
       if (decision?.choice === 'retry') {
         retainRetry?.(decision.correlationKey, decision.sessionId);
@@ -352,11 +382,38 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     if (authorization) await authorization.catch(() => undefined);
     if (mode === 'off' || closing()) return;
     const resolvedPr = inbox.resolvedPrAttention?.();
-    if (resolvedPr && resolvedPr.size > 0) {
+    if (resolvedPr && resolvedPr.size > 0 && inbox.durable?.() !== false) {
       try {
+        const liveIds = new Set(inbox.current().map((e) => e.id));
+        const confirmed = new Map<string, string>();
+        for (const [id, version] of resolvedPr) {
+          if (!liveIds.has(id)) confirmed.set(id, version);
+        }
+        const livePrKeys = new Set<string>();
+        if (inbox.livePrAttention) {
+          for (const p of inbox.livePrAttention()) {
+            livePrKeys.add(p.correlationKey);
+          }
+        } else {
+          for (const e of inbox.current()) {
+            if (e.kind !== 'pr_attention' || !e.workspaceId) continue;
+            const source = adapters.resolvePr?.(e);
+            if (source && 'repository' in source) {
+              livePrKeys.add(
+                JSON.stringify([
+                  e.workspaceId,
+                  'pr',
+                  source.repository.toLowerCase(),
+                  source.pr,
+                ]),
+              );
+            }
+          }
+        }
         const settled = store.resolveByEventRefs(
-          resolvedPr,
+          confirmed,
           'pr_attention_resolved',
+          livePrKeys,
         );
         for (const c of settled) clearCooldown?.(c.correlationKey);
       } catch {

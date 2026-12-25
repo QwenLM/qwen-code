@@ -121,7 +121,7 @@ export function EventInboxPrActions({
   card: SessionCard;
   item: EventInboxItem;
   narrow: boolean;
-  onHandled?: (item: EventInboxItem) => void;
+  onHandled?: (item: EventInboxItem, meta?: { headSha?: string }) => void;
 }) {
   const { t } = useI18n();
   const { connection, actions, promptStatus } = useSession();
@@ -303,7 +303,7 @@ export function EventInboxPrActions({
     setError(undefined);
     try {
       await actions.sendPrompt(prompt);
-      onHandled?.(item);
+      onHandled?.(item, { headSha });
     } catch (e) {
       setError(
         t('eventInbox.side.actionFailed', {
@@ -330,7 +330,7 @@ export function EventInboxPrActions({
         sendPrompt: (text) => actions.sendPrompt(text),
       });
       if (result.ok) {
-        onHandled?.(item);
+        onHandled?.(item, { headSha });
       } else if (activeTargetRef.current === expectedKey) {
         setError(t('eventInbox.side.actionFailed', { error: result.error }));
       }
