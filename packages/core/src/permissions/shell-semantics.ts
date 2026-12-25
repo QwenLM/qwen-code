@@ -77,6 +77,8 @@ export interface ShellOperation {
    * paths should treat this as conservative signal, not as a concrete path.
    */
   cwdUnknown?: boolean;
+  /** The shell may expand this read operand to other paths before execution. */
+  pathMayExpand?: boolean;
   /**
    * True when `cwdUnknown` may affect the extracted file path. Absolute paths
    * do not depend on cwd; relative redirect/path arguments do.
@@ -424,9 +426,13 @@ function looksLikePath(s: string): boolean {
 // Redirect extraction
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface RedirectResult {
-  readFiles: string[];
-  writeFiles: string[];
+function readOperand(path: string, cwd: string, bare?: string): ShellOperation {
+  const op: ShellOperation = {
+    virtualTool: 'read_file',
+    filePath: resolvePath(path, cwd, bare),
+  };
+  if (bare && hasBareGlob(path, bare)) op.pathMayExpand = true;
+  return op;
 }
 
 /**
@@ -510,9 +516,19 @@ function extractRedirects(
   fdRedirects: ReadonlySet<number>,
   fdCloses: ReadonlySet<number> = new Set(),
   bares?: string[],
-): RedirectResult {
-  const readFiles: string[] = [];
-  const writeFiles: string[] = [];
+): ShellOperation[] {
+  const reads: ShellOperation[] = [];
+  const writes: ShellOperation[] = [];
+  const redirect = (input: boolean, target: string, bare?: string) => {
+    if (input) {
+      reads.push(readOperand(target, cwd, bare));
+    } else {
+      writes.push({
+        virtualTool: 'write_file',
+        filePath: resolvePath(target, cwd, bare),
+      });
+    }
+  };
   const toRemove = new Set<number>();
 
   for (let i = 0; i < tokens.length; i++) {
@@ -554,9 +570,7 @@ function extractRedirects(
         ? `&${tok.slice(fdOp.length)}`
         : fdRedirectFile(tok.slice(fdOp.length));
       if (file !== undefined) {
-        (fdOp === '<&' ? readFiles : writeFiles).push(
-          resolvePath(file, cwd, tokBare?.slice(fdOp.length)),
-        );
+        redirect(fdOp === '<&', file, tokBare?.slice(fdOp.length));
       }
       continue;
     }
@@ -574,7 +588,7 @@ function extractRedirects(
       const target = tokens[i + 1];
       if (target && looksLikePath(target)) {
         if (!isNetworkPseudoDevice(target)) {
-          writeFiles.push(resolvePath(target, cwd, targetBare(i + 1)));
+          redirect(false, target, targetBare(i + 1));
         }
         toRemove.add(i);
         toRemove.add(i + 1);
@@ -584,7 +598,7 @@ function extractRedirects(
       const target = tokens[i + 1];
       if (target && looksLikePath(target)) {
         if (!isNetworkPseudoDevice(target)) {
-          writeFiles.push(resolvePath(target, cwd, targetBare(i + 1)));
+          redirect(false, target, targetBare(i + 1));
         }
         toRemove.add(i);
         toRemove.add(i + 1);
@@ -600,7 +614,7 @@ function extractRedirects(
       const target = tokens[i + 1];
       if (target && looksLikePath(target)) {
         if (!isNetworkPseudoDevice(target)) {
-          readFiles.push(resolvePath(target, cwd, targetBare(i + 1)));
+          redirect(true, target, targetBare(i + 1));
         }
         toRemove.add(i);
         toRemove.add(i + 1);
@@ -621,7 +635,7 @@ function extractRedirects(
           looksLikePath(target) &&
           !isNetworkPseudoDevice(target)
         ) {
-          writeFiles.push(resolvePath(target, cwd, targetBare(i + 1)));
+          redirect(false, target, targetBare(i + 1));
         }
         toRemove.add(i);
         toRemove.add(i + 1);
@@ -637,9 +651,7 @@ function extractRedirects(
       if (fdOp) {
         const file = fdRedirectFile(redirectText.slice(fdOp.length));
         if (file !== undefined) {
-          (fdOp === '<&' ? readFiles : writeFiles).push(
-            resolvePath(file, cwd, redirectBare?.slice(fdOp.length)),
-          );
+          redirect(fdOp === '<&', file, redirectBare?.slice(fdOp.length));
         }
         tokens[i] = tok.slice(0, split);
         if (bares !== undefined) bares[i] = tokBare!.slice(0, split);
@@ -671,12 +683,7 @@ function extractRedirects(
           looksLikePath(target) &&
           !isNetworkPseudoDevice(target)
         ) {
-          const file = resolvePath(target, cwd, tokBare?.slice(targetStart));
-          if (op === '<') {
-            readFiles.push(file);
-          } else {
-            writeFiles.push(file);
-          }
+          redirect(op === '<', target, tokBare?.slice(targetStart));
         }
         if (split > 0) {
           tokens[i] = tok.slice(0, split);
@@ -705,7 +712,7 @@ function extractRedirects(
     bares.push(...filteredBares);
   }
 
-  return { readFiles, writeFiles };
+  return [...reads, ...writes];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -837,7 +844,11 @@ function isAttachedShortFlagValue(arg: string, flag: string): boolean {
 // Command handler helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-type CommandHandler = (args: string[], cwd: string) => ShellOperation[];
+type CommandHandler = (
+  args: string[],
+  cwd: string,
+  bares?: readonly string[],
+) => ShellOperation[];
 
 /** Build read_file operations from positional path arguments. */
 function readOps(
@@ -878,6 +889,144 @@ function webOp(url: string): ShellOperation | null {
   } catch {
     return null;
   }
+}
+
+function gitDiffReads(
+  args: string[],
+  cwd: string,
+  bares?: readonly string[],
+): ShellOperation[] {
+  let i = 0;
+  let cwdUnknown = false;
+  while (args[i]?.startsWith('-')) {
+    const option = args[i++]!;
+    if (option === '--') break;
+    if (option === '-C') {
+      const dir = args[i++];
+      if (!dir) continue;
+      if (isDynamicShellPath(dir)) {
+        cwdUnknown = true;
+      } else {
+        cwd = resolvePath(dir, cwd, bares?.[i - 1]);
+        if (isShellAbsolutePath(dir)) cwdUnknown = false;
+      }
+    } else if (
+      [
+        '-c',
+        '--git-dir',
+        '--work-tree',
+        '--namespace',
+        '--super-prefix',
+        '--config-env',
+      ].includes(option)
+    ) {
+      i++;
+    }
+  }
+  if (args[i++] !== 'diff') return [];
+
+  let noIndex = false;
+  let options = true;
+  const operands: number[] = [];
+  for (; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!options || !arg.startsWith('-') || arg === '-') {
+      operands.push(i);
+    } else if (arg === '--') {
+      options = false;
+    } else if (arg === '--no-index') {
+      noIndex = true;
+    } else if (
+      [
+        '--output',
+        '--src-prefix',
+        '--dst-prefix',
+        '--line-prefix',
+        '--diff-filter',
+        '-G',
+        '-S',
+        '-I',
+        '-O',
+      ].includes(arg)
+    ) {
+      i++;
+    }
+  }
+  if (!noIndex || operands.length !== 2) return [];
+  const reads: ShellOperation[] = [];
+  for (const index of operands) {
+    const path = args[index]!;
+    if (path === '-') continue;
+    const op = readOperand(path, cwd, bares?.[index]);
+    if (cwdUnknown) {
+      op.cwdUnknown = true;
+      op.pathMayDependOnCwd = !isShellAbsolutePath(path);
+    }
+    reads.push(op);
+  }
+  return reads;
+}
+
+function searchReads(
+  args: string[],
+  cwd: string,
+  flagsWithValue: ReadonlySet<string>,
+  recursive: boolean,
+): ShellOperation[] {
+  const files: ShellOperation[] = [];
+  const positional: string[] = [];
+  let hasPatternFlag = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--') {
+      positional.push(...args.slice(i + 1));
+      break;
+    }
+    if (!arg.startsWith('-') || arg === '-') {
+      positional.push(arg);
+      continue;
+    }
+    // Consume option values once: even a word like -fnotes can be -e's pattern.
+    const long = arg.startsWith('--');
+    for (let j = 1; j < arg.length; j++) {
+      const flag = long ? arg.split('=', 1)[0]! : '-' + arg[j];
+      if (
+        ['-r', '-R', '--recursive', '--dereference-recursive'].includes(flag)
+      ) {
+        recursive = true;
+      }
+      if (!flagsWithValue.has(flag)) {
+        if (long) break;
+        continue;
+      }
+      const end = long ? flag.length : j + 1;
+      const value =
+        arg.length === end ? args[++i] : arg.slice(long ? end + 1 : end);
+      if (['-e', '--regexp', '-f', '--file'].includes(flag)) {
+        hasPatternFlag = true;
+      }
+      if (
+        ['-f', '--file', '--exclude-from', '--ignore-file'].includes(flag) &&
+        value &&
+        value !== '-'
+      ) {
+        files.push({
+          virtualTool: 'read_file',
+          filePath: resolvePath(value, cwd),
+        });
+      }
+      break;
+    }
+  }
+  if (!hasPatternFlag) positional.shift();
+  for (const path of positional.filter(looksLikePath)) {
+    files.push({
+      virtualTool: recursive ? 'list_directory' : 'read_file',
+      filePath: resolvePath(path, cwd),
+    });
+  }
+  return files;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -975,6 +1124,7 @@ const COMMANDS: Readonly<Record<string, CommandHandler>> = {
         '--zero',
       ]),
     ),
+  git: gitDiffReads,
   diff: (a, d) =>
     readOps(
       a,
@@ -1248,16 +1398,11 @@ const COMMANDS: Readonly<Record<string, CommandHandler>> = {
   // ── Grep / search commands ────────────────────────────────────────────────
 
   grep: (args, cwd) => {
-    const hasPatternFlag = args.some(
-      (a) =>
-        a === '-e' || a === '-f' || a.startsWith('-e') || a.startsWith('-f'),
-    );
-    const isRecursive = args.some((a) =>
-      ['-r', '-R', '--recursive', '--dereference-recursive'].includes(a),
-    );
     const flagsWithValue = new Set([
       '-e',
+      '--regexp',
       '-f',
+      '--file',
       '-m',
       '-A',
       '-B',
@@ -1278,19 +1423,7 @@ const COMMANDS: Readonly<Record<string, CommandHandler>> = {
       '-X',
       '--exclude-from',
     ]);
-    const positional = getPositionalArgs(args, flagsWithValue).filter(
-      looksLikePath,
-    );
-    // If -e/-f was used, there is no positional pattern; all positionals are paths.
-    // Otherwise, the first positional is the pattern and the rest are paths.
-    const filePaths = hasPatternFlag ? positional : positional.slice(1);
-    const tool: 'read_file' | 'list_directory' = isRecursive
-      ? 'list_directory'
-      : 'read_file';
-    return filePaths.map((p) => ({
-      virtualTool: tool,
-      filePath: resolvePath(p, cwd),
-    }));
+    return searchReads(args, cwd, flagsWithValue, false);
   },
   egrep: (a, d) => (COMMANDS['grep'] as CommandHandler)(a, d),
   fgrep: (a, d) => (COMMANDS['grep'] as CommandHandler)(a, d),
@@ -1298,11 +1431,14 @@ const COMMANDS: Readonly<Record<string, CommandHandler>> = {
   bzgrep: (a, d) => (COMMANDS['grep'] as CommandHandler)(a, d),
 
   rg: (args, cwd) => {
-    // ripgrep: recursive by default; first non-flag positional = pattern
-    const hasPatternFlag = args.some((a) => a === '-e' || a === '-f');
     const flagsWithValue = new Set([
       '-e',
+      '--regexp',
       '-f',
+      '--file',
+      '--ignore-file',
+      '-r',
+      '--replace',
       '-m',
       '-A',
       '-B',
@@ -1323,14 +1459,7 @@ const COMMANDS: Readonly<Record<string, CommandHandler>> = {
       '--max-columns',
       '--field-match-separator',
     ]);
-    const positional = getPositionalArgs(args, flagsWithValue).filter(
-      looksLikePath,
-    );
-    const filePaths = hasPatternFlag ? positional : positional.slice(1);
-    return filePaths.map((p) => ({
-      virtualTool: 'list_directory' as const,
-      filePath: resolvePath(p, cwd),
-    }));
+    return searchReads(args, cwd, flagsWithValue, true);
   },
 
   ag: (args, cwd) => {
@@ -2418,6 +2547,7 @@ function extractShellInterpreterScript(
 
 function extractOperationsFromTokens(
   rawTokens: readonly string[],
+  bares: readonly string[],
   cwd: string,
   depth: number,
   cwdUnknown: boolean,
@@ -2491,6 +2621,7 @@ function extractOperationsFromTokens(
             // command name.
             return extractOperationsFromTokens(
               ['env', ...splitTokens, ...rawTokens.slice(restIdx)],
+              ['', ...splitTokens.map(() => ''), ...bares.slice(restIdx)],
               nextCwd,
               depth + 1,
               nextCwdUnknown,
@@ -2550,6 +2681,7 @@ function extractOperationsFromTokens(
       // (avoid joining with spaces and re-tokenizing stripped quotes).
       return extractOperationsFromTokens(
         rawTokens.slice(startIdx),
+        bares.slice(startIdx),
         nextCwd,
         depth,
         nextCwdUnknown,
@@ -2574,8 +2706,29 @@ function extractOperationsFromTokens(
     return { ops: [], unwrapped: false, opsCwdUnknown: cwdUnknown };
   }
 
+  const argBares = bares.slice(idx + 1);
+  const ops = extractShellArgumentOperations(cmdName, args, cwd, argBares);
+  // Git marks operands before resolving them against its own -C directory.
+  // For other commands only mark paths the handler identified as reads.
+  if (cmdName !== 'git' && ops.some((op) => op.virtualTool === 'read_file')) {
+    const globs = new Set<string>();
+    for (const [i, arg] of args.entries()) {
+      if (hasBareGlob(arg, argBares[i]!)) {
+        globs.add(resolvePath(arg, cwd));
+      }
+    }
+    for (const op of ops) {
+      if (
+        op.virtualTool === 'read_file' &&
+        op.filePath &&
+        globs.has(op.filePath)
+      ) {
+        op.pathMayExpand = true;
+      }
+    }
+  }
   return {
-    ops: extractShellArgumentOperations(cmdName, args, cwd),
+    ops,
     unwrapped: false,
     opsCwdUnknown: cwdUnknown,
   };
@@ -2612,20 +2765,21 @@ function extractShellOperationsWithDepth(
 
   // Extract I/O redirections before dispatching to the command handler.
   // This mutates `tokens` in-place by removing redirect tokens.
-  const { readFiles: redirectReads, writeFiles: redirectWrites } =
-    extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
+  const redirectOps = extractRedirects(
+    tokens,
+    cwd,
+    fdRedirects,
+    fdCloses,
+    bares,
+  );
 
   const { ops, unwrapped, opsCwdUnknown } = extractOperationsFromTokens(
     tokens,
+    bares,
     cwd,
     depth,
     cwdUnknown,
   );
-  const redirectOps = toRedirectOperations({
-    readFiles: redirectReads,
-    writeFiles: redirectWrites,
-  });
-
   if (!cwdUnknown) {
     // A wrapper chdir with a dynamic target (`env -C "$DIR"`, `sudo -D "$DIR"`)
     // leaves the wrapped command's cwd unknown even though the caller's is
@@ -2669,10 +2823,11 @@ export function extractShellArgumentOperations(
   name: string,
   args: string[],
   cwd: string,
+  bares?: readonly string[],
 ): ShellOperation[] {
   const normalizedName = normalizeCommandName(name);
   return Object.hasOwn(COMMANDS, normalizedName)
-    ? COMMANDS[normalizedName]!(args, cwd)
+    ? COMMANDS[normalizedName]!(args, cwd, bares)
     : [];
 }
 
@@ -2702,13 +2857,24 @@ const MAX_SHELL_UNWRAP_DEPTH = 4;
  */
 type CdResolution =
   | { kind: 'not-cd' }
-  | { kind: 'dynamic'; redirects: RedirectResult }
+  | { kind: 'dynamic'; redirects: ShellOperation[] }
   | {
       kind: 'static';
       cwd: string;
       cwdUnknown: boolean;
-      redirects: RedirectResult;
+      redirects: ShellOperation[];
     };
+
+function hasBareGlob(word: string, bare: string): boolean {
+  let open = -1;
+  for (let i = 0; i < word.length; i++) {
+    if (bare[i] !== '1') continue;
+    if (word[i] === '*' || word[i] === '?') return true;
+    if (word[i] === '[' && open < 0) open = i;
+    if (word[i] === ']' && open >= 0 && i > open + 1) return true;
+  }
+  return false;
+}
 
 function isDynamicShellPath(word: string): boolean {
   return word.includes('$') || word.includes('`');
@@ -2776,22 +2942,6 @@ function resolveCdTargetCwd(
     cwdUnknown: targetIsDecoded || (cwdUnknown && !isShellAbsolutePath(target)),
     redirects,
   };
-}
-
-function toRedirectOperations({
-  readFiles,
-  writeFiles,
-}: RedirectResult): ShellOperation[] {
-  return [
-    ...readFiles.map((filePath) => ({
-      virtualTool: 'read_file' as const,
-      filePath,
-    })),
-    ...writeFiles.map((filePath) => ({
-      virtualTool: 'write_file' as const,
-      filePath,
-    })),
-  ];
 }
 
 /**
@@ -2972,7 +3122,7 @@ function walkCompoundCommand(
 
     const cdTarget = resolveCdTargetCwd(sub, effectiveCwd, cwdUnknown);
     if (cdTarget.kind !== 'not-cd') {
-      const redirectOps = toRedirectOperations(cdTarget.redirects);
+      const redirectOps = cdTarget.redirects;
       ops.push(
         ...(cwdUnknown
           ? markCwdUnknownOps(redirectOps, sub, effectiveCwd)

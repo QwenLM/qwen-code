@@ -70,6 +70,10 @@ const debugLogger = createDebugLogger('PERMISSIONS');
  */
 export type ToolRegistrationStatus = 'registered' | 'deferred' | 'disabled';
 
+function hasUncertainPath(op: ShellOperation): boolean {
+  return !!(op.pathMayExpand || (op.cwdUnknown && op.pathMayDependOnCwd));
+}
+
 /**
  * Numeric priority for each PermissionDecision.
  * Higher number = more restrictive. Used to combine decisions by taking
@@ -721,13 +725,12 @@ export class PermissionManager {
       });
 
       if (
-        op.cwdUnknown &&
-        op.pathMayDependOnCwd &&
+        hasUncertainPath(op) &&
         DECISION_PRIORITY[opDecision] < DECISION_PRIORITY.ask &&
         this.hasDenyOrAskRuleForTool(op.virtualTool)
       ) {
         debugLogger.info(
-          `PermissionManager: cwdUnknown escalation to 'ask' for virtualTool=${op.virtualTool} filePath=${op.filePath}`,
+          `PermissionManager: uncertain path escalation to 'ask' for virtualTool=${op.virtualTool} filePath=${op.filePath}`,
         );
         opDecision = 'ask';
       }
@@ -896,7 +899,7 @@ export class PermissionManager {
         const seen = new Set<string>();
         const deduped: ShellOperation[] = [];
         for (const op of combined) {
-          const key = `${op.virtualTool}\0${op.filePath ?? ''}\0${op.domain ?? ''}\0${op.cwdUnknown ? '1' : '0'}\0${op.pathMayDependOnCwd ? '1' : '0'}`;
+          const key = `${op.virtualTool}\0${op.filePath ?? ''}\0${op.domain ?? ''}\0${op.cwdUnknown ? '1' : '0'}\0${op.pathMayDependOnCwd ? '1' : '0'}\0${op.pathMayExpand ? '1' : '0'}`;
           if (!seen.has(key)) {
             seen.add(key);
             deduped.push(op);
@@ -1130,8 +1133,7 @@ export class PermissionManager {
         }
         if (worst !== 'ask') {
           if (
-            op.cwdUnknown &&
-            op.pathMayDependOnCwd &&
+            hasUncertainPath(op) &&
             this.hasDenyOrAskRuleForTool(op.virtualTool)
           ) {
             worst = 'ask';
@@ -1783,8 +1785,7 @@ export class PermissionManager {
       if (
         ops.some((op) => {
           if (
-            op.cwdUnknown &&
-            op.pathMayDependOnCwd &&
+            hasUncertainPath(op) &&
             this.hasDenyOrAskRuleForTool(op.virtualTool)
           ) {
             return true;
@@ -1874,11 +1875,7 @@ export class PermissionManager {
           : extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
-          if (
-            op.cwdUnknown &&
-            op.pathMayDependOnCwd &&
-            this.hasAskRuleForTool(op.virtualTool)
-          ) {
+          if (hasUncertainPath(op) && this.hasAskRuleForTool(op.virtualTool)) {
             return true;
           }
 
@@ -1918,11 +1915,7 @@ export class PermissionManager {
       }
       if (this.hasVirtualOpRules('ask')) {
         for (const op of this.getBodyVirtualOps(heredocEntry, cwdForOps)) {
-          if (
-            op.cwdUnknown &&
-            op.pathMayDependOnCwd &&
-            this.hasAskRuleForTool(op.virtualTool)
-          ) {
+          if (hasUncertainPath(op) && this.hasAskRuleForTool(op.virtualTool)) {
             return true;
           }
           const matches = this.createRuleMatcher(
