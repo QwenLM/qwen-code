@@ -25,6 +25,7 @@ import {
 } from './daemon-agent.js';
 import type { InboxEvent } from './events.js';
 import type { InboxAgentExecutor } from './executor.js';
+import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
 
 const auth = { Authorization: 'Bearer test' };
 const base = '/daemon/inbox/agent';
@@ -52,7 +53,7 @@ function event(id: string, workspaceId = 'a'): InboxEvent {
     occurredAt: 1,
   };
 }
-function start(
+async function start(
   adapters?: InboxAgentAdapters,
   initialEvents: InboxEvent[] = [],
   capabilities?: {
@@ -123,7 +124,7 @@ function start(
     },
   });
   stop = agent.stop;
-  const api = request(app);
+  const api = request(await listenForInboxTest(app));
   const get = (path: string) =>
     api
       .get(base + path)
@@ -160,7 +161,7 @@ function start(
 }
 
 it('gates status, refreshes operator settings without events and invalidates model replacements', async () => {
-  const f = start();
+  const f = await start();
   await f.api
     .get(base + '/status')
     .set('Authorization', 'Bearer other')
@@ -184,7 +185,7 @@ it('gates status, refreshes operator settings without events and invalidates mod
 });
 
 it('baselines each workspace and hides cases after trust loss', async () => {
-  const f = start();
+  const f = await start();
   const view = await f.enable();
   const b = event('backlog', 'b');
   f.emit(event('fresh'), b, event('private', 'hidden'));
@@ -214,7 +215,7 @@ it('baselines each workspace and hides cases after trust loss', async () => {
 
 it('forwards collector durability to the runner', async () => {
   let durable = true;
-  const f = start(undefined, [], { durable: () => durable });
+  const f = await start(undefined, [], { durable: () => durable });
   await f.enable();
   durable = false;
   const held = event('held');
@@ -242,7 +243,7 @@ it('forwards collector fingerprints across restart so cancelled notices do not r
     kind: 'pr_ready_to_merge',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
   const item = (await first.get('/cases')).body.items[0];
@@ -256,7 +257,7 @@ it('forwards collector fingerprints across restart so cancelled notices do not r
     .send({ revision: item.revision, choice: 'cancel' })
     .expect(200);
   await stop();
-  const second = start(adapters, [{ ...notice, version: 'v2' }], {
+  const second = await start(adapters, [{ ...notice, version: 'v2' }], {
     fingerprint,
     restored: false,
   });
@@ -279,7 +280,7 @@ it('realigns open case refs with recovered seen versions through daemon wiring',
     kind: 'pr_attention',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(attention);
   const before = (await first.get('/cases')).body.items[0];
@@ -288,7 +289,7 @@ it('realigns open case refs with recovered seen versions through daemon wiring',
     eventRefs: [{ id: 'pr', version: 'v1' }],
   });
   await stop();
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   expect((await second.get('/cases')).body.items).toMatchObject([
     {
       id: before.id,
@@ -324,7 +325,7 @@ it('dedups a cold-start late notice and admits a real close and reopen', async (
     kind: 'pr_ready_to_merge',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
   const item = (await first.get('/cases')).body.items[0];
@@ -334,7 +335,7 @@ it('dedups a cold-start late notice and admits a real close and reopen', async (
     .send({ revision: item.revision, choice: 'cancel' })
     .expect(200);
   await stop();
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   expect((await second.get('/cases')).body.items).toMatchObject([
     { id: item.id, state: 'cancelled' },
   ]);
@@ -371,7 +372,7 @@ it('accepts a new notification when the fingerprint changes after a cold restart
     kind: 'pr_ready_to_merge',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
   const item = (await first.get('/cases')).body.items[0];
@@ -382,7 +383,7 @@ it('accepts a new notification when the fingerprint changes after a cold restart
     .expect(200);
   await stop();
   currentFingerprint = 'fp-2';
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   second.emit({ ...notice, version: 'v2' });
   const items = (await second.get('/cases')).body.items;
   expect(items).toHaveLength(2);
@@ -408,12 +409,12 @@ it('retries ref recovery after a transient case journal failure', async () => {
     kind: 'pr_attention',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(attention);
   const before = (await first.get('/cases')).body.items[0];
   await stop();
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   const casesFile = join(home, 'audit.cases');
   rmSync(casesFile);
   mkdirSync(casesFile);
@@ -458,7 +459,7 @@ it('admits a reopen after a cold-start close observation', async () => {
     kind: 'pr_ready_to_merge',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
   const item = (await first.get('/cases')).body.items[0];
@@ -469,7 +470,7 @@ it('admits a reopen after a cold-start close observation', async () => {
     .expect(200);
   await stop();
   let closed: string[] = [];
-  const second = start(adapters, [], {
+  const second = await start(adapters, [], {
     fingerprint,
     restored: false,
     closedIds: () => closed,
@@ -515,7 +516,7 @@ it('keeps an unseen notice recovering across another admission and restart', asy
     kind: 'pr_attention',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
   const item = (await first.get('/cases')).body.items[0];
@@ -525,7 +526,7 @@ it('keeps an unseen notice recovering across another admission and restart', asy
     .send({ revision: item.revision, choice: 'cancel' })
     .expect(200);
   await stop();
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   second.emit(other);
   expect((await second.get('/cases')).body.items).toMatchObject([
     { id: item.id, state: 'cancelled' },
@@ -534,7 +535,7 @@ it('keeps an unseen notice recovering across another admission and restart', asy
   const journal = join(home, 'audit.runner');
   expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toEqual(['pr']);
   await stop();
-  const third = start(adapters, [other], { fingerprint, restored: true });
+  const third = await start(adapters, [other], { fingerprint, restored: true });
   third.emit(other, { ...notice, version: 'v2' });
   const items = (await third.get('/cases')).body.items;
   expect(items).toHaveLength(2);
@@ -561,7 +562,7 @@ it('recovers a persisted cold-start version after a case write failure and resta
     kind: 'pr_ready_to_merge',
     occurredAt: 1,
   };
-  const first = start(adapters, [], { fingerprint, restored: false });
+  const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
   const item = (await first.get('/cases')).body.items[0];
@@ -571,7 +572,7 @@ it('recovers a persisted cold-start version after a case write failure and resta
     .send({ revision: item.revision, choice: 'cancel' })
     .expect(200);
   await stop();
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   const casesFile = join(home, 'audit.cases');
   const savedCases = readFileSync(casesFile, 'utf8');
   rmSync(casesFile);
@@ -580,7 +581,7 @@ it('recovers a persisted cold-start version after a case write failure and resta
   await stop();
   rmSync(casesFile, { recursive: true, force: true });
   writeFileSync(casesFile, savedCases, { mode: 0o600 });
-  const third = start(adapters, [{ ...notice, version: 'v2' }], {
+  const third = await start(adapters, [{ ...notice, version: 'v2' }], {
     fingerprint,
     restored: true,
   });
@@ -592,7 +593,7 @@ it('recovers a persisted cold-start version after a case write failure and resta
 });
 
 it('retains unresolved PR versions across eviction and restart without blocking human notifications', async () => {
-  const f = start();
+  const f = await start();
   const { settings } = await f.enable();
   const pr = { ...event('pr'), kind: 'pr_attention' };
   f.emit(pr, event('answer'));
@@ -613,7 +614,7 @@ it('retains unresolved PR versions across eviction and restart without blocking 
   await preview('answer').expect(200);
   expect(readFileSync(journal, 'utf8')).toBe(data);
   await stop();
-  const g = start({
+  const g = await start({
     resolvePr: () => ({ repository: 'github.com/o/r', pr: 1 }),
   });
   expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
@@ -642,7 +643,7 @@ it.each(['case', 'settings'])(
       () =>
         ({ repository: 'github.com/o/r', complete: false }) as InboxPrSnapshot,
     );
-    const f = start({
+    const f = await start({
       resolvePr: () => ({ repository: 'github.com/o/r', pr: 1 }),
       snapshot,
       refresh,
@@ -671,7 +672,7 @@ it.each(['case', 'settings'])(
 it('retries each non-PR notification version independently after a failed write', async () => {
   const journal = join(home, 'audit.runner');
   const casesFile = join(home, 'audit.cases');
-  const f = start();
+  const f = await start();
   await f.enable();
   mkdirSync(casesFile);
   const a: InboxEvent = {
@@ -725,7 +726,7 @@ it('retires superseded PR versions without blocking the bound current version', 
     occurredAt: 1,
   });
   const a = pr('A');
-  const first = start({ resolvePr: () => undefined });
+  const first = await start({ resolvePr: () => undefined });
   await first.enable();
   first.emit(a);
   await vi.waitFor(() =>
@@ -738,7 +739,7 @@ it('retires superseded PR versions without blocking the bound current version', 
     snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
     refresh: async () => true,
   };
-  const second = start(adapters);
+  const second = await start(adapters);
   const b = pr('B');
   second.emit(b);
   await vi.waitFor(async () =>
@@ -752,7 +753,7 @@ it('retires superseded PR versions without blocking the bound current version', 
   expect(state.pending).toEqual([]);
   expect(state.missing).toContain(JSON.stringify(['pr', 'A']));
   await stop();
-  const replay = start({
+  const replay = await start({
     resolvePr: (e: InboxEvent) =>
       e.version === 'A' ? { repository: 'github.com/o/r', pr: 7 } : undefined,
     snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
@@ -781,7 +782,7 @@ it('keeps a newer PR version pending when only a retired snapshot returns after 
   const a = pr('A');
   const b = pr('B');
   const source = { repository: 'github.com/o/r', pr: 7 };
-  const first = start({ resolvePr: () => undefined });
+  const first = await start({ resolvePr: () => undefined });
   await first.enable();
   first.emit(a);
   await vi.waitFor(() =>
@@ -789,7 +790,7 @@ it('keeps a newer PR version pending when only a retired snapshot returns after 
   );
   await stop();
 
-  const second = start({
+  const second = await start({
     resolvePr: (e: InboxEvent) => (e.version === 'B' ? source : undefined),
     snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
     refresh: async () => true,
@@ -805,7 +806,7 @@ it('keeps a newer PR version pending when only a retired snapshot returns after 
   rmSync(casesFile, { recursive: true, force: true });
 
   let bound = false;
-  const third = start(
+  const third = await start(
     {
       resolvePr: (e: InboxEvent) =>
         e.version === 'A' || (bound && e.version === 'B') ? source : undefined,
@@ -851,7 +852,7 @@ it.each(['missing', 'seen', 'baseline'] as const)(
     const a = pr('A');
     const b = pr('B');
     const source = { repository: 'github.com/o/r', pr: 7 };
-    const setup = start();
+    const setup = await start();
     await setup.enable();
     await stop();
     const refA = JSON.stringify(['pr', 'A']);
@@ -869,7 +870,7 @@ it.each(['missing', 'seen', 'baseline'] as const)(
       { mode: 0o600 },
     );
     let bound = false;
-    const agent = start(
+    const agent = await start(
       {
         resolvePr: (e: InboxEvent) =>
           e.version === 'A' || (bound && e.version === 'B')
@@ -934,19 +935,19 @@ it('keeps a pre-enable baseline across an unrelated admission and restored resta
     kind: 'pr_attention',
     occurredAt: 1,
   };
-  const first = start(adapters, [a], { fingerprint, restored: false });
+  const first = await start(adapters, [a], { fingerprint, restored: false });
   await first.enable();
   expect((await first.get('/cases')).body.items).toEqual([]);
   await stop();
   const journal = join(home, 'audit.runner');
-  const second = start(adapters, [], { fingerprint, restored: false });
+  const second = await start(adapters, [], { fingerprint, restored: false });
   second.emit(b);
   expect((await second.get('/cases')).body.items).toMatchObject([
     { state: 'pending' },
   ]);
   expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toContain('pr');
   await stop();
-  const third = start(adapters, [b], { fingerprint, restored: true });
+  const third = await start(adapters, [b], { fingerprint, restored: true });
   third.emit(b, c);
   expect((await third.get('/cases')).body.items).toHaveLength(2);
   expect(JSON.parse(readFileSync(journal, 'utf8')).recovering).toContain('pr');
@@ -959,7 +960,7 @@ it('keeps a pre-enable baseline across an unrelated admission and restored resta
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
   const file = join(home, 'audit.cases');
   writeFileSync(file, '{', { mode: 0o600 });
-  const f = start();
+  const f = await start();
   await f.enable();
   await f.get('/cases').expect(503);
   await f.get('/status').expect(503);
@@ -1006,7 +1007,10 @@ it('returns a failure-review case to retryable awaiting_user when evidence canno
     ]),
     { mode: 0o600 },
   );
-  const f = start({ refresh: async () => false, resolvePr: () => undefined });
+  const f = await start({
+    refresh: async () => false,
+    resolvePr: () => undefined,
+  });
   await f.enable();
   await vi.waitFor(async () =>
     expect(
@@ -1072,7 +1076,7 @@ it('auto-completes awaiting_user pr_attention when resolvedPrAttention clears an
   });
   const resolved = new Map<string, string>();
   let durableFlag = true;
-  const f = start(
+  const f = await start(
     {
       resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
       refresh: async () => true,

@@ -14,6 +14,7 @@ import { DEFAULT_INBOX_AGENT_SETTINGS as defaults } from '@qwen-code/settings/co
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { startDaemonInboxAgent } from './daemon-agent.js';
 import type { InboxAgentExecutor } from './executor.js';
+import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
 
 const auth = { Authorization: 'Bearer test' };
 const base = '/daemon/inbox/agent';
@@ -158,7 +159,7 @@ it('holds review-flagged cases during auto-settle and prunes unreferenced tombst
     },
   });
   stop = agent.stop;
-  const api = request(app);
+  const api = request(await listenForInboxTest(app));
   const get = (path: string) =>
     api
       .get(base + path)
