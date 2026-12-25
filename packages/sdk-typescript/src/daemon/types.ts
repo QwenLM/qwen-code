@@ -31,6 +31,10 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
 import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
+import type {
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 import type { DaemonWorkspaceNewSessionPolicyPreview } from './workspace-new-session-policy.js';
 
@@ -40,6 +44,17 @@ export type {
   DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceNewSessionPolicyScope,
 } from './workspace-new-session-policy.js';
+
+export type {
+  DaemonUsageFailureReason,
+  DaemonUsageErrorReason,
+  DaemonUsageErrorDay,
+  DaemonUsageErrorModel,
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindowStatus,
+  DaemonUsageQuotaWindowSource,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 
 export type {
   DaemonWorkspaceRemovalActivity,
@@ -4476,6 +4491,10 @@ export interface DaemonUsageDashboard {
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
   heatmapDays: number;
+  /** Aggregated model failure breakdown for the selected range. */
+  errors?: DaemonUsageErrors;
+  /** Active observed rate-limit / quota windows, omitted when none are active. */
+  quotaWindows?: DaemonUsageQuotaWindow[];
 }
 
 export type DaemonUsageDashboardProgressStage =

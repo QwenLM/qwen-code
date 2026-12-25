@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { useI18n } from '../../i18n';
 import {
   cacheReadPercent,
@@ -15,10 +21,15 @@ import {
 import { HourlyUsage } from './HourlyUsage';
 import { TokenHeatmap } from './TokenHeatmap';
 import { SvgLineChart } from './SvgLineChart';
+import { UsageErrorsView } from './UsageErrorsView';
+import { UsageQuotaWindows } from './UsageQuotaWindows';
+import { dayMs, shiftDay, shortDay, shortDayMs } from './usage-dashboard-dates';
 import {
   usageDashboardMessages,
   type UsageDashboardMessages,
 } from './usage-dashboard-messages';
+import { usageErrorsMessages } from './usage-errors-messages';
+import errorStyles from './UsageErrorsView.module.css';
 import styles from './UsageDashboardTab.module.css';
 
 // The heatmap window as one semantic constant: the sub-label uses the month
@@ -27,6 +38,17 @@ import styles from './UsageDashboardTab.module.css';
 const HEATMAP_MONTHS = 12;
 // 30.44 = average days per month, so 12 months ≈ 365 days.
 export const USAGE_DASHBOARD_HEATMAP_DAYS = Math.round(HEATMAP_MONTHS * 30.44);
+
+const VIEW_TABS = ['overview', 'errors'] as const;
+type UsageView = (typeof VIEW_TABS)[number];
+const VIEW_TAB_IDS: Record<UsageView, string> = {
+  overview: 'usage-view-tab-overview',
+  errors: 'usage-view-tab-errors',
+};
+const VIEW_PANEL_IDS: Record<UsageView, string> = {
+  overview: 'usage-view-panel-overview',
+  errors: 'usage-view-panel-errors',
+};
 
 export type UsageDashboardRange = 'today' | 'week' | 'month';
 
@@ -107,6 +129,66 @@ export interface UsageDashboardSkillRow {
   count: number;
 }
 
+export interface UsageDashboardErrorReason {
+  reason: string;
+  count: number;
+  share: number;
+}
+
+export interface UsageDashboardErrorDay {
+  date: string;
+  failed: number;
+  requests: number;
+  errorRate: number;
+}
+
+export interface UsageDashboardErrorModel {
+  model: string;
+  failed: number;
+  requests: number;
+  errorRate: number;
+  topReason: string;
+}
+
+export interface UsageDashboardErrors {
+  totalRequests: number;
+  totalFailed: number;
+  errorRate: number;
+  byReason: UsageDashboardErrorReason[];
+  daily: UsageDashboardErrorDay[];
+  byModel: UsageDashboardErrorModel[];
+}
+
+export type UsageDashboardQuotaWindowStatus =
+  | 'normal'
+  | 'warning'
+  | 'critical'
+  | 'exhausted'
+  | 'throttled';
+
+export type UsageDashboardQuotaWindowSource =
+  | 'subscription_quota'
+  | 'quota_error_message'
+  | 'ratelimit_headers'
+  | 'retry_after';
+
+export interface UsageDashboardQuotaWindow {
+  id: string;
+  provider: string;
+  model?: string;
+  tier?: string;
+  window: string;
+  label?: string;
+  utilization?: number;
+  remaining?: number;
+  limit?: number;
+  unit?: 'requests' | 'tokens';
+  status: UsageDashboardQuotaWindowStatus;
+  resetAt?: string;
+  observedAt: string;
+  source: UsageDashboardQuotaWindowSource;
+}
+
 export interface UsageDashboardSnapshot {
   generatedAt?: string;
   range: UsageDashboardRange;
@@ -121,6 +203,8 @@ export interface UsageDashboardSnapshot {
   heatmap: Record<string, UsageDashboardHeatmapDay>;
   heatmapDays: number;
   hourly?: UsageDashboardHourly;
+  errors?: UsageDashboardErrors;
+  quotaWindows?: readonly UsageDashboardQuotaWindow[];
 }
 
 export type UsageDashboardProgressStage =
@@ -197,30 +281,6 @@ const RANK_COLORS = [
   '#06b6d4',
   '#ec4899',
 ];
-
-function shiftDay(key: string, offset: number): string {
-  const date = new Date(key);
-  date.setUTCDate(date.getUTCDate() + offset);
-  return date.toISOString().slice(0, 10);
-}
-
-function dayMs(dateKey: string): number {
-  return new Date(`${dateKey}T00:00:00`).getTime();
-}
-
-function shortDay(dateKey: string, locale: string): string {
-  return new Date(`${dateKey}T00:00:00`).toLocaleDateString(locale, {
-    month: 'short',
-    day: 'numeric',
-  });
-}
-
-function shortDayMs(ms: number, locale: string): string {
-  return new Date(ms).toLocaleDateString(locale, {
-    month: 'short',
-    day: 'numeric',
-  });
-}
 
 function Stat({ label, value }: { label: string; value: number }) {
   return (
@@ -566,8 +626,9 @@ export function UsageDashboardView({
   emptyDimensionLabel,
   showSessions = true,
 }: UsageDashboardViewProps) {
-  const { t, language } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const labels = usageDashboardMessages[language];
+  const errorMessages = usageErrorsMessages[language];
   const queryKey = `${range}:${dayControls?.date ?? ''}`;
   const elapsedSec = useLoadingElapsedSeconds(
     loading,
@@ -584,7 +645,36 @@ export function UsageDashboardView({
   const [expanded, setExpanded] = useState(false);
   const [lastToday, setLastToday] = useState<string>();
   const [selectedDimensionId, setSelectedDimensionId] = useState<string>();
+  const [view, setView] = useState<UsageView>('overview');
+  const viewTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const toolbar = useRef<HTMLDivElement>(null);
+
+  const handleViewTabKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void => {
+    let next: number;
+    if (
+      e.key === (isRtl ? 'ArrowLeft' : 'ArrowRight') ||
+      e.key === 'ArrowDown'
+    ) {
+      next = (index + 1) % VIEW_TABS.length;
+    } else if (
+      e.key === (isRtl ? 'ArrowRight' : 'ArrowLeft') ||
+      e.key === 'ArrowUp'
+    ) {
+      next = (index - 1 + VIEW_TABS.length) % VIEW_TABS.length;
+    } else if (e.key === 'Home') {
+      next = 0;
+    } else if (e.key === 'End') {
+      next = VIEW_TABS.length - 1;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    setView(VIEW_TABS[next]!);
+    viewTabRefs.current[next]?.focus();
+  };
 
   const dimensions = snapshot?.dimensions;
   useEffect(() => {
@@ -607,9 +697,67 @@ export function UsageDashboardView({
   const date = dayControls?.date;
   const current = date === 'yesterday' ? yesterday : (date ?? today);
   const earliest = today && shiftDay(today, -365);
+  const failedCount = snapshot?.errors?.totalFailed ?? 0;
+  const errorsSupported = snapshot?.errors !== undefined;
+  const showViewTabs = errorsSupported && !error;
+  const activeView: UsageView =
+    view === 'errors' && errorsSupported ? 'errors' : 'overview';
+  const panelProps = showViewTabs
+    ? {
+        role: 'tabpanel' as const,
+        id: VIEW_PANEL_IDS[activeView],
+        'aria-labelledby': VIEW_TAB_IDS[activeView],
+        tabIndex: 0,
+      }
+    : {};
 
   const periodToggle = (
     <div className={styles.toolbar} ref={toolbar}>
+      {showViewTabs && (
+        <div
+          className={`${styles.segmented} ${styles.viewTabs}`}
+          role="tablist"
+          aria-label={errorMessages.viewSwitchLabel}
+        >
+          <button
+            ref={(el) => {
+              viewTabRefs.current[0] = el;
+            }}
+            type="button"
+            role="tab"
+            id={VIEW_TAB_IDS.overview}
+            className={styles.segment}
+            aria-selected={activeView === 'overview'}
+            aria-controls={VIEW_PANEL_IDS.overview}
+            tabIndex={activeView === 'overview' ? 0 : -1}
+            onClick={() => setView('overview')}
+            onKeyDown={(e) => handleViewTabKeyDown(e, 0)}
+          >
+            {errorMessages.overview}
+          </button>
+          <button
+            ref={(el) => {
+              viewTabRefs.current[1] = el;
+            }}
+            type="button"
+            role="tab"
+            id={VIEW_TAB_IDS.errors}
+            className={styles.segment}
+            aria-selected={activeView === 'errors'}
+            aria-controls={VIEW_PANEL_IDS.errors}
+            tabIndex={activeView === 'errors' ? 0 : -1}
+            onClick={() => setView('errors')}
+            onKeyDown={(e) => handleViewTabKeyDown(e, 1)}
+          >
+            {errorMessages.errors}
+            {failedCount > 0 && (
+              <span className={errorStyles.viewCount}>
+                {failedCount.toLocaleString()}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
       {dayControls && today && current && yesterday && (
         <div className={styles.dayControls}>
           <button
@@ -810,249 +958,296 @@ export function UsageDashboardView({
     ? (dimensions.find((d) => d.id === selectedDimensionId) ?? dimensions[0]!)
     : undefined;
 
+  if (activeView === 'errors') {
+    const errorsRangeLabel = (
+      <>
+        {snapshot.date ?? t(HERO_LABEL_KEY[snapshot.range])}
+        {daily.length > 1 && (
+          <span dir="ltr">
+            {' '}
+            · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
+          </span>
+        )}
+      </>
+    );
+    return (
+      <div className={styles.usage} aria-busy={loading}>
+        {periodToggle}
+        <div className={styles.panel} {...panelProps}>
+          {notice}
+          {showInlineProgress && (
+            <UsageLoadingProgress
+              progress={progress}
+              elapsedSec={elapsedSec}
+              fallbackLabel={t('daemon.usage.loading')}
+              labels={labels}
+              compact
+            />
+          )}
+          <UsageErrorsView
+            errors={snapshot.errors}
+            quotaWindows={snapshot.quotaWindows}
+            totalRequestsFallback={summary.requests}
+            rangeLabel={errorsRangeLabel}
+            onRefresh={onRefresh}
+            loading={loading}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={styles.usage} aria-busy={loading}>
       {periodToggle}
-      {notice}
-      {showInlineProgress && (
-        <UsageLoadingProgress
-          progress={progress}
-          elapsedSec={elapsedSec}
-          fallbackLabel={t('daemon.usage.loading')}
-          labels={labels}
-          compact
-        />
-      )}
-
-      <header className={styles.hero}>
-        <div className={styles.heroMain}>
-          <div className={styles.heroLabel}>
-            {snapshot.date ?? t(HERO_LABEL_KEY[snapshot.range])}
-            {daily.length > 1 && (
-              <span dir="ltr">
-                {' '}
-                · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
-              </span>
-            )}
-          </div>
-          <div className={styles.heroNumber}>
-            {formatMegaTokens(summary.totalTokens)}
-          </div>
-          <div className={styles.heroSub}>
-            {t('daemon.usage.tokensConsumed')}
-          </div>
-        </div>
-        <div className={styles.heroActions}>
-          {heroActions}
-          <button
-            type="button"
-            className={styles.refresh}
-            onClick={onRefresh}
-            disabled={loading}
-          >
-            {t('daemon.refresh')}
-          </button>
-        </div>
-      </header>
-      {estimates}
-
-      <div className={styles.stats}>
-        {showSessions && (
-          <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
-        )}
-        <Stat label={t('daemon.usage.requests')} value={summary.requests} />
-        {summary.toolCalls !== undefined && (
-          <Stat label={t('daemon.usage.tools')} value={summary.toolCalls} />
-        )}
-        {hasChanges && (
-          <Stat label={t('daemon.usage.changes')} value={changes} />
-        )}
-      </div>
-
-      <section className={styles.section}>
-        <h4 className={styles.sectionTitle}>
-          {t('daemon.usage.breakdownTitle')}
-        </h4>
-        <div className={styles.breakdown}>
-          <Metric
-            accent="input"
-            value={formatMegaTokens(summary.inputTokens)}
-            label={t('daemon.usage.inputTokens')}
-            hint={t('daemon.usage.inputHint')}
+      <div className={styles.panel} {...panelProps}>
+        {notice}
+        {showInlineProgress && (
+          <UsageLoadingProgress
+            progress={progress}
+            elapsedSec={elapsedSec}
+            fallbackLabel={t('daemon.usage.loading')}
+            labels={labels}
+            compact
           />
-          <Metric
-            accent="output"
-            value={formatMegaTokens(summary.outputTokens)}
-            label={t('daemon.usage.outputTokens')}
-            hint={t('daemon.usage.outputHint')}
-          />
-          <Metric
-            accent="cache"
-            value={
-              summaryCacheUnknown
-                ? t('tokenUsage.unknown')
-                : formatCacheReadRate(summary.cacheReadRate)
-            }
-            label={t('daemon.usage.cacheRead')}
-            hint={
-              summaryCacheUnknown
-                ? (cacheUnavailableHint ?? resolvedCacheUnavailable)
-                : `${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`
-            }
-          />
-        </div>
-      </section>
+        )}
 
-      {snapshot.range === 'today' && snapshot.hourly && (
-        <HourlyUsage key={snapshot.hourly.date} hourly={snapshot.hourly} />
-      )}
-
-      {!snapshot.date && timeline}
-
-      {activeDimension ? (
-        <section className={styles.section}>
-          <div className={styles.dimensionHeader}>
-            <div>
-              <h4 className={styles.sectionTitle}>
-                {rangeWord}{' '}
-                {activeDimension.sectionTitle ??
-                  t('daemon.usage.modelShareTitle')}
-              </h4>
-              {activeDimension.sectionSub && (
-                <div className={styles.sectionSub}>
-                  {activeDimension.sectionSub}
-                </div>
+        <header className={styles.hero}>
+          <div className={styles.heroMain}>
+            <div className={styles.heroLabel}>
+              {snapshot.date ?? t(HERO_LABEL_KEY[snapshot.range])}
+              {daily.length > 1 && (
+                <span dir="ltr">
+                  {' '}
+                  · {daily[0]!.date.slice(5)} – {daily.at(-1)!.date.slice(5)}
+                </span>
               )}
             </div>
-            <div
-              className={styles.segmented}
-              role="group"
-              aria-label={
-                dimensionGroupLabel ?? t('daemon.usage.modelShareTitle')
-              }
-            >
-              {dimensions!.map((dim) => (
-                <button
-                  key={dim.id}
-                  type="button"
-                  className={styles.segment}
-                  aria-pressed={dim.id === activeDimension.id}
-                  onClick={() => setSelectedDimensionId(dim.id)}
-                >
-                  {dim.label}
-                </button>
-              ))}
+            <div className={styles.heroNumber}>
+              {formatMegaTokens(summary.totalTokens)}
+            </div>
+            <div className={styles.heroSub}>
+              {t('daemon.usage.tokensConsumed')}
             </div>
           </div>
-          {activeDimension.rows.length > 0 ? (
-            <div className={styles.modelList}>
-              {activeDimension.rows.map((row, i) => (
-                <BreakdownRow
-                  key={row.key}
-                  rank={i + 1}
-                  row={row}
-                  color={RANK_COLORS[i % RANK_COLORS.length]!}
-                  cacheUnavailableLabel={resolvedCacheUnavailable}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className={styles.state}>
-              {emptyDimensionLabel ?? t('daemon.usage.empty')}
-            </div>
+          <div className={styles.heroActions}>
+            {heroActions}
+            <button
+              type="button"
+              className={styles.refresh}
+              onClick={onRefresh}
+              disabled={loading}
+            >
+              {t('daemon.refresh')}
+            </button>
+          </div>
+        </header>
+        {estimates}
+
+        <UsageQuotaWindows windows={snapshot.quotaWindows} />
+
+        <div className={styles.stats}>
+          {showSessions && (
+            <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
           )}
+          <Stat label={t('daemon.usage.requests')} value={summary.requests} />
+          {summary.toolCalls !== undefined && (
+            <Stat label={t('daemon.usage.tools')} value={summary.toolCalls} />
+          )}
+          {hasChanges && (
+            <Stat label={t('daemon.usage.changes')} value={changes} />
+          )}
+        </div>
+
+        <section className={styles.section}>
+          <h4 className={styles.sectionTitle}>
+            {t('daemon.usage.breakdownTitle')}
+          </h4>
+          <div className={styles.breakdown}>
+            <Metric
+              accent="input"
+              value={formatMegaTokens(summary.inputTokens)}
+              label={t('daemon.usage.inputTokens')}
+              hint={t('daemon.usage.inputHint')}
+            />
+            <Metric
+              accent="output"
+              value={formatMegaTokens(summary.outputTokens)}
+              label={t('daemon.usage.outputTokens')}
+              hint={t('daemon.usage.outputHint')}
+            />
+            <Metric
+              accent="cache"
+              value={
+                summaryCacheUnknown
+                  ? t('tokenUsage.unknown')
+                  : formatCacheReadRate(summary.cacheReadRate)
+              }
+              label={t('daemon.usage.cacheRead')}
+              hint={
+                summaryCacheUnknown
+                  ? (cacheUnavailableHint ?? resolvedCacheUnavailable)
+                  : `${formatMegaTokens(summary.cachedTokens)} · ${t('daemon.usage.cacheHint')}`
+              }
+            />
+          </div>
         </section>
-      ) : (
-        models.length > 0 && (
+
+        {snapshot.range === 'today' && snapshot.hourly && (
+          <HourlyUsage key={snapshot.hourly.date} hourly={snapshot.hourly} />
+        )}
+
+        {!snapshot.date && timeline}
+
+        {activeDimension ? (
+          <section className={styles.section}>
+            <div className={styles.dimensionHeader}>
+              <div>
+                <h4 className={styles.sectionTitle}>
+                  {rangeWord}{' '}
+                  {activeDimension.sectionTitle ??
+                    t('daemon.usage.modelShareTitle')}
+                </h4>
+                {activeDimension.sectionSub && (
+                  <div className={styles.sectionSub}>
+                    {activeDimension.sectionSub}
+                  </div>
+                )}
+              </div>
+              <div
+                className={styles.segmented}
+                role="group"
+                aria-label={
+                  dimensionGroupLabel ?? t('daemon.usage.modelShareTitle')
+                }
+              >
+                {dimensions!.map((dim) => (
+                  <button
+                    key={dim.id}
+                    type="button"
+                    className={styles.segment}
+                    aria-pressed={dim.id === activeDimension.id}
+                    onClick={() => setSelectedDimensionId(dim.id)}
+                  >
+                    {dim.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {activeDimension.rows.length > 0 ? (
+              <div className={styles.modelList}>
+                {activeDimension.rows.map((row, i) => (
+                  <BreakdownRow
+                    key={row.key}
+                    rank={i + 1}
+                    row={row}
+                    color={RANK_COLORS[i % RANK_COLORS.length]!}
+                    cacheUnavailableLabel={resolvedCacheUnavailable}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className={styles.state}>
+                {emptyDimensionLabel ?? t('daemon.usage.empty')}
+              </div>
+            )}
+          </section>
+        ) : (
+          models.length > 0 && (
+            <section className={styles.section}>
+              <h4 className={styles.sectionTitle}>
+                {rangeWord} {t('daemon.usage.modelShareTitle')}
+              </h4>
+              <div className={styles.sectionSub}>
+                {t('daemon.usage.modelShareSub')}
+              </div>
+              <div className={styles.modelList}>
+                {models.map((m, i) => (
+                  <BreakdownRow
+                    key={m.key}
+                    rank={i + 1}
+                    row={m}
+                    color={RANK_COLORS[i % RANK_COLORS.length]!}
+                    cacheUnavailableLabel={resolvedCacheUnavailable}
+                  />
+                ))}
+              </div>
+            </section>
+          )
+        )}
+
+        {skills.length > 0 && (
           <section className={styles.section}>
             <h4 className={styles.sectionTitle}>
-              {rangeWord} {t('daemon.usage.modelShareTitle')}
+              {rangeWord} {t('daemon.usage.skillTitle')}
             </h4>
             <div className={styles.sectionSub}>
-              {t('daemon.usage.modelShareSub')}
+              {t('daemon.usage.skillSub')}
             </div>
-            <div className={styles.modelList}>
-              {models.map((m, i) => (
-                <BreakdownRow
-                  key={m.key}
-                  rank={i + 1}
-                  row={m}
-                  color={RANK_COLORS[i % RANK_COLORS.length]!}
-                  cacheUnavailableLabel={resolvedCacheUnavailable}
-                />
-              ))}
-            </div>
-          </section>
-        )
-      )}
-
-      {skills.length > 0 && (
-        <section className={styles.section}>
-          <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.skillTitle')}
-          </h4>
-          <div className={styles.sectionSub}>{t('daemon.usage.skillSub')}</div>
-          <table className={styles.skillTable}>
-            <thead>
-              <tr>
-                <th>{t('daemon.usage.skillName')}</th>
-                <th className={styles.right}>{t('daemon.usage.skillCount')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {skills.map((s) => (
-                <tr key={s.name}>
-                  <td>{s.name}</td>
-                  <td className={styles.right}>{s.count.toLocaleString()}</td>
+            <table className={styles.skillTable}>
+              <thead>
+                <tr>
+                  <th>{t('daemon.usage.skillName')}</th>
+                  <th className={styles.right}>
+                    {t('daemon.usage.skillCount')}
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+              </thead>
+              <tbody>
+                {skills.map((s) => (
+                  <tr key={s.name}>
+                    <td>{s.name}</td>
+                    <td className={styles.right}>{s.count.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
 
-      {snapshot.date && timeline}
+        {snapshot.date && timeline}
 
-      {daily.length > 1 && (
-        <section className={styles.section}>
-          <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.dailyTokensTitle')}
-          </h4>
-          <div className={styles.sectionSub}>
-            {t('daemon.usage.dailyTokensSub')}
-          </div>
-          <SvgLineChart
-            series={[
-              {
-                label: t('daemon.usage.tokensConsumed'),
-                values: daily.map((d) => d.tokens),
-                color: 'var(--agent-blue-400)',
-              },
-            ]}
-            timestamps={daily.map((d) => dayMs(d.date))}
-            format={formatMegaTokens}
-            formatTime={(ms) => shortDayMs(ms, language)}
-            ariaLabel={t('daemon.usage.dailyTokensTitle')}
-            peakLabel={t('daemon.charts.peak')}
-          />
-        </section>
-      )}
+        {daily.length > 1 && (
+          <section className={styles.section}>
+            <h4 className={styles.sectionTitle}>
+              {rangeWord} {t('daemon.usage.dailyTokensTitle')}
+            </h4>
+            <div className={styles.sectionSub}>
+              {t('daemon.usage.dailyTokensSub')}
+            </div>
+            <SvgLineChart
+              series={[
+                {
+                  label: t('daemon.usage.tokensConsumed'),
+                  values: daily.map((d) => d.tokens),
+                  color: 'var(--agent-blue-400)',
+                },
+              ]}
+              timestamps={daily.map((d) => dayMs(d.date))}
+              format={formatMegaTokens}
+              formatTime={(ms) => shortDayMs(ms, language)}
+              ariaLabel={t('daemon.usage.dailyTokensTitle')}
+              peakLabel={t('daemon.charts.peak')}
+            />
+          </section>
+        )}
 
-      {showSessions && daily.length > 1 && (
-        <section className={styles.section}>
-          <h4 className={styles.sectionTitle}>
-            {rangeWord} {t('daemon.usage.dailySessionsTitle')}
-          </h4>
-          <div className={styles.sectionSub}>
-            {t('daemon.usage.dailySessionsSub')}
-          </div>
-          <MiniBars
-            points={daily.map((d) => ({ label: d.date, value: d.sessions }))}
-            format={(n) => n.toLocaleString()}
-            locale={language}
-          />
-        </section>
-      )}
+        {showSessions && daily.length > 1 && (
+          <section className={styles.section}>
+            <h4 className={styles.sectionTitle}>
+              {rangeWord} {t('daemon.usage.dailySessionsTitle')}
+            </h4>
+            <div className={styles.sectionSub}>
+              {t('daemon.usage.dailySessionsSub')}
+            </div>
+            <MiniBars
+              points={daily.map((d) => ({ label: d.date, value: d.sessions }))}
+              format={(n) => n.toLocaleString()}
+              locale={language}
+            />
+          </section>
+        )}
+      </div>
     </div>
   );
 }
