@@ -839,7 +839,7 @@ function computePrSuggestions({
       const renderDetails = () => (
         <FollowupSuggestions
           key={owner + key}
-          disabled={actionBusy}
+          disabled={actionBusy || pendingDispatchQueued}
           suggestions={detailActions}
           icon={GitPullRequestIcon}
           showSendControls

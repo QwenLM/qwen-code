@@ -405,16 +405,18 @@ async function resolveAutofixConflictBaseRefs(
   );
   const candidates: string[] = [];
   for (const remote of remotes) {
-    const matched = [remote.effectiveFetchUrl, remote.fetchUrl].some((url) => {
-      if (!url) return false;
-      const parsed = parseRemoteRepositoryUrl(url);
-      return (
-        parsed !== undefined &&
-        parsed.host === target.host &&
-        parsed.repoPath === target.repoPath
-      );
-    });
-    if (matched) {
+    const preferredFetchUrl =
+      typeof remote.effectiveFetchUrl === 'string' &&
+      remote.effectiveFetchUrl.trim()
+        ? remote.effectiveFetchUrl
+        : remote.fetchUrl;
+    if (!preferredFetchUrl) continue;
+    const parsed = parseRemoteRepositoryUrl(preferredFetchUrl);
+    if (
+      parsed !== undefined &&
+      parsed.host === target.host &&
+      parsed.repoPath === target.repoPath
+    ) {
       candidates.push(`refs/remotes/${remote.name}/${event.baseRefName}`);
     }
   }
