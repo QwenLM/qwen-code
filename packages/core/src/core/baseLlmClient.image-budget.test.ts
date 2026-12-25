@@ -22,6 +22,7 @@ import type {
   ContentGeneratorConfig,
 } from './contentGenerator.js';
 import { AuthType } from './contentGenerator.js';
+import { LlmContentGenerator } from './llm-content-generator/llm-content-generator.js';
 import { ResponsesPipeline } from './openaiResponsesContentGenerator/responses-pipeline.js';
 import type { Config } from '../config/config.js';
 import { content, drain } from '../test-utils/model-fixtures.js';
@@ -58,6 +59,27 @@ vi.mock('../utils/runtimeFetchOptions.js', async (importOriginal) => {
     buildRuntimeFetchOptions: buildRuntimeFetchOptionsMock,
   };
 });
+
+// Only the SDK client is replaced for the Gemini case; the enums the code
+// under test reads from the module stay real.
+const { googleGenAiMock } = vi.hoisted(() => ({
+  googleGenAiMock: {
+    models: {
+      generateContent: vi.fn(),
+      generateContentStream: vi.fn(),
+      embedContent: vi.fn(),
+    },
+  },
+}));
+vi.mock('@google/genai', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@google/genai')>()),
+  GoogleGenAI: vi.fn().mockImplementation(() => googleGenAiMock),
+}));
+vi.mock('../telemetry/gen-ai-request.js', () => ({
+  reportLlmRequest: vi.fn(),
+  reportLlmResponse: vi.fn(),
+  reportLlmChunk: vi.fn(),
+}));
 
 const mockGenerateContent = vi.fn();
 
@@ -259,10 +281,10 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
     expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
   });
 
-  it('sends the placeholder on the JSON path a summary takes', async () => {
-    // `/summary` reaches the budget through `generateJson`, which hands the
-    // generator its own contents: the replacement has to travel on that
-    // path too, not only on the text one.
+  it('sends the placeholder on the JSON path', async () => {
+    // `/summary` reaches the budget through `generateText`, which the cases
+    // above cover; `generateJson` hands the generator a config and contents of
+    // its own, so the replacement has to travel on that path too.
     useImageModel();
     mockGenerateContent.mockResolvedValue(createMockTextResponse('ok'));
 
@@ -292,6 +314,91 @@ describe('BaseLlmClient output budget for a kept image (#17321 F2)', () => {
     expect(sentBudget()).toBeGreaterThanOrEqual(256);
     expect(sentParts().some((part) => part.inlineData)).toBe(false);
     expect(sentParts().at(-1)).toEqual({ text: '[image: image/png]' });
+  });
+
+  it('keeps the image when the configured ceiling already fits the room', async () => {
+    // 32 768 − 28 568 − 4 050 = 150 of room, under the 256 an answer needs,
+    // but the operator's ceiling of 128 fits it. The request goes as it
+    // stands, image included, with the ceiling stated so that no wire needs a
+    // fallback for it.
+    useImageModel();
+    vi.stubEnv('QWEN_CODE_MAX_OUTPUT_TOKENS', '128');
+
+    await askWithImage(28_568, fourK);
+
+    expect(sentBudget()).toBe(128);
+    expect(sentParts().some((part) => part.inlineData)).toBe(true);
+  });
+
+  it('leaves a reasoning request as built when only a small ceiling makes it fit', async () => {
+    // A ceiling of 128 cannot be paired with a reasoning budget, so the
+    // request goes as it did before the recourse existed.
+    useImageModel();
+    vi.stubEnv('QWEN_CODE_MAX_OUTPUT_TOKENS', '128');
+
+    await askWithImage(28_568, fourK, {
+      config: { thinkingConfig: { includeThoughts: true } },
+    });
+
+    expect(sentBudget()).toBeUndefined();
+    expect(sentParts().some((part) => part.inlineData)).toBe(true);
+  });
+
+  it('keeps the rebuilt request within what the model can output', async () => {
+    // Gemini 2.0 Flash: a 16 000 sampling ceiling, a 32 768 window and an
+    // 8 192 output limit. 20 668 tokens of text beside five 4K PNGs left the
+    // base 4 100 of room. Without the images the rebuilt request has 12 078,
+    // and the Gemini builder forwards a limit that high to the SDK unclamped.
+    mockConfig.getModel.mockReturnValue('gemini-2.0-flash');
+    mockConfig.getContentGeneratorConfig.mockReturnValue({
+      model: 'gemini-2.0-flash',
+      authType: AuthType.USE_GEMINI,
+      contextWindowSize: 32_768,
+      modalities: { image: true },
+      samplingParams: { max_tokens: 16_000 },
+    });
+    mockGenerateContent.mockResolvedValue(createMockTextResponse('ok'));
+
+    await client.generateText({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'x'.repeat(20_668 * 4) },
+            ...Array.from({ length: 5 }, () => ({
+              inlineData: {
+                mimeType: 'image/png',
+                data: fourK.toString('base64'),
+              },
+            })),
+          ],
+        },
+      ],
+      model: 'gemini-2.0-flash',
+      abortSignal: abortController.signal,
+      promptId: 'p',
+    });
+    const sent = mockGenerateContent.mock.calls.at(-1)?.[0];
+    expect(
+      sentParts().filter((part) => part.text === '[image: image/png]'),
+    ).toHaveLength(5);
+    expect(
+      (sent as { config?: { maxOutputTokens?: number } }).config
+        ?.maxOutputTokens,
+    ).toBe(8_192);
+
+    // What the Gemini builder hands the SDK for that request.
+    googleGenAiMock.models.generateContent.mockResolvedValue({});
+    await new LlmContentGenerator({ apiKey: 'test-api-key' }, {
+      model: 'gemini-2.0-flash',
+      apiKey: 'test-api-key',
+      samplingParams: { max_tokens: 16_000 },
+    } as ContentGeneratorConfig).generateContent(sent as never, 'p');
+    expect(googleGenAiMock.models.generateContent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({ maxOutputTokens: 8_192 }),
+      }),
+    );
   });
 
   it('carries the ceiling onto the image-free request when the freed room is above it', async () => {

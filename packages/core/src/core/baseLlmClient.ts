@@ -329,6 +329,8 @@ function measureOutputTokensForWindow(
     estimateToolTokens(tools) -
     estimateResponseSchemaTokens(requestConfig.responseJsonSchema);
 
+  const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
+
   // A window the measured prompt all but fills is not this layer's to paper
   // over: `max_tokens: 12` would send a request that can only answer with a
   // stub and report it as a normal success — `generateText` returns no
@@ -338,9 +340,20 @@ function measureOutputTokensForWindow(
   // that can still carry an answer, and it has to sit below the 3 192 the
   // tight-window case pins: `MIN_CLAMPED_OUTPUT_TOKENS` (4 000) is a floor that
   // can itself exceed a tight window, which is what this path must not do.
-  if (room < 256) return undefined;
+  // A ceiling that fits in what is left is the one exception: an answer capped
+  // at 128 tokens fits a 150-token room as the request stands.
+  if (room < 256 && room < ceiling) return undefined;
 
-  const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
+  // The rebuilt request's limit stays within what the model can output too:
+  // the Gemini builder forwards the smaller of the configured ceiling and the
+  // request's limit to the SDK with no further clamp, and a backend that
+  // enforces the model limit rejects anything above it.
+  const modelLimit =
+    options.carryCeiling && hasExplicitOutputLimit(model)
+      ? tokenLimit(model, 'output')
+      : Number.POSITIVE_INFINITY;
+  const limit = Math.min(room, ceiling, modelLimit);
+
   // Only the window term is this layer's business: when it does not bind,
   // leave the request alone so each wire keeps applying whatever output limit
   // it applied before side queries were budgeted. Two wires apply none at all —
@@ -354,10 +367,17 @@ function measureOutputTokensForWindow(
   // below the room (env 2 000, room 3 000) an auto-ceiling test would emit
   // 3 000 and displace that value, since the ceiling-applying providers read
   // the override only when the request carries no output limit of its own.
-  if (room >= ceiling && !options.carryCeiling) {
+  //
+  // Two requests are the exception on every wire and carry the limit above. The
+  // one rebuilt without its costly images, because it is this layer's own. And
+  // one whose room is too small for an answer while a ceiling still fits it:
+  // the request goes as it stands, with the ceiling stated because the
+  // Responses wire reads no environment ceiling. A caller that asked for
+  // reasoning gets no such statement — half a ceiling that small is under the
+  // 1 024 a reasoning budget needs — and its request goes as it did before.
+  if (room >= ceiling && !options.carryCeiling && room >= 256) {
     return { config: requestConfig, contents };
   }
-  const limit = Math.min(room, ceiling);
 
   // Reasoning is paid out of the same budget. The manual Anthropic route clamps
   // `budget_tokens` to `max_tokens - 1` and drops thinking below 1 024, so an

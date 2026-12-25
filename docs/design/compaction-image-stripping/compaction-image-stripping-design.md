@@ -107,21 +107,24 @@ part of the shipped slice; consumers call these helpers directly.
 The same guard has one recourse when the window is too short for an
 answer — the measured room is below 256 tokens, or too small to share
 with a reasoning budget — and only when an image priced above the flat
-estimate is what made it so. The base priced every image at that
-estimate; a request that was too short under that pricing as well, and
-an image still priced at it, are not this change's to alter and go out
-as built. Otherwise each image priced above the estimate is replaced by
-its `[image: <mime>]` placeholder, the substitution `slimCompactionInput`
-already makes for a model without image input, and the request is
-measured again on that — and sent with a limit of its own, the room or
-the ceiling when that is lower, because the Responses wire reads no
-environment ceiling. Without the recourse the higher charge turned a
-request that was capped under the flat estimate into one sent with no
-output limit: with a 32,768-token window, 28,568 tokens of text and one
-3840×2160 PNG, the charge leaves 150 tokens and the wire's default
-ceiling goes out beside a prompt that nearly fills the window. When the
-replacement is too short as well, the request goes out as built and the
-backend's rejection stays loud.
+estimate is what made it so. A ceiling that still fits in the room is
+honoured first: the request then goes as it stands, with the ceiling
+stated on it. The base priced every image at that estimate; a request
+that was too short under that pricing as well, and an image still priced
+at it, are not this change's to alter and go out as built. Otherwise each
+image priced above the estimate is replaced by its `[image: <mime>]`
+placeholder, the substitution `slimCompactionInput` already makes for a
+model without image input, and the request is measured again on that —
+and sent with a limit of its own: the room, the ceiling when that is
+lower, and never more than the model's known output limit, because the
+Responses wire reads no environment ceiling and the Gemini builder
+forwards a limit unclamped. Without the recourse the higher charge
+turned a request that was capped under the flat estimate into one sent
+with no output limit: with a 32,768-token window, 28,568 tokens of text
+and one 3840×2160 PNG, the charge leaves 150 tokens and the wire's
+default ceiling goes out beside a prompt that nearly fills the window.
+When the replacement is too short as well, the request goes out as built
+and the backend's rejection stays loud.
 
 ### Layer 3: microcompact image cleanup (`microcompaction/microcompact.ts`)
 
