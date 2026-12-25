@@ -1842,19 +1842,13 @@ it('does not revive a first analysis when policy is disabled and enabled before 
   await writeFile(settings, JSON.stringify(config));
   const notify = (app.locals as { invalidateServeFeaturesCache: () => void })
     .invalidateServeFeaturesCache;
+  const started = deferred<AbortSignal>();
+  const completion = deferred<{ content: [] }>();
   const generate = vi
     .spyOn(usage, 'generateUsageView')
-    .mockImplementationOnce(async (_route, _input, signal) => {
-      notify();
-      expect(signal.aborted).toBe(false);
-      await writeFile(
-        settings,
-        JSON.stringify({ ...config, experimental: { generatedUi: false } }),
-      );
-      notify();
-      await writeFile(settings, JSON.stringify(config));
-      notify();
-      return { content: [] };
+    .mockImplementationOnce((_route, _input, signal) => {
+      started.resolve(signal);
+      return completion.promise;
     })
     .mockResolvedValue({ content: [] });
   const post = () =>
@@ -1863,9 +1857,24 @@ it('does not revive a first analysis when policy is disabled and enabled before 
       .set('Host', '127.0.0.1:4170')
       .set('Authorization', 'Bearer test-token')
       .send(analysis);
-  const denied = await post().expect(403);
+  const first = post().then((response) => response);
+  const signal = await started.promise;
+  notify();
+  expect(signal.aborted).toBe(false);
+  await writeFile(
+    settings,
+    JSON.stringify({ ...config, experimental: { generatedUi: false } }),
+  );
+  notify();
+  // The POST can now finish before the model does. Restore policy explicitly
+  // before completing the old generation and starting a new request.
+  await writeFile(settings, JSON.stringify(config));
+  notify();
+  completion.resolve({ content: [] });
+  const denied = await first;
+  expect(denied.status).toBe(403);
   expect(denied.body.code).toBe('generated_ui_unavailable');
-  expect(generate.mock.calls[0][2].aborted).toBe(true);
+  expect(signal.aborted).toBe(true);
   await post().expect(200);
   expect(generate).toHaveBeenCalledTimes(2);
 });
@@ -1888,7 +1897,6 @@ it('cancels an in-flight first analysis when settings are revoked outside daemon
         if (signal.aborted) resolve();
         else signal.addEventListener('abort', () => resolve(), { once: true });
       });
-      await writeFile(settings, JSON.stringify(config));
       return { content: [] };
     });
   const denied = await request(app)
