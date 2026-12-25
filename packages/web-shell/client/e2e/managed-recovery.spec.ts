@@ -475,6 +475,9 @@ test.describe('reattach Russian narrow touch layout', () => {
       reattach: true,
       language: 'ru',
     });
+    await page.addStyleTag({
+      content: '* { font-family: "DejaVu Sans", sans-serif !important; }',
+    });
     const trigger = page.locator('[data-web-shell-external-reattach-trigger]');
     await expect(trigger).toBeVisible();
     const triggerMetrics = await trigger.evaluate((element) => ({
