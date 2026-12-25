@@ -161,10 +161,6 @@ async function serve(era: '2025' | '2026') {
 }
 
 function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
-  const config = makeFakeConfig({
-    mcpServers: { srv: server as MCPServerConfig },
-    sessionId: 's',
-  });
   const pool = new McpTransportPool(
     { isTrustedFolder: () => true } as unknown as Config,
     {
@@ -179,6 +175,19 @@ function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
       }),
     },
   );
+  cleanups.push(() => pool.drainAll({ force: true }));
+  return openSession(server, pool, 's');
+}
+
+function openSession(
+  server: Partial<MCPServerConfig>,
+  pool: McpTransportPool,
+  sessionId: string,
+) {
+  const config = makeFakeConfig({
+    mcpServers: { srv: server as MCPServerConfig },
+    sessionId,
+  });
   config.setMcpTransportPool(pool);
   const registry = new ToolRegistry(config, undefined, vi.fn());
   vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
@@ -187,13 +196,11 @@ function session(server: Partial<MCPServerConfig>, delayMs = DELAY) {
     new ResourceRegistry(),
   );
   const manager = registry.getMcpClientManager();
-  cleanups.push(async () => {
-    await manager.stop();
-    await pool.drainAll({ force: true });
-  });
+  cleanups.push(() => manager.stop());
   return {
     pool,
     connect: () => manager.discoverAllMcpToolsIncremental(config),
+    readResource: () => registry.readMcpResource('srv', 'x://y'),
     status: () => manager.getServerStatus('srv'),
     tools: () => registry.getAllTools().map((tool) => tool.name),
     /** Ends the connection as a lost network does. */
@@ -273,6 +280,40 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
 
       await s.connect();
       expect(s.tools()).toEqual(['mcp__srv__ping']);
+    },
+  );
+
+  it.each([401, 403])(
+    'keeps another session waiting when a live resource read returns %s',
+    async (status) => {
+      const { state, url } = await serve(era);
+      const config = configOf(url);
+      const live = session(config, 600);
+      const waiting = openSession(config, live.pool, 'waiting');
+      await live.connect();
+
+      const first = era === '2025' ? 'initialize' : 'server/discover';
+      state.refuse = (method) => {
+        if (method === first && state.opened === 2) return 503;
+        if (method === 'resources/read') return status;
+        return undefined;
+      };
+      const reconnects = vi.spyOn(live.pool, 'reconnectLater');
+      await waiting.connect();
+      const pending = reconnects.mock.results[0]?.value;
+      expect(pending?.waiting).toBe(true);
+      expect(waiting.tools()).toEqual([]);
+
+      await expect(live.readResource()).rejects.toThrow();
+
+      expect(pending?.waiting).toBe(true);
+      await vi.waitFor(() => {
+        expect(live.tools()).toEqual(['mcp__srv__ping']);
+        expect(waiting.tools()).toEqual(['mcp__srv__ping']);
+      }, 5000);
+      expect(
+        state.requests.filter((method) => method === 'resources/read'),
+      ).toHaveLength(1);
     },
   );
 

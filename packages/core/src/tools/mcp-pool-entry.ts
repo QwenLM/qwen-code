@@ -390,6 +390,8 @@ export class PoolEntry {
         // Preserves the literal `"silent transport drop"` substring so
         // any operator log-grep tooling that targets the pre-fix marker
         // keeps matching post-fix.
+        // An established transport can report a refusal for one request.
+        // A fresh connection attempt decides whether access was refused.
         const upstreamError = this.client.getLastTransportError();
         this.emit({
           kind: 'failed',
@@ -398,7 +400,6 @@ export class PoolEntry {
           lastError: upstreamError
             ? `transport disconnected (silent transport drop): ${redactMcpServerError(this.serverName, upstreamError.message)}`
             : 'transport disconnected (silent transport drop)',
-          ...(isAuthError(upstreamError) ? { authRefused: true } : {}),
         });
         this.releaseAllLeases();
         // Ordering fix: chain `updateGlobalStatus` AFTER

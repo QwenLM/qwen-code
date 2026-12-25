@@ -104,6 +104,7 @@ export type PoolEvent =
        * lease on it.
        */
       lastError: string;
+      /** The fresh connection or discovery during a restart was refused. */
       authRefused?: boolean;
     };
 
