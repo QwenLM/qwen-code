@@ -59,9 +59,15 @@ export class ManagedLocalPersonalWorker {
     this.home = path.join(directory, 'personal-worker');
     this.config = path.join(this.home, 'config.json');
     this.enabled = path.join(this.home, 'enabled');
+    const envValue = (name: string): string | undefined => {
+      const key = Object.keys(launcherEnv).find(
+        (candidate) => candidate.toLowerCase() === name.toLowerCase(),
+      );
+      return key ? launcherEnv[key] : undefined;
+    };
     this.childEnv = {
-      PATH: launcherEnv['PATH'],
-      SystemRoot: launcherEnv['SystemRoot'],
+      PATH: envValue('PATH'),
+      SystemRoot: envValue('SystemRoot'),
     };
   }
 

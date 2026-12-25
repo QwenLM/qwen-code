@@ -25,6 +25,7 @@ if (action === 'connect') {
   if (!args.includes('--token-stdin') || token !== 'enrollment-secret') process.exit(3);
   const serverUrl = option('server');
   writeFileSync(config, JSON.stringify({ version: 1, nodeId: 'node', deviceToken: 'device-secret', serverUrl, displayName: token, allowedRoots: args.filter(a => a.startsWith('--root=')).map(a => a.slice(7)), allowShell: !args.includes('--no-shell') }), { mode: 0o600 });
+  writeFileSync(config + '.env.json', JSON.stringify({ PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }));
   if (serverUrl.endsWith('/fail')) { console.error(token); process.exit(1); }
   if (serverUrl.endsWith('/hang')) { writeFileSync('pending', ''); setInterval(() => {}, 1000); }
 } else if (action === 'start') {
@@ -221,6 +222,18 @@ describe('ManagedLocalPersonalWorker', () => {
       /^Invalid personal worker configuration\.$/,
     );
     expect(await worker.disconnect()).toEqual(empty);
+  });
+
+  it('resolves PATH and SystemRoot case-insensitively from a plain env object', async () => {
+    await worker.close();
+    worker = new ManagedLocalPersonalWorker(directory, entry, {
+      Path: 'mixed-path',
+      systemroot: 'mixed-root',
+    });
+    await worker.pair(input);
+    expect(
+      JSON.parse(readFileSync(`${file('config.json')}.env.json`, 'utf8')),
+    ).toEqual({ PATH: 'mixed-path', SystemRoot: 'mixed-root' });
   });
 
   it('replaces a damaged private configuration by pairing again', async () => {
