@@ -320,15 +320,26 @@ async function mountRecoveringDetail(
   return container;
 }
 
-it.each(['codex', 'explore'])(
-  'refreshes only the Codex detail snapshot on completion: %s',
-  async (name) => {
+it.each([
+  ['codex', undefined, true],
+  ['explore', undefined, false],
+  ['reviewer', 'codex', true],
+  ['codex', 'acp', false],
+  ['codex', 'in-process', false],
+] as const)(
+  'refreshes only the Codex detail snapshot on completion: %s (%s)',
+  async (name, executor, refreshes) => {
     vi.useFakeTimers();
     const { server, availability } = offlineDaemon();
     const tool = (messages[0] as Extract<Message, { role: 'tool_group' }>)
       .tools[0];
     const original = tool.args;
     tool.args = { ...original, subagent_type: name };
+    const originalOutput = tool.rawOutput;
+    tool.rawOutput = {
+      type: 'task_execution',
+      ...(executor !== undefined ? { executor } : {}),
+    };
     const sessionId = 'subagent-session';
     workspaceClient.resolveSubagentSession
       .mockResolvedValueOnce({ sessionId, status: 'running' })
@@ -350,14 +361,13 @@ it.each(['codex', 'explore'])(
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3000);
       });
-      expect(node.querySelector('[data-client]') === provider).toBe(
-        name !== 'codex',
-      );
+      expect(node.querySelector('[data-client]') === provider).toBe(!refreshes);
       expect(
         node.querySelector('[data-testid="subagent-transcript"]'),
       ).not.toBeNull();
     } finally {
       tool.args = original;
+      tool.rawOutput = originalOutput;
       act(() => availability.dispose());
     }
   },

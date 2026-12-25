@@ -151,3 +151,97 @@ it('keeps retrying a result across a heartbeat that omits a recovering lease', a
     await fs.rm(qwenHome, { recursive: true, force: true });
   }
 }, 15_000);
+
+it('stops a turn when successful heartbeats stop renewing its lease', async () => {
+  const realNow = Date.now.bind(Date);
+  let offset = 0;
+  const nowSpy = vi
+    .spyOn(Date, 'now')
+    .mockImplementation(() => realNow() + offset);
+  let started = false;
+  let aborted = false;
+  const queue: HostTurnAssignment[] = [assignment('run-1')];
+  const pendingLeases = new Set(['run-1']);
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(init.body as string) : {};
+    if (url.endsWith('/enroll')) {
+      return Response.json({ host: { id: 'host-1' }, secret: 's'.repeat(43) });
+    }
+    if (url.endsWith('/heartbeat')) {
+      return Response.json({
+        host: { id: 'host-1' },
+        leases: (body.runs ?? [])
+          .filter((run: { runId: string }) => !pendingLeases.has(run.runId))
+          .map((run: { runId: string }) => ({ runId: run.runId, ok: true })),
+        decisions: [],
+      });
+    }
+    if (url.endsWith('/decisions')) {
+      return Response.json({ decisions: [] });
+    }
+    if (url.endsWith('/pickup')) {
+      const next = queue.shift();
+      if (next) return Response.json({ assignment: next });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return new Response(null, { status: 204 });
+    }
+    if (url.endsWith('/events')) {
+      return Response.json({ ok: true, decisions: [] });
+    }
+    if (url.endsWith('/result')) {
+      return Response.json(
+        { error: 'Agent Host result not applied.' },
+        { status: 503 },
+      );
+    }
+    return Response.json({ error: 'unexpected' }, { status: 500 });
+  });
+
+  const qwenHome = await fs.mkdtemp(path.join(os.tmpdir(), 'host-expire-'));
+  vi.stubEnv('QWEN_HOME', qwenHome);
+  vi.stubGlobal('fetch', fetchMock);
+  const target = {
+    serverUrl: 'http://127.0.0.1:18590',
+    workspaceId: 'ws-test',
+    workspaceCwd: qwenHome,
+  };
+  openRelay.mockReturnValue({
+    url: 'http://127.0.0.1:1/agent-host-relay/runs/run-1/send',
+    token: 'tok',
+    close: () => {},
+  });
+  getAdapter.mockReturnValue({
+    program: 'claude',
+    runTurn(input) {
+      started = true;
+      return new Promise((resolve) => {
+        input.signal.addEventListener(
+          'abort',
+          () => {
+            aborted = true;
+            resolve({ status: 'cancelled', outputText: '' });
+          },
+          { once: true },
+        );
+      });
+    },
+  });
+  try {
+    await startAgentHostConnection({
+      ...target,
+      bridge: {} as AcpSessionBridge,
+      enrollmentToken: 'join-token',
+    });
+    await vi.waitFor(() => expect(started).toBe(true), { timeout: 6_000 });
+    offset = 90_000;
+    await vi.waitFor(() => expect(aborted).toBe(true), { timeout: 9_000 });
+  } finally {
+    stopAgentHostConnection(target);
+    nowSpy.mockRestore();
+    getAdapter.mockReset();
+    openRelay.mockReset();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await fs.rm(qwenHome, { recursive: true, force: true });
+  }
+}, 20_000);

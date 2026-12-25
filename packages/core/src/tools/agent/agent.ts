@@ -3322,6 +3322,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         taskDescription: this.params.description,
         taskPrompt: this.params.prompt,
         executionMode: shouldRunInBackground ? 'background' : 'foreground',
+        executor: subagentConfig.executor?.kind ?? 'in-process',
         subagentSessionReady: false,
         status: 'running' as const,
         subagentColor: subagentConfig.color,

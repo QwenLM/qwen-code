@@ -40,7 +40,10 @@ vi.mock('../session-agents/orchestrator.js', () => ({
     liveRuns.value === undefined
       ? undefined
       : {
-          liveRuns: async () => liveRuns.value,
+          liveRuns: async () => {
+            await liveRuns.ready();
+            return liveRuns.value;
+          },
           ready: liveRuns.ready,
           endRunsForRemovedHost: liveRuns.endRunsForRemovedHost,
           hasPendingCollaborationRecovery:
@@ -453,6 +456,26 @@ it('refuses roster changes while collaboration recovery is incomplete', async ()
   expect(
     (await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt,
   ).toBeUndefined();
+});
+
+it('waits for recovery before refusing a roster change', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-waits');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.ready.mockImplementationOnce(async () => {
+    liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
+  });
+  const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(200);
+  expect(liveRuns.ready).toHaveBeenCalled();
+  expect((await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt).toBeTypeOf(
+    'number',
+  );
 });
 
 it('ends the runs a removed Host leaves stranded', async () => {

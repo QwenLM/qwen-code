@@ -379,11 +379,7 @@ export function SubAgentPanel({
                 <div className={styles.sectionCap}>{t('subagent.result')}</div>
               )}
               <SubAgentResult
-                content={
-                  tool.args?.subagent_type === 'codex' && taskExec?.result
-                    ? resultText
-                    : tool.subContent || resultText
-                }
+                content={taskExec?.result || tool.subContent || resultText}
               />
             </div>
           )}

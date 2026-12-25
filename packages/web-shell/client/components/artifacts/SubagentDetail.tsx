@@ -614,8 +614,17 @@ export function SubagentDetail({
 
   // A streamed round suppresses its canonical replay on the live connection.
   // Codex uses one round for all commentary, tools and the final answer.
+  const rawExecutor =
+    rootTool.rawOutput &&
+    typeof rootTool.rawOutput === 'object' &&
+    (rootTool.rawOutput as Record<string, unknown>)['type'] === 'task_execution'
+      ? (rootTool.rawOutput as Record<string, unknown>)['executor']
+      : undefined;
+  const executesCodex =
+    rawExecutor === 'codex' ||
+    (rawExecutor === undefined && rootTool.args?.subagent_type === 'codex');
   const settledCodex =
-    rootTool.args?.subagent_type === 'codex' &&
+    executesCodex &&
     resolution.status !== 'running' &&
     resolution.status !== 'paused';
   const clientId = settledCodex

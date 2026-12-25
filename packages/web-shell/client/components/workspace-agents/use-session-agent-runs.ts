@@ -274,10 +274,12 @@ export function useSessionAgentRuns({
   api,
   sessionId,
   settledRunIds,
+  collaboration,
 }: {
   api: SessionAgentsApi | undefined;
   sessionId: string | undefined;
   settledRunIds: ReadonlySet<string>;
+  collaboration?: boolean;
 }): {
   runs: SessionAgentRunFrame[];
   anyLive: boolean;
@@ -423,7 +425,7 @@ export function useSessionAgentRuns({
       unsubscribeAvailability?.();
       unsubscribe();
     };
-  }, [api, availability, sessionId, key]);
+  }, [api, availability, collaboration, sessionId, key]);
 
   // Settle runs the transcript has caught up with.
   const frames = state.key === key ? state.frames : undefined;

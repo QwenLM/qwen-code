@@ -126,10 +126,11 @@ async function liveRunsForRosterChange(
     getSessionAgentOrchestrator(runtime.workspaceCwd) ??
     ensureSessionAgentOrchestratorForRuntime(runtime);
   if (!orchestrator) return [];
+  const runs = await orchestrator.liveRuns();
   if (orchestrator.hasPendingCollaborationRecovery?.()) {
     throw new Error('Session agents are still recovering.');
   }
-  return orchestrator.liveRuns();
+  return runs;
 }
 
 async function hasLiveRuns(

@@ -424,6 +424,15 @@ export function registerSessionAgentRoutes(
         } else if (deps.isAgentCollaborationEnabledFor(workspaceCwd)) {
           owner.collaboration = true;
         } else if (owner.collaboration) {
+          const orchestrator = getSessionAgentOrchestrator(workspaceCwd);
+          if (orchestrator?.hasLiveBuiltinRuns?.()) {
+            owner.collaboration = false;
+            void Promise.resolve(orchestrator.stopCollaborationRuns())
+              .catch(() => {})
+              .then(() => closeAgentSessions(runtime))
+              .catch(() => {});
+            continue;
+          }
           reason = 'collaboration_disabled';
         }
       } catch {
@@ -525,16 +534,16 @@ export function registerSessionAgentRoutes(
     res.on('drain', () => {
       congested = false;
     });
-    const collaboration = deps.isAgentCollaborationEnabledFor(
-      runtime.workspaceCwd,
-    );
     const send = (frame: SessionAgentEventFrame) => {
+      const codexFrame =
+        frame.type === 'run' && frame.author?.agentId === BUILTIN_CODEX.id;
       if (
-        frame.type === 'run' && frame.author?.agentId === BUILTIN_CODEX.id
+        codexFrame
           ? !local(req)
-          : !collaboration
-      )
+          : !deps.isAgentCollaborationEnabledFor(runtime.workspaceCwd)
+      ) {
         return;
+      }
       if (runtime.generationGuard?.closed) {
         stop(true);
         return;
@@ -574,6 +583,24 @@ export function registerSessionAgentRoutes(
     }
   });
 
+  const requireCodexAvailable = async (
+    runtime: WorkspaceRuntime,
+    res: Response,
+  ): Promise<boolean> => {
+    const program = localCodex(runtime.workspaceCwd, runtime.env.effectiveEnv!);
+    if (
+      !program ||
+      !(await probeLocalCodex(runtime.workspaceCwd, program)).available
+    ) {
+      res.status(409).json({
+        error: 'codex_unavailable',
+        message: 'Install or update the local Codex CLI.',
+      });
+      return false;
+    }
+    return true;
+  };
+
   const codexPath = `${prefix}/sessions/:sessionId/codex`;
   app.get(codexPath, async (req: Request, res: Response) => {
     const runtime = runtimeFor(req, res, 'codex');
@@ -604,20 +631,7 @@ export function registerSessionAgentRoutes(
       try {
         // TODO(multi-agent): attachments on an @-mention are refused for now
         // (session-multi-agent design §8-6); the body carries text only.
-        const program =
-          builtin &&
-          localCodex(runtime.workspaceCwd, runtime.env.effectiveEnv!);
-        if (
-          builtin &&
-          (!program ||
-            !(await probeLocalCodex(runtime.workspaceCwd, program)).available)
-        ) {
-          res.status(409).json({
-            error: 'codex_unavailable',
-            message: 'Install or update the local Codex CLI.',
-          });
-          return;
-        }
+        if (builtin && !(await requireCodexAvailable(runtime, res))) return;
         if (builtin) codexCwd(runtime, sessionId);
         const result = await orchestratorFor(runtime).mention(sessionId, {
           ...(builtin ? { builtinCodex: true as const } : {}),
@@ -669,12 +683,16 @@ export function registerSessionAgentRoutes(
       if (!runtime) return;
       const sessionId = sessionIdParam(req, res);
       if (!sessionId) return;
-      const orchestrator = orchestratorFor(runtime);
+      const runId = req.params['runId'] ?? '';
       try {
-        const run = await orchestrator.retry(
-          sessionId,
-          req.params['runId'] ?? '',
-        );
+        if (
+          runId.startsWith('sr_codex_') &&
+          !(await requireCodexAvailable(runtime, res))
+        ) {
+          return;
+        }
+        const orchestrator = orchestratorFor(runtime);
+        const run = await orchestrator.retry(sessionId, runId);
         res.status(202).json(run);
       } catch (error) {
         fail(res, error);

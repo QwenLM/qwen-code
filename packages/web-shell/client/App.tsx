@@ -26764,6 +26764,7 @@ export function App({
     api: streamApi,
     sessionId: connection.sessionId,
     settledRunIds: settledAgentRunIds,
+    collaboration: collaborationAvailable,
   });
   const composerChipTasks = useMemo<ComposerChipTask[]>(() => {
     const remoteRuns = getRemoteRunChipTasks(sessionAgentRuns.runs);

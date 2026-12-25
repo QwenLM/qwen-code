@@ -553,6 +553,48 @@ describe('useSessionAgentRuns', () => {
     expect(latest.runs).toEqual([]);
   });
 
+  it('reconnects and reloads when collaboration turns on for a Codex stream', async () => {
+    const codex = frame('codex', {
+      author: { agentId: 'builtin:codex', name: 'Codex' },
+      status: 'failed',
+      recorded: false,
+      retryable: true,
+    });
+    const stream = fakeApi([codex]);
+    const rerender = mount({
+      api: stream.api,
+      sessionId: 's1',
+      settledRunIds: new Set(),
+      collaboration: false,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(stream.api.listRuns).toHaveBeenCalledTimes(1);
+    expect(stream.api.subscribe).toHaveBeenCalledTimes(1);
+
+    const alice = frame('alice', {
+      author: { agentId: 'ag_alice', name: 'alice' },
+    });
+    vi.mocked(stream.api.listRuns).mockResolvedValueOnce({
+      frames: [alice],
+      authoritative: true,
+    });
+    await act(async () => {
+      rerender({
+        api: stream.api,
+        sessionId: 's1',
+        settledRunIds: new Set(),
+        collaboration: true,
+      });
+      await Promise.resolve();
+    });
+    expect(stream.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(stream.api.subscribe).toHaveBeenCalledTimes(2);
+    expect(stream.api.listRuns).toHaveBeenCalledTimes(2);
+    expect(latest.runs.map((run) => run.runId)).toEqual(['alice']);
+  });
+
   it.each([false, undefined])(
     'keeps a live run through an uninitialized daemon snapshot (authority %s)',
     async (authoritative) => {

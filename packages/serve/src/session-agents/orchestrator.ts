@@ -382,7 +382,7 @@ interface LiveRun {
   steps: Map<string, SessionAgentStep>;
   controller?: AbortController;
   /** `shutdown`: the orchestrator is stopping (see dispose). */
-  abortReason?: 'cancelled' | 'stalled' | 'shutdown';
+  abortReason?: 'cancelled' | 'stalled' | 'shutdown' | 'collaboration_disabled';
   pendingPermissions: Map<string, PendingPermission>;
   voterContexts: Map<string, BridgeClientRequestContext>;
   /** Newest chat record the run's prompt included (the next read cursor). */
@@ -793,6 +793,7 @@ export class SessionAgentOrchestrator {
   readonly workspaceCwd: string;
   readonly bridge: SessionAgentBridge;
   private readonly codexCwd: SessionAgentOrchestratorOptions['codexCwd'];
+  private builtinRequests = 0;
   private readonly hub: SessionAgentEventHub;
   private readonly chainLimit: () => number;
   private readonly tokenBudget: () => number;
@@ -805,6 +806,7 @@ export class SessionAgentOrchestrator {
   private readonly collaborationEnabled: () => boolean;
   private collaborationRecovered = false;
   private collaborationRecovery: Promise<void> | undefined;
+  private startupScanIncomplete = false;
   private readonly unrecoveredSessions = new Set<string>();
   /** Squad names by id, as last read (frames carry them). */
   private readonly squadNames = new Map<string, string>();
@@ -911,6 +913,21 @@ export class SessionAgentOrchestrator {
    * queues one run per addressed agent. Idempotent on `clientMessageId`.
    */
   async mention(
+    sessionId: string,
+    input: { text: unknown; clientMessageId: unknown; builtinCodex?: true },
+  ): Promise<SessionAgentMentionResult> {
+    if (input.builtinCodex !== true) {
+      return this.mentionRequest(sessionId, input);
+    }
+    this.builtinRequests += 1;
+    try {
+      return await this.mentionRequest(sessionId, input);
+    } finally {
+      this.builtinRequests -= 1;
+    }
+  }
+
+  private async mentionRequest(
     sessionId: string,
     input: { text: unknown; clientMessageId: unknown; builtinCodex?: true },
   ): Promise<SessionAgentMentionResult> {
@@ -1498,6 +1515,7 @@ export class SessionAgentOrchestrator {
    */
   hasPendingCollaborationRecovery(): boolean {
     return (
+      this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
       (this.collaborationEnabled() && !this.collaborationRecovered)
     );
@@ -1505,6 +1523,73 @@ export class SessionAgentOrchestrator {
 
   hasUnrecoveredSession(sessionId: string): boolean {
     return this.unrecoveredSessions.has(sessionId);
+  }
+
+  hasLiveBuiltinRuns(): boolean {
+    return (
+      this.builtinRequests > 0 ||
+      [...this.live.values()].some(
+        (live) => live.run.agentId === BUILTIN_CODEX.id,
+      )
+    );
+  }
+
+  /**
+   * Stops named collaboration runs while keeping built-in Codex turns alive:
+   * local named turns abort with the collaboration stop reason, queued local
+   * named runs fail retryably, and remote named runs leave the live map for
+   * re-adoption when collaboration is enabled again. The orchestrator stays
+   * usable for local Codex.
+   */
+  async stopCollaborationRuns(): Promise<void> {
+    if (this.stopped) return;
+    const named = [...this.live.values()].filter(
+      (live) => live.run.agentId !== BUILTIN_CODEX.id,
+    );
+    const stopError = SESSION_AGENT_STOPPED_ERRORS.collaboration_disabled;
+    const changed = new Set<SessionState>();
+    for (const live of named) {
+      const state = this.states.get(live.sessionId);
+      if (!state) continue;
+      const { run } = live;
+      if (live.remote) {
+        this.hub.forgetRun(state.sessionId, run.id);
+        this.live.delete(run.id);
+        continue;
+      }
+      if (run.status === 'queued') {
+        run.status = 'failed';
+        run.endedAt = this.now();
+        run.error = stopError;
+        run.recorded = false;
+        delete run.lease;
+        live.frame.error = stopError;
+        live.frame.recorded = false;
+        live.frame.retryable = true;
+        this.releaseOutstanding(state, run.id);
+        this.settleEngagements(state);
+        this.publish(live);
+        this.hub.forgetRun(state.sessionId, run.id);
+        this.live.delete(run.id);
+        this.republishQueued(run.agentId);
+        this.addSettled(run.id, {
+          sessionId: state.sessionId,
+          frame: this.buildFrame(live),
+        });
+        changed.add(state);
+        continue;
+      }
+      live.abortReason = 'collaboration_disabled';
+      for (const pending of live.pendingPermissions.values()) {
+        pending.reject(new Error('agent collaboration was turned off'));
+      }
+      live.pendingPermissions.clear();
+      live.controller?.abort();
+    }
+    this.collaborationRecovered = false;
+    for (const state of changed) {
+      await this.persist(state).catch(() => {});
+    }
   }
 
   private assertSessionRecovered(sessionId: string): void {
@@ -2082,19 +2167,38 @@ export class SessionAgentOrchestrator {
    * runs for renewal, and unrecorded/cancelled terminal runs). No-op until
    * collaboration is enabled or after the workspace has already recovered.
    */
-  private resumeCollaborationRecovery(): Promise<void> {
-    if (
-      this.collaborationEnabled()
-        ? this.collaborationRecovered
-        : this.unrecoveredSessions.size === 0
-    ) {
-      return Promise.resolve();
+  private async recoverySessionIds(): Promise<string[]> {
+    try {
+      const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
+      this.startupScanIncomplete = false;
+      return ids;
+    } catch (error) {
+      this.startupScanIncomplete = true;
+      throw new SessionAgentError(
+        503,
+        'session_agents_recovering',
+        `Session agent state is still recovering: ${getErrorMessage(error)}`,
+      );
     }
+  }
+
+  private resumeCollaborationRecovery(): Promise<void> {
+    const pending =
+      this.startupScanIncomplete ||
+      this.unrecoveredSessions.size > 0 ||
+      (this.collaborationEnabled() && !this.collaborationRecovered);
+    if (!pending) return Promise.resolve();
     if (!this.collaborationRecovery) {
       this.collaborationRecovery = (async () => {
         await this.recovered;
         if (!this.collaborationEnabled()) {
-          for (const sessionId of [...this.unrecoveredSessions]) {
+          const ids = await this.recoverySessionIds();
+          const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
+          for (const sessionId of pendingIds) {
+            if (this.states.has(sessionId)) {
+              this.unrecoveredSessions.delete(sessionId);
+              continue;
+            }
             let file: SessionAgentsFile;
             try {
               file = await readSessionAgents(this.workspaceCwd, sessionId);
@@ -2103,6 +2207,7 @@ export class SessionAgentOrchestrator {
             }
             this.unrecoveredSessions.delete(sessionId);
             if (!this.hasRunsToAdopt(file)) continue;
+            if (this.collaborationEnabled()) break;
             const state = this.adopt(file, undefined, 'builtin');
             this.startupStates.set(sessionId, state);
             if (!this.sessions.has(sessionId)) {
@@ -2112,7 +2217,6 @@ export class SessionAgentOrchestrator {
           }
           return;
         }
-        if (this.collaborationRecovered) return;
         const roster = await this.readAgents(this.workspaceCwd);
         if (!this.collaborationEnabled()) return;
         const changed = new Set<SessionState>();
@@ -2122,9 +2226,13 @@ export class SessionAgentOrchestrator {
           if (this.settleEngagements(state, true)) changed.add(state);
         }
         let recoveredAll = true;
-        const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
-        for (const sessionId of ids) {
-          if (this.states.has(sessionId)) continue;
+        const ids = await this.recoverySessionIds();
+        const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
+        for (const sessionId of pendingIds) {
+          if (this.states.has(sessionId)) {
+            this.unrecoveredSessions.delete(sessionId);
+            continue;
+          }
           let file: SessionAgentsFile;
           try {
             file = await readSessionAgents(this.workspaceCwd, sessionId);
@@ -2153,7 +2261,10 @@ export class SessionAgentOrchestrator {
           await this.persist(state).catch(() => {});
         }
         this.collaborationRecovered =
-          recoveredAll && this.collaborationEnabled();
+          recoveredAll &&
+          this.collaborationEnabled() &&
+          this.unrecoveredSessions.size === 0 &&
+          !this.startupScanIncomplete;
       })()
         .catch((error) => {
           writeStderrLine(
@@ -2264,7 +2375,8 @@ export class SessionAgentOrchestrator {
   private async recoverOnStartup(): Promise<void> {
     let collaboration = this.collaborationEnabled();
     this.collaborationRecovered = false;
-    const ids = await listSessionAgentsSessionIds(this.workspaceCwd);
+    this.startupScanIncomplete = true;
+    const ids = await this.recoverySessionIds();
     if (ids.length === 0) {
       this.collaborationRecovered =
         collaboration && this.collaborationEnabled();
@@ -2309,7 +2421,10 @@ export class SessionAgentOrchestrator {
         this.sessions.set(sessionId, Promise.resolve(state));
       }
     }
-    this.collaborationRecovered = collaboration && this.collaborationEnabled();
+    this.collaborationRecovered =
+      collaboration &&
+      this.collaborationEnabled() &&
+      this.unrecoveredSessions.size === 0;
   }
 
   private hasRunsToAdopt(file: SessionAgentsFile): boolean {
@@ -2473,6 +2588,12 @@ export class SessionAgentOrchestrator {
         ...outcome,
         status: 'failed',
         error: this.stoppedError,
+      };
+    } else if (live.abortReason === 'collaboration_disabled') {
+      outcome = {
+        ...outcome,
+        status: 'failed',
+        error: SESSION_AGENT_STOPPED_ERRORS.collaboration_disabled,
       };
     }
     await live.sendChain;
@@ -2977,7 +3098,9 @@ export class SessionAgentOrchestrator {
     // with: no record yet. It is offered for retry like a run a restart cut
     // short; dismissing it lets it go.
     const retryable =
-      outcome.status === 'offline' || live.abortReason === 'shutdown';
+      outcome.status === 'offline' ||
+      live.abortReason === 'shutdown' ||
+      live.abortReason === 'collaboration_disabled';
     const nativeSessionId = outcome.nativeSessionId ?? live.nativeSessionId;
     const totalTokens = outcome.totalTokens ?? live.totalTokens;
     /** What this turn costs the session's agent token budget. */
@@ -3056,7 +3179,12 @@ export class SessionAgentOrchestrator {
       ? this.squadNames.get(live.memberSquadId)
       : undefined;
     // A run a person stopped does not wake anyone.
-    if (waiting.length > 0 && outcome.status !== 'cancelled' && !this.stopped) {
+    if (
+      waiting.length > 0 &&
+      outcome.status !== 'cancelled' &&
+      !this.stopped &&
+      live.abortReason !== 'collaboration_disabled'
+    ) {
       try {
         const roster = await this.readAgents(this.workspaceCwd);
         const depth = nextChainDepth({
@@ -3831,11 +3959,15 @@ export class SessionAgentOrchestrator {
    * (`pendingWakeRunIds`, from {@link SettledRun.wakes}), so a restart
    * restores them (see restorePendingWakes). Returns whether anything changed.
    */
+  private canSettleEngagements(sessionId: string): boolean {
+    if (!this.collaborationEnabled()) return false;
+    return (
+      this.collaborationRecovered || !this.unrecoveredSessions.has(sessionId)
+    );
+  }
+
   private settleEngagements(state: SessionState, force = false): boolean {
-    if (
-      !force &&
-      !(this.collaborationEnabled() && this.collaborationRecovered)
-    ) {
+    if (!force && !this.canSettleEngagements(state.sessionId)) {
       return false;
     }
     let changed = false;

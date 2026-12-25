@@ -1673,6 +1673,13 @@ async function connectAgentHost(
         else if (lease.ok) turn.renewedAt = now;
         else loseTurn(turn, 'The coordinator refused this run lease.');
       }
+      // A lease the coordinator omitted while recovering is not renewed; the
+      // Host must still stop executing and retrying once its term expires.
+      for (const turn of turns.values()) {
+        if (!turn.lost && now - turn.renewedAt >= TURN_LEASE_MS) {
+          loseTurn(turn, 'The coordinator did not renew this run lease.');
+        }
+      }
       applyDecisions(response.decisions);
       if (offline) {
         writeStderrLine(

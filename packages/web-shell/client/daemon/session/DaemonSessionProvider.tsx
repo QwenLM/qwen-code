@@ -810,6 +810,11 @@ function projectSubagentToolUpdate(
         ...(taskDescription ? { taskDescription } : {}),
         ...(status ? { status } : {}),
         ...(isTaskExecutionMode(executionMode) ? { executionMode } : {}),
+        ...(rawOutput['executor'] === 'acp' ||
+        rawOutput['executor'] === 'codex' ||
+        rawOutput['executor'] === 'in-process'
+          ? { executor: rawOutput['executor'] }
+          : {}),
         ...(typeof rawOutput['subagentSessionReady'] === 'boolean'
           ? { subagentSessionReady: rawOutput['subagentSessionReady'] }
           : {}),

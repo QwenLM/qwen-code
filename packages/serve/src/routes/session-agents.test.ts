@@ -23,6 +23,7 @@ import {
   disposeSessionAgentOrchestrator,
   SessionAgentError,
 } from '../session-agents/orchestrator.js';
+import { getSessionAgentEventHub } from '../session-agents/events.js';
 import {
   registerSessionAgentRoutes,
   registerSessionAgentSendRoute,
@@ -38,6 +39,8 @@ const { orchestrator, getOrchestrator, ensureOrchestrator } = vi.hoisted(() => {
     stopAll: vi.fn<(...args: unknown[]) => Promise<string[]>>(),
     resolvePermission: vi.fn<(...args: unknown[]) => void>(),
     postFromAgent: vi.fn<(...args: unknown[]) => Promise<void>>(),
+    hasLiveBuiltinRuns: vi.fn<() => boolean>(() => false),
+    stopCollaborationRuns: vi.fn<() => Promise<void>>(async () => {}),
   };
   return {
     orchestrator,
@@ -270,6 +273,45 @@ describe('session agent routes', () => {
         ...input,
         builtinCodex: true,
       });
+    } finally {
+      resolve.mockRestore();
+      probe.mockRestore();
+    }
+  });
+  it('probes Codex before retrying a built-in run', async () => {
+    const app = setup({ local: true, enabled: false });
+    const diagnostics = await import('../session-agents/codex-diagnostics.js');
+    const program = {
+      executable: '/work/ws/bin/codex',
+      env: { PATH: '/work/ws/bin' },
+    };
+    const resolve = vi
+      .spyOn(diagnostics, 'localCodex')
+      .mockReturnValue(program);
+    const probe = vi
+      .spyOn(diagnostics, 'probeLocalCodex')
+      .mockResolvedValue({ program: 'codex', available: false });
+    try {
+      const refused = await request(app).post(
+        `${BASE}/runs/sr_codex_old/retry`,
+      );
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ error: 'codex_unavailable' });
+      expect(probe).toHaveBeenCalledWith('/work/ws', program);
+      expect(orchestrator.retry).not.toHaveBeenCalled();
+
+      probe.mockResolvedValueOnce({ program: 'codex', available: true });
+      orchestrator.retry.mockResolvedValueOnce({
+        runId: 'sr_codex_new',
+        agentId: 'builtin:codex',
+        status: 'queued',
+      });
+      const retried = await request(app).post(
+        `${BASE}/runs/sr_codex_old/retry`,
+      );
+      expect(retried.status).toBe(202);
+      expect(retried.body).toMatchObject({ runId: 'sr_codex_new' });
+      expect(orchestrator.retry).toHaveBeenCalledWith(SESSION, 'sr_codex_old');
     } finally {
       resolve.mockRestore();
       probe.mockRestore();
@@ -570,6 +612,78 @@ describe('session agent routes', () => {
     }
   });
 
+  it('keeps built-in Codex work when collaboration is turned off', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const diagnostics = await import('../session-agents/codex-diagnostics.js');
+    const resolve = vi.spyOn(diagnostics, 'localCodex').mockReturnValue({
+      executable: '/work/ws/bin/codex',
+      env: { PATH: '/work/ws/bin' },
+    });
+    const probe = vi
+      .spyOn(diagnostics, 'probeLocalCodex')
+      .mockResolvedValue({ program: 'codex', available: true });
+    try {
+      let enabled = true;
+      const bridge = {
+        listWorkspaceSessions: vi.fn(() => [
+          { sessionId: 'agent-session', sourceType: 'agent' },
+          { sessionId: 'chat-session', sourceType: 'default' },
+        ]),
+        cancelSession: vi.fn(async () => {}),
+        closeSession: vi.fn(async () => {}),
+        getSessionSummary: () => ({ workspaceCwd: '/work/ws' }),
+        getSessionCurrentCwd: () => '/work/ws',
+      };
+      const runtime = {
+        workspaceId: 'ws',
+        workspaceCwd: '/work/ws',
+        trusted: true,
+        env: { effectiveEnv: {} },
+        bridge,
+      };
+      const registry = {
+        list: () => [runtime],
+        resolveLiveSessionOwner: (id: string) =>
+          id === SESSION ? { kind: 'found', runtime } : { kind: 'not_found' },
+      };
+      const app = express();
+      app.use(express.json());
+      registerSessionAgentRoutes(app, {
+        workspaceRegistry: registry as unknown as WorkspaceRegistry,
+        mutate: () => (_req, _res, next) => next(),
+        isAgentCollaborationEnabledFor: () => enabled,
+        allowLocalCodex: true,
+        trustedLoopbackMode: true,
+      });
+      apps.push(app);
+      orchestrator.mention.mockResolvedValueOnce({ recordId: 'r', runs: [] });
+
+      enabled = false;
+      const accepted = await request(app)
+        .post(`${BASE}/codex`)
+        .send({ text: '@codex hi', clientMessageId: 'm1' });
+      expect(accepted.status).toBe(202);
+      expect(orchestrator.mention).toHaveBeenCalledWith(SESSION, {
+        text: '@codex hi',
+        clientMessageId: 'm1',
+        builtinCodex: true,
+      });
+
+      orchestrator.hasLiveBuiltinRuns.mockReturnValue(true);
+      vi.advanceTimersByTime(5_000);
+      expect(disposeSessionAgentOrchestrator).not.toHaveBeenCalled();
+      expect(orchestrator.stopCollaborationRuns).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() =>
+        expect(bridge.closeSession).toHaveBeenCalledWith('agent-session'),
+      );
+    } finally {
+      orchestrator.hasLiveBuiltinRuns.mockReturnValue(false);
+      resolve.mockRestore();
+      probe.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("closes the agents' hidden sessions when collaboration is turned off", async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
@@ -722,5 +836,75 @@ describe('session-events SSE admission (issue #17554)', () => {
       },
       { timeout: 5_000 },
     );
+  });
+
+  it('starts delivering collaborator frames when collaboration turns on', async () => {
+    let enabled = false;
+    const runtime = {
+      workspaceId: 'ws',
+      workspaceCwd: '/work/ws',
+      trusted: true,
+      env: { effectiveEnv: {} },
+      bridge: {
+        getSessionSummary: () => ({ workspaceCwd: '/work/ws' }),
+        getSessionCurrentCwd: () => '/work/ws',
+      },
+    } as unknown as WorkspaceRuntime;
+    const registry = {
+      list: () => [runtime],
+      resolveLiveSessionOwner: (id: string) =>
+        id === SESSION ? { kind: 'found', runtime } : { kind: 'not_found' },
+    } as unknown as WorkspaceRegistry;
+    const app = express();
+    registerSessionAgentRoutes(app, {
+      workspaceRegistry: registry,
+      mutate: () => (_req, _res, next) => next(),
+      isAgentCollaborationEnabledFor: () => enabled,
+      allowLocalCodex: true,
+      trustedLoopbackMode: true,
+    });
+    apps.push(app);
+    orchestrator.snapshot.mockResolvedValue([]);
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    const url = `http://127.0.0.1:${port}/workspaces/ws/agent/session-events?sessionId=${SESSION}`;
+    const controller = new AbortController();
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      expect(response.status).toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      enabled = true;
+      getSessionAgentEventHub('/work/ws').publish({
+        type: 'run',
+        sessionId: SESSION,
+        runId: 'r1',
+        author: { agentId: 'ag_alice', name: 'alice' },
+        status: 'queued',
+        activityAt: 1,
+      } as never);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let received = '';
+      const deadline = Date.now() + 2_000;
+      while (!received.includes('"runId":"r1"') && Date.now() < deadline) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<'timeout'>((resolve) =>
+            setTimeout(() => resolve('timeout'), 200),
+          ),
+        ]);
+        if (chunk === 'timeout' || chunk.done) break;
+        received += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(received).toContain('"runId":"r1"');
+      await reader.cancel();
+    } finally {
+      controller.abort();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
