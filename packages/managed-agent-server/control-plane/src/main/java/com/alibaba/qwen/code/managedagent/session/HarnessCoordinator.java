@@ -151,6 +151,11 @@ public class HarnessCoordinator {
     private static final Duration HELD_CANCEL_PACE = Duration.ofSeconds(5);
     private static final Duration PLACEMENT_DRAIN_RETRY_DELAY =
             Duration.ofMillis(100);
+    // Another replica may be opening the Session, as a host does ahead of the
+    // first Turn. That open ends on its own, usually within a few seconds, so
+    // the Turn polls for it before it falls back to the charged retries.
+    private static final Duration FIRST_OPEN_POLL = Duration.ofMillis(200);
+    private static final Duration FIRST_OPEN_WAIT = Duration.ofSeconds(5);
 
     public HarnessCoordinator(AgentStateStore store,
             HarnessConnector harness,
@@ -614,6 +619,8 @@ public class HarnessCoordinator {
             boolean recoveringCancellation, AtomicBoolean leaseLost) {
         int readinessRetries = 0;
         long readinessDeadline = 0;
+        int firstOpenPolls = 0;
+        long firstOpenDeadline = 0;
         while (true) {
             try {
                 if (session.harnessBootId() == null) {
@@ -642,6 +649,18 @@ public class HarnessCoordinator {
                     return null;
                 }
             } catch (HarnessSessionRefusedFailure | HarnessHttpFailure refusal) {
+                if (session.harnessBootId() == null && !claimed.submissionAttempted()
+                        && isHeldElsewhere(refusal)) {
+                    if (firstOpenPolls++ == 0) {
+                        firstOpenDeadline = System.nanoTime()
+                                + Math.min(FIRST_OPEN_WAIT.toNanos(), preparationTimeout.toNanos());
+                    }
+                    if (!waitForLoad(claimed, leaseLost, refusal, firstOpenDeadline,
+                            FIRST_OPEN_POLL.toMillis())) {
+                        return null;
+                    }
+                    continue;
+                }
                 // Preserve ordinary retries, including on a mixed fleet. Only a
                 // known readiness refusal on the prepared, unsubmitted load may
                 // outlast them, granted a fresh window measured from the first
@@ -656,8 +675,8 @@ public class HarnessCoordinator {
                 if (readinessRetries == 0) {
                     readinessDeadline = System.nanoTime() + preparationTimeout.toNanos();
                 }
-                if (!waitForPreparedLoad(claimed, leaseLost, refusal, readinessDeadline,
-                        readinessRetries++)) {
+                if (!waitForLoad(claimed, leaseLost, refusal, readinessDeadline,
+                        retryDelay(retryInitialDelay, retryMaxDelay, readinessRetries++))) {
                     return null;
                 }
             }
@@ -674,10 +693,14 @@ public class HarnessCoordinator {
                 && "workspace_unavailable".equals(http.getErrorCode());
     }
 
-    private boolean waitForPreparedLoad(TurnRecord turn, AtomicBoolean leaseLost,
-            RuntimeException refusal, long deadline, int attempt) {
-        long retryAt = System.nanoTime()
-                + TimeUnit.MILLISECONDS.toNanos(retryDelay(retryInitialDelay, retryMaxDelay, attempt));
+    private static boolean isHeldElsewhere(RuntimeException error) {
+        return error instanceof HarnessHttpFailure http && http.getStatusCode() == 409
+                && "hosted_session_already_attached".equals(http.getErrorCode());
+    }
+
+    private boolean waitForLoad(TurnRecord turn, AtomicBoolean leaseLost,
+            RuntimeException refusal, long deadline, long delayMillis) {
+        long retryAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMillis);
         while (true) {
             if (leaseLost.get() || !preparationTurnActive(turn)) {
                 return false;
