@@ -894,9 +894,15 @@ export function candidatePolicyActionsAreEffective(
     kind === 'update_policy' &&
     targetPolicy !== undefined &&
     modeRank(candidate.mode) > modeRank(targetPolicy.mode);
+  const enablingDisabledTarget =
+    kind === 'update_policy' &&
+    targetPolicy !== undefined &&
+    !targetPolicy.enabled &&
+    candidate.enabled;
   if (!episodes) return true;
   if (episodes.length === 0) {
-    if (addedSignals.length > 0 || modeUpgrade) return false;
+    if (addedSignals.length > 0 || modeUpgrade || enablingDisabledTarget)
+      return false;
     return true;
   }
   if (kind === 'tighten_policy') {
@@ -922,7 +928,7 @@ export function candidatePolicyActionsAreEffective(
   }
   if (!candidate.enabled) return true;
   const evidence = new Set(options?.evidenceEpisodeIds ?? []);
-  let needsEvidence = modeUpgrade;
+  let needsEvidence = modeUpgrade || enablingDisabledTarget;
   let hasUsableEvidence = false;
   let anyEpisodeUsable = false;
   const requiredUsableActions = new Set<InboxAgentAction>();

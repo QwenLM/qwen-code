@@ -941,18 +941,22 @@ export function InboxLearningPanel({
                     <Button
                       type="button"
                       size="sm"
-                      disabled={busy}
+                      disabled={
+                        busy ||
+                        (!detailedReplay?.id && !proposal.replaySummary.id)
+                      }
                       onClick={() =>
                         void runAction(
                           async (signal) => {
+                            const replayId =
+                              detailedReplay?.id ?? proposal.replaySummary.id;
+                            if (!replayId) return;
                             const res = await learning.decideInboxProposal(
                               proposal.id,
                               {
                                 settingsRevision: view.revision,
                                 choice: 'accept',
-                                expectedReplayId:
-                                  detailedReplay?.id ??
-                                  proposal.replaySummary.id!,
+                                expectedReplayId: replayId,
                               },
                               signal,
                             );

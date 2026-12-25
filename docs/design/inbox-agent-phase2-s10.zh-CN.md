@@ -52,7 +52,7 @@
 ## 原子 CAS 采纳与一键回滚
 
 - **`decide(id, { settingsRevision, choice, editedPolicy?, expectedReplayId?, snoozeDays? })`**：
-  - 采纳请求必须携带 `expectedReplayId`；`experience_candidate` 采纳会将其与提案已保存的 `replaySummary` 标识核对。
+  - 采纳请求必须携带 `expectedReplayId`；`experience_candidate` 采纳会将其与提案已保存的 `replaySummary` 标识核对（作为建议性版本的核对，而非实时语料回放）。
   - 对账后校验提案可见性（缺失或不可见返回 `404`）与 `pending` 状态（已处理、已 `superseded` 或未到期 `snoozed` 返回 `409`）。
   - 若编辑结果使当前策略保持不变（包括仅调整动作顺序），更新或收紧采纳返回 `403`，提案保持 `pending` 并保留证据，且不推进设置修订号。省略 `prSignals` 匹配全部 PR 信号；每个新增覆盖的信号都需要一条可用且由扩展新匹配的样本；收窄既有通配规则无需为原本已覆盖的信号补充新证据。
   - 策略类提案 `choice: 'accept'` 校验 `editedPolicy`（结构非法 `400`、越权 `403`、目标 ID 不一致 `400`/`409`），调用 `settingsService.update({ revision: settingsRevision, settings: nextSettings })` 原子提交（修订号冲突返回 `409` 且提案保持 `pending`），在提案中记录 `previousPolicy`（`null` 表示 `create_policy`，`update_policy`/`tighten_policy` 保存旧策略副本；挖出的待审目标也会保存该快照，使后续目标修改将其标记为 `superseded` 且不影响无关设置编辑），落盘 `status: 'accepted'` 并返回 `{ proposal, settingsView }`。每次策略采纳请求都必须携带 `expectedReplayId`：直接采纳使用提案展示的 `replaySummary` 标识，携带 `editedPolicy` 的采纳使用候选回放报告标识。直接采纳与编辑采纳都会加载当前工作区样本，在回放比对前通过同一套按样本的非扩权校验核对当前会话策略下的动作可用性；服务端随后针对当前设置与工作区样本，对实际候选重新执行 S11 回放，并将确定性标识与 `expectedReplayId` 比较，任何不一致都会保持提案 `pending` 并返回 `409`。直接采纳时，待审提案会更新为最新 `replaySummary` 与当前 `settingsRevision`，迫使另一个未刷新的页面先重新读取确认；编辑采纳不会覆盖提案原保存报告。成功采纳后会持久化新计算的报告到 `replaySummary`。Web Shell 直接采纳时提交卡片当前显示的详细回放标识，确认期间锁定所有策略编辑输入并在草稿版本变化时中止提交，未选择任何动作时禁用确认，在回填、清空或待审编辑确认遇到 `409` 冲突后使已缓存回放失效，冲突刷新后为任意仍待审提案保留编辑草稿（被其他工作区/状态筛选隐藏的草稿也会保留，除非刷新范围确认其已失效），非待审提案隐藏编辑器，确认编辑时重新拉取并核对当前候选回放，将其标识作为 `expectedReplayId` 发送，仅对 `pending` 提案显示决策按钮，并在出现误判警示时要求再次确认。若配置已提交但提案落盘失败，尽力执行补偿回退后再返回 `503`。
