@@ -811,14 +811,6 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        if (getDaemonErrorCode(err) === 'github_repository_changed') {
-          resetDiscussion();
-          decisionHeadShaRef.current = null;
-          decisionResponseRef.current = null;
-          setDecisionResponse(null);
-          setDecisionError(extractPrActionErrorMessage(err));
-          return;
-        }
         setDiscussionError(extractPrActionErrorMessage(err));
       } finally {
         if (discussionGenRef.current === gen && aliveRef.current) {
@@ -830,7 +822,6 @@ export function PrPanelView({
       discussionSupported,
       decisionSupported,
       hasDiscussionFetcher,
-      resetDiscussion,
       activateConversationTarget,
       loadDecision,
     ],
