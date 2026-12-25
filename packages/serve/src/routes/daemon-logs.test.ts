@@ -606,6 +606,8 @@ describe('registerDaemonLogsRoutes', () => {
       ['headers="Cookie: a= x_Set-Cookie: sid=', 'quotedHdrSecretBb2'],
       ['headers="Cookie: a=x.Set-Cookie: sid=', 'quotedHdrSecretCc3'],
       ['headers="Set-Cookie: a=\\"v\\" Cookie: sid=', 'quotedHdrSecretDd4'],
+      ['headers="Cookie: a=x0Cookie: sid=', 'quotedHdrSecretEe5'],
+      ['headers="Cookie: a=xaCookie: sid=', 'quotedHdrSecretFf6'],
     ] as const;
     await fs.writeFile(
       logPath,

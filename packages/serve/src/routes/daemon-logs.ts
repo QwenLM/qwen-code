@@ -906,7 +906,7 @@ function redactEscapedCookieHeaders(line: string): string {
     if (quotedEnd >= 0) {
       headerEnd = quotedEnd;
       spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
-      secondHeaderInSpan = /(?<![A-Za-z0-9])(?:set-)?cookie\s*:/i.test(
+      secondHeaderInSpan = /(?:set-)?cookie\s*:/i.test(
         line.slice(end, headerEnd),
       );
     } else {
