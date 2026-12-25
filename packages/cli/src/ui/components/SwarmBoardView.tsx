@@ -600,8 +600,9 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
 
   useKeypress(handleKeypress, { isActive: true });
 
-  const rosterWidth = Math.max(22, Math.min(34, Math.floor(width * 0.3)));
-  const postsWidth = Math.max(30, width - rosterWidth - 4);
+  const innerWidth = Math.max(40, width - 4);
+  const rosterWidth = Math.max(24, Math.min(44, Math.floor(innerWidth * 0.38)));
+  const postsWidth = Math.max(20, innerWidth - rosterWidth - 1);
   const visiblePosts = filteredPosts.slice(
     effectivePostScroll,
     effectivePostScroll + visiblePostRows,
@@ -629,16 +630,20 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
       paddingX={1}
     >
       {/* Header */}
-      <Box justifyContent="space-between" width="100%">
-        <Text bold color={theme.text.accent}>
-          {ICON.DIAMOND} Swarm Board: {data?.title ?? 'No active swarm'} (
-          {data ? `#${data.head} posts` : 'idle'})
-        </Text>
-        <Text color={theme.text.secondary}>
-          {followLatest ? 'Follow: ON' : 'Follow: OFF'}
-          {memberFilter ? ` · Filter: @${memberFilter}` : ''}
-          {searchQuery ? ` · Search: "${searchQuery}"` : ''}
-        </Text>
+      <Box justifyContent="space-between" width="100%" gap={1}>
+        <Box flexShrink={1} minWidth={0}>
+          <Text bold color={theme.text.accent} wrap="truncate-end">
+            {ICON.DIAMOND} Swarm Board: {data?.title ?? 'No active swarm'} (
+            {data ? `#${data.head} posts` : 'idle'})
+          </Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text color={theme.text.secondary} wrap="truncate-end">
+            {followLatest ? 'Follow: ON' : 'Follow: OFF'}
+            {memberFilter ? ` · Filter: @${memberFilter}` : ''}
+            {searchQuery ? ` · Search: "${searchQuery}"` : ''}
+          </Text>
+        </Box>
       </Box>
 
       {/* Main 2-column split: Roster (left) + Posts or Member Transcript (right) */}
@@ -664,20 +669,26 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
               const isSelected = idx === clampedMemberIdx;
               const isFiltered = memberFilter === member.name;
               return (
-                <Box key={member.name} justifyContent="space-between">
-                  <Text
-                    color={isSelected ? theme.text.accent : theme.text.primary}
-                    bold={isSelected}
-                    wrap="truncate-end"
-                  >
-                    {isSelected ? '› ' : '  '}
-                    <Text color={badge.color}>{badge.symbol}</Text>{' '}
-                    {member.name}
-                    {isFiltered ? ' *' : ''}
-                  </Text>
-                  <Text color={theme.text.secondary}>
-                    {badge.label} ({member.postsCount})
-                  </Text>
+                <Box key={member.name} justifyContent="space-between" gap={1}>
+                  <Box flexShrink={1} minWidth={0}>
+                    <Text
+                      color={
+                        isSelected ? theme.text.accent : theme.text.primary
+                      }
+                      bold={isSelected}
+                      wrap="truncate-end"
+                    >
+                      {isSelected ? '› ' : '  '}
+                      <Text color={badge.color}>{badge.symbol}</Text>{' '}
+                      {member.name}
+                      {isFiltered ? ' *' : ''}
+                    </Text>
+                  </Box>
+                  <Box flexShrink={0}>
+                    <Text color={theme.text.secondary}>
+                      {badge.label} ({member.postsCount})
+                    </Text>
+                  </Box>
                 </Box>
               );
             })
@@ -688,6 +699,7 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
         <Box
           flexDirection="column"
           width={postsWidth}
+          flexShrink={1}
           borderStyle="single"
           borderColor={
             activePane === 'posts' ? theme.text.accent : theme.border.default
@@ -782,20 +794,25 @@ export const SwarmBoardView: React.FC<SwarmBoardViewProps> = ({
         marginTop={1}
         width="100%"
       >
-        <Box justifyContent="space-between">
-          <Text
-            bold
-            color={directRecipient ? theme.status.warning : theme.text.accent}
-          >
-            {directRecipient
-              ? `Direct chat → @${directRecipient} (local, not posted to public board)`
-              : 'Public board post (as @coordinator)'}
-          </Text>
-          <Text color={theme.text.secondary}>
-            {activePane === 'message'
-              ? 'Enter send · Ctrl+D toggle direct/board · Tab switch pane'
-              : 'Tab to focus message · d toggle direct/board'}
-          </Text>
+        <Box justifyContent="space-between" gap={1}>
+          <Box flexShrink={1} minWidth={0}>
+            <Text
+              bold
+              color={directRecipient ? theme.status.warning : theme.text.accent}
+              wrap="truncate-end"
+            >
+              {directRecipient
+                ? `Direct chat → @${directRecipient} (local, not posted to public board)`
+                : 'Public board post (as @coordinator)'}
+            </Text>
+          </Box>
+          <Box flexShrink={1} minWidth={0}>
+            <Text color={theme.text.secondary} wrap="truncate-end">
+              {activePane === 'message'
+                ? 'Enter send · Ctrl+D direct/board · Tab pane'
+                : 'Tab focus · d direct/board'}
+            </Text>
+          </Box>
         </Box>
         <Text color={theme.text.primary}>
           {'> '}

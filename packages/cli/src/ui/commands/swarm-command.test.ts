@@ -66,6 +66,7 @@ describe('swarmCommand', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('parses subcommands and rejects when experimental.swarm is disabled', async () => {
+    expect(swarmCommand.supportedModes).toContain('acp');
     expect(parseSwarmCommand('')).toEqual({ kind: 'help' });
     expect(parseSwarmCommand('status')).toEqual({ kind: 'status' });
     expect(parseSwarmCommand('/swarm board')).toEqual({ kind: 'board' });
