@@ -357,6 +357,12 @@ function buildConfig(authType: 'qwen-oauth' | 'none' = 'qwen-oauth'): Config {
     getLlmClient: () => ({ requestShutdown: () => {} }),
     isTelemetryInitializationDeferred: () => false,
     getHookSystem: () => null,
+    getBackgroundTaskRegistry: () => ({
+      onInlineApproval: () => () => {},
+      setApprovalChangeCallback: () => {},
+    }),
+    getTeamManager: () => null,
+    onTeamManagerChange: () => {},
     getTranscriptPath: () => '/tmp/project/transcript.jsonl',
     initialize: vi.fn(async () => {}),
     trackSessionRegistration: vi.fn(),

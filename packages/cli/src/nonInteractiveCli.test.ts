@@ -3773,6 +3773,7 @@ describe('runNonInteractive', () => {
           emittedApproval = true;
           teamEvents.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
             teammateName: 'worker',
+            callId: 'call-1',
             toolName: 'run_shell_command',
             toolInput: { command: "python -c 'print(1)'" },
             confirmationDetails: {
@@ -3838,6 +3839,7 @@ describe('runNonInteractive', () => {
           emittedApproval = true;
           teamEvents.emit(TeamEventType.TEAMMATE_APPROVAL_REQUEST, {
             teammateName: 'worker',
+            callId: 'call-1',
             toolName: 'run_shell_command',
             toolInput: { command: "python -c 'print(1)'" },
             confirmationDetails: {

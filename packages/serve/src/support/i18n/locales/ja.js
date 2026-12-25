@@ -1215,6 +1215,9 @@ export default {
   'Background agent needs approval':
     'バックグラウンドエージェントが承認待ちです',
   'from nested agent': 'ネストされた agent から',
+  'Requested by {{agent}}': '{{agent}} からのリクエスト',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '「{{agent}}」が承認を待っています。入力を送信するか消去すると回答できます。',
   'Approve or deny the request above':
     '上のリクエストを承認または拒否してください',
   Running: '実行中',

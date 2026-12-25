@@ -103,6 +103,7 @@ import { createVimBuffer } from './vim-buffer.js';
 import { useAwaySummary } from '../hooks/useAwaySummary.js';
 import type { UpdateObject } from '../utils/updateCheck.js';
 import { OpenTuiApp } from './opentui-app-shell.js';
+import { useAgentApprovals } from './agent-approvals.js';
 import { useFollowupSuggestionGeneration } from './followup-generation.js';
 import { useTerminalFocus } from './focus-tracking.js';
 import type { OpenTuiDialogRequest } from './commands-registry.js';
@@ -194,7 +195,7 @@ function OpenTuiEntryApp({
     submit,
     interrupt,
     resetTranscript: resetLiveTranscript,
-    settleWaitingCall,
+    settleWaitingCall: settleLiveCall,
   } = live;
   const liveItemsRef = useRef(live.items);
   liveItemsRef.current = live.items;
@@ -205,6 +206,26 @@ function OpenTuiEntryApp({
       return items;
     },
     [applyEvent],
+  );
+  const { agentCalls, settleAgentCall } = useAgentApprovals({
+    config,
+    composer: composerHandle,
+    notify: useCallback(
+      (text) => void applyEvent({ type: 'info', text }),
+      [applyEvent],
+    ),
+  });
+  // An open confirmation stays in front of the ones that come later.
+  const waitingCalls = useMemo(
+    () => [...agentCalls, ...live.waitingCalls],
+    [agentCalls, live.waitingCalls],
+  );
+  const settleWaitingCall = useCallback(
+    (callId: string) => {
+      settleLiveCall(callId);
+      settleAgentCall(callId);
+    },
+    [settleLiveCall, settleAgentCall],
   );
   // The session the transcript belongs to, taken each time it is replaced:
   // a session switch replaces it after the core adopted the new session.
@@ -388,10 +409,10 @@ function OpenTuiEntryApp({
   useEffect(() => {
     streamingRef.current = live.streaming;
   }, [live.streaming]);
-  const waitingCallsRef = useRef(live.waitingCalls);
+  const waitingCallsRef = useRef(waitingCalls);
   useEffect(() => {
-    waitingCallsRef.current = live.waitingCalls;
-  }, [live.waitingCalls]);
+    waitingCallsRef.current = waitingCalls;
+  }, [waitingCalls]);
   // ink AppContainer's ctrl+O / alt+T toggle: one app-wide flag that forces
   // every committed thought open. It lives here rather than in the transcript
   // so the keystroke still lands while a dialog or a confirmation owns the
@@ -468,14 +489,14 @@ function OpenTuiEntryApp({
             settings.merged.ui?.showToolCallDetails !== false
           }
           mouseTracking={settings.merged.ui?.mouseTracking !== false}
-          awaitingCallId={live.waitingCalls[0]?.callId}
+          awaitingCallId={waitingCalls[0]?.callId}
           activeShellCallId={shell?.owner?.callId}
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
         />
       </box>
     ),
     [
-      live.waitingCalls,
+      waitingCalls,
       width,
       height,
       thoughtsExpanded,
@@ -622,8 +643,8 @@ function OpenTuiEntryApp({
       messageQueue={live.messageQueue}
       onPopQueue={live.popQueue}
       foregroundShellControl={live}
-      waitingToolCalls={live.waitingCalls}
-      onToolCallSettled={live.settleWaitingCall}
+      waitingToolCalls={waitingCalls}
+      onToolCallSettled={settleWaitingCall}
       onRenderError={handleRenderError}
       composerHandle={composerHandle}
       vim={{
