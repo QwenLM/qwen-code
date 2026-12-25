@@ -210,6 +210,55 @@ describe('scheduled task webhook cleanup races', () => {
     expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
     expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
   });
+  it.each(['write', 'generation'])(
+    'preserves both stores after a failed delete with a full disk (%s)',
+    async (fault) => {
+      await updateCronTasks(workspace, () => [
+        task({ id: 'a', sessionId: 'sess-a' }),
+        task({ id: 'b', sessionId: 'sess-b' }),
+      ]);
+      await seedOwner('a', 'sess-a');
+      await seedOwner('b', 'sess-b');
+      const config = await fsp.readFile(configPath, 'utf8');
+      const history = await fsp.readFile(deliveriesPath, 'utf8');
+      let full = false;
+      readHook.write = (file) => {
+        if (
+          fault === 'write' &&
+          file.startsWith(deliveriesPath) &&
+          file.endsWith('.tmp')
+        )
+          full = true;
+        return full
+          ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+          : null;
+      };
+      await expect(
+        deleteScheduledTaskWebhookRecord(workspace, 'b', 'sess-b', {
+          throwOnIndeterminateMissing: true,
+          assertCanCommit() {
+            if (
+              fault === 'generation' &&
+              readFileSync(deliveriesPath, 'utf8') !== history
+            ) {
+              full = true;
+              throw new Error('Generation closed');
+            }
+          },
+        }),
+      ).rejects.toThrow(fault === 'write' ? /ENOSPC/ : /Generation closed/);
+      readHook.write = null;
+      await reconcileScheduledTaskWebhooks(workspace);
+      expect(await fsp.readFile(configPath, 'utf8')).toBe(config);
+      expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(history);
+      expect(
+        (await fsp.readdir(path.dirname(configPath))).filter((file) =>
+          file.endsWith('.tmp'),
+        ),
+      ).toEqual([]);
+    },
+  );
+
   it('recovers upsert from a transient config ENOENT and preserves siblings', async () => {
     await seedOwner('a', 'sess-a');
     await seedOwner('b', 'sess-b');
