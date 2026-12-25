@@ -724,6 +724,7 @@ export function candidatePolicyActionsAreEffective(
   if (kind === 'tighten_policy') {
     const target = effectiveTarget ?? candidate;
     for (const scope of targetScopes(target)) {
+      if (!matchesScope(target, workspaceId, scope)) continue;
       const before = scopeAccess(
         settings,
         settings.policies,

@@ -438,4 +438,100 @@ describe('createInboxManageAgent - eighth review regressions', () => {
       'sub_session_completed',
     ]);
   });
+
+  it('rejects existing_only active create_session in tighten and rollback', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.instructions = '';
+    h.state.settings.session = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+      allowCreate: true,
+      useWorktree: false,
+      strategy: 'new_per_case',
+    };
+    const policy = makePolicy({
+      id: 'p-existing-only-tighten',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      instructions: '',
+      allowedActions: ['defer', 'create_session'],
+      allowedPlaybooks: [],
+    });
+    h.state.settings.policies = [structuredClone(policy)];
+    h.state.revision++;
+    for (let i = 1; i <= 2; i++) {
+      appendEpisode(h, `reject-defer-${i}`, {
+        proposedAction: 'defer',
+        humanAction: 'reject',
+        outcome: 'escalated',
+        policyIds: ['p-existing-only-tighten'],
+      });
+    }
+    const mined = await h.proposalService.mine({ workspaceIds: ['ws-a'] });
+    const proposal = mined.created.find((p) => p.kind === 'tighten_policy');
+    expect(proposal?.draftPolicy?.mode).toBe('observe');
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      strategy: 'existing_only',
+    };
+    h.state.revision++;
+    expect(() =>
+      h.proposalService.decide(proposal!.id, {
+        choice: 'accept',
+        settingsRevision: h.state.revision,
+        expectedReplayId: proposal!.replaySummary.id!,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    expect(h.proposalService.get(proposal!.id).status).toBe('pending');
+  });
+
+  it('keeps already-dead targets tighten-editable when disjoint rules are usable', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.instructions = '';
+    const target = makePolicy({
+      id: 'p-target-dead',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      instructions: '',
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const disjointConflict = makePolicy({
+      id: 'p-conflict-dead',
+      eventKinds: ['pr_attention'],
+      prSignals: ['failingCi'],
+      instructions: '',
+      allowedActions: ['escalate_human'],
+      allowedPlaybooks: [],
+    });
+    const disjointOtherSignal = makePolicy({
+      id: 'p-other-dead',
+      eventKinds: ['pr_attention'],
+      prSignals: ['conflict'],
+      instructions: '',
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    h.state.settings.policies = [
+      structuredClone(target),
+      structuredClone(disjointConflict),
+      structuredClone(disjointOtherSignal),
+    ];
+    h.state.revision++;
+    expect(
+      h.apply(
+        await h.propose(
+          {
+            kind: 'proposal',
+            operation: 'upsert_policy',
+            summary: 'Rename already-dead target',
+            payload: { policy: { ...target, name: 'Renamed dead' } },
+          },
+          'ws-a',
+        ),
+      ).applied,
+    ).toBe(true);
+    expect(h.state.settings.policies[0]?.name).toBe('Renamed dead');
+  });
 });
