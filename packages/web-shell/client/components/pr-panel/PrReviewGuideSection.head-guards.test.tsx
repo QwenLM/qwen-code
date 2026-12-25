@@ -71,10 +71,15 @@ function guideResponse(
 let container: HTMLDivElement;
 let root: Root;
 
-function mount(props: Partial<PrReviewGuideSectionProps> = {}): void {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
+function renderSection(
+  props: Partial<PrReviewGuideSectionProps> = {},
+  reuse = false,
+): void {
+  if (!reuse) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -94,25 +99,11 @@ function mount(props: Partial<PrReviewGuideSectionProps> = {}): void {
   });
 }
 
-function rerender(props: Partial<PrReviewGuideSectionProps> = {}): void {
-  act(() => {
-    root.render(
-      <I18nProvider language="en">
-        <PrReviewGuideSection
-          workspaceCwd="/repo"
-          prNumber={108}
-          prUrl="https://github.com/org/repo/pull/108"
-          repo="org/repo"
-          currentHeadSha={HEAD_SHA_1}
-          supported={true}
-          onOpenFileDiff={vi.fn()}
-          onAddToChatText={vi.fn()}
-          {...props}
-        />
-      </I18nProvider>,
-    );
-  });
-}
+const mount = (props: Partial<PrReviewGuideSectionProps> = {}) =>
+  renderSection(props);
+
+const rerender = (props: Partial<PrReviewGuideSectionProps> = {}) =>
+  renderSection(props, true);
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);

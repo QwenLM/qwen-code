@@ -27,6 +27,21 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const HEAD_SHA_1 = '1111111111111111111111111111111111111111';
 const HEAD_SHA_2 = '2222222222222222222222222222222222222222';
 
+function makeEmptyGuideResponse(
+  headSha?: string,
+): DaemonGitHubPrReviewGuideResponse {
+  return {
+    v: 1,
+    workspaceCwd: '/repo',
+    status: 'empty',
+    stale: false,
+    cached: false,
+    inFlight: false,
+    ...(headSha ? { currentHeadSha: headSha } : {}),
+    guide: null,
+  };
+}
+
 const SAMPLE_GUIDE_RESPONSE: DaemonGitHubPrReviewGuideResponse = {
   v: 1,
   workspaceCwd: '/repo',
@@ -115,13 +130,16 @@ function makeGuideResponseForHead2(
 let container: HTMLDivElement;
 let root: Root;
 
-function mount(
+function renderSection(
   props: Partial<PrReviewGuideSectionProps> = {},
   language: 'en' | 'zh-CN' = 'en',
+  reuse = false,
 ) {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
+  if (!reuse) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
   act(() => {
     root.render(
       <I18nProvider language={language}>
@@ -141,28 +159,15 @@ function mount(
   });
 }
 
-function rerender(
+const mount = (
   props: Partial<PrReviewGuideSectionProps> = {},
   language: 'en' | 'zh-CN' = 'en',
-) {
-  act(() => {
-    root.render(
-      <I18nProvider language={language}>
-        <PrReviewGuideSection
-          workspaceCwd="/repo"
-          prNumber={108}
-          prUrl="https://github.com/org/repo/pull/108"
-          repo="org/repo"
-          currentHeadSha={HEAD_SHA_1}
-          supported={true}
-          onOpenFileDiff={vi.fn()}
-          onAddToChatText={vi.fn()}
-          {...props}
-        />
-      </I18nProvider>,
-    );
-  });
-}
+) => renderSection(props, language);
+
+const rerender = (
+  props: Partial<PrReviewGuideSectionProps> = {},
+  language: 'en' | 'zh-CN' = 'en',
+) => renderSection(props, language, true);
 
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
@@ -182,16 +187,9 @@ afterEach(() => {
 
 describe('PrReviewGuideSection', () => {
   it('stays on-demand when cache is empty (zero automatic POST) and generates on click', async () => {
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      currentHeadSha: HEAD_SHA_1,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValue(makeEmptyGuideResponse(HEAD_SHA_1));
     const generateGuide = vi.fn().mockResolvedValue(SAMPLE_GUIDE_RESPONSE);
 
     mount({ fetchGuide, generateGuide });
@@ -297,16 +295,9 @@ describe('PrReviewGuideSection', () => {
   });
 
   it('retries POST generation (not GET) when generate fails from empty state', async () => {
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      currentHeadSha: HEAD_SHA_1,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValue(makeEmptyGuideResponse(HEAD_SHA_1));
     const generateGuide = vi
       .fn()
       .mockRejectedValueOnce(new Error('Model timed out'))
@@ -331,16 +322,9 @@ describe('PrReviewGuideSection', () => {
   });
 
   it('does not show a stale banner immediately after generating for a newer headSha than the decision prop', async () => {
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      currentHeadSha: HEAD_SHA_1,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValue(makeEmptyGuideResponse(HEAD_SHA_1));
     const generateGuide = vi.fn().mockResolvedValue({
       ...SAMPLE_GUIDE_RESPONSE,
       currentHeadSha: HEAD_SHA_2,
@@ -432,16 +416,9 @@ describe('PrReviewGuideSection', () => {
           resolveGenerate = resolve;
         }),
     );
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      currentHeadSha: HEAD_SHA_1,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValue(makeEmptyGuideResponse(HEAD_SHA_1));
 
     mount({
       fetchGuide,
@@ -542,16 +519,9 @@ describe('PrReviewGuideSection', () => {
           resolveGenerate = resolve;
         }),
     );
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      currentHeadSha: HEAD_SHA_1,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValue(makeEmptyGuideResponse(HEAD_SHA_1));
 
     mount({
       fetchGuide,
@@ -593,15 +563,7 @@ describe('PrReviewGuideSection', () => {
     );
     const fetchGuide = vi
       .fn()
-      .mockResolvedValueOnce({
-        v: 1,
-        workspaceCwd: '/repo',
-        status: 'empty',
-        stale: false,
-        cached: false,
-        inFlight: false,
-        guide: null,
-      } satisfies DaemonGitHubPrReviewGuideResponse)
+      .mockResolvedValueOnce(makeEmptyGuideResponse())
       .mockResolvedValueOnce({
         ...SAMPLE_GUIDE_RESPONSE,
         status: 'stale',
@@ -845,16 +807,9 @@ describe('PrReviewGuideSection', () => {
           resolveGenerate = resolve;
         }),
     );
-    const fetchGuide = vi.fn().mockResolvedValue({
-      v: 1,
-      workspaceCwd: '/repo',
-      status: 'empty',
-      stale: false,
-      cached: false,
-      inFlight: false,
-      currentHeadSha: HEAD_SHA_1,
-      guide: null,
-    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const fetchGuide = vi
+      .fn()
+      .mockResolvedValue(makeEmptyGuideResponse(HEAD_SHA_1));
 
     mount({
       fetchGuide,
