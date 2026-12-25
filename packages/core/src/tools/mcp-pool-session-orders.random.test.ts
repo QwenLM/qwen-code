@@ -122,7 +122,11 @@ describe('any order of requests', () => {
       const pick = random(14);
       active.add(session);
       if (pick === 2) clientHosted = true;
-      if (pick <= 3 || (pick >= 7 && pick <= 10)) asked.add(session);
+      // Restoring is about pool connections: it does not connect a server
+      // that the session's client hosts.
+      if (pick === 10 && wantOf(session) === 'sdk') {
+        // No request for the server.
+      } else if (pick <= 3 || (pick >= 7 && pick <= 10)) asked.add(session);
       else if (pick <= 6) asked.delete(session);
       if (pick <= 3) {
         const target = ['one', 'two', 'sdk', 'one'][pick]!;
