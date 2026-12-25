@@ -243,6 +243,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return { stop: async () => {} };
   }
   let invalidate: (() => void) | undefined;
+  let retainRetry:
+    | ((correlationKey: string, sessionId?: string) => void)
+    | undefined;
   if (!deps.adapters) {
     const stateDir = dirname(auditFilePath);
     const turns = createInboxRestrictedTurns(registry, stateDir);
@@ -265,6 +268,10 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       turns,
       ...deps.restrictedRuntimeOptions,
     });
+    retainRetry = (correlationKey, sessionId) => {
+      if (sessionId) restrictedRuntime?.retainLiveSession(sessionId);
+      evidence.clearCooldown(correlationKey);
+    };
     adapters = {
       resolvePr: evidence.source,
       preview: evidence.fact,
@@ -277,10 +284,23 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         stateDir,
         supportsCreate: restrictedRuntime.canCreate,
         createThread: restrictedRuntime.createThread,
+        supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly,
+        dispatchReadOnly: restrictedRuntime.runReadOnlyTurn,
+        lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn,
+        lookupReadOnlyFailure: restrictedRuntime.lookupReadOnlyFailure,
       }),
     };
   }
-  registerInboxAgentCaseRoutes(app, { ...gates, store, onDecision: wake });
+  registerInboxAgentCaseRoutes(app, {
+    ...gates,
+    store,
+    onDecision(decision) {
+      if (decision?.choice === 'retry') {
+        retainRetry?.(decision.correlationKey, decision.sessionId);
+      }
+      wake();
+    },
+  });
   const execution = createInboxCaseExecution({
     registry,
     executor,
@@ -345,14 +365,25 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (store.get(c.id).case.revision !== c.revision) continue;
         const last = store.journal(c.id).intents.at(-1);
         const scheduling = c.state === 'pending' || c.state === 'ready';
-        if (last && (!last.receipt || last.action === 'archive_session')) {
+        if (
+          last &&
+          ((!last.receipt && !last.failure) ||
+            last.action === 'archive_session')
+        ) {
           await execution.reconcile(c.id);
+          if (closing() || service.current().revision !== revision) continue;
+          let after;
+          try {
+            after = store.get(c.id).case;
+          } catch {
+            continue;
+          }
+          if (after.revision !== c.revision && after.state === 'running')
+            dirty = true;
           if (
             !scheduling ||
-            !last.receipt ||
-            closing() ||
-            service.current().revision !== revision ||
-            store.get(c.id).case.revision !== c.revision
+            (!last.receipt && !last.failure) ||
+            after.revision !== c.revision
           )
             continue;
         }
@@ -366,8 +397,19 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         if (
           adapters.refresh &&
           (await adapters.refresh(c, last?.receipt, shutdown.signal)) !== true
-        )
+        ) {
+          if (
+            c.state === 'pending' &&
+            !closing() &&
+            service.current().revision === revision &&
+            store.get(c.id).case.revision === c.revision &&
+            store.journal(c.id).failureReviewHead
+          ) {
+            store.hold(c.id, c.revision, 'dispatch_failed');
+            dirty = true;
+          }
           continue;
+        }
         if (closing() || service.current().revision !== revision) return;
         if (store.get(c.id).case.revision !== c.revision) continue;
         if (scheduling) {
@@ -471,6 +513,15 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         revision,
         AbortSignal.any([signal, AbortSignal.timeout(60000)]),
       ),
+    execute: async (row, revision, signal, budget) => {
+      await execution.execute(row, revision, signal, budget);
+      if (closing()) return;
+      try {
+        if (store.get(row.key).case.state === 'running') wake();
+      } catch {
+        // Case may no longer be visible after authorization or workspace changes.
+      }
+    },
   });
   wake();
   const timer = setInterval(wake, 5000).unref();
