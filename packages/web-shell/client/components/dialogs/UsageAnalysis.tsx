@@ -56,18 +56,22 @@ export function UsageAnalysis({
     const editor = section.current.querySelector(
       'textarea',
     ) as HTMLElement | null;
+    const previous = lastFocused.current;
+    const previousDisconnected = Boolean(previous && !previous.isConnected);
     if (focusEditor.current) {
       focusEditor.current = false;
-      if (!editor) return;
+      if (!editor) {
+        if (previousDisconnected) lastFocused.current = null;
+        return;
+      }
       editor.focus();
       lastFocused.current = editor;
       return;
     }
-    const previous = lastFocused.current;
-    if (!previous || previous.isConnected) return;
+    if (!previous || !previousDisconnected) return;
     lastFocused.current = null;
     const active = document.activeElement;
-    if (active && active !== document.body) return;
+    if (active && active !== document.body && active !== previous) return;
     const target = collapsed
       ? editButton.current
       : !refreshing && !ready

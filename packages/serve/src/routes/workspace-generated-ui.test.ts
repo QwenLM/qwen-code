@@ -582,6 +582,73 @@ it('resolves environment-configured chat models and strips runtime prefixes', as
       OPENAI_MODEL: 'bad\nmodel',
     }),
   ).toBeUndefined();
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_MODEL: 'anthropic:claude-sonnet-4-5',
+      OPENAI_API_KEY: 'sk-openai',
+      OPENAI_BASE_URL: 'https://env.example/v1',
+    }),
+  ).toMatchObject({
+    model: 'anthropic:claude-sonnet-4-5',
+    protocol: 'openai',
+    endpoint: 'https://env.example/v1/chat/completions',
+  });
+  expect(
+    await resolveWith({
+      model: { name: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
+      security: { auth: { selectedType: 'openai', apiKey: 'sk-ok' } },
+    }),
+  ).toBeUndefined();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [{ id: '${BAD}', envKey: 'OPENAI_API_KEY' }],
+      },
+      fastModel: 'openai:${BAD}',
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  );
+  expect(await usage.usageModel(join(root, 'secondary'), env)).toBeUndefined();
+});
+
+it('fails closed when a model id belongs only to another protocol registry map', async () => {
+  const providers = {
+    openai: [
+      {
+        id: 'gpt-5',
+        wireApi: 'responses',
+        baseUrl: 'https://custom.example/v1',
+        envKey: 'CUSTOM_KEY',
+      },
+    ],
+  };
+  const env = { QWEN_HOME: root, CUSTOM_KEY: 'sk-custom' };
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: providers,
+      model: { name: 'gpt-5' },
+      security: { auth: { selectedType: 'openai', apiKey: 'sk-default' } },
+    }),
+  );
+  expect(await usage.usageModel(join(root, 'secondary'), env)).toBeUndefined();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: providers,
+      security: { auth: { selectedType: 'openai', apiKey: 'sk-default' } },
+    }),
+  );
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      ...env,
+      OPENAI_MODEL: 'gpt-5',
+      OPENAI_API_KEY: 'sk-default',
+      OPENAI_BASE_URL: 'https://custom.example/v1',
+    }),
+  ).toBeUndefined();
 });
 
 it('resolves default provider endpoints and default credential variables', async () => {

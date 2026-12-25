@@ -234,11 +234,24 @@ function selectConfiguredModel(
     targetAuths = currentAuth ? [currentAuth] : ALL_AUTH_TYPES;
   }
 
+  if (
+    CONTROL_CHAR_PATTERN.test(modelId) ||
+    UNRESOLVED_ENV_PLACEHOLDER_PATTERN.test(modelId)
+  )
+    return undefined;
+
   // Resolve target provider and endpoint BEFORE checking credentials or transport
   // support, so an unavailable or fastOnly model never redirects to another provider.
   const candidates = targetAuths
     .flatMap((authType) => registry.getModelsForAuthType(authType))
     .filter((model) => model.id === modelId);
+  const existsInAnotherAuth = ALL_AUTH_TYPES.some(
+    (authType) =>
+      !targetAuths.includes(authType) &&
+      registry
+        .getModelsForAuthType(authType)
+        .some((model) => model.id === modelId),
+  );
   const matched =
     baseUrl !== undefined
       ? (() => {
@@ -266,6 +279,7 @@ function selectConfiguredModel(
     allowMissingModel &&
     matched.length === 0 &&
     candidates.length === 0 &&
+    !existsInAnotherAuth &&
     baseUrl === undefined &&
     targetAuths.length === 1 &&
     PROTOCOL_BY_AUTH_TYPE.has(targetAuths[0])
