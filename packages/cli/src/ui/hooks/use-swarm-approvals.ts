@@ -19,6 +19,7 @@ import type {
   ToolConfirmationOutcome,
   ToolConfirmationPayload,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
+import type { Key } from './useKeypress.js';
 
 export interface UseSwarmApprovalsResult {
   /** The head approval waiting for user confirmation, with a pop-on-confirm wrapper. */
@@ -151,4 +152,84 @@ export function useSwarmApprovals(config: Config): UseSwarmApprovalsResult {
     currentApproval,
     pendingCount: queue.length,
   };
+}
+
+export interface SwarmUiStateSlice {
+  isSwarmBoardOpen: boolean;
+  forwardedSwarmApproval: ForwardedApproval | null;
+}
+
+export interface SwarmUiActionsSlice {
+  openSwarmBoard: () => void;
+  closeSwarmBoard: () => void;
+}
+
+export interface UseSwarmUiResult {
+  isSwarmBoardOpen: boolean;
+  forwardedSwarmApproval: ForwardedApproval | null;
+  openSwarmBoard: () => void;
+  closeSwarmBoard: () => void;
+  hasOverlayOpen: boolean;
+  handleSwarmToggleKey: (key: Key) => boolean;
+  uiState: SwarmUiStateSlice;
+  uiActions: SwarmUiActionsSlice;
+}
+
+/**
+ * Consolidates CLI Swarm UI dialog state, Alt+S toggle handling, and
+ * leaderPermissionBridge worker approval forwarding for AppContainer.
+ */
+export function useSwarmUi(config: Config): UseSwarmUiResult {
+  const [isSwarmBoardOpen, setIsSwarmBoardOpen] = useState(false);
+  const openSwarmBoard = useCallback(() => setIsSwarmBoardOpen(true), []);
+  const closeSwarmBoard = useCallback(() => setIsSwarmBoardOpen(false), []);
+  const { currentApproval: forwardedSwarmApproval } = useSwarmApprovals(config);
+
+  const handleSwarmToggleKey = useCallback(
+    (key: Key): boolean => {
+      if (!key.meta || key.ctrl || key.paste || key.name !== 's') {
+        return false;
+      }
+      const swarmAvailable =
+        (config as { isSwarmEnabled?: () => boolean }).isSwarmEnabled?.() ||
+        Boolean(
+          (config as { getSwarmManager?: () => unknown }).getSwarmManager?.(),
+        );
+      if (!swarmAvailable) return false;
+      setIsSwarmBoardOpen((prev) => !prev);
+      return true;
+    },
+    [config],
+  );
+
+  const uiState = useMemo<SwarmUiStateSlice>(
+    () => ({ isSwarmBoardOpen, forwardedSwarmApproval }),
+    [isSwarmBoardOpen, forwardedSwarmApproval],
+  );
+  const uiActions = useMemo<SwarmUiActionsSlice>(
+    () => ({ openSwarmBoard, closeSwarmBoard }),
+    [openSwarmBoard, closeSwarmBoard],
+  );
+
+  return useMemo(
+    () => ({
+      isSwarmBoardOpen,
+      forwardedSwarmApproval,
+      openSwarmBoard,
+      closeSwarmBoard,
+      hasOverlayOpen: isSwarmBoardOpen || !!forwardedSwarmApproval,
+      handleSwarmToggleKey,
+      uiState,
+      uiActions,
+    }),
+    [
+      isSwarmBoardOpen,
+      forwardedSwarmApproval,
+      openSwarmBoard,
+      closeSwarmBoard,
+      handleSwarmToggleKey,
+      uiState,
+      uiActions,
+    ],
+  );
 }
