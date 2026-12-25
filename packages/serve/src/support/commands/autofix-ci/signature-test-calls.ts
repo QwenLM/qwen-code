@@ -134,6 +134,27 @@ function startsRegexAfterToken(token: string): boolean {
   return /^(?:=>|[([{:;,=!&|?+\-*%~^<>])$/.test(token);
 }
 
+function hasRegexCloseOnLine(source: string, start: number): boolean {
+  // Regex literals cannot span lines; a `/` without a same-line closer is
+  // division or a JSX closing tag, not a regex opener.
+  let inClass = false;
+  for (let j = start + 1; j < source.length; j++) {
+    const c = source[j]!;
+    if (c === '\n') return false;
+    if (c === '\\') {
+      j++;
+      continue;
+    }
+    if (inClass) {
+      if (c === ']') inClass = false;
+      continue;
+    }
+    if (c === '[') inClass = true;
+    else if (c === '/') return true;
+  }
+  return false;
+}
+
 function maskForBraceScan(source: string): string {
   let out = '';
   let mode:
@@ -180,7 +201,11 @@ function maskForBraceScan(source: string): string {
         out += '  ';
         i++;
         mode = 'block';
-      } else if (ch === '/' && startsRegexAfterToken(lastToken)) {
+      } else if (
+        ch === '/' &&
+        startsRegexAfterToken(lastToken) &&
+        hasRegexCloseOnLine(source, i)
+      ) {
         out += ' ';
         mode = 'regex';
         regexClass = false;
@@ -196,7 +221,15 @@ function maskForBraceScan(source: string): string {
       } else if (/[A-Za-z_$0-9]/.test(ch)) {
         const match = /^[A-Za-z_$0-9]+/.exec(source.slice(i))!;
         out += match[0];
-        lastToken = match[0];
+        let p = i - 1;
+        while (p >= 0 && /\s/.test(source[p]!)) p--;
+        const prev = source[p] ?? '';
+        // A reserved word used as a property name is a value, not a keyword:
+        // `obj.default / 2` is division, not a regex opener.
+        lastToken =
+          prev === '.' || (prev === '?' && source[p - 1] === '.')
+            ? 'value'
+            : match[0];
         i += match[0].length - 1;
       } else if ((ch === '+' || ch === '-') && next === ch) {
         out += '  ';
@@ -267,9 +300,32 @@ function looksLikeFunctionBrace(
   return true;
 }
 
-function frameKindBeforeBrace(masked: string, braceIndex: number): string {
+function frameKindBeforeBrace(
+  masked: string,
+  braceIndex: number,
+  parentKind: string,
+): string {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
-  if (/\bclass\b[^{};]*$/.test(before)) return 'class';
+  // Braces inside generic constraints or heritage call arguments must not
+  // hide the class keyword from the body classification.
+  let flat = before;
+  for (let n = 0; n < 4; n++) {
+    const next = flat
+      .replace(/<[^<>]*(?:<[^<>]*>[^<>]*)*>/g, '')
+      .replace(/\([^()]*(?:\([^()]*\)[^()]*)*\)/g, '()');
+    if (next === flat) break;
+    flat = next;
+  }
+  if (/\bclass\b[^{};]*$/.test(flat)) return 'class';
+  // Unquoted case/default labels open bare blocks, not object literals.
+  // `default:` is only a label outside an object body, where it is a property.
+  if (/\bcase\b[^{};]*:\s*$/.test(before)) return 'other';
+  if (
+    parentKind !== 'object' &&
+    /(?:^|[;{}\n])\s*default\s*:\s*$/.test(before)
+  ) {
+    return 'other';
+  }
   if (
     /[=(:,[?&|]\s*$/.test(before) ||
     /\b(?:return|default|yield|throw|void|typeof|of|in|case)\s*$/.test(before)
@@ -316,7 +372,7 @@ export function prepareSourceLines(
           i,
           stack[stack.length - 1]!.kind,
         ),
-        kind: frameKindBeforeBrace(masked, i),
+        kind: frameKindBeforeBrace(masked, i, stack[stack.length - 1]!.kind),
         closed: false,
       });
       continue;
