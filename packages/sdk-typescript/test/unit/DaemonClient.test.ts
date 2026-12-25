@@ -897,6 +897,57 @@ describe('DaemonClient', () => {
       ]);
     });
 
+    it('reads session Swarm snapshot with optional swarmId, sinceSeq, etag, and rosterKey', async () => {
+      const response = {
+        state: 'live' as const,
+        unchanged: true as const,
+        etag: 'etag-2',
+        head: 4,
+        revision: 5,
+        swarmId: 'sw-1',
+      };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, response),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      expect(
+        await client.sessionSwarm(
+          'session/1',
+          {
+            swarmId: 'sw-1',
+            sinceSeq: 0,
+            etag: 'etag-2',
+            rosterKey: 'rk-1',
+          },
+          'client-1',
+        ),
+      ).toEqual(response);
+      const sessionClient = new DaemonSessionClient({
+        client,
+        session: {
+          sessionId: 'session/1',
+          workspaceCwd: '/ws',
+          clientId: 'client-1',
+          created: false,
+        },
+      });
+      expect(
+        await sessionClient.swarm({ swarmId: 'sw-1', sinceSeq: 3 }),
+      ).toEqual(response);
+      expect(calls).toMatchObject([
+        {
+          url: 'http://daemon/session/session%2F1/swarm?swarmId=sw-1&sinceSeq=0&etag=etag-2&rosterKey=rk-1',
+          method: 'GET',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+        {
+          url: 'http://daemon/session/session%2F1/swarm?swarmId=sw-1&sinceSeq=3',
+          method: 'GET',
+          headers: { 'x-qwen-client-id': 'client-1' },
+        },
+      ]);
+    });
+
     it('preserves a Goal conflict body through DaemonHttpError', async () => {
       const conflict = {
         error: 'Goal revision is stale',

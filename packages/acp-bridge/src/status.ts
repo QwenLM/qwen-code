@@ -1227,6 +1227,7 @@ export interface ServeSessionAgentsStatus {
 }
 
 export type * from './session-team-status.js';
+export type * from './session-swarm-status.js';
 
 export interface ServeAgentTraceNode {
   agentId: string;

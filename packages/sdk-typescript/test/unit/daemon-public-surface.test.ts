@@ -20,6 +20,7 @@ import {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  SWARM_UPDATED_EVENT,
   asKnownDaemonEvent,
 } from '../../src/daemon/events.js';
 // Type-only imports also exercise the public entry: any name missing
@@ -105,6 +106,18 @@ import type {
   DaemonPendingPromptsResult,
   DaemonSessionLspStatus,
   DaemonSessionAgentsStatus,
+  DaemonSessionSwarmQuery,
+  DaemonSessionSwarmResponse,
+  DaemonSessionSwarmSnapshotResponse,
+  DaemonSessionSwarmUnchangedResponse,
+  DaemonSessionSwarmNotFoundResponse,
+  DaemonSessionSwarmBoardMessage,
+  DaemonSessionSwarmMember,
+  DaemonSessionSwarmPlan,
+  DaemonSessionSwarmSummary,
+  DaemonSwarmUpdatedData,
+  DaemonSwarmUpdatedEvent,
+  DaemonUiSessionSwarmUpdatedEvent,
   DaemonAgentTrace,
   DaemonAgentTraceNode,
   DaemonSessionResourcesStatus,
@@ -393,6 +406,28 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(Public.PENDING_PROMPT_COMPLETED_EVENT).toBe(
       PENDING_PROMPT_COMPLETED_EVENT,
     );
+    expect(Public.SWARM_UPDATED_EVENT).toBe(SWARM_UPDATED_EVENT);
+    expect(DaemonPublic.SWARM_UPDATED_EVENT).toBe(SWARM_UPDATED_EVENT);
+    const swarmQuery: DaemonSessionSwarmQuery = {
+      swarmId: 'sw-1',
+      sinceSeq: 0,
+      etag: 'etag-1',
+      rosterKey: 'rk-1',
+    };
+    const swarmResp: DaemonSessionSwarmResponse = {
+      state: 'not_found',
+      unchanged: false,
+      swarm: null,
+    };
+    const swarmEvt: DaemonSwarmUpdatedEvent = {
+      id: 1,
+      v: 1,
+      type: SWARM_UPDATED_EVENT,
+      data: { sessionId: 's-1', swarmId: 'sw-1', head: 2, revision: 3 },
+    };
+    expect(swarmQuery.swarmId).toBe('sw-1');
+    expect(swarmResp.state).toBe('not_found');
+    expect(asKnownDaemonEvent(swarmEvt)).toBe(swarmEvt);
     // F2 (#4175 commit 6 review fix — claude-opus-4-7 W121): pin
     // `isWorkspaceScopedBudgetEvent` to the SDK public surface. PR
     // description + event JSDoc tell consumers to use this helper to
