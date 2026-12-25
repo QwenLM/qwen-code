@@ -1049,7 +1049,9 @@ export interface DaemonSessionActions {
   addArtifact(
     artifact: DaemonSessionArtifactInput,
   ): Promise<DaemonSessionArtifactMutationResult>;
-  listSources(): Promise<SessionSourcesResult>;
+  listSources(options?: {
+    includeSessions?: boolean;
+  }): Promise<SessionSourcesResult>;
   upsertSource(source: SessionSourceInput): Promise<SessionSourceUpsertResult>;
   removeSource(sourceId: string): Promise<SessionSourceRemoveResult>;
   branchSession(options?: DaemonBranchSessionRequest): Promise<{

@@ -5,6 +5,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { SourcesSection, type SourcesState } from './SourcesSection';
+import {
+  SessionSourceNavigation,
+  sessionSourceNavigation,
+  type HostSessionSourceOpener,
+} from '../sources/session-source-navigation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -58,5 +63,142 @@ describe('SourcesSection add-source button', () => {
     window.history.replaceState({}, '', '/?addSource=1');
     const el = mount();
     expect(el.querySelector('button[aria-label="Add source"]')).not.toBeNull();
+  });
+});
+
+describe('delegated sessions in Sources', () => {
+  const local = {
+    type: 'session',
+    scope: 'local',
+    sessionId: 'child',
+    workspaceCwd: '/a & b',
+  } as const;
+  const remote = {
+    type: 'session',
+    scope: 'remote',
+    sessionId: 'other',
+    daemonLink: 'build',
+    workspaceId: 'ws',
+    workspaceGeneration: 'gen',
+  } as const;
+  const external = {
+    type: 'session',
+    scope: 'external',
+    sessionId: 'shared',
+    targetKey: 'host-ref',
+  } as const;
+
+  function render(locked?: string, resolve?: HostSessionSourceOpener) {
+    const state = supportedState();
+    state.sources = [local, remote, external].map((locator) => ({
+      id: locator.sessionId,
+      title: locator.scope,
+      kind: 'session',
+      locator,
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    }));
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const onOpen = vi.fn();
+    const openLocal = vi.fn();
+    const openRemote = vi.fn();
+    act(() =>
+      root!.render(
+        <I18nProvider language="en">
+          <SessionSourceNavigation.Provider
+            value={sessionSourceNavigation(
+              'parent',
+              state.owner,
+              openLocal,
+              openRemote,
+              locked,
+              resolve,
+            )}
+          >
+            <SourcesSection state={state} onOpen={onOpen} />
+          </SessionSourceNavigation.Provider>
+        </I18nProvider>,
+      ),
+    );
+    return {
+      button: (name: string) =>
+        container!.querySelector<HTMLButtonElement>(
+          `button[aria-label^="${name}"]`,
+        ),
+      onOpen,
+      openLocal,
+      openRemote,
+      state,
+    };
+  }
+
+  it('opens sources only in the originating shell and leaves external entries inactive', () => {
+    const { button, onOpen, state, openLocal, openRemote } = render();
+    const otherShell = vi.fn();
+    window.addEventListener('qwen:open-session', otherShell);
+    window.addEventListener('qwen:open-remote-session', otherShell);
+    try {
+      button('Open session local')!.click();
+      button('Open session remote')!.click();
+      expect(openLocal).toHaveBeenCalledExactlyOnceWith('child', '/a & b');
+      expect(openRemote).toHaveBeenCalledExactlyOnceWith(
+        {
+          sessionId: 'other',
+          daemonLink: 'build',
+          workspaceId: 'ws',
+          workspaceGeneration: 'gen',
+        },
+        false,
+        { isCurrent: expect.any(Function) },
+      );
+      expect(otherShell).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('qwen:open-session', otherShell);
+      window.removeEventListener('qwen:open-remote-session', otherShell);
+    }
+    expect(button('Open session external')).toBeNull();
+    expect(container!.textContent).toContain('Display only');
+    expect(container!.innerHTML).not.toContain('host-ref');
+    button('Source details remote')!.click();
+    expect(onOpen).toHaveBeenCalledWith(state.sources[1]);
+  });
+
+  it('leaves remote sessions inactive without a daemon target provider', () => {
+    const resolve = sessionSourceNavigation(
+      'parent',
+      supportedState().owner,
+      vi.fn(),
+      undefined,
+    );
+    expect(resolve(remote)).toBeUndefined();
+    expect(resolve(local)).toBeTypeOf('function');
+  });
+
+  it('honors workspace locks and delegates external access to the host while the parent is current', () => {
+    const open = vi.fn();
+    let allowed = true;
+    const { button, state } = render(
+      '/parent',
+      ({ parentSessionId, locator }) =>
+        allowed &&
+        parentSessionId === 'parent' &&
+        locator.scope === 'external' &&
+        locator.targetKey === 'host-ref'
+          ? open
+          : undefined,
+    );
+    expect(button('Open session local')).toBeNull();
+    expect(button('Open session remote')).toBeNull();
+    button('Open session external')!.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    allowed = false;
+    button('Open session external')!.click();
+    expect(open).toHaveBeenCalledTimes(1);
+    allowed = true;
+    state.owner.isCurrent = () => false;
+    button('Open session external')!.click();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
