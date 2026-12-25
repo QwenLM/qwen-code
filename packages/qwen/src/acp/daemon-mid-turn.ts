@@ -40,6 +40,12 @@ export interface MidTurnEvent {
   message?: unknown;
 }
 
+interface Queued {
+  messages: MidTurnContent[];
+  /** They travel in the user's own prompt, which must not be recalled. */
+  inPrompt: boolean;
+}
+
 const REPLY_TIMEOUT_MS = 2_000;
 const MAX_TIMEOUTS_IN_A_ROW = 3;
 
@@ -60,7 +66,7 @@ export class DaemonMidTurnPlugin implements AppPlugin {
   private unavailable = false;
   private readonly held = new Map<string, MidTurnContent[]>();
   /** Queued in the kernel and not read yet, by session and message uuid. */
-  private readonly queued = new Map<string, Map<string, MidTurnContent>>();
+  private readonly queued = new Map<string, Map<string, Queued>>();
 
   connect(
     connection: Pick<AgentSideConnection, 'extMethod'>,
@@ -84,17 +90,25 @@ export class DaemonMidTurnPlugin implements AppPlugin {
       timeout: (REPLY_TIMEOUT_MS * 2) / 1000,
       action: async (input, options) => {
         // The user writes to the main agent, not to its sub-agents.
-        if (input.agent_id === undefined) {
-          await this.pull(input.session_id, options?.signal);
-        }
+        if (input.agent_id !== undefined) return;
+        // The kernel reports an interrupted forked skill with a fresh signal.
+        // Its turn is over, so the daemon must keep what it holds.
+        if ('is_interrupt' in input && input.is_interrupt) return;
+        await this.pull(input.session_id, options?.signal);
       },
     }));
   }
 
-  /** Takes what no turn has read, for the prompt that starts the next one. */
-  takeHeld(sessionId: string): ModelInputContentBlock[] {
+  /**
+   * Takes what no turn has read, for the prompt that starts the next one. It is
+   * held again if that prompt is cancelled before it starts.
+   */
+  takeHeld(sessionId: string, promptUuid: string): ModelInputContentBlock[] {
     const messages = this.held.get(sessionId) ?? [];
     this.held.delete(sessionId);
+    if (messages.length > 0) {
+      this.track(sessionId, promptUuid, { messages, inPrompt: true });
+    }
     return messages.flat();
   }
 
@@ -107,8 +121,9 @@ export class DaemonMidTurnPlugin implements AppPlugin {
     if (message?.type === 'result' || event.kind === 'turnFailed') {
       // Left in the queue, a message would start a turn that answers no
       // prompt, and the kernel's ACP host drops the output of such a turn.
-      for (const uuid of [...queued.keys()])
-        this.queue!.recall(sessionId, uuid);
+      for (const [uuid, { inPrompt }] of [...queued]) {
+        if (!inPrompt) this.queue!.recall(sessionId, uuid);
+      }
       return;
     }
     const lifecycle =
@@ -118,12 +133,12 @@ export class DaemonMidTurnPlugin implements AppPlugin {
           ? { uuid: message.command_uuid, state: message.state }
           : undefined;
     if (!lifecycle?.uuid || lifecycle.state === 'queued') return;
-    const content = queued.get(lifecycle.uuid);
-    if (!content) return;
+    const entry = queued.get(lifecycle.uuid);
+    if (!entry) return;
     queued.delete(lifecycle.uuid);
     if (queued.size === 0) this.queued.delete(sessionId);
     if (lifecycle.state === 'cancelled' || lifecycle.state === 'discarded') {
-      this.hold(sessionId, [content]);
+      this.hold(sessionId, entry.messages);
     }
   }
 
@@ -148,7 +163,9 @@ export class DaemonMidTurnPlugin implements AppPlugin {
       sessionId,
     }).then(
       (reply) => {
+        // Parallel tools can all time out on one slow answer.
         this.timeouts = 0;
+        this.unavailable = false;
         this.hold(sessionId, parseReply(reply));
       },
       (error: unknown) => {
@@ -183,14 +200,25 @@ export class DaemonMidTurnPlugin implements AppPlugin {
     // Always a new uuid: the kernel ignores one it has seen, and a message
     // that was taken back is submitted again.
     const uuid = randomUUID();
-    let queued = this.queued.get(sessionId);
-    if (!queued) this.queued.set(sessionId, (queued = new Map()));
-    queued.set(uuid, content);
+    const queued = this.track(sessionId, uuid, {
+      messages: [content],
+      inPrompt: false,
+    });
     try {
       await this.queue!.submit(sessionId, uuid, content);
     } catch {
       if (queued.delete(uuid)) this.hold(sessionId, [content]);
     }
+  }
+
+  private track(
+    sessionId: string,
+    uuid: string,
+    entry: Queued,
+  ): Map<string, Queued> {
+    let queued = this.queued.get(sessionId);
+    if (!queued) this.queued.set(sessionId, (queued = new Map()));
+    return queued.set(uuid, entry);
   }
 
   private hold(sessionId: string, messages: MidTurnContent[]): void {

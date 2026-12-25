@@ -9,6 +9,7 @@ import { DaemonMidTurnPlugin } from './daemon-mid-turn.js';
 
 const DRAIN = 'craft/drainMidTurnQueue';
 const S = 'session-1';
+const PROMPT = 'prompt-1';
 const text = (value: string) => ({ type: 'text', text: value });
 const items = (...texts: string[]) => ({
   items: texts.map((value) => ({ content: [text(value)] })),
@@ -158,8 +159,8 @@ describe('DaemonMidTurnPlugin', () => {
     reply.resolve(items('a'));
     await reply.promise;
     expect(submit).not.toHaveBeenCalled();
-    expect(plugin.takeHeld(S)).toEqual([text('a')]);
-    expect(plugin.takeHeld(S)).toEqual([]);
+    expect(plugin.takeHeld(S, PROMPT)).toEqual([text('a')]);
+    expect(plugin.takeHeld(S, PROMPT)).toEqual([]);
   });
 
   it('submits nothing once the user cancels', async () => {
@@ -173,7 +174,7 @@ describe('DaemonMidTurnPlugin', () => {
     controller.abort();
     await done;
     expect(submit).not.toHaveBeenCalled();
-    expect(plugin.takeHeld(S)).toEqual([text('a')]);
+    expect(plugin.takeHeld(S, PROMPT)).toEqual([text('a')]);
   });
 
   it.each([
@@ -194,7 +195,7 @@ describe('DaemonMidTurnPlugin', () => {
     });
     plugin.onThreadEvent(S, end);
     expect(recall).toHaveBeenCalledExactlyOnceWith(S, submitted[1]!.uuid);
-    expect(plugin.takeHeld(S)).toEqual([text('b')]);
+    expect(plugin.takeHeld(S, PROMPT)).toEqual([text('b')]);
   });
 
   it('submits a message again under a new uuid', async () => {
@@ -217,6 +218,69 @@ describe('DaemonMidTurnPlugin', () => {
     const { plugin, afterTool, submit } = setup(async () => items('a'));
     submit.mockRejectedValueOnce(new Error('closed'));
     await afterTool();
-    expect(plugin.takeHeld(S)).toEqual([text('a')]);
+    expect(plugin.takeHeld(S, PROMPT)).toEqual([text('a')]);
+  });
+
+  it('asks again once a client that seemed silent answers', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<Record<string, unknown>>();
+    const { afterTool, send, submitted } = setup(() => slow.promise);
+    const batch = Promise.all([afterTool(), afterTool(), afterTool()]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await batch;
+    await afterTool();
+    expect(send).toHaveBeenCalledTimes(3);
+    slow.resolve(items());
+    await slow.promise;
+    send.mockResolvedValueOnce(items('a'));
+    await afterTool();
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(submitted.map(({ content }) => content)).toEqual([[text('a')]]);
+  });
+
+  it('leaves the messages with the daemon after an interrupted skill', async () => {
+    const { hooks, send } = setup(async () => items('a'));
+    const input = {
+      hook_event_name: 'PostToolUseFailure',
+      session_id: S,
+      transcript_path: '/t.jsonl',
+      cwd: '/work',
+      is_interrupt: true,
+    };
+    await hooks[1]!.action(input, { signal: new AbortController().signal });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  describe('a message that travels in a prompt', () => {
+    async function inPrompt() {
+      const all = setup(async () => items('a'));
+      all.submit.mockRejectedValueOnce(new Error('busy'));
+      await all.afterTool();
+      expect(all.plugin.takeHeld(S, PROMPT)).toEqual([text('a')]);
+      const report = (state: string) =>
+        all.plugin.onThreadEvent(S, {
+          kind: 'commandLifecycle',
+          commandUuid: PROMPT,
+          state,
+        });
+      return { ...all, report };
+    }
+
+    it('is held again when the prompt never starts', async () => {
+      const { plugin, recall, report } = await inPrompt();
+      report('queued');
+      // The end of the previous turn must not take the prompt back.
+      plugin.onThreadEvent(S, { kind: 'turnFailed' });
+      expect(recall).not.toHaveBeenCalled();
+      report('cancelled');
+      expect(plugin.takeHeld(S, 'prompt-2')).toEqual([text('a')]);
+    });
+
+    it('is not sent twice once the prompt started', async () => {
+      const { plugin, report } = await inPrompt();
+      report('started');
+      report('cancelled');
+      expect(plugin.takeHeld(S, 'prompt-2')).toEqual([]);
+    });
   });
 });

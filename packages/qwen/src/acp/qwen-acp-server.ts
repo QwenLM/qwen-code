@@ -210,7 +210,8 @@ export class QwenAcpServer extends AcpServer {
     if (first?.type === 'text' && first.text.trimStart().startsWith('/')) {
       return message;
     }
-    const held = this.options.midTurn?.takeHeld(params.sessionId) ?? [];
+    const held =
+      this.options.midTurn?.takeHeld(params.sessionId, message.uuid!) ?? [];
     if (held.length === 0) return message;
     const { content } = message.message;
     return {
