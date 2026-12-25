@@ -469,15 +469,25 @@ describe('remote OAuth security alerts and structured logging', () => {
 
     runtime.alertMonitor.acknowledge();
 
-    // Failing disconnect listener on revoke also triggers oauth_session_evicted.
+    // Failing disconnect listeners on revoke count one anomaly per session
+    // even when both a WS and an SSE listener throw.
     runtime.sessionStore.registerSessionConnection(second.session.id, () => {
-      throw new Error('simulated teardown error');
+      throw new Error('simulated ws teardown error');
+    });
+    runtime.sessionStore.registerSessionConnection(second.session.id, () => {
+      throw new Error('simulated sse teardown error');
     });
     runtime.sessionStore.revokeById(second.session.id);
-    expect(runtime.alertMonitor.getSnapshot().alerts).toHaveLength(1);
-    expect(runtime.alertMonitor.getSnapshot().alerts[0]!.code).toBe(
-      'oauth_session_evicted',
-    );
+    const alertsAfterRevoke = runtime.alertMonitor.getSnapshot().alerts;
+    expect(alertsAfterRevoke).toHaveLength(1);
+    expect(alertsAfterRevoke[0]!.code).toBe('oauth_session_evicted');
+    expect(alertsAfterRevoke[0]!.count).toBe(1);
+    expect(
+      records.filter(
+        (r) =>
+          r.context?.['event'] === 'oauth.session.revoke_disconnect_failed',
+      ),
+    ).toHaveLength(1);
   });
 
   it('counts a single oauth_session_evicted event when an evicted session has a failing revoke listener', async () => {

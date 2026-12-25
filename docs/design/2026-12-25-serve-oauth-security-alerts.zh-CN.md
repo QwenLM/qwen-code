@@ -34,12 +34,12 @@
 
 新增于 `packages/serve/src/remote-oauth/alert-monitor.ts`，由 `RemoteOAuthRuntime` 持有（在 bootstrap 与 runtime 状态路由之间共享同一实例；未启用 `serve.oauth` 时不创建）。
 
-| 告警 / issue 编码            | 触发来源                                                                                                                                           | 滑动窗口 | 触发阈值                                        |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------- |
-| `oauth_unauthorized_attempt` | 回调因 `not_authorized` 被拒（已通过第三方 IdP 认证但不在白名单内）                                                                                | 24 小时  | `>= 1`                                          |
-| `oauth_probe_spike`          | OAuth 回调/路由探测（`invalid_state`、缺失或冲突回调参数、未知 provider）**或**主监听器认证拒绝突发（HTTP 401、Cookie CSRF 403、WS 来源/鉴权拒连） | 15 分钟  | OAuth 探测 `>= 5` **或** 主监听认证拒绝 `>= 20` |
-| `oauth_provider_error`       | 上游身份提供商异常（`provider_error`、`session_unavailable` 或登录发起阶段上游失败）。排除用户主动取消的 `access_denied`。                         | 24 小时  | `>= 1`                                          |
-| `oauth_session_evicted`      | 被动会话异常失效：触发 `maxSessions` 上限的 LRU 淘汰，或活跃 WS/SSE 撤销断连监听器抛错。排除操作员主动登出与主动吊销。                             | 24 小时  | `>= 1`                                          |
+| 告警 / issue 编码            | 触发来源                                                                                                                                                | 滑动窗口 | 触发阈值                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ----------------------------------------------- |
+| `oauth_unauthorized_attempt` | 回调因 `not_authorized` 被拒（已通过第三方 IdP 认证但不在白名单内）                                                                                     | 24 小时  | `>= 1`                                          |
+| `oauth_probe_spike`          | OAuth 回调/路由探测（`invalid_state`、缺失或冲突回调参数、未知 provider）**或**主监听器认证拒绝突发（HTTP 401、Cookie CSRF 403、WS Host/来源/鉴权拒连） | 15 分钟  | OAuth 探测 `>= 5` **或** 主监听认证拒绝 `>= 20` |
+| `oauth_provider_error`       | 上游身份提供商异常（`provider_error`、`session_unavailable` 或登录发起阶段上游失败）。排除用户主动取消的 `access_denied`。                              | 24 小时  | `>= 1`                                          |
+| `oauth_session_evicted`      | 被动会话异常失效：触发 `maxSessions` 上限的 LRU 淘汰，或活跃 WS/SSE 撤销断连监听器抛错。排除操作员主动登出与主动吊销。                                  | 24 小时  | `>= 1`                                          |
 
 #### 内存边界与确认消警语义
 

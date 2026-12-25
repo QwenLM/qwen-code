@@ -483,10 +483,14 @@ export class RemoteOAuthSessionStore {
     if (!listeners) return;
     this.#revokeListeners.delete(sessionId);
     this.#syncSweep();
+    let firstError: unknown;
     for (const listener of [...listeners]) {
       try {
         listener();
       } catch (err) {
+        if (firstError === undefined) {
+          firstError = err;
+        }
         // A failing connection teardown must not block other connections,
         // but it must not vanish silently either: the session is already
         // gone, so surface it through the same sink as persistence failures.
@@ -495,8 +499,15 @@ export class RemoteOAuthSessionStore {
             err instanceof Error ? err.message : String(err)
           }`,
         );
-        this.#onRevokeListenerError?.(sessionId, providerId, err, eviction);
       }
+    }
+    if (firstError !== undefined) {
+      this.#onRevokeListenerError?.(
+        sessionId,
+        providerId,
+        firstError,
+        eviction,
+      );
     }
   }
 

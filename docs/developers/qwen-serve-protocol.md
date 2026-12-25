@@ -1375,8 +1375,12 @@ warning severity, otherwise `ok`. Issue codes are stable and include
 `session_capacity_high`, `connection_capacity_high`, `pending_permissions`,
 `acp_channel_down`, `acp_channel_quarantined`, `preflight_error`,
 `mcp_budget_warning`, `mcp_budget_exhausted`, `rate_limit_hits`,
-`channel_worker_exited`, `channel_worker_partial_connect`,
-`channel_restore_failed`, and `workspace_status_unavailable`. During
+`oauth_unauthorized_attempt`, `oauth_probe_spike`, `oauth_provider_error`,
+`oauth_session_evicted`, `channel_worker_exited`,
+`channel_worker_partial_connect`, `channel_restore_failed`, and
+`workspace_status_unavailable`. The four `oauth_*` warning codes are emitted
+only when remote OAuth is enabled, and direct operators to the daemon log for
+full details. During
 the short window after the listener is ready but before the full runtime is
 mounted, `/daemon/status` may report `daemon_runtime_starting`; if the async
 runtime mount fails, it reports `daemon_runtime_failed` while non-status
