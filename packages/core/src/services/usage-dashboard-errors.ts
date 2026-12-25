@@ -272,13 +272,15 @@ export function buildUsageDashboardErrors(params: {
 
     // Capacitated bipartite matching via augmenting paths so time fallback can
     // relocate an earlier greedy choice when a later row only fits one run.
-    // Each unit is visited at most once per search and entries with spare
-    // capacity assign directly, so a single run with many unresolved failures
-    // stays linear instead of rescanning every occupied slot per augmentation.
+    // Entries with one candidate consume capacity in place because they can
+    // never be relocated; entries with spare capacity assign directly, and each
+    // run is visited at most once per search. Together this keeps a single run
+    // with many unresolved failures linear instead of rescanning assignments.
     const candidateIndices = timeFallbackItems.map((item) => item.unitIndices);
     const capacities = recordUnits.map((unit) =>
       Math.max(0, unit.count - unit.matched),
     );
+    const fixedMatched = new Array<number>(recordUnits.length).fill(0);
     const assignedEntries: number[][] = recordUnits.map(() => []);
     const visitedUnits = new Int32Array(recordUnits.length);
     let searchId = 0;
@@ -287,7 +289,7 @@ export function buildUsageDashboardErrors(params: {
         if (visitedUnits[u] === searchId) continue;
         visitedUnits[u] = searchId;
         const assigned = assignedEntries[u]!;
-        if (assigned.length < capacities[u]!) {
+        if (fixedMatched[u]! + assigned.length < capacities[u]!) {
           assigned.push(entryIndex);
           return true;
         }
@@ -301,12 +303,20 @@ export function buildUsageDashboardErrors(params: {
       return false;
     };
     for (let e = 0; e < candidateIndices.length; e++) {
-      if (candidateIndices[e]!.length === 0) continue;
+      const candidates = candidateIndices[e]!;
+      if (candidates.length === 0) continue;
+      if (candidates.length === 1) {
+        const u = candidates[0]!;
+        if (fixedMatched[u]! + assignedEntries[u]!.length < capacities[u]!) {
+          fixedMatched[u] += 1;
+        }
+        continue;
+      }
       searchId += 1;
       augment(e);
     }
     for (let u = 0; u < recordUnits.length; u++) {
-      recordUnits[u]!.matched += assignedEntries[u]!.length;
+      recordUnits[u]!.matched += fixedMatched[u]! + assignedEntries[u]!.length;
     }
     for (const entry of errorRecords) {
       if (entry.localDate < rangeStartKey || entry.localDate > rangeEndKey) {

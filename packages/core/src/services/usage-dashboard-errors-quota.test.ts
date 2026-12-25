@@ -864,6 +864,73 @@ describe('usage-dashboard errors and quota windows', () => {
     expect(elapsedMs).toBeLessThan(500);
   });
 
+  it('does not rescan assignments for ledger rows beyond a run failure capacity', () => {
+    const now = new Date(2026, 11, 23, 12, 0, 0);
+    const capacity = 5000;
+    const ledgerCount = 10002;
+    const sessionId = 'sess-overflow-single-run';
+    const start = new Date(2026, 11, 22, 8, 0, 0).getTime();
+    const end = new Date(2026, 11, 22, 9, 0, 0).getTime();
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId,
+        runScoped: true,
+        startTime: start,
+        timestamp: end,
+        models: {
+          'qwen3-coder': {
+            requests: capacity,
+            errors: capacity,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            thoughtsTokens: 0,
+            totalTokens: 0,
+          },
+        },
+      }),
+    ];
+    const entries: ApiErrorLedgerRecord[] = [];
+    for (let i = 0; i < ledgerCount; i++) {
+      entries.push(
+        makeErrorRecord({
+          id: `overflow-${i}`,
+          executionId: `exec-overflow-${i}`,
+          sessionId,
+          timestamp: new Date(start + 1000 + i * 10).toISOString(),
+          localDate: '2026-12-22',
+          localMonth: '2026-12',
+          model: 'qwen3-coder',
+          failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        }),
+      );
+    }
+
+    const began = performance.now();
+    const dashboard = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords: entries },
+      undefined,
+      undefined,
+      now,
+    );
+    const elapsedMs = performance.now() - began;
+
+    expect(dashboard.errors!.totalFailed).toBe(ledgerCount);
+    expect(dashboard.errors!.byReason).toEqual([
+      {
+        reason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        count: ledgerCount,
+        share: 1,
+      },
+    ]);
+    expect(
+      dashboard.errors!.daily.find((d) => d.date === '2026-12-22')?.failed,
+    ).toBe(ledgerCount);
+    expect(dashboard.summary.requests).toBe(ledgerCount);
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
   it('prefers exact execution-ID matches before time-window fallback', () => {
     const now = new Date(2026, 11, 24, 12, 0, 0);
     const modelMetrics = {
