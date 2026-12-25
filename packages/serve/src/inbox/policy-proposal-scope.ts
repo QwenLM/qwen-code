@@ -189,6 +189,24 @@ function broadensAccess(
   );
 }
 
+// pr_ready_to_merge is otherwise always-human, but the archive_review path
+// (verified agent-created session + all-green) auto-executes archive_session /
+// complete_case on it. Removing a ready guard from the policy intersection can
+// therefore unlock that execution, which the escalation gate must catch.
+function readyArchiveBroadens(
+  before: EffectiveAccess,
+  after: EffectiveAccess,
+  settings: InboxAgentSettings,
+): boolean {
+  if (settings.session.archive !== 'on_completion') return false;
+  if (after.conflicted || after.mode <= modeRank('off')) return false;
+  return (
+    (after.actions.has('archive_session') &&
+      !before.actions.has('archive_session')) ||
+    (after.actions.has('complete_case') && !before.actions.has('complete_case'))
+  );
+}
+
 const PENDING_PR_SIGNALS = INBOX_AGENT_PR_SIGNALS.filter(
   (signal) => signal !== 'mergeReady' && signal !== 'merged',
 );
@@ -1042,11 +1060,7 @@ export function hasEffectiveAccessEscalation(
     (policy) => policy.id !== targetPolicy.id,
   );
   return targetScopes(targetPolicy).some((scope) => {
-    if (
-      ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind) ||
-      !matchesScope(targetPolicy, workspaceId, scope)
-    )
-      return false;
+    if (!matchesScope(targetPolicy, workspaceId, scope)) return false;
     const before = scopeAccess(
       currentSettings,
       [targetPolicy, ...others],
@@ -1060,6 +1074,12 @@ export function hasEffectiveAccessEscalation(
       workspaceId,
       scope,
     );
+    if (ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind)) {
+      return (
+        scope.eventKind === 'pr_ready_to_merge' &&
+        readyArchiveBroadens(before, after, currentSettings)
+      );
+    }
     return kind === 'tighten_policy'
       ? broadensAccess(
           before,
@@ -1099,19 +1119,23 @@ export function hasDisableEscalation(
     item.id === policy.id ? { ...item, enabled: false } : item,
   );
   return targetScopes(policy).some((scope) => {
-    if (
-      ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind) ||
-      !matchesScope(policy, workspaceId, scope)
-    )
-      return false;
+    if (!matchesScope(policy, workspaceId, scope)) return false;
+    const before = scopeAccess(
+      currentSettings,
+      currentSettings.policies,
+      workspaceId,
+      scope,
+    );
+    const after = scopeAccess(currentSettings, candidate, workspaceId, scope);
+    if (ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind)) {
+      return (
+        scope.eventKind === 'pr_ready_to_merge' &&
+        readyArchiveBroadens(before, after, currentSettings)
+      );
+    }
     return broadensAccess(
-      scopeAccess(
-        currentSettings,
-        currentSettings.policies,
-        workspaceId,
-        scope,
-      ),
-      scopeAccess(currentSettings, candidate, workspaceId, scope),
+      before,
+      after,
       scope,
       currentSettings,
       true,

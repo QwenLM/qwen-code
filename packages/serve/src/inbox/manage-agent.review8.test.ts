@@ -658,4 +658,67 @@ describe('createInboxManageAgent - eighth review regressions', () => {
       ),
     ).toBe(true);
   });
+
+  it('rejects disabling a ready guard that would unlock archive_review execution', async () => {
+    const h = createApplyHarness();
+    h.episodeStore.clear('ws-a');
+    h.state.settings.instructions = '';
+    h.state.settings.mode = 'automatic';
+    h.state.settings.session = {
+      ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+      archive: 'on_completion',
+      strategy: 'new_per_case',
+      allowCreate: true,
+      useWorktree: false,
+    };
+    h.state.settings.policies = [
+      makePolicy({
+        id: 'p_guard',
+        eventKinds: ['pr_ready_to_merge'],
+        instructions: '',
+        mode: 'automatic',
+        allowedActions: ['defer', 'escalate_human'],
+      }),
+      makePolicy({
+        id: 'p_auto',
+        eventKinds: ['pr_ready_to_merge'],
+        instructions: '',
+        mode: 'automatic',
+        allowedActions: [
+          'archive_session',
+          'complete_case',
+          'defer',
+          'escalate_human',
+        ],
+      }),
+    ];
+    h.state.revision++;
+    await expect(
+      h.propose(
+        {
+          kind: 'proposal',
+          operation: 'disable_policy',
+          summary: 'Disable ready guard',
+          payload: { policyId: 'p_guard' },
+        },
+        'ws-a',
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+    // With archive off there is no archive_review execution to unlock.
+    h.state.settings.session = {
+      ...h.state.settings.session,
+      archive: 'never',
+    };
+    h.state.revision++;
+    const preview = await h.propose(
+      {
+        kind: 'proposal',
+        operation: 'disable_policy',
+        summary: 'Disable ready guard with archive off',
+        payload: { policyId: 'p_guard' },
+      },
+      'ws-a',
+    );
+    expect(h.apply(preview).applied).toBe(true);
+  });
 });

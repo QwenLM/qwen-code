@@ -18,7 +18,11 @@ import {
   proposalFingerprint,
   replayForCandidate,
 } from './policy-proposal-rules.js';
-import { candidatePolicyActionsAreEffective } from './policy-proposal-scope.js';
+import {
+  candidatePolicyActionsAreEffective,
+  hasDisableEscalation,
+  hasEffectiveAccessEscalation,
+} from './policy-proposal-scope.js';
 
 const settings: InboxAgentSettings = {
   ...DEFAULT_INBOX_AGENT_SETTINGS,
@@ -312,4 +316,74 @@ it('computes distinct replay report ids for drafts that share a proposal fingerp
   const reportB = replayForCandidate(settings, b, [episode], 10);
   expect(reportA.id).not.toBe(reportB.id);
   expect(reportA.corpusDigest).toBe(reportB.corpusDigest);
+});
+
+it('blocks disabling a ready guard that unlocks archive_review execution', () => {
+  const ready = (over: Partial<InboxAgentPolicy>): InboxAgentPolicy => ({
+    id: 'p',
+    name: 'P',
+    enabled: true,
+    workspaceIds: ['ws'],
+    eventKinds: ['pr_ready_to_merge'],
+    instructions: '',
+    mode: 'automatic',
+    allowedPlaybooks: [],
+    ...over,
+  });
+  const guard = ready({
+    id: 'p_guard',
+    allowedActions: ['defer', 'escalate_human'],
+  });
+  const auto = ready({
+    id: 'p_auto',
+    allowedActions: [
+      'archive_session',
+      'complete_case',
+      'defer',
+      'escalate_human',
+    ],
+  });
+  const cur: InboxAgentSettings = {
+    ...settings,
+    mode: 'automatic',
+    modelServiceId: 'm',
+    session: { ...settings.session, archive: 'on_completion' },
+    policies: [guard, auto],
+  };
+  // Disabling the guard reveals p_auto's archive_session through the
+  // intersection, unlocking archive_review auto-execution.
+  expect(hasDisableEscalation(cur, 'ws', guard, true)).toBe(true);
+  expect(
+    hasEffectiveAccessEscalation(
+      'update_policy',
+      cur,
+      'ws',
+      guard,
+      { ...guard, enabled: false },
+      true,
+    ),
+  ).toBe(true);
+  // With archive off the ready scope has no runtime execution to unlock.
+  const archiveOff: InboxAgentSettings = {
+    ...cur,
+    session: { ...cur.session, archive: 'never' },
+  };
+  expect(hasDisableEscalation(archiveOff, 'ws', guard, true)).toBe(false);
+  // Disabling the archive policy itself removes (not unlocks) archive access.
+  expect(hasDisableEscalation(cur, 'ws', auto, true)).toBe(false);
+  // A ready-only bystander must not block disabling an unrelated PR rule.
+  const prTarget = ready({
+    id: 'p_pr',
+    eventKinds: ['pr_attention'],
+    prSignals: ['failingCi'],
+    allowedActions: ['defer'],
+  });
+  const bystanderCur: InboxAgentSettings = {
+    ...cur,
+    policies: [
+      prTarget,
+      ready({ id: 'p_ready', allowedActions: ['escalate_human'] }),
+    ],
+  };
+  expect(hasDisableEscalation(bystanderCur, 'ws', prTarget, true)).toBe(false);
 });
