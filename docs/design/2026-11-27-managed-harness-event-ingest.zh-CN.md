@@ -134,6 +134,9 @@ Java 按 SDK 拉流解码器的规则解码每个 envelope，使投影器看到�
      `RUNNING`），返回 `reason: "turn_state_unsupported"` 和当前 `turnStatus`；
      若状态本可接受、只是 owner、租约或停靠条件不满足，返回
      `reason: "end_marker_not_applicable"`。该 Turn 之后会在租约过期时恢复。
+   - 停靠条件拒绝一个 `RUNNING` Turn 的 `parked` 标记时，不再这样报告：控制面会像
+     `handed_over` 一样释放租约。见
+     [2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.zh-CN.md) §3.8。
 7. **回复。** 报告到达的游标；如果该请求写入了 Turn 的终态事件，回复还会带上 `terminal: true`。
 
 ### 回复
