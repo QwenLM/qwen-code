@@ -334,7 +334,13 @@ final class RuntimeExecutionReconciler {
             query
                     .whenComplete((status, error) -> {
                         if (error == null) {
-                            fenceUnknown(context, unknown, status).thenAccept(lookup::complete);
+                            fenceUnknown(context, unknown, status).whenComplete((answer, failure) -> {
+                                if (failure == null) {
+                                    lookup.complete(answer);
+                                } else {
+                                    lookup.completeExceptionally(unwrap(failure));
+                                }
+                            });
                         } else {
                             lookup.completeExceptionally(error);
                         }
@@ -412,7 +418,12 @@ final class RuntimeExecutionReconciler {
         }
         // An older worker refuses the request; the record then stays UNKNOWN, as without it.
         return safeStage(() -> transport.fence(context.lease(), context.session(), record.getReference()))
-                .handle((evidenceId, error) -> new Answer(status, error == null ? evidenceId : null));
+                .handle((evidenceId, error) -> {
+                    if (error != null && unwrap(error) instanceof Error fatal) {
+                        throw fatal;
+                    }
+                    return new Answer(status, error == null ? evidenceId : null);
+                });
     }
 
     private ExecutionReconciliation abandonFenced(ToolExecutionRecord unknown, String evidenceId) {

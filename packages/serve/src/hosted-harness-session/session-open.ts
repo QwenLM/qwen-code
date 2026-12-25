@@ -1887,7 +1887,8 @@ export function registerHostedSessionOpenRoutes({
         // may settle the parked Turn past the block its live run left behind.
         if (
           parked &&
-          recovery?.phase === 'await_runtime' &&
+          (recovery?.phase === 'await_runtime' ||
+            recovery?.phase === 'results_ready') &&
           body?.['cancellationTakeover'] === true &&
           resident.recoveredTurn === parked &&
           !resident.cleanupBlocked &&

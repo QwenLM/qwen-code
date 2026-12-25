@@ -26,11 +26,13 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
@@ -94,6 +96,15 @@ class ExternalWorkerRestartReconciliationTest {
 
         assertEquals(ExecutionReconciliation.Outcome.UNRESOLVED,
                 reconcile(EXTERNAL, "unknown", true).getOutcome());
+        verify(executions, never()).abandonFenced(any(), any(), any());
+    }
+
+    @Test
+    void doesNotReadAnErrorAsMissingEvidence() {
+        NoClassDefFoundError error = new NoClassDefFoundError("fence");
+        when(transport.fence(any(), any(), any())).thenThrow(error);
+
+        assertSame(error, assertThrows(CompletionException.class, () -> reconcile(EXTERNAL, "unknown", true)).getCause());
         verify(executions, never()).abandonFenced(any(), any(), any());
     }
 

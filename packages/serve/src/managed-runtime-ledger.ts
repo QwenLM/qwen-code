@@ -654,6 +654,17 @@ export class ManagedRuntimeLedger {
     return true;
   }
 
+  /** Whether the worker that wrote a ledger is proven to be gone. */
+  static predecessorExited(workFile: string): boolean {
+    const worker = readLedgerDocument(workFile)?.worker;
+    return (
+      worker !== undefined &&
+      worker.namespace !== undefined &&
+      worker.namespace === processNamespace() &&
+      workerExited(worker)
+    );
+  }
+
   /**
    * Names a call before it can start a process group. A worker killed before
    * `addGroup` leaves the name, so a successor does not read the missing record

@@ -36,17 +36,20 @@ describe('Hosted Harness cancel of a Turn its own run left blocked', () => {
         'runtime_broker_execution_unknown',
       ),
     );
-    const load = async (cancellation: boolean) => {
+    const load = async (cancellation: boolean, drive = false) => {
       const loaded = await headers(
         supertest(server).post(`/session/${SESSION_ID}/load`),
       ).send({
         managedSessionStore: store(),
         toolProfile: FILE_PROFILE,
-        passiveManagedRuntimeRecovery: true,
+        ...(drive
+          ? { driveRuntimeRecovery: true }
+          : { passiveManagedRuntimeRecovery: true }),
         ...(cancellation ? { cancellationTakeover: true } : {}),
       });
       expect(loaded.status).toBe(200);
       return loaded.body._meta['qwen.daemon.managedRuntimeRecovery'] as {
+        phase: string;
         checkpointId: string;
         activationId: string;
       };
@@ -85,6 +88,28 @@ describe('Hosted Harness cancel of a Turn its own run left blocked', () => {
     state.mockResolvedValue({ state: 'abandoned' });
     const cancelled = await turn.cancel(await turn.load(true));
     expect(cancelled.status).toBe(200);
+    await vi.waitFor(
+      async () =>
+        expect(await turn.status()).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked: false,
+        }),
+      { timeout: settleTimeoutMs() },
+    );
+  });
+
+  it('settles once every result has arrived', async () => {
+    const turn = await blockedTurn();
+    vi.spyOn(HostedWorkspaceBroker.prototype, 'execute').mockResolvedValue({
+      executionStatus: 'success',
+      responseParts: [{ text: 'written' }],
+    } as never);
+    expect((await turn.load(false, true)).phase).toBe('results_ready');
+    expect(await turn.status()).toMatchObject({ recoveryBlocked: true });
+
+    const recovery = await turn.load(true);
+    expect(recovery.phase).toBe('results_ready');
+    expect((await turn.cancel(recovery)).status).toBe(200);
     await vi.waitFor(
       async () =>
         expect(await turn.status()).toMatchObject({

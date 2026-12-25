@@ -77,7 +77,6 @@ class HostedExternalWorkerRestartIT {
     private int boots;
     private int workerBoots;
     private int sessions;
-    private boolean hooks = true;
     private Pin extension;
     private HttpServer model;
     private HttpServer provider;
@@ -144,8 +143,6 @@ class HostedExternalWorkerRestartIT {
     @Test
     @Timeout(180)
     void aCommandOnAKilledWorkerIsGivenUpOnceTheNextWorkerProvesItStopped() throws Exception {
-        // A Session with Hooks refuses to cancel a call that its Runtime lost.
-        hooks = false;
         boot();
         String session = openSession();
         String turn = submit(session, "EXT_LONG");
@@ -309,13 +306,11 @@ class HostedExternalWorkerRestartIT {
         try (var program = getClass().getResourceAsStream("/hosted-extension-process.mjs")) {
             Files.copy(program, source.resolve("process.mjs"));
         }
-        Map<String, Object> manifest = new LinkedHashMap<>(Map.of("name", "restart-fixture", "version", "1.0.0",
+        Map<String, Object> manifest = Map.of("name", "restart-fixture", "version", "1.0.0",
                 "mcpServers", Map.of("fixture", Map.of("command", node,
-                        "args", List.of("${extensionPath}/process.mjs", "mcp", evidence.toString(), "1")))));
-        if (hooks) {
-            manifest.put("hooks", Map.of("PreToolUse", List.of(Map.of("hooks", List.of(Map.of("type", "command", "command",
-                    quote(node) + " \"${CLAUDE_PLUGIN_ROOT}/process.mjs\" hook " + quote(evidence.toString()) + " 1"))))));
-        }
+                        "args", List.of("${extensionPath}/process.mjs", "mcp", evidence.toString(), "1"))),
+                "hooks", Map.of("PreToolUse", List.of(Map.of("hooks", List.of(Map.of("type", "command", "command",
+                        quote(node) + " \"${CLAUDE_PLUGIN_ROOT}/process.mjs\" hook " + quote(evidence.toString()) + " 1"))))));
         json.writeValue(source.resolve("qwen-extension.json").toFile(), manifest);
         return source;
     }

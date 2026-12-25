@@ -5,6 +5,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -164,6 +165,22 @@ describe.skipIf(process.platform === 'win32')(
       // The recorded command is stopped, and the next start knows no more.
       expect((await exited)[1]).toBe('SIGTERM');
       expect(await ManagedRuntimeLedger.settlePredecessor(ledger)).toBe(false);
+    });
+
+    it('proves nothing while a recorded command may still run', async () => {
+      const ledger = await killedWorker({
+        workFile: workFile(),
+        pgid: command().pid,
+      });
+      const stop = vi
+        .spyOn(ManagedRuntimeLedger.prototype, 'stopWitnessedGroup')
+        .mockResolvedValue('denied');
+
+      expect(await ManagedRuntimeLedger.settlePredecessor(ledger)).toBe(false);
+
+      expect(stop).toHaveBeenCalledOnce();
+      stop.mockRestore();
+      expect(existsSync(ledger)).toBe(true);
     });
 
     it('names a call from before its start until its group is recorded', async () => {
@@ -526,6 +543,58 @@ describe.skipIf(process.platform === 'win32')(
 
       expect(await fence(await start(), 'call')).toEqual(UNKNOWN);
     });
+
+    it.each([
+      ['stops', 'is gone', false],
+      ['leaves alone', 'may still run', true],
+    ])(
+      '%s the extension process of an unproven worker that %s',
+      async (_, __, running) => {
+        // No worker of this process may load the record before the restart.
+        const directory = path.join(
+          root,
+          'cache',
+          'owners',
+          createHash('sha256')
+            .update('tenant\0workspace\0runtime\x001')
+            .digest('hex'),
+        );
+        await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+        await fs.writeFile(path.join(directory, '.journal-id'), 'journal');
+        const child = command();
+        const exited = once(child, 'exit');
+        const ownerId = 'extension-0a';
+        await fs.writeFile(
+          path.join(directory, `${ownerId}.json`),
+          JSON.stringify({
+            version: 1,
+            bootIdentity: processNamespace()!.split(' ')[0],
+            mode: 'developer-process-group',
+            ownerId,
+            sessionId,
+            configRevision: 1,
+            startedAt: Date.now(),
+            uptimeMs: os.uptime() * 1000,
+            pgid: child.pid,
+          }),
+        );
+        await fs.writeFile(
+          path.join(directory, '.owners.json'),
+          JSON.stringify([ownerId]),
+        );
+        await killedWorker({
+          workFile: path.join(directory, 'ledger-0a.json'),
+          startingCallId: 'call',
+          ...(running ? { worker: { pid: command().pid } } : {}),
+        });
+
+        expect(await fence(await start(), 'call')).toEqual(UNKNOWN);
+        expect(await ownersDirectory()).toBe(directory);
+
+        if (running) expect(child.exitCode ?? child.signalCode).toBeNull();
+        else expect((await exited)[1]).toBe('SIGTERM');
+      },
+    );
 
     it('keeps answering unknown while an extension process is unproven', async () => {
       await (await start()).close();

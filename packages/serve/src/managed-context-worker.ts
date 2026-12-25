@@ -1209,7 +1209,13 @@ async function settlePredecessors(
     const settled = await Promise.all(
       ledgers.map((ledger) => ManagedRuntimeLedger.settlePredecessor(ledger)),
     );
-    if (settled.every(Boolean) && (await owners.stopRecovered()))
+    // Extension processes have their own records, so an unproven ledger does not
+    // keep them running, unless its worker may still use them.
+    const exited = ledgers.every(
+      (ledger, index) =>
+        settled[index] || ManagedRuntimeLedger.predecessorExited(ledger),
+    );
+    if (exited && (await owners.stopRecovered()) && settled.every(Boolean))
       return `external-worker-restart:${randomUUID()}`;
   } catch (error) {
     debugLogger.warn(
