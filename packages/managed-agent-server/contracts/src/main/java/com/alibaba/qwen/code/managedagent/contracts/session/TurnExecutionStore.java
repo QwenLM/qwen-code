@@ -154,8 +154,8 @@ public interface TurnExecutionStore {
             long lastEventId, Duration leaseDuration);
 
     /**
-     * Where the dispatcher would open an event stream for a Session whose work poller is reached only through its
-     * poll, hands the running or cancelling Turn's live lease to {@code harnessOwner} at the recorded event epoch.
+     * Hands a running or cancelling Turn's live dispatch lease to the pull holder {@code harnessOwner} at the
+     * recorded event epoch so it can push the Turn's events.
      */
     public boolean recordStreamHandOff(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch, String harnessOwner,

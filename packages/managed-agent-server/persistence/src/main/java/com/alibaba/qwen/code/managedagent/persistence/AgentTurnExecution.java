@@ -286,7 +286,7 @@ final class AgentTurnExecution {
      * generation may bind and re-submit. A null epoch only proves the admission REPLY never landed:
      * a settled old-generation admission replays idempotently on the journal's commandId when the
      * Turn re-submits, while one still unsettled answers the resubmit with the coded
-     * duplicate-admission 409 — the caller adopts the attach's epoch and streams instead of
+     * duplicate-admission 409 — the caller adopts the attach's epoch and hands off event push instead of
      * withdrawing again (R10-4). Refuses under the same lease guards as the mark.
      */
     boolean withdrawSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {

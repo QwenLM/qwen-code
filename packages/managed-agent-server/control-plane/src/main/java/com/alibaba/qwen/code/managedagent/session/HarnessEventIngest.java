@@ -217,8 +217,8 @@ public class HarnessEventIngest {
         return turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
     }
 
-    // The SDK stream decoder's envelope rules, so the projector sees the
-    // values the stream path would give it.
+    // Hosted Harness event envelope rules matching the SDK decoder so the
+    // projector receives canonical values.
     private static List<SourceEvent> decode(IngestEventsRequest request) {
         if (request.throughSequence() < request.afterSequence()) {
             throw invalid("throughSequence must not precede afterSequence.");
