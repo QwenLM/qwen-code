@@ -8,8 +8,8 @@ Status: Implemented
 
 An empirical CI audit across 119 recent PRs identified redundant TypeScript and bundle builds executing concurrently across sibling GitHub Actions workflows, multiplying runner-minutes and CPU/memory contention on the shared ECS pool:
 
-1. **`.github/workflows/sdk-java.yml`**: On every full-tier run (maintainer approval via `managed-agent-gate.yml`, nightly schedule, manual dispatch, and `release-sdk-java.yml`), **9 concurrent job executions** independently ran `corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only` without `QWEN_SKIP_PREPARE=1`, triggering 9 separate full monorepo `prepare` builds (`npm run build && npm run bundle`):
-   - `mysql-integration` × 3 (`unit`, `integration`, `persistence`)
+1. **`.github/workflows/sdk-java.yml`**: On every full-tier run (maintainer approval via `managed-agent-gate.yml`, nightly schedule, manual dispatch, and `release-sdk-java.yml`), **10 concurrent job executions** independently ran `corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only` without `QWEN_SKIP_PREPARE=1`, triggering 10 separate full monorepo `prepare` builds (`npm run build && npm run bundle`):
+   - `mysql-integration` × 4 (`unit-1`, `unit-2`, `integration`, `persistence`)
    - `hosted-harness-mysql` × 4 (`workspace`, `runtime-relay`, `workflow-extensions`, `public-workspace`)
    - `hosted-failover-e2e` × 1
    - `event-transport-multi-node` × 1
@@ -20,15 +20,15 @@ An empirical CI audit across 119 recent PRs identified redundant TypeScript and 
 
 ### Goals
 
-- Build workspace `dist/` outputs and `dist/cli.js` **once** per full-tier `sdk-java.yml` run instead of 9 times, while leaving the `fast` tier completely untouched.
+- Build workspace `dist/` outputs and `dist/cli.js` **once** per full-tier `sdk-java.yml` run instead of 10 times, while leaving the `fast` tier completely untouched.
 - Reuse `ci.yml`'s existing read-only content-addressed build caches (`qwen-dist-v1-*` and `qwen-build-v4-*`) in both `sdk-java.yml`'s `build-cli-bundle` job and `web-shell-managed-host.yml` on non-push events, failing closed to clean local builds on any hash mismatch, missing sentinel, or unreadable cache.
 - Exclude non-runtime test, snapshot, and Markdown paths under `packages/serve/**` and `packages/settings/**` from `harness-ci.yml` without relaxing coverage on `packages/qwen/**` or `packages/harness/**`.
-- Preserve all workflow permissions, ECS runner-routing rules, pre-checkout hygiene, workflow size baselines, CI budgets, and existing meta-test contracts.
+- Preserve all workflow permissions, ECS runner-routing rules, pre-checkout hygiene, CI budgets, and existing meta-test contracts, updating only the one `.size-baseline` entry the size ratchet requires this PR to bump (see Risks).
 
 ### Non-Goals
 
 - Modifying `.github/workflows/ci.yml`, `.github/workflows/managed-agent-gate.yml`, PR classification scripts, or `packages/web-shell/*` (owned by sibling CI optimization PRs).
-- Changing `.github/workflows/.size-baseline` or `.github/workflows/.ci-budget`.
+- Changing `.github/workflows/.ci-budget`, or any `.github/workflows/.size-baseline` entry other than the single `sdk-java.yml` line the ratchet requires in the same PR.
 - Writing to `ci.yml`'s build caches from `sdk-java.yml` or `web-shell-managed-host.yml` (both workflows perform read-only `actions/cache/restore` calls only).
 
 ## Design
@@ -68,12 +68,12 @@ An empirical CI audit across 119 recent PRs identified redundant TypeScript and 
 
 ## Risks and Mitigations
 
-| Risk                                                                              | Mitigation                                                                                                                                                                                                |
-| --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Older release tag in `release-sdk-java.yml` predates `scripts/ci-build-cache.mjs` | `build-cli-bundle` checks for script existence and falls back to `npm run build && npm run bundle` plus a `git ls-files` archive list.                                                                    |
-| Stale or corrupt cache in `web-shell-managed-host.yml` skips a needed rebuild     | `restore-workspace-dists.mjs` validates exact transitive `hashWorkspaces()` SHA-256 digests, checks archive path safety, verifies non-empty sentinel outputs, and fails closed to `false` on any anomaly. |
-| `hosted-failover-e2e` blocked by a failing `hosted-harness-mysql`                 | `hosted-failover-e2e` depends only on `build-cli-bundle`, never on `hosted-harness-mysql` (pinned by `scripts/tests/hosted-process-ci.test.js`).                                                          |
-| Workflow size ratchet or PR CI budget regressions                                 | All three workflows stay well within `.github/workflows/.size-baseline` (+4096 B allowance) and `.github/workflows/.ci-budget` without editing either file.                                               |
+| Risk                                                                              | Mitigation                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Older release tag in `release-sdk-java.yml` predates `scripts/ci-build-cache.mjs` | `build-cli-bundle` checks for script existence and falls back to `npm run build && npm run bundle` plus a `git ls-files` archive list.                                                                                                                                     |
+| Stale or corrupt cache in `web-shell-managed-host.yml` skips a needed rebuild     | `restore-workspace-dists.mjs` validates exact transitive `hashWorkspaces()` SHA-256 digests, checks archive path safety, verifies non-empty sentinel outputs, and fails closed to `false` on any anomaly.                                                                  |
+| `hosted-failover-e2e` blocked by a failing `hosted-harness-mysql`                 | `hosted-failover-e2e` depends only on `build-cli-bundle`, never on `hosted-harness-mysql` (pinned by `scripts/tests/hosted-process-ci.test.js`).                                                                                                                           |
+| Workflow size ratchet or PR CI budget regressions                                 | `sdk-java.yml` grows +6,833 B (177,512 → 184,345), past the ratchet's +4,096 B allowance, so this PR bumps that one `.size-baseline` entry; `harness-ci.yml` (+969 B) and `web-shell-managed-host.yml` (+3,534 B) stay within the allowance and `.ci-budget` is untouched. |
 
 ## Validation Plan and Acceptance Criteria
 

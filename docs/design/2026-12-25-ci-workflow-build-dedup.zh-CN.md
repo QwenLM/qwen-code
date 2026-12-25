@@ -8,8 +8,8 @@
 
 针对最近 119 个 PR 的实证 CI 审计表明，多个并行的 GitHub Actions 工作流在重复执行全量 TypeScript 与 CLI 打包构建，成倍放大了共享 ECS 池上的 Runner 耗时和 CPU/内存争用：
 
-1. **`.github/workflows/sdk-java.yml`**：在每次 `full` 档运行中（经由 `managed-agent-gate.yml` 的维护者审批、每日定时任务、手动触发以及 `release-sdk-java.yml`），共有 **9 个并发作业执行**各自独立运行未设置 `QWEN_SKIP_PREPARE=1` 的 `corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only`，从而触发 9 次全仓库 `prepare` 构建（`npm run build && npm run bundle`）：
-   - `mysql-integration` × 3（`unit`、`integration`、`persistence`）
+1. **`.github/workflows/sdk-java.yml`**：在每次 `full` 档运行中（经由 `managed-agent-gate.yml` 的维护者审批、每日定时任务、手动触发以及 `release-sdk-java.yml`），共有 **10 个并发作业执行**各自独立运行未设置 `QWEN_SKIP_PREPARE=1` 的 `corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only`，从而触发 10 次全仓库 `prepare` 构建（`npm run build && npm run bundle`）：
+   - `mysql-integration` × 4（`unit-1`、`unit-2`、`integration`、`persistence`）
    - `hosted-harness-mysql` × 4（`workspace`、`runtime-relay`、`workflow-extensions`、`public-workspace`）
    - `hosted-failover-e2e` × 1
    - `event-transport-multi-node` × 1
@@ -20,15 +20,15 @@
 
 ### 目标
 
-- 在 `sdk-java.yml` 的每次 `full` 档运行中，只构建**一次**工作区 `dist/` 产物与 `dist/cli.js`（从 9 次降为 1 次），同时保持 `fast` 档完全不受影响。
+- 在 `sdk-java.yml` 的每次 `full` 档运行中，只构建**一次**工作区 `dist/` 产物与 `dist/cli.js`（从 10 次降为 1 次），同时保持 `fast` 档完全不受影响。
 - 在 `sdk-java.yml` 的 `build-cli-bundle` 作业以及 `web-shell-managed-host.yml` 的非 `push` 事件中，以只读方式复用 `ci.yml` 已有的内容寻址构建缓存（`qwen-dist-v1-*` 与 `qwen-build-v4-*`），在哈希不匹配、哨兵产物缺失或缓存损坏时严格 fail-closed 回退到本地完整构建。
 - 在 `harness-ci.yml` 中仅排除 `packages/serve/**` 与 `packages/settings/**` 下的非运行时测试、快照与 Markdown 路径，绝不削弱 `packages/qwen/**` 与 `packages/harness/**` 的校验覆盖。
-- 完整保留所有工作流权限、ECS Runner 路由规则、检出前清理、工作流大小基线、CI 预算与既有元测试契约。
+- 完整保留所有工作流权限、ECS Runner 路由规则、检出前清理、CI 预算与既有元测试契约，仅同步上调大小棘轮要求本 PR 更新的那一条 `.size-baseline` 记录（见风险章节）。
 
 ### 非目标
 
 - 不修改 `.github/workflows/ci.yml`、`.github/workflows/managed-agent-gate.yml`、PR 分类脚本或 `packages/web-shell/*`（由同批其他 CI 优化 PR 负责）。
-- 不改动 `.github/workflows/.size-baseline` 或 `.github/workflows/.ci-budget`。
+- 不改动 `.github/workflows/.ci-budget`；除棘轮要求在同一 PR 内同步上调的那一行 `sdk-java.yml` 记录外，不改动 `.github/workflows/.size-baseline` 的任何其他条目。
 - 不从 `sdk-java.yml` 或 `web-shell-managed-host.yml` 回写 `ci.yml` 的构建缓存（两者均只调用只读的 `actions/cache/restore`）。
 
 ## 设计方案
@@ -68,12 +68,12 @@
 
 ## 风险与缓解
 
-| 风险                                                                        | 缓解措施                                                                                                                                |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `release-sdk-java.yml` 检出的历史发布 tag 尚无 `scripts/ci-build-cache.mjs` | `build-cli-bundle` 先探测脚本存在性，不存在时回退为 `npm run build && npm run bundle` 及基于 `git ls-files` 的打包列表。                |
-| `web-shell-managed-host.yml` 命中过期或损坏缓存导致跳过必要构建             | `restore-workspace-dists.mjs` 逐包比对传递依赖 SHA-256 哈希、拒绝危险归档路径、检查非空哨兵文件，遇异常一律 fail-closed 输出 `false`。  |
-| `hosted-harness-mysql` 失败阻塞 `hosted-failover-e2e`                       | `hosted-failover-e2e` 仅依赖 `build-cli-bundle`，不依赖 `hosted-harness-mysql`（已由 `scripts/tests/hosted-process-ci.test.js` 锁定）。 |
-| 触发工作流大小棘轮或 PR CI 预算门禁                                         | 三个工作流均保持在 `.github/workflows/.size-baseline`（+4096 B 裕量）和 `.github/workflows/.ci-budget` 限额内，无需修改任何基线文件。   |
+| 风险                                                                        | 缓解措施                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release-sdk-java.yml` 检出的历史发布 tag 尚无 `scripts/ci-build-cache.mjs` | `build-cli-bundle` 先探测脚本存在性，不存在时回退为 `npm run build && npm run bundle` 及基于 `git ls-files` 的打包列表。                                                                                                                  |
+| `web-shell-managed-host.yml` 命中过期或损坏缓存导致跳过必要构建             | `restore-workspace-dists.mjs` 逐包比对传递依赖 SHA-256 哈希、拒绝危险归档路径、检查非空哨兵文件，遇异常一律 fail-closed 输出 `false`。                                                                                                    |
+| `hosted-harness-mysql` 失败阻塞 `hosted-failover-e2e`                       | `hosted-failover-e2e` 仅依赖 `build-cli-bundle`，不依赖 `hosted-harness-mysql`（已由 `scripts/tests/hosted-process-ci.test.js` 锁定）。                                                                                                   |
+| 触发工作流大小棘轮或 PR CI 预算门禁                                         | `sdk-java.yml` 增长 +6,833 B（177,512 → 184,345），超出棘轮 +4,096 B 裕量，因此本 PR 同步上调它在 `.size-baseline` 中的那一行；`harness-ci.yml`（+969 B）与 `web-shell-managed-host.yml`（+3,534 B）仍在裕量之内，`.ci-budget` 未作修改。 |
 
 ## 验证计划与验收标准
 
