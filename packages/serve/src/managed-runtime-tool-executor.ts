@@ -456,6 +456,7 @@ export class ManagedToolExecutor {
       inputJson: string;
       refusal?: ManagedToolResultPayload;
       pending?: Promise<ManagedToolResultPayload>;
+      retryable?: boolean;
     }
   >();
   private readonly pendingLoads = new Map<
@@ -1359,6 +1360,7 @@ export class ManagedToolExecutor {
     input: Record<string, unknown>;
     refusal?: ManagedToolResultPayload;
     pending?: Promise<ManagedToolResultPayload>;
+    retryable?: boolean;
   }): Promise<ManagedToolResultPayload> {
     if (record.pending) return record.pending;
     const pending = (async () => {
@@ -1367,6 +1369,7 @@ export class ManagedToolExecutor {
           record.reference.sessionId,
           record.input,
         );
+        record.retryable = false;
         if (result.state !== 'settled') {
           throw new ManagedMcpToolUnknownError(
             'Managed MCP execution outcome is unknown.',
@@ -1382,6 +1385,9 @@ export class ManagedToolExecutor {
           };
           record.refusal = refusal;
           return refusal;
+        }
+        if (!(error instanceof ManagedMcpToolUnknownError)) {
+          record.retryable = true;
         }
         throw error;
       }
@@ -1457,7 +1463,12 @@ export class ManagedToolExecutor {
         if (existing.pending) return existing.pending;
         const status = this.mcp.toolStatus(reference.sessionId, existing.input);
         if (status.state === 'settled') return mcpPayload(status);
-        return this.runMcpToolCall(existing);
+        if (status.state === 'running' || existing.retryable) {
+          return this.runMcpToolCall(existing);
+        }
+        throw new ManagedMcpToolUnknownError(
+          'Managed MCP execution outcome is unknown.',
+        );
       }
       this.assertAdmissionOpen();
       const tools =
