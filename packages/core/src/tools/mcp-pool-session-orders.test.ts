@@ -910,6 +910,29 @@ describe('the status every session shares', () => {
     },
   );
 
+  it('follows the client of a session whose pool connection closes after it moved on', async () => {
+    const { open } = world({ drainDelayMs: 5 });
+    const a = open('a');
+    await add(a, 'one');
+    await add(a, 'sdk');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
+
+    expect(openTargets()).toEqual(['sdk']);
+    expect(shared()).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it('follows the pool connection of a session that moved on from a client of its own', async () => {
+    const { open } = world();
+    const a = open('a');
+    await add(a, 'sdk');
+    await add(a, 'one');
+    await settle();
+
+    expect(openTargets()).toEqual(['one']);
+    expect(shared()).toBe(MCPServerStatus.CONNECTED);
+  });
+
   it('is gone when the last session gave the server up', async () => {
     const { open } = world();
     const a = open('a');

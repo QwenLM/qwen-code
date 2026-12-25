@@ -123,6 +123,7 @@ function mkPool(acquire: unknown = vi.fn(), budget?: unknown) {
   return {
     acquire,
     releaseSession: vi.fn(),
+    publishStatus: vi.fn().mockReturnValue(false),
     getBudget: vi.fn().mockReturnValue(budget),
   } as unknown as McpTransportPool;
 }

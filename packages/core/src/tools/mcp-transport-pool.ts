@@ -502,7 +502,7 @@ export class McpTransportPool {
   }
 
   /**
-   * Aggregate the local statuses of all entries that share `name`,
+   * Aggregate the local statuses of the entries in use that share `name`,
    * collapsing to a single MCPServerStatus per the "any-CONNECTED
    * wins" rule. Called by individual `PoolEntry` instances
    * via the callback wired in their constructor.
@@ -510,7 +510,7 @@ export class McpTransportPool {
   aggregateStatusByName(serverName: string): MCPServerStatus {
     let sawConnecting = false;
     for (const entry of this.entries.values()) {
-      if (entry.serverName !== serverName) continue;
+      if (entry.serverName !== serverName || !entry.speaksForName) continue;
       const s = entry.getLocalStatus();
       if (s === MCPServerStatus.CONNECTED) return MCPServerStatus.CONNECTED;
       if (s === MCPServerStatus.CONNECTING) sawConnecting = true;
@@ -531,7 +531,13 @@ export class McpTransportPool {
   publishStatus(serverName: string): boolean {
     let held = false;
     for (const entry of this.entries.values()) {
-      if (entry.serverName === serverName && !entry.isTerminated()) held = true;
+      if (
+        entry.serverName === serverName &&
+        entry.speaksForName &&
+        !entry.isTerminated()
+      ) {
+        held = true;
+      }
     }
     if (!held) return false;
     const status = this.aggregateStatusByName(serverName);

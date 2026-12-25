@@ -3697,6 +3697,12 @@ export class McpClientManager {
     };
     this.bundledPooledIdleStatusGuard = listener;
     addMCPStatusChangeListener(listener);
+    // The pool wrote the status when this session let go of the connection,
+    // before the guard was there to see it.
+    listener(
+      BUNDLED_GENERATED_UI_SERVER,
+      getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER),
+    );
   }
 
   private resetBundledGeneratedUiState(purge: boolean): void {

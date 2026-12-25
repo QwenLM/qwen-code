@@ -755,7 +755,11 @@ export class McpClient {
       // disconnect in that window found no transport to close, so the
       // transport must not be started now: nobody would close it later.
       if (this.isDisconnecting || attempt !== this.connectAttempts) {
-        await created.close().catch(() => {});
+        try {
+          await created.close();
+        } catch {
+          /* best effort */
+        }
         throw new Error('Connection closed');
       }
       attemptTransport = created;
@@ -1283,12 +1287,12 @@ export class McpClient {
   }
 
   /**
-   * Stop publishing into the process-global status map, for good. Called by
-   * an owner that has given this client up: what the map says about the
-   * server name is for the connections still in use to decide.
+   * Stop, or resume, publishing into the process-global status map. Used by
+   * an owner whose client is not in use: what the map says about the server
+   * name is for the connections in use to decide.
    */
-  muteStatus(): void {
-    this.statusMuted = true;
+  muteStatus(muted: boolean): void {
+    this.statusMuted = muted;
   }
 
   private updateStatus(status: MCPServerStatus): void {
