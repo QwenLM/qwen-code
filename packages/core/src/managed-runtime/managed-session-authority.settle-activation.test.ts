@@ -12,11 +12,12 @@ import {
   type ManagedSessionDurableRef,
   type ManagedSessionKey,
 } from './managed-session-records.js';
-import type {
-  ManagedSessionActivationLease,
-  ManagedSessionJournalHandle,
-  ManagedSessionJournalScan,
-  ManagedSessionResourceStore,
+import {
+  scanManagedSessionJournal,
+  type ManagedSessionActivationLease,
+  type ManagedSessionJournalHandle,
+  type ManagedSessionJournalScan,
+  type ManagedSessionResourceStore,
 } from './managed-session-storage.js';
 
 const SESSION_KEY: ManagedSessionKey = {
@@ -75,6 +76,47 @@ function emptyScan(): ManagedSessionJournalScan {
     uncommitted: 0,
     foreignRecords: 0,
     engineRecords: 0,
+  };
+}
+
+function createJournalWithLostAppendAck() {
+  const records: unknown[] = [];
+  let outage = false;
+  const journal: ManagedSessionJournalHandle = {
+    sessionKey: SESSION_KEY,
+    writerSealed: false,
+    async read() {
+      return scanManagedSessionJournal(
+        Buffer.from(
+          records.map((record) => JSON.stringify(record) + '\n').join(''),
+        ),
+        SESSION_KEY,
+      );
+    },
+    async appendTransaction(batch) {
+      records.push(...batch);
+      if (outage) {
+        throw new ManagedSessionAppendUnsettledError(
+          new Error('lost append ack'),
+        );
+      }
+    },
+    async settleAppend() {
+      if (outage) {
+        throw new ManagedSessionAppendUnsettledError(
+          new Error('store unavailable'),
+        );
+      }
+      return 'landed';
+    },
+    async seal() {},
+    async abort() {},
+  };
+  return {
+    journal,
+    setOutage(value: boolean) {
+      outage = value;
+    },
   };
 }
 
@@ -264,6 +306,82 @@ describe('LocalManagedSessionAuthority pre-queue settlement for activation trans
       expect(compactRenewalCalls).toBe(2);
       expect(authority.currentActivation?.phase).toBe('released');
       expect(authority.currentActivation?.expiresAt).toBe(settledExpiresAt);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('publishes the landed legacy renewal head in the release boundary', async () => {
+    vi.useFakeTimers({ now: 1_790_000_000_000 });
+    try {
+      const resources = createMemoryResourceStore();
+      const { journal, setOutage } = createJournalWithLostAppendAck();
+      const authority = await openAuthorityWithFirstActivation(
+        journal,
+        resources,
+      );
+
+      setOutage(true);
+      const renewal = authority.renewActivation({ leaseDurationMs: 120_000 });
+      await runUntilSettledWithFakeTimers(renewal);
+      await expect(renewal).rejects.toBeInstanceOf(
+        ManagedSessionAppendUnsettledError,
+      );
+      setOutage(false);
+      const head = await journal.read();
+      expect(head.committed).toBe(authority.committedSequence + 1);
+      expect(head.lastRecordUuid).not.toBeNull();
+
+      await authority.releaseActivation();
+
+      const boundary = resources.published.findLast(
+        ({ ref }) => ref.kind === 'managed-activation-boundary',
+      );
+      expect(boundary).toBeDefined();
+      expect(JSON.parse(boundary!.bytes.toString('utf8'))).toMatchObject({
+        committedSequence: head.committed,
+        lastRecordUuid: head.lastRecordUuid,
+      });
+      expect((await journal.read()).activation?.phase).toBe('released');
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases the activation installed by a landed append whose ack was lost', async () => {
+    vi.useFakeTimers({ now: 1_790_000_000_000 });
+    try {
+      const resources = createMemoryResourceStore();
+      const { journal, setOutage } = createJournalWithLostAppendAck();
+      const authority = await openAuthorityWithFirstActivation(
+        journal,
+        resources,
+      );
+      await authority.releaseActivation();
+
+      setOutage(true);
+      const install = authority.installActivation({
+        activationId: 'act-b',
+        workerId: 'worker-b',
+        leaseDurationMs: 60_000,
+      });
+      await runUntilSettledWithFakeTimers(install);
+      await expect(install).rejects.toBeInstanceOf(
+        ManagedSessionAppendUnsettledError,
+      );
+      setOutage(false);
+      expect(authority.currentActivation?.activationId).toBe('act-a');
+      expect((await journal.read()).activation?.activationId).toBe('act-b');
+
+      await authority.releaseActivation();
+
+      expect((await journal.read()).activation).toMatchObject({
+        activationId: 'act-b',
+        epoch: 2,
+        phase: 'released',
+      });
     } finally {
       vi.clearAllTimers();
       vi.useRealTimers();
