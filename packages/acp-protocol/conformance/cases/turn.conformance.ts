@@ -392,7 +392,12 @@ conformance.childToDaemonRequest(
     );
     await daemon.prompt(sessionId, `Run it ${marker}`, promptId);
 
-    const request = await daemon.nextRequest(START_TURN_METHOD, of(sessionId));
+    const start = await daemon.nextMessage(
+      'request',
+      START_TURN_METHOD,
+      of(sessionId),
+    );
+    const request = start.params;
 
     // The bridge refuses the turn when one of these is missing.
     expect(request).toMatchObject({
@@ -403,13 +408,20 @@ conformance.childToDaemonRequest(
       startedAt: expect.any(Number),
     });
     expect([promptId, undefined]).toContain(request['afterPromptId']);
-    expect(
-      await daemon.nextNotification(CHILD_NOTIFICATIONS.endTurn, of(sessionId)),
-    ).toMatchObject({
+    const end = await daemon.nextMessage(
+      'notification',
+      CHILD_NOTIFICATIONS.endTurn,
+      of(sessionId),
+    );
+    expect(end.params).toMatchObject({
       source: 'background_notification',
       turnId: request['turnId'],
       reason: 'end_turn',
     });
+    expect(
+      start.sequence,
+      'turn start must arrive before turn end',
+    ).toBeLessThan(end.sequence);
   },
 );
 
@@ -460,25 +472,32 @@ for (const [method, other] of [
     const sessionId = await daemon.newSession();
     await startGoal(daemon, sessionId, 'Say ok');
 
-    const first = await daemon.nextNotification(method, of(sessionId));
-    const { turnId } = first;
-    const second = await daemon.nextNotification(
+    const target = await daemon.nextMessage(
+      'notification',
+      method,
+      of(sessionId),
+    );
+    const { turnId } = target.params;
+    const paired = await daemon.nextMessage(
+      'notification',
       other,
       (params) => of(sessionId)(params) && params['turnId'] === turnId,
-      // The start comes first, so it is there when the end is.
-      other === START_TURN_METHOD ? 0 : daemon.waitMs,
     );
     await daemon.cancel(sessionId);
 
     expect(turnId).toMatch(/^.{1,256}$/);
     const [start, end] =
-      method === START_TURN_METHOD ? [first, second] : [second, first];
-    expect(start['source']).toBe('goal');
-    expect(end).toMatchObject({
+      method === START_TURN_METHOD ? [target, paired] : [paired, target];
+    expect(start.params['source']).toBe('goal');
+    expect(end.params).toMatchObject({
       source: 'goal',
       reason: 'end_turn',
       promptId: expect.stringMatching(/./),
     });
+    expect(
+      start.sequence,
+      'turn start must arrive before turn end',
+    ).toBeLessThan(end.sequence);
   });
 }
 

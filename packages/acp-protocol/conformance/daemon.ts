@@ -77,6 +77,7 @@ interface Received {
   kind: MessageKind;
   method: string;
   params: Params;
+  sequence: number;
 }
 
 export type Daemon = Awaited<ReturnType<typeof startDaemon>>;
@@ -148,10 +149,14 @@ export async function startDaemon(
 
   const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
   let received: Received[] = [];
+  let nextSequence = 0;
   let updates: SessionNotification[] = [];
   let answers = new Map(DEFAULT_ANSWERS);
   /** Maps each method-not-found error to the request that produced it. */
   const notImplemented = new Map<unknown, MethodName>();
+  const record = (kind: MessageKind, method: string, params: Params): void => {
+    received.push({ kind, method, params, sequence: nextSequence++ });
+  };
 
   const connection = new ClientSideConnection(
     () => ({
@@ -165,13 +170,13 @@ export async function startDaemon(
         };
       },
       extMethod: async (method, params) => {
-        received.push({ kind: 'request', method, params });
+        record('request', method, params);
         const answer = answers.get(method);
         if (!answer) throw RequestError.methodNotFound(method);
         return answer(params);
       },
       extNotification: async (method, params) =>
-        void received.push({ kind: 'notification', method, params }),
+        record('notification', method, params),
     }),
     ndJsonStream(
       Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
@@ -192,36 +197,44 @@ export async function startDaemon(
     }
   };
 
-  const next =
+  async function nextMessage(
+    kind: MessageKind,
+    method: MethodName,
+    matches: (params: Params) => boolean = () => true,
+    withinMs: number = waitMs,
+  ): Promise<Received> {
+    const deadline = Date.now() + withinMs;
+    for (;;) {
+      // A descendant can keep the ACP pipes open after the child exits.
+      if (
+        connection.signal.aborted ||
+        childProcess.exitCode !== null ||
+        childProcess.signalCode !== null
+      ) {
+        throw childExited(connection.signal.reason);
+      }
+      const index = received.findIndex(
+        (message) =>
+          message.kind === kind &&
+          message.method === method &&
+          matches(message.params),
+      );
+      if (index >= 0) return received.splice(index, 1)[0]!;
+      if (Date.now() >= deadline) {
+        throw new NotReceivedError(kind, method, received, withinMs);
+      }
+      await setTimeout(20);
+    }
+  }
+
+  const nextParams =
     (kind: MessageKind) =>
     async (
       method: MethodName,
-      matches: (params: Params) => boolean = () => true,
-      withinMs: number = waitMs,
-    ): Promise<Params> => {
-      const deadline = Date.now() + withinMs;
-      for (;;) {
-        // A descendant can keep the ACP pipes open after the child exits.
-        if (
-          connection.signal.aborted ||
-          childProcess.exitCode !== null ||
-          childProcess.signalCode !== null
-        ) {
-          throw childExited(connection.signal.reason);
-        }
-        const index = received.findIndex(
-          (message) =>
-            message.kind === kind &&
-            message.method === method &&
-            matches(message.params),
-        );
-        if (index >= 0) return received.splice(index, 1)[0]!.params;
-        if (Date.now() >= deadline) {
-          throw new NotReceivedError(kind, method, received, withinMs);
-        }
-        await setTimeout(20);
-      }
-    };
+      matches?: (params: Params) => boolean,
+      withinMs?: number,
+    ): Promise<Params> =>
+      (await nextMessage(kind, method, matches, withinMs)).params;
 
   return {
     /** The child's answer to the handshake. */
@@ -303,9 +316,11 @@ export async function startDaemon(
       answers.set(method, answer);
     },
 
+    /** The matching message and its position in the child's stream. */
+    nextMessage,
     /** The params of the next such request from the child that matches. */
-    nextRequest: next('request'),
+    nextRequest: nextParams('request'),
     /** The params of the next such notification from the child that matches. */
-    nextNotification: next('notification'),
+    nextNotification: nextParams('notification'),
   };
 }

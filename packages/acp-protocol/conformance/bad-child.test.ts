@@ -11,10 +11,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
+import {
+  CHILD_NOTIFICATIONS,
+  START_TURN_METHOD,
+} from '../src/child/methods.js';
 
 interface Case {
   title: string;
   status: string;
+  failureMessages?: string[];
 }
 
 // The start of a scenario's title in `conformance.ts`.
@@ -23,8 +28,11 @@ const SCENARIO = 'scenario: ';
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-/** Runs every case against the bad child, as `npm run test:acp-conformance` does. */
-async function runCases(env: Record<string, string>): Promise<{
+/** Runs conformance cases against a fixture child. */
+async function runCases(
+  env: Record<string, string>,
+  testNamePattern?: string,
+): Promise<{
   scenarios: Case[];
   methods: Case[];
 }> {
@@ -48,6 +56,7 @@ async function runCases(env: Record<string, string>): Promise<{
         path.join(here, 'vitest.config.ts'),
         '--reporter=json',
         `--outputFile=${report}`,
+        ...(testNamePattern ? ['--testNamePattern', testNamePattern] : []),
       ],
       {
         env: {
@@ -79,6 +88,42 @@ const titles = (cases: Case[], status: string) =>
   cases.filter((c) => c.status === status).map(({ title }) => title);
 
 const TIMEOUT_MS = 120_000;
+
+const turnOrderCases = [
+  `child -> daemon request ${START_TURN_METHOD}`,
+  `child -> daemon notification ${START_TURN_METHOD}`,
+  `child -> daemon notification ${CHILD_NOTIFICATIONS.endTurn}`,
+];
+
+it.each([
+  ['ordered', 'passed'],
+  ['reversed', 'failed'],
+] as const)(
+  'checks turn order for %s Goal and background messages',
+  async (order, status) => {
+    const { methods } = await runCases(
+      {
+        QWEN_ACP_CONFORMANCE_CHILD: path.join(
+          here,
+          'children/turn-order-child.ts',
+        ),
+        TURN_ORDER_FIXTURE: order,
+      },
+      `^(?:${turnOrderCases.join('|')})$`,
+    );
+
+    for (const title of turnOrderCases) {
+      const result = methods.find((testCase) => testCase.title === title);
+      expect(result?.status, title).toBe(status);
+      if (order === 'reversed') {
+        expect(result?.failureMessages?.join('\n')).toContain(
+          'turn start must arrive before turn end',
+        );
+      }
+    }
+  },
+  TIMEOUT_MS,
+);
 
 // A case that passes here would pass on any child. The scenarios have to pass:
 // they show that the others fail for the method and not for the fixture.
