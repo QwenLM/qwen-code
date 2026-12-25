@@ -217,8 +217,12 @@ test('a selected file tag alone requires editing before send @smoke', async ({
   await expect(tag).toContainText('notes.md');
 });
 
-for (const command of ['!pwd', '！pwd', '　！pwd']) {
-  test(`a stopped ${JSON.stringify(command)} final requires review without Send @smoke`, async ({
+for (const { command, label } of [
+  { command: '!pwd', label: 'ascii-plain' },
+  { command: '！pwd', label: 'fullwidth-plain' },
+  { command: '　！pwd', label: 'fullwidth-ideographic-space' },
+]) {
+  test(`a stopped ${label} command final requires review without Send @smoke`, async ({
     page,
     baseURL,
   }) => {
@@ -404,8 +408,13 @@ test('an empty ordinary draft can discard then send a batch transcript in place 
   await expectSent(spoken);
 });
 
-for (const command of ['!pwd', ' !pwd', '！pwd', '　！pwd']) {
-  test(`a ${JSON.stringify(command)} final requires review after direct Send @smoke`, async ({
+for (const { command, label } of [
+  { command: '!pwd', label: 'ascii-plain' },
+  { command: ' !pwd', label: 'ascii-space' },
+  { command: '！pwd', label: 'fullwidth-plain' },
+  { command: '　！pwd', label: 'fullwidth-ideographic-space' },
+]) {
+  test(`a ${label} command final requires review after direct Send @smoke`, async ({
     page,
     baseURL,
   }) => {
@@ -433,8 +442,13 @@ test('a hidden draft arriving during direct Send is retained for review @smoke',
   await expectEditing(combined);
 });
 
-for (const command of ['!pwd', '！pwd', ' ！pwd', '　！pwd']) {
-  test(`a ${JSON.stringify(command)} preview hides direct Send during recording @smoke`, async ({
+for (const { command, label } of [
+  { command: '!pwd', label: 'ascii-plain' },
+  { command: '！pwd', label: 'fullwidth-plain' },
+  { command: ' ！pwd', label: 'fullwidth-ascii-space' },
+  { command: '　！pwd', label: 'fullwidth-ideographic-space' },
+]) {
+  test(`a ${label} command preview hides direct Send during recording @smoke`, async ({
     page,
     baseURL,
   }) => {
