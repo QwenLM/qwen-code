@@ -229,7 +229,10 @@ for (const command of ['!pwd', '！pwd', '　！pwd']) {
     await start(true);
     await voice('pill').tap();
     await finalize(command);
-    await expect(voice('review-text')).toHaveText(command.trimStart());
+    await expect(voice('review-text')).toHaveJSProperty(
+      'textContent',
+      command.trimStart(),
+    );
     await expect(voice('review-send')).toHaveCount(0);
     await expect(voice('edit')).toBeVisible();
     await expect(voice('discard')).toBeVisible();
