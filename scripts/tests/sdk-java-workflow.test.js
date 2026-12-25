@@ -333,10 +333,12 @@ describe('SDK Java self-hosted workflow guards', () => {
   it('builds native producer prerequisites before either Server test lane', () => {
     const jobs = parse(workflow).jobs;
     for (const name of ['mysql-integration', 'hosted-harness-mysql']) {
+      expect(jobs[name].needs, name).toContain('build-cli-bundle');
       const steps = jobs[name].steps;
       const install = steps.findIndex((s) =>
         s.run?.includes('corepack pnpm install --frozen-lockfile'),
       );
+      const unpack = steps.findIndex((s) => s.name === 'Unpack the built tree');
       const verify = steps.findIndex(
         (s) =>
           (s.run?.includes('-f packages/managed-agent-server/pom.xml') ||
@@ -344,7 +346,8 @@ describe('SDK Java self-hosted workflow guards', () => {
           s.run?.includes('clean verify'),
       );
       expect(install, name).toBeGreaterThan(-1);
-      expect(verify, name).toBeGreaterThan(install);
+      expect(unpack, name).toBeGreaterThan(install);
+      expect(verify, name).toBeGreaterThan(unpack);
       expect(steps[install].run, name).not.toContain('--ignore-scripts');
     }
   });
@@ -429,6 +432,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     // free bytes run out, which no absolute floor can express (#16003).
     const heavyFloors = {
       test: 8388608,
+      'build-cli-bundle': 8388608,
       'mysql-integration': 8388608,
       'hosted-harness-mysql': 8388608,
       'hosted-failover-e2e': 8388608,
@@ -7238,6 +7242,7 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
   const poolJobs = [
     ['sdk-java.yml', 'test'],
     ['sdk-java.yml', 'flyway-migrations'],
+    ['sdk-java.yml', 'build-cli-bundle'],
     ['sdk-java.yml', 'mysql-integration'],
     ['sdk-java.yml', 'hosted-harness-mysql'],
     ['sdk-java.yml', 'hosted-failover-e2e'],
@@ -7469,7 +7474,7 @@ describe('SDK Java install-transient retry', () => {
 
   it('finds every install step', () => {
     expect(installs.map(([jobName]) => jobName).sort()).toEqual([
-      'event-transport-multi-node',
+      'build-cli-bundle',
       'hosted-failover-e2e',
       'hosted-harness-mysql',
       'mysql-integration',
