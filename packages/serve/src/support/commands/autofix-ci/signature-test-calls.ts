@@ -199,11 +199,16 @@ export function prepareSourceLines(
   const lines = source.split('\n');
   const state = testRootAliasShadowState(aliases);
   const masked = maskForBraceScan(source);
-  const moduleBlock = { startLine: 1, endLine: lines.length, isFunction: true };
+  const moduleBlock = {
+    startLine: 1,
+    endLine: lines.length,
+    isFunction: true,
+    closed: true,
+  };
   const stack = [moduleBlock];
   const varDeclarations: Array<{
     name: string;
-    block: { startLine: number; endLine: number; isFunction: boolean };
+    block: { startLine: number; endLine: number; closed: boolean };
   }> = [];
   let line = 1;
   for (let i = 0; i < masked.length; i++) {
@@ -217,13 +222,15 @@ export function prepareSourceLines(
         startLine: line,
         endLine: lines.length,
         isFunction: looksLikeFunctionBrace(masked, i),
+        closed: false,
       });
       continue;
     }
     if (ch === '}') {
       if (stack.length > 1) {
         const closed = stack.pop()!;
-        if (closed.isFunction) closed.endLine = line;
+        closed.endLine = line;
+        closed.closed = true;
       }
       continue;
     }
@@ -249,6 +256,7 @@ export function prepareSourceLines(
     }
   }
   for (const declaration of varDeclarations) {
+    if (!declaration.block.closed) continue;
     state.hoistedVarShadows.push({
       names: [declaration.name],
       startLine: declaration.block.startLine,
