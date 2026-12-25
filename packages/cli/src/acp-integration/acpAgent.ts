@@ -19070,9 +19070,7 @@ class QwenAgent implements Agent {
           await config.getLlmClient().refreshStartupContextReminder();
           session.installMods();
           config.finalizeSessionRestore?.();
-          if (sessionData) {
-            await session.maybeReactivateSwarmOnResume();
-          }
+          await session.maybeReactivateSwarmOnResume();
           startNonInteractiveOpenAILogHousekeeping(config, settings);
         },
         () => {
@@ -19223,9 +19221,7 @@ class QwenAgent implements Agent {
 
       if (options.deferWorkspaceActivation !== true) {
         config.finalizeSessionRestore?.();
-        if (sessionData) {
-          await session.maybeReactivateSwarmOnResume();
-        }
+        await session.maybeReactivateSwarmOnResume();
       }
 
       // After replay and resume-state restoration so a durable cron fire can't
