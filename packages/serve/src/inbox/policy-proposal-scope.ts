@@ -277,6 +277,7 @@ function scopeActionStaticallyApplicable(
   action: string,
   access: EffectiveAccess,
   scope: PolicyScope,
+  settings?: InboxAgentSettings,
 ): boolean {
   switch (action) {
     case 'defer':
@@ -294,7 +295,11 @@ function scopeActionStaticallyApplicable(
         scope.eventKind === 'sub_session_completed'
       );
     case 'create_session':
-      return actionablePrSignal(scope);
+      return (
+        actionablePrSignal(scope) &&
+        (!settings ||
+          (settings.session.strategy ?? 'prefer_existing') !== 'existing_only')
+      );
     case 'dispatch_playbook':
       return (
         actionablePrSignal(scope) &&
@@ -355,6 +360,15 @@ function episodeActionApplicable(
         (episode.eventKind === 'pr_merged_cleanup' ||
           episode.outcome === 'completed')
       );
+    case 'resume_session':
+      return (
+        episode.proposedAction === 'resume_session' &&
+        (episode.sessionOwnership === 'developer' ||
+          episode.sessionOwnership === 'agent_private') &&
+        (episode.selectedTargetKind === 'existing_developer' ||
+          episode.selectedTargetKind === 'agent_private') &&
+        (episode.eventKind !== 'pr_attention' || actionablePr)
+      );
     case 'create_session':
       return (
         actionablePr &&
@@ -367,6 +381,7 @@ function episodeActionApplicable(
       );
     case 'dispatch_playbook':
       return (
+        episode.proposedAction !== 'resume_session' &&
         (episode.eventKind !== 'pr_attention' ||
           (actionablePr && episode.sessionOwnership === 'agent_private')) &&
         [...access.playbooks].some((playbook) =>
@@ -446,6 +461,7 @@ export function candidatePolicyActionsAreEffective(
         : scope.signals.some((signal) => candidate.prSignals!.includes(signal)),
   );
   let anyApplicable = false;
+  const staticSettings = episodes !== undefined ? settings : undefined;
   const scopesOk = relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
     if (kind === 'tighten_policy') {
@@ -459,6 +475,12 @@ export function candidatePolicyActionsAreEffective(
         accessHasUsableAction(item, scope, settings);
       return !usable(before) || usable(access);
     }
+    const before = scopeAccess(settings, settings.policies, workspaceId, scope);
+    if (
+      accessHasUsableAction(before, scope, settings) &&
+      !accessHasUsableAction(access, scope, settings)
+    )
+      return false;
     const requiredModeRank = access.uncovered
       ? Math.min(modeRank(candidate.mode), modeRank('assist'))
       : modeRank(candidate.mode);
@@ -479,7 +501,12 @@ export function candidatePolicyActionsAreEffective(
       candidate.allowedActions.some(
         (action) =>
           access.actions.has(action) &&
-          scopeActionStaticallyApplicable(action, access, scope),
+          scopeActionStaticallyApplicable(
+            action,
+            access,
+            scope,
+            staticSettings,
+          ),
       )
     )
       anyApplicable = true;
@@ -512,9 +539,12 @@ export function candidatePolicyActionsAreEffective(
   }
   if (!candidate.enabled) return true;
   let anyEpisodeUsable = false;
+  const requiredUsableActions = new Set<InboxAgentAction>();
+  const requiredUsablePlaybooks = new Set<InboxAgentPlaybook>();
   for (const episode of episodes) {
     if (episode.workspaceId !== workspaceId) continue;
-    if (!matchesScope(candidate, workspaceId, episodeScope(episode))) continue;
+    const scope = episodeScope(episode);
+    if (!matchesScope(candidate, workspaceId, scope)) continue;
     const before = episodeHasUsableAction(
       settings.policies,
       settings,
@@ -529,7 +559,46 @@ export function candidatePolicyActionsAreEffective(
     );
     if (before && !after) return false;
     if (after) anyEpisodeUsable = true;
+    const accessAfter = scopeAccess(
+      settings,
+      candidatePolicies,
+      workspaceId,
+      scope,
+    );
+    if (!accessAfter.conflicted && accessAfter.mode > modeRank('off')) {
+      for (const action of requiredActions) {
+        if (
+          accessAfter.actions.has(action) &&
+          episodeActionApplicable(action, accessAfter, episode, settings)
+        )
+          requiredUsableActions.add(action);
+      }
+      if (
+        requiredPlaybooks.length > 0 &&
+        accessAfter.actions.has('dispatch_playbook') &&
+        episode.proposedAction !== 'resume_session' &&
+        (episode.eventKind !== 'pr_attention' ||
+          (actionablePrSignal(scope) &&
+            episode.sessionOwnership === 'agent_private'))
+      ) {
+        for (const playbook of requiredPlaybooks) {
+          if (
+            accessAfter.playbooks.has(playbook) &&
+            playbookAppliesToScope(playbook, scope)
+          )
+            requiredUsablePlaybooks.add(playbook);
+        }
+      }
+    }
   }
+  if (!requiredActions.every((action) => requiredUsableActions.has(action)))
+    return false;
+  if (
+    !requiredPlaybooks.every((playbook) =>
+      requiredUsablePlaybooks.has(playbook),
+    )
+  )
+    return false;
   return anyEpisodeUsable;
 }
 
