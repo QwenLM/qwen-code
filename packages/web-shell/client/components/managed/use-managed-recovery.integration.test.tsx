@@ -60,7 +60,13 @@ describe('useManagedRecovery with useManagedSession', () => {
     };
   }
 
-  function Probe({ provider }: { provider: ManagedAgentProvider }) {
+  function Probe({
+    provider,
+    interactive = true,
+  }: {
+    provider: ManagedAgentProvider;
+    interactive?: boolean;
+  }) {
     const clock = useMemo<ManagedRequestClock>(() => {
       let seq = 0;
       return { next: () => ++seq, latest: () => seq };
@@ -70,7 +76,7 @@ describe('useManagedRecovery with useManagedSession', () => {
       provider,
       'client',
       session.summary,
-      true,
+      interactive,
       session.refreshSummary,
       session.summaryRequestSeq,
       clock,
@@ -80,7 +86,7 @@ describe('useManagedRecovery with useManagedSession', () => {
       'client',
       's1',
       session.summary,
-      true,
+      interactive,
       session.refreshSummary,
     );
     latest = { session, recovery, cancel };
@@ -463,5 +469,126 @@ describe('useManagedRecovery with useManagedSession', () => {
     });
     expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
     expect(getSession).toHaveBeenCalledTimes(4);
+  });
+
+  function blockedSummary(
+    confirmReattach: boolean,
+  ): ManagedAgentSessionSummary {
+    return {
+      ...summary(confirmReattach),
+      capabilities: { canSend: false, canCancel: false },
+      recovery: {
+        state: 'operator_required',
+        reasonCode: 'recovery_blocked',
+        turnId: 't1',
+        nextTurnAllowed: false,
+        actions: {
+          recheck: true,
+          cancel: false,
+          continueInNewSession: true,
+          confirmReattach,
+        },
+      },
+    };
+  }
+
+  it('does not restore a withdrawn confirmation from a summary read older than the applied snapshot', async () => {
+    let interactive = false;
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(blockedSummary(true))
+      .mockResolvedValue({
+        ...blockedSummary(true),
+        updatedAt: 1,
+        lastSequence: 1,
+      });
+    const provider = {
+      ...sessionProvider(getSession),
+      recovery: {
+        query: vi.fn().mockResolvedValue(summary(false).recovery),
+        recheck: vi.fn(),
+      },
+    } as unknown as ManagedAgentProvider;
+    root = createRoot(document.createElement('div'));
+    const render = () =>
+      act(async () => {
+        root!.render(<Probe provider={provider} interactive={interactive} />);
+      });
+    await render();
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+
+    interactive = true;
+    await act(async () => {
+      root!.render(<Probe provider={provider} interactive={interactive} />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+
+    await act(async () => {
+      await latest!.session.refreshSummary();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+  });
+
+  it('does not let a pre-query summary with a newer stamp restore a withdrawn confirmation', async () => {
+    let interactive = false;
+    let resolveSummary!: (value: ManagedAgentSessionSummary) => void;
+    const getSession = vi
+      .fn()
+      .mockResolvedValueOnce(blockedSummary(true))
+      .mockImplementationOnce(
+        () =>
+          new Promise<ManagedAgentSessionSummary>((resolve) => {
+            resolveSummary = resolve;
+          }),
+      )
+      .mockRejectedValueOnce(new Error('503'));
+    const provider = {
+      ...sessionProvider(getSession),
+      recovery: {
+        query: vi
+          .fn()
+          .mockResolvedValueOnce(summary(false).recovery)
+          .mockReturnValue(
+            new Promise<ManagedSessionRecovery>(() => undefined),
+          ),
+        recheck: vi.fn(),
+      },
+    } as unknown as ManagedAgentProvider;
+    root = createRoot(document.createElement('div'));
+    const render = () =>
+      act(async () => {
+        root!.render(<Probe provider={provider} interactive={interactive} />);
+      });
+    await render();
+    expect(latest!.recovery.value?.actions.confirmReattach).toBe(true);
+
+    const pending = latest!.session.refreshSummary();
+    interactive = true;
+    await act(async () => {
+      root!.render(<Probe provider={provider} interactive={interactive} />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
+
+    await act(async () => {
+      resolveSummary({
+        ...blockedSummary(true),
+        updatedAt: 3,
+        lastSequence: 2,
+      });
+      await pending;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(provider.recovery!.query).toHaveBeenCalledTimes(1);
+    expect(latest!.recovery.value?.actions.confirmReattach).toBeFalsy();
   });
 });

@@ -259,6 +259,7 @@ export function useManagedSession(
   const lifetime = useRef<AbortController | undefined>(undefined);
   const summaryRef = useRef<ManagedAgentSessionSummary | undefined>(undefined);
   const appliedSummaryRequestSeqRef = useRef(0);
+  const acceptedSummaryOrderRef = useRef(0);
   const summaryConflictSignatureRef = useRef<string | undefined>(undefined);
   const refreshSummaryRef = useRef<
     (() => Promise<ManagedAgentSessionSummary | undefined>) | undefined
@@ -394,6 +395,7 @@ export function useManagedSession(
       const retained = retainSummary(read);
       let summary = retained;
       let extraSeq = 0;
+      let keptPreviousOrder = false;
       if (previous?.sessionId === retained.sessionId) {
         const previousClosed = isSummaryClosed(previous);
         const incomingClosed = isSummaryClosed(read.summary);
@@ -403,6 +405,7 @@ export function useManagedSession(
             ...liveSummaryFields(previous),
           };
           summaryRef.current = summary;
+          keptPreviousOrder = true;
         } else if (!previousClosed && incomingClosed) {
           summary = {
             ...retained,
@@ -416,6 +419,7 @@ export function useManagedSession(
             ...liveSummaryFields(freshness > 0 ? read.summary : previous),
           };
           summaryRef.current = summary;
+          keptPreviousOrder = freshness <= 0;
         } else {
           const freshness = compareSummaryFreshness(read.summary, previous);
           if (freshness > 0) {
@@ -430,6 +434,7 @@ export function useManagedSession(
               ...liveSummaryFields(previous),
             };
             summaryRef.current = summary;
+            keptPreviousOrder = true;
           } else if (
             summaryTurnIdentity(previous) !== summaryTurnIdentity(read.summary)
           ) {
@@ -474,15 +479,19 @@ export function useManagedSession(
                 failure: previous.failure,
               };
               summaryRef.current = summary;
+              keptPreviousOrder = true;
             }
           }
         }
       }
-      const requestSeq = Math.max(
+      const requestSeq = keptPreviousOrder
+        ? acceptedSummaryOrderRef.current
+        : Math.max(appliedSummaryRequestSeqRef.current, extraSeq);
+      appliedSummaryRequestSeqRef.current = Math.max(
         appliedSummaryRequestSeqRef.current,
-        extraSeq,
+        requestSeq,
       );
-      appliedSummaryRequestSeqRef.current = requestSeq;
+      if (!keptPreviousOrder) acceptedSummaryOrderRef.current = requestSeq;
       return { summary, requestSeq };
     },
     [clock, retainSummary],
@@ -541,6 +550,7 @@ export function useManagedSession(
     lifetime.current = abort;
     summaryRef.current = undefined;
     appliedSummaryRequestSeqRef.current = 0;
+    acceptedSummaryOrderRef.current = 0;
     summaryConflictSignatureRef.current = undefined;
     cursorRef.current = undefined;
     itemPagesRef.current = false;

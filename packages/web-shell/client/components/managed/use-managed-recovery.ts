@@ -121,6 +121,9 @@ export function useManagedRecovery(
   }
   const latestAcceptedOrderRef = useRef(0);
   const latestAcceptedScopeRef = useRef<RecoveryScope>('uninitialized');
+  const latestAcceptedSourceRef = useRef<'summary' | 'query' | undefined>(
+    undefined,
+  );
   const lastAppliedSummaryStampRef = useRef<SummaryStamp | undefined>(
     undefined,
   );
@@ -159,6 +162,7 @@ export function useManagedRecovery(
     setActionBlock(undefined);
     latestAcceptedOrderRef.current = 0;
     latestAcceptedScopeRef.current = 'uninitialized';
+    latestAcceptedSourceRef.current = undefined;
     lastAppliedSummaryStampRef.current = undefined;
     latestIssuedQuerySeqRef.current = 0;
     setPending(false);
@@ -227,6 +231,7 @@ export function useManagedRecovery(
       },
     };
     latestAcceptedScopeRef.current = 'closed';
+    latestAcceptedSourceRef.current = 'query';
     latestAcceptedOrderRef.current = Math.max(
       latestAcceptedOrderRef.current,
       clock.latest(),
@@ -299,6 +304,7 @@ export function useManagedRecovery(
     );
     const stampNewer =
       summaryRequestSeq !== undefined &&
+      latestAcceptedSourceRef.current !== 'query' &&
       summaryStampIsNewer(summary, lastAppliedSummaryStampRef.current);
     if (summaryRequestSeq !== undefined) {
       if (
@@ -313,6 +319,7 @@ export function useManagedRecovery(
           ? Math.max(latestAcceptedOrderRef.current, summaryRequestSeq)
           : summaryRequestSeq;
       latestAcceptedScopeRef.current = summaryScope;
+      latestAcceptedSourceRef.current = 'summary';
       if (block && (!scopeBypass || summaryRequestSeq > block.requestSeq))
         clearActionBlock();
     } else {
@@ -320,6 +327,7 @@ export function useManagedRecovery(
         clearActionBlock();
       }
       latestAcceptedScopeRef.current = summaryScope;
+      latestAcceptedSourceRef.current = 'summary';
     }
     lastAppliedSummaryStampRef.current = {
       updatedAt: summary.updatedAt,
@@ -391,6 +399,7 @@ export function useManagedRecovery(
           ? Math.max(latestAcceptedOrderRef.current, querySeq)
           : querySeq;
       latestAcceptedScopeRef.current = queryScope;
+      latestAcceptedSourceRef.current = 'query';
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
@@ -552,6 +561,7 @@ export function useManagedRecovery(
           ? Math.max(latestAcceptedOrderRef.current, querySeq)
           : querySeq;
       latestAcceptedScopeRef.current = queryScope;
+      latestAcceptedSourceRef.current = 'query';
       if (decision.held) {
         setPending(true);
         publishHeld(decision.value);
