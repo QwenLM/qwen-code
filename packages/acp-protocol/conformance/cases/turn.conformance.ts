@@ -40,7 +40,10 @@ const isoTime = (value: unknown) => {
   expect(new Date(time).toISOString()).toBe(time);
 };
 
-/** Queues this message for the running prompt and answers drains as the bridge does. */
+/**
+ * Queues this message for the running prompt and answers drains as the bridge
+ * does. The result takes the message back if the child never drained it.
+ */
 const queueMidTurn = (
   daemon: Daemon,
   sessionId: string,
@@ -72,6 +75,11 @@ const queueMidTurn = (
       ],
     };
   });
+  return () => {
+    const undrained = pending;
+    pending = false;
+    return undrained;
+  };
 };
 
 /** Has the child work towards a Goal, in turns that no prompt starts. */
@@ -144,16 +152,22 @@ conformance.daemonToChildRequest(
       WAIT,
     );
 
-    queueMidTurn(daemon, sessionId, promptId, `PING ${sentNow}`);
+    const text = `PING ${sentNow}`;
+    const takeUndrained = queueMidTurn(daemon, sessionId, promptId, text);
     expect(
       await daemon.request(MID_TURN_SEND_NOW_METHOD, { sessionId }),
     ).toEqual({});
 
-    // The child takes the message although the model has not finished.
+    // The model never finishes, so the child has to act: it takes the message
+    // into this turn, or it ends the turn and the bridge prompts with it.
+    const answered = turn.then((response) =>
+      takeUndrained() ? daemon.prompt(sessionId, text) : response,
+    );
+    answered.catch(() => {});
     await vi.waitFor(() => expect(model.requests(sentNow)).toHaveLength(1), {
       timeout: daemon.waitMs,
     });
-    expect((await turn).stopReason).toBe('end_turn');
+    expect((await answered).stopReason).toBe('end_turn');
     expect(daemon.answerText(sessionId)).toMatch(/PONG$/);
     await expect(
       daemon.request(MID_TURN_SEND_NOW_METHOD, {}),
