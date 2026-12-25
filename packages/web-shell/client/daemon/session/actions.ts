@@ -133,6 +133,7 @@ import {
   type TimerRef,
 } from '../timing.js';
 import { createGoalStageSessionActions } from './actions-goal-stages.js';
+import { createTeamSessionActions } from './actions-team.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -328,6 +329,9 @@ export interface CreateDaemonSessionActionsArgs {
   restoreDetachedWorktreeSession: (
     sessionId: string,
     workspaceCwd: string,
+  ) => Promise<DaemonSessionClient>;
+  loadDetachedSession: (
+    ...args: Parameters<DaemonSessionActions['prepareSessionLoad']>
   ) => Promise<DaemonSessionClient>;
   getDefaultSessionContext: () => DaemonProductSessionContext | undefined;
   getClient?: () => DaemonClient | undefined;
@@ -562,6 +566,7 @@ export function createDaemonSessionActions({
   createDetachedSession,
   createDetachedStandaloneSession,
   restoreDetachedWorktreeSession,
+  loadDetachedSession,
   getDefaultSessionContext,
   getClient,
   getConnection,
@@ -1067,7 +1072,7 @@ export function createDaemonSessionActions({
     return loadPromise;
   }
 
-  async function detachAfterFirstPrompt(
+  async function detachIfUnclaimed(
     session: DaemonSessionClient,
     detach: () => Promise<void>,
   ) {
@@ -1621,7 +1626,7 @@ export function createDaemonSessionActions({
           ) {
             return false;
           }
-          detachAfterSubmission = () => detachAfterFirstPrompt(session, detach);
+          detachAfterSubmission = () => detachIfUnclaimed(session, detach);
           return true;
         };
       }
@@ -2505,7 +2510,7 @@ export function createDaemonSessionActions({
         });
         return { promptId: accepted.promptId };
       } finally {
-        await detachAfterFirstPrompt(session, () =>
+        await detachIfUnclaimed(session, () =>
           session.detach().catch((error: unknown) => {
             console.warn(
               '[DaemonSessionActions] detach after detached prompt failed:',
@@ -3201,6 +3206,17 @@ export function createDaemonSessionActions({
 
     async loadSession(sessionId, options) {
       return startSessionSwitch(sessionId, 'load', options);
+    },
+
+    async prepareSessionLoad(sessionId, context) {
+      const session = await loadDetachedSession(sessionId, context);
+      return {
+        session,
+        discard: () =>
+          detachIfUnclaimed(session, () =>
+            session.detach({ keepalive: isPageHidden() }),
+          ).catch(() => {}),
+      };
     },
 
     async restoreWorktreeSession(sessionId, options) {
@@ -4640,6 +4656,7 @@ export function createDaemonSessionActions({
     },
 
     ...createGoalStageSessionActions(sessionRef),
+    ...createTeamSessionActions(sessionRef),
 
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>
@@ -4708,11 +4725,11 @@ export function createDaemonSessionActions({
       }
     },
 
-    async listSources() {
+    async listSources(options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       return withActionTimeout(
-        dedup.fetchSessionSourcesDeduped(session),
+        dedup.fetchSessionSourcesDeduped(session, options?.includeSessions),
         'Load sources timed out',
       );
     },

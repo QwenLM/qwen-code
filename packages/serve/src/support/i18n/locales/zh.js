@@ -7,6 +7,11 @@
 // Chinese translations for Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '媒体上传失败，未发送视频生成请求。',
+  'Video submission timed out.': '视频提交超时。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 响应无效，请检查基础 URL 和视频协议。',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '视频服务额度已用完或余额不足，请检查剩余额度和账单。',
   'Reopen this session to resume tracking.': '请重新打开此会话以继续跟踪任务。',
@@ -178,6 +183,8 @@ export default {
 
   'User level': '用户级',
   'Project level': '项目级',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '剪贴板文本超过 {{limit}} MiB 的限制。请尝试粘贴更少的文本。',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '剪贴板图片粘贴不可用，因为原生剪贴板模块加载失败。请重新安装 Qwen Code，或改用 npm 安装方式。',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

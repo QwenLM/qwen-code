@@ -531,6 +531,7 @@ let mockToolRegistry: {
 };
 let mockWorkflowRunRegistry: {
   hasRunningEntries: ReturnType<typeof vi.fn>;
+  hasRunningBackgroundEntries: ReturnType<typeof vi.fn>;
   setCompletionCallback: ReturnType<typeof vi.fn>;
   setStatusChangeCallback: ReturnType<typeof vi.fn>;
   setSnapshotPersistedCallback: ReturnType<typeof vi.fn>;
@@ -1044,6 +1045,7 @@ export function setupSessionTests() {
       ),
       getGenerationConfig: vi.fn(),
       getLastPromptTokenCount: vi.fn(),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       getLastRequestMaxOutputTokens: vi.fn(),
       getUserContentPushCount: vi.fn(),
       maybeIncludeSchemaDepthContext: vi.fn(),
@@ -1152,6 +1154,7 @@ export function setupSessionTests() {
     };
     mockWorkflowRunRegistry = {
       hasRunningEntries: vi.fn().mockReturnValue(false),
+      hasRunningBackgroundEntries: vi.fn().mockReturnValue(false),
       setCompletionCallback: vi.fn(),
       setStatusChangeCallback: vi.fn(),
       setSnapshotPersistedCallback: vi.fn(),
@@ -1479,7 +1482,6 @@ export function setupSessionTests() {
       }),
       extMethod: vi.fn().mockImplementation(async () => ({
         messages: [],
-        hasQueuedPrompt: false,
       })),
       extNotification: vi.fn().mockResolvedValue(undefined),
     } as unknown as SessionTestClient;

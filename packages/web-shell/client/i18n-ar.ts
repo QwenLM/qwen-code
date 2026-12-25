@@ -38,6 +38,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_AR } from './components/context-compres
 import { BACKGROUND_STATUS_MESSAGES_AR } from './components/background-status-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_AR } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs-s1-messages.js';
@@ -53,6 +54,7 @@ import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-me
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
@@ -95,6 +97,7 @@ export const AR: Messages = {
   ...FONT_SCALE_MESSAGES_AR,
   ...CHAT_NOISE_MODE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
+  ...WORKING_FOLD_MESSAGES_AR,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
@@ -112,6 +115,7 @@ export const AR: Messages = {
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
   ...GOAL_STAGES_MESSAGES_AR,
+  ...TEAM_PANEL_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,

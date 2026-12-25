@@ -125,6 +125,20 @@ export class HostedWorkspaceBrokerRejection extends Error {
   }
 }
 
+/**
+ * Whether the Broker refused a request over a held tenant guard or another
+ * recovery of the Runtime binding. It checks both before it forwards the
+ * request to the Worker, so a request refused this way started nothing.
+ */
+export function isBrokerContention(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.status === 503 &&
+    (cause.code === 'tenant_guard_contended' ||
+      cause.code === 'runtime_reconcile_in_progress')
+  );
+}
+
 export class HostedWorkspaceBrokerTransportError extends Error {
   constructor(cause: TypeError | DOMException) {
     super(`Runtime Broker execution poll failed: ${cause.message}`, { cause });
@@ -151,6 +165,21 @@ export function isHostedFileHistoryRefusal(
         cause.code === 'runtime_control_operation_invalid'))
   );
 }
+
+/** An External worker that restarted in place knows nothing of the Session and
+ * refuses a file history request before it touches a file: without the context,
+ * or, once that is installed again, without the binding. */
+export function isRestartedWorkerRefusal(cause: unknown): boolean {
+  return (
+    cause instanceof HostedWorkspaceBrokerRejection &&
+    cause.status === 409 &&
+    (cause.code === 'managed_context_unavailable' ||
+      cause.code === 'managed_runtime_identity_conflict')
+  );
+}
+
+/** No connection to the External worker opened, so it received nothing. */
+export const RUNTIME_UNREACHABLE = 'managed_runtime_unreachable';
 
 /** The execution states the Broker can report: the four live states it
  * answers for a record it tracks, `unknown` for a still-reconcilable
@@ -1135,12 +1164,23 @@ export class HostedWorkspaceBroker {
     return result as unknown as ManagedMcpOperationView;
   }
 
+  /**
+   * Repeats a refused control for up to `budgetMs`. An aborted `retrySignal`
+   * stops the repeats, never a request in flight.
+   */
   async hookControl(
     operation: ManagedHookControl,
+    budgetMs?: number,
+    retrySignal?: AbortSignal,
   ): Promise<ManagedHookOperationView> {
     const envelope = await this.request(
       `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
       { operation },
+      false,
+      undefined,
+      retrySignal,
+      undefined,
+      budgetMs,
     );
     const result = object(envelope['result']);
     if (
@@ -1349,6 +1389,34 @@ export class HostedWorkspaceBroker {
     };
   }
 
+  /** The Runtime Session that runs an execution of this Harness Session, or
+   * undefined when the Broker cannot name it (an older one has no such route). */
+  async executionOwner(id: string): Promise<string | undefined> {
+    let response: Record<string, unknown>;
+    try {
+      response = await this.request(
+        `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/executions/${encodeURIComponent(id)}`,
+        undefined,
+        true,
+      );
+    } catch (cause) {
+      if (
+        cause instanceof HostedWorkspaceBrokerRejection &&
+        cause.status === 404
+      )
+        return undefined;
+      throw cause;
+    }
+    const owner = response['runtimeSessionId'];
+    if (
+      response['executionCallId'] !== id ||
+      typeof owner !== 'string' ||
+      hostedRuntimeSessionId(owner) !== owner
+    )
+      throw new Error('Runtime execution owner is invalid.');
+    return owner;
+  }
+
   async readSettledShellResult(
     id: string,
   ): Promise<
@@ -1510,6 +1578,15 @@ export class HostedWorkspaceBroker {
     this.leaseAcquired = false;
   }
 
+  async drain(mountClaimId: string): Promise<void> {
+    const response = await this.request(
+      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}:drain`,
+      { mountClaimId },
+    );
+    if (response['drained'] !== true)
+      throw new Error('Runtime Session drain is unconfirmed.');
+  }
+
   // Frees only the Workspace execution mount: unlike release(), the
   // Runtime Session keeps its READY identity for the recovery fleet — a
   // recovery-blocked turn hands its mount back through here (#13800),
@@ -1553,11 +1630,15 @@ export class HostedWorkspaceBroker {
     maximumResponseBytes = 2 * 1024 * 1024,
     retrySignal?: AbortSignal,
     requestSignal?: AbortSignal,
+    budgetMs = BROKER_REQUEST_TIMEOUT_MS,
   ): Promise<Record<string, unknown>> {
     await this.beforeRequest?.();
-    const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
+    const deadline = Date.now() + budgetMs;
     for (;;) {
       requestSignal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(
+        Math.max(1, Math.min(BROKER_REQUEST_TIMEOUT_MS, deadline - Date.now())),
+      );
       const url = new URL(`/internal/runtime-broker/v1${path}`, this.baseUrl);
       const fields = {
         protocolVersion: 1,
@@ -1589,11 +1670,8 @@ export class HostedWorkspaceBroker {
         ...(body ? { body: JSON.stringify(fields) } : {}),
         redirect: 'error',
         signal: requestSignal
-          ? AbortSignal.any([
-              AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-              requestSignal,
-            ])
-          : AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          ? AbortSignal.any([timeout, requestSignal])
+          : timeout,
       });
       if (!response.body) throw new Error('Runtime Broker returned no body.');
       const reader = response.body.getReader();
@@ -1624,12 +1702,9 @@ export class HostedWorkspaceBroker {
             : undefined,
           typeof parsed['error'] === 'string' ? parsed['error'] : undefined,
         );
-        const contended =
-          response.status === 503 &&
-          parsed['code'] === 'tenant_guard_contended' &&
-          parsed['retryable'] === true;
         if (
-          contended &&
+          isBrokerContention(rejection) &&
+          parsed['retryable'] === true &&
           !retrySignal?.aborted &&
           !requestSignal?.aborted &&
           deadline - Date.now() > CONTENTION_ATTEMPT_MARGIN_MS

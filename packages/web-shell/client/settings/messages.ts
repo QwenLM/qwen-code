@@ -55,6 +55,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.sans': 'System',
   'appearance.serif': 'Serif',
   'appearance.mono': 'Monospace',
+  'appearance.mobileBrandName': 'Show brand name on mobile',
+  'appearance.mobileBrandNameHint': 'Show the name beside the sidebar logo.',
   'appearance.advanced': 'Advanced',
   'appearance.reset': 'Restore current theme',
   'appearance.inherit': 'Reset to system mode',
@@ -91,7 +93,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
   'settings.label.experimental.goalStages': 'Goal Stages Workflow',
   'settings.description.experimental.goalStages':
-    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow.',
+    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -181,6 +183,22 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Choose a video generation model configured with its own protocol and API key.',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
+  'settings.label.general.voice.enabled': 'Voice dictation',
+  'settings.description.general.voice.enabled':
+    'Use HTTPS or localhost. Allow microphone access when you first dictate in the prompt.',
+  'settings.dictation.chooseModel':
+    'Select a Voice Model before turning on dictation.',
+  'settings.dictation.realtime': 'Real-time',
+  'settings.dictation.batch': 'After recording',
+  'settings.label.general.voice.mode': 'Dictation controls',
+  'settings.description.general.voice.mode':
+    'Hold and release, or tap once to start and again to stop.',
+  'settings.option.general.voice.mode.hold': 'Hold to talk',
+  'settings.option.general.voice.mode.tap': 'Tap to toggle',
+  'settings.label.general.voice.language': 'Dictation language',
+  'settings.description.general.voice.language':
+    'Enter a language code (e.g. en or zh). Leave blank for automatic detection.',
+  'settings.dictation.auto': 'Automatic',
   'settings.description.advisorModel':
     'Model used to review recent conversation progress. Leave empty to use the main model.',
   'settings.description.compactionModel':
@@ -453,6 +471,25 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'Reset to defaults',
   'settings.markdownSelectionActions.empty':
     'No quick actions configured. Selection input remains available.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'Check the local connection without sending a model request.',
+  'codexDiagnostics.checking': 'Checking version and account…',
+  'codexDiagnostics.test': 'Test connection',
+  'codexDiagnostics.missing':
+    'Codex CLI not found. Check PATH or QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `Update Codex CLI to at least ${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    'Could not run codex --version. Check executable permissions.',
+  'codexDiagnostics.failed':
+    'Cannot connect to Codex app-server. Check the CLI and retry.',
+  'codexDiagnostics.signedIn': 'Connected · Signed in',
+  'codexDiagnostics.signedOut':
+    'Connected · Not signed in. Run codex login in a local terminal.',
+  'codexDiagnostics.unknown': 'Connected · Account status unknown',
+  'codexDiagnostics.unavailable':
+    'Test unavailable. Check workspace permissions and retry.',
 };
 export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.title': '外観',
@@ -494,6 +531,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.sans': 'システム',
   'appearance.serif': '明朝体',
   'appearance.mono': '等幅',
+  'appearance.mobileBrandName': 'モバイルでブランド名を表示',
+  'appearance.mobileBrandNameHint': 'サイドバーのロゴの横に名前を表示します。',
   'appearance.advanced': '詳細設定',
   'appearance.reset': '現在のテーマを復元',
   'appearance.inherit': 'デフォルトのカラーモードを使用',
@@ -625,6 +664,22 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '専用のプロトコルと API キーを設定した動画生成モデルを選択してください。',
   'settings.label.imageModel': '画像モデル',
   'settings.label.voiceModel': '音声モデル',
+  'settings.label.general.voice.enabled': '音声入力',
+  'settings.description.general.voice.enabled':
+    'HTTPS または localhost を使用し、入力欄で初めて音声入力するときにマイクへのアクセスを許可してください。',
+  'settings.dictation.chooseModel':
+    '音声モデルを選択してから、音声入力を有効にしてください。',
+  'settings.dictation.realtime': 'リアルタイム文字起こし',
+  'settings.dictation.batch': '録音後に文字起こし',
+  'settings.label.general.voice.mode': '音声入力の操作',
+  'settings.description.general.voice.mode':
+    '押しながら話して離すと停止します。タップの場合はもう一度タップすると停止します。',
+  'settings.option.general.voice.mode.hold': '長押しで話す',
+  'settings.option.general.voice.mode.tap': 'タップで切り替え',
+  'settings.label.general.voice.language': '音声認識の言語',
+  'settings.description.general.voice.language':
+    '言語コード（ja、en など）を入力します。空欄で自動検出します。',
+  'settings.dictation.auto': '自動検出',
   'settings.description.advisorModel':
     '最近の会話の進捗を確認するために使用するモデル。空欄にするとメインモデルを使用します。',
   'settings.description.compactionModel':
@@ -931,7 +986,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.description.experimental.emitToolUseSummaries':
     '各ツールバッチの完了後に短い LLM ラベルを生成します。完了したツールグループのラベルは汎用の Tool × N 見出しを置き換え、強制展開されたグループの下には控えめな ● <label> 行が表示されます。高速モデルの設定が必要です。',
   'settings.description.experimental.goalStages':
-    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。',
+    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。新しい Web Shell セッションには即時に適用され、実行中のセッションと CLI は再起動が必要です。',
   'settings.description.experimental.liveVoice.enabled':
     'macOS の Web Shell で実験的なリアルタイム音声対話を有効にします。',
   'settings.description.experimental.liveVoice.shortcut':
@@ -1211,6 +1266,25 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
   'settings.markdownSelectionActions.empty':
     'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'モデルリクエストを送信せずにローカル接続を確認します。',
+  'codexDiagnostics.checking': 'バージョンとアカウントを確認しています…',
+  'codexDiagnostics.test': '接続をテスト',
+  'codexDiagnostics.missing':
+    'Codex CLI が見つかりません。PATH または QWEN_AGENT_CODEX_PATH を確認してください。',
+  'codexDiagnostics.outdated': (v) =>
+    `Codex CLI を ${v?.minimum ?? ''} 以上にアップデートしてください`,
+  'codexDiagnostics.versionFailed':
+    'codex --version を実行できません。実行権限を確認してください。',
+  'codexDiagnostics.failed':
+    'Codex app-server に接続できません。CLI を確認して再試行してください。',
+  'codexDiagnostics.signedIn': '接続済み · サインイン済み',
+  'codexDiagnostics.signedOut':
+    '接続済み · 未サインイン。ローカル端末で codex login を実行してください。',
+  'codexDiagnostics.unknown': '接続済み · アカウント状態が不明',
+  'codexDiagnostics.unavailable':
+    'テストできません。ワークスペースの権限を確認して再試行してください。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -1249,6 +1323,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.sans': '系统',
   'appearance.serif': '衬线',
   'appearance.mono': '等宽',
+  'appearance.mobileBrandName': '移动端显示品牌名称',
+  'appearance.mobileBrandNameHint': '在侧边栏顶部的图标旁显示名称。',
   'appearance.advanced': '高级',
   'appearance.reset': '恢复当前主题',
   'appearance.inherit': '恢复跟随系统',
@@ -1338,6 +1414,21 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '选择已配置视频协议和 API 密钥的视频生成模型。',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
+  'settings.label.general.voice.enabled': '语音听写',
+  'settings.description.general.voice.enabled':
+    '请使用 HTTPS 或 localhost。首次在输入框听写时，请允许浏览器使用麦克风。',
+  'settings.dictation.chooseModel': '请先选择语音转写模型，再开启听写。',
+  'settings.dictation.realtime': '实时转写',
+  'settings.dictation.batch': '录完转写',
+  'settings.label.general.voice.mode': '听写方式',
+  'settings.description.general.voice.mode':
+    '按住说话、松开停止，或点击开始、再次点击停止。',
+  'settings.option.general.voice.mode.hold': '按住说话',
+  'settings.option.general.voice.mode.tap': '点击切换',
+  'settings.label.general.voice.language': '听写识别语言',
+  'settings.description.general.voice.language':
+    '输入语言代码（如 zh 或 en），留空则自动识别。',
+  'settings.dictation.auto': '自动识别',
   'settings.description.advisorModel': '用于复查近期对话进展，默认使用主模型。',
   'settings.description.compactionModel':
     '用于压缩对话上下文，留空则使用主模型（推荐，优先复用提示词缓存）。',
@@ -1821,7 +1912,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '显示 Session Workflow DAG，并将 Plan 模式展示为计划并审阅。',
   'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
   'settings.description.experimental.goalStages':
-    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。',
+    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。对新的 Web Shell 会话立即生效；运行中的会话和 CLI 需要重启。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -1909,6 +2000,22 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': '恢复默认',
   'settings.markdownSelectionActions.empty':
     '未配置快捷动作，仍可直接使用划词输入框。',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description': '检查本机连接，不发送模型请求。',
+  'codexDiagnostics.checking': '正在检查版本和登录状态…',
+  'codexDiagnostics.test': '测试连接',
+  'codexDiagnostics.missing':
+    '未找到 Codex CLI，请检查 PATH 或 QWEN_AGENT_CODEX_PATH。',
+  'codexDiagnostics.outdated': (v) =>
+    `请升级 Codex CLI，最低版本：${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    '无法运行 codex --version，请检查执行权限。',
+  'codexDiagnostics.failed': '无法连接 Codex app-server，请检查 CLI 后重试。',
+  'codexDiagnostics.signedIn': '已连接 · 已登录',
+  'codexDiagnostics.signedOut':
+    '已连接 · 未登录，请在本机终端运行 codex login。',
+  'codexDiagnostics.unknown': '已连接 · 登录状态未知',
+  'codexDiagnostics.unavailable': '无法测试，请检查工作区权限后重试。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1949,6 +2056,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.sans': 'Системный',
   'appearance.serif': 'С засечками',
   'appearance.mono': 'Моноширинный',
+  'appearance.mobileBrandName': 'Показывать название на телефоне',
+  'appearance.mobileBrandNameHint': 'Рядом с логотипом на боковой панели.',
   'appearance.advanced': 'Дополнительно',
   'appearance.reset': 'Сбросить текущую тему',
   'appearance.inherit': 'Вернуть системный режим',
@@ -2067,6 +2176,22 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Выберите модель генерации видео с настроенными протоколом и ключом API.',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
+  'settings.label.general.voice.enabled': 'Голосовой ввод',
+  'settings.description.general.voice.enabled':
+    'Используйте HTTPS или localhost. При первой диктовке в поле ввода разрешите браузеру доступ к микрофону.',
+  'settings.dictation.chooseModel':
+    'Сначала выберите голосовую модель, затем включите диктовку.',
+  'settings.dictation.realtime': 'В реальном времени',
+  'settings.dictation.batch': 'После записи',
+  'settings.label.general.voice.mode': 'Режим диктовки',
+  'settings.description.general.voice.mode':
+    'Удерживайте кнопку во время речи или нажмите один раз для начала и ещё раз для остановки.',
+  'settings.option.general.voice.mode.hold': 'Удерживать',
+  'settings.option.general.voice.mode.tap': 'Нажимать',
+  'settings.label.general.voice.language': 'Язык распознавания',
+  'settings.description.general.voice.language':
+    'Введите код языка (например, ru или en). Оставьте поле пустым для автоопределения.',
+  'settings.dictation.auto': 'Автоматически',
   'settings.description.advisorModel':
     'Модель для проверки недавнего хода разговора. Оставьте пустым, чтобы использовать основную модель.',
   'settings.description.compactionModel':
@@ -2586,7 +2711,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить граф зависимостей (DAG) Session Workflow в Web Shell демона и показывать режим Plan как «план и ревью». По умолчанию выключено. Метки Workflow, этапы подтверждения и визуализация доступны после включения. При обновлении списка дел ранее заданные активные зависимости сохраняются в любом режиме, даже если их нет в обновлении.',
   'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
   'settings.description.experimental.goalStages':
-    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow.',
+    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow. Применяется к новым сессиям Web Shell сразу; запущенным сессиям и CLI нужен перезапуск.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -2683,6 +2808,25 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
   'settings.markdownSelectionActions.empty':
     'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'Проверьте локальное подключение без отправки запроса к модели.',
+  'codexDiagnostics.checking': 'Проверка версии и учетной записи…',
+  'codexDiagnostics.test': 'Проверить подключение',
+  'codexDiagnostics.missing':
+    'Codex CLI не найден. Проверьте PATH или QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `Обновите Codex CLI до версии ${v?.minimum ?? ''} или новее`,
+  'codexDiagnostics.versionFailed':
+    'Не удалось запустить codex --version. Проверьте права на выполнение.',
+  'codexDiagnostics.failed':
+    'Не удалось подключиться к Codex app-server. Проверьте CLI и повторите попытку.',
+  'codexDiagnostics.signedIn': 'Подключено · Вход выполнен',
+  'codexDiagnostics.signedOut':
+    'Подключено · Вход не выполнен. Запустите codex login в локальном терминале.',
+  'codexDiagnostics.unknown': 'Подключено · Статус учетной записи неизвестен',
+  'codexDiagnostics.unavailable':
+    'Проверка недоступна. Проверьте разрешения рабочей области и повторите попытку.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -2721,6 +2865,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.sans': 'خط النظام',
   'appearance.serif': 'مذيّل',
   'appearance.mono': 'ثابت العرض',
+  'appearance.mobileBrandName': 'عرض اسم العلامة التجارية على الهاتف',
+  'appearance.mobileBrandNameHint': 'عرض الاسم بجانب شعار الشريط الجانبي.',
   'appearance.advanced': 'متقدم',
   'appearance.reset': 'استعادة السمة الحالية',
   'appearance.inherit': 'استعادة وضع النظام',
@@ -2813,6 +2959,21 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'اختر نموذج توليد فيديو له بروتوكول ومفتاح API.',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
+  'settings.label.general.voice.enabled': 'الإملاء الصوتي',
+  'settings.description.general.voice.enabled':
+    'استخدم HTTPS أو localhost. اسمح للمتصفح باستخدام الميكروفون عند الإملاء لأول مرة في حقل الإدخال.',
+  'settings.dictation.chooseModel': 'اختر نموذج الصوت أولًا، ثم فعّل الإملاء.',
+  'settings.dictation.realtime': 'نسخ فوري',
+  'settings.dictation.batch': 'نسخ بعد التسجيل',
+  'settings.label.general.voice.mode': 'طريقة الإملاء',
+  'settings.description.general.voice.mode':
+    'اضغط مطولًا للتحدث ثم ارفع إصبعك للتوقف، أو انقر مرة للبدء ومرة أخرى للتوقف.',
+  'settings.option.general.voice.mode.hold': 'اضغط مطولًا للتحدث',
+  'settings.option.general.voice.mode.tap': 'انقر للتبديل',
+  'settings.label.general.voice.language': 'لغة الإملاء',
+  'settings.description.general.voice.language':
+    'أدخل رمز اللغة (مثل ar أو en). اترك الحقل فارغًا للاكتشاف التلقائي.',
+  'settings.dictation.auto': 'تلقائي',
   'settings.description.advisorModel':
     'النموذج المستخدم لمراجعة تقدم المحادثة الأخيرة. اتركه فارغاً لاستخدام النموذج الرئيسي.',
   'settings.description.compactionModel':
@@ -3300,7 +3461,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'إظهار مخطط سير العمل في الجلسة وعرض وضع التخطيط كخطة ومراجعة.',
   'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
   'settings.description.experimental.goalStages':
-    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow.',
+    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow. يسري على جلسات Web Shell الجديدة فورًا؛ أما الجلسات قيد التشغيل وواجهة CLI فتحتاج إلى إعادة تشغيل.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',
@@ -3356,4 +3517,23 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
   'settings.markdownSelectionActions.empty':
     'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'تحقق من الاتصال المحلي دون إرسال طلب إلى النموذج.',
+  'codexDiagnostics.checking': 'جارٍ التحقق من الإصدار والحساب…',
+  'codexDiagnostics.test': 'اختبار الاتصال',
+  'codexDiagnostics.missing':
+    'لم يتم العثور على Codex CLI. تحقق من PATH أو QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `قم بتحديث Codex CLI إلى الإصدار ${v?.minimum ?? ''} أو أحدث`,
+  'codexDiagnostics.versionFailed':
+    'تعذّر تشغيل codex --version. تحقق من أذونات التنفيذ.',
+  'codexDiagnostics.failed':
+    'تعذّر الاتصال بـ Codex app-server. تحقق من CLI وأعد المحاولة.',
+  'codexDiagnostics.signedIn': 'متصل · تم تسجيل الدخول',
+  'codexDiagnostics.signedOut':
+    'متصل · لم يتم تسجيل الدخول. شغّل codex login في طرفية محلية.',
+  'codexDiagnostics.unknown': 'متصل · حالة الحساب غير معروفة',
+  'codexDiagnostics.unavailable':
+    'الاختبار غير متاح. تحقق من أذونات مساحة العمل وأعد المحاولة.',
 };

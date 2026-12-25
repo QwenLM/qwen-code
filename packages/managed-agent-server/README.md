@@ -135,6 +135,8 @@ For ordinary Spring Boot embedding, add `qwen-managed-agent-spring-boot-starter`
 Set `qwen.managed-agent.schema.initialize-enabled=false` to validate an existing deployment-managed catalog without executing DDL. Missing, partial and foreign catalogs still fail Managed initialization. Explicit imports and standalone deployments retain initialization by default. The embedded host can supply a `managedAgentDataSource` bean or configure `qwen.managed-agent.datasource.*`. The starter deliberately mounts neither the public/WebShell surface nor the internal callbacks. See the [starter design](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.md) ([简体中文](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.zh-CN.md)).
 For external-family providers, an embedded host can supply one `ExternalRuntimeClient` for same-process placement and one `WorkspacePhysicalTransport` through `RuntimeProviderDependencies`. They reach Workspace execution, publication and drain rather than only the provisioner's attestation calls. The transport is not selected by local-process, static or SSH providers, which retain their existing routing. Neither addition authorizes Workspace access, replaces a durable binding, or silently selects another provider.
 
+The [consumer acceptance example](example/README.md) is an independent consumer of the starter, with explicit Managed configuration and Web surfaces, MySQL, Docker Compose and a real Hosted Harness. Its primary deployment profiles are `external-files` (registered external storage and an independently running official Worker), `external-shell` (`session`-isolated external foreground Shell with approval and `tool-publication`), and `packaged-skill-suite` (pre-registered `AgentDefinition`, real `ManagedExtensionSource` compilation, exact native Package Pins, and real Skill/Suite/MCP invocation on an external Worker in `developer-process-group` mode). Local Shell, inline Skills and stdio MCP remain auxiliary regressions. The external-files scenario verifies actual file bytes, idempotent replay, two Sessions with two Turns each and completed close/delete receipts; a resident shared Worker after native retirement is expected, not a required process death. The runner and report checker are under `verification/example-e2e`; compilation alone is not package acceptance.
+
 Runtime factories are discovered through `META-INF/services/com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory`. The default executable and operator artifacts include all four backend JARs. A library host can omit all backends when its Broker is disabled, or select a single provider. `runtime-broker.provisioner` supports `local-process`, `ssh-process`, `external-scratch`, `external-workspace` and `static`; existing built-in settings and persisted identities are unchanged. Only the selected factory validates its configuration and creates resources. Missing providers and duplicate kinds fail explicitly.
 
 Backend selection for embedding is ordinary Maven dependency selection. For example, a host using External Workspace adds `qwen-managed-agent-server` and `qwen-managed-agent-runtime-external` at the same version; no exclusions for Local, SSH or Static are needed. A host using Local+SSH adds both corresponding backend artifacts. Packaged availability and enabled configuration are separate: only the configured backend is initialized, with Local+SSH as the supported routing combination. The default standalone and operator artifacts continue to contain every backend. Selective standalone builds and archives are outside this change.
@@ -2028,13 +2030,22 @@ mvn -Pmysql-integration \
 Use a disposable database: the integration test creates and deletes fixture
 rows within the selected schema.
 
-The `hosted-harness-mysql` profile additionally clears every `ma_` base table
-before each top-level `Hosted*IT` class, while retaining the schema and Flyway
-history. Its JUnit extension is enabled only in that profile; one fork and
-disabled JUnit parallelism keep cleanup ahead of the next class's contexts.
-Use a database exclusively owned by this test invocation. Class teardown must
-still stop all contexts and child processes. State is preserved between methods,
-nested classes, and context restarts inside one class. See the
+The full `hosted-harness-mysql` profile requires a MySQL server. Set
+`-Dmysql.url` to a `jdbc:mysql://` URL for a disposable database owned
+exclusively by this invocation and supply `-Dmysql.user`. The
+[FG12d budget](../../docs/design/2026-10-18-mcp-release-fault-gates-d.md#budget)
+identifies the historical MariaDB measurements.
+
+The profile clears every `ma_` base table before each top-level `Hosted*IT`
+class and retains the schema and Flyway history. Its JUnit configuration enables
+cleanup even when Maven receives `-Dqwen.hosted.mysql.isolation=false`. One
+fork and disabled JUnit parallelism keep cleanup ahead of the next class's
+contexts. Only `hosted-harness-mysql` enables this cleanup extension.
+The `mysql-integration` profile excludes `Hosted*IT` classes, and neither
+that profile nor the unit suite enables the extension.
+Class teardown must still stop all contexts and child processes. State is
+preserved between methods, nested classes, and context restarts inside one
+class. See the
 [isolation design](../../docs/design/2026-10-20-hosted-it-database-isolation.md)
 ([简体中文](../../docs/design/2026-10-20-hosted-it-database-isolation.zh-CN.md)).
 

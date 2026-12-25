@@ -37,6 +37,7 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { t } from '../../i18n/index.js';
+import { catalogDeferred } from '../../test-utils/opentui-catalog.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
   logoutCommand,
@@ -124,7 +125,8 @@ const mocks = vi.hoisted(() => {
           options: { beforeLaunch: () => void; preferredEditor?: string },
         ) => string
       >(),
-    readClipboardText: vi.fn<() => Promise<string | null>>(),
+    readClipboardText:
+      vi.fn<typeof import('../utils/clipboardUtils.js').readClipboardText>(),
     clipboardHasImage:
       vi.fn<(onUnavailable?: () => void) => Promise<boolean>>(),
     saveClipboardImage: vi.fn<() => Promise<string | null>>(),
@@ -464,7 +466,7 @@ vi.mock('./live-session.js', () => ({
   },
 }));
 vi.mock('../utils/clipboardUtils.js', () => ({
-  readClipboardText: () => mocks.state.readClipboardText(),
+  readClipboardText: mocks.state.readClipboardText,
   clipboardHasImage: (onUnavailable?: () => void) =>
     mocks.state.clipboardHasImage(onUnavailable),
   saveClipboardImage: () => mocks.state.saveClipboardImage(),
@@ -5380,6 +5382,34 @@ describe('clipboard model framing and raw source through the actual composer', (
           displayText: body,
         }),
       );
+    },
+  );
+
+  it.each(['active', 'unmounted'] as const)(
+    'handles a delayed oversized clipboard warning when the prompt is %s',
+    async (state) => {
+      const onNotice = vi.fn();
+      const warning = 'Clipboard text is too large';
+      const read = catalogDeferred<void>();
+      const { clipboardHasImage, readClipboardText } = mocks.state;
+      clipboardHasImage.mockResolvedValueOnce(false);
+      readClipboardText.mockImplementationOnce(async (onTooLarge) => {
+        await read.promise;
+        onTooLarge?.(warning);
+        return null;
+      });
+
+      const { unmount } = renderPrompt({ onNotice });
+      await pressKey('v', true);
+      await waitFor(() => expect(readClipboardText).toHaveBeenCalledOnce());
+      if (state === 'unmounted') unmount();
+      await act(async () => read.resolve());
+
+      if (state === 'active') {
+        expect(onNotice).toHaveBeenCalledExactlyOnceWith(warning);
+      } else {
+        expect(onNotice).not.toHaveBeenCalled();
+      }
     },
   );
 

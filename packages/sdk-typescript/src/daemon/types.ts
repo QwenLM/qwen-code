@@ -278,6 +278,8 @@ export interface DaemonSessionGoalStagesResponse {
   stages: DaemonSessionGoalStage[];
 }
 
+export type * from './session-team-types.js';
+
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
 }
@@ -878,6 +880,8 @@ export interface DaemonCapabilities {
    * omit it; polling consumers should default to 5000 ms.
    */
   sessionLiveStatePollIntervalMs?: number;
+  /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
+  sessionCloseRequireIdle?: boolean;
   mode: DaemonMode;
   /**
    * Feature tags the client should gate UI off (e.g. `permission_vote`,
@@ -1037,6 +1041,7 @@ export interface DaemonStatusReportSession {
   pendingPromptCount: number;
   pendingPermissionCount: number;
   hasActivePrompt: boolean;
+  hasRunningBackgroundTasks?: boolean;
   lastEventId: number;
   eventRingCount?: number;
   eventRingBytes?: number;
@@ -1560,6 +1565,11 @@ export interface DaemonStatusReport {
       activePrompts: number;
       pendingPrompts?: number;
       queuedPrompts?: number;
+      runningBackgroundTaskSessions?: number;
+      /** Subset of sessions with running background tasks and no active prompt. */
+      backgroundOnlySessions?: number;
+      /** At least one session with background work is visible in full.sessions. */
+      hasInspectableBackgroundSessions?: boolean;
       lastActivityAt: string | null;
       idleSinceMs: number | null;
     };
@@ -2367,21 +2377,38 @@ export interface SessionMetadataResult {
 
 type OpenStringUnion<T extends string> = T | (string & {});
 
-/** Known artifact kinds mirrored from the daemon/core contract. */
 export type SessionSourceLocator =
   | { type: 'workspace_file'; workspacePath: string }
   | { type: 'attachment'; attachmentId: string }
-  | { type: 'url'; url: string };
+  | { type: 'url'; url: string }
+  | { type: 'session'; scope: 'local'; workspaceCwd: string; sessionId: string }
+  | {
+      type: 'session';
+      scope: 'remote';
+      daemonLink: string;
+      workspaceId: string;
+      workspaceGeneration: string;
+      sessionId: string;
+    }
+  | {
+      type: 'session';
+      scope: 'external';
+      targetKey: string;
+      sessionId: string;
+    };
 
 export interface SessionSourceInput {
   title: string;
-  locator: SessionSourceLocator;
+  locator: Exclude<SessionSourceLocator, { scope: 'local' | 'remote' }>;
   description?: string;
+  /** UTC receipt time for a delegation. Reuse the same value on retries. */
+  acceptedAt?: string;
 }
 
-export interface SessionSource extends SessionSourceInput {
+export interface SessionSource extends Omit<SessionSourceInput, 'locator'> {
+  locator: SessionSourceLocator;
   id: string;
-  kind: 'file' | 'link';
+  kind: 'file' | 'link' | 'session';
   workspaceCwd?: string;
   createdAt: string;
   updatedAt: string;
@@ -2393,7 +2420,7 @@ export interface SessionSourcesResult {
 }
 
 export interface SessionSourcesSnapshot extends SessionSourcesResult {
-  version: 1;
+  version: 1 | 2;
 }
 
 export interface SessionSourceUpsertResult {
@@ -4091,6 +4118,8 @@ export type DaemonSessionTaskWithWorkflowStatus =
 
 export interface DaemonSessionTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4134,6 +4163,8 @@ export interface DaemonAgentTrace {
 
 export interface DaemonSessionWorkflowTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;

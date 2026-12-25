@@ -24,6 +24,11 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
+  'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'استجابة JSON غير صالحة. تحقّق من عنوان URL الأساسي وبروتوكول الفيديو.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'نفدت حصة خدمة الفيديو أو الرصيد. تحقّق من رصيدك والفوترة.',
   'Reopen this session to resume tracking.': 'أعد فتح الجلسة لاستئناف التتبّع.',
@@ -228,6 +233,8 @@ export default {
 
   'User level': 'مستوى المستخدم',
   'Project level': 'مستوى المشروع',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'يتجاوز نص الحافظة الحد المسموح به وهو {{limit}} MiB. حاول لصق نص أقصر.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'لصق الصور من الحافظة غير متاح لتعذّر تحميل وحدة الحافظة الأصلية. أعد تثبيت Qwen Code أو استخدم طريقة التثبيت عبر npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

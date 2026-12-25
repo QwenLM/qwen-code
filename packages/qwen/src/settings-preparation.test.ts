@@ -618,17 +618,78 @@ describe('prepareQwenSettings', () => {
       expect(await createdOptions(true)).toEqual({
         cliModel: 'undeclared',
         envAuth: true,
+        legacyFolderTrust: false,
       });
       expect(await createdOptions(false)).toEqual({
         cliModel: undefined,
         envAuth: false,
+        legacyFolderTrust: false,
       });
       vi.stubEnv('CI', 'true');
       expect(await createdOptions(false)).toEqual({
         cliModel: 'undeclared',
         envAuth: true,
+        legacyFolderTrust: false,
       });
     });
+  });
+
+  it('follows the 0.x folder trust only in a child the daemon started', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-trust-'));
+    try {
+      writeFileSync(
+        join(root, 'settings.json'),
+        '{ "security": { "folderTrust": { "enabled": true } } }',
+      );
+      vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', '');
+      vi.stubEnv('QWEN_HOME', root);
+      const resolveTrust = async () => {
+        factory.set.mockClear();
+        await prepareQwenSettings();
+        const service = factory.set.mock.calls[0]![0]() as QwenSettingsService;
+        const loadEnvironment = vi.fn();
+        service.configureDefaults(
+          {
+            schema: {},
+            validation: {
+              safeParse: (data: unknown) => ({ success: true, data }),
+            },
+          } as unknown as Parameters<SettingsService['configureDefaults']>[0],
+          // The kernel trusts every folder in a headless run.
+          {
+            resolveTrust: () => true,
+            mergeSettings: () =>
+              ({
+                security: { folderTrust: { enabled: false } },
+              }) as LoadedSettings['merged'],
+            loadEnvironment,
+            environment: {},
+          },
+        );
+        service.initialize({ userConfigDir: root });
+        const { isTrusted, merged } = service.resolve({ projectPath: root });
+        return {
+          isTrusted,
+          enabled: merged.security?.folderTrust?.enabled,
+          environmentTrust: loadEnvironment.mock.calls[0]![2],
+        };
+      };
+
+      expect(await resolveTrust()).toEqual({
+        isTrusted: true,
+        enabled: false,
+        environmentTrust: undefined,
+      });
+      vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'secret');
+      expect(await resolveTrust()).toEqual({
+        isTrusted: false,
+        enabled: true,
+        environmentTrust: false,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('gives services the environment from before the CLI loads a .env', async () => {

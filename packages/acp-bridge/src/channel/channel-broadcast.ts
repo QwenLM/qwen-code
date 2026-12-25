@@ -9,6 +9,8 @@ import {
   BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
 } from '../status.js';
+import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { WorkspaceChangePartiallyAppliedError } from '../bridgeErrors.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
@@ -52,8 +54,6 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
   SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
 ]);
-
-const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
 
 /**
  * Whether a workspace command actually contacts sibling shards. Callers that
@@ -202,17 +202,17 @@ export async function fanOutWorkspaceCommandToShards<
       ? SERVE_CONTROL_EXT_METHODS.workspaceChange
       : method;
   const fanoutParams: Record<string, unknown> = isDirectories
-    ? {
+    ? ({
         v: 1,
         revision: 0,
         kind: 'directories',
         tightening: false,
-        cwd: params?.['cwd'] ?? ctx.boundWorkspace,
+        cwd: ctx.boundWorkspace,
         action: params?.['action'],
         path: params?.['path'],
-      }
+      } as WorkspaceChangeParams)
     : isPermissions
-      ? {
+      ? ({
           v: 1,
           revision: 0,
           kind: 'permissions',
@@ -221,7 +221,7 @@ export async function fanOutWorkspaceCommandToShards<
           ...(params?.['scope'] === 'user' || params?.['scope'] === 'workspace'
             ? { scope: params['scope'] }
             : {}),
-        }
+        } satisfies WorkspaceChangeParams)
       : (params ?? {});
 
   const settled = await Promise.allSettled(
@@ -448,7 +448,7 @@ export async function reconcileCompletedMcpAuthentications<
         cwd: ctx.boundWorkspace,
         serverName,
         action: 'authenticate',
-      },
+      } satisfies WorkspaceChangeParams,
       timeoutMs,
     );
   }

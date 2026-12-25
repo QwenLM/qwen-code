@@ -340,7 +340,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'Managed Runtime startup selects its deployment-owned MCP and Hook manifests and the delegated cgroup root for process isolation from the process environment; definitions are then scoped by tenant and workspace. Extension preflight and Shell children copy only the target Runtime environment allowlist through managedExtensionEnvironment, with settings from the selected extension.',
       accesses: {
         whole: 1,
-        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
+        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 2,
         'key:QWEN_MANAGED_HOOK_CONFIG': 1,
         'key:QWEN_MANAGED_MCP_CONFIG': 1,
       },
@@ -445,6 +445,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'The one-shot SSH bootstrap copies a fixed allowlist from its host process into a detached worker without forwarding credentials or Node loader overrides.',
       accesses: { 'computed:key': 2 },
+    },
+  ],
+  [
+    'packages/serve/src/managed/ssh-worktree.ts',
+    {
+      reason:
+        'Remote SSH worktree git subprocesses run with a cleared environment that inherits only PATH from the bootstrap process (plus a private HOME, an empty global config, hooks/fsmonitor disabled and a fixed locale), so repository-controlled hooks/filters cannot read deployment or agent environment variables; PATH is read once to locate the git executable.',
+      accesses: { 'key:PATH': 1 },
     },
   ],
   [
@@ -830,8 +838,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/daemon-identity.ts',
     {
       reason:
-        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
-      accesses: { whole: 1 },
+        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; consumeExecveProcessStartedAt also defaults to process.env to read and delete the one-shot execve process start marker once at boot. No workspace overlay applies to process-identity helpers.',
+      accesses: { whole: 2 },
     },
   ],
   // The serve package; most of these modules moved here from the CLI.

@@ -65,6 +65,7 @@ import { HostedMcpConnectionQuotaError } from '../hosted-mcp-session.js';
 import { hasPlanModeBlock, inputBodyText } from '../hosted-member-chain.js';
 import {
   createHostedModelRequest,
+  HostedMessageIndex,
   type HostedModelRequest,
   publishHostedModelRequest,
 } from '../hosted-model-recovery.js';
@@ -384,6 +385,24 @@ async function rememberRecoveredAdmission(
   } catch {
     // Let executeHostedTurn surface invalid admission records through its normal error path.
   }
+}
+
+// A draining Harness gives a running Turn away here instead of holding the
+// process until the Turn ends.
+export async function waitAtStepBoundary(
+  session: HostedSession,
+  promptId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (session.poolAccepting?.() !== false || session.childDepth) return;
+  let frozen = false;
+  await session.handOverStep?.({
+    promptId,
+    held: () => !signal.aborted,
+    freeze: () => (frozen = !signal.aborted),
+  });
+  // Another Harness owns the Turn now: this one must never continue it.
+  if (frozen) await new Promise<never>(() => {});
 }
 
 export async function startHostedRecoveredTurn(
@@ -893,6 +912,7 @@ export async function executeHostedTurn(
                     ),
                 },
           );
+        const savedMessages = new HostedMessageIndex(projected);
         const unanswered = excludedHostedPrompts(turnEvents, projected);
         const modelRecords = normalizeHostedTurnRecords(
           rawModelRecords,
@@ -979,6 +999,7 @@ export async function executeHostedTurn(
               ? { batchWithNext: true }
               : undefined,
           );
+          savedMessages.add(inputRecord);
           markHostedTurn('inputCommitted');
           parentUuid = inputRecord.uuid;
         }
@@ -1028,6 +1049,7 @@ export async function executeHostedTurn(
             diagnostics,
             batchWithNext ? { batchWithNext } : undefined,
           );
+          savedMessages.add(message);
           parentUuid = message.uuid;
           return message.uuid;
         };
@@ -1061,6 +1083,10 @@ export async function executeHostedTurn(
                   hooks: session.hooks,
                   skills: session.skills,
                   skillGrants: await refreshHostedSkillGrants(session),
+                  restorePackages: async () =>
+                    session.extensions?.restoreRuntime(() =>
+                      session.hooks?.workerRestarted(),
+                    ),
                   extensionConfig: session.extensionBundle
                     ? {
                         revision: session.extensionBundle.configRevision,
@@ -1243,6 +1269,7 @@ export async function executeHostedTurn(
                               undefined,
                               { batchWithNext: true },
                             );
+                            savedMessages.add(message);
                             parentUuid = message.uuid;
                           },
                           commitAssistant: async (
@@ -1288,6 +1315,8 @@ export async function executeHostedTurn(
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
+                  stepBoundary: () =>
+                    waitAtStepBoundary(session, promptId, abort.signal),
                   ...(resumeFromToolResults ? { resumeFromToolResults } : {}),
                   ...(resumeApproval
                     ? { initialRound: resumeApproval.plan.round + 1 }
@@ -1325,6 +1354,7 @@ export async function executeHostedTurn(
                           const ref = await publishHostedModelRequest(
                             session.managed,
                             snapshot,
+                            savedMessages,
                           );
                           deltas.bindMessageId(snapshot.messageId);
                           return ref;

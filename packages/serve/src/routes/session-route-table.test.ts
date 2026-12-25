@@ -316,6 +316,7 @@ const EXPECTED_SESSION_ROUTES: readonly RouteEntry[] = [
   ['POST', '/session/:id/goal', 2, 'strict', 'middleware|ownerMutableHandler'],
   ['GET', '/session/:id/goal', 1, 'none', 'ownerReadHandler'],
   ['GET', '/session/:id/goal-stages', 1, 'none', 'ownerReadHandler'],
+  ['GET', '/session/:id/team', 1, 'none', 'ownerReadHandler'],
   [
     'POST',
     '/session/:id/goal-stages/ack',

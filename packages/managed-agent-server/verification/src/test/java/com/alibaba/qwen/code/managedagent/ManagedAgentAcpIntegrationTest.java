@@ -12,9 +12,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.ArtifactResponse;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicCommandOperation;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicContentPart;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicEvent;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicItem;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicList;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicTask;
@@ -27,13 +24,16 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionApproval;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionModels;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.UnprojectedTail;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
-import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.PublicItemHandoffPage;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService.SessionMutationResult;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
@@ -129,7 +129,7 @@ class ManagedAgentAcpIntegrationTest {
              "sessionId":"s1","prompt":[{"type":"text","text":"Run the example"}]}}
             """;
     private final HttpClient http = HttpClient.newHttpClient();
-    private final List<PublicEvent> events = new CopyOnWriteArrayList<>();
+    private final List<EventRecord> events = new CopyOnWriteArrayList<>();
     private SessionRecord sessionRecord;
     @LocalServerPort private int port;
     @Autowired private ObjectMapper json;
@@ -149,7 +149,7 @@ class ManagedAgentAcpIntegrationTest {
         events.clear();
         sessionRecord = mock(SessionRecord.class);
         when(sessionRecord.lastSequence()).thenAnswer(
-                ignored -> events.stream().mapToLong(PublicEvent::sequence).max().orElse(0L));
+                ignored -> events.stream().mapToLong(EventRecord::sequence).max().orElse(0L));
         when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(sessionRecord);
         when(sessions.createWorkspaceSession(eq(TENANT), eq(ACTOR), anyString(), eq("qwen-code"),
                 isNull(), isNull(), isNull(), eq(List.of()), eq(new WorkspaceSelection("ws", "."))))
@@ -159,7 +159,7 @@ class ManagedAgentAcpIntegrationTest {
             events.add(event(2, null, "action.updated", null, Map.of("actionId", ACTION, "state", "requested"), false));
             return new CommandAdmission(SESSION, TURN, "running", false);
         });
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
                 .thenAnswer(invocation -> {
                     long after = invocation.getArgument(3);
                     var data = events.stream().filter(event -> event.sequence() > after).toList();
@@ -340,7 +340,7 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(after.id()).isEqualTo("300");
                 assertThat(after.payload().at("/params/update/content/text").asText()).isEqualTo("After resume");
                 var terminal = nextEvent(resumed);
-                assertThat(terminal.id()).isEqualTo("400");
+                assertThat(terminal.id()).isEqualTo("402");
                 assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
@@ -539,7 +539,7 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(delta.id()).isEqualTo("100");
                 assertThat(delta.payload().at("/params/update/content/text").asText()).isEqualTo("Unblocked");
                 SseFrame terminal = nextEvent(output);
-                assertThat(terminal.id()).isEqualTo("200");
+                assertThat(terminal.id()).isEqualTo("202");
                 assertThat(terminal.payload().path("id").asInt()).isEqualTo(12);
                 assertThat(terminal.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
@@ -619,8 +619,8 @@ class ManagedAgentAcpIntegrationTest {
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         when(sessions.listPublicTurns(TENANT, ACTOR, SESSION, null, 20))
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
-        PublicItem first = item("item-1", "input_text", "Page 1", 1);
-        PublicItem second = item("item-2", "input_text", "Page 2", 2);
+        ItemRecord first = item("item-1", "input_text", "Page 1", 1);
+        ItemRecord second = item("item-2", "input_text", "Page 2", 2);
         when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
                 .thenReturn(handoffPage(List.of(first), true, "p2", 2));
         AtomicInteger page2Attempts = new AtomicInteger();
@@ -886,7 +886,7 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
-        PublicItem first = item("item-1", "input_text", "Page 1", 1);
+        ItemRecord first = item("item-1", "input_text", "Page 1", 1);
         when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
                 .thenReturn(handoffPage(List.of(first), true, "p2", 2));
         when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, "p2", 50))
@@ -981,7 +981,7 @@ class ManagedAgentAcpIntegrationTest {
             try (BufferedReader first = stream(connection, SESSION)) {
                 post(connection, SESSION, PROMPT, 202);
                 SseFrame completed = nextEvent(first);
-                assertThat(completed.id()).isEqualTo("700");
+                assertThat(completed.id()).isEqualTo("702");
                 lastId = completed.id();
             }
             // Fail a prompt while disconnected so the resumed loop enters ERROR directly at eventCursor=6.
@@ -999,10 +999,10 @@ class ManagedAgentAcpIntegrationTest {
                 }
                 Thread.sleep(20L);
             }
-            // Reconnect with Last-Event-ID: 700 (eventCursor=6); the pending ERROR must land strictly above 700.
+            // Reconnect with Last-Event-ID: 702 (eventCursor=6); the pending ERROR must land strictly above 702.
             try (BufferedReader resumed = stream(connection, SESSION, lastId)) {
                 SseFrame errorFrame = nextEvent(resumed);
-                assertThat(Long.parseLong(errorFrame.id())).isGreaterThan(700L);
+                assertThat(Long.parseLong(errorFrame.id())).isGreaterThan(702L);
                 assertThat(errorFrame.id()).isEqualTo("767");
                 assertThat(errorFrame.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(errorFrame.payload().at("/error/data/code").asText()).isEqualTo("invalid_request");
@@ -1354,13 +1354,16 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(cancelReply.payload().path("result").isObject()).isTrue();
 
                 // Session rename arrives while idle as session_info_update.
-                events.add(event(3, null, "session.updated", null,
-                        Map.of("sessionId", SESSION, "metadata", Map.of("title", "Renamed title")), false));
+                events.add(new EventRecord(TENANT, SESSION, 3L, "event-3", null, "session.updated",
+                        Map.of("sessionId", SESSION, "metadata", Map.of("title", "Renamed title")), false,
+                        null, 1_700_000_000_123L, 1, 1, null, null));
                 SseFrame infoUpdate = nextEvent(output);
                 assertThat(infoUpdate.id()).isEqualTo("300");
                 assertThat(infoUpdate.payload().at("/params/update/sessionUpdate").asText())
                         .isEqualTo("session_info_update");
                 assertThat(infoUpdate.payload().at("/params/update/title").asText()).isEqualTo("Renamed title");
+                assertThat(infoUpdate.payload().at("/params/update/updatedAt").asText())
+                        .isEqualTo("2023-11-14T22:13:20Z");
             }
 
             // Last-Event-ID resume replays assigned SESSION replies (267, 268) strictly before seq 3 (300).
@@ -1438,10 +1441,9 @@ class ManagedAgentAcpIntegrationTest {
         PublicSession stored = mock(PublicSession.class);
         when(stored.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
         when(sessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(stored);
-        PublicItem replayedTool = new PublicItem("call-todo", "item", SESSION, TURN, "tool_call", "assistant",
-                1, "completed", List.of(),
-                Map.of("name", "todo_write", "title", "Update plan", "todoSnapshot", todoJson),
-                1L, 1L, 1L, 1L);
+        ItemRecord replayedTool = new ItemRecord(TENANT, SESSION, "call-todo", TURN, "tool_call", "assistant",
+                "completed", Map.of("name", "todo_write", "title", "Update plan", "todoSnapshot", todoJson),
+                1L, 1L, 1L, 1L, 1L, List.of());
         when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, SESSION, null, 50))
                 .thenReturn(handoffPage(List.of(replayedTool), false, null, 3L));
 
@@ -1665,7 +1667,7 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(resultFrame.at("/params/update/status").asText()).isEqualTo("completed");
                 assertThat(resultFrame.at("/params/update").has("title")).isFalse();
                 assertThat(resultFrame.at("/params/update").has("kind")).isFalse();
-                assertThat(resultFrame.at("/params/update").has("_meta")).isFalse();
+                assertThat(resultFrame.at("/params/update/_meta").has("toolName")).isFalse();
                 assertThat(resultFrame.at("/params/update/content/0/content/text").asText()).isEqualTo("class App {}");
                 assertThat(next(output).at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
@@ -2124,20 +2126,104 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(usage.payload().at("/params/update/used").asLong()).isEqualTo(1500L);
                 assertThat(usage.payload().at("/params/update/size").asLong()).isEqualTo(128000L);
                 SseFrame done1 = nextEvent(output);
-                assertThat(done1.id()).isEqualTo("201");
+                assertThat(done1.id()).isEqualTo("202");
                 assertThat(done1.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(done1.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
 
-                // Stale diagnostics context omits usage_update and keeps terminal reply at seq * 100.
+                // Stale diagnostics context omits usage_update; the terminal reply keeps its slot.
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
                          "sessionId":"s1","prompt":[{"type":"text","text":"Second turn"}]}}
                         """, 202);
                 assertThat(nextEvent(output).payload().at("/params/update/content/text").asText()).isEqualTo("Reply 2");
                 SseFrame done2 = nextEvent(output);
-                assertThat(done2.id()).isEqualTo("400");
+                assertThat(done2.id()).isEqualTo("402");
                 assertThat(done2.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(done2.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @Test
+    void reportedTurnUsagePrecedesTheTerminalOnceAcrossReconnects() throws Exception {
+        long textAt = 1_700_000_000_123L;
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            events.add(new EventRecord(TENANT, SESSION, 1L, "event-1", TURN, "item.output_text.delta",
+                    Map.of("text", "Reply"), false, null, textAt, 1, 1, "m-1", null));
+            events.add(event(2, TURN, "turn.completed", null, Map.of("stopReason", "end_turn",
+                    "usage", Map.of("inputTokens", 300, "outputTokens", 30, "cachedReadTokens", 140)), true));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+        when(diagnostics.context(TENANT, ACTOR, SESSION)).thenReturn(json.readTree("""
+                {"stale":false,"context":{"turnId":"turn-1","inputTokens":1500,"contextWindowSize":128000}}
+                """));
+
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                assertThat(nextEvent(output).payload().at("/params/update/_meta/timestamp").asLong())
+                        .isEqualTo(textAt);
+                SseFrame context = nextEvent(output);
+                assertThat(context.id()).isEqualTo("200");
+                assertThat(context.payload().at("/params/update/sessionUpdate").asText()).isEqualTo("usage_update");
+                SseFrame usage = nextEvent(output);
+                assertThat(usage.id()).isEqualTo("201");
+                assertThat(usage.payload().at("/params/update")).isEqualTo(json.readTree("""
+                        {"sessionUpdate":"agent_message_chunk","messageId":"item_turn-1_assistant",
+                         "content":{"type":"text","text":""},
+                         "_meta":{"usage":{"inputTokens":300,"outputTokens":30,"cachedReadTokens":140}}}
+                        """));
+                assertThat(nextEvent(output).id()).isEqualTo("202");
+            }
+            // Each frame the client missed is replayed in its own slot, also when the diagnostics went stale.
+            when(diagnostics.context(TENANT, ACTOR, SESSION)).thenReturn(json.readTree("{\"stale\":true}"));
+            for (List<String> resume : List.of(List.of("100", "201", "202"), List.of("200", "201", "202"),
+                    List.of("201", "202"))) {
+                try (BufferedReader resumed = stream(connection, SESSION, resume.getFirst())) {
+                    for (String id : resume.subList(1, resume.size())) {
+                        SseFrame frame = nextEvent(resumed);
+                        assertThat(frame.id()).isEqualTo(id);
+                        assertThat(frame.payload().has("result")).isEqualTo("202".equals(id));
+                    }
+                }
+            }
+            try (BufferedReader afterTerminal = stream(connection, SESSION, "202")) {
+                post(connection, SESSION, """
+                        {"jsonrpc":"2.0","id":6,"method":"session/cancel","params":{"sessionId":"s1"}}
+                        """, 202);
+                assertThat(nextEvent(afterTerminal).payload().path("id").asInt()).isEqualTo(6);
+            }
+        } finally {
+            close(connection);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"turn.failed", "turn.cancelled"})
+    void unfinishedTurnReportsItsUsageBeforeTheTerminal(String type) throws Exception {
+        when(sessions.submitTurn(eq(TENANT), eq(ACTOR), anyString(), eq(SESSION), any())).thenAnswer(invocation -> {
+            events.add(event(1, TURN, type, null,
+                    Map.of("usage", Map.of("inputTokens", 300, "outputTokens", 30)), true));
+            return new CommandAdmission(SESSION, TURN, "running", false);
+        });
+        String connection = initialize();
+        try (BufferedReader control = stream(connection, null)) {
+            create(connection, control);
+            try (BufferedReader output = stream(connection, SESSION)) {
+                post(connection, SESSION, PROMPT, 202);
+                SseFrame usage = nextEvent(output);
+                assertThat(usage.id()).isEqualTo("101");
+                assertThat(usage.payload().at("/params/update/_meta/usage/inputTokens").asLong()).isEqualTo(300L);
+                assertThat(nextEvent(output).id()).isEqualTo("102");
+            }
+            try (BufferedReader afterUsage = stream(connection, SESSION, "101")) {
+                SseFrame terminal = nextEvent(afterUsage);
+                assertThat(terminal.id()).isEqualTo("102");
+                assertThat(terminal.payload().path("id").asInt()).isEqualTo(3);
             }
         } finally {
             close(connection);
@@ -2335,15 +2421,15 @@ class ManagedAgentAcpIntegrationTest {
         String connection = initialize();
         try (BufferedReader control = stream(connection, null)) {
             create(connection, control);
-            // 1. Turn 1 settles while diagnostics are stale -> terminal emitted at 200 (DONE, lastEmittedId=200).
+            // 1. Turn 1 settles while diagnostics are stale -> terminal emitted at 202 (DONE, lastEmittedId=202).
             try (BufferedReader output = stream(connection, SESSION)) {
                 post(connection, SESSION, PROMPT, 202);
                 assertThat(nextEvent(output).id()).isEqualTo("100");
                 SseFrame done1 = nextEvent(output);
-                assertThat(done1.id()).isEqualTo("200");
+                assertThat(done1.id()).isEqualTo("202");
                 assertThat(done1.payload().path("id").asInt()).isEqualTo(3);
             }
-            // Diagnostics turn fresh for turn-1; resuming below 200 (client missed 200) must emit usage@200 + term@201.
+            // Diagnostics turn fresh for turn-1; resuming below 200 must emit usage@200 + term@202.
             diagResponse.set(json.readTree("""
                     {"stale":false,"context":{"turnId":"turn-1","inputTokens":1500,"contextWindowSize":128000}}
                     """));
@@ -2352,16 +2438,16 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(usage.id()).isEqualTo("200");
                 assertThat(usage.payload().at("/params/update/sessionUpdate").asText()).isEqualTo("usage_update");
                 SseFrame term = nextEvent(resumedBelow);
-                assertThat(term.id()).isEqualTo("201");
+                assertThat(term.id()).isEqualTo("202");
                 assertThat(term.payload().path("id").asInt()).isEqualTo(3);
                 assertThat(term.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
             }
 
-            // 2. Turn 2 settles with fresh diagnostics -> usage@400 + terminal@401 (DONE, lastEmittedId=401).
+            // 2. Turn 2 settles with fresh diagnostics -> usage@400 + terminal@402 (DONE, lastEmittedId=402).
             diagResponse.set(json.readTree("""
                     {"stale":false,"context":{"turnId":"turn-2","inputTokens":2400,"contextWindowSize":128000}}
                     """));
-            try (BufferedReader output = stream(connection, SESSION, "201")) {
+            try (BufferedReader output = stream(connection, SESSION, "202")) {
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{
                          "sessionId":"s1","prompt":[{"type":"text","text":"Second turn"}]}}
@@ -2369,20 +2455,20 @@ class ManagedAgentAcpIntegrationTest {
                 assertThat(nextEvent(output).id()).isEqualTo("300");
                 assertThat(nextEvent(output).id()).isEqualTo("400");
                 SseFrame done2 = nextEvent(output);
-                assertThat(done2.id()).isEqualTo("401");
+                assertThat(done2.id()).isEqualTo("402");
                 assertThat(done2.payload().path("id").asInt()).isEqualTo(4);
             }
-            // Diagnostics turn stale; client resumes at 400 (received usage@400, missed term@401) -> receives term@401.
+            // Diagnostics turn stale; client resumes at 400 (received usage@400, missed term@402) -> receives term@402.
             diagResponse.set(json.readTree("""
                     {"stale":true,"context":{"turnId":"turn-2","inputTokens":2400,"contextWindowSize":128000}}
                     """));
             try (BufferedReader resumedAfterUsage = stream(connection, SESSION, "400")) {
                 SseFrame replayedTerm = nextEvent(resumedAfterUsage);
-                assertThat(replayedTerm.id()).isEqualTo("401");
+                assertThat(replayedTerm.id()).isEqualTo("402");
                 assertThat(replayedTerm.payload().path("id").asInt()).isEqualTo(4);
                 assertThat(replayedTerm.payload().at("/result/stopReason").asText()).isEqualTo("end_turn");
 
-                // 3. Turn 3 completes with stale=false but mismatched turnId -> omits usage_update, terminal at 600.
+                // 3. Turn 3 completes with stale=false but mismatched turnId -> omits usage_update, terminal at 602.
                 diagResponse.set(json.readTree("""
                         {"stale":false,"context":{"turnId":"turn-other","inputTokens":999,"contextWindowSize":128000}}
                         """));
@@ -2392,14 +2478,14 @@ class ManagedAgentAcpIntegrationTest {
                         """, 202);
                 assertThat(nextEvent(resumedAfterUsage).id()).isEqualTo("500");
                 SseFrame done3 = nextEvent(resumedAfterUsage);
-                assertThat(done3.id()).isEqualTo("600");
+                assertThat(done3.id()).isEqualTo("602");
                 assertThat(done3.payload().path("id").asInt()).isEqualTo(5);
             }
-            // Reconnect at 600 after stale/no-usage settlement with fresh turn-3 diagnostics must not duplicate 601.
+            // Reconnect at 602 after stale/no-usage settlement with fresh turn-3 diagnostics must not duplicate it.
             diagResponse.set(json.readTree("""
                     {"stale":false,"context":{"turnId":"turn-3","inputTokens":3000,"contextWindowSize":128000}}
                     """));
-            try (BufferedReader resumedAtTerm = stream(connection, SESSION, "600")) {
+            try (BufferedReader resumedAtTerm = stream(connection, SESSION, "602")) {
                 post(connection, SESSION, """
                         {"jsonrpc":"2.0","id":6,"method":"session/cancel","params":{"sessionId":"s1"}}
                         """, 202);
@@ -2500,8 +2586,8 @@ class ManagedAgentAcpIntegrationTest {
                 .thenReturn(new PublicList<>("list", List.of(), false, null));
         when(sessions.listPublicItemsForHandoff(TENANT, ACTOR, "s2", null, 50))
                 .thenReturn(handoffPage(List.of(), false, null, 0L));
-        List<PublicEvent> s2Events = new CopyOnWriteArrayList<>();
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq("s2"), anyLong(), eq(100))).thenAnswer(inv -> {
+        List<EventRecord> s2Events = new CopyOnWriteArrayList<>();
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq("s2"), anyLong(), eq(100))).thenAnswer(inv -> {
             long after = inv.getArgument(3);
             return new PublicList<>("list", s2Events.stream().filter(e -> e.sequence() > after).toList(), false, null);
         });
@@ -2873,7 +2959,7 @@ class ManagedAgentAcpIntegrationTest {
         when(sessions.changeWebShellSessionApproval(eq(TENANT), eq(ACTOR), eq(SESSION), anyString(),
                 eq("auto-edit"), eq(0L), isNull()))
                 .thenReturn(mock(WebShellApprovalChangeResult.class));
-        when(sessions.publicEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
+        when(sessions.sessionEvents(eq(TENANT), eq(ACTOR), eq(SESSION), anyLong(), eq(100)))
                 .thenAnswer(inv -> {
                     if (failNextPoll.compareAndSet(true, false)) {
                         pollFailures.incrementAndGet();
@@ -3818,16 +3904,16 @@ class ManagedAgentAcpIntegrationTest {
                 """));
     }
 
-    private static PublicEvent event(long sequence, String turnId, String type, String itemId,
+    private static EventRecord event(long sequence, String turnId, String type, String itemId,
             Map<String, Object> data, boolean terminal) {
-        return new PublicEvent(1, 1, sequence, "event-" + sequence, SESSION, turnId, itemId, null,
-                type, sequence, data, terminal);
+        return new EventRecord(TENANT, SESSION, sequence, "event-" + sequence, turnId, type, data, terminal,
+                null, sequence, 1, 1, itemId, null);
     }
 
-    private static PublicItem item(String id, String type, String text, long sequence) {
-        return new PublicItem(id, "item", SESSION, TURN, "message", "user", 1, "completed",
-                List.of(new PublicContentPart("part", type, text, sequence, sequence)), Map.of(),
-                sequence, sequence, sequence, sequence);
+    private static ItemRecord item(String id, String type, String text, long sequence) {
+        return new ItemRecord(TENANT, SESSION, id, TURN, "message", "user", "completed", Map.of(),
+                sequence, sequence, sequence, sequence, 1L,
+                List.of(new ItemPartRecord("part", type, text, sequence, sequence, sequence, sequence, 1L)));
     }
 
     private HttpRequest.Builder request(String connection, String session, String actor) {
@@ -3925,9 +4011,9 @@ class ManagedAgentAcpIntegrationTest {
         }
     }
 
-    private static PublicItemHandoffPage handoffPage(List<PublicItem> items, boolean hasMore,
+    private static MessageHandoffPage handoffPage(List<ItemRecord> items, boolean hasMore,
             String nextCursor, long sequence) {
-        return new PublicItemHandoffPage(items, hasMore, nextCursor, sequence, sequence,
+        return new MessageHandoffPage(items, Map.of(), hasMore, nextCursor, sequence, sequence,
                 sequence, null, UnprojectedTail.EMPTY);
     }
 
