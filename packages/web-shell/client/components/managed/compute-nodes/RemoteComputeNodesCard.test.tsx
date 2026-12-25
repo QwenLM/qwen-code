@@ -18,6 +18,7 @@ import {
   createWorkerGatewayClient,
   type PersonalWorkspaceRecord,
   type WorkerGatewayNode,
+  type WorkerGatewayRequester,
 } from './worker-gateway-client';
 
 const writeClipboardMock = vi.fn(async () => undefined);
@@ -387,7 +388,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     ).not.toBeNull();
   });
 
-  it('approves or denies a CLI-shown device code without polling and generates an Enrollment Token inside WebShell portal root', async () => {
+  it('approves or denies device codes and keeps enrollment usable on older gateways', async () => {
     let nodes: WorkerGatewayNode[] = [];
     const requestedPaths: string[] = [];
 
@@ -421,6 +422,9 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
           expiresAt: Date.now() + 900_000,
         });
       }
+      if (path === '/v1/personal-workers/pairings/pair-200/node') {
+        return jsonResponse({ error: { code: 'not_found' } }, 404);
+      }
       return jsonResponse({}, 404);
     });
 
@@ -442,6 +446,16 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       '[data-testid="worker-pairing-dialog"]',
     );
     expect(dialog).not.toBeNull();
+    expect(
+      dialog!.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('Set up');
+    const deviceTab = findButtonByText(dialog!, 'Device code')!;
+    await act(async () => {
+      deviceTab.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      deviceTab.click();
+    });
     expect(dialog!.textContent).toContain('qwen worker connect --server');
     // The browser never initiates or polls a device-code session; the CLI owns that flow.
     expect(findButtonByText(dialog!, 'Generate device code')).toBeUndefined();
@@ -516,24 +530,507 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       ).toBeDefined();
     });
     await act(async () => {
+      setInputValue(
+        dialog!.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/repos',
+      );
+    });
+    await act(async () => {
       findButtonByText(dialog!, 'Generate enrollment token')!.click();
     });
-    expect(
-      dialog!.querySelector('[data-testid="enrollment-token-value"]')
-        ?.textContent,
-    ).toBe('qw_enr_token_xyz');
+    expect(dialog!.textContent).toContain('bind manually');
+    await act(async () => findButtonByText(dialog!, 'Copy token')!.click());
+    expect(writeClipboardMock).toHaveBeenCalledWith('qw_enr_token_xyz');
     expect(
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root <path> --start',
+      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root /srv/repos --start',
     );
     await act(async () => {
       findButtonByText(dialog!, 'Copy command')!.click();
     });
     expect(writeClipboardMock).toHaveBeenCalledWith(
-      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root <path> --start',
+      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root /srv/repos --start',
     );
+  });
+
+  it('waits for this pairing, not a same-name node, then opens binding with the reported root', async () => {
+    let checks = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/pairings/pair-1/node')) {
+        checks++;
+        if (checks === 1) return jsonResponse({ node: null });
+        if (checks === 2)
+          return jsonResponse({
+            node: makeNode({
+              nodeId: 'new',
+              online: false,
+              onlineState: 'OFFLINE',
+            }),
+          });
+      }
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [makeNode()] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'pair-1',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      if (path.endsWith('/pairings/pair-1/node'))
+        return jsonResponse({
+          node: makeNode({ nodeId: 'new', allowedRoots: ['/srv/new'] }),
+        });
+      return jsonResponse({ workspaces: [] });
+    });
+    await renderWithShell(
+      <RemoteComputeNodesCard
+        request={request}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => findButtonByText(container, 'Pair device')!.click());
+    const input = portalRoot.querySelector<HTMLInputElement>(
+      '#worker-enrollment-root',
+    )!;
+    await act(async () => setInputValue(input, 'relative'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(portalRoot.querySelector('[role="alert"]')).not.toBeNull();
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(input, '/srv/requested'));
+    const server = portalRoot.querySelector<HTMLInputElement>(
+      '#worker-enrollment-server',
+    )!;
+    await act(async () => setInputValue(server, 'http://gw.example.com'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com?'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com'));
+    await act(async () => setInputValue(server, 'https://gw.example.com/a\tx'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com'));
+    await act(async () => setInputValue(input, '/srv/bad\tpath'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    for (const unsafeWindowsRoot of [
+      'C:\\Projects\\$repo',
+      'C:\\Projects\\%USER%\\repo',
+      'C:\\Projects\\`repo',
+      'C:\\x"; calc; echo "',
+      '\\\\server\\$share\\repo',
+    ]) {
+      await act(async () => setInputValue(input, unsafeWindowsRoot));
+      await act(async () =>
+        findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+      );
+      expect(
+        request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+      ).toBe(false);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(portalRoot.querySelector('[role="alert"]')?.textContent).toContain(
+        'Windows enrollment arguments',
+      );
+    }
+    await act(async () => setInputValue(server, 'https://gw.example.com/$gw'));
+    await act(async () => setInputValue(input, 'C:\\Projects\\ok'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(server, 'https://gw.example.com'));
+    await act(async () => setInputValue(input, '/srv/requested'));
+    vi.useFakeTimers();
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('2.');
+    expect(request).toHaveBeenLastCalledWith(
+      '/v1/personal-workers/pairings/pair-1/node',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(portalRoot.textContent).toContain('Registered. Waiting');
+    expect(findButtonByText(portalRoot, 'Copy command')).toBeUndefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+    expect(findButtonByText(portalRoot, 'Create workspace')!.disabled).toBe(
+      true,
+    );
+    expect(
+      portalRoot.querySelector<HTMLInputElement>('#worker-workspace-path')
+        ?.value,
+    ).toBe('/srv/new');
+  });
+
+  const startEnrollment = async (request: WorkerGatewayRequester) => {
+    await renderWithShell(
+      <RemoteComputeNodesCard
+        request={request}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => findButtonByText(container, 'Pair device')!.click());
+    await act(async () =>
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/requested',
+      ),
+    );
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+  };
+
+  it('expires a pending command and aborts an outstanding status request', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | null | undefined;
+    const request = async (path: string, init?: RequestInit) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'p',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      if (path.endsWith('/pairings/p/node')) {
+        if (signal) return jsonResponse({}, 404);
+        signal = init?.signal;
+        return new Promise<Response>(() => {});
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+    await startEnrollment(request);
+    expect(signal?.aborted).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(portalRoot.textContent).toContain('Expired');
+    expect(
+      portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
+    ).toBeNull();
+  });
+
+  it('keeps polling after local expiry while the gateway still reports pending', async () => {
+    vi.useFakeTimers();
+    let checks = 0;
+    const request = async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'pair-skew',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      if (path.endsWith('/pairings/pair-skew/node')) {
+        checks++;
+        if (checks <= 2) return jsonResponse({ node: null });
+        return jsonResponse({
+          node: makeNode({
+            nodeId: 'new-skew',
+            online: true,
+            onlineState: 'ONLINE',
+            allowedRoots: ['/srv/new'],
+          }),
+        });
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+    await startEnrollment(request);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(portalRoot.textContent).toContain('Expired');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+  });
+
+  it('keeps the workspace binding dialog open while creation is in flight', async () => {
+    let resolveCreate!: (response: Response) => void;
+    const createResponse = new Promise<Response>((resolve) => {
+      resolveCreate = resolve;
+    });
+    const onOpenChange = vi.fn();
+    const onWorkspaceCreated = vi.fn();
+    const client = createWorkerGatewayClient({
+      request: async (path: string, init?: RequestInit) => {
+        if (path.endsWith('/probe-directory')) {
+          return jsonResponse({
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+            canonicalPath: '/srv/repos',
+          });
+        }
+        if (path.endsWith('/workspaces') && init?.method === 'POST') {
+          return createResponse;
+        }
+        return jsonResponse({}, 404);
+      },
+    });
+    await renderWithShell(
+      <WorkerWorkspaceBindDialog
+        open
+        onOpenChange={onOpenChange}
+        node={makeNode()}
+        client={client}
+        onWorkspaceCreated={onWorkspaceCreated}
+        fromWizard
+      />,
+    );
+    const dialog = portalRoot.querySelector(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    await act(async () => {
+      findButtonByText(dialog, 'Probe directory')!.click();
+    });
+    await vi.waitFor(() => {
+      expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(
+        false,
+      );
+    });
+    await act(async () => {
+      findButtonByText(dialog, 'Create workspace')!.click();
+    });
+    const closeButton = dialog.querySelector<HTMLButtonElement>(
+      '[data-slot="dialog-close"]',
+    )!;
+    await act(async () => closeButton.click());
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(
+      portalRoot.querySelector('[data-testid="worker-workspace-bind-dialog"]'),
+    ).not.toBeNull();
+    await act(async () => {
+      resolveCreate(
+        jsonResponse({
+          workspaceId: 'ws-busy',
+          nodeId: 'node-alpha',
+          canonicalRoot: '/srv/repos',
+          virtualMountRoot: '/mnt/ws-busy',
+          aliasPath: '/mnt/ws-busy',
+          displayName: 'repo',
+          isolationClass: 'session',
+        }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(onWorkspaceCreated).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('stops waiting when the registered worker is revoked', async () => {
+    vi.useFakeTimers();
+    let checks = 0;
+    const request = async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'pair-revoked',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 60_000,
+        });
+      if (path.endsWith('/pairings/pair-revoked/node')) {
+        checks++;
+        if (checks === 1)
+          return jsonResponse({
+            node: makeNode({ online: false, onlineState: 'OFFLINE' }),
+          });
+        return jsonResponse(
+          { error: { code: 'personal_worker_pairing_not_found' } },
+          404,
+        );
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+    await startEnrollment(request);
+    expect(portalRoot.textContent).toContain('Registered. Waiting');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(7500);
+    });
+    expect(checks).toBe(2);
+    expect(portalRoot.textContent).toContain('pair again');
+    expect(findButtonByText(portalRoot, 'Retry')).toBeUndefined();
+    expect(findButtonByText(portalRoot, 'Copy command')).toBeUndefined();
+  });
+
+  it('can start a new pairing after the gateway invalidates an unused token', async () => {
+    vi.useFakeTimers();
+    let issued = 0;
+    const request = async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens')) {
+        issued++;
+        return jsonResponse({
+          pairingId: `pair-${issued}`,
+          enrollmentToken: `token-${issued}`,
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      if (path.endsWith('/pairings/pair-1/node')) return jsonResponse({}, 410);
+      if (path.endsWith('/pairings/pair-2/node'))
+        return jsonResponse({ node: makeNode() });
+      return jsonResponse({ workspaces: [] });
+    };
+    await startEnrollment(request);
+    expect(portalRoot.textContent).toContain('Expired');
+    expect(findButtonByText(portalRoot, 'Copy command')).toBeUndefined();
+    expect(findButtonByText(portalRoot, 'Retry')).toBeUndefined();
+    await act(async () =>
+      findButtonByText(portalRoot, 'Back to setup')!.click(),
+    );
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(issued).toBe(2);
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+  });
+
+  it('keeps retry working after expiry when the last pairing query fails transiently', async () => {
+    vi.useFakeTimers();
+    let pairingChecks = 0;
+    let tokenCalls = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens')) {
+        tokenCalls += 1;
+        return jsonResponse({
+          pairingId: 'pair-expiry',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      }
+      if (path.endsWith('/pairings/pair-expiry/node')) {
+        pairingChecks += 1;
+        if (pairingChecks === 1) return jsonResponse({ node: null });
+        if (pairingChecks === 2) return jsonResponse({}, 503);
+        return jsonResponse({
+          node: makeNode({
+            nodeId: 'new-online',
+            status: 'ACTIVE',
+            online: true,
+            onlineState: 'ONLINE',
+            allowedRoots: ['/srv/new'],
+          }),
+        });
+      }
+      return jsonResponse({ workspaces: [] });
+    });
+    await startEnrollment(request);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(portalRoot.textContent).toContain(
+      'Cannot check registration. Retry or close',
+    );
+    expect(findButtonByText(portalRoot, 'Retry')).toBeDefined();
+    expect(
+      portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
+    ).toBeNull();
+    await act(async () => {
+      findButtonByText(portalRoot, 'Retry')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+    expect(findButtonByText(portalRoot, 'Copy command')).toBeUndefined();
+    expect(tokenCalls).toBe(1);
+  });
+
+  it('times out a hung pairing status query and allows retry to continue polling', async () => {
+    vi.useFakeTimers();
+    let pairingChecks = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens')) {
+        return jsonResponse({
+          pairingId: 'pair-hang',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      if (path.endsWith('/pairings/pair-hang/node')) {
+        pairingChecks += 1;
+        if (pairingChecks <= 2) {
+          return jsonResponse({
+            node: makeNode({
+              nodeId: 'new-hang',
+              online: false,
+              onlineState: 'OFFLINE',
+            }),
+          });
+        }
+        if (pairingChecks === 3) return new Promise<Response>(() => {});
+        return jsonResponse({
+          node: makeNode({
+            nodeId: 'new-hang',
+            status: 'ACTIVE',
+            online: true,
+            onlineState: 'ONLINE',
+            allowedRoots: ['/srv/new'],
+          }),
+        });
+      }
+      return jsonResponse({ workspaces: [] });
+    });
+    await startEnrollment(request);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(pairingChecks).toBe(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000);
+    });
+    expect(pairingChecks).toBe(3);
+    expect(portalRoot.textContent).toContain('Cannot check registration.');
+    expect(findButtonByText(portalRoot, 'Retry')).toBeDefined();
+    await act(async () => {
+      findButtonByText(portalRoot, 'Retry')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(pairingChecks).toBe(4);
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
   });
 
   it('probes a remote directory and materializes an external workspace from the node action', async () => {

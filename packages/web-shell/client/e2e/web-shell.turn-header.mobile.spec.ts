@@ -279,7 +279,7 @@ test('heavy Chinese turn header wraps cleanly without clipping on iPhone @smoke'
   });
 });
 
-test('live mobile turn header and described generic shell stay single-row on iPhone @smoke', async ({
+test('live mobile turn header and described generic shell stay single-row on iPhone', async ({
   page,
 }, testInfo) => {
   const now = Date.now();
@@ -457,7 +457,7 @@ test('live mobile turn header and described generic shell stay single-row on iPh
   expect(layout.liveDescTimeDelta).toBeLessThanOrEqual(4);
 });
 
-test('short single-row turn header keeps 44px coarse-pointer touch height on iPhone @smoke', async ({
+test('short single-row turn header keeps 44px coarse-pointer touch height on iPhone', async ({
   page,
 }, testInfo) => {
   const baseTs = Date.UTC(2026, 11, 14, 7, 12, 22);
@@ -510,7 +510,7 @@ test('short single-row turn header keeps 44px coarse-pointer touch height on iPh
   });
 });
 
-test('trajectory turn header stays visible with compact summary on mobile @smoke', async ({
+test('trajectory turn header stays visible with compact summary on mobile', async ({
   page,
 }) => {
   const unexpected = await routeManagedTrajectoryApi(page);

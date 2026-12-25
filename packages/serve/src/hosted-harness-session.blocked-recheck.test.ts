@@ -64,10 +64,12 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
 
   let controls: ManagedHookControl[];
   let unknown: HookEventName | undefined;
+  let silent: boolean;
 
   beforeEach(() => {
     controls = [];
     unknown = undefined;
+    silent = false;
     // The Store gives the same writer its live lease again.
     state.allowUnsealedTakeover = true;
     vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
@@ -111,6 +113,7 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
             : operation.targetOperationId;
         if (operation.kind === 'hook-execute')
           hookOf.set(operationId, operation.hookId);
+        else if (silent) return new Promise(() => {});
         return hookOf.get(operationId) === unknown
           ? { operationId, state: 'outcome_unknown' }
           : {
@@ -133,7 +136,7 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     definition: Record<string, unknown> = {},
     loaded = definition,
   ) {
-    const server = await app(true);
+    let server = await app(true);
     const created = await headers(supertest(server).post('/session'))
       .send({
         sessionId: SESSION_ID,
@@ -185,13 +188,17 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       clientId = body.clientId as string;
       return rebuilt;
     };
-    return { blocks, load, recheck };
+    /** Loses this Harness. The next load reaches another one. */
+    const restart = async () => {
+      server = await app(true);
+    };
+    return { blocks, load, recheck, restart };
   }
 
   const hooked = { toolProfile: FILE_PROFILE, hookCatalog: hookPin };
 
-  it('continues once the outcome of a PostToolUse Hook is known', async () => {
-    unknown = HookEventName.PostToolUse;
+  /** Makes the first model call run one tool. */
+  function runsOneTool() {
     vi.spyOn(HostedWorkspaceBroker.prototype, 'prepare').mockResolvedValue(
       '66666666-6666-4666-8666-666666666666',
     );
@@ -219,6 +226,12 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
           signal,
         ) as never,
     );
+    return execute;
+  }
+
+  it('continues once the outcome of a PostToolUse Hook is known', async () => {
+    unknown = HookEventName.PostToolUse;
+    const execute = runsOneTool();
     const { recheck } = await blockTurn({ ...hooked, approvalMode: 'yolo' });
 
     expect(await recheck()).toBe(false);
@@ -232,6 +245,61 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     expect(execute).toHaveBeenCalledOnce();
     expect(executed(HookEventName.PostToolUse)).toBe(1);
     expect(state.model).toHaveBeenCalledTimes(2);
+  });
+
+  it('continues once a Hook that a takeover left unknown is known', async () => {
+    unknown = HookEventName.PostToolUse;
+    const execute = runsOneTool();
+    const { blocks, recheck, restart } = await blockTurn({
+      ...hooked,
+      approvalMode: 'yolo',
+    });
+    await restart();
+    // As the real model loop does while the outcome of a Hook is unknown.
+    state.model.mockRejectedValueOnce(
+      new HostedToolRecoveryRequiredError(new Error('unknown Hook')),
+    );
+    expect(await recheck()).toBe(true);
+    await blocks();
+    expect(await recheck()).toBe(false);
+
+    unknown = undefined;
+    expect(await recheck()).toBe(true);
+    await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+      timeout: settleTimeoutMs(),
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(state.model).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up on a Hook that nobody answers for and asks again later', async () => {
+    unknown = HookEventName.PostToolUse;
+    runsOneTool();
+    const { recheck } = await blockTurn({ ...hooked, approvalMode: 'yolo' });
+    const asked = () =>
+      controls.filter(({ kind }) => kind === 'hook-status').length;
+    const before = asked();
+    const budget = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === 5_000 ? budget.signal : timeout(ms),
+    );
+
+    silent = true;
+    const first = recheck();
+    await vi.waitFor(() => expect(asked()).toBe(before + 1));
+    expect(await recheck()).toBe(false);
+    expect(asked()).toBe(before + 1);
+    budget.abort();
+    expect(await first).toBe(false);
+
+    silent = false;
+    unknown = undefined;
+    vi.mocked(AbortSignal.timeout).mockRestore();
+    expect(await recheck()).toBe(true);
+    await vi.waitFor(async () => expect(await outcome()).toBe('completed'), {
+      timeout: settleTimeoutMs(),
+    });
   });
 
   it('rebuilds a Turn that no load can continue only once', async () => {
@@ -267,6 +335,34 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       timeout: settleTimeoutMs(),
     });
     expect(state.model).toHaveBeenCalledTimes(2);
+  });
+
+  it('rebuilds a Session once for two rechecks at the same time', async () => {
+    state.model.mockRejectedValueOnce(
+      new HostedToolRecoveryRequiredError(new Error('unknown outcome')),
+    );
+    const { load } = await blockTurn(hooked);
+    const opened = state.openedJournals.length;
+    // Both rechecks end while the first one still evicts the Session.
+    const project = ManagedSessionRecordSink.prototype.project;
+    let rechecks = 0;
+    let meet!: () => void;
+    const met = new Promise<void>((resolve) => (meet = resolve));
+    vi.spyOn(ManagedSessionRecordSink.prototype, 'project').mockImplementation(
+      async function (this: ManagedSessionRecordSink) {
+        if ((rechecks += 1) === 2) meet();
+        await met;
+        return project.call(this);
+      },
+    );
+    let evict!: () => void;
+    state.writerLocalStopHold = new Promise((resolve) => (evict = resolve));
+
+    const loads = [load(), load()].map(async (sent) => (await sent).status);
+    expect(await Promise.race(loads)).toBe(409);
+    evict();
+    expect((await Promise.all(loads)).sort()).toEqual([200, 409]);
+    expect(state.openedJournals.length).toBe(opened + 1);
   });
 
   it('answers a Skill call that lost its response', async () => {
