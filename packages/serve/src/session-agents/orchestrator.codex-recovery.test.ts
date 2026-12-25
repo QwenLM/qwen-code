@@ -342,12 +342,7 @@ it('keeps remote runs while recovering only Codex when collaboration is off', as
   let file = await readSessionAgents(projectRoot, SESSION);
   expect(file.runs.find((run) => run.id === 'sr_remote_mixed')).toMatchObject({
     status: 'running',
-    lease: {
-      leaseId: 'L2',
-      attempt: 1,
-      lastSequence: 7,
-      expiresAt: 1_234_567_890,
-    },
+    lease: lease({ leaseId: 'L2', lastSequence: 7 }),
   });
   expect(await orchestrator.liveRuns()).toEqual([]);
 

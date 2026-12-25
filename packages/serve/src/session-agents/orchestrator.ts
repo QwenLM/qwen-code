@@ -2872,7 +2872,8 @@ export class SessionAgentOrchestrator {
     } catch (error) {
       return {
         status: controller.signal.aborted ? 'cancelled' : 'failed',
-        outputText: live.frame.outputText ?? '',
+        outputText:
+          run.agentId === BUILTIN_CODEX.id ? '' : (live.frame.outputText ?? ''),
         error: getErrorMessage(error),
       };
     }

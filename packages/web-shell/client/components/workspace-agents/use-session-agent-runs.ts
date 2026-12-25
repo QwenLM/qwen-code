@@ -91,7 +91,8 @@ export function useSessionRunStream(
     };
   }, [api, sessionId, collaboration, enabled, activate, availability]);
   const active =
-    collaboration || (stream?.api === api && stream?.id === sessionId);
+    collaboration ||
+    (enabled && stream?.api === api && stream?.id === sessionId);
   return { streamApi: active ? api : undefined, activate };
 }
 

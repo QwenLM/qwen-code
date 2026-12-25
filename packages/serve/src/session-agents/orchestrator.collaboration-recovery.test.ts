@@ -872,6 +872,29 @@ it('clears Codex preview and fails running steps on recorded cancel', async () =
     expect(payload?.steps?.[0]?.status).toBe('failed');
   });
 });
+it('clears Codex preview when the adapter throws', async () => {
+  const { bridge, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    getAdapter: (program) => ({
+      program,
+      runTurn: (input) => {
+        input.onEvent({ type: 'text_delta', text: 'commentary partial' });
+        return Promise.reject(new Error('adapter crashed'));
+      },
+    }),
+  });
+  await orchestrator.mention(SESSION, {
+    text: '@codex work',
+    clientMessageId: 'm-throw',
+    builtinCodex: true,
+  });
+  await vi.waitFor(() => {
+    const payload = bridge.records.at(-1)?.systemPayload as
+      | { displayText?: string; status?: string }
+      | undefined;
+    expect(payload).toMatchObject({ status: 'failed', displayText: '' });
+  });
+});
 it('adopts builtin runs when collaboration turns off mid-scan', async () => {
   await runToggleScan(true, false, 'sr_codex_off');
 });

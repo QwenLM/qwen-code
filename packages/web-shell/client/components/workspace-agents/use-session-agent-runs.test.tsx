@@ -236,6 +236,9 @@ describe('useSessionAgentRuns', () => {
     await act(async () => root.render(<Stream enabled={true} />));
     expect(api.listRuns).toHaveBeenCalledTimes(1);
     expect(current.streamApi).toBe(api);
+
+    await act(async () => root.render(<Stream enabled={false} />));
+    expect(current.streamApi).toBeUndefined();
   });
 
   it('retries a failed initial probe with backoff and activates on success', async () => {
