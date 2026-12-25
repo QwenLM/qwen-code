@@ -28,6 +28,39 @@ afterEach(async () => {
 });
 
 describe('Worker Gateway E2E', () => {
+  it('hides expired pairings before the cleanup timer runs', async () => {
+    let now = Date.now();
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'prov-secret-1',
+      managementToken: 'mgmt-secret-1',
+      now: () => now,
+    });
+    activeCleanups.push(() => gateway.close());
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const base = `${gateway.publicUrl}/v1/personal-workers`;
+    const issued = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const url = `${base}/pairings/${issued.json['pairingId']}/node`;
+    expect((await fetch(url, { headers })).status).toBe(200);
+    const used = await postJson(`${base}/enrollment-tokens`, {}, headers);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/enroll`,
+      {
+        enrollmentToken: used.json['enrollmentToken'],
+      },
+    );
+    expect(enrolled.status).toBe(200);
+    now = Number(issued.json['expiresAt']);
+    expect((await fetch(url, { headers })).status).toBe(404);
+    const lookup = await fetch(
+      `${base}/pairings/${used.json['pairingId']}/node`,
+      { headers },
+    );
+    expect(await lookup.json()).toMatchObject({
+      node: { nodeId: enrolled.json['nodeId'], online: false },
+    });
+  });
+
   it('supports Device Flow pairing, enrollment tokens, 4409 replacement, and 4401 rotation/revocation eviction', async () => {
     const gateway = await createWorkerGateway({
       dbPath: ':memory:',
@@ -123,6 +156,18 @@ describe('Worker Gateway E2E', () => {
       actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1'),
     );
     expect(issuedEnr.status).toBe(200);
+    const headers = actorHeaders('tenant-1', 'actor-alice', 'mgmt-secret-1');
+    const pairingUrl = `${gateway.publicUrl}/v1/personal-workers/pairings/${issuedEnr.json['pairingId']}/node`;
+    expect((await fetch(pairingUrl)).status).toBe(401);
+    const pending = await fetch(pairingUrl, { headers });
+    expect(pending.status).toBe(200);
+    expect(await pending.json()).toEqual({ node: null });
+    for (const foreign of [
+      actorHeaders('tenant-1', 'actor-bob', 'mgmt-secret-1'),
+      actorHeaders('tenant-2', 'actor-alice', 'mgmt-secret-1'),
+    ]) {
+      expect((await fetch(pairingUrl, { headers: foreign })).status).toBe(404);
+    }
     const enrToken = String(issuedEnr.json['enrollmentToken']);
     const enrolled = await postJson(
       `${gateway.publicUrl}/v1/worker/v1/enroll`,
@@ -199,6 +244,15 @@ describe('Worker Gateway E2E', () => {
       deviceToken: token2,
       connectionId: 'conn-n2',
     });
+    const paired = await fetch(pairingUrl, { headers });
+    expect(paired.status).toBe(200);
+    const detail = await fetch(
+      `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId2}`,
+      { headers },
+    );
+    const publicNode = await detail.json();
+    expect(publicNode).toMatchObject({ nodeId: nodeId2, online: true });
+    expect(await paired.json()).toEqual({ node: publicNode });
     const revokeRes = await postJson(
       `${gateway.publicUrl}/v1/personal-workers/nodes/${nodeId2}/revoke`,
       {},
@@ -207,6 +261,7 @@ describe('Worker Gateway E2E', () => {
     expect(revokeRes.status).toBe(200);
     expect(revokeRes.json['status']).toBe('REVOKED');
     expect((await connNode2.closedPromise).code).toBe(TOKEN_REVOKED_CLOSE_CODE);
+    expect((await fetch(pairingUrl, { headers })).status).toBe(404);
 
     const revokedPoll = await postJson(
       `${gateway.publicUrl}/v1/worker/v1/poll`,

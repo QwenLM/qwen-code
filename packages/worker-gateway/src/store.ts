@@ -42,6 +42,11 @@ export interface GatewayStore {
   // Pairing sessions & enrollment tokens
   insertPairing(record: PairingSessionRecord): void;
   countActivePendingPairings(now: number): number;
+  findOwnedPairing(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): PairingSessionRecord | null;
   findPairingByDeviceCodeHash(hash: string): PairingSessionRecord | null;
   findPendingPairingByUserCodeHash(
     userCodeHash: string,
@@ -464,6 +469,20 @@ export class SqliteGatewayStore implements GatewayStore {
       )
       .get(now);
     return row ? num(row, 'cnt') : 0;
+  }
+
+  findOwnedPairing(
+    tenantId: string,
+    actorId: string,
+    pairingId: string,
+  ): PairingSessionRecord | null {
+    const row = this.#db
+      .prepare(
+        `SELECT * FROM pairing_sessions
+         WHERE tenant_id = ? AND actor_id = ? AND pairing_id = ?`,
+      )
+      .get(tenantId, actorId, pairingId);
+    return row ? mapPairingRow(row) : null;
   }
 
   findPairingByDeviceCodeHash(hash: string): PairingSessionRecord | null {

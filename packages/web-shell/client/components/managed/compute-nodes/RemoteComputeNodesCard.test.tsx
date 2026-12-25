@@ -442,6 +442,16 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       '[data-testid="worker-pairing-dialog"]',
     );
     expect(dialog).not.toBeNull();
+    expect(
+      dialog!.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('Set up');
+    const deviceTab = findButtonByText(dialog!, 'Device code')!;
+    await act(async () => {
+      deviceTab.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      deviceTab.click();
+    });
     expect(dialog!.textContent).toContain('qwen worker connect --server');
     // The browser never initiates or polls a device-code session; the CLI owns that flow.
     expect(findButtonByText(dialog!, 'Generate device code')).toBeUndefined();
@@ -516,24 +526,151 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
       ).toBeDefined();
     });
     await act(async () => {
+      setInputValue(
+        dialog!.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/repos',
+      );
+    });
+    await act(async () => {
       findButtonByText(dialog!, 'Generate enrollment token')!.click();
     });
-    expect(
-      dialog!.querySelector('[data-testid="enrollment-token-value"]')
-        ?.textContent,
-    ).toBe('qw_enr_token_xyz');
+    await act(async () => findButtonByText(dialog!, 'Copy token')!.click());
+    expect(writeClipboardMock).toHaveBeenCalledWith('qw_enr_token_xyz');
     expect(
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root <path> --start',
+      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root /srv/repos --start',
     );
     await act(async () => {
       findButtonByText(dialog!, 'Copy command')!.click();
     });
     expect(writeClipboardMock).toHaveBeenCalledWith(
-      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root <path> --start',
+      'qwen worker connect --server https://gw.example.com --token qw_enr_token_xyz --root /srv/repos --start',
     );
+  });
+
+  it('waits for this pairing, not a same-name node, then opens binding with the reported root', async () => {
+    let checks = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.endsWith('/pairings/pair-1/node')) {
+        checks++;
+        if (checks === 1) return jsonResponse({ node: null });
+        if (checks === 2)
+          return jsonResponse({
+            node: makeNode({
+              nodeId: 'new',
+              online: false,
+              onlineState: 'OFFLINE',
+            }),
+          });
+      }
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [makeNode()] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'pair-1',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      if (path.endsWith('/pairings/pair-1/node'))
+        return jsonResponse({
+          node: makeNode({ nodeId: 'new', allowedRoots: ['/srv/new'] }),
+        });
+      return jsonResponse({ workspaces: [] });
+    });
+    await renderWithShell(
+      <RemoteComputeNodesCard
+        request={request}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => findButtonByText(container, 'Pair device')!.click());
+    const input = portalRoot.querySelector<HTMLInputElement>(
+      '#worker-enrollment-root',
+    )!;
+    await act(async () => setInputValue(input, 'relative'));
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(portalRoot.querySelector('[role="alert"]')).not.toBeNull();
+    expect(
+      request.mock.calls.some(([url]) => url.endsWith('/enrollment-tokens')),
+    ).toBe(false);
+    await act(async () => setInputValue(input, '/srv/requested'));
+    vi.useFakeTimers();
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('2.');
+    expect(request).toHaveBeenLastCalledWith(
+      '/v1/personal-workers/pairings/pair-1/node',
+      expect.objectContaining({ method: 'GET' }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(portalRoot.textContent).toContain('Registered. Waiting');
+    expect(findButtonByText(portalRoot, 'Copy command')).toBeUndefined();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    expect(
+      portalRoot.querySelector('[aria-current="step"]')?.textContent,
+    ).toContain('3.');
+    expect(findButtonByText(portalRoot, 'Create workspace')!.disabled).toBe(
+      true,
+    );
+    expect(
+      portalRoot.querySelector<HTMLInputElement>('#worker-workspace-path')
+        ?.value,
+    ).toBe('/srv/new');
+  });
+
+  it('expires a pending command and aborts an outstanding status request', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | null | undefined;
+    const request = async (path: string, init?: RequestInit) => {
+      if (path.endsWith('/nodes')) return jsonResponse({ nodes: [] });
+      if (path.endsWith('/enrollment-tokens'))
+        return jsonResponse({
+          pairingId: 'p',
+          enrollmentToken: 'once',
+          expiresAt: Date.now() + 1000,
+        });
+      if (path.endsWith('/pairings/p/node')) {
+        if (signal) return jsonResponse({}, 404);
+        signal = init?.signal;
+        return new Promise<Response>(() => {});
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+    await renderWithShell(
+      <RemoteComputeNodesCard
+        request={request}
+        gatewayOrigin="https://gw.example.com"
+      />,
+    );
+    await act(async () => findButtonByText(container, 'Pair device')!.click());
+    await act(async () =>
+      setInputValue(
+        portalRoot.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/new',
+      ),
+    );
+    await act(async () =>
+      findButtonByText(portalRoot, 'Generate enrollment token')!.click(),
+    );
+    expect(signal?.aborted).toBe(false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(portalRoot.textContent).toContain('Expired');
+    expect(
+      portalRoot.querySelector('[data-testid="enrollment-command-value"]'),
+    ).toBeNull();
   });
 
   it('probes a remote directory and materializes an external workspace from the node action', async () => {
