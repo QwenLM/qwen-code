@@ -249,6 +249,29 @@ describe('isDerivedFromPrSuggestionFill', () => {
         fixCiRecord,
       ),
     ).toBe(false);
+    // A scheme-less reference to a different PR must not match either.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, 'github.com/org/repo/pull/99'),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+    // The same PR referenced without scheme or with www still matches.
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, 'github.com/org/repo/pull/42'),
+        fixCiRecord,
+      ),
+    ).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(
+          PR_URL,
+          'https://www.github.com/org/repo/pull/42',
+        ),
+        fixCiRecord,
+      ),
+    ).toBe(true);
   });
 });
 

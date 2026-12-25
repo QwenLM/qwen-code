@@ -228,9 +228,14 @@ export function isDerivedFromPrSuggestionFill(
   if (record.prUrl) {
     const linkedPrs =
       submittedText.match(
-        /https?:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/gi,
+        /(?:https?:\/\/)?(?:www\.)?[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+/gi,
       ) ?? [];
-    const normalize = (url: string) => url.toLowerCase().replace(/\/+$/, '');
+    const normalize = (url: string) =>
+      url
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^www\./, '')
+        .replace(/\/+$/, '');
     const recordUrl = normalize(record.prUrl);
     if (linkedPrs.some((url) => normalize(url) !== recordUrl)) {
       return false;
