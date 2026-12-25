@@ -239,18 +239,27 @@ independently via `server.replicas` and `harness.replicas`.
   sets `QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS` on Harness Pods. A stopping Pod
   claims no more Sessions and hands its Sessions over, then exits as soon as
   that is done. A running Turn first finishes its current step, one model reply
-  and the tools it asked for, and goes on in another Pod. A Turn that waits for
-  an approval or has background work stays until it ends. The setting is the
-  longest all this may take; empty keeps the Harness default of 45 seconds. The
-  chart sets the Pod's `terminationGracePeriodSeconds` 15 seconds longer. A model
-  reply still running at the limit is cut off, and another Pod requests it again
-  once the 60-second leases lapse. The first reply of a Turn is not requested
+  and the tools it asked for, and goes on in another Pod. A Turn with background
+  work stays until it ends, and so does one that waits for the user unless
+  `server.actionParking` is on. The setting is the longest all this may take;
+  empty keeps the Harness default of 45 seconds. The chart sets the Pod's
+  `terminationGracePeriodSeconds` 15 seconds longer. A model reply still running
+  at the limit is cut off, and another Pod requests it again once the 60-second
+  leases lapse. The first reply of a Turn is not requested
   again if the Session has Hooks or MCP servers. With MCP servers alone the Turn
   ends with the partial reply and the stop reason `harness_interruption`. With
   Hooks it stops as `recovery_blocked` and the Session takes no further messages
   until the Turn is cancelled. Raise the setting if single steps often run longer
   than 45 seconds. Stopping Pods then keep their memory for longer, and a node
   drain or an autoscaler may still enforce a shorter limit of its own.
+- **Waiting Turns**: `server.actionParking` (`false` by default) lets a Turn that
+  waits for an approval or an answer leave its Harness Pod. It sets
+  `QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED` and
+  `QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED`. Such a Turn leaves at once when its Pod
+  stops, and otherwise after 60 seconds; the answer starts it again in any Pod.
+  Without it, one open approval holds a stopping Pod for the whole shutdown time.
+  The measurements for turning it on by default are tracked in
+  [#20037](https://github.com/QwenLM/qwen-code/issues/20037).
 - **Internal CA rotation**: server Pods hot-reload `tls.crt`/`tls.key` in place
   via Spring Boot's SSL bundle file watcher (`reload-on-update=true`). Because
   Node.js reads `NODE_EXTRA_CA_CERTS` at process start, rotating the internal CA
