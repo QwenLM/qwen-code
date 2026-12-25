@@ -14,7 +14,6 @@ import {
   type ComponentProps,
   type ReactNode,
 } from 'react';
-import { BookmarkIcon } from 'lucide-react';
 import type {
   DaemonSessionTurnBookmark,
   DaemonSessionTurnChapter,
@@ -28,15 +27,10 @@ import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../constants/sessions';
 import { useI18n } from '../i18n';
 import { Button } from './ui/button';
 import { TurnChapterMarker } from './TurnChapterMarker';
+import { TurnMarker } from './TurnMarker';
 import { requestToast } from './ToastHost';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from './ui/tooltip';
+import { TooltipProvider } from './ui/tooltip';
 import timelineStyles from './MessageList.module.css';
-import bookmarkStyles from './TurnBookmarks.module.css';
 
 const MARK_GAP = 8;
 const ROW_HEIGHT = 2 + MARK_GAP;
@@ -93,14 +87,16 @@ export function GlobalTurnNavigation({
   follow,
   onSelect,
   action,
+  visible = true,
 }: {
   action?: ReactNode;
   state: DaemonTurnNavigationSnapshot;
   store: DaemonHistoryNavigationStore;
   follow?: { start: number; end: number; current: number };
   onSelect: (ordinal: number) => void;
+  visible?: boolean;
 }) {
-  const { t, isRtl } = useI18n();
+  const { t } = useI18n();
   const rail = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(0);
@@ -397,6 +393,20 @@ export function GlobalTurnNavigation({
                 entry?.label ??
                 bookmark?.label ??
                 state.provisionalTurns[ordinal - state.totalTurns]?.label;
+              const toggleBookmark =
+                state.bookmarksSupported && turnId
+                  ? (target: HTMLButtonElement) =>
+                      handleToggleBookmark(
+                        turnId,
+                        {
+                          ordinal,
+                          label,
+                          timestamp: entry?.timestamp ?? bookmark?.timestamp,
+                        },
+                        target,
+                        ordinal,
+                      )
+                  : undefined;
               const title = [
                 t('timeline.turnPrefix', { index: ordinal + 1 }),
                 isBookmarked ? t('timeline.bookmarked') : undefined,
@@ -506,94 +516,38 @@ export function GlobalTurnNavigation({
                       }
                     />
                   ) : (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          {...buttonProps}
-                          aria-label={title}
-                          data-turn-ordinal={ordinal}
-                          data-turn-bookmarked={isBookmarked || undefined}
-                          onClick={() => onSelect(ordinal)}
-                          onKeyDown={(event) => {
-                            if (
-                              state.bookmarksSupported &&
-                              turnId &&
-                              !event.repeat &&
-                              !event.ctrlKey &&
-                              !event.metaKey &&
-                              !event.altKey &&
-                              (event.key === 'b' || event.key === 'B')
-                            ) {
-                              event.preventDefault();
-                              handleToggleBookmark(
-                                turnId,
-                                {
-                                  ordinal,
-                                  label,
-                                  timestamp:
-                                    entry?.timestamp ?? bookmark?.timestamp,
-                                },
-                                event.currentTarget,
-                                ordinal,
-                              );
-                              return;
-                            }
-                            buttonProps.onKeyDown?.(event);
-                          }}
-                        >
-                          {isBookmarked ? (
-                            <span
-                              className={bookmarkStyles.tickBookmarkedWrap}
-                              aria-hidden="true"
-                            >
-                              <span className={bookmarkStyles.tickBookmarked} />
-                              <span className={bookmarkStyles.bookmarkDot} />
-                            </span>
-                          ) : (
-                            <span
-                              className={timelineStyles.sessionTimelineTick}
-                              aria-hidden="true"
-                            />
-                          )}
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent
-                        side={isRtl ? 'left' : 'right'}
-                        sideOffset={36 - triggerWidth}
-                        collisionPadding={12}
-                        className={`${timelineStyles.sessionTimelinePreview} !animate-none max-w-none ring-0 [&_[data-slot=tooltip-arrow]]:hidden!`}
-                      >
-                        {isBookmarked ? (
-                          <span className="flex items-start gap-1.5">
-                            <BookmarkIcon
-                              width={12}
-                              height={12}
-                              fill="currentColor"
-                              className={`${bookmarkStyles.bookmarkIcon} mt-0.5 shrink-0`}
-                              aria-hidden="true"
-                            />
-                            <span className="line-clamp-2 text-sm font-semibold">
-                              {label ??
-                                t('timeline.turnPrefix', {
-                                  index: ordinal + 1,
-                                })}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="line-clamp-2 text-sm font-semibold">
-                            {label ??
-                              t('timeline.turnPrefix', {
-                                index: ordinal + 1,
-                              })}
-                          </span>
-                        )}
-                        {entry?.detail && (
-                          <span className="line-clamp-3 text-[13px] leading-relaxed text-muted-foreground">
-                            {entry.detail}
-                          </span>
-                        )}
-                      </TooltipContent>
-                    </Tooltip>
+                    <TurnMarker
+                      key={visible ? 'visible' : 'hidden'}
+                      ordinal={ordinal}
+                      label={
+                        label ??
+                        t('timeline.turnPrefix', { index: ordinal + 1 })
+                      }
+                      detail={entry?.detail}
+                      triggerWidth={triggerWidth}
+                      bookmarked={isBookmarked}
+                      onSelect={() => onSelect(ordinal)}
+                      onToggleBookmark={toggleBookmark}
+                      buttonProps={{
+                        ...buttonProps,
+                        'aria-label': title,
+                        onKeyDown: (event) => {
+                          if (
+                            toggleBookmark &&
+                            !event.repeat &&
+                            !event.ctrlKey &&
+                            !event.metaKey &&
+                            !event.altKey &&
+                            (event.key === 'b' || event.key === 'B')
+                          ) {
+                            event.preventDefault();
+                            toggleBookmark(event.currentTarget);
+                            return;
+                          }
+                          buttonProps.onKeyDown?.(event);
+                        },
+                      }}
+                    />
                   )}
                 </li>
               );

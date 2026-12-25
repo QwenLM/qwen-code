@@ -65,7 +65,10 @@ import {
 } from '../../utils/composerInputState';
 import { useManagedFileReferences } from './use-managed-file-references';
 import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
-import { useManagedSession } from './use-managed-session';
+import {
+  useManagedSession,
+  type ManagedRequestClock,
+} from './use-managed-session';
 import {
   ManagedSessionActions,
   ManagedLifecycleConfirmation,
@@ -76,6 +79,7 @@ import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type { ManagedLifecycleAction } from './managed-agent-provider';
 import { useManagedRecovery } from './use-managed-recovery';
+import { ManagedExternalReattachBanner } from './ManagedExternalReattachBanner';
 import {
   useManagedTurnCancel,
   type ManagedTurnCancelObserver,
@@ -104,6 +108,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   EMPTY_MANAGED_SEARCH_STATE,
   fetchManagedSessionCatalogOrSearch,
@@ -121,6 +126,8 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
+import { useManagedGitHubPrs } from './use-managed-github-prs';
 import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,
@@ -132,6 +139,7 @@ import {
   defaultManagedRightPanelLabelKey,
   hasAnyManagedRightPanelSurface,
   isManagedRightPanelAvailable,
+  managedPanelFiles,
   markManagedPanelClosed,
   readPersistedManagedPanelSession,
   useManagedRightPanelLayout,
@@ -334,6 +342,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange,
   managedAgentProvider,
   enableDeploymentUpgrade,
+  enableServiceStatus = false,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -367,6 +376,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
   enableDeploymentUpgrade?: boolean;
+  enableServiceStatus?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -406,6 +416,7 @@ export function ManagedSessionsPage({
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
         showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
+        enableServiceStatus={enableServiceStatus === true}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -541,6 +552,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange,
   provider,
   showUpgrade,
+  enableServiceStatus,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -575,6 +587,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
   showUpgrade: boolean;
+  enableServiceStatus: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -617,7 +630,20 @@ function ManagedSessionsContent({
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
   );
-  const detail = useManagedSession(provider, clientId, sessionId);
+  const recoveryRequestSeqRef = useRef(0);
+  const recoveryRequestClock = useMemo<ManagedRequestClock>(
+    () => ({
+      next: () => ++recoveryRequestSeqRef.current,
+      latest: () => recoveryRequestSeqRef.current,
+    }),
+    [],
+  );
+  const detail = useManagedSession(
+    provider,
+    clientId,
+    sessionId,
+    recoveryRequestClock,
+  );
   const summary = detail.summary;
   const deliverablesState = useManagedDeliverables({
     sessionId,
@@ -695,6 +721,25 @@ function ManagedSessionsContent({
     detail.summary,
     interactive,
     detail.refreshSummary,
+    detail.summaryRequestSeq,
+    recoveryRequestClock,
+    detail.summaryTurnConflictRef,
+  );
+  const confirmExternalReattach = useMemo(
+    () =>
+      sessionId && provider.recovery?.confirmReattach
+        ? (request: {
+            idempotencyKey: string;
+            reason?: string;
+            requestId: string;
+            signal?: AbortSignal;
+          }) =>
+            provider.recovery!.confirmReattach!(sessionId, {
+              clientId,
+              ...request,
+            })
+        : undefined,
+    [clientId, provider.recovery, sessionId],
   );
   // The recovery hold can disagree with the raw summary while the hook keeps a
   // confirmed verdict through one replica miss, so send gates follow the hook.
@@ -945,6 +990,7 @@ function ManagedSessionsContent({
   const sendsBlocked = Boolean(
     sessionId &&
       (sessionEnded ||
+        detail.summaryTurnConflict === true ||
         ((!recoveryCanSend || recovery.value?.nextTurnAllowed === false) &&
           !userMessages.supported)),
   );
@@ -1066,9 +1112,40 @@ function ManagedSessionsContent({
     knownCapabilities.sessionId === sessionId
       ? knownCapabilities.capabilities
       : undefined);
+  const lastFilesSummaryRef = useRef<{
+    provider: ManagedAgentProvider;
+    sessionId: string;
+    summary: ManagedAgentSessionSummary;
+  } | null>(null);
+  const filesTerminated =
+    sessionEnded ||
+    detail.signals?.session?.final ||
+    detail.signals?.session?.authFailure;
+  useEffect(() => {
+    if (filesTerminated) {
+      lastFilesSummaryRef.current = null;
+      return;
+    }
+    if (summary && summary.sessionId === sessionId)
+      lastFilesSummaryRef.current = { provider, sessionId, summary };
+  }, [filesTerminated, summary, sessionId, provider]);
+  const knownFiles = lastFilesSummaryRef.current;
+  const filesSummary = filesTerminated
+    ? undefined
+    : (summary ??
+      (knownFiles &&
+      knownFiles.provider === provider &&
+      knownFiles.sessionId === sessionId
+        ? knownFiles.summary
+        : undefined));
+  const panelFiles = useMemo(
+    () => managedPanelFiles(provider, sessionId, filesSummary),
+    [provider, sessionId, filesSummary],
+  );
   const rightPanelAvailable = isManagedRightPanelAvailable(
     provider,
     panelCapabilities,
+    panelFiles,
   );
   useEffect(() => {
     if (detail.summary && !rightPanelAvailable) setOutputTarget(undefined);
@@ -1101,6 +1178,15 @@ function ManagedSessionsContent({
     label: string;
   }>();
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
+  const githubPrs = useManagedGitHubPrs({
+    provider,
+    interactive,
+    clientId,
+    t,
+    setSessions,
+    setListRevision,
+    applyOpenSessionPrs: detail.applyPrs,
+  });
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
@@ -1149,7 +1235,20 @@ function ManagedSessionsContent({
   // clicked any other element inside that pane.
   const discardParked = useRef<HTMLElement | null>(null);
   const composerRef = useRef<EditorHandle | null>(null);
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const composerContainerRef = useRef<HTMLDivElement | null>(null);
+  const focusAfterExternalReattach = useCallback(() => {
+    const composer = composerContainerRef.current?.querySelector<HTMLElement>(
+      '[contenteditable="true"], textarea:not([disabled])',
+    );
+    (composer ?? pageRef.current)?.focus();
+  }, []);
+  const markSessionClosed = detail.markSessionClosed;
+  const markSessionEnded = recovery.markSessionEnded;
+  const markExternalReattachSessionEnded = useCallback(() => {
+    markSessionClosed();
+    markSessionEnded();
+  }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -1267,6 +1366,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
+      {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
           ? (id, format) => void exportSession(id, format)
@@ -2271,7 +2371,13 @@ function ManagedSessionsContent({
       await runUserShellCommand(
         submittedText.slice(1),
         commit,
-        Boolean(images?.length || files?.length),
+        Boolean(
+          images?.length ||
+            files?.length ||
+            metadata?.inputAnnotations?.some(
+              ({ reference }) => reference.kind === 'table-selection',
+            ),
+        ),
       );
       return;
     }
@@ -3106,6 +3212,7 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
+          onOpenGitHubPrs={githubPrs.openWorkspace}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3205,7 +3312,16 @@ function ManagedSessionsContent({
     <ManagedSheetContext.Provider
       value={sidebarHostFilters?.useActionSheet === true}
     >
-      {navigation}
+      <div className="flex min-h-0 flex-col gap-2">
+        {navigation}
+        {enableServiceStatus && !gateway && !home && !hostSessionOnly && (
+          <ManagedStatusEmbeddedEntry
+            provider={provider}
+            clientId={clientId}
+            onSelectSession={openSession}
+          />
+        )}
+      </div>
     </ManagedSheetContext.Provider>
   );
   // The host composer footer must not disagree with the composer it sits under,
@@ -3516,6 +3632,15 @@ function ManagedSessionsContent({
                 }
                 hideWorkspaceIcon={!showManagedSessionHeader}
                 workspaceName={summary.workspace?.workspaceId}
+                onOpenFiles={
+                  panelFiles
+                    ? () =>
+                        openRightPanel({
+                          sessionId: summary.sessionId,
+                          kind: 'files',
+                        })
+                    : undefined
+                }
                 location={
                   showManagedSessionHeader
                     ? (() => {
@@ -3638,6 +3763,7 @@ function ManagedSessionsContent({
                           kind: defaultManagedRightPanelKind(
                             provider,
                             summary.capabilities,
+                            panelFiles,
                           ),
                         })
                       }
@@ -3646,6 +3772,7 @@ function ManagedSessionsContent({
                         defaultManagedRightPanelLabelKey(
                           provider,
                           summary.capabilities,
+                          panelFiles,
                         ),
                       )}
                     </Button>
@@ -4065,6 +4192,25 @@ function ManagedSessionsContent({
                         )}
                       </div>
                     )}
+                    <ManagedExternalReattachBanner
+                      sessionId={sessionId}
+                      recovery={
+                        detail.summary?.sessionId === sessionId
+                          ? recovery.value
+                          : undefined
+                      }
+                      interactive={interactive}
+                      onConfirmReattach={confirmExternalReattach}
+                      onRefreshRecovery={recovery.refresh}
+                      onReattachConfirmed={recovery.invalidateActions}
+                      onReattachRejected={recovery.invalidateActions}
+                      onSessionEnded={markExternalReattachSessionEnded}
+                      onFocusFallback={focusAfterExternalReattach}
+                      runningTurnKey={
+                        active ? (summary?.activeTurnId ?? '') : undefined
+                      }
+                      className={`${shellStyles.footer} pb-2 max-sm:pb-0 [@media(max-height:520px)]:pb-0`}
+                    />
                     <div className={home ? shellStyles.footer : undefined}>
                       <ManagedSessionProgress
                         summary={summary}
@@ -4077,6 +4223,25 @@ function ManagedSessionsContent({
                       />
                     </div>
                   </>
+                }
+                tableComposer={
+                  sessionId && currentSummary
+                    ? {
+                        scope: JSON.stringify([
+                          provider.storageKey,
+                          sessionWorkspaceId,
+                          sessionId,
+                        ]),
+                        editor: composerRef,
+                        enabled:
+                          !composerDisabled &&
+                          !composerShellMode &&
+                          !detail.loading &&
+                          currentSummary.capabilities.canSend === true &&
+                          (!workspaceId || workspaceId === sessionWorkspaceId),
+                        isCurrent: () => selection.current === sessionId,
+                      }
+                    : undefined
                 }
                 composerVisible={composerVisible}
                 composerContainerRef={composerContainerRef}
@@ -4183,6 +4348,7 @@ function ManagedSessionsContent({
                     currentSummary?.capabilities.userShell === true &&
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,
+                  onShellModeChange: setComposerShellMode,
                   composerInput:
                     pending && pending.sessionId === sessionId
                       ? { text: pending.text }
@@ -4656,6 +4822,11 @@ function ManagedSessionsContent({
                 onClose={() => setArtifactLibraryWorkspace(undefined)}
               />
             )}
+          <ManagedGitHubPrsDialogs
+            controller={githubPrs}
+            sessions={lifecycleSummaries}
+            onOpenSession={openSession}
+          />
         </section>
         {deliverablePanel &&
           (deliverablePanelDocked ? (
@@ -4736,6 +4907,7 @@ function ManagedSessionsContent({
                   : provider.toolResults
               }
               provider={provider}
+              files={panelFiles}
               capabilities={panelCapabilities}
               running={Boolean(active)}
               sessionId={sessionId}
@@ -4838,6 +5010,11 @@ function ManagedSessionsContent({
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      statusContext={
+        provider.status
+          ? { provider, clientId, onSelectSession: openSession }
+          : undefined
+      }
       searchSessions={sessions}
       unfilteredSessions={unfilteredSessions}
       settledSearchQuery={settledListQuery}

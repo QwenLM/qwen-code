@@ -252,6 +252,14 @@ public class JdbcSessionMessageRelayStore
         return claimed == 1 ? find(tenantId, senderSessionId, messageId) : null;
     }
 
+    public boolean renew(MessageRow row, String owner, long leaseMillis) {
+        return jdbc.update("UPDATE ma_delivery SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?"
+                        + " WHERE delivery_kind = 'SESSION_MESSAGE' AND tenant_id = ? AND source_scope_id = ?"
+                        + " AND delivery_id = ? AND claim_owner = ? AND claim_generation = ?",
+                leaseMillis, row.tenantId(), ManagedSchemaKeys.identity(row.senderSessionId()),
+                row.messageId(), owner, row.claimGeneration()) == 1;
+    }
+
     public MessageRow find(String tenantId, String senderSessionId, String messageId) {
         return jdbc.query("SELECT " + ManagedSchemaProjection.DELIVERY.columns() + " FROM ma_delivery WHERE source_scope_id = ?"
                         + " AND delivery_kind = 'SESSION_MESSAGE' AND tenant_id = ? AND source_session_id = ?"

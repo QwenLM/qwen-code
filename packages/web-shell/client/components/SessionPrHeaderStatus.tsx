@@ -503,6 +503,7 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
         .filter(Boolean)
         .join(' ')}
       data-web-shell-session-pr-summary=""
+      data-has-autofix-badge={watch?.signal ? 'true' : undefined}
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}

@@ -1206,6 +1206,12 @@ export function toRpcError(err: unknown): {
           field: (err as { field?: unknown }).field,
         },
       };
+    case 'SessionBusyError':
+      return {
+        code: RPC.INTERNAL_ERROR,
+        message: errMsg(err),
+        data: { errorKind: 'session_busy', httpStatus: 409 },
+      };
     case 'SessionNotFoundError':
     case 'InvalidSessionScopeError':
     case 'WorkspaceMismatchError':
@@ -1364,6 +1370,7 @@ export class AcpDispatcher {
     ) => boolean = () => false,
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
+    private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
   }
@@ -1564,7 +1571,9 @@ export class AcpDispatcher {
         '`sessionIds` must be non-empty string array (max 100)',
       );
     }
-    return [...new Set(sessionIds as string[])];
+    return [
+      ...new Set((sessionIds as string[]).map(normalizeSessionIdForLookup)),
+    ];
   }
 
   private parseResolveConflicts(params: Record<string, unknown>): boolean {
@@ -1585,6 +1594,15 @@ export class AcpDispatcher {
     return value;
   }
 
+  private parseIncludeChildren(params: Record<string, unknown>): boolean {
+    const value = params['includeChildren'];
+    if (value === undefined) return false;
+    if (typeof value !== 'boolean') {
+      throw new AcpParamError('`includeChildren` must be a boolean');
+    }
+    return value;
+  }
+
   private parseIncludeModels(params: Record<string, unknown>): boolean {
     const value = params['includeModels'];
     if (value === undefined) return true;
@@ -1600,7 +1618,7 @@ export class AcpDispatcher {
     sessionIds: readonly string[],
   ): boolean {
     const activeSessionId = sessionIds.find((sessionId) =>
-      this.liveSessionIsolation?.isSessionActive?.(sessionId),
+      this.isLiveSessionActive?.(sessionId),
     );
     if (!activeSessionId) return false;
     if (id !== undefined) {
@@ -2909,6 +2927,7 @@ export class AcpDispatcher {
 
         case 'session/close': {
           const sessionId = String(params['sessionId'] ?? '');
+          const requireIdle = this.parseRequireIdle(params);
           if (!this.requireOwned(conn, sessionId, id)) return;
           if (this.rejectActiveLiveSessionMutation(conn, id, [sessionId])) {
             return;
@@ -2932,7 +2951,10 @@ export class AcpDispatcher {
             await this.bridge.closeSession(
               sessionId,
               this.sessionCtx(conn, sessionId, loopback),
-              { cancelReason: 'user' },
+              {
+                cancelReason: 'user',
+                ...(requireIdle ? { requireIdle: true } : {}),
+              },
             );
           };
           try {
@@ -5704,6 +5726,7 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}sessions/delete`: {
           const ids = this.parseSessionIds(params);
           const requireIdle = this.parseRequireIdle(params);
+          const includeChildren = this.parseIncludeChildren(params);
           if (this.rejectActiveLiveSessionMutation(conn, id, ids)) return;
           const svc = new SessionService(this.boundWorkspace, {
             onWarning: logSessionArchiveWarning,
@@ -5718,6 +5741,8 @@ export class AcpDispatcher {
                 bridge: this.bridge,
                 coordinator: this.archiveCoordinator,
                 requireIdle,
+                includeChildren,
+                isProtectedLiveSession: this.isLiveSessionActive,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
                 isClaimWorkspaceActive: this.isClaimWorkspaceActive,
@@ -5755,6 +5780,7 @@ export class AcpDispatcher {
                 coordinator: this.archiveCoordinator,
                 resolveConflicts,
                 requireIdle,
+                isProtectedLiveSession: this.isLiveSessionActive,
                 assertCanMutate: assertGenerationOpen,
               }),
           );

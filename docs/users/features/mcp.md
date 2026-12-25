@@ -520,6 +520,38 @@ Example:
 }
 ```
 
+## Hosted provider examples
+
+### Kling AI
+
+Kling AI hosts Streamable HTTP Remote MCP servers using standard OAuth 2.1 (PKCE + dynamic client registration), with no local runtime or static API key required:
+
+- **Global (`kling.ai`)**: `https://kling.ai/mcp/plugin`
+- **China Mainland (`klingai.com`)**: `https://klingai.com/mcp/plugin`
+
+Add the server via CLI (use `https://klingai.com/mcp/plugin` for China Mainland accounts):
+
+```bash
+qwen mcp add --transport http kling-ai https://kling.ai/mcp/plugin
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "httpUrl": "https://kling.ai/mcp/plugin"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account for that region.
+
+- **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
+- **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
+
 ## Troubleshooting
 
 - **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).

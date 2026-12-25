@@ -71,7 +71,12 @@ import {
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
 import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
+import {
+  postSessionPrRecord,
+  type ManagedCreatedSessionPrItem,
+} from './managed-session-pr-record.js';
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
+export type { ManagedCreatedSessionPrItem } from './managed-session-pr-record.js';
 import {
   MANAGED_MODEL_STATISTICS_KINDS,
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
@@ -146,6 +151,7 @@ import {
   type RestoreHead,
   type WriterGrant,
 } from './http-managed-session-store-wire.js';
+import { ResourceReadBatcher } from './http-managed-session-store-read-batch.js';
 import {
   CommitBatcher,
   type CommitResource,
@@ -268,7 +274,7 @@ export interface ManagedEventIngestRequest {
   readonly afterSequence: number;
   readonly throughSequence: number;
   readonly events: readonly unknown[];
-  readonly end?: 'parked' | 'recovery_blocked';
+  readonly end?: 'parked' | 'handed_over' | 'recovery_blocked';
 }
 
 export interface ManagedEventIngestReceipt {
@@ -336,6 +342,10 @@ export interface ManagedDeliverableStoreClient {
     readonly provenance?: ManagedDeliverableContentProvenance;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord>;
+  recordSessionPrs?(request: {
+    readonly prs: readonly ManagedCreatedSessionPrItem[];
+    readonly signal?: AbortSignal;
+  }): Promise<void>;
 }
 
 export interface HttpManagedSessionStores {
@@ -354,6 +364,8 @@ export interface HttpManagedSessionStores {
   supportsWakeActionParking(): boolean;
   /** Whether a clean wake-sealed suspension may release its placement. */
   supportsSuspensionPlacementRelease(): boolean;
+  /** Whether a sealed writer may hand a running Turn to another Harness. */
+  supportsStepHandOver(): boolean;
   /** Whether events:ingest accepts anchored ephemeral text deltas. */
   supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
@@ -593,6 +605,7 @@ export function createHttpManagedSessionStores(
     supportsWakeActionParking: () => client.supportsWakeActionParking(),
     supportsSuspensionPlacementRelease: () =>
       client.supportsSuspensionPlacementRelease(),
+    supportsStepHandOver: () => client.supportsStepHandOver(),
     supportsEphemeralTextDeltas: () => client.supportsEphemeralTextDeltas(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
@@ -612,6 +625,7 @@ export function createHttpManagedSessionStores(
       recordDeliverables: (request) => client.recordDeliverables(request),
       uploadDeliverableContent: (request) =>
         client.uploadDeliverableContent(request),
+      recordSessionPrs: (request) => client.recordSessionPrs(request),
     },
     csiRetirement: {
       joinWriter: () => client.joinOriginalCsiWriter(),
@@ -1055,9 +1069,11 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
   >();
   private readonly cached = new VerifiedResourceCache();
   private client: ManagedSessionStoreHttpClient | undefined;
+  private reads: ResourceReadBatcher | undefined;
 
   bind(client: ManagedSessionStoreHttpClient): void {
     this.client = client;
+    this.reads = new ResourceReadBatcher(client);
   }
 
   get supportsExternalObjects(): boolean {
@@ -1116,13 +1132,13 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
       requireSameRef(cached.ref, validated);
       return Buffer.from(cached.bytes);
     }
-    if (this.client === undefined) {
+    if (this.reads === undefined) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session resource store is not bound.',
       );
     }
-    const bytes = await this.client.readResource(validated);
-    this.cached.set(validated, bytes);
+    const bytes = await this.reads.read(validated);
+    this.cached.setReadBack(validated, bytes);
     return bytes;
   }
 
@@ -1186,7 +1202,7 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
         for (let i = 0; i < entries.length; i++) {
           const entry = entries[i]!;
           const body = bodies[i]!;
-          this.cached.set(entry.ref, body);
+          this.cached.setReadBack(entry.ref, body);
           results[entry.indices[0]!] = body;
           for (let j = 1; j < entry.indices.length; j++) {
             results[entry.indices[j]!] = Buffer.from(body);
@@ -1386,6 +1402,10 @@ class ManagedSessionStoreHttpClient {
 
   supportsSuspensionPlacementRelease(): boolean {
     return this.grant?.suspensionPlacementRelease === true;
+  }
+
+  supportsStepHandOver(): boolean {
+    return this.grant?.stepHandOver === true;
   }
 
   supportsEphemeralTextDeltas(): boolean {
@@ -3636,6 +3656,23 @@ class ManagedSessionStoreHttpClient {
     return { ...(turnId ? { turnId } : {}), deliverables };
   }
 
+  async recordSessionPrs(request: {
+    readonly prs: readonly ManagedCreatedSessionPrItem[];
+    readonly signal?: AbortSignal;
+  }): Promise<void> {
+    await postSessionPrRecord(
+      {
+        sessionKey: this.sessionKey,
+        writerId: this.writerId,
+        ensureWriter: () => this.ensureWriter(),
+        requireGrant: () => this.requireGrant(),
+        json: (path, method, body, deadline, budget, signal) =>
+          this.json(path, method, body, deadline, budget, signal),
+      },
+      request,
+    );
+  }
+
   async uploadDeliverableContent(request: {
     readonly deliverableId: string;
     readonly body: Uint8Array | ReadableStream<Uint8Array>;
@@ -3895,7 +3932,7 @@ class ManagedSessionStoreHttpClient {
     let grant: WriterGrant;
     if (this.sealed) {
       if (
-        request.end !== 'parked' ||
+        (request.end !== 'parked' && request.end !== 'handed_over') ||
         this.grant === undefined ||
         this.locallyStopped ||
         this.ownershipRelease
@@ -4269,6 +4306,7 @@ class ManagedSessionStoreHttpClient {
         backgroundActionParking: renewed.backgroundActionParking,
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
+        stepHandOver: renewed.stepHandOver,
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,

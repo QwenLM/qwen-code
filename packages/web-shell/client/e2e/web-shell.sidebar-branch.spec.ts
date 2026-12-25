@@ -124,7 +124,7 @@ async function setupSidebar(
 }
 
 for (const source of ['current', 'saved', 'saved Worktree'] as const) {
-  test(`branches the latest history of the ${source} chat from the sidebar @smoke`, async ({
+  test(`branches the latest history of the ${source} chat from the sidebar`, async ({
     page,
   }, testInfo) => {
     const sourceId = source === 'current' ? currentSessionId : savedSessionId;
@@ -210,7 +210,7 @@ async function holdSavedBranch(page: Page, daemon: MockDaemonController) {
   return { requested: requested.promise, release: ready.resolve };
 }
 
-test('keeps navigation after a pending sidebar branch completes @smoke', async ({
+test('keeps navigation after a pending sidebar branch completes', async ({
   page,
 }, testInfo) => {
   const { daemon } = await setupSidebar(page, testInfo, savedTitle);
@@ -244,7 +244,7 @@ test('keeps navigation after a pending sidebar branch completes @smoke', async (
   ).toBe(false);
 });
 
-test('preserves browser Back while a branch from a draft is pending @smoke', async ({
+test('preserves browser Back while a branch from a draft is pending', async ({
   page,
 }, testInfo) => {
   const { daemon } = await setupSidebar(page, testInfo, savedTitle);
@@ -283,7 +283,7 @@ test('preserves browser Back while a branch from a draft is pending @smoke', asy
   }
 });
 
-test('keeps a published branch in the sidebar if it cannot be opened @smoke', async ({
+test('keeps a published branch in the sidebar if it cannot be opened', async ({
   page,
 }, testInfo) => {
   const { daemon } = await setupSidebar(page, testInfo, savedTitle);

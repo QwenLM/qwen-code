@@ -926,6 +926,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
 
     it('invokes app.locals.stopHostedMountHandbacks during non-pull lazy drain without double-calling in pull mode (R3-1)', async () => {
       const stopPkgPrep = vi.fn(async () => {});
+      const stopImports = vi.fn(async () => {});
       const stopWorkPoll = vi.fn(async () => {});
       const stopHandbacks = vi.fn();
 
@@ -944,6 +945,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
           );
           return {
             stopHostedPackagePreparation: stopPkgPrep,
+            stopHostedSessionImport: stopImports,
             stopHostedWorkPoll: stopWorkPoll,
           };
         },
@@ -968,6 +970,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
         nonPullMounted.drainHostedHarness?.(),
       ]);
       expect(stopPkgPrep).toHaveBeenCalledTimes(1);
+      expect(stopImports).toHaveBeenCalledTimes(1);
       expect(stopWorkPoll).toHaveBeenCalledTimes(1);
       expect(stopHandbacks).toHaveBeenCalledTimes(1);
 

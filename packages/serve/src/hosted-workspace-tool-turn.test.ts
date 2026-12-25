@@ -29,6 +29,7 @@ import {
   createHttpManagedSessionStores,
   ManagedSessionStoreHttpError,
   type HttpToolPublicationOwner,
+  type ManagedDeliverableStoreClient,
   type ManagedMemoryQuery,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import { LocalJsonlManagedSessionJournalHandle } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
@@ -53,6 +54,7 @@ import {
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { boundedShellPreview } from './managed-shell-publisher.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBrokerRejection,
   type HostedWorkspaceBroker,
 } from './hosted-workspace-broker.js';
@@ -1182,20 +1184,9 @@ it('settles the turn over a held Runtime and owes it to the close (#13856)', asy
   expect(turn.runtimeHeld).toBe(true);
 });
 
-it('never registers a held Runtime for a Hook-configured turn (R27-1 known gap)', async () => {
-  // Every producer of session.heldRuntimeTurns keys on runtimeHeld, and a
-  // Hook turn cannot set it: finish() skips broker.release() when hooks are
-  // configured, so the 409 runtime_session_held catch that assigns `held`
-  // never runs. The v2 close's drain therefore does not reach this shape and
-  // the detach still parks on recovery-required. Pinning the producer fact
-  // keeps that drain from being mistaken for a fix of the Hook shape; lifting
-  // it needs a keep-READY drain, which the terminal release here cannot be
-  // (a deterministic owner would get a RELEASED tombstone, R13-1/R14-1).
-  turn = createTurn(
-    false,
-    undefined,
-    hookSession(vi.fn() as unknown as HostedHookSession['fire']),
-  );
+it('keeps a foreground Hook turn out of both detach and ordinary drain obligations', async () => {
+  const hooks = hookSession(vi.fn() as unknown as HostedHookSession['fire']);
+  turn = createTurn(false, undefined, hooks);
   broker.release.mockRejectedValueOnce(
     new HostedWorkspaceBrokerRejection(409, 'runtime_session_held'),
   );
@@ -1203,6 +1194,7 @@ it('never registers a held Runtime for a Hook-configured turn (R27-1 known gap)'
   await turn.consumeResults();
   await turn.finish();
   expect(broker.release).not.toHaveBeenCalled();
+  expect(hooks.recordBackgroundShell).not.toHaveBeenCalled();
   expect(turn.runtimeHeld).toBe(false);
 });
 
@@ -1232,6 +1224,15 @@ async function shellReceiptScenario(
     | 'lost-reserve',
   foregroundOnly = false,
   approval?: { mode: HostedApprovalMode },
+  options?: {
+    deliverables?: ManagedDeliverableStoreClient;
+    createdPrs?: ReadonlyArray<{
+      number: number;
+      url: string;
+      state: 'open' | 'merged' | 'closed';
+      headRefName?: string;
+    }>;
+  },
 ) {
   const shellCall = {
     ...calls[0],
@@ -1276,6 +1277,7 @@ async function shellReceiptScenario(
       previewTruncated: mode === 'truncated' || mode === 'large',
       deliveryStatus: 'pending' as const,
     },
+    ...(options?.createdPrs ? { createdPrs: options.createdPrs } : {}),
   };
   const order: string[] = [];
   let originalBinding: unknown;
@@ -1405,7 +1407,7 @@ async function shellReceiptScenario(
     approval
       ? { settings: { mode: approval.mode, timeoutMs: 1000 }, waiters }
       : undefined,
-    { foregroundOnly },
+    { foregroundOnly, deliverables: options?.deliverables },
   );
   const execution = shellTurn.execute(
     [shellCall],
@@ -1528,6 +1530,23 @@ it.each([
   'uses only the original Shell publication after Broker %s',
   (mode) => shellReceiptScenario(mode),
 );
+
+it('records createdPrs from the finished publication envelope', async () => {
+  const recordSessionPrs = vi.fn().mockResolvedValue(undefined);
+  const deliverables = {
+    recordDeliverables: vi.fn(),
+    uploadDeliverableContent: vi.fn(),
+    recordSessionPrs,
+  } as unknown as ManagedDeliverableStoreClient;
+  const createdPrs = [
+    { number: 7, url: 'https://github.com/o/r/pull/7', state: 'open' as const },
+  ];
+  await shellReceiptScenario('normal', false, undefined, {
+    deliverables,
+    createdPrs,
+  });
+  expect(recordSessionPrs).toHaveBeenCalledWith({ prs: createdPrs });
+});
 
 it('publishes foreground SSH Shell output through its original capture and ACK', async () => {
   await shellReceiptScenario('normal', true);
@@ -4163,6 +4182,7 @@ it.each([false, true])(
     const receiver = {
       session,
       broker: { ...broker, runtimeSessionId: 'prompt' },
+      workerRestart: { loadPackages: vi.fn() },
       warmed: Promise.resolve(),
       promptId: 'prompt',
       declarations: vi.fn().mockResolvedValue(declarations),
@@ -5872,12 +5892,15 @@ it('executes against the declarations actually advertised before a catalog repla
     expect.any(AbortSignal),
     630_000,
     true,
+    false,
+    BROKER_CLAIM_WAIT_MS,
   );
   expect(broker.prepare).toHaveBeenCalledWith(
     expect.any(String),
     expect.stringMatching(/^sha256:/u),
     undefined,
     'prompt',
+    expect.any(AbortSignal),
   );
   expect(mcp.toolInput).toHaveBeenCalledWith(
     call.name,
@@ -6110,6 +6133,8 @@ it('gives a long foreground Shell its requested timeout plus observation slack',
     signal,
     360_000,
     false,
+    false,
+    BROKER_CLAIM_WAIT_MS,
   );
 });
 
@@ -6374,6 +6399,7 @@ it.each([false, true])(
       expect(broker.acknowledge).toHaveBeenCalledWith(
         'execution-shell',
         receipt,
+        expect.any(AbortSignal),
       );
       await turn.consumeResults();
       await turn.finish();
@@ -8044,6 +8070,7 @@ it.each(['decision', 'expiry'])(
 function hookSession(fire: HostedHookSession['fire']): HostedHookSession {
   return {
     fire,
+    recordBackgroundShell: vi.fn(),
     broker: { ...broker, runtimeSessionId: 'prompt' },
     acquire: () => broker.acquire(),
   } as unknown as HostedHookSession;
@@ -13737,7 +13764,8 @@ it('picks the background lane from the input a PreToolUse Hook left, not the mod
         ? replaceWith({ command: 'echo hi', is_background: true })()
         : undefined,
     );
-  const rig = backgroundTurnRig(detached, { lane, hooks: hookSession(fire) });
+  const hooks = hookSession(fire);
+  const rig = backgroundTurnRig(detached, { lane, hooks });
   turn = rig.turn;
   const { call } = backgroundCall();
   const foreground = { ...call, args: { command: 'echo hi' } };
@@ -13759,6 +13787,9 @@ it('picks the background lane from the input a PreToolUse Hook left, not the mod
     executionStatus: 'success',
   });
   expect(broker.registerPublisher).toHaveBeenCalledWith(descriptor, 1);
+  expect(hooks.recordBackgroundShell).toHaveBeenCalledWith(
+    hooks.broker.runtimeSessionId,
+  );
   expect(register).toHaveBeenCalledOnce();
   expect(register.mock.calls[0]![0]).toMatchObject({
     capture: { background: true },
@@ -13934,10 +13965,12 @@ it('records a proven-unstarted background refuse as start_failed and lands the u
         'Background Shell requires a delegated Linux cgroup v2 directory on this Runtime.',
     },
   };
-  const rig = backgroundTurnRig(rejectedStart);
+  const hooks = hookSession(vi.fn().mockResolvedValue(undefined));
+  const rig = backgroundTurnRig(rejectedStart, { hooks });
   turn = rig.turn;
   await turn.execute([call], parts, 'model', new AbortController().signal);
 
+  expect(hooks.recordBackgroundShell).not.toHaveBeenCalled();
   expect(rig.orchestrator.calls.map(([name]) => name)).toEqual([
     'admit',
     'dispatchStarted',

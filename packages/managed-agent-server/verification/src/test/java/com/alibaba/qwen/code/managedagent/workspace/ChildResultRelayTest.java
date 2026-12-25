@@ -21,6 +21,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -29,6 +30,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -99,13 +102,9 @@ class ChildResultRelayTest {
         @Override
         public HarnessConnector.Admission submit(String tenantId,
                 String sessionId, String promptId,
-                List<Map<String, Object>> input, String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                List<Map<String, Object>> input, String payloadDigest,
+                String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -190,8 +189,20 @@ class ChildResultRelayTest {
     }
 
     private void relayOn(ThreadPoolExecutor pool) {
+        relayOn(pool, 10_000);
+    }
+
+    private void relayOn(ThreadPoolExecutor pool, long renewMillis) {
+        stopRenewals();
         relay = new ChildResultRelay(store, sessions, provider, harness,
-                new ObjectMapper(), childCloses, childWorkspaces, pool, clock::get);
+                new ObjectMapper(), childCloses, childWorkspaces, pool, clock::get, renewMillis);
+    }
+
+    @AfterEach
+    void stopRenewals() {
+        if (relay != null) {
+            relay.stopRenewals();
+        }
     }
 
     @BeforeEach
@@ -3621,6 +3632,41 @@ class ChildResultRelayTest {
             await().until(() -> pool.getCompletedTaskCount() == 2);
             relay.scan();
             verify(store, Mockito.times(2)).findPendingChildren(anyString(), Mockito.anyInt());
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    // A step longer than the claim must not let another instance start it
+    // again: the claim is renewed while the step runs, and no longer.
+    @Test
+    @Timeout(30)
+    void aRunningStepRenewsItsClaim() {
+        var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1);
+        var release = new CountDownLatch(1);
+        var renewals = new AtomicInteger();
+        relayOn(pool, 10);
+        RelayRow claimed = row.get();
+        when(store.renew(Mockito.same(claimed), anyString(), Mockito.eq(30_000L))).thenAnswer(ignored -> {
+            // A failed renewal is retried on the next tick.
+            if (renewals.incrementAndGet() == 1) {
+                throw new IllegalStateException("database unavailable");
+            }
+            return true;
+        });
+        when(store.deliveryState(TENANT, PARENT, RUN)).thenAnswer(ignored -> {
+            release.await();
+            return "cancelled";
+        });
+        try {
+            relay.scan();
+            await().until(() -> renewals.get() >= 3);
+            release.countDown();
+            await().until(() -> pool.getCompletedTaskCount() == 1);
+            var last = new AtomicInteger(-1);
+            await().during(Duration.ofMillis(200)).until(
+                    () -> last.getAndSet(renewals.get()) == renewals.get());
         } finally {
             release.countDown();
             pool.shutdownNow();

@@ -3027,7 +3027,7 @@ describe('durable slash recall admission', () => {
   it.each([
     '/quit extra',
     '/exit --help',
-    '/ quit',
+    '/exit extra',
     '/help',
     '/clear',
     '/reset',

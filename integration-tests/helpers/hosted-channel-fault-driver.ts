@@ -33,7 +33,7 @@ import {
 } from '../../packages/channels/email/dist/index.js';
 // The production adapter client, so the gate's wire shape can never drift
 // from the shape production uses.
-import { HttpManagedChannelControlPlane } from '../../packages/cli/src/commands/channel/managed-channel-client.js';
+import { HttpManagedChannelControlPlane } from '@qwen-code/serve/support/commands/channel/managed-channel-client.js';
 import { relayUpstream } from './hosted-relay-headers.js';
 
 interface DriverConfig {

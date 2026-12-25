@@ -55,6 +55,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.sans': 'System',
   'appearance.serif': 'Serif',
   'appearance.mono': 'Monospace',
+  'appearance.mobileBrandName': 'Show brand name on mobile',
+  'appearance.mobileBrandNameHint': 'Show the name beside the sidebar logo.',
   'appearance.advanced': 'Advanced',
   'appearance.reset': 'Restore current theme',
   'appearance.inherit': 'Reset to system mode',
@@ -89,6 +91,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
+  'settings.label.experimental.goalStages': 'Goal Stages Workflow',
+  'settings.description.experimental.goalStages':
+    'Enable persistent session-scoped stage tracking (task_create/task_update/task_list) for long-running Goals and surface stage progress, summaries, deliverables, and continuation controls in the Web Shell Workflow panel. Disabled by default; coexists with experimental.sessionWorkflow. Applies to new Web Shell sessions immediately; running sessions and the CLI need a restart.',
   'settings.description.general.showSessionRecap':
     'Auto-show an expandable two-line "where you left off" recap above the composer after returning from time away. Off by default. Use /recap to trigger manually regardless of this setting.',
 
@@ -128,6 +133,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.fastModel': 'Fast Model',
   'settings.label.modelFallbacks': 'Model Fallbacks',
   'settings.option.serve.newSessionModel.default': 'Agent default',
+  'settings.option.serve.newSessionModel.last-used': 'Last used',
+  'settings.option.serve.newSessionModel.inherit': 'Current session',
   'settings.option.serve.subSessionModel.default': 'Agent default',
   'settings.option.serve.subSessionModel.inherit': 'Parent’s current model',
   'settings.option.serve.newSessionModel.unavailable':
@@ -136,16 +143,62 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Channel unavailable — select another',
   'settings.label.serve.newSessionModel': 'New session model',
   'settings.description.serve.newSessionModel':
-    'For new Web Shell workspace threads without an explicit model. Existing sessions stay unchanged.',
+    'For new Web Shell threads without an explicit model. Existing sessions stay unchanged.',
   'settings.label.serve.subSessionModel': 'Sub-session model',
   'settings.description.serve.subSessionModel':
     'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
+  'settings.label.serve.newSessionEffort': 'New session reasoning effort',
+  'settings.description.serve.newSessionEffort':
+    'For new Web Shell threads without an explicit effort. Unsupported tiers are clamped to the target model.',
+  'settings.option.serve.newSessionEffort.default': 'Model default',
+  'settings.option.serve.newSessionEffort.last-used': 'Last used',
+  'settings.option.serve.newSessionEffort.inherit': 'Current session',
+  'settings.option.serve.newSessionEffort.lowest': 'Lowest (off if supported)',
+  'settings.option.serve.newSessionEffort.balanced': 'Balanced',
+  'settings.option.serve.newSessionEffort.highest': 'Highest supported',
+  'settings.option.serve.newSessionEffort.none': 'Off',
+  'settings.option.serve.newSessionEffort.low': 'Low',
+  'settings.option.serve.newSessionEffort.medium': 'Medium',
+  'settings.option.serve.newSessionEffort.high': 'High',
+  'settings.option.serve.newSessionEffort.xhigh': 'Extra High',
+  'settings.option.serve.newSessionEffort.max': 'Max',
+  'settings.label.serve.subSessionEffort': 'Sub-session reasoning effort',
+  'settings.description.serve.subSessionEffort':
+    'Default reasoning effort for delegated sub-sessions. Unsupported tiers are clamped to the target model.',
+  'settings.option.serve.subSessionEffort.default': 'Default (local inherits)',
+  'settings.option.serve.subSessionEffort.model-default': 'Model default',
+  'settings.option.serve.subSessionEffort.inherit': 'Parent’s current effort',
+  'settings.option.serve.subSessionEffort.lowest': 'Lowest (off if supported)',
+  'settings.option.serve.subSessionEffort.balanced': 'Balanced',
+  'settings.option.serve.subSessionEffort.highest': 'Highest supported',
+  'settings.option.serve.subSessionEffort.none': 'Off',
+  'settings.option.serve.subSessionEffort.low': 'Low',
+  'settings.option.serve.subSessionEffort.medium': 'Medium',
+  'settings.option.serve.subSessionEffort.high': 'High',
+  'settings.option.serve.subSessionEffort.xhigh': 'Extra High',
+  'settings.option.serve.subSessionEffort.max': 'Max',
   'settings.label.compactionModel': 'Compaction Model',
   'settings.label.videoModel': 'Video Model',
   'settings.description.videoModel':
     'Choose a video generation model configured with its own protocol and API key.',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
+  'settings.label.general.voice.enabled': 'Voice dictation',
+  'settings.description.general.voice.enabled':
+    'Use HTTPS or localhost. Allow microphone access when you first dictate in the prompt.',
+  'settings.dictation.chooseModel':
+    'Select a Voice Model before turning on dictation.',
+  'settings.dictation.realtime': 'Real-time',
+  'settings.dictation.batch': 'After recording',
+  'settings.label.general.voice.mode': 'Dictation controls',
+  'settings.description.general.voice.mode':
+    'Hold and release, or tap once to start and again to stop.',
+  'settings.option.general.voice.mode.hold': 'Hold to talk',
+  'settings.option.general.voice.mode.tap': 'Tap to toggle',
+  'settings.label.general.voice.language': 'Dictation language',
+  'settings.description.general.voice.language':
+    'Enter a language code (e.g. en or zh). Leave blank for automatic detection.',
+  'settings.dictation.auto': 'Automatic',
   'settings.description.advisorModel':
     'Model used to review recent conversation progress. Leave empty to use the main model.',
   'settings.description.compactionModel':
@@ -401,6 +454,42 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'Clean Archived Session Worktrees',
   'settings.description.worktree.cleanArchived':
     'When true and worktree.maxRetained is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while worktree.maxRetained is 0. Has no effect when worktree.maxRetained is greater than 0, where archived worktrees are already reclaimed.',
+  'settings.label.serve.sessionPrWatch.actions': 'PR Action Prompt Templates',
+  'settings.description.serve.sessionPrWatch.actions':
+    'Custom prompt templates keyed by PR event and optional role. Shared by automatic PR delivery and the composer PR suggestion bar; applies immediately without restarting. User scope only.',
+  'settings.markdownSelectionActions.title': 'Markdown selection actions',
+  'settings.markdownSelectionActions.description':
+    'Customize the quick-action buttons shown when selecting text in Markdown previews.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Button label (e.g. Simplify)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Prompt prefix (e.g. Simplify this: )',
+  'settings.markdownSelectionActions.add': 'Add action',
+  'settings.markdownSelectionActions.moveUp': 'Move up',
+  'settings.markdownSelectionActions.moveDown': 'Move down',
+  'settings.markdownSelectionActions.remove': 'Remove action',
+  'settings.markdownSelectionActions.reset': 'Reset to defaults',
+  'settings.markdownSelectionActions.empty':
+    'No quick actions configured. Selection input remains available.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'Check the local connection without sending a model request.',
+  'codexDiagnostics.checking': 'Checking version and account…',
+  'codexDiagnostics.test': 'Test connection',
+  'codexDiagnostics.missing':
+    'Codex CLI not found. Check PATH or QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `Update Codex CLI to at least ${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    'Could not run codex --version. Check executable permissions.',
+  'codexDiagnostics.failed':
+    'Cannot connect to Codex app-server. Check the CLI and retry.',
+  'codexDiagnostics.signedIn': 'Connected · Signed in',
+  'codexDiagnostics.signedOut':
+    'Connected · Not signed in. Run codex login in a local terminal.',
+  'codexDiagnostics.unknown': 'Connected · Account status unknown',
+  'codexDiagnostics.unavailable':
+    'Test unavailable. Check workspace permissions and retry.',
 };
 export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.title': '外観',
@@ -442,6 +531,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'appearance.sans': 'システム',
   'appearance.serif': '明朝体',
   'appearance.mono': '等幅',
+  'appearance.mobileBrandName': 'モバイルでブランド名を表示',
+  'appearance.mobileBrandNameHint': 'サイドバーのロゴの横に名前を表示します。',
   'appearance.advanced': '詳細設定',
   'appearance.reset': '現在のテーマを復元',
   'appearance.inherit': 'デフォルトのカラーモードを使用',
@@ -517,6 +608,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.fastModel': '高速モデル',
   'settings.label.modelFallbacks': 'モデルフォールバック',
   'settings.option.serve.newSessionModel.default': 'エージェントのデフォルト',
+  'settings.option.serve.newSessionModel.last-used': '前回使用したモデル',
+  'settings.option.serve.newSessionModel.inherit': '現在のセッションを引き継ぐ',
   'settings.option.serve.subSessionModel.default': 'エージェントのデフォルト',
   'settings.option.serve.subSessionModel.inherit': '親の現在のモデル',
   'settings.option.serve.newSessionModel.unavailable':
@@ -529,12 +622,64 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.serve.subSessionModel': 'サブセッションのモデル',
   'settings.description.serve.subSessionModel':
     '固定チャンネルを選択するか、確定した親モデルを継承します。明示的な選択が優先されます。',
+  'settings.label.serve.newSessionEffort': '新規セッションの推論強度',
+  'settings.description.serve.newSessionEffort':
+    '推論強度が明示的に指定されていない新しい Web Shell メインセッションに適用されます。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.newSessionEffort.default': 'モデルのデフォルト',
+  'settings.option.serve.newSessionEffort.last-used': '前回使用した設定',
+  'settings.option.serve.newSessionEffort.inherit':
+    '現在のセッションを引き継ぐ',
+  'settings.option.serve.newSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.newSessionEffort.balanced': 'バランス',
+  'settings.option.serve.newSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.newSessionEffort.none': 'オフ',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.newSessionEffort.max': '最大',
+  'settings.label.serve.subSessionEffort': 'サブセッションの推論強度',
+  'settings.description.serve.subSessionEffort':
+    '委任されたサブセッションのデフォルト推論強度を設定します。対象モデルが対応していない場合は自動的に調整されます。',
+  'settings.option.serve.subSessionEffort.default':
+    'デフォルト（ローカルで自動継承）',
+  'settings.option.serve.subSessionEffort.model-default':
+    '対象モデルのデフォルト',
+  'settings.option.serve.subSessionEffort.inherit':
+    '親セッションの現在の強度を引き継ぐ',
+  'settings.option.serve.subSessionEffort.lowest':
+    '最低（オフにできる場合はオフ）',
+  'settings.option.serve.subSessionEffort.balanced': 'バランス',
+  'settings.option.serve.subSessionEffort.highest': '最高（利用可能な範囲）',
+  'settings.option.serve.subSessionEffort.none': 'オフ',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '非常に高い',
+  'settings.option.serve.subSessionEffort.max': '最大',
   'settings.label.compactionModel': '圧縮モデル',
   'settings.label.videoModel': '動画モデル',
   'settings.description.videoModel':
     '専用のプロトコルと API キーを設定した動画生成モデルを選択してください。',
   'settings.label.imageModel': '画像モデル',
   'settings.label.voiceModel': '音声モデル',
+  'settings.label.general.voice.enabled': '音声入力',
+  'settings.description.general.voice.enabled':
+    'HTTPS または localhost を使用し、入力欄で初めて音声入力するときにマイクへのアクセスを許可してください。',
+  'settings.dictation.chooseModel':
+    '音声モデルを選択してから、音声入力を有効にしてください。',
+  'settings.dictation.realtime': 'リアルタイム文字起こし',
+  'settings.dictation.batch': '録音後に文字起こし',
+  'settings.label.general.voice.mode': '音声入力の操作',
+  'settings.description.general.voice.mode':
+    '押しながら話して離すと停止します。タップの場合はもう一度タップすると停止します。',
+  'settings.option.general.voice.mode.hold': '長押しで話す',
+  'settings.option.general.voice.mode.tap': 'タップで切り替え',
+  'settings.label.general.voice.language': '音声認識の言語',
+  'settings.description.general.voice.language':
+    '言語コード（ja、en など）を入力します。空欄で自動検出します。',
+  'settings.dictation.auto': '自動検出',
   'settings.description.advisorModel':
     '最近の会話の進捗を確認するために使用するモデル。空欄にするとメインモデルを使用します。',
   'settings.description.compactionModel':
@@ -840,6 +985,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     'セッション内の cron/loop ツールを有効にします。有効にすると、モデルは cron_create、cron_list、cron_delete で定期プロンプトを作成できます。環境変数 QWEN_CODE_DISABLE_CRON=1 で無効にできます。',
   'settings.description.experimental.emitToolUseSummaries':
     '各ツールバッチの完了後に短い LLM ラベルを生成します。完了したツールグループのラベルは汎用の Tool × N 見出しを置き換え、強制展開されたグループの下には控えめな ● <label> 行が表示されます。高速モデルの設定が必要です。',
+  'settings.description.experimental.goalStages':
+    '長期間にわたる Goal 向けに永続的なセッション単位のステージ追跡（task_create / task_update / task_list）を有効にし、Web Shell の Workflow パネルにステージ進捗、要約、成果物、続行操作を表示します。デフォルトはオフで、experimental.sessionWorkflow と共存できます。新しい Web Shell セッションには即時に適用され、実行中のセッションと CLI は再起動が必要です。',
   'settings.description.experimental.liveVoice.enabled':
     'macOS の Web Shell で実験的なリアルタイム音声対話を有効にします。',
   'settings.description.experimental.liveVoice.shortcut':
@@ -854,6 +1001,8 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     '永続化された ACP および daemon セッションに、プロセス間の書き込みフェンスを有効にします。有効値は ACP または daemon プロセスの起動時に固定されます。同時に書き込む ACP または daemon はすべてこの設定をオンにする必要があります。対話型および headless の書き込み側はこのプロトコルに参加しません。',
   'settings.description.experimental.streamingToolDispatch':
     'イベントバス上で、OpenAI Responses が単一のツール呼び出し完了（response.output_item.done）を通知した時点で、条件を満たすローカル読み取り専用ツール（read_file、grep_search、glob、list_directory）を直ちに開始し、モデルストリーム全体の終了を待ちません。ツールライフサイクル Hook、Mod ツール Hook、マネージドなリモート実行、または制限付き headless ツール予算がある場合は、標準のバッチ経路に戻ります。QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 または =0 で上書きできます。プロジェクトの `.env` や `settings.env` ではこの変数を設定できません。',
+  'settings.description.experimental.swarm':
+    '/swarm で使う、Swarm の共有メッセージボードによるマルチセッション編成を有効にします（実験的）。Agent Team とも Agent 連携とも独立しており、一方のスイッチは他方を含意しません。環境変数 QWEN_CODE_ENABLE_SWARM=1 でも有効にできます。',
   'settings.description.fastModel':
     'プロンプト提案と投機実行に使うモデルです。空欄の場合はメインモデルを使います。より小さく速いモデル（例: qwen3-coder-flash）は遅延とコストを下げられます。',
   'settings.description.general.cleanupPeriodDays':
@@ -988,6 +1137,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.label.experimental.artifact': 'Artifacts を有効化',
   'settings.label.experimental.cron': 'Cron/Loop ツールを有効化',
   'settings.label.experimental.emitToolUseSummaries': 'ツール使用の要約',
+  'settings.label.experimental.goalStages': 'Goal ステージワークフロー',
   'settings.label.experimental.liveVoice.enabled':
     'Live Voice のリアルタイム音声',
   'settings.label.experimental.liveVoice.shortcut':
@@ -1000,6 +1150,7 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
     'ACP セッション書き込みリースを有効化',
   'settings.label.experimental.streamingToolDispatch':
     'ストリーミング中のツール先行実行',
+  'settings.label.experimental.swarm': 'Swarm オーケストレーションを有効化',
   'settings.label.general.cleanupPeriodDays': 'クリーンアップ周期（日）',
   'settings.label.general.displayLanguage': '言語: 表示翻訳',
   'settings.label.general.enableAutoUpdate': '自動更新を有効化',
@@ -1101,6 +1252,42 @@ export const SETTINGS_MESSAGES_JA: Record<string, SettingsMessage> = {
   'settings.option.tools.workflowSizeGuideline.small': '小（agent 5 未満）',
   'settings.option.tools.workflowSizeGuideline.unrestricted':
     '制限なし（指針を出さない）',
+  'settings.label.serve.sessionPrWatch.actions':
+    'PR アクション プロンプト テンプレート',
+  'settings.description.serve.sessionPrWatch.actions':
+    'PR イベントと任意のロールをキーとするカスタム プロンプト テンプレート。自動 PR 配信と入力欄の PR 提案バーで共有され、再起動なしで即時適用されます。ユーザー スコープのみ。',
+  'settings.markdownSelectionActions.title': 'Markdown 選択アクション',
+  'settings.markdownSelectionActions.description':
+    'Markdown プレビューでテキストを選択したときに表示されるクイックアクションボタンをカスタマイズします。',
+  'settings.markdownSelectionActions.labelPlaceholder': 'ボタン名（例: 要約）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'プロンプト接頭辞（例: 要約してください: ）',
+  'settings.markdownSelectionActions.add': 'アクションを追加',
+  'settings.markdownSelectionActions.moveUp': '上へ移動',
+  'settings.markdownSelectionActions.moveDown': '下へ移動',
+  'settings.markdownSelectionActions.remove': 'アクションを削除',
+  'settings.markdownSelectionActions.reset': 'デフォルトに戻す',
+  'settings.markdownSelectionActions.empty':
+    'クイックアクションは未設定です。選択入力欄は引き続き使用できます。',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'モデルリクエストを送信せずにローカル接続を確認します。',
+  'codexDiagnostics.checking': 'バージョンとアカウントを確認しています…',
+  'codexDiagnostics.test': '接続をテスト',
+  'codexDiagnostics.missing':
+    'Codex CLI が見つかりません。PATH または QWEN_AGENT_CODEX_PATH を確認してください。',
+  'codexDiagnostics.outdated': (v) =>
+    `Codex CLI を ${v?.minimum ?? ''} 以上にアップデートしてください`,
+  'codexDiagnostics.versionFailed':
+    'codex --version を実行できません。実行権限を確認してください。',
+  'codexDiagnostics.failed':
+    'Codex app-server に接続できません。CLI を確認して再試行してください。',
+  'codexDiagnostics.signedIn': '接続済み · サインイン済み',
+  'codexDiagnostics.signedOut':
+    '接続済み · 未サインイン。ローカル端末で codex login を実行してください。',
+  'codexDiagnostics.unknown': '接続済み · アカウント状態が不明',
+  'codexDiagnostics.unavailable':
+    'テストできません。ワークスペースの権限を確認して再試行してください。',
 };
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
@@ -1139,6 +1326,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.sans': '系统',
   'appearance.serif': '衬线',
   'appearance.mono': '等宽',
+  'appearance.mobileBrandName': '移动端显示品牌名称',
+  'appearance.mobileBrandNameHint': '在侧边栏顶部的图标旁显示名称。',
   'appearance.advanced': '高级',
   'appearance.reset': '恢复当前主题',
   'appearance.inherit': '恢复跟随系统',
@@ -1186,16 +1375,63 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     '可固定渠道或继承父会话已生效的模型。显式指定的模型优先。',
   'settings.option.serve.newSessionModel.default': '沿用代理默认模型',
+  'settings.option.serve.newSessionModel.last-used': '沿用上次使用',
+  'settings.option.serve.newSessionModel.inherit': '继承当前会话',
   'settings.option.serve.subSessionModel.default': '沿用代理默认模型',
   'settings.option.serve.subSessionModel.inherit': '继承父会话当前模型',
   'settings.option.serve.newSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.option.serve.subSessionModel.unavailable': '渠道不可用，请重新选择',
+  'settings.label.serve.newSessionEffort': '新主会话推理强度',
+  'settings.description.serve.newSessionEffort':
+    '仅用于未指定推理强度的新 Web Shell 主会话；目标模型不支持的档位会自动适配。',
+  'settings.option.serve.newSessionEffort.default': '沿用模型默认',
+  'settings.option.serve.newSessionEffort.last-used': '沿用上次使用',
+  'settings.option.serve.newSessionEffort.inherit': '继承当前会话',
+  'settings.option.serve.newSessionEffort.lowest': '最低（支持关闭则关闭）',
+  'settings.option.serve.newSessionEffort.balanced': '均衡',
+  'settings.option.serve.newSessionEffort.highest': '最高可用',
+  'settings.option.serve.newSessionEffort.none': '关闭',
+  'settings.option.serve.newSessionEffort.low': '低',
+  'settings.option.serve.newSessionEffort.medium': '中',
+  'settings.option.serve.newSessionEffort.high': '高',
+  'settings.option.serve.newSessionEffort.xhigh': '极高',
+  'settings.option.serve.newSessionEffort.max': '最高',
+  'settings.label.serve.subSessionEffort': '子会话推理强度',
+  'settings.description.serve.subSessionEffort':
+    '设置委派子会话的默认推理强度；目标模型不支持的档位会自动适配。',
+  'settings.option.serve.subSessionEffort.default': '默认（本地自动继承）',
+  'settings.option.serve.subSessionEffort.model-default': '沿用目标模型默认',
+  'settings.option.serve.subSessionEffort.inherit': '继承父会话当前强度',
+  'settings.option.serve.subSessionEffort.lowest': '最低（支持关闭则关闭）',
+  'settings.option.serve.subSessionEffort.balanced': '均衡',
+  'settings.option.serve.subSessionEffort.highest': '最高可用',
+  'settings.option.serve.subSessionEffort.none': '关闭',
+  'settings.option.serve.subSessionEffort.low': '低',
+  'settings.option.serve.subSessionEffort.medium': '中',
+  'settings.option.serve.subSessionEffort.high': '高',
+  'settings.option.serve.subSessionEffort.xhigh': '极高',
+  'settings.option.serve.subSessionEffort.max': '最高',
   'settings.label.compactionModel': '压缩模型',
   'settings.label.videoModel': '视频生成模型',
   'settings.description.videoModel':
     '选择已配置视频协议和 API 密钥的视频生成模型。',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
+  'settings.label.general.voice.enabled': '语音听写',
+  'settings.description.general.voice.enabled':
+    '请使用 HTTPS 或 localhost。首次在输入框听写时，请允许浏览器使用麦克风。',
+  'settings.dictation.chooseModel': '请先选择语音转写模型，再开启听写。',
+  'settings.dictation.realtime': '实时转写',
+  'settings.dictation.batch': '录完转写',
+  'settings.label.general.voice.mode': '听写方式',
+  'settings.description.general.voice.mode':
+    '按住说话、松开停止，或点击开始、再次点击停止。',
+  'settings.option.general.voice.mode.hold': '按住说话',
+  'settings.option.general.voice.mode.tap': '点击切换',
+  'settings.label.general.voice.language': '听写识别语言',
+  'settings.description.general.voice.language':
+    '输入语言代码（如 zh 或 en），留空则自动识别。',
+  'settings.dictation.auto': '自动识别',
   'settings.description.advisorModel': '用于复查近期对话进展，默认使用主模型。',
   'settings.description.compactionModel':
     '用于压缩对话上下文，留空则使用主模型（推荐，优先复用提示词缓存）。',
@@ -1668,12 +1904,18 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.serve.maxSessions': '最大并发会话数',
   'settings.description.serve.maxSessions':
     '单个工作区同时存活的会话数上限；超出的新会话请求返回 503，接入已有会话不受影响。设为 0 表示不限制。仅在用户、系统、系统默认作用域生效；传入 qwen serve --max-sessions 时以命令行参数为准。修改后需要重启 daemon。',
+  'settings.label.serve.sessionPrWatch.actions': 'PR 动作提示词模板',
+  'settings.description.serve.sessionPrWatch.actions':
+    '按 PR 事件与角色自定义提示词模板；同时用于自动投递与输入框上方 PR 建议条，修改后立即生效。仅在用户作用域生效。',
   'settings.label.experimental.cron': '启用 Cron/Loop 工具',
   'settings.description.experimental.cron':
     '启用会话内 cron/loop 工具。启用后，模型可以用 cron_create、cron_list 和 cron_delete 创建周期性提示。也可通过 QWEN_CODE_DISABLE_CRON=1 环境变量禁用。',
   'settings.label.experimental.sessionWorkflow': 'Session Workflow 计划并审阅',
   'settings.description.experimental.sessionWorkflow':
     '显示 Session Workflow DAG，并将 Plan 模式展示为计划并审阅。',
+  'settings.label.experimental.goalStages': 'Goal 阶段化工作流',
+  'settings.description.experimental.goalStages':
+    '为长周期 Goal 启用持久化的会话级阶段追踪（task_create / task_update / task_list），并在 Web Shell 工作流面板展示阶段进度、阶段结论、交付物与继续执行控制。默认关闭；可与 experimental.sessionWorkflow 共存。对新的 Web Shell 会话立即生效；运行中的会话和 CLI 需要重启。',
   'settings.label.experimental.emitToolUseSummaries': '工具使用摘要',
   'settings.description.experimental.emitToolUseSummaries':
     '每个工具批次完成后生成一个简短的 LLM 标签。已完成工具组的标签会替代通用的 Tool × N 标题；强制展开的工具组下方显示弱化的 ● <label> 行。需要配置快速模型。',
@@ -1686,6 +1928,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': '启用 Agent 协作',
   'settings.description.experimental.agentCollaboration':
     '启用持久化的工作区 Agent 在共享任务线程上协作（实验性）。与 Agent Team 相互独立：两个开关互不隐含。启用只表示允许协作；把 Agent 开放给外部调用方、信任某个连接、注册 host 仍各自需要显式配置。也可通过 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 环境变量启用。',
+  'settings.label.experimental.swarm': '启用 Swarm 编排',
+  'settings.description.experimental.swarm':
+    '启用 Swarm 共享消息板多会话编排，通过 /swarm 使用（实验性）。与 Agent Team 和 Agent 协作相互独立：任一开关都不隐含另一个。也可通过 QWEN_CODE_ENABLE_SWARM=1 环境变量启用。',
   'settings.label.experimental.mods': 'Mods（实验性）',
   'settings.description.experimental.mods':
     '在受信任的本地交互终端、无界面会话和 ACP 会话中加载已启用扩展的实验性 Mods。修改后需重启。',
@@ -1748,6 +1993,35 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.autofixPr.autoCompressContextRatio': '自动预压缩上下文阈值',
   'settings.description.autofixPr.autoCompressContextRatio':
     '触发轮次前预压缩的上下文占比阈值（0.20–0.95）。',
+  'settings.markdownSelectionActions.title': 'Markdown 划词快捷动作',
+  'settings.markdownSelectionActions.description':
+    '自定义在 Markdown 预览中选中文本时显示的快捷按钮。',
+  'settings.markdownSelectionActions.labelPlaceholder': '按钮名称（如：精简）',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    '提示前缀（如：精简这段内容：）',
+  'settings.markdownSelectionActions.add': '添加动作',
+  'settings.markdownSelectionActions.moveUp': '上移',
+  'settings.markdownSelectionActions.moveDown': '下移',
+  'settings.markdownSelectionActions.remove': '移除动作',
+  'settings.markdownSelectionActions.reset': '恢复默认',
+  'settings.markdownSelectionActions.empty':
+    '未配置快捷动作，仍可直接使用划词输入框。',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description': '检查本机连接，不发送模型请求。',
+  'codexDiagnostics.checking': '正在检查版本和登录状态…',
+  'codexDiagnostics.test': '测试连接',
+  'codexDiagnostics.missing':
+    '未找到 Codex CLI，请检查 PATH 或 QWEN_AGENT_CODEX_PATH。',
+  'codexDiagnostics.outdated': (v) =>
+    `请升级 Codex CLI，最低版本：${v?.minimum ?? ''}`,
+  'codexDiagnostics.versionFailed':
+    '无法运行 codex --version，请检查执行权限。',
+  'codexDiagnostics.failed': '无法连接 Codex app-server，请检查 CLI 后重试。',
+  'codexDiagnostics.signedIn': '已连接 · 已登录',
+  'codexDiagnostics.signedOut':
+    '已连接 · 未登录，请在本机终端运行 codex login。',
+  'codexDiagnostics.unknown': '已连接 · 登录状态未知',
+  'codexDiagnostics.unavailable': '无法测试，请检查工作区权限后重试。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1788,6 +2062,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.sans': 'Системный',
   'appearance.serif': 'С засечками',
   'appearance.mono': 'Моноширинный',
+  'appearance.mobileBrandName': 'Показывать название на телефоне',
+  'appearance.mobileBrandNameHint': 'Рядом с логотипом на боковой панели.',
   'appearance.advanced': 'Дополнительно',
   'appearance.reset': 'Сбросить текущую тему',
   'appearance.inherit': 'Вернуть системный режим',
@@ -1856,18 +2132,72 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'Фиксированный канал или действующая модель родителя. Явный выбор имеет приоритет.',
   'settings.option.serve.newSessionModel.default': 'По умолчанию для агента',
+  'settings.option.serve.newSessionModel.last-used': 'Последняя использованная',
+  'settings.option.serve.newSessionModel.inherit': 'Текущий сеанс',
   'settings.option.serve.subSessionModel.default': 'По умолчанию для агента',
   'settings.option.serve.subSessionModel.inherit': 'Текущая модель родителя',
   'settings.option.serve.newSessionModel.unavailable':
     'Канал недоступен, выберите другой',
   'settings.option.serve.subSessionModel.unavailable':
     'Канал недоступен, выберите другой',
+  'settings.label.serve.newSessionEffort': 'Глубина рассуждений нового сеанса',
+  'settings.description.serve.newSessionEffort':
+    'Для новых сеансов Web Shell без явно заданной глубины рассуждений. Неподдерживаемые уровни приводятся к возможностям модели.',
+  'settings.option.serve.newSessionEffort.default': 'По умолчанию для модели',
+  'settings.option.serve.newSessionEffort.last-used':
+    'Последняя использованная',
+  'settings.option.serve.newSessionEffort.inherit': 'Текущий сеанс',
+  'settings.option.serve.newSessionEffort.lowest':
+    'Минимальная (выкл., если поддерживается)',
+  'settings.option.serve.newSessionEffort.balanced': 'Сбалансированная',
+  'settings.option.serve.newSessionEffort.highest': 'Максимально доступная',
+  'settings.option.serve.newSessionEffort.none': 'Выкл.',
+  'settings.option.serve.newSessionEffort.low': 'Низкая',
+  'settings.option.serve.newSessionEffort.medium': 'Средняя',
+  'settings.option.serve.newSessionEffort.high': 'Высокая',
+  'settings.option.serve.newSessionEffort.xhigh': 'Очень высокая',
+  'settings.option.serve.newSessionEffort.max': 'Максимум',
+  'settings.label.serve.subSessionEffort':
+    'Глубина рассуждений дочернего сеанса',
+  'settings.description.serve.subSessionEffort':
+    'Глубина рассуждений по умолчанию для дочерних сеансов. Неподдерживаемые уровни приводятся к возможностям модели.',
+  'settings.option.serve.subSessionEffort.default':
+    'По умолчанию (локально наследуется)',
+  'settings.option.serve.subSessionEffort.model-default':
+    'По умолчанию для модели',
+  'settings.option.serve.subSessionEffort.inherit': 'Текущий уровень родителя',
+  'settings.option.serve.subSessionEffort.lowest':
+    'Минимальная (выкл., если поддерживается)',
+  'settings.option.serve.subSessionEffort.balanced': 'Сбалансированная',
+  'settings.option.serve.subSessionEffort.highest': 'Максимально доступная',
+  'settings.option.serve.subSessionEffort.none': 'Выкл.',
+  'settings.option.serve.subSessionEffort.low': 'Низкая',
+  'settings.option.serve.subSessionEffort.medium': 'Средняя',
+  'settings.option.serve.subSessionEffort.high': 'Высокая',
+  'settings.option.serve.subSessionEffort.xhigh': 'Очень высокая',
+  'settings.option.serve.subSessionEffort.max': 'Максимум',
   'settings.label.compactionModel': 'Модель сжатия',
   'settings.label.videoModel': 'Видеомодель',
   'settings.description.videoModel':
     'Выберите модель генерации видео с настроенными протоколом и ключом API.',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
+  'settings.label.general.voice.enabled': 'Голосовой ввод',
+  'settings.description.general.voice.enabled':
+    'Используйте HTTPS или localhost. При первой диктовке в поле ввода разрешите браузеру доступ к микрофону.',
+  'settings.dictation.chooseModel':
+    'Сначала выберите голосовую модель, затем включите диктовку.',
+  'settings.dictation.realtime': 'В реальном времени',
+  'settings.dictation.batch': 'После записи',
+  'settings.label.general.voice.mode': 'Режим диктовки',
+  'settings.description.general.voice.mode':
+    'Удерживайте кнопку во время речи или нажмите один раз для начала и ещё раз для остановки.',
+  'settings.option.general.voice.mode.hold': 'Удерживать',
+  'settings.option.general.voice.mode.tap': 'Нажимать',
+  'settings.label.general.voice.language': 'Язык распознавания',
+  'settings.description.general.voice.language':
+    'Введите код языка (например, ru или en). Оставьте поле пустым для автоопределения.',
+  'settings.dictation.auto': 'Автоматически',
   'settings.description.advisorModel':
     'Модель для проверки недавнего хода разговора. Оставьте пустым, чтобы использовать основную модель.',
   'settings.description.compactionModel':
@@ -2375,6 +2705,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.serve.maxSessions': 'Максимум одновременных сессий',
   'settings.description.serve.maxSessions':
     'Верхняя граница одновременно живых сессий одной рабочей области; лишние новые запросы получают 503, подключение к уже существующим не затрагивается. 0 — без лимита. Действует только в областях пользователя, системы и системных умолчаний; если передан qwen serve --max-sessions, действует аргумент. После изменения нужен перезапуск daemon.',
+  'settings.label.serve.sessionPrWatch.actions': 'Шаблоны промптов действий PR',
+  'settings.description.serve.sessionPrWatch.actions':
+    'Пользовательские шаблоны промптов по типу события PR и роли. Используются автодоставкой и панелью подсказок PR над полем ввода; применяются сразу без перезапуска. Только область пользователя.',
   'settings.label.experimental.cron': 'Включить инструменты Cron/Loop',
   'settings.description.experimental.cron':
     'Включить внутрисессионные инструменты cron/loop. Тогда модель может создавать периодические подсказки через cron_create, cron_list и cron_delete. Можно отключить переменной QWEN_CODE_DISABLE_CRON=1.',
@@ -2382,6 +2715,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Session Workflow: план и ревью',
   'settings.description.experimental.sessionWorkflow':
     'Включить граф зависимостей (DAG) Session Workflow в Web Shell демона и показывать режим Plan как «план и ревью». По умолчанию выключено. Метки Workflow, этапы подтверждения и визуализация доступны после включения. При обновлении списка дел ранее заданные активные зависимости сохраняются в любом режиме, даже если их нет в обновлении.',
+  'settings.label.experimental.goalStages': 'Поэтапный воркфлоу Goal',
+  'settings.description.experimental.goalStages':
+    'Включить сохраняемое отслеживание этапов в рамках сессии (task_create/task_update/task_list) для длительных Goal и отображать прогресс этапов, сводки, результаты и управление продолжением на панели воркфлоу Web Shell. По умолчанию выключено; совместимо с experimental.sessionWorkflow. Применяется к новым сессиям Web Shell сразу; запущенным сессиям и CLI нужен перезапуск.',
   'settings.label.experimental.emitToolUseSummaries':
     'Сводки использования инструментов',
   'settings.description.experimental.emitToolUseSummaries':
@@ -2397,6 +2733,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить сотрудничество агентов',
   'settings.description.experimental.agentCollaboration':
     'Включить сотрудничество устойчивых агентов рабочей области в общих потоках задач (экспериментально). Независимо от Agent Team: ни один переключатель не подразумевает другой. Включение только разрешает сотрудничество; открытие агента внешним вызывающим, доверие к соединению и регистрация host по-прежнему требуют явной настройки. Также включается QWEN_CODE_ENABLE_AGENT_COLLABORATION=1.',
+  'settings.label.experimental.swarm': 'Включить оркестрацию Swarm',
+  'settings.description.experimental.swarm':
+    'Включить оркестрацию Swarm на общей доске сообщений для нескольких сессий через /swarm (экспериментально). Независимо от Agent Team и сотрудничества агентов: ни один переключатель не подразумевает другой. Также включается QWEN_CODE_ENABLE_SWARM=1.',
   'settings.label.experimental.streamingToolDispatch':
     'Потоковая диспетчеризация инструментов',
   'settings.description.experimental.streamingToolDispatch':
@@ -2463,6 +2802,40 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Порог авто-сжатия контекста',
   'settings.description.autofixPr.autoCompressContextRatio':
     'Доля заполнения контекста (0.20–0.95), при которой запускается сжатие перед раундом.',
+  'settings.markdownSelectionActions.title':
+    'Действия для выделения в Markdown',
+  'settings.markdownSelectionActions.description':
+    'Настройте кнопки быстрых действий, отображаемые при выделении текста в предпросмотре Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'Название кнопки (напр., Упростить)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'Префикс запроса (напр., Упрости это: )',
+  'settings.markdownSelectionActions.add': 'Добавить действие',
+  'settings.markdownSelectionActions.moveUp': 'Переместить вверх',
+  'settings.markdownSelectionActions.moveDown': 'Переместить вниз',
+  'settings.markdownSelectionActions.remove': 'Удалить действие',
+  'settings.markdownSelectionActions.reset': 'Сбросить по умолчанию',
+  'settings.markdownSelectionActions.empty':
+    'Быстрые действия не настроены. Поле ввода для выделения остаётся доступным.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'Проверьте локальное подключение без отправки запроса к модели.',
+  'codexDiagnostics.checking': 'Проверка версии и учетной записи…',
+  'codexDiagnostics.test': 'Проверить подключение',
+  'codexDiagnostics.missing':
+    'Codex CLI не найден. Проверьте PATH или QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `Обновите Codex CLI до версии ${v?.minimum ?? ''} или новее`,
+  'codexDiagnostics.versionFailed':
+    'Не удалось запустить codex --version. Проверьте права на выполнение.',
+  'codexDiagnostics.failed':
+    'Не удалось подключиться к Codex app-server. Проверьте CLI и повторите попытку.',
+  'codexDiagnostics.signedIn': 'Подключено · Вход выполнен',
+  'codexDiagnostics.signedOut':
+    'Подключено · Вход не выполнен. Запустите codex login в локальном терминале.',
+  'codexDiagnostics.unknown': 'Подключено · Статус учетной записи неизвестен',
+  'codexDiagnostics.unavailable':
+    'Проверка недоступна. Проверьте разрешения рабочей области и повторите попытку.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
@@ -2501,6 +2874,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.sans': 'خط النظام',
   'appearance.serif': 'مذيّل',
   'appearance.mono': 'ثابت العرض',
+  'appearance.mobileBrandName': 'عرض اسم العلامة التجارية على الهاتف',
+  'appearance.mobileBrandNameHint': 'عرض الاسم بجانب شعار الشريط الجانبي.',
   'appearance.advanced': 'متقدم',
   'appearance.reset': 'استعادة السمة الحالية',
   'appearance.inherit': 'استعادة وضع النظام',
@@ -2549,18 +2924,65 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'اختر قناة ثابتة أو نموذج الجلسة الأم الفعلي. للاختيار الصريح الأولوية.',
   'settings.option.serve.newSessionModel.default': 'النموذج الافتراضي للوكيل',
+  'settings.option.serve.newSessionModel.last-used': 'آخر مستخدم',
+  'settings.option.serve.newSessionModel.inherit': 'الجلسة الحالية',
   'settings.option.serve.subSessionModel.default': 'النموذج الافتراضي للوكيل',
   'settings.option.serve.subSessionModel.inherit': 'نموذج الجلسة الأم الحالي',
   'settings.option.serve.newSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
   'settings.option.serve.subSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
+  'settings.label.serve.newSessionEffort': 'جهد استدلال الجلسة الجديدة',
+  'settings.description.serve.newSessionEffort':
+    'لجلسات Web Shell الجديدة دون اختيار صريح لجهد الاستدلال. تُضبط المستويات غير المدعومة وفق قدرات النموذج الهدف.',
+  'settings.option.serve.newSessionEffort.default': 'افتراضي النموذج',
+  'settings.option.serve.newSessionEffort.last-used': 'آخر مستخدم',
+  'settings.option.serve.newSessionEffort.inherit': 'الجلسة الحالية',
+  'settings.option.serve.newSessionEffort.lowest': 'الأدنى (إيقاف إن أمكن)',
+  'settings.option.serve.newSessionEffort.balanced': 'متوازن',
+  'settings.option.serve.newSessionEffort.highest': 'الأعلى المتاح',
+  'settings.option.serve.newSessionEffort.none': 'إيقاف',
+  'settings.option.serve.newSessionEffort.low': 'منخفض',
+  'settings.option.serve.newSessionEffort.medium': 'متوسط',
+  'settings.option.serve.newSessionEffort.high': 'مرتفع',
+  'settings.option.serve.newSessionEffort.xhigh': 'مرتفع جداً',
+  'settings.option.serve.newSessionEffort.max': 'الأقصى',
+  'settings.label.serve.subSessionEffort': 'جهد استدلال الجلسة الفرعية',
+  'settings.description.serve.subSessionEffort':
+    'جهد الاستدلال الافتراضي للجلسات الفرعية المفوضة. تُضبط المستويات غير المدعومة وفق قدرات النموذج الهدف.',
+  'settings.option.serve.subSessionEffort.default': 'افتراضي (يرث محلياً)',
+  'settings.option.serve.subSessionEffort.model-default': 'افتراضي النموذج',
+  'settings.option.serve.subSessionEffort.inherit': 'جهد الجلسة الأم الحالي',
+  'settings.option.serve.subSessionEffort.lowest': 'الأدنى (إيقاف إن أمكن)',
+  'settings.option.serve.subSessionEffort.balanced': 'متوازن',
+  'settings.option.serve.subSessionEffort.highest': 'الأعلى المتاح',
+  'settings.option.serve.subSessionEffort.none': 'إيقاف',
+  'settings.option.serve.subSessionEffort.low': 'منخفض',
+  'settings.option.serve.subSessionEffort.medium': 'متوسط',
+  'settings.option.serve.subSessionEffort.high': 'مرتفع',
+  'settings.option.serve.subSessionEffort.xhigh': 'مرتفع جداً',
+  'settings.option.serve.subSessionEffort.max': 'الأقصى',
   'settings.label.compactionModel': 'نموذج الضغط',
   'settings.label.videoModel': 'نموذج الفيديو',
   'settings.description.videoModel':
     'اختر نموذج توليد فيديو له بروتوكول ومفتاح API.',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
+  'settings.label.general.voice.enabled': 'الإملاء الصوتي',
+  'settings.description.general.voice.enabled':
+    'استخدم HTTPS أو localhost. اسمح للمتصفح باستخدام الميكروفون عند الإملاء لأول مرة في حقل الإدخال.',
+  'settings.dictation.chooseModel': 'اختر نموذج الصوت أولًا، ثم فعّل الإملاء.',
+  'settings.dictation.realtime': 'نسخ فوري',
+  'settings.dictation.batch': 'نسخ بعد التسجيل',
+  'settings.label.general.voice.mode': 'طريقة الإملاء',
+  'settings.description.general.voice.mode':
+    'اضغط مطولًا للتحدث ثم ارفع إصبعك للتوقف، أو انقر مرة للبدء ومرة أخرى للتوقف.',
+  'settings.option.general.voice.mode.hold': 'اضغط مطولًا للتحدث',
+  'settings.option.general.voice.mode.tap': 'انقر للتبديل',
+  'settings.label.general.voice.language': 'لغة الإملاء',
+  'settings.description.general.voice.language':
+    'أدخل رمز اللغة (مثل ar أو en). اترك الحقل فارغًا للاكتشاف التلقائي.',
+  'settings.dictation.auto': 'تلقائي',
   'settings.description.advisorModel':
     'النموذج المستخدم لمراجعة تقدم المحادثة الأخيرة. اتركه فارغاً لاستخدام النموذج الرئيسي.',
   'settings.description.compactionModel':
@@ -3036,6 +3458,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.serve.maxSessions': 'الحد الأقصى للجلسات المتزامنة',
   'settings.description.serve.maxSessions':
     'الحد الأقصى للجلسات النشطة معاً في مساحة العمل الواحدة (0 بلا حد).',
+  'settings.label.serve.sessionPrWatch.actions': 'قوالب موجهات إجراءات PR',
+  'settings.description.serve.sessionPrWatch.actions':
+    'قوالب موجهات مخصصة حسب حدث PR والدور، مشتركة بين التسليم التلقائي وشريط اقتراحات PR وتطبق فوراً في نطاق المستخدم فقط.',
   'settings.label.experimental.cron': 'تفعيل أدوات Cron/Loop',
   'settings.description.experimental.cron':
     'تفعيل أدوات الجدولة داخل الجلسة (cron_create وcron_list وcron_delete).',
@@ -3043,6 +3468,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'سير عمل الجلسة: التخطيط والمراجعة',
   'settings.description.experimental.sessionWorkflow':
     'إظهار مخطط سير العمل في الجلسة وعرض وضع التخطيط كخطة ومراجعة.',
+  'settings.label.experimental.goalStages': 'سير عمل مراحل الهدف',
+  'settings.description.experimental.goalStages':
+    'تفعيل تتبع المراحل الدائم على مستوى الجلسة (task_create وtask_update وtask_list) للأهداف طويلة الأمد وعرض تقدم المراحل والملخصات والمخرجات وعناصر التحكم في المتابعة داخل لوحة سير العمل في Web Shell. معطل افتراضيًا؛ يعمل جنبًا إلى جنب مع experimental.sessionWorkflow. يسري على جلسات Web Shell الجديدة فورًا؛ أما الجلسات قيد التشغيل وواجهة CLI فتحتاج إلى إعادة تشغيل.',
   'settings.label.experimental.emitToolUseSummaries': 'ملخصات استخدام الأدوات',
   'settings.description.experimental.emitToolUseSummaries':
     'توليد وسم مختصر بالذكاء الاصطناعي بعد كل دفعة أدوات. يتطلب تهيئة نموذج سريع.',
@@ -3056,6 +3484,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.experimental.agentCollaboration': 'تفعيل تعاون الوكلاء',
   'settings.description.experimental.agentCollaboration':
     'تفعيل تعاون وكلاء مساحة العمل الدائمين عبر خيوط المهام المشتركة (تجريبي).',
+  'settings.label.experimental.swarm': 'تفعيل تنسيق Swarm',
+  'settings.description.experimental.swarm':
+    'تفعيل تنسيق Swarm متعدد الجلسات عبر لوحة الرسائل المشتركة من خلال /swarm (تجريبي). مستقل عن Agent Team وعن تعاون الوكلاء: لا يعني أيٌّ منهما الآخر. يمكن تفعيله أيضًا عبر QWEN_CODE_ENABLE_SWARM=1.',
   'settings.label.experimental.streamingToolDispatch':
     'إرسال الأدوات أثناء البث',
   'settings.description.experimental.streamingToolDispatch':
@@ -3084,4 +3515,37 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.worktree.cleanArchived': 'تنظيف أشجار عمل الجلسات المؤرشفة',
   'settings.description.worktree.cleanArchived':
     'عند التفعيل مع تعيين worktree.maxRetained إلى 0، تستمر عمليات التنظيف في إزالة أشجار العمل المؤهلة للجلسات المؤرشفة. تظل الجلسات المثبتة والمرتبطة بـ cron والجلسات التي تملك طلب سحب مفتوحًا (غير المراجعات) محمية. تبقى أشجار عمل الجلسات النشطة دون تغيير عندما يكون worktree.maxRetained = 0. لا تأثير له عندما يكون worktree.maxRetained أكبر من 0 حيث تُستعاد أشجار العمل المؤرشفة بالفعل.',
+  'settings.markdownSelectionActions.title': 'إجراءات تحديد Markdown',
+  'settings.markdownSelectionActions.description':
+    'خصّص أزرار الإجراءات السريعة التي تظهر عند تحديد النص في معاينات Markdown.',
+  'settings.markdownSelectionActions.labelPlaceholder':
+    'تسمية الزر (مثلًا: تبسيط)',
+  'settings.markdownSelectionActions.prefixPlaceholder':
+    'بادئة الطلب (مثلًا: بسّط هذا: )',
+  'settings.markdownSelectionActions.add': 'إضافة إجراء',
+  'settings.markdownSelectionActions.moveUp': 'نقل لأعلى',
+  'settings.markdownSelectionActions.moveDown': 'نقل لأسفل',
+  'settings.markdownSelectionActions.remove': 'إزالة الإجراء',
+  'settings.markdownSelectionActions.reset': 'استعادة الافتراضي',
+  'settings.markdownSelectionActions.empty':
+    'لا توجد إجراءات سريعة مهيّأة. يبقى حقل إدخال التحديد متاحًا.',
+  'codexDiagnostics.title': 'Codex CLI',
+  'codexDiagnostics.description':
+    'تحقق من الاتصال المحلي دون إرسال طلب إلى النموذج.',
+  'codexDiagnostics.checking': 'جارٍ التحقق من الإصدار والحساب…',
+  'codexDiagnostics.test': 'اختبار الاتصال',
+  'codexDiagnostics.missing':
+    'لم يتم العثور على Codex CLI. تحقق من PATH أو QWEN_AGENT_CODEX_PATH.',
+  'codexDiagnostics.outdated': (v) =>
+    `قم بتحديث Codex CLI إلى الإصدار ${v?.minimum ?? ''} أو أحدث`,
+  'codexDiagnostics.versionFailed':
+    'تعذّر تشغيل codex --version. تحقق من أذونات التنفيذ.',
+  'codexDiagnostics.failed':
+    'تعذّر الاتصال بـ Codex app-server. تحقق من CLI وأعد المحاولة.',
+  'codexDiagnostics.signedIn': 'متصل · تم تسجيل الدخول',
+  'codexDiagnostics.signedOut':
+    'متصل · لم يتم تسجيل الدخول. شغّل codex login في طرفية محلية.',
+  'codexDiagnostics.unknown': 'متصل · حالة الحساب غير معروفة',
+  'codexDiagnostics.unavailable':
+    'الاختبار غير متاح. تحقق من أذونات مساحة العمل وأعد المحاولة.',
 };

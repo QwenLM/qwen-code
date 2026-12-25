@@ -1,3 +1,7 @@
+export function isCommandPrefix(value: string): boolean {
+  return /^\s*[!/]/.test(value);
+}
+
 export function isShellBang(value: string): boolean {
   return value === '!' || value === '！';
 }

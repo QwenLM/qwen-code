@@ -254,7 +254,7 @@ test('narrow mobile Event Inbox opens in-panel overlay and preserves search stat
 });
 
 for (const width of [390, 1360]) {
-  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause @smoke`, async ({
+  test(`Inbox Agent ${width}: scheduler conflict, correction, preview and pause`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -611,7 +611,7 @@ for (const width of [390, 1360]) {
     await expect(agent).toHaveCount(0);
   });
 
-  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back @smoke`, async ({
+  test(`Inbox Agent ${width}: manual triage, scoped read-only source and back`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -741,7 +741,7 @@ for (const width of [390, 1360]) {
     await agent.getByTestId('inbox-source-back').click();
     const question = agent.getByRole('textbox');
     await question.fill('Why?');
-    const ask = agent.getByRole('button', { name: 'Ask' });
+    const ask = agent.getByRole('button', { name: 'Ask', exact: true });
     await ask.click();
     await expect(agent.getByRole('alert')).toContainText('Analysis failed');
     await expect(question).toHaveValue('Why?');
