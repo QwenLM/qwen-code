@@ -20,6 +20,7 @@ import {
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
 import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
+import { toolsAndFilesCoverRun } from './usage-history-dedup.js';
 import {
   getUsageCoverageIndexStatsForTesting,
   hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
@@ -451,5 +452,116 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     });
     expect(dedupBySessionId([shortOld, overflowFull])).toEqual([overflowFull]);
     expect(dedupBySessionId([overflowFull, shortOld])).toEqual([overflowFull]);
+
+    // An incomplete strict-ID superset must not displace a fuller equal-timestamp record.
+    const completeSubset = makeUsageRecord({
+      ...common,
+      sessionId: 'sess-r214',
+      startTime: end - 5_000,
+      requestExecutionIds: ['request-Y'],
+      models: tokensModel(5_000),
+      tools: {
+        totalCalls: 1,
+        totalSuccess: 1,
+        totalFail: 0,
+        byName: { edit: { count: 1, success: 1, fail: 0 } },
+      },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    const incompleteSuperset = makeUsageRecord({
+      ...common,
+      sessionId: 'sess-r214',
+      startTime: end - 10_000,
+      requestExecutionIds: ['request-X', 'request-Y'],
+      models: tokensModel(1_000),
+    });
+    expect(dedupBySessionId([incompleteSuperset, completeSubset])).toEqual([
+      completeSubset,
+    ]);
+    expect(dedupBySessionId([completeSubset, incompleteSuperset])).toEqual([
+      completeSubset,
+    ]);
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(incompleteSuperset)}\n${JSON.stringify(completeSubset)}\n`,
+      'utf8',
+    );
+    const loaded214 = await loadUsageHistory();
+    const kept214 = loaded214.find((r) => r.sessionId === 'sess-r214');
+    expect(kept214?.models['qwen-max']?.totalTokens).toBe(5_000);
+    expect(kept214?.tools.totalCalls).toBe(1);
+    expect(kept214?.files).toEqual({ linesAdded: 9, linesRemoved: 4 });
+
+    // Even with earlier start, an incomplete superset must not beat the fuller
+    // record (D4 [FULL500, OLD777] keeps OLD777).
+    const full500 = makeUsageRecord({
+      ...common,
+      sessionId: 'sess-d4',
+      startTime: end - 10_000,
+      requestExecutionIds: ['request-X', 'request-Y'],
+      models: tokensModel(500),
+    });
+    const old777 = makeUsageRecord({
+      ...common,
+      sessionId: 'sess-d4',
+      startTime: end - 5_000,
+      requestExecutionIds: ['request-Y'],
+      models: tokensModel(777),
+    });
+    expect(dedupBySessionId([full500, old777])).toEqual([old777]);
+    expect(dedupBySessionId([old777, full500])).toEqual([old777]);
+  });
+
+  it('decides telemetry coverage by per-tool names and file line counters', () => {
+    const salvage = makeUsageRecord({
+      tools: {
+        totalCalls: 1,
+        totalSuccess: 1,
+        totalFail: 0,
+        byName: { edit: { count: 1, success: 1, fail: 0 } },
+      },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    const fewerTotalCalls = makeUsageRecord({
+      tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    const missingByName = makeUsageRecord({
+      tools: {
+        totalCalls: 3,
+        totalSuccess: 3,
+        totalFail: 0,
+        byName: { read: { count: 3, success: 3, fail: 0 } },
+      },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    const missingFiles = makeUsageRecord({
+      tools: {
+        totalCalls: 4,
+        totalSuccess: 4,
+        totalFail: 0,
+        byName: {
+          edit: { count: 2, success: 2, fail: 0 },
+          read: { count: 2, success: 2, fail: 0 },
+        },
+      },
+      files: { linesAdded: 0, linesRemoved: 0 },
+    });
+    const covering = makeUsageRecord({
+      tools: {
+        totalCalls: 4,
+        totalSuccess: 4,
+        totalFail: 0,
+        byName: {
+          edit: { count: 2, success: 2, fail: 0 },
+          read: { count: 2, success: 2, fail: 0 },
+        },
+      },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    expect(toolsAndFilesCoverRun(fewerTotalCalls, salvage)).toBe(false);
+    expect(toolsAndFilesCoverRun(missingByName, salvage)).toBe(false);
+    expect(toolsAndFilesCoverRun(missingFiles, salvage)).toBe(false);
+    expect(toolsAndFilesCoverRun(covering, salvage)).toBe(true);
   });
 });

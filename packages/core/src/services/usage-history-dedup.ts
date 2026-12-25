@@ -115,17 +115,23 @@ export function preferEqualTimestampRecord(
     Number.isFinite(candidate.startTime) &&
     Number.isFinite(current.startTime)
   ) {
+    const candidateCounters = usageCountersCover(candidate, current);
+    const currentCounters = usageCountersCover(current, candidate);
+    if (candidateCounters && !currentCounters) return true;
+    if (currentCounters && !candidateCounters) return false;
     if (
       candidate.startTime <= current.startTime &&
       (requestIdsStrictlyContain(candidate, current) ||
-        (lacksRequestIds(candidate) && usageCountersCover(candidate, current)))
+        lacksRequestIds(candidate)) &&
+      candidateCounters
     ) {
       return true;
     }
     if (
       current.startTime <= candidate.startTime &&
       (requestIdsStrictlyContain(current, candidate) ||
-        (lacksRequestIds(current) && usageCountersCover(current, candidate)))
+        lacksRequestIds(current)) &&
+      currentCounters
     ) {
       return false;
     }
