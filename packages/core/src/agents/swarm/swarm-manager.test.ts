@@ -15,7 +15,7 @@ import { AgentEventEmitter, AgentEventType } from '../runtime/agent-events.js';
 import type { AgentCore } from '../runtime/agent-core.js';
 import { ContextState } from '../runtime/agent-headless.js';
 import { AgentInteractive } from '../runtime/agent-interactive.js';
-import { AgentStatus } from '../runtime/agent-types.js';
+import { AgentStatus, isTerminalStatus } from '../runtime/agent-types.js';
 import { ToolConfirmationOutcome } from '../../tools/tools.js';
 import {
   SwarmManager,
@@ -87,6 +87,12 @@ function createMockWorkerFactory(): {
       ) => {
         if (record.status === AgentStatus.RUNNING) {
           throw new Error('Cannot switch model while running');
+        }
+        // Mirrors AgentInteractive.switchModel's terminal-state guard.
+        if (isTerminalStatus(record.status)) {
+          throw new Error(
+            `Cannot switch model in terminal state "${record.status}"`,
+          );
         }
         record.switchCalls.push({
           model: newModel,
@@ -651,5 +657,44 @@ describe('SwarmManager', () => {
     await expect(agent.switchModel('qwen3-coder-plus')).rejects.toThrow(
       /terminal state/i,
     );
+  });
+
+  it('drops a round-error-stopped runtime so a later model switch revives the member', async () => {
+    const { factory, workers } = createMockWorkerFactory();
+    const manager = await makeManager(factory, 'sess-round-error');
+    await manager.add(SWARM_COORDINATOR_NAME, {
+      name: 'flaky',
+      brief: 'Initial task',
+    });
+
+    const failed = workers.get('flaky')!;
+    failed.status = AgentStatus.FAILED;
+    failed.emitter.emit(AgentEventType.STATUS_CHANGE, {
+      agentId: failed.request.member.agentId,
+      previousStatus: AgentStatus.RUNNING,
+      newStatus: AgentStatus.FAILED,
+      timestamp: Date.now(),
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(
+      (await manager.status()).members.find((m) => m.name === 'flaky')?.state,
+    ).toBe('stopped');
+    expect(failed.onTurnSettled).toBeNull();
+
+    const switched = await manager.switchModel(SWARM_COORDINATOR_NAME, {
+      name: 'flaky',
+      model: 'qwen3-max',
+      reason: 'retry on another model',
+    });
+    expect(switched.switched[0]?.newModel).toBe('qwen3-max');
+    expect(failed.switchCalls).toHaveLength(0);
+
+    const revived = workers.get('flaky')!;
+    expect(revived).not.toBe(failed);
+    expect(revived.request.isRevival).toBe(true);
+    expect(revived.request.member.model).toBe('qwen3-max');
+
+    await manager.dispose();
   });
 });
