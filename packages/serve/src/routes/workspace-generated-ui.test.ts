@@ -603,6 +603,20 @@ it('resolves environment-configured chat models and strips runtime prefixes', as
   await writeFile(
     settings,
     JSON.stringify({
+      model: { name: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' },
+      security: { auth: { selectedType: 'openai', apiKey: 'sk-ok' } },
+    }),
+  );
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_API_KEY: 'sk-ok',
+      OPENAI_MODEL: 'gpt-4o',
+    }),
+  ).toBeUndefined();
+  await writeFile(
+    settings,
+    JSON.stringify({
       modelProviders: {
         openai: [{ id: '${BAD}', envKey: 'OPENAI_API_KEY' }],
       },
@@ -611,6 +625,53 @@ it('resolves environment-configured chat models and strips runtime prefixes', as
     }),
   );
   expect(await usage.usageModel(join(root, 'secondary'), env)).toBeUndefined();
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        openai: [{ id: 'gpt-4o', envKey: 'OPENAI_API_KEY' }],
+      },
+      fastModel: 'openai\n:gpt-4o',
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  );
+  expect(await usage.usageModel(join(root, 'secondary'), env)).toBeUndefined();
+});
+
+it('does not treat built-in or other-provider same-id models as protocol conflicts', async () => {
+  await writeFile(
+    settings,
+    JSON.stringify({ security: { auth: { selectedType: 'openai' } } }),
+  );
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_MODEL: 'coder-model',
+      OPENAI_API_KEY: 'sk-openai',
+      OPENAI_BASE_URL: 'https://env.example/v1',
+    }),
+  ).toMatchObject({
+    model: 'coder-model',
+    protocol: 'openai',
+    endpoint: 'https://env.example/v1/chat/completions',
+  });
+  await writeFile(
+    settings,
+    JSON.stringify({
+      modelProviders: {
+        anthropic: [{ id: 'coder-model', envKey: 'ANTHROPIC_USAGE_TEST' }],
+      },
+      security: { auth: { selectedType: 'openai' } },
+    }),
+  );
+  expect(
+    await usage.usageModel(join(root, 'secondary'), {
+      QWEN_HOME: root,
+      OPENAI_MODEL: 'coder-model',
+      OPENAI_API_KEY: 'sk-openai',
+      OPENAI_BASE_URL: 'https://env.example/v1',
+    }),
+  ).toMatchObject({ model: 'coder-model', protocol: 'openai' });
 });
 
 it('fails closed when a model id belongs only to another protocol registry map', async () => {
