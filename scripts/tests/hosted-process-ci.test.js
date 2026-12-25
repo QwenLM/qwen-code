@@ -975,13 +975,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (229 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (231 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
     // The MySQL job's ceiling carries 33 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 319, 352, 33],
+    ['hosted-harness-mysql', 321, 354, 33],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1339,11 +1339,14 @@ describe('Hosted real-process gates', () => {
       // measured 295.6 s), moving the fork to 12874 and the step to 226
       // minutes; the FG11f slice 2 publisher-death arms add 240 s (2x their
       // measured 119.7 s on Linux JDK 21 + MySQL 8.0.46), moving the fork to
-      // 13114 and the step to 229 minutes. The relational check above
+      // 13114 and the step to 229 minutes; the FG12c/d idle/pre-drained
+      // Spring-restart and post-drained Harness-kill cells add 109 s (2x their
+      // measured 54.0 s on Linux JDK 21 + MySQL 8.0.46), moving the fork to
+      // 13223 and the step to 231 minutes. The relational check above
       // tolerates anything up to step*60, so the value is pinned literally
       // here — an unnoticed raise has no other red to land on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(13114);
+        expect(forkSeconds).toBe(13223);
       }
     },
   );
@@ -1784,13 +1787,16 @@ describe('Hosted real-process gates', () => {
   // for two, and the third took ~60s on one macOS host. The FG13f drain
   // handover case adds 17s (2x its measured 8.4s), bringing it to 11957s. The
   // FG11f slice 2 publisher-death cases add 240s (2x their measured 119.7s on
-  // Linux JDK 21 + MySQL 8.0.46), bringing it to 12197s. The largest ceiling
+  // Linux JDK 21 + MySQL 8.0.46), bringing it to 12197s. The FG12c/d
+  // idle/pre-drained Spring-restart and post-drained Harness-kill cases add
+  // 109s (2x their measured 54.0s on Linux JDK 21 + MySQL 8.0.46), bringing
+  // it to 12306s. The largest ceiling
   // (900s) plus that healthy sum still fits the fork. A larger ceiling lets
   // failsafe kill the fork mid-run, and the classes left unrun never report,
   // failing the gate undiagnosably (#13780).
   // Keep the existing margin until CI measures the two remaining Hosted
   // cleanup cases and the move of the burst test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 12197;
+  const hostedForkHealthySeconds = 12306;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
