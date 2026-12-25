@@ -104,9 +104,9 @@ class ManagedLocalStorageReuseTest {
                 VALUES ('local', ?, ?, ?, 'delta', ?, 0, ?)
                 """);
                 var advance = connection.prepareStatement("""
-                UPDATE ma_event_stream SET last_sequence = ?, gmt_modified = ?
-                WHERE tenant_id = 'local' AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''
-                """)) {
+                        UPDATE ma_event_stream SET last_sequence = ?, gmt_modified = ?
+                        WHERE tenant_id = 'local' AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''
+                        """)) {
             for (int i = 0; i < BATCH; i++) {
                 String session = "s" + events % STREAMS;
                 int sequence = events / STREAMS + 1;
