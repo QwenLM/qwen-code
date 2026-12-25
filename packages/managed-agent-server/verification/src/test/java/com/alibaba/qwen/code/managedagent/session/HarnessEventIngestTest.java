@@ -905,18 +905,18 @@ class HarnessEventIngestTest {
     }
 
     @Test
-    void aHolderThatRefusesEveryPushKeepsABlockedTurnParkedWithoutItsLease() {
+    void aHolderThatRefusesEveryPushKeepsABlockedTurnWithoutItsLease() {
         block();
         HarnessConnector harness = refusingHolder(404, "hosted_session_not_found");
 
-        // One recheck per 15 s park, not one per 60 s lease.
-        sweep(harness, 15, 15_000);
+        // More refusals than end an ordinary Turn.
+        sweep(harness, 15, 61_000);
 
-        TurnRecord parked = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
-        assertThat(parked.status()).isEqualTo("RUNNING");
-        assertThat(parked.errorCode()).isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
-        assertThat(parked.dispatchOwner()).isNull();
-        assertThat(parked.consecutiveFailures()).isZero();
+        TurnRecord waiting = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(waiting.status()).isEqualTo("RUNNING");
+        assertThat(waiting.errorCode()).isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        assertThat(waiting.dispatchOwner()).isNull();
+        assertThat(waiting.consecutiveFailures()).isEqualTo(waiting.budgetExemptFailures());
         verifyPushes(harness, 15);
     }
 
@@ -939,7 +939,7 @@ class HarnessEventIngestTest {
     }
 
     @Test
-    void aBlockedTurnIsLoadedOnceByTheHarnessThatReplacesItsOwn() {
+    void aBlockedTurnIsLoadedByTheHarnessThatReplacesItsOwn() {
         block();
         HarnessConnector harness = holder();
         when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(SUCCESSOR);
@@ -954,12 +954,12 @@ class HarnessEventIngestTest {
         assertThat(taken.errorCode()).isNull();
         assertThat(taken.errorMessage()).isNull();
 
-        // The successor is blocked as well: from here on it is only asked to push.
+        // The successor is blocked as well, and is asked again after the same wait.
         ingest(new IngestEventsRequest("ws", SUCCESSOR, 2, "epoch_2", turn.turnId(), turn.promptId(), 0, 0,
                 List.of(), ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED));
         sweep(harness, 1, 15_000);
 
-        verify(harness, times(1)).recoverManagedRuntime(TENANT, sessionId, false);
+        verify(harness, times(2)).recoverManagedRuntime(TENANT, sessionId, false);
         verify(harness, times(2)).pushEvents(eq(TENANT), eq(sessionId), eq(SUCCESSOR), eq(turn.turnId()),
                 eq(turn.promptId()), eq("epoch_2"), eq(0L), anyLong());
         committed.set(1);
@@ -976,7 +976,7 @@ class HarnessEventIngestTest {
         when(recovery.getCheckpointId()).thenReturn("checkpoint");
         when(recovery.getActivationId()).thenReturn("activation");
         HarnessConnector harness = holder();
-        when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(null, null, WRITER);
+        when(harness.pullHolderBoot(TENANT, sessionId)).thenReturn(WRITER);
         // The same boot claims the Session again, so neither the epoch nor the cursor moves.
         when(harness.recoverManagedRuntime(TENANT, sessionId, false)).thenThrow(new HarnessClaimWait(0))
                 .thenReturn(new Attachment(WRITER, recovery, 0L, EPOCH));

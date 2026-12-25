@@ -2527,6 +2527,8 @@ export default {
     'MCP-серверы, предоставленные расширением, нельзя добавить в избранное.',
   'User level': 'Уровень пользователя',
   'Project level': 'Уровень проекта',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Текст в буфере обмена превышает лимит в {{limit}} МиБ. Попробуйте вставить меньше текста.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Вставка изображения из буфера обмена недоступна: не удалось загрузить нативный модуль буфера. Переустановите Qwen Code или используйте установку через npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
