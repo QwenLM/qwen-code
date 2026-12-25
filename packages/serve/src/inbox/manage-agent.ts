@@ -1212,6 +1212,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     targetProp: InboxPolicyProposal,
     candidate: InboxAgentPolicy,
     cur: InboxAgentSettings,
+    episodes?: readonly InboxEpisode[],
   ): InboxAgentPolicy | undefined {
     const draft = targetProp.draftPolicy;
     unavail(targetProp.kind !== 'experience_candidate' && draft);
@@ -1252,6 +1253,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         ...input,
         kind: targetProp.kind,
         targetPolicy,
+        episodes,
       });
       if (candidate !== draft) {
         assertDraftPolicyNoEscalation({
@@ -1265,6 +1267,7 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
           },
           kind: 'tighten_policy',
           targetPolicy: draft,
+          episodes,
         });
       }
     } catch (error) {
@@ -1641,10 +1644,15 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
         }
         const candidatePolicy = editedPolicy ?? targetProp.draftPolicy;
         unavail(candidatePolicy);
+        const validationEpisodes =
+          targetProp.kind === 'tighten_policy' || editedPolicy !== undefined
+            ? loadAllEpisodes([targetProp.workspaceId], episodeCache)
+            : undefined;
         const targetPolicy = assertPolicyProposalReady(
           targetProp,
           candidatePolicy,
           cur,
+          validationEpisodes,
         );
         bad(
           !targetPolicy || !samePolicyState(targetPolicy, candidatePolicy),
@@ -2074,7 +2082,17 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
               const candidatePolicy =
                 plan.editedPolicy ?? targetProp.draftPolicy;
               unavail(candidatePolicy);
-              assertPolicyProposalReady(targetProp, candidatePolicy, cur);
+              const validationEpisodes =
+                targetProp.kind === 'tighten_policy' ||
+                plan.editedPolicy !== undefined
+                  ? loadAllEpisodes([targetProp.workspaceId], episodeCache)
+                  : undefined;
+              assertPolicyProposalReady(
+                targetProp,
+                candidatePolicy,
+                cur,
+                validationEpisodes,
+              );
               const candidate = replacePolicies(
                 cur,
                 candidatePolicy,

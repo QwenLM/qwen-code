@@ -1746,10 +1746,11 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     const createdReverse = (await reverse.service.mine()).created;
     expect(createdReverse).toHaveLength(1);
     expect(createdReverse[0]!.kind).toBe('tighten_policy');
-    expect(createdReverse[0]!.draftPolicy?.allowedActions).toContain(
-      'create_session',
-    );
-    expect(createdReverse[0]!.draftPolicy?.mode).toBe('observe');
+    expect(createdReverse[0]!.draftPolicy?.allowedActions).toEqual(['defer']);
+    expect(createdReverse[0]!.draftPolicy?.mode).toBe('assist');
+    const repeated = await reverse.service.mine();
+    expect(repeated.created).toHaveLength(0);
+    expect(repeated.skippedExisting).toBe(1);
     reverse.service.decide(createdReverse[0]!.id, {
       choice: 'accept',
       settingsRevision: reverse.state.revision,

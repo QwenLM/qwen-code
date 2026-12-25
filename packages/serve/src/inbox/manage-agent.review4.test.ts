@@ -508,4 +508,51 @@ describe('createInboxManageAgent - fourth review regressions', () => {
       ),
     ).rejects.toMatchObject({ status: 403 });
   });
+
+  it('blocks disabling policies that unlock runtime complete_case or resume_session', async () => {
+    for (const action of ['complete_case', 'resume_session'] as const) {
+      const h = createApplyHarness();
+      const restrict = makePolicy({
+        id: 'p-restrict',
+        eventKinds: ['turn_completed'],
+        instructions: '',
+        mode: 'assist',
+        allowedActions: ['defer'],
+      });
+      const wider = makePolicy({
+        id: 'p-wider',
+        eventKinds: ['turn_completed'],
+        instructions: '',
+        mode: 'assist',
+        allowedActions: ['defer', action],
+      });
+      h.state.settings.policies = [
+        structuredClone(restrict),
+        structuredClone(wider),
+      ];
+      h.state.revision++;
+      await expect(
+        h.propose(
+          {
+            kind: 'proposal',
+            operation: 'disable_policy',
+            summary: 'Disable restricting policy',
+            payload: { policyId: 'p-restrict' },
+          },
+          'ws-a',
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        h.propose(
+          {
+            kind: 'proposal',
+            operation: 'upsert_policy',
+            summary: 'Disable restricting policy via edit',
+            payload: { policy: { ...restrict, enabled: false } },
+          },
+          'ws-a',
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+  });
 });
