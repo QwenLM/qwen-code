@@ -39,6 +39,8 @@ let forwarded: string[];
 let collisions: Record<string, number>;
 /** What the Worker answers when a Hook starts. */
 let started: 'settled' | 'running';
+/** Runs before the Broker answers a control. */
+let beforeAnswer: (kind: string) => void;
 
 const result = {
   success: true,
@@ -92,6 +94,7 @@ beforeEach(async () => {
   forwarded = [];
   collisions = {};
   started = 'settled';
+  beforeAnswer = () => {};
   root = await mkdtemp(path.join(tmpdir(), 'qwen-hosted-hooks-collision-'));
   const key = {
     tenantId: 'tenant',
@@ -147,6 +150,7 @@ beforeEach(async () => {
     }
     const kind = body.operation.kind as string;
     received.push(kind);
+    beforeAnswer(kind);
     if (collisions[kind]) {
       collisions[kind]--;
       res.statusCode = 503;
@@ -226,6 +230,68 @@ it('keeps waiting for a running Hook whose status met a Runtime recovery in prog
   expect(count(received, 'hook-status')).toBe(2);
   expect(count(forwarded, 'hook-execute')).toBe(1);
   expect(execution()).toMatchObject({ state: 'settled', reason: null });
+});
+
+it('never starts a Hook cancelled while its dispatch waits out a Runtime recovery', async () => {
+  collisions = { 'hook-execute': 1 };
+  const cancel = new AbortController();
+  const fired = hooks.fire(
+    HookEventName.PreToolUse,
+    'call',
+    { tool_name: 'read_file' },
+    cancel.signal,
+  );
+  await vi.waitFor(() => expect(count(received, 'hook-execute')).toBe(1));
+  cancel.abort();
+
+  await expect(fired).resolves.toMatchObject({ continue: false });
+  expect(count(forwarded, 'hook-execute')).toBe(0);
+  expect(execution()).toMatchObject({
+    state: 'cancelled',
+    execution: 'not_started_proven',
+    reason: null,
+  });
+});
+
+it('answers a cancel request for a Hook whose dispatch waits out a Runtime recovery', async () => {
+  // The cancel meets the recovery too, so the dispatch settles before it.
+  collisions = { 'hook-execute': 1, 'hook-cancel': 1 };
+  const fired = hooks.fire(
+    HookEventName.PreToolUse,
+    'call',
+    { tool_name: 'read_file' },
+    new AbortController().signal,
+  );
+  await vi.waitFor(() => expect(count(received, 'hook-execute')).toBe(1));
+
+  await expect(
+    hooks.status(execution().effectId!, true),
+  ).resolves.toMatchObject({
+    cancelRequested: true,
+    run: { state: 'cancelled', execution: 'not_started_proven' },
+  });
+  await expect(fired).resolves.toMatchObject({ continue: false });
+  expect(count(forwarded, 'hook-execute')).toBe(0);
+});
+
+it('cancels on the Worker a Hook that started as the cancel arrived', async () => {
+  started = 'running';
+  const cancel = new AbortController();
+  beforeAnswer = (kind) => {
+    if (kind === 'hook-execute') cancel.abort();
+  };
+
+  await expect(
+    hooks.fire(
+      HookEventName.PreToolUse,
+      'call',
+      { tool_name: 'read_file' },
+      cancel.signal,
+    ),
+  ).resolves.toMatchObject({ continue: false });
+  expect(count(forwarded, 'hook-execute')).toBe(1);
+  expect(count(forwarded, 'hook-cancel')).toBe(1);
+  expect(execution()).toMatchObject({ execution: 'settled', reason: null });
 });
 
 it('gives up on a Hook when the recovery outlasts the request budget', async () => {
