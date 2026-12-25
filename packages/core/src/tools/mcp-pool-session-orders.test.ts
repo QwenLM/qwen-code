@@ -39,6 +39,8 @@ const fake = vi.hoisted(() => ({
   /** Bumped to make a server list other tools from now on. */
   version: new Map<string, number>(),
   connects: [] as string[],
+  /** Connects that got as far as an open connection. */
+  connected: [] as string[],
 }));
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
@@ -70,6 +72,7 @@ vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
         const gate = fake.gates.get(self.target)?.shift();
         if (gate) await Promise.race([gate, stopped]);
         fake.live.add(self);
+        fake.connected.push(self.target);
       },
       close: async () => {
         self.closed = true;
@@ -236,6 +239,7 @@ beforeEach(() => {
   fake.gates.clear();
   fake.version.clear();
   fake.connects.length = 0;
+  fake.connected.length = 0;
   vi.mocked(GenAiLib.mcpToTool).mockImplementation(((client: {
     listTools: () => Promise<{ tools: Array<{ name: string }> }>;
   }) => ({
@@ -249,7 +253,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const name of ['srv', 'other']) removeMCPServerStatus(name);
+  for (const name of ['srv', 'other', 'far']) removeMCPServerStatus(name);
   vi.restoreAllMocks();
 });
 
@@ -477,6 +481,30 @@ describe('a connection attempt that finishes after the session moved on', () => 
     expect(fake.connects).toEqual(['one']);
     expect(openTargets()).toEqual([]);
     expect(budget.getReservedSlots()).toEqual([]);
+  });
+
+  it('stops a local server at once, and lets a remote one finish connecting so that its session can be ended', async () => {
+    const { open } = world();
+    const a = open('a');
+    const local = holdConnect('one');
+    const remote = holdConnect('two');
+    add(a, 'one');
+    a.manager.addRuntimeMcpServer('far', http('two'), 'client').catch(() => {});
+    await settle();
+
+    await remove(a);
+    await a.manager.removeRuntimeMcpServer('far', 'client');
+    await settle();
+    local.open();
+    remote.open();
+    await settle();
+
+    // The process was killed while it started; the remote handshake went
+    // through and was then closed properly.
+    expect(fake.connected).toEqual(['two']);
+    expect(openTargets()).toEqual([]);
+    expect(toolsOf(a)).toEqual([]);
+    expect(toolsOf(a, 'far')).toEqual([]);
   });
 
   it('joins a second request for the same server instead of connecting twice', async () => {

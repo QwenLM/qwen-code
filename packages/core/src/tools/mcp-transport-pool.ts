@@ -877,6 +877,7 @@ export class McpTransportPool {
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);
 
+    let handshake: Promise<unknown> | undefined;
     try {
       //
       // bound the `connect()` + `discoverAndReturn()` sequence with
@@ -905,30 +906,28 @@ export class McpTransportPool {
       // discarded by the rejected `await runWithTimeout(...)`.
       const discoveryStartedAt = Date.now();
       const timeoutMs = discoveryTimeoutFor(cfg);
-      const snap = await raceAbort(
-        runWithTimeout(
-          (async () => {
-            await client.connect();
-            // explicitly
-            // opt out of `applyConfigFilters` for pool snapshot. Per-
-            // session `SessionMcpView.applyTools` is the authoritative
-            // filter (otherwise pool-mode trust + include/exclude would
-            // apply twice — once at the shared snapshot level and again
-            // at the per-session view, with potentially divergent
-            // decisions when sessions in the same workspace have
-            // different runtime trust state).
-            return client.discoverAndReturn(this.cliConfig, {
-              applyConfigFilters: false,
-              discoveryStartedAt,
-            });
-          })(),
-          timeoutMs,
-          `pool spawn for ${id} ` +
-            `(pool will roll back the spawn and free its budget slot)`,
-        ),
-        stop,
-        serverName,
+      const connecting = runWithTimeout(
+        (async () => {
+          await client.connect();
+          // explicitly
+          // opt out of `applyConfigFilters` for pool snapshot. Per-
+          // session `SessionMcpView.applyTools` is the authoritative
+          // filter (otherwise pool-mode trust + include/exclude would
+          // apply twice — once at the shared snapshot level and again
+          // at the per-session view, with potentially divergent
+          // decisions when sessions in the same workspace have
+          // different runtime trust state).
+          return client.discoverAndReturn(this.cliConfig, {
+            applyConfigFilters: false,
+            discoveryStartedAt,
+          });
+        })(),
+        timeoutMs,
+        `pool spawn for ${id} ` +
+          `(pool will roll back the spawn and free its budget slot)`,
       );
+      handshake = connecting;
+      const snap = await raceAbort(connecting, stop, serverName);
       if (stop.aborted) throw acquireAborted(serverName);
       if (this.draining) {
         debugLogger.warn(
@@ -980,12 +979,13 @@ export class McpTransportPool {
       // try/catch because the entry is in an inconsistent state
       // (state machine never reached `active`); errors are
       // non-actionable here.
+      this.evictEntry(id, entry);
+      await settleAbandonedHandshake(transport, handshake);
       try {
         await entry.forceShutdown('manual');
       } catch {
         /* best effort — entry never reached active state */
       }
-      this.evictEntry(id, entry);
       try {
         await client.disconnect();
       } catch {
@@ -1064,25 +1064,24 @@ export class McpTransportPool {
     // Gone from the pool and the budget within the abort itself.
     const leave = () => this.evictEntry(id, entry);
     wait.signal.addEventListener('abort', leave, { once: true });
+    let handshake: Promise<unknown> | undefined;
     try {
       const discoveryStartedAt = Date.now();
-      const snap = await raceAbort(
-        runWithTimeout(
-          (async () => {
-            await client.connect();
-            // The view filters per session, as on the pooled path.
-            return await client.discoverAndReturn(this.cliConfig, {
-              applyConfigFilters: false,
-              discoveryStartedAt,
-            });
-          })(),
-          discoveryTimeoutFor(cfg),
-          `unpooled spawn for ${id} ` +
-            `(pool will roll back the spawn and free its budget slot)`,
-        ),
-        wait.signal,
-        serverName,
+      const connecting = runWithTimeout(
+        (async () => {
+          await client.connect();
+          // The view filters per session, as on the pooled path.
+          return await client.discoverAndReturn(this.cliConfig, {
+            applyConfigFilters: false,
+            discoveryStartedAt,
+          });
+        })(),
+        discoveryTimeoutFor(cfg),
+        `unpooled spawn for ${id} ` +
+          `(pool will roll back the spawn and free its budget slot)`,
       );
+      handshake = connecting;
+      const snap = await raceAbort(connecting, wait.signal, serverName);
       if (wait.signal.aborted) throw acquireAborted(serverName);
       if (this.draining || entry.isTerminated()) {
         throw new Error(
@@ -1094,17 +1093,24 @@ export class McpTransportPool {
     } catch (err) {
       // `forceShutdown` also removes the status listener the entry's
       // constructor registered, and evicts the entry through `onClosed`.
-      try {
-        await entry.forceShutdown('manual');
-      } catch {
-        /* best effort — entry never reached active state */
-      }
       this.evictEntry(id, entry);
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
+      const close = async () => {
+        await settleAbandonedHandshake(transport, handshake);
+        try {
+          await entry.forceShutdown('manual');
+        } catch {
+          /* best effort — entry never reached active state */
+        }
+        try {
+          await client.disconnect();
+        } catch {
+          /* best effort */
+        }
+      };
+      // Whoever gave the attempt up is told at once; nothing it holds
+      // depends on the client having closed.
+      if (wait.signal.aborted) void close();
+      else await close();
       throw err;
     } finally {
       wait.done();
@@ -1119,6 +1125,21 @@ interface InFlightSpawn {
   /** Acquires still waiting; the spawn is stopped when the last one leaves. */
   waiters: number;
   abort: () => void;
+}
+
+/**
+ * Before the client of a failed or given-up attempt is closed: a remote
+ * server may already have opened a session for a handshake that is still in
+ * flight, and only the client that completes the handshake can end that
+ * session. So the handshake runs to its end, within its own timeout. A local
+ * process has no such session and is stopped at once.
+ */
+async function settleAbandonedHandshake(
+  transport: McpTransportKind,
+  handshake: Promise<unknown> | undefined,
+): Promise<void> {
+  if (transport === 'stdio' || !handshake) return;
+  await handshake.catch(() => {});
 }
 
 function acquireAborted(serverName: string): Error {
