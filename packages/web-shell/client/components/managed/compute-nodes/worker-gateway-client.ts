@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-function isPairingLoopbackHost(hostname: string): boolean {
+export function isPairingLoopbackHost(hostname: string): boolean {
   return (
     hostname === 'localhost' ||
     hostname === '::1' ||

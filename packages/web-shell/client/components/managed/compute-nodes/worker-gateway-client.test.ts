@@ -17,6 +17,7 @@ import {
   formatCapacityBytes,
   formatCountdownMmSs,
   isCandidateEligible,
+  isPairingLoopbackHost,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -111,6 +112,19 @@ describe('worker-gateway-client', () => {
       );
     },
   );
+
+  it('accepts the full loopback range for pairing gateway hosts', () => {
+    for (const host of [
+      'localhost',
+      '127.0.0.1',
+      '127.0.0.2',
+      '::1',
+      '[::1]',
+    ]) {
+      expect(isPairingLoopbackHost(host)).toBe(true);
+    }
+    expect(isPairingLoopbackHost('192.168.1.2')).toBe(false);
+  });
 
   it('carries a verified loopback Gateway origin on the issued enrollment token', async () => {
     const request = vi.fn(async (path: string) =>

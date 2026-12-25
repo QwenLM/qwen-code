@@ -31,6 +31,7 @@ import {
   buildWorkerEnrollCommand,
   formatCountdownMmSs,
   hasWindowsEnrollShellSpecials,
+  isPairingLoopbackHost,
   isWorkerGatewayClientError,
   type EnrollmentTokenResponse,
   type WorkerGatewayClient,
@@ -62,8 +63,7 @@ function validGateway(value: string) {
       !url.username &&
       !url.password &&
       (url.protocol === 'https:' ||
-        (url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+        (url.protocol === 'http:' && isPairingLoopbackHost(url.hostname)))
     );
   } catch {
     return false;
