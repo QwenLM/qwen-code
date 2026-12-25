@@ -2349,4 +2349,70 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(result.created).toEqual([]);
     expect(h.service.get(second!.id).status).toBe('dismissed');
   });
+  it('supersedes a persisted pending tighten when a new episode removes its last usable action', async () => {
+    const { prSignals: _omit, ...p } = makePolicy({
+      id: 'p',
+      eventKinds: ['turn_completed'],
+      allowedActions: ['complete_case', 'dismiss_event'],
+      allowedPlaybooks: [],
+    });
+    const h = createHarness({
+      initialSettings: makeSettings({
+        policies: [p],
+        session: {
+          ...makeSettings().session,
+          archive: 'on_completion',
+        },
+      }),
+    });
+    h.addEpisodes(2, {
+      ...dismissTurn,
+      proposedAction: 'dismiss_event',
+      humanAction: 'reject',
+      outcome: 'completed',
+      policyIds: ['p'],
+    });
+    const [tighten] = (await h.service.mine()).created;
+    expect(tighten!.kind).toBe('tighten_policy');
+    expect(tighten!.draftPolicy?.allowedActions).toEqual(['complete_case']);
+    const reopen = () =>
+      createInboxPolicyProposalService({
+        file: h.file,
+        isWorkspaceVisible: (ws) => h.state.visible.has(ws),
+        episodeStore: h.episodeStore,
+        settingsService: h.settingsService,
+        experienceStore: h.experienceStore,
+        now: () => h.state.nowMs,
+      });
+    const before = reopen();
+    await before.mine();
+    expect(before.get(tighten!.id).status).toBe('pending');
+    h.addEpisodes(
+      1,
+      {
+        ...dismissTurn,
+        sessionOwnership: 'none',
+        proposedAction: 'defer',
+        humanAction: 'accept',
+        outcome: 'escalated',
+        policyIds: [],
+      },
+      20_000,
+    );
+    const after = reopen();
+    await after.mine();
+    expect(after.get(tighten!.id).status).toBe('superseded');
+    const persisted = JSON.parse(readFileSync(h.file, 'utf8')) as {
+      proposals: Array<{ id: string; status: string }>;
+    };
+    expect(
+      persisted.proposals.find((row) => row.id === tighten!.id)?.status,
+    ).toBe('superseded');
+    const liveIds = h.episodeStore
+      .list({ workspaceId: 'ws-a', limit: 100 })
+      .items.map((ep) => ep.id);
+    expect(
+      tighten!.evidenceEpisodeIds.every((id) => liveIds.includes(id)),
+    ).toBe(true);
+  });
 });
