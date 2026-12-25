@@ -59,6 +59,11 @@ describe('select-scripts-tests', () => {
       'scripts/tests/vscode-companion-no-webui-config.test.js',
       'scripts/tests/node-warning-purity.test.ts',
       'scripts/tests/ready-prompt-budget.test.ts',
+      // These read product files, so their guards must not depend on the
+      // CI-meta trigger being enabled.
+      'scripts/tests/unit-vitest-configs.test.ts',
+      'scripts/tests/landlock-helper-assets.test.js',
+      'scripts/tests/session-scan-prebuilt-targets.test.js',
     ]) {
       assert.equal(selected.has(kept), true, `expected ${kept} to be retained`);
     }
