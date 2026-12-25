@@ -174,7 +174,7 @@ function TailHarness({
   watch?: AutofixPrContextValue | null;
   templates?: Record<string, string>;
   promptLanguage?: WebShellLanguage;
-  onFill?: (prompt: string) => boolean;
+  onFill?: (prompt: string) => boolean | Promise<boolean>;
   onSaveTemplate?: (key: string, value: string) => Promise<void>;
 }) {
   const { prBar } = useStatusTail({
@@ -529,6 +529,65 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
       stage.cleanup();
     }
   });
+  it('keeps the prompt editor open while an async fill is pending and reports failure', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default prompt' }}
+          onFill={onFill}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-fill-once]',
+          )!
+          .click(),
+      );
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).not.toBeNull();
+
+      await act(async () => {
+        resolveFill(false);
+        await Promise.resolve();
+      });
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).not.toBeNull();
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-save-error]',
+        )?.textContent,
+      ).toBe(text.bar.fillBlocked);
+    } finally {
+      stage.cleanup();
+    }
+  });
+
   it('keeps raw template placeholders when saving an unedited preview and renders them for fill', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));

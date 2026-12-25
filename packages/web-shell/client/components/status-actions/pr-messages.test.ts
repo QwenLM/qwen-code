@@ -355,6 +355,38 @@ describe('pr-messages i18n catalog', () => {
     expect(optionLikeShallow).toContain('git fetch --deepen=1000');
     expect(optionLikeShallow).not.toContain('git fetch --all');
 
+    const resolvedSlashBranchShallow = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'refs/remotes/origin/release/2.0',
+        baseRefResolved: true,
+        headRefName: 'feat/x',
+        shallowUnrelatedHistories: true,
+      },
+    );
+    expect(resolvedSlashBranchShallow).toContain(
+      'git fetch --deepen=1000 origin release/2.0 feat/x',
+    );
+
+    const bareSlashBranchShallow = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'upstream/qwen/main',
+        baseRefResolved: true,
+        shallowUnrelatedHistories: true,
+      },
+    );
+    expect(bareSlashBranchShallow).not.toContain('upstream qwen/main');
+    expect(bareSlashBranchShallow).toContain('<remote> <base-branch>');
+
     const minimal = prPrompt(
       prMessages.en,
       'conflict',

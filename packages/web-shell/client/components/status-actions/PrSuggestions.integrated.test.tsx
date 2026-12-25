@@ -1030,6 +1030,10 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         );
       expect(parkedBarAction).not.toBeNull();
       fireEvent.click(parkedBarAction!);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
       expect(parkedFill).not.toHaveBeenCalled();
 
       composerBlocked = true;

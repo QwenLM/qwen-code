@@ -94,6 +94,52 @@ describe('PrSuggestionBar', () => {
     }
   });
 
+  it('waits for an async fill result before showing the blocked message', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      act(() => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click();
+      });
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(host.textContent).not.toContain(text.bar.fillBlocked);
+
+      await act(async () => {
+        resolveFill(false);
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain(text.bar.fillBlocked);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it('prevents double Watch dispatch while in flight and displays inline error on failure', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);

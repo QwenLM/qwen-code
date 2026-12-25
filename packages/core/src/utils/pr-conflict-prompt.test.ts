@@ -160,6 +160,17 @@ describe('buildPrConflictResolutionPrompt', () => {
     });
     expect(shallowSlashedRemote).not.toContain('upstream qwen/main');
     expect(shallowSlashedRemote).toContain('<remote> <base-branch>');
+
+    const shallowResolvedSlashBranch = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'refs/remotes/origin/release/2.0',
+      baseRefResolved: true,
+      headRefName: 'feat/x',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowResolvedSlashBranch).toContain(
+      'git fetch --deepen=1000 origin release/2.0 feat/x',
+    );
   });
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {
