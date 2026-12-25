@@ -27,7 +27,11 @@ import {
 } from './__tests__/hosted-workspace-tool-turn-fixture.js';
 
 const broker = vi.hoisted(() => {
-  const fns: Record<string, unknown> = { capabilityDigest: '' };
+  // Data properties, which the get trap below must not fabricate as mocks.
+  const fns: Record<string, unknown> = {
+    capabilityDigest: '',
+    runtimeSessionId: undefined,
+  };
   return new Proxy(fns, {
     get: (t, k: string) => (k in t ? t[k] : (t[k] = vi.fn())),
   }) as unknown as HostedBrokerMock;
