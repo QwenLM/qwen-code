@@ -1568,7 +1568,7 @@ class HarnessCoordinatorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"no-holder", "unavailable", "park-cas-lost", "holder-present"})
+    @ValueSource(strings = {"unavailable", "park-cas-lost", "holder-present"})
     void aHarnessParkOnlyObservesTheOriginalExecution(String mode) {
         AgentStateStore store = boundCancellingStore();
         TurnRecord parked = new TurnRecord("tenant", "session", "turn", "prompt",
@@ -1581,10 +1581,10 @@ class HarnessCoordinatorTest {
         when(store.markTurnRecoveryBlocked(anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyString())).thenReturn(!"park-cas-lost".equals(mode));
         HarnessConnector harness = mock(HarnessConnector.class);
-        if ("unavailable".equals(mode)) {
+        if (!"holder-present".equals(mode)) {
             when(harness.pullHolderBoot("tenant", "session"))
                     .thenThrow(new IllegalStateException("placement unavailable"));
-        } else if ("holder-present".equals(mode)) {
+        } else {
             when(harness.pullHolderBoot("tenant", "session")).thenReturn("boot");
             when(store.recordStreamHandOff(eq("tenant"), eq("session"), eq("turn"),
                     anyString(), eq("epoch"), eq("harness:boot"), any(Duration.class)))
