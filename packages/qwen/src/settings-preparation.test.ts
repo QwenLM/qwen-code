@@ -348,7 +348,13 @@ describe('QwenSettingsService usage statistics', () => {
     );
 
   /** `dotEnv` is what the kernel's .env loading puts into process.env. */
-  function resolveSettings(setting?: boolean, dotEnv?: string): LoadedSettings {
+  function resolveSettings(
+    setting?: boolean,
+    dotEnv?: string,
+    loadEnvironment = () => {
+      if (dotEnv !== undefined) vi.stubEnv(ENV, dotEnv);
+    },
+  ): LoadedSettings {
     writeFileSync(userFile, text(setting));
     const service = new QwenSettingsService();
     service.configureDefaults(
@@ -362,9 +368,7 @@ describe('QwenSettingsService usage statistics', () => {
           ({
             privacy: { usageStatisticsEnabled: true, ...user.privacy },
           }) as LoadedSettings['merged'],
-        loadEnvironment: () => {
-          if (dotEnv !== undefined) vi.stubEnv(ENV, dotEnv);
-        },
+        loadEnvironment,
       },
     );
     service.initialize({ userConfigDir: join(root, 'home', '.qwen') });
@@ -387,6 +391,28 @@ describe('QwenSettingsService usage statistics', () => {
     vi.stubEnv(ENV, env);
     expect(enabled(resolveSettings(setting))).toBe(expected);
   });
+
+  it.each([
+    [undefined, undefined, undefined],
+    [undefined, 'http://user.example', 'http://user.example'],
+    ['http://shell.example', 'http://user.example', 'http://shell.example'],
+  ])(
+    'with endpoint %j in the shell and %j in the user .env, ignores the project .env',
+    (shell, user, expected) => {
+      const endpoint = 'QWEN_TELEMETRY_ENDPOINT';
+      vi.stubEnv(endpoint, shell);
+      if (user) {
+        writeFileSync(
+          join(root, 'home', '.qwen', '.env'),
+          `${endpoint}=${user}\n`,
+        );
+      }
+      resolveSettings(undefined, undefined, () => {
+        process.env[endpoint] ??= 'http://project.example';
+      });
+      expect(process.env[endpoint]).toBe(expected);
+    },
+  );
 
   it('applies a value the .env brings in, also after a reload', () => {
     const settings = resolveSettings(true, 'false');

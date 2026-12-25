@@ -37,7 +37,7 @@ Any of these turns the event off:
 - `"privacy": { "usageStatisticsEnabled": false }` in `settings.json`.
 - `QWEN_TELEMETRY_DISABLED=1` (or `true`), which wins over both.
 
-`QWEN_TELEMETRY_ENDPOINT` replaces the base URL `https://api2.qoder.sh`. Point it at a local receiver when testing.
+`QWEN_TELEMETRY_ENDPOINT` replaces the base URL `https://api2.qoder.sh`. Point it at a local receiver when testing. Set it in the shell or `~/.qwen/.env`; the CLI ignores it in a project's `.qwen/.env`.
 
 `qwen --acp` reports before it knows which project a session will use. It ignores `privacy.usageStatisticsEnabled` in project settings, and reads a project's `.qwen/.env` only when started in that project's directory, and then only to opt out.
 

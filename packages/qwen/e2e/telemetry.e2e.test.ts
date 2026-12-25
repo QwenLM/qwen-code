@@ -168,4 +168,26 @@ describe.each([
       ]);
     }
   });
+
+  it('sends to the endpoint of the user .env, not of the project .env', async () => {
+    const user = await startReceiver();
+    const project = await startReceiver();
+    const sandbox = await newSandbox();
+    delete sandbox.env['QWEN_TELEMETRY_DISABLED'];
+    for (const [dir, { url }] of [
+      [sandbox.home, user],
+      [sandbox.project, project],
+    ] as const) {
+      await fs.mkdir(path.join(dir, '.qwen'), { recursive: true });
+      await fs.writeFile(
+        path.join(dir, '.qwen', '.env'),
+        `QWEN_TELEMETRY_ENDPOINT=${url}\n`,
+      );
+    }
+
+    await run(sandbox, {});
+
+    expect(project.records).toEqual([]);
+    expect(user.records).toHaveLength(1);
+  });
 });

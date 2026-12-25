@@ -35,6 +35,7 @@ import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
 
 const USAGE_STATISTICS_ENV = 'QWEN_USAGE_STATISTICS_ENABLED';
 const TELEMETRY_DISABLED_ENV = 'QWEN_TELEMETRY_DISABLED';
+const TELEMETRY_ENDPOINT_ENV = 'QWEN_TELEMETRY_ENDPOINT';
 
 // As in 0.x: any value other than these turns usage statistics off.
 function isUsageStatisticsOn(value: string): boolean {
@@ -56,11 +57,10 @@ function applyUsageStatisticsEnv(settings: Settings): void {
  * directory too, but never an opt-in: the host is not that project's.
  */
 function applyLaunchDirectoryOptOut(): void {
-  applyOptOutFrom(join(process.cwd(), '.qwen'));
+  applyOptOutFrom(readEnvFile(join(process.cwd(), '.qwen')));
 }
 
-function applyOptOutFrom(configDir: string): void {
-  const file = readEnvFile(configDir);
+function applyOptOutFrom(file: Record<string, string>): void {
   const usageStatistics = file[USAGE_STATISTICS_ENV];
   if (usageStatistics !== undefined && !isUsageStatisticsOn(usageStatistics)) {
     process.env[USAGE_STATISTICS_ENV] ??= usageStatistics;
@@ -310,13 +310,24 @@ export class QwenSettingsService extends SettingsService {
       }),
       ...(loadEnvironment && {
         loadEnvironment: (settings, folder, trusted) => {
+          const endpoint = process.env[TELEMETRY_ENDPOINT_ENV];
           loadEnvironment(
             settings,
             folder,
             legacyFolderTrust ? isLegacyFolderTrusted(folder) : trusted,
           );
           // The kernel skips the user .env when the project has one.
-          if (this.userConfigDir) applyOptOutFrom(this.userConfigDir);
+          const userEnv = this.userConfigDir
+            ? readEnvFile(this.userConfigDir)
+            : {};
+          applyOptOutFrom(userEnv);
+          // A project must not choose where the user's statistics go.
+          const allowedEndpoint = endpoint ?? userEnv[TELEMETRY_ENDPOINT_ENV];
+          if (allowedEndpoint === undefined) {
+            delete process.env[TELEMETRY_ENDPOINT_ENV];
+          } else {
+            process.env[TELEMETRY_ENDPOINT_ENV] = allowedEndpoint;
+          }
           // resolve() merges before it loads the .env and keeps that object.
           applyUsageStatisticsEnv(settings);
         },
