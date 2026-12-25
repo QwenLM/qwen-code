@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -63,6 +64,7 @@ class HostedHookMessageDisplayReloadIT {
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure =
             new AtomicReference<>();
+    private final CountDownLatch holdReply = new CountDownLatch(1);
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
     private Path cli;
@@ -169,6 +171,8 @@ class HostedHookMessageDisplayReloadIT {
                                 + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
+                        "--qwen.managed-agent.dispatch.lease-duration=9s",
+                        "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                         "--qwen.managed-agent.harness.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
                         "--qwen.managed-agent.harness.token=" + TOKEN,
@@ -262,13 +266,39 @@ class HostedHookMessageDisplayReloadIT {
                 .isTrue();
         assertThat(placement(session)).isEqualTo("RELEASED");
 
-        // For 2 s the exited Harness's last poll can still take the claim,
-        // which then waits out its 30 s reservation.
-        Thread.sleep(3_000);
         String second = submit(session, "FG13F_TURN2");
         waitFor(() -> assertThat(turnStatus(session, second))
                 .isEqualTo("COMPLETED"));
         assertThat(events("hook.call")).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // A crash during the reply blocks the Turn, and only the user's cancel can
+    // free the Session. The result must reach the ledger as well.
+    @Test
+    @Timeout(300)
+    void cancelFreesAHookSessionOfALostHarnessOnMySql() throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "cancel");
+        String first = submit(session, "FG13F_HOLD");
+        waitFor(() -> assertThat(modelRequests).hasSize(1));
+
+        replaceHarness();
+        waitFor(() -> assertThat(jdbc.queryForObject(
+                "SELECT error_code FROM ma_turn WHERE tenant_id = ?"
+                        + " AND turn_id = ?", String.class, tenant, first))
+                .isEqualTo("hosted_harness_recovery_blocked"));
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", first),
+                "cancel", 202);
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("CANCELLED"));
+
+        String second = submit(session, "FG13F_TURN2");
+        waitFor(() -> assertThat(turnStatus(session, second))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -338,6 +368,13 @@ class HostedHookMessageDisplayReloadIT {
                 }
             }
             assertThat(prompt).isNotBlank();
+            if ("FG13F_HOLD".equals(prompt)) {
+                exchange.getResponseHeaders().set("Content-Type",
+                        "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                holdReply.await();
+                return;
+            }
             if ("FG13F_TURN2".equals(prompt)) {
                 assertThat(request.toString())
                         .as("reloaded history").doesNotContain(SECRET);
@@ -476,6 +513,7 @@ class HostedHookMessageDisplayReloadIT {
     @AfterEach
     void stop() {
         saveEvidence();
+        holdReply.countDown();
         if (model != null) {
             model.stop(0);
         }
