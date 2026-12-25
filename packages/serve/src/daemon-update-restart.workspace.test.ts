@@ -580,35 +580,23 @@ describe('createDaemonUpdateRestarter workspace synchronization and preflight', 
     expect(execve).not.toHaveBeenCalled();
   });
 
-  it('rebuilds live startup workspaces when only getStartupWorkspaces is supplied', async () => {
+  it('replays boot --workspace argv when validateWorkspace is not supplied', async () => {
     const primary = path.join(tmpDir, 'primary');
     const removedSec = path.join(tmpDir, 'removed-sec');
     await mkdir(primary);
     await mkdir(removedSec);
-    const close = vi.fn(async () => {});
-
-    const flagged = createDaemonUpdateRestarter({
+    const restart = createDaemonUpdateRestarter({
       argv: ['serve', '--workspace', primary, '--workspace', removedSec],
       env: {},
       getPort: () => 4170,
       getStartupWorkspaces: () => [primary],
-      close,
+      close: vi.fn(async () => {}),
     });
-    await flagged!(launcher);
-    let [, execArgs] = execve.mock.calls[0] as [string, string[]];
-    expect(extractWorkspaceArgs(execArgs)).toEqual([primary]);
 
-    execve.mockClear();
-    const implicit = createDaemonUpdateRestarter({
-      argv: ['serve'],
-      env: {},
-      getPort: () => 4170,
-      getStartupWorkspaces: () => [primary],
-      close,
-    });
-    await implicit!(launcher);
-    [, execArgs] = execve.mock.calls[0] as [string, string[]];
-    expect(extractWorkspaceArgs(execArgs)).toEqual([]);
+    await restart!(launcher);
+
+    const [, execArgs] = execve.mock.calls[0] as [string, string[]];
+    expect(extractWorkspaceArgs(execArgs)).toEqual([primary, removedSec]);
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -820,6 +808,7 @@ describe.skipIf(process.platform === 'win32')(
       const handleRef = await startDaemon([primary, secondary], {
         conversationsDir: conversations,
       });
+      expect(handleRef.getConversationsRootPath?.()).toBe(conversations);
 
       await rm(secondary, { recursive: true, force: true });
       await symlink(conversations, secondary);

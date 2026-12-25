@@ -429,6 +429,20 @@ export function validateDistinctNonNestedWorkspaces(
   );
 }
 
+export class WorkspaceDirectoryUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WorkspaceDirectoryUnavailableError';
+  }
+}
+
+export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
+  if (error instanceof WorkspaceDirectoryUnavailableError) return true;
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 export function isReservedConversationWorkspacePath(
   candidate: string,
   conversationsRootPath: string,

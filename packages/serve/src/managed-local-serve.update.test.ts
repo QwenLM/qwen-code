@@ -88,6 +88,9 @@ vi.mock('./managed-local-gateway.js', () => ({
 vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync, realpathSync } = await import('node:fs');
   const nodePath = await import('node:path');
+  const { WorkspaceDirectoryUnavailableError } = await import(
+    './serve-option-validation.js'
+  );
   return {
     prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
@@ -96,7 +99,7 @@ vi.mock('./run-qwen-serve.js', async () => {
         throw new Error(`Invalid --workspace "${raw}"`);
       }
       if (!existsSync(raw)) {
-        throw new Error(
+        throw new WorkspaceDirectoryUnavailableError(
           `Invalid --workspace "${raw}": directory does not exist.`,
         );
       }
@@ -622,6 +625,48 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(releaseLock).toHaveBeenCalledTimes(1);
     expect(await handle.finished).toBe(1);
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
+  });
+
+  it('replays boot --workspace argv verbatim for --managed-only update restart when the directory is deleted', async () => {
+    const workspaceDir = path.join(tempDir, 'managed-only-ws');
+    mkdirSync(workspaceDir, { recursive: true });
+    await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--managed-only',
+          '--workspace',
+          workspaceDir,
+          '--port',
+          '0',
+        ],
+      },
+    );
+    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    await rm(workspaceDir, { recursive: true, force: true });
+    mocks.execve.mockReturnValue(undefined as never);
+
+    await expect(
+      gwOpts.restartForUpdate!(launcherFile),
+    ).resolves.toBeUndefined();
+
+    expect(mocks.execve).toHaveBeenCalledTimes(1);
+    const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
+    const workspaceIndex = execArgs.indexOf('--workspace');
+    expect(execArgs.slice(workspaceIndex, workspaceIndex + 2)).toEqual([
+      '--workspace',
+      workspaceDir,
+    ]);
+    expect(frontDoorClose).toHaveBeenCalledTimes(1);
   });
 
   it.each(['colocated', 'explicit'] as const)(

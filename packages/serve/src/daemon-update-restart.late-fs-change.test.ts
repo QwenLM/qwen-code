@@ -27,8 +27,13 @@ vi.mock('./daemon-update-restart.js', async (importOriginal) => {
   };
 });
 
+import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
 import { parseServeFastPathArgs } from './fast-path.js';
-import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+import {
+  runQwenServe,
+  validateAndCanonicalizeWorkspaceInput,
+  type RunHandle,
+} from './run-qwen-serve.js';
 import './server.js';
 import './core-runtime.js';
 import '@qwen-code/settings/config/settings.js';
@@ -172,5 +177,55 @@ describe.skipIf(process.platform === 'win32')(
         handle = undefined;
       },
     );
+  },
+);
+
+describe.skipIf(process.platform === 'win32')(
+  'post-close registry fallback',
+  () => {
+    it('warns and keeps pre-close workspaces when the live registry re-read throws', async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-reg-fallback-'));
+      let originalExecve: PropertyDescriptor | undefined;
+      try {
+        execve.mockReset();
+        execve.mockReturnValue(undefined as never);
+        originalExecve = stubProcessExecve();
+        const primary = path.join(tmpDir, 'primary');
+        const secondary = path.join(tmpDir, 'secondary');
+        await mkdir(primary);
+        await mkdir(secondary);
+        const launcherPath = path.join(tmpDir, 'launcher.js');
+        await writeFile(launcherPath, '');
+        let reads = 0;
+        const warnings: string[] = [];
+        const restart = createDaemonUpdateRestarter({
+          argv: ['serve', '--workspace', primary, '--workspace', secondary],
+          env: {},
+          getPort: () => 4170,
+          getStartupWorkspaces: () => {
+            reads++;
+            if (reads > 1) throw new Error('registry closed');
+            return [primary, secondary];
+          },
+          validateWorkspace: validateAndCanonicalizeWorkspaceInput,
+          logWarning: (message) => warnings.push(message),
+          close: vi.fn(async () => {}),
+        });
+
+        await restart!(launcherPath);
+
+        const [, execArgs] = execve.mock.calls[0] as [string, string[]];
+        expect(extractWorkspaceArgs(execArgs)).toEqual([
+          fs.realpathSync.native(primary),
+          fs.realpathSync.native(secondary),
+        ]);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain('could not be re-read');
+        expect(warnings[0]).toContain('registry closed');
+      } finally {
+        restoreProcessExecve(originalExecve);
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    });
   },
 );

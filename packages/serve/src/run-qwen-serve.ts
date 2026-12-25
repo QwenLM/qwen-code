@@ -81,6 +81,7 @@ import {
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
+  WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
@@ -3116,7 +3117,7 @@ export function validateAndCanonicalizeWorkspaceInput(
   try {
     const stats = fs.statSync(workspace);
     if (!stats.isDirectory()) {
-      throw new Error(
+      throw new WorkspaceDirectoryUnavailableError(
         `Invalid --workspace "${workspace}": exists but is not a directory.`,
       );
     }
@@ -3124,7 +3125,7 @@ export function validateAndCanonicalizeWorkspaceInput(
     if (err && typeof err === 'object' && 'code' in err) {
       const code = (err as { code?: unknown }).code;
       if (code === 'ENOENT') {
-        throw new Error(
+        throw new WorkspaceDirectoryUnavailableError(
           `Invalid --workspace "${workspace}": directory does not exist.`,
         );
       }

@@ -19,24 +19,12 @@ import {
   DAEMON_UPDATE_PROCESS_STARTED_AT_ENV,
   formatExecveProcessStartedAt,
 } from './daemon-identity.js';
-import { findWorkspaceConflict } from './serve-option-validation.js';
+import {
+  findWorkspaceConflict,
+  isMissingOrNotDirectoryWorkspaceError,
+} from './serve-option-validation.js';
 import { normalizeServeFastPathArgv } from './support/utils/serve-fast-path-argv.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
-
-function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  if ('code' in error) {
-    const code = (error as { code?: unknown }).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return true;
-  }
-  if (error instanceof Error) {
-    return (
-      error.message.includes(': directory does not exist.') ||
-      error.message.includes(': exists but is not a directory.')
-    );
-  }
-  return false;
-}
 
 interface RestartWorkspaceCandidate {
   raw: string;
@@ -45,7 +33,6 @@ interface RestartWorkspaceCandidate {
 
 interface RestartWorkspacePreflight {
   validated?: RestartWorkspaceCandidate[];
-  legacyWorkspaces: string[];
   hasWorkspaceFlag: boolean;
   usedLiveList: boolean;
 }
@@ -54,7 +41,7 @@ function preflightRestartWorkspaces(options: {
   argvWorkspaces: readonly string[];
   hasWorkspaceFlag: boolean;
   getStartupWorkspaces?: () => readonly string[] | undefined;
-  validateWorkspace?: (rawWorkspace: string) => string;
+  validateWorkspace: (rawWorkspace: string) => string;
   logWarning: (message: string) => void;
 }): RestartWorkspacePreflight {
   const liveStartupWorkspaces = options.getStartupWorkspaces?.();
@@ -63,9 +50,8 @@ function preflightRestartWorkspaces(options: {
   const candidates = usedLiveList
     ? [...liveStartupWorkspaces]
     : [...options.argvWorkspaces];
-  if (candidates.length === 0 || !options.validateWorkspace) {
+  if (candidates.length === 0) {
     return {
-      legacyWorkspaces: candidates,
       hasWorkspaceFlag: options.hasWorkspaceFlag,
       usedLiveList,
     };
@@ -99,7 +85,6 @@ function preflightRestartWorkspaces(options: {
 
   return {
     validated,
-    legacyWorkspaces: [],
     hasWorkspaceFlag: options.hasWorkspaceFlag,
     usedLiveList,
   };
@@ -124,13 +109,7 @@ function resolveFinalRestartWorkspaceArgs(
     logWarning: (message: string) => void;
   },
 ): string[] {
-  if (!preflight.validated) {
-    if (!preflight.hasWorkspaceFlag) return [];
-    return preflight.legacyWorkspaces.flatMap((workspace) => [
-      '--workspace',
-      workspace,
-    ]);
-  }
+  if (!preflight.validated) return [];
 
   let remaining = preflight.validated;
   if (preflight.usedLiveList && options.getStartupWorkspaces) {
@@ -144,8 +123,13 @@ function resolveFinalRestartWorkspaceArgs(
           ...secondaryEntries.filter((entry) => liveRaw.has(entry.raw)),
         ];
       }
-    } catch {
+    } catch (error) {
       // Keep pre-close validated candidates if the live registry is unavailable.
+      options.logWarning(
+        `qwen serve: keeping pre-close --workspace list after update restart close because startup workspaces could not be re-read: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
   }
 
@@ -178,12 +162,11 @@ function resolveFinalRestartWorkspaceArgs(
 
   // Conflict filtering runs after registry deletions have settled so a
   // removed workspace's temporary symlink target cannot evict a live peer.
-  const survivingCanonical: string[] = [];
   const surviving: string[] = [];
   for (const entry of remaining) {
-    if (survivingCanonical.length > 0) {
+    if (surviving.length > 0) {
       const conflict = findWorkspaceConflictWithExisting(
-        survivingCanonical,
+        surviving,
         entry.canonical,
       );
       if (conflict) {
@@ -197,7 +180,6 @@ function resolveFinalRestartWorkspaceArgs(
         continue;
       }
     }
-    survivingCanonical.push(entry.canonical);
     surviving.push(entry.canonical);
   }
 
@@ -331,9 +313,9 @@ export function createDaemonUpdateRestarter(options: {
   getPort: () => number;
   /**
    * Live startup workspaces currently registered with the daemon (primary
-   * first). When provided alongside or independently of `validateWorkspace`,
-   * `--workspace` arguments are rebuilt from this live set at restart time
-   * instead of replaying stale boot argv.
+   * first). Used together with `validateWorkspace` to rebuild `--workspace`
+   * arguments at restart time instead of replaying stale boot argv; without
+   * `validateWorkspace` the boot argv is replayed unchanged.
    */
   getStartupWorkspaces?: () => readonly string[] | undefined;
   /**
@@ -397,9 +379,7 @@ export function createDaemonUpdateRestarter(options: {
       options.processStartedAt,
     );
   }
-  const manageWorkspaces = Boolean(
-    options.getStartupWorkspaces || options.validateWorkspace,
-  );
+  const manageWorkspaces = Boolean(options.validateWorkspace);
   const args: string[] = [];
   let hasWorkspaceFlag = false;
   const argvWorkspaces: string[] = [];
@@ -467,19 +447,19 @@ export function createDaemonUpdateRestarter(options: {
         throw new Error('Updated launcher did not report a valid version');
       }
     }
-    const preflightWorkspaces: RestartWorkspacePreflight = manageWorkspaces
-      ? preflightRestartWorkspaces({
-          argvWorkspaces,
-          hasWorkspaceFlag,
-          getStartupWorkspaces: options.getStartupWorkspaces,
-          validateWorkspace: options.validateWorkspace,
-          logWarning,
-        })
-      : {
-          legacyWorkspaces: [],
-          hasWorkspaceFlag: false,
-          usedLiveList: false,
-        };
+    const preflightWorkspaces: RestartWorkspacePreflight =
+      options.validateWorkspace
+        ? preflightRestartWorkspaces({
+            argvWorkspaces,
+            hasWorkspaceFlag,
+            getStartupWorkspaces: options.getStartupWorkspaces,
+            validateWorkspace: options.validateWorkspace,
+            logWarning,
+          })
+        : {
+            hasWorkspaceFlag: false,
+            usedLiveList: false,
+          };
     await options.close();
     const workspaceArgs = resolveFinalRestartWorkspaceArgs(
       preflightWorkspaces,
