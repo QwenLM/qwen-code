@@ -18,7 +18,11 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
-import { redactMcpServerError } from './mcp-status.js';
+import {
+  getMCPServerStatus,
+  redactMcpServerError,
+  updateMCPServerStatus,
+} from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -126,6 +130,11 @@ export class McpTransportPool {
   private readonly sessionWaits = new Map<string, Set<AbortController>>();
   /** What each entry reserved its budget slot with. */
   private readonly budgetHolders = new WeakMap<PoolEntry, object>();
+  /**
+   * Connection attempts and closes that are still running, including those
+   * of entries the pool has already given up. `drainAll` waits for them.
+   */
+  private readonly settling = new Set<Promise<unknown>>();
   /**
    * Drain mutex: when `drainAll` is in progress, new
    * acquires reject so they don't latch onto entries that are about
@@ -512,6 +521,27 @@ export class McpTransportPool {
   }
 
   /**
+   * Make the process-wide status of `serverName` say what the connections
+   * the pool still has for it say. The value is shared by every session, so
+   * one that gives the server up, or a connection that was given up and
+   * closes late, must not leave it reading "disconnected" while another
+   * connection works. Returns false, and writes nothing, when the pool has
+   * no connection for the name.
+   */
+  publishStatus(serverName: string): boolean {
+    let held = false;
+    for (const entry of this.entries.values()) {
+      if (entry.serverName === serverName && !entry.isTerminated()) held = true;
+    }
+    if (!held) return false;
+    const status = this.aggregateStatusByName(serverName);
+    if (getMCPServerStatus(serverName) !== status) {
+      updateMCPServerStatus(serverName, status);
+    }
+    return true;
+  }
+
+  /**
    * Graceful (or force) shutdown of all entries. Used by `QwenAgent.close`.
    *
    * Returns `DrainResult` with counts for shutdown logging. Wall-clock
@@ -552,8 +582,13 @@ export class McpTransportPool {
     // `clear()` below). Per-spawn timeouts bound individual
     // spawns; the race here is the safety net for misconfigured
     // overrides.
-    if (this.spawnInFlight.size > 0) {
-      const spawnWait = Promise.allSettled([...this.spawnInFlight.values()]);
+    // Nobody gets a connection any more: end every wait, which stops the
+    // attempts nobody else waits for.
+    for (const waits of [...this.sessionWaits.values()]) {
+      for (const wait of [...waits]) wait.abort();
+    }
+    if (this.settling.size > 0) {
+      const spawnWait = Promise.allSettled([...this.settling]);
       let inflightTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         spawnWait.then(() => {
@@ -562,12 +597,10 @@ export class McpTransportPool {
         new Promise<void>((resolve) => {
           inflightTimer = setTimeout(
             () => {
-              const stuckIds = [...this.spawnInFlight.keys()];
               debugLogger.warn(
-                `drainAll: spawnInFlight wait timed out after ${timeoutMs}ms; ` +
-                  `${stuckIds.length} spawn(s) still in-flight: ${stuckIds.join(
-                    ', ',
-                  )}. Proceeding with drain.`,
+                `drainAll: ${this.settling.size} connection attempt(s) or ` +
+                  `close(s) still running after ${timeoutMs}ms. ` +
+                  `Proceeding with drain.`,
               );
               resolve();
             },
@@ -641,6 +674,12 @@ export class McpTransportPool {
 
   // ---------- internals ----------
 
+  private track(work: Promise<unknown>): void {
+    const tracked = work.catch(() => {});
+    this.settling.add(tracked);
+    void tracked.then(() => this.settling.delete(tracked));
+  }
+
   /** Add a lease on `entry` for `sessionId` and index it. */
   private lease(
     entry: PoolEntry,
@@ -671,7 +710,7 @@ export class McpTransportPool {
   private closeIfIdle(entry: PoolEntry): void {
     if (entry.isTerminated() || entry.leaseCount > 0) return;
     if (this.unpooledIds.has(entry.id)) {
-      void entry.forceShutdown('manual');
+      this.track(entry.forceShutdown('manual'));
       // Its slot is free from now on, not only once the disconnect is done.
       this.evictEntry(entry.id, entry);
     } else {
@@ -771,7 +810,7 @@ export class McpTransportPool {
     for (const [name, entries] of idle) {
       if (busy.has(name)) continue;
       for (const entry of entries) {
-        void entry.forceShutdown('manual');
+        this.track(entry.forceShutdown('manual'));
         this.evictEntry(entry.id, entry);
       }
       return true;
@@ -792,6 +831,11 @@ export class McpTransportPool {
     }
     const holder = this.budgetHolders.get(entry);
     if (holder) this.opts.budget?.drop(entry.serverName, holder);
+    // The status of the name is written here, once, in the same step: a
+    // connection that closes later has nothing more to say about it.
+    if (entry.retire() && !this.publishStatus(entry.serverName)) {
+      updateMCPServerStatus(entry.serverName, MCPServerStatus.DISCONNECTED);
+    }
   }
 
   /** Start a pooled spawn and register it for acquires to wait on. */
@@ -821,8 +865,9 @@ export class McpTransportPool {
         if (this.spawnInFlight.get(id) === spawn) this.spawnInFlight.delete(id);
       }),
     };
-    // Every waiter may have left before the spawn fails.
-    spawn.promise.catch(() => {});
+    // Every waiter may have left before the spawn fails; the pool still
+    // waits for it to close what it opened.
+    this.track(spawn.promise);
     this.spawnInFlight.set(id, spawn);
     return spawn;
   }
@@ -980,17 +1025,7 @@ export class McpTransportPool {
       // (state machine never reached `active`); errors are
       // non-actionable here.
       this.evictEntry(id, entry);
-      await settleAbandonedHandshake(transport, handshake);
-      try {
-        await entry.forceShutdown('manual');
-      } catch {
-        /* best effort — entry never reached active state */
-      }
-      try {
-        await client.disconnect();
-      } catch {
-        /* best effort */
-      }
+      await closeAttempt(entry, client, transport, handshake);
       throw err;
     }
   }
@@ -1052,13 +1087,16 @@ export class McpTransportPool {
         if (entryRef.current) this.evictEntry(closedId, entryRef.current);
       },
       // The aggregate of a per-session entry is its own client's status.
-      () => client.getStatus(),
+      (name) => this.aggregateStatusByName(name),
       options?.bundledGeneratedUi === true,
     );
     entryRef.current = entry;
     if (holder) this.budgetHolders.set(entry, holder);
     this.entries.set(id, entry);
     this.unpooledIds.add(id);
+    // Until the attempt has connected, or has closed what it opened.
+    let settled: () => void = () => {};
+    this.track(new Promise<void>((resolve) => (settled = resolve)));
 
     const wait = this.trackWait(sessionId, options?.signal);
     // Gone from the pool and the budget within the abort itself.
@@ -1089,28 +1127,18 @@ export class McpTransportPool {
         );
       }
       entry.markActive(snap.tools, snap.prompts, snap.resources);
+      settled();
       return this.lease(entry, sessionId, view);
     } catch (err) {
       // `forceShutdown` also removes the status listener the entry's
       // constructor registered, and evicts the entry through `onClosed`.
       this.evictEntry(id, entry);
-      const close = async () => {
-        await settleAbandonedHandshake(transport, handshake);
-        try {
-          await entry.forceShutdown('manual');
-        } catch {
-          /* best effort — entry never reached active state */
-        }
-        try {
-          await client.disconnect();
-        } catch {
-          /* best effort */
-        }
-      };
+      const closed = closeAttempt(entry, client, transport, handshake).then(
+        settled,
+      );
       // Whoever gave the attempt up is told at once; nothing it holds
       // depends on the client having closed.
-      if (wait.signal.aborted) void close();
-      else await close();
+      if (!wait.signal.aborted) await closed;
       throw err;
     } finally {
       wait.done();
@@ -1128,18 +1156,40 @@ interface InFlightSpawn {
 }
 
 /**
- * Before the client of a failed or given-up attempt is closed: a remote
- * server may already have opened a session for a handshake that is still in
- * flight, and only the client that completes the handshake can end that
- * session. So the handshake runs to its end, within its own timeout. A local
- * process has no such session and is stopped at once.
+ * Close whatever a failed or given-up attempt has opened or may still open.
+ *
+ * A local process is stopped at once. A remote server may already have
+ * opened a session for a handshake that is still in flight, and only the
+ * client that completes the handshake can end that session, so a remote
+ * handshake runs to its end first, within its own timeout. In both cases the
+ * client is closed (again) once the handshake has settled: a transport that
+ * came into being after the first close must not be left to itself.
  */
-async function settleAbandonedHandshake(
+async function closeAttempt(
+  entry: PoolEntry,
+  client: McpClient,
   transport: McpTransportKind,
   handshake: Promise<unknown> | undefined,
 ): Promise<void> {
-  if (transport === 'stdio' || !handshake) return;
-  await handshake.catch(() => {});
+  const close = async () => {
+    try {
+      await entry.forceShutdown('manual');
+    } catch {
+      /* best effort — entry never reached active state */
+    }
+    try {
+      await client.disconnect();
+    } catch {
+      /* best effort */
+    }
+  };
+  if (transport === 'stdio') await close();
+  if (handshake) {
+    await handshake.catch(() => {});
+    await close();
+  } else if (transport !== 'stdio') {
+    await close();
+  }
 }
 
 function acquireAborted(serverName: string): Error {

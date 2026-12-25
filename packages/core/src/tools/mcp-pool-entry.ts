@@ -524,6 +524,24 @@ export class PoolEntry {
     return this.state;
   }
 
+  private retired = false;
+
+  /**
+   * The pool has given this entry up, closed or still closing: from now on
+   * neither it nor its client writes the process-wide status of the server
+   * name. Returns false when it was given up before.
+   */
+  retire(): boolean {
+    if (this.retired) return false;
+    this.retired = true;
+    this.client.muteStatus?.();
+    if (this.statusChangeListener) {
+      removeMCPStatusChangeListener(this.statusChangeListener);
+      this.statusChangeListener = undefined;
+    }
+    return true;
+  }
+
   /** Session ids that hold at least one lease. */
   get refs(): ReadonlySet<string> {
     return new Set([...this.leases].map((lease) => lease.sessionId));
@@ -797,6 +815,9 @@ export class PoolEntry {
     // entry mid-teardown (zombie connection). Now any concurrent
     // attach sees 'closed' immediately and rejects.
     this.state = 'closed';
+    // From here on the status of the name is the aggregate written at the
+    // end, not this client's own "disconnected".
+    this.client.muteStatus?.();
     // missed sibling of
     // C4 fix. Pre-fix `localStatus = DISCONNECTED` happened AFTER
     // `await sweepAndDisconnect` — during that async yield,
@@ -1264,6 +1285,7 @@ export class PoolEntry {
    * because only the pool can see sibling entries.
    */
   private updateGlobalStatus(): void {
+    if (this.retired) return;
     const aggregated = this.aggregateStatusByName(this.serverName);
     updateMCPServerStatus(this.serverName, aggregated);
   }

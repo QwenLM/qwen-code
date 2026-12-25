@@ -23,7 +23,6 @@ import { isMediaPolicyToolHiddenFromModel } from '../omni/policy/model-access.js
 import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { SendSdkMcpMessage } from './mcp-client.js';
-import { removeMCPServerStatus } from './mcp-client.js';
 import { McpClientManager } from './mcp-client-manager.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import { parse } from 'shell-quote';
@@ -859,7 +858,7 @@ export class ToolRegistry {
       // if disconnect or the exclusion-list update throws — so the
       // Footer's MCP health pill stops counting it as "offline". A
       // leftover entry would resurrect the bug.
-      removeMCPServerStatus(serverName);
+      this.mcpClientManager.dropServerStatus(serverName);
     }
   }
 

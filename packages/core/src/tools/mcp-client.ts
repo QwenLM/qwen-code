@@ -606,6 +606,7 @@ export class McpClient {
   private transport: Transport | undefined;
   private status: MCPServerStatus = MCPServerStatus.DISCONNECTED;
   private isDisconnecting = false;
+  private statusMuted = false;
   /**
    * captures the most recent error
    * delivered to the SDK Client's `onerror` callback. The pool entry's
@@ -749,7 +750,15 @@ export class McpClient {
     // decorate a fresh configuration error with an old crash's stderr tail.
     let attemptTransport: Transport | undefined;
     try {
-      attemptTransport = await this.createTransport();
+      const created = await this.createTransport();
+      // Creating a transport can take time (an OAuth token refresh). A
+      // disconnect in that window found no transport to close, so the
+      // transport must not be started now: nobody would close it later.
+      if (this.isDisconnecting || attempt !== this.connectAttempts) {
+        await created.close().catch(() => {});
+        throw new Error('Connection closed');
+      }
+      attemptTransport = created;
       this.transport = attemptTransport;
 
       this.client.onerror = (error) => {
@@ -1270,7 +1279,16 @@ export class McpClient {
    * name, which an agent definition can shadow.
    */
   private get publishesMcpStatus(): boolean {
-    return !this.toolRegistry.mcpStatusIsolated;
+    return !this.statusMuted && !this.toolRegistry.mcpStatusIsolated;
+  }
+
+  /**
+   * Stop publishing into the process-global status map, for good. Called by
+   * an owner that has given this client up: what the map says about the
+   * server name is for the connections still in use to decide.
+   */
+  muteStatus(): void {
+    this.statusMuted = true;
   }
 
   private updateStatus(status: MCPServerStatus): void {

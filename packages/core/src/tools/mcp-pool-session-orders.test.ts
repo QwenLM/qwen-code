@@ -10,121 +10,41 @@
 
 import * as GenAiLib from '@google/genai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Config } from '../config/config.js';
-import { MCPServerConfig } from '../config/config.js';
-import { PromptRegistry } from '../prompts/prompt-registry.js';
-import { ResourceRegistry } from '../resources/resource-registry.js';
-import { makeFakeConfig } from '../test-utils/config.js';
-import type { WorkspaceContext } from '../utils/workspaceContext.js';
+import {
+  fake,
+  fakeMcpToTool,
+  holdConnect,
+  resetFake,
+} from '../test-utils/mcp-fake-sdk.js';
+import {
+  add,
+  entriesOf,
+  http,
+  openTargets,
+  promptsOf,
+  remove,
+  resourcesOf,
+  runningProcesses,
+  settle,
+  stdio,
+  toolsOf,
+  world,
+} from '../test-utils/mcp-pool-world.js';
 import { McpClient, MCPServerStatus } from './mcp-client.js';
 import {
   McpBudgetWouldExceedError,
   McpServerSpawnFailedError,
 } from './mcp-client-manager.js';
-import { removeMCPServerStatus } from './mcp-status.js';
-import { McpTransportPool } from './mcp-transport-pool.js';
-import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
-import { ToolRegistry } from './tool-registry.js';
+import { getMCPServerStatus, removeMCPServerStatus } from './mcp-status.js';
 
-interface FakeServer {
-  target: string;
-  closed: boolean;
-}
-
-const fake = vi.hoisted(() => ({
-  /** Connections that are open, by the server they reached. */
-  live: new Set<{ target: string; closed: boolean }>(),
-  /** Connects of a target wait for these, one each, in order. */
-  gates: new Map<string, Array<Promise<void>>>(),
-  /** Bumped to make a server list other tools from now on. */
-  version: new Map<string, number>(),
-  connects: [] as string[],
-  /** Connects that got as far as an open connection. */
-  connected: [] as string[],
-  /** How long a connect without a gate takes, and whether it fails. */
-  plan: (_target: string): { ticks: number; fail: boolean } => ({
-    ticks: 0,
-    fail: false,
-  }),
-}));
-
-vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  Client: vi.fn(() => {
-    const self: FakeServer & Record<string, unknown> = {
-      target: '',
-      closed: false,
-    };
-    let stop: (error: Error) => void = () => {};
-    const toolName = () =>
-      `${self.target}_v${fake.version.get(self.target) ?? 0}`;
-    Object.assign(self, {
-      connect: async (transport: {
-        target?: string;
-        url?: URL;
-        _url?: URL;
-      }) => {
-        const url = transport._url ?? transport.url;
-        self.target =
-          transport.target ??
-          (url ? new URL(String(url)).pathname.slice(1) : 'sdk');
-        self.closed = false;
-        fake.connects.push(self.target);
-        const stopped = new Promise<never>((_, reject) => {
-          stop = reject;
-        });
-        stopped.catch(() => {});
-        const gate = fake.gates.get(self.target)?.shift();
-        if (gate) await Promise.race([gate, stopped]);
-        const plan = fake.plan(self.target);
-        for (let i = 0; i < plan.ticks; i++) {
-          await Promise.race([
-            new Promise((resolve) => setImmediate(resolve)),
-            stopped,
-          ]);
-        }
-        if (plan.fail) throw new Error(`${self.target} is down`);
-        fake.live.add(self);
-        fake.connected.push(self.target);
-      },
-      close: async () => {
-        self.closed = true;
-        fake.live.delete(self);
-        stop(new Error('Connection closed'));
-      },
-      registerCapabilities: vi.fn(),
-      setRequestHandler: vi.fn(),
-      setNotificationHandler: vi.fn(),
-      getServerCapabilities: () => ({ tools: {}, resources: {}, prompts: {} }),
-      getInstructions: () => `use ${self.target}`,
-      readResource: async () => ({ contents: [] }),
-      request: async (request: { method: string }) => {
-        if (request.method === 'prompts/list') {
-          return { prompts: [{ name: toolName() }] };
-        }
-        if (request.method === 'resources/list') {
-          return {
-            resources: [{ uri: `x://${toolName()}`, name: toolName() }],
-          };
-        }
-        if (request.method === 'resources/read') return { contents: [] };
-        throw Object.assign(new Error('Method not found'), { code: -32601 });
-      },
-      listResources: async () => ({
-        resources: [{ uri: `x://${toolName()}`, name: toolName() }],
-      }),
-      listPrompts: async () => ({ prompts: [{ name: toolName() }] }),
-      listTools: async () => ({ tools: [{ name: toolName() }] }),
-    });
-    return self;
-  }),
-}));
-vi.mock('@modelcontextprotocol/client/stdio', () => ({
-  StdioClientTransport: vi.fn((params: { command: string }) => ({
-    target: params.command,
-    close: async () => {},
-  })),
-}));
+vi.mock('@modelcontextprotocol/client', async (importOriginal) =>
+  (await import('../test-utils/mcp-fake-sdk.js')).fakeClientModule(
+    importOriginal,
+  ),
+);
+vi.mock('@modelcontextprotocol/client/stdio', async () =>
+  (await import('../test-utils/mcp-fake-sdk.js')).fakeStdioModule(),
+);
 vi.mock('../mcp/oauth-token-storage.js', () => ({
   MCPOAuthTokenStorage: vi.fn(() => ({ getCredentials: async () => null })),
 }));
@@ -133,137 +53,11 @@ vi.mock('@google/genai', async (importOriginal) => ({
   mcpToTool: vi.fn(),
 }));
 
-const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
-/** Lets everything that is not held by a gate run to its end. */
-async function settle() {
-  for (let i = 0; i < 3; i++) {
-    for (let j = 0; j < 12; j++) await tick();
-    await new Promise((resolve) => setTimeout(resolve, 1));
-  }
-}
-
-/** Holds the next connect to `target` until `open()` or `fail()`. */
-function holdConnect(target: string) {
-  let open: () => void = () => {};
-  let fail: (error: Error) => void = () => {};
-  const gate = new Promise<void>((resolve, reject) => {
-    open = resolve;
-    fail = reject;
-  });
-  gate.catch(() => {});
-  const queue = fake.gates.get(target) ?? [];
-  queue.push(gate);
-  fake.gates.set(target, queue);
-  return { open, fail: () => fail(new Error(`${target} is down`)) };
-}
-
-const stdio = (target: string) => new MCPServerConfig(target);
-/** A server on a transport the pool does not share between sessions. */
-const http = (target: string) =>
-  ({ httpUrl: `http://127.0.0.1:9/${target}` }) as MCPServerConfig;
-const sdk = () => ({ type: 'sdk' }) as unknown as MCPServerConfig;
-
-interface Session {
-  id: string;
-  config: Config;
-  registry: ToolRegistry;
-  manager: ReturnType<ToolRegistry['getMcpClientManager']>;
-  prompts: PromptRegistry;
-  resources: ResourceRegistry;
-}
-
-function world(options: { cap?: number; drainDelayMs?: number } = {}) {
-  const budget = new WorkspaceMcpBudget({
-    clientBudget: options.cap ?? 8,
-    mode: 'enforce',
-  });
-  const pool = new McpTransportPool(
-    { isTrustedFolder: () => true } as unknown as Config,
-    {
-      workspaceContext: {} as WorkspaceContext,
-      debugMode: false,
-      drainDelayMs: options.drainDelayMs ?? 0,
-      budget,
-    },
-  );
-  const sessions: Session[] = [];
-  /** A session, or another registry of the same session (a sub-agent). */
-  const open = (
-    id: string,
-    mcpServers: Record<string, MCPServerConfig> = {},
-  ): Session => {
-    const config = makeFakeConfig({ mcpServers, sessionId: id });
-    config.setMcpTransportPool(pool);
-    const registry = new ToolRegistry(config, undefined, vi.fn());
-    const prompts = new PromptRegistry();
-    const resources = new ResourceRegistry();
-    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(prompts);
-    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(resources);
-    const session = {
-      id,
-      config,
-      registry,
-      manager: registry.getMcpClientManager(),
-      prompts,
-      resources,
-    };
-    sessions.push(session);
-    return session;
-  };
-  /** Ends a session the way the ACP agent does. */
-  const close = async (session: Session) => {
-    await session.manager.stop();
-    pool.releaseSession(session.id);
-  };
-  return { budget, pool, open, close, sessions };
-}
-
-/** The server tools a session can see, e.g. `one_v0`. */
-const toolsOf = (session: Session, server = 'srv') =>
-  session.registry
-    .getAllTools()
-    .map((tool) => tool.name)
-    .filter((name) => name.startsWith(`mcp__${server}__`))
-    .map((name) => name.slice(`mcp__${server}__`.length))
-    .sort();
-const promptsOf = (session: Session, server = 'srv') =>
-  session.prompts.getPromptsByServer(server).map((prompt) => prompt.name);
-const resourcesOf = (session: Session, server = 'srv') =>
-  session.resources.getResourcesByServer(server).map((r) => r.name);
-const openTargets = () => [...fake.live].map((c) => c.target).sort();
-const add = (session: Session, target: string, server = 'srv') => {
-  const added = session.manager.addRuntimeMcpServer(
-    server,
-    target === 'sdk' ? sdk() : stdio(target),
-    'client',
-  );
-  // Tests look at a rejection when they get to it.
-  added.catch(() => {});
-  return added;
-};
-const remove = (session: Session, server = 'srv') =>
-  session.manager.removeRuntimeMcpServer(server, 'client');
-const entriesOf = (pool: McpTransportPool, server = 'srv') =>
-  pool.getSnapshot().byName[server]?.entrySummary ?? [];
-
 beforeEach(() => {
-  fake.live.clear();
-  fake.gates.clear();
-  fake.version.clear();
-  fake.connects.length = 0;
-  fake.connected.length = 0;
-  fake.plan = () => ({ ticks: 0, fail: false });
-  vi.mocked(GenAiLib.mcpToTool).mockImplementation(((client: {
-    listTools: () => Promise<{ tools: Array<{ name: string }> }>;
-  }) => ({
-    tool: async () => ({
-      functionDeclarations: (await client.listTools()).tools.map((tool) => ({
-        name: tool.name,
-        parametersJsonSchema: { type: 'object' },
-      })),
-    }),
-  })) as unknown as typeof GenAiLib.mcpToTool);
+  resetFake();
+  vi.mocked(GenAiLib.mcpToTool).mockImplementation(
+    fakeMcpToTool as unknown as typeof GenAiLib.mcpToTool,
+  );
 });
 
 afterEach(() => {
@@ -874,164 +668,324 @@ describe('what a session reports', () => {
   });
 });
 
-describe('any order of requests', () => {
-  const targetOf = (config: MCPServerConfig | undefined) =>
-    !config
-      ? null
-      : (config as { type?: string }).type === 'sdk'
-        ? 'sdk'
-        : (config.command ?? null);
-  /** The server a session asked for under 'srv', if any. */
-  const wantOf = (session: Session) =>
-    session.config.isMcpServerDisabled('srv')
-      ? null
-      : targetOf(session.config.getMcpServers()?.['srv']);
+describe('a request that arrives before the transport of the attempt exists', () => {
+  // Creating a transport is asynchronous, so the first few microtasks of an
+  // attempt have nothing that could be closed yet.
+  const gaps = [0, 1, 2, 3, 4, 6, 8, 12];
+  const after = async (microtasks: number) => {
+    for (let i = 0; i < microtasks; i++) await Promise.resolve();
+  };
 
-  async function sequence(seed: number): Promise<string[]> {
-    let state = (seed * 2654435761) >>> 0 || 1;
-    const random = (n: number) => {
-      state ^= state << 13;
-      state >>>= 0;
-      state ^= state >>> 17;
-      state ^= state << 5;
-      state >>>= 0;
-      return state % n;
-    };
-    // Each sequence is judged on its own.
-    fake.live.clear();
-    const { budget, pool, open, close, sessions } = world({ cap: 2 });
-    const a = open('a', random(2) ? { srv: stdio('cfg') } : {});
-    const b = open('b');
-    const closed = new Set<Session>();
-    let connects = 0;
-    fake.plan = () => {
-      connects += 1;
-      const roll = (seed * 31 + connects * 7919) % 97;
-      return { ticks: roll % 5, fail: roll % 11 === 0 };
-    };
+  it.each(gaps)(
+    'starts no process for a server removed %i microtasks after it was added',
+    async (gap) => {
+      const { open } = world();
+      const a = open('a');
+      add(a, 'one');
+      await after(gap);
+      await remove(a);
+      await settle();
 
-    const steps: string[] = [];
-    const running: Array<Promise<unknown>> = [];
-    const run = (name: string, work: Promise<unknown>) => {
-      steps.push(name);
-      running.push(work.catch(() => {}));
-    };
-    const length = 2 + random(7);
-    for (let i = 0; i < length; i++) {
-      const session = random(3) === 0 ? b : a;
-      if (closed.has(session)) continue;
-      const { id, config, manager, registry } = session;
-      const pick = random(14);
-      if (pick <= 3) {
-        const target = ['one', 'two', 'sdk', 'one'][pick]!;
-        run(`${id}:add ${target}`, add(session, target));
-      } else if (pick === 4) run(`${id}:remove`, remove(session));
-      else if (pick === 5) {
-        run(`${id}:disconnect`, registry.disconnectServer('srv'));
-      } else if (pick === 6) {
-        run(`${id}:disable`, registry.disableMcpServer('srv'));
-      } else if (pick === 7) {
-        config.setExcludedMcpServers([]);
-        run(`${id}:enable`, registry.discoverToolsForServer('srv'));
-      } else if (pick === 8) {
-        run(`${id}:pass`, manager.discoverAllMcpToolsIncremental(config));
-      } else if (pick === 9) run(`${id}:full`, registry.discoverMcpTools());
-      else if (pick === 10) {
-        run(`${id}:restore`, manager.restorePooledConnection('srv'));
-      } else if (pick === 11) {
-        // Not while the session's server is its own client: a read that
-        // meets such a client mid-connect connects it a second time. That
-        // path belongs to sessions without a pool as well and is left alone.
-        if (wantOf(session) === 'sdk') continue;
-        run(`${id}:read`, manager.readResource('srv', 'x://y'));
-      } else if (pick === 12) run('restart', pool.restartByName('srv'));
-      else if (session === b) {
-        closed.add(b);
-        run('b:close', close(b));
-      }
-      for (let gap = random(4); gap > 0; gap--) await tick();
-    }
-    await Promise.all(running);
+      expect(runningProcesses()).toEqual([]);
+      expect(openTargets()).toEqual([]);
+      expect(toolsOf(a)).toEqual([]);
+    },
+  );
+
+  it.each(gaps)(
+    'starts no process for a session stopped %i microtasks after an add',
+    async (gap) => {
+      const { open, close } = world();
+      const a = open('a');
+      add(a, 'one');
+      await after(gap);
+      await close(a);
+      await settle();
+
+      expect(runningProcesses()).toEqual([]);
+      expect(openTargets()).toEqual([]);
+    },
+  );
+
+  it.each(gaps)(
+    'runs only the replacement of a server replaced %i microtasks after it was added',
+    async (gap) => {
+      const { open } = world();
+      const a = open('a');
+      add(a, 'one');
+      await after(gap);
+      await add(a, 'two');
+      await settle();
+
+      expect(runningProcesses()).toEqual(['two']);
+      expect(toolsOf(a)).toEqual(['two_v0']);
+    },
+  );
+
+  it.each(gaps)(
+    'starts no process for a client-hosted server replaced %i microtasks after a local one was added',
+    async (gap) => {
+      const { open } = world();
+      const a = open('a');
+      add(a, 'one');
+      await after(gap);
+      await add(a, 'sdk');
+      await settle();
+
+      expect(runningProcesses()).toEqual([]);
+      expect(openTargets()).toEqual(['sdk']);
+    },
+  );
+});
+
+describe('shutting the pool down', () => {
+  it('ends a local attempt and returns when its process is gone', async () => {
+    const { pool, open } = world();
+    const a = open('a');
+    holdConnect('one');
+    const added = add(a, 'one');
+    await settle();
+    expect(runningProcesses()).toEqual(['one']);
+
+    await pool.drainAll({ timeoutMs: 1000 });
+
+    expect(runningProcesses()).toEqual([]);
+    await expect(added).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+  });
+
+  it('waits for a remote attempt to finish so that its session can be ended', async () => {
+    const { pool, open } = world();
+    const a = open('a');
+    const remote = holdConnect('two');
+    const added = a.manager.addRuntimeMcpServer('far', http('two'), 'client');
+    added.catch(() => {});
     await settle();
 
-    const problems: string[] = [];
-    const check = (ok: boolean, problem: string) => {
-      if (!ok) problems.push(`${problem} [seed ${seed}: ${steps.join(', ')}]`);
-    };
-    const live = sessions.filter((session) => !closed.has(session));
-    for (const session of live) {
-      const want = wantOf(session);
-      const shown = [
-        ...toolsOf(session),
-        ...promptsOf(session),
-        ...resourcesOf(session),
-      ];
-      check(
-        shown.every((name) => want !== null && name === `${want}_v0`),
-        `${session.id} wants ${want} and shows ${shown.join()}`,
-      );
-      const clients = session.registry
-        .getAllTools()
-        .filter((tool) => tool.name.startsWith('mcp__srv__'))
-        .map(
-          (tool) => (tool as unknown as { mcpClient: FakeServer }).mcpClient,
-        );
-      check(
-        clients.every((client) => fake.live.has(client)),
-        `${session.id} shows a tool of a closed connection`,
-      );
-      check(
-        session.manager.getServerStatus('srv') !== MCPServerStatus.CONNECTED ||
-          toolsOf(session).length > 0,
-        `${session.id} reports a server as connected that it does not show`,
-      );
-    }
-    const held =
-      pool.getSnapshot().total +
-      live.reduce((n, s) => n + s.manager.getMcpDirectClientCount(), 0);
-    check(
-      fake.live.size <= held,
-      `${fake.live.size} connections open, ${held} held`,
-    );
-    check(
-      entriesOf(pool).length === 0 || budget.getReservedSlots().includes('srv'),
-      'a pool connection without a slot',
-    );
-
-    // Nothing left over keeps a session from getting what it asks for.
-    fake.plan = () => ({ ticks: 0, fail: false });
-    for (const session of live) {
-      await session.manager.discoverAllMcpToolsIncremental(session.config);
-    }
+    let returned = false;
+    const drained = pool.drainAll({ timeoutMs: 5000 }).then(() => {
+      returned = true;
+    });
     await settle();
-    for (const session of live) {
-      const want = wantOf(session);
-      check(
-        toolsOf(session).join() === (want ? `${want}_v0` : ''),
-        `${session.id} wants ${want} and after a discovery shows ${toolsOf(session).join() || 'nothing'}`,
-      );
-    }
+    expect(returned).toBe(false);
 
-    for (const session of live) await close(session);
+    remote.open();
+    await drained;
+    expect(fake.connected).toEqual(['two']);
+    expect(openTargets()).toEqual([]);
+    await expect(added).rejects.toBeInstanceOf(McpServerSpawnFailedError);
+  });
+
+  it('waits for the connection of a session that gave it up a moment ago', async () => {
+    const { pool, open } = world();
+    const a = open('a');
+    const remote = holdConnect('two');
+    a.manager.addRuntimeMcpServer('far', http('two'), 'client').catch(() => {});
     await settle();
-    check(
-      fake.live.size === 0,
-      'a connection is open after every session ended',
-    );
-    check(pool.getSnapshot().total === 0, 'the pool is not empty at the end');
-    check(
-      budget.getReservedSlots().length === 0,
-      `slots left at the end: ${budget.getReservedSlots().join()}`,
-    );
-    removeMCPServerStatus('srv');
-    return problems;
-  }
+    await a.manager.removeRuntimeMcpServer('far', 'client');
 
-  it('leaves every session with what it last asked for', async () => {
-    const problems: string[] = [];
-    for (let seed = 1; seed <= 300; seed++) {
-      problems.push(...(await sequence(seed)));
-    }
-    expect(problems).toEqual([]);
-  }, 120_000);
+    let returned = false;
+    const drained = pool.drainAll({ timeoutMs: 5000 }).then(() => {
+      returned = true;
+    });
+    await settle();
+    expect(returned).toBe(false);
+    remote.open();
+    await drained;
+    expect(openTargets()).toEqual([]);
+  });
+});
+
+describe('a runtime add and the configuration it is added to', () => {
+  it('succeeds when a discovery pass runs while it connects', async () => {
+    const { open } = world();
+    const a = open('a');
+    const one = holdConnect('one');
+    const added = add(a, 'one');
+    await settle();
+    const pass = a.manager.discoverAllMcpToolsIncremental(a.config);
+    await settle();
+    one.open();
+
+    await expect(added).resolves.toMatchObject({ name: 'srv' });
+    await pass;
+    expect(toolsOf(a)).toEqual(['one_v0']);
+    expect(fake.connects).toEqual(['one']);
+  });
+
+  it('keeps its connection through the next discovery pass', async () => {
+    const { open } = world();
+    const a = open('a');
+    await add(a, 'one');
+    await a.manager.discoverAllMcpToolsIncremental(a.config);
+    await settle();
+
+    expect(fake.connects).toEqual(['one']);
+    expect(toolsOf(a)).toEqual(['one_v0']);
+  });
+
+  it('leaves the configured server it shadowed when it fails, connected before or not', async () => {
+    const { open } = world();
+    const connected = open('a', { srv: stdio('cfg') });
+    await connected.manager.discoverAllMcpToolsIncremental(connected.config);
+    expect(toolsOf(connected)).toEqual(['cfg_v0']);
+    const connecting = open('b', { other: stdio('cfg2') });
+    const cfg2 = holdConnect('cfg2');
+    const pass = connecting.manager.discoverAllMcpToolsIncremental(
+      connecting.config,
+    );
+    await settle();
+
+    holdConnect('one').fail();
+    await expect(add(connected, 'one')).rejects.toBeInstanceOf(
+      McpServerSpawnFailedError,
+    );
+    holdConnect('two').fail();
+    await expect(add(connecting, 'two', 'other')).rejects.toBeInstanceOf(
+      McpServerSpawnFailedError,
+    );
+    cfg2.open();
+    await pass;
+    await settle();
+
+    expect(toolsOf(connected)).toEqual(['cfg_v0']);
+    expect(toolsOf(connecting, 'other')).toEqual(['cfg2_v0']);
+  });
+});
+
+describe('the status every session shares', () => {
+  const shared = (server = 'srv') => getMCPServerStatus(server);
+
+  it('follows the connection in use when one that was given up closes late', async () => {
+    const { open } = world();
+    const a = open('a');
+    const old = holdConnect('old');
+    a.manager.addRuntimeMcpServer('srv', http('old'), 'client').catch(() => {});
+    await settle();
+    await a.manager.addRuntimeMcpServer('srv', http('new'), 'client');
+    expect(shared()).toBe(MCPServerStatus.CONNECTED);
+
+    old.open();
+    await settle();
+
+    expect(toolsOf(a)).toEqual(['new_v0']);
+    expect(a.manager.getServerStatus('srv')).toBe(MCPServerStatus.CONNECTED);
+    expect(shared()).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it('follows the connection in use when the one that was given up fails late', async () => {
+    const { open } = world();
+    const a = open('a');
+    const old = holdConnect('old');
+    a.manager.addRuntimeMcpServer('srv', http('old'), 'client').catch(() => {});
+    await settle();
+    await a.registry.disableMcpServer('srv');
+    a.config.setExcludedMcpServers([]);
+    await a.manager.addRuntimeMcpServer('srv', http('new'), 'client');
+
+    old.fail();
+    await settle();
+
+    expect(shared()).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it.each(['shared', 'own'])(
+    'stays connected for a session that uses a server (%s connection) another session gives up',
+    async (kind) => {
+      const { open } = world();
+      const [a, b] = [open('a'), open('b')];
+      const server = (target: string) =>
+        kind === 'shared' ? stdio(target) : http(target);
+      await a.manager.addRuntimeMcpServer('srv', server('one'), 'client');
+      await b.manager.addRuntimeMcpServer('srv', server('one'), 'client');
+
+      await remove(b);
+      await settle();
+      expect(shared()).toBe(MCPServerStatus.CONNECTED);
+
+      await b.manager.addRuntimeMcpServer('srv', server('one'), 'client');
+      await b.registry.disableMcpServer('srv');
+      await settle();
+      expect(toolsOf(a)).toEqual(['one_v0']);
+      expect(shared()).toBe(MCPServerStatus.CONNECTED);
+    },
+  );
+
+  it('is gone when the last session gave the server up', async () => {
+    const { open } = world();
+    const a = open('a');
+    await add(a, 'one');
+    await remove(a);
+    await settle();
+
+    expect(shared()).toBe(MCPServerStatus.DISCONNECTED);
+  });
+});
+
+describe('the slot of a client-hosted server', () => {
+  it('is free while the server is disabled, and taken again when it is enabled', async () => {
+    const { budget, open } = world({ cap: 2 });
+    const [a, b] = [open('a'), open('b')];
+    await add(a, 'sdk');
+    await add(b, 'sdk');
+    await b.registry.disableMcpServer('srv');
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+
+    await remove(a);
+    expect(budget.getReservedSlots()).toEqual([]);
+
+    b.config.setExcludedMcpServers([]);
+    await b.registry.discoverToolsForServer('srv');
+    expect(toolsOf(b)).toEqual(['sdk_v0']);
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+  });
+
+  it('is free after a disconnect', async () => {
+    const { budget, open } = world({ cap: 1 });
+    const a = open('a');
+    await add(a, 'sdk');
+    await a.registry.disconnectServer('srv');
+
+    expect(budget.getReservedSlots()).toEqual([]);
+    await expect(add(a, 'sdk', 'other')).resolves.toMatchObject({
+      name: 'other',
+    });
+  });
+
+  it('is not given to a server that is enabled when the limit is full', async () => {
+    const { budget, open } = world({ cap: 1 });
+    const a = open('a');
+    await add(a, 'sdk');
+    await a.registry.disableMcpServer('srv');
+    await add(a, 'sdk', 'other');
+
+    a.config.setExcludedMcpServers([]);
+    await a.registry.discoverToolsForServer('srv');
+
+    expect(toolsOf(a)).toEqual([]);
+    expect(toolsOf(a, 'other')).toEqual(['sdk_v0']);
+    expect(budget.getReservedSlots()).toEqual(['other']);
+    expect(openTargets()).toEqual(['sdk']);
+    expect(budget.getRefusedServerNames()).toEqual(['srv']);
+  });
+
+  it('stays with a session whose server is down but can still reconnect', async () => {
+    const { budget, open } = world({ cap: 1 });
+    const [a, b, c] = [open('a'), open('b'), open('c')];
+    await add(a, 'sdk');
+    await add(b, 'sdk');
+    await b.registry.disableMcpServer('srv');
+    b.config.setExcludedMcpServers([]);
+    holdConnect('sdk').fail();
+    await b.registry.discoverToolsForServer('srv');
+    expect(toolsOf(b)).toEqual([]);
+
+    await remove(a);
+    await expect(add(c, 'sdk', 'other')).rejects.toBeInstanceOf(
+      McpBudgetWouldExceedError,
+    );
+    await b.manager.readResource('srv', 'x://y');
+
+    expect(budget.getReservedSlots()).toEqual(['srv']);
+    expect(openTargets()).toEqual(['sdk']);
+  });
 });

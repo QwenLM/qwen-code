@@ -700,6 +700,65 @@ export class McpClientManager {
    * Returns `true` when the name was actually held (parity with
    * `Set.delete`'s return); idempotent on already-released names.
    */
+  /**
+   * Drop this session's own client for `name`, and with it the workspace
+   * slot the client held. Every removal goes through here, so a slot never
+   * outlives its client.
+   */
+  private forgetClient(name: string): boolean {
+    this.pool?.getBudget()?.drop(name, this);
+    return this.clients.delete(name);
+  }
+
+  /**
+   * Reserve the workspace slot for a client of its own that this session is
+   * about to create for a server added at runtime. Servers from the
+   * session's configuration are counted by the session's own budget, as
+   * without a pool. Returns false when the workspace limit is full.
+   */
+  private holdWorkspaceSlot(name: string, config: MCPServerConfig): boolean {
+    const budget = this.pool?.getBudget();
+    if (!budget || !Object.hasOwn(this.cliConfig.getRuntimeMcpServers(), name))
+      return true;
+    if (budget.hold(name, this) !== 'refused') return true;
+    budget.recordRefusal(name, mcpTransportOf(config));
+    return false;
+  }
+
+  /**
+   * A failed runtime add has been rolled back, so the session wants what its
+   * configuration says for the name again: the server the add had shadowed.
+   */
+  private restoreConfigured(name: string): void {
+    this.restorePooledConnection(name).catch((error) => {
+      debugLogger.error(
+        `Restoring MCP server '${name}' after a failed add failed: ${redactMcpServerError(name, getErrorMessage(error))}`,
+      );
+    });
+  }
+
+  /**
+   * This session no longer has `name`. The status is shared by every
+   * session: it stays, as the connections the pool still has for the name
+   * report it, while another session uses the server.
+   */
+  dropServerStatus(name: string): void {
+    if (!this.pool?.publishStatus(name)) removeMCPServerStatus(name);
+  }
+
+  /**
+   * The configuration a discovery pass would connect `config` with: a local
+   * server without a working directory runs in the session's. A runtime add
+   * must ask for the same connection, or the next pass would replace it.
+   */
+  private asDiscovered(name: string, config: MCPServerConfig): MCPServerConfig {
+    return populateMcpServerCommand(
+      { [name]: config },
+      undefined,
+      this.cliConfig.getTargetDir(),
+    )[name];
+  }
+
   private releaseSlotName(name: string): boolean {
     const had = this.reservedSlots.delete(name);
     if (had) this.evaluateBudgetState();
@@ -1373,7 +1432,7 @@ export class McpClientManager {
               // best-effort transport cleanup
             }
             this.releaseSlotName(name);
-            this.clients.delete(name);
+            this.forgetClient(name);
             this.eventEmitter?.emit('mcp-client-update', this.clients);
             // Log the error but don't let a single failed server stop the others
             debugLogger.error(
@@ -1562,6 +1621,10 @@ export class McpClientManager {
       this.emitRefusedBatchIfAny();
       return;
     }
+    if (!this.holdWorkspaceSlot(serverName, serverConfig)) {
+      if (reservation === 'reserved') this.releaseSlotName(serverName);
+      return;
+    }
     // track whether THIS call
     // freshly reserved the slot. Used in the connect-failure catch
     // below — only the fresh-reserve case releases the slot; a true
@@ -1703,7 +1766,7 @@ export class McpClientManager {
         }
       } else if (weReservedSlot) {
         this.releaseSlotName(serverName);
-        this.clients.delete(serverName);
+        this.forgetClient(serverName);
         this.connectedConfigKeys.delete(serverName);
         // transport
         // leak — when `connect()` succeeded (transport established)
@@ -2014,7 +2077,7 @@ export class McpClientManager {
     // name, and must not find its state deleted when the close returns.
     const client = this.clients.get(serverName);
     if (client) {
-      this.clients.delete(serverName);
+      this.forgetClient(serverName);
       this.connectedConfigKeys.delete(serverName);
       this.consecutiveFailures.delete(serverName);
       this.isReconnecting.delete(serverName);
@@ -2648,7 +2711,7 @@ export class McpClientManager {
         // loop; `startHealthCheck` early-returns when the client is
         // absent, so the trailing `finally`-block call becomes a no-op.
         this.stopHealthCheck(serverName);
-        this.clients.delete(serverName);
+        this.forgetClient(serverName);
         this.connectedConfigKeys.delete(serverName);
         // Release the budget slot ONLY if THIS in-flight
         // discoverMcpToolsForServerInternal call freshly reserved
@@ -2796,7 +2859,7 @@ export class McpClientManager {
     // name, and must not find its state deleted when the close returns.
     const client = this.clients.get(serverName);
     if (client) {
-      this.clients.delete(serverName);
+      this.forgetClient(serverName);
       this.stopHealthCheck(serverName);
       this.consecutiveFailures.delete(serverName);
     }
@@ -2822,7 +2885,7 @@ export class McpClientManager {
 
     // The server has been removed from configuration, so drop it from the
     // global status registry too — the health pill should no longer count it.
-    removeMCPServerStatus(serverName);
+    this.dropServerStatus(serverName);
 
     this.eventEmitter?.emit('mcp-client-update', this.clients);
     if (client) {
@@ -2973,6 +3036,10 @@ export class McpClientManager {
       // `tryReserveSlot` returns `'reserved'` in `off` mode WITHOUT
       // adding to the set. The `.has` guard ensures we only treat it
       // as a real reservation when the slot was actually taken.
+      if (!this.holdWorkspaceSlot(serverName, serverConfig)) {
+        if (reservation === 'reserved') this.releaseSlotName(serverName);
+        throw new McpBudgetWouldExceedError(serverName);
+      }
       weReservedSlot =
         reservation === 'reserved' && this.reservedSlots.has(serverName);
 
@@ -3121,7 +3188,7 @@ export class McpClientManager {
             // best-effort transport cleanup
           }
           this.releaseSlotName(serverName);
-          this.clients.delete(serverName);
+          this.forgetClient(serverName);
           this.eventEmitter?.emit('mcp-client-update', this.clients);
         }
         throw err;
@@ -3282,7 +3349,8 @@ export class McpClientManager {
     };
 
     // Reuse a matching pooled connection or connected first-party SDK binding.
-    const newConnId = connectionIdOf(name, config);
+    const connectAs = this.asDiscovered(name, config);
+    const newConnId = connectionIdOf(name, connectAs);
     const ifAbsent =
       (config as MCPServerConfig & Record<string, unknown>)[
         RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG
@@ -3298,7 +3366,10 @@ export class McpClientManager {
       if (
         existingRuntimeConfig &&
         (!existingIsIfAbsent ||
-          connectionIdOf(name, existingRuntimeConfig) !== newConnId)
+          connectionIdOf(
+            name,
+            this.asDiscovered(name, existingRuntimeConfig),
+          ) !== newConnId)
       ) {
         return {
           name,
@@ -3318,7 +3389,7 @@ export class McpClientManager {
       // Same fingerprint — refresh the session projection, then persist the
       // Config overlay. Refreshing first leaves the overlay untouched when
       // the refresh throws, mirroring the spawn-failure rollback below.
-      existingConn?.updateConfig(config);
+      existingConn?.updateConfig(connectAs);
       this.cliConfig.addRuntimeMcpServer(name, config, { firstParty });
       // Session-visible count, matching the standalone branch below: the
       // refresh above re-filtered the session, so the unfiltered snapshot
@@ -3370,10 +3441,11 @@ export class McpClientManager {
     const existingClient = this.clients.get(name);
     if (existingClient) {
       this.stopHealthCheck(name);
-      this.clients.delete(name);
+      // A pool connection reserves the slot for itself; a client of this
+      // session's own takes the place, and the slot, of the old one below.
+      if (viaPool) this.forgetClient(name);
       this.connectedConfigKeys.delete(name);
       this.purgeServerRegistries(name);
-      // The budget slot carries over to the server that replaces it.
     }
 
     // Write the Config runtime overlay BEFORE spawning so
@@ -3385,11 +3457,11 @@ export class McpClientManager {
     if (this.pooled && viaPool) {
       // Replaces a pool connection to another target, joins an add of the
       // same server that is still connecting.
-      const request = this.pooled.bind(name, config);
+      const request = this.pooled.bind(name, connectAs);
       if (existingClient) {
-        budget?.drop(name, this);
         try {
-          await existingClient.disconnect();
+          // The status of the name is the pool connection's from here on.
+          await existingClient.disconnect({ suppressStatusUpdate: true });
         } catch {
           /* best effort */
         }
@@ -3410,8 +3482,9 @@ export class McpClientManager {
       // name since the attempt failed.
       if (this.pooled.isCurrent(name, request.generation)) {
         this.cliConfig.removeRuntimeMcpServer(name);
-        removeMCPServerStatus(name);
+        this.dropServerStatus(name);
         this.eventEmitter?.emit('mcp-client-update', this.clients);
+        this.restoreConfigured(name);
       }
       if (outcome.error instanceof BudgetExhaustedError) {
         throw new McpBudgetWouldExceedError(name);
@@ -3471,17 +3544,16 @@ export class McpClientManager {
       // discover) so a failed runtime add leaves nothing behind. All of it
       // before the client is closed, while the name is still this request's.
       this.cliConfig.removeRuntimeMcpServer(name);
-      if (budget) {
-        budget.drop(name, this);
-      } else if (this.budgetMode !== 'off') {
+      if (!budget && this.budgetMode !== 'off') {
         this.releaseSlotName(name);
       }
       this.purgeServerRegistries(name);
-      removeMCPServerStatus(name);
-      this.clients.delete(name);
+      this.forgetClient(name);
+      this.dropServerStatus(name);
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
+      this.restoreConfigured(name);
       try {
         await client.disconnect({ suppressStatusUpdate: true });
       } catch {
@@ -3530,7 +3602,7 @@ export class McpClientManager {
     // and must not find its tools or its slot gone when the close returns.
     const poolConn = this.pooled?.unbind(name);
     const client = this.clients.get(name);
-    if (client) this.clients.delete(name);
+    if (client) this.forgetClient(name);
     if (client || poolConn) {
       this.eventEmitter?.emit('mcp-client-update', this.clients);
     }
@@ -3538,19 +3610,15 @@ export class McpClientManager {
     // Cleanup: tool registry, prompts, resources, status, health check,
     // diagnostics (mirrors removeServer)
     this.purgeServerRegistries(name);
-    removeMCPServerStatus(name);
+    this.dropServerStatus(name);
     this.stopHealthCheck(name);
     this.consecutiveFailures.delete(name);
     this.isReconnecting.delete(name);
     this.connectedConfigKeys.delete(name);
     this.dropRefusalEntry(name);
 
-    // Release the budget slot of a direct client. A pool connection gives
-    // its slot back when it closes.
-    const budget = this.pool?.getBudget();
-    if (budget) {
-      budget.drop(name, this);
-    } else if (this.budgetMode !== 'off') {
+    // The workspace slot went with the client or the pool connection.
+    if (!this.pool?.getBudget() && this.budgetMode !== 'off') {
       this.releaseSlotName(name);
     }
 
@@ -3673,7 +3741,7 @@ export class McpClientManager {
     }
     const client = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
     if (client) {
-      this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+      this.forgetClient(BUNDLED_GENERATED_UI_SERVER);
       this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
       this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
       try {
@@ -3866,7 +3934,7 @@ export class McpClientManager {
         }
         const stale = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
         if (stale) {
-          this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+          this.forgetClient(BUNDLED_GENERATED_UI_SERVER);
           try {
             await stale.disconnect({ suppressStatusUpdate: true });
           } catch {
@@ -3919,7 +3987,7 @@ export class McpClientManager {
               prevOnClose?.();
             } finally {
               if (this.clients.get(BUNDLED_GENERATED_UI_SERVER) === client) {
-                this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+                this.forgetClient(BUNDLED_GENERATED_UI_SERVER);
                 this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
                 this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
                 this.clearBundledIdleTimer();
