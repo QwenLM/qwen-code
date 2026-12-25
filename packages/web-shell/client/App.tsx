@@ -68,6 +68,7 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useAppCommandPalette } from './components/sidebar/command-palette-app-wiring';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
@@ -12042,10 +12043,12 @@ export function App({
   const {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
     handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   } = useSettingsPanelNavigation({
     activePanel,
@@ -19107,8 +19110,8 @@ export function App({
           await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
         }
         advanceComposerSource(changingTarget);
-        selectedWorkspaceCwdRef.current = workspaceCwd;
-        setSelectedWorkspaceCwd(workspaceCwd);
+        selectedWorkspaceCwdRef.current = targetCwd;
+        setSelectedWorkspaceCwd(targetCwd);
         setPendingSessionContext(
           targetCwd ? { kind: 'workspace', cwd: targetCwd } : undefined,
         );
@@ -26510,6 +26513,31 @@ export function App({
     useWorkspaceSkillSnapshot,
     workspaceContextActive,
   ]);
+  const appCommandPalette = useAppCommandPalette({
+    workspaceSettings: targetedWorkspaceSettings,
+    settingsAvailable,
+    settingsPresentation,
+    workspaceSettingsWritable: !sessionIsStandalone,
+    hasLiveSetup: !liveSidebarEnabled && Boolean(liveSetup?.supported),
+    hasModelManagement: Boolean(settingsModelProps),
+    commands,
+    onOpenSettingTarget: handleOpenSettingTarget,
+    projectFeaturesAvailable,
+    onSelectWorkspace: handleSelectComposerWorkspace,
+    selectedWorkspaceCwd: workspaceContextActive ? activeWorkspaceCwd : null,
+    setPluginInitialTab,
+    openPanel,
+    onOpenTokenUsage: connection.sessionId ? openComposerUsagePanel : undefined,
+    onOpenContextUsage: contextUsageAvailable
+      ? openCurrentContextUsagePanel
+      : undefined,
+    shortcutDisabled: modalDialogOpen || artifactPanelFullscreen,
+    editorRef,
+    closePanel,
+    showChat,
+    closeMobileDrawer,
+    expandMobileComposerIfCollapsed,
+  });
 
   const welcomeHeaderProps = useMemo(
     () => ({
@@ -28260,6 +28288,7 @@ export function App({
             embedded
             initialCategory={settingsInitialCategory}
             initialScope={settingsInitialScope}
+            focusRequest={settingsFocusRequest}
             onNavigationChange={handleSettingsNavigationChange}
             onOpenDaemonStatus={
               canOpenDaemonStatus ? handleOpenDaemonStatus : undefined
@@ -29291,6 +29320,7 @@ export function App({
                     closeMobileDrawer();
                     openPanel('settings');
                   }}
+                  commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
                       ? () => {
@@ -29593,8 +29623,8 @@ export function App({
                       explicitWelcomeSelection.current = undefined;
                     }
                     advanceComposerSource(changingTarget);
-                    selectedWorkspaceCwdRef.current = workspaceCwd;
-                    setSelectedWorkspaceCwd(workspaceCwd);
+                    selectedWorkspaceCwdRef.current = targetWorkspaceCwd;
+                    setSelectedWorkspaceCwd(targetWorkspaceCwd);
                     setPendingSessionContext(
                       targetWorkspaceCwd
                         ? { kind: 'workspace', cwd: targetWorkspaceCwd }
