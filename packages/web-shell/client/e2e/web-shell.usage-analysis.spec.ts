@@ -108,7 +108,7 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       '**/workspaces/project/generated-ui/usage?workspaceGeneration=current',
       (route) => {
         requests.push(route.request().postDataJSON());
-        return requests.length === 1
+        return requests.length === 1 || requests.length === 3
           ? route.fulfill({
               json: sandbox.createShowResult({
                 title: 'Team expansion',
@@ -232,13 +232,6 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       .click();
     await refreshed;
     await expect(field).toHaveValue('Keep my draft across refresh');
-    await page.evaluate(() => {
-      (
-        window as Window & { __revokeGeneratedUiPolicy?: () => void }
-      ).__revokeGeneratedUiPolicy?.();
-    });
-    await expect(tab.locator('iframe')).toHaveCount(0);
-    await expect(field).toHaveValue('');
     await tab.getByRole('button', { name: '7D' }).click();
     await expect(tab.locator('iframe')).toHaveCount(0);
     await expect(field).toHaveValue('');
@@ -253,6 +246,19 @@ test('Usage generates only on submit and keeps the native dashboard usable durin
       path: testInfo.outputPath('usage-mobile-local.png'),
     });
     expect(requests).toHaveLength(2);
+    await tab.getByRole('button', { name: 'Custom analysis' }).click();
+    await field.fill('Draft cleared by revocation');
+    await tab.getByRole('button', { name: 'Generate', exact: true }).click();
+    await expect(view.locator('#total')).toHaveText('14M tokens');
+    await expect(tab.locator('iframe')).toHaveCount(1);
+    await page.evaluate(() => {
+      (
+        window as Window & { __revokeGeneratedUiPolicy?: () => void }
+      ).__revokeGeneratedUiPolicy?.();
+    });
+    await expect(tab.locator('iframe')).toHaveCount(0);
+    await expect(field).toHaveValue('');
+    expect(requests).toHaveLength(3);
   } finally {
     await sandbox.close();
   }
