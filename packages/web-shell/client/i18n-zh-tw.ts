@@ -35,6 +35,7 @@ import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer
 import { BACKGROUND_STATUS_MESSAGES_ZH_TW } from './components/background-status-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH_TW } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_OPS_MESSAGES_ZH_TW } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW } from './components/managed/local-workspace-managed-import-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH_TW } from './components/oauth-session-messages.js';
@@ -6405,6 +6406,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '麥克風需要安全上下文，請透過 localhost、127.0.0.1 或 HTTPS 開啟 Web Shell。',
   'voice.error.sampleRate': (v) =>
     `瀏覽器音訊取樣率為 ${v?.actual} Hz，不符合要求的 ${v?.required} Hz。`,
+  'voice.error.captureInterrupted': '錄音已中斷，請檢查麥克風後重試。',
   'voice.error.startTimeout': '語音採集啟動超時，請重試。',
   'voice.error.bufferLimit': '啟動期間的語音緩衝區已達上限，請重試。',
   'voice.error.noResponse': '伺服器無響應，請檢查語音模型是否正在執行。',
@@ -6866,6 +6868,21 @@ export const ZH_TW: Record<string, MessageValue> = {
     '選擇已設定影片協定和 API 金鑰的影片生成模型。',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
+  'settings.label.general.voice.enabled': '語音聽寫',
+  'settings.description.general.voice.enabled':
+    '請使用 HTTPS 或 localhost。首次在輸入框聽寫時，請允許瀏覽器使用麥克風。',
+  'settings.dictation.chooseModel': '請先選擇語音轉寫模型，再開啟聽寫。',
+  'settings.dictation.realtime': '即時轉寫',
+  'settings.dictation.batch': '錄完後轉寫',
+  'settings.label.general.voice.mode': '聽寫方式',
+  'settings.description.general.voice.mode':
+    '按住說話、放開停止，或點一下開始、再點一下停止。',
+  'settings.option.general.voice.mode.hold': '按住說話',
+  'settings.option.general.voice.mode.tap': '點選切換',
+  'settings.label.general.voice.language': '聽寫辨識語言',
+  'settings.description.general.voice.language':
+    '輸入語言代碼（如 zh 或 en），留空則自動辨識。',
+  'settings.dictation.auto': '自動辨識',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
   'settings.description.compactionModel':
     '用於壓縮對話上下文，留空則使用主模型（推薦，優先共用提示詞快取）。',
@@ -7850,6 +7867,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...FONT_SCALE_MESSAGES_ZH_TW,
   ...CHAT_NOISE_MODE_MESSAGES_ZH_TW,
   ...WORKSPACE_PAGINATION_MESSAGES_ZH_TW,
+  ...WORKING_FOLD_MESSAGES_ZH_TW,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW,
   ...TURN_BOOKMARKS_MESSAGES_ZH_TW,
   ...CARE_MODE_MESSAGES_ZH_TW,

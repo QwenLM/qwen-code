@@ -2222,6 +2222,20 @@ describe('BackgroundTaskRegistry', () => {
       expect(onChange).toHaveBeenCalledTimes(3);
     });
 
+    it('hands each waiting call to the host callback once', () => {
+      const onApproval = vi.fn();
+      registry.setInlineApprovalCallback(onApproval);
+      const { emitter } = track('fg-inline-host');
+      const first = makeWaitingEvent('fg', 'c1');
+      const second = makeWaitingEvent('fg', 'c2');
+
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, first);
+      emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, second);
+
+      expect(onApproval.mock.calls).toEqual([[first], [second]]);
+    });
+
     it('drops an answered prompt before its result arrives', () => {
       const onChange = vi.fn();
       const { emitter } = track('fg-inline-4');
