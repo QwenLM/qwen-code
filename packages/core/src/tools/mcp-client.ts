@@ -961,11 +961,7 @@ export class McpClient {
         }
       }
       this.updateStatus(MCPServerStatus.DISCONNECTED);
-      // Refused only for want of a token that could not be refreshed just now.
-      if (this.pooled && this.refreshUnavailable && isAuthError(error)) {
-        throw new McpOAuthRefreshUnavailableError(this.serverName);
-      }
-      throw enriched.error;
+      throw this.refreshUnavailableError(error) ?? enriched.error;
     }
   }
 
@@ -1127,9 +1123,11 @@ export class McpClient {
           { applyConfigFilters: opts?.applyConfigFilters ?? true, onFailure },
         ),
       ]);
-      // What was listed before the connection closed is of no use.
+      // Discard the closed connection's catalog and keep any listing refusal.
       if (this.pooled && this.transportClosed) {
-        throw this.lastTransportError ?? new Error('Connection closed');
+        throw (
+          refusal ?? this.lastTransportError ?? new Error('Connection closed')
+        );
       }
       const tools = applyListingAppResourceUi(toolDiscovery.tools, resources);
 
@@ -1184,7 +1182,7 @@ export class McpClient {
       if (!opts?.preserveStatusOnFailure) {
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       }
-      throw error;
+      throw this.refreshUnavailableError(error) ?? error;
     }
   }
 
@@ -1429,6 +1427,14 @@ export class McpClient {
         },
       },
     );
+  }
+
+  private refreshUnavailableError(
+    error: unknown,
+  ): McpOAuthRefreshUnavailableError | undefined {
+    return this.pooled && this.refreshUnavailable && isAuthError(error)
+      ? new McpOAuthRefreshUnavailableError(this.serverName)
+      : undefined;
   }
 
   private async createTransport(): Promise<Transport> {
@@ -2637,8 +2643,8 @@ async function collectPages<T>(
   const items: T[] = [];
   const seenKeys = new Set<string>();
   const seenCursors = new Set<string>();
-  const stop = (reason: string) => {
-    onFailure?.();
+  const stop = (reason: string, error?: unknown) => {
+    onFailure?.(error);
     debugLogger.warn(
       `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
         `stopping after ${items.length} entries.`,
@@ -2681,11 +2687,11 @@ async function collectPages<T>(
         );
       }
     } catch (error) {
-      // The first page keeps the caller's error handling; a later page
-      // failing must not discard the pages already listed.
+      // Keep earlier pages. The caller handles first-page failures.
       if (cursor === undefined) throw error;
       stop(
         `failed on a later page (${redactMcpServerError(mcpServerName, getErrorMessage(error))})`,
+        error,
       );
       break;
     }

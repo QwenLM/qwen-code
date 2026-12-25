@@ -79,9 +79,14 @@ async function serve(era: '2025' | '2026') {
     /** Connections that were opened. */
     opened: 0,
     requests: [] as string[],
+    capabilities: { tools: {}, resources: {} } as Record<string, object>,
+    list: (method: string, _cursor?: string) => LISTS[method],
     /** Override the response to a POSTed MCP method or the HEAD probe. */
-    refuse: (_method: string, _authorization?: string): Refusal | undefined =>
-      undefined,
+    refuse: (
+      _method: string,
+      _authorization?: string,
+      _cursor?: string,
+    ): Refusal | undefined => undefined,
   };
   const reply = (response: ServerResponse, id: unknown, body: object) =>
     response
@@ -101,11 +106,15 @@ async function serve(era: '2025' | '2026') {
     }
     let body = '';
     for await (const chunk of request) body += chunk;
-    const { id, method } = JSON.parse(body) as { id?: number; method: string };
+    const { id, method, params } = JSON.parse(body) as {
+      id?: number;
+      method: string;
+      params?: { cursor?: string };
+    };
     state.requests.push(method);
     const first = era === '2025' ? 'initialize' : 'server/discover';
     if (method === first) state.opened += 1;
-    const refusal = state.refuse(method, authorization);
+    const refusal = state.refuse(method, authorization, params?.cursor);
     if (refusal !== undefined) {
       const { status, headers } =
         typeof refusal === 'number'
@@ -116,19 +125,18 @@ async function serve(era: '2025' | '2026') {
         .end(`${status} ${STATUS_CODES[status]}`);
     } else if (id === undefined) response.writeHead(202).end();
     else if (method === first) {
-      const capabilities = { tools: {}, resources: {} };
       reply(response, id, {
         result:
           era === '2025'
             ? {
                 protocolVersion: '2025-06-18',
-                capabilities,
+                capabilities: state.capabilities,
                 serverInfo: { name: 'test', version: '1' },
               }
             : {
                 resultType: 'complete',
                 supportedVersions: ['2026-07-28'],
-                capabilities,
+                capabilities: state.capabilities,
                 ttlMs: 0,
                 cacheScope: 'private',
               },
@@ -136,7 +144,7 @@ async function serve(era: '2025' | '2026') {
     } else if (LISTS[method]) {
       reply(response, id, {
         result: {
-          ...LISTS[method],
+          ...state.list(method, params?.cursor),
           ...(era === '2026' && {
             resultType: 'complete',
             ttlMs: 0,
@@ -242,6 +250,7 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
     expect(refuse).toHaveBeenCalledWith(
       era === '2025' ? 'initialize' : 'server/discover',
       'Bearer t',
+      undefined,
     );
     expect(refuse).toHaveBeenCalledWith('HEAD', undefined);
     state.refuse = (method, authorization) =>
@@ -366,6 +375,94 @@ describe.each(['2025', '2026'] as const)('a %s HTTP server', (era) => {
     await vi.waitFor(() => expect(s.tools()).toEqual(['mcp__srv__ping']), 5000);
     expect(s.status()).toBe(CONNECTED);
   });
+
+  it.each([
+    ['prompts', 401],
+    ['prompts', 403],
+    ['resources', 401],
+    ['resources', 403],
+  ] as const)(
+    'stops retrying after a later %s page returns %s and the catalog is empty',
+    async (catalog, status) => {
+      const { state, url } = await serve(era);
+      const s = session(configOf(url));
+      await s.connect();
+      expect(s.tools()).toEqual(['mcp__srv__ping']);
+
+      // When the server leaves the capability out, both protocols use raw
+      // requests and follow the cursor themselves.
+      state.capabilities = { tools: {} };
+      const method = `${catalog}/list`;
+      const cursor = 'second-page';
+      state.list = (asked) => ({
+        [asked.replace('/list', '')]: [],
+        ...(asked === method && { nextCursor: cursor }),
+      });
+      let refused = 0;
+      state.refuse = (asked, _authorization, requestedCursor) => {
+        if (asked !== method || requestedCursor !== cursor) return undefined;
+        refused += 1;
+        return status;
+      };
+
+      const initial = state.opened;
+      await s.lose();
+      await vi.waitFor(() => expect(refused).toBeGreaterThan(0), 5000);
+      await attempts();
+      expect(refused).toBe(1);
+      expect(state.opened).toBe(initial + 1);
+      expect(s.tools()).toEqual([]);
+
+      const pagedList = state.list;
+      state.list = (asked) =>
+        asked === method ? pagedList(asked) : LISTS[asked];
+      await s.connect();
+      expect(refused).toBe(2);
+      expect(s.tools()).toEqual(['mcp__srv__ping']);
+    },
+  );
+
+  it.each([
+    ['first', 401],
+    ['first', 403],
+    ['later', 401],
+    ['later', 403],
+  ] as const)(
+    'retries after the %s page returns %s during an OAuth refresh outage',
+    async (page, status) => {
+      const { state, url } = await serve(era);
+      Object.assign(tokens, {
+        credentials: { mcpServerUrl: url, token: { accessToken: 'old' } },
+        failure: 'transient',
+      });
+      const cursor = page === 'later' ? 'second-page' : undefined;
+      state.list = (asked, requestedCursor) => {
+        if (asked !== 'prompts/list')
+          return { [asked.replace('/list', '')]: [] };
+        return cursor && requestedCursor === undefined
+          ? { prompts: [], nextCursor: cursor }
+          : { prompts: [{ name: 'ready' }] };
+      };
+      const refuse = vi.fn(
+        (asked: string, authorization?: string, requestedCursor?: string) =>
+          asked === 'prompts/list' &&
+          requestedCursor === cursor &&
+          authorization !== 'Bearer t'
+            ? status
+            : undefined,
+      );
+      state.refuse = refuse;
+
+      const s = session(configOf(url));
+      await s.connect();
+      expect(refuse).toHaveBeenCalledWith('prompts/list', undefined, cursor);
+      expect(s.status()).toBe(MCPServerStatus.DISCONNECTED);
+
+      Object.assign(tokens, { valid: 't', failure: undefined });
+      await vi.waitFor(() => expect(s.status()).toBe(CONNECTED), 5000);
+      expect(refuse).toHaveBeenCalledWith('prompts/list', 'Bearer t', cursor);
+    },
+  );
 
   it('that refuses only its resources keeps its tools, also when it reconnects', async () => {
     const { state, url } = await serve(era);

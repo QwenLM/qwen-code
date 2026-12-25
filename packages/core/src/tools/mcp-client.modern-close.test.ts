@@ -126,6 +126,43 @@ afterEach(() => {
   transports.length = 0;
 });
 
+it.each([
+  ['2025', 401, LEGACY],
+  ['2025', 403, LEGACY],
+  ['2026', 401, MODERN],
+  ['2026', 403, MODERN],
+] as const)(
+  'preserves a %s listing refusal (%s) when the pooled transport closes',
+  async (_era, status, server) => {
+    const { client, transport } = await connect(server, undefined, true);
+    const config = { getToolRegistry: () => undefined } as unknown as Config;
+    const refusal = Object.assign(new Error('Listing refused'), { status });
+    let finishListing!: (result: object) => void;
+    const remaining = new Promise<object>((resolve) => {
+      finishListing = resolve;
+    });
+    const request = vi
+      .spyOn(client.getDirectClient(), 'request')
+      .mockReturnValue(remaining)
+      .mockRejectedValueOnce(refusal);
+
+    const listing = client.discoverAndReturn(config);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    transport.onclose?.();
+    finishListing({
+      tools: [],
+      resources: [],
+      resultType: 'complete',
+      ttlMs: 0,
+      cacheScope: 'private',
+    });
+
+    expect(client.getLastTransportError()?.message).toBe('Connection closed');
+    await expect(listing).rejects.toBe(refusal);
+    expect(request.mock.calls[0]?.[0].method).toBe('prompts/list');
+  },
+);
+
 describe('McpClient connection status on 2026-07-28 connections', () => {
   it('marks the server disconnected when the transport closes, with the stderr tail as the cause', async () => {
     const { client, transport, serverName } = await connect(MODERN);
