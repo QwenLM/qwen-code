@@ -2083,6 +2083,13 @@ export function selectAffectedTests(
               ownerWs,
               `directory-enumerated runtime asset changed: ${filePath}`,
             );
+          } else if (scan.generic) {
+            // A generic basename is never literal-matched, so static importers
+            // alone cannot prove no other runtime reader exists.
+            markWorkspaceAndDependentsFull(
+              ownerWs,
+              `generic-basename runtime asset changed: ${filePath}`,
+            );
           } else if (scan.mappedFiles.length > 0) {
             reverseTraverse(scan.mappedFiles, filePath);
           }

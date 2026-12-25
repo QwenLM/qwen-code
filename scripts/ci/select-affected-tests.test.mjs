@@ -586,6 +586,17 @@ describe('selectAffectedTests', () => {
           "void readFileSync('starter/custom-note.md', 'utf8');",
           '',
         ].join('\n'),
+        'packages/serve/src/data/config.json': '{"v":1}\n',
+        'packages/serve/src/data/config-consumer.ts':
+          "import cfg from './config.json';\nexport const cfgVersion = cfg.v;\n",
+        'packages/serve/src/data/config-consumer.test.ts':
+          "import { cfgVersion } from './config-consumer.js';\nvoid cfgVersion;\n",
+        'packages/serve/src/runtime-config-reader.test.ts': [
+          "import { readFileSync } from 'node:fs';",
+          "import { join } from 'node:path';",
+          "void readFileSync(join(__dirname, 'data/config.json'), 'utf8');",
+          '',
+        ].join('\n'),
         'packages/managed-agent-server/contracts/openapi/events.json':
           '{"v":1}\n',
         'packages/serve/src/contracts-loader.test.ts': [
@@ -612,6 +623,21 @@ describe('selectAffectedTests', () => {
         assert.equal(
           customNote.workspaces['packages/cli'].mode,
           'full-workspace',
+        );
+
+        // A generic basename is never literal-matched, so a static importer
+        // cannot prove the independent runtime reader above is covered.
+        const genericImported = selectAffectedTests(
+          ['packages/serve/src/data/config.json'],
+          root,
+        );
+        assert.equal(
+          genericImported.workspaces['packages/serve'].mode,
+          'full-workspace',
+        );
+        assert.match(
+          genericImported.workspaces['packages/serve'].reason,
+          /generic-basename runtime asset/i,
         );
 
         // Directory-enumerated managed-agent-server contract must fail closed globally
