@@ -131,7 +131,9 @@ function startsRegexAfterToken(token: string): boolean {
     );
   }
   if (token === '++' || token === '--') return false;
-  return /^(?:=>|[([{:;,=!&|?+\-*%~^<>])$/.test(token);
+  // A `/` right before the opener means division by a regex literal; `//`
+  // comments are dispatched before this check.
+  return /^(?:=>|[([{:;,=!&|?+\-*%~^<>/])$/.test(token);
 }
 
 function hasRegexCloseOnLine(source: string, start: number): boolean {
@@ -319,7 +321,7 @@ function frameKindBeforeBrace(
   if (/\bclass\b[^{};]*$/.test(flat)) return 'class';
   // Unquoted case/default labels open bare blocks, not object literals.
   // `default:` is only a label outside an object body, where it is a property.
-  if (/\bcase\b[^{};]*:\s*$/.test(before)) return 'other';
+  if (/(?:^|[;{}\n])\s*case\b[^{};]*:\s*$/.test(before)) return 'other';
   if (
     parentKind !== 'object' &&
     /(?:^|[;{}\n])\s*default\s*:\s*$/.test(before)

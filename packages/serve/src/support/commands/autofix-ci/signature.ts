@@ -1173,7 +1173,7 @@ const isJsTsTestFile = (file: string): boolean =>
 
 const BRACKET_SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf']);
 const REGEX_START_PREV_RE =
-  /(?:[=([{,;:!?&|~+\-*^%>]|\b(?:return|case|throw|in|of|else)|\b(?:if|while|for)\s*\([^()\n]*\))$/;
+  /(?:[=([{,;:!?&|~+\-*^%>/]|\b(?:return|case|throw|in|of|else)|\b(?:if|while|for)\s*\([^()\n]*\))$/;
 
 interface LineSanitizeOptions {
   isPython: boolean;
@@ -1351,6 +1351,7 @@ function stripCommentsAndMaskStrings(
         trimmedPrev.length > 0 &&
         !trimmedPrev.endsWith('<') &&
         !/(?:\+\+|--)$/.test(trimmedPrev) &&
+        !/(?:\.|\?\.)\s*(?:return|case|throw|in|of|else)$/.test(trimmedPrev) &&
         REGEX_START_PREV_RE.test(trimmedPrev)
       ) {
         const endIdx = findRegexLiteralEnd(src, i);
