@@ -22,6 +22,7 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   CHILD_NOTIFICATIONS,
+  MID_TURN_SEND_NOW_METHOD,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
@@ -120,6 +121,7 @@ export class QwenAcpServer extends AcpServer {
               ),
           }),
       ],
+      [MID_TURN_SEND_NOW_METHOD, (request) => this.sendMidTurnNow(request)],
     ]);
   }
 
@@ -177,6 +179,25 @@ export class QwenAcpServer extends AcpServer {
 
   protected override resolveNewSessionId(params: NewSessionRequest): string {
     return requestedSessionId(params) ?? super.resolveNewSessionId(params);
+  }
+
+  /**
+   * Ends the turn. The daemon asks for this only while it holds a message, and
+   * prompts with what it holds as soon as the turn is over.
+   */
+  private async sendMidTurnNow(
+    request: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { sessionId } = request;
+    if (typeof sessionId !== 'string' || sessionId.length === 0) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Invalid or missing sessionId',
+      );
+    }
+    // Not just an interrupt, which would show the aborted turn as an error.
+    if (this.manager.isLive(sessionId)) await this.cancel({ sessionId });
+    return {};
   }
 
   /** Puts the messages the last turn did not read ahead of the prompt. */

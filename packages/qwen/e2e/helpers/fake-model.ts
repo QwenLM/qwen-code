@@ -20,7 +20,9 @@ export type Step =
   // finish_reason `error_finish`, as DashScope-compatible gateways do.
   | { kind: 'stream-error'; message: string }
   | { kind: 'http-error'; status: number }
-  | { kind: 'disconnect' };
+  | { kind: 'disconnect' }
+  // Starts an answer and never ends it.
+  | { kind: 'hang'; text: string };
 
 export const reply = (text: string, promptTokens?: number): Step => ({
   kind: 'reply',
@@ -126,7 +128,7 @@ function respond(
         }
       : {
           role: 'assistant',
-          content: step.kind === 'reply' ? step.text : step.message,
+          content: step.kind === 'stream-error' ? step.message : step.text,
         };
   const finishReason =
     step.kind === 'tool'
@@ -163,6 +165,7 @@ function respond(
     `data: ${JSON.stringify({ ...base, object: 'chat.completion.chunk', ...payload })}\n\n`;
   res.writeHead(200, { 'content-type': 'text/event-stream' });
   res.write(chunk({ choices: [{ index: 0, delta, finish_reason: null }] }));
+  if (step.kind === 'hang') return;
   res.write(
     chunk({
       choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
