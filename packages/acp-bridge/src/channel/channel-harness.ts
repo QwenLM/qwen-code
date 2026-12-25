@@ -27,6 +27,7 @@ import {
 } from './channel-startup.js';
 import { BridgeTimeoutError, SERVE_CONTROL_EXT_METHODS } from '../status.js';
 import { terminateChannel } from './channel-transport.js';
+import { requestChild } from './request-child.js';
 import {
   AcpChildCapacityExceededError,
   WorkspaceDrainingError,
@@ -711,20 +712,24 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
       sessionId: string,
       req: ChangeSessionCwdRequest,
     ) {
-      return channel.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
-        sessionId,
-        path: req.path,
-        ...(req.allowedRoots ? { allowedRoots: req.allowedRoots } : {}),
-        ...(req.managedRelocation
-          ? { managedRelocation: req.managedRelocation }
-          : {}),
-        ...(req.conversationDirectoryExpectation
-          ? {
-              conversationDirectoryExpectation:
-                req.conversationDirectoryExpectation,
-            }
-          : {}),
-      });
+      return requestChild(
+        channel.connection,
+        SERVE_CONTROL_EXT_METHODS.sessionCd,
+        {
+          sessionId,
+          path: req.path,
+          ...(req.allowedRoots ? { allowedRoots: req.allowedRoots } : {}),
+          ...(req.managedRelocation
+            ? { managedRelocation: req.managedRelocation }
+            : {}),
+          ...(req.conversationDirectoryExpectation
+            ? {
+                conversationDirectoryExpectation:
+                  req.conversationDirectoryExpectation,
+              }
+            : {}),
+        },
+      );
     },
     executeShell(
       command: string,
