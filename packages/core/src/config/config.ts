@@ -81,6 +81,8 @@ import { MediaResourceRegistry } from '../services/media-memory/registry.js';
 import type { ArenaManager } from '../agents/arena/ArenaManager.js';
 import { ArenaAgentClient } from '../agents/arena/ArenaAgentClient.js';
 import type { TeamManager } from '../agents/team/TeamManager.js';
+import type { SwarmManager } from '../agents/swarm/swarm-manager.js';
+import { SwarmManagerHolder } from '../agents/swarm/swarm-holder.js';
 import type { TeamContext } from '../agents/team/types.js';
 
 // Core
@@ -1371,6 +1373,7 @@ export interface ConfigParameters {
    * sessions. Separate from `agentTeamEnabled`: neither implies the other.
    */
   agentCollaborationEnabled?: boolean;
+  swarmEnabled?: boolean;
   workflowsEnabled?: boolean;
   workflowKeywordTriggerEnabled?: boolean;
   /** Enable the opt-in ACP/Web Shell Session Workflow gate. */
@@ -3085,6 +3088,7 @@ export class Config {
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
   private readonly agentCollaborationEnabled: boolean = false;
+  private readonly swarmEnabled: boolean = false;
   private readonly artifactEnabled: boolean = true;
   private readonly artifactRecordingSupported: boolean = true;
   private artifactSnapshotsEnabled = false;
@@ -3176,6 +3180,7 @@ export class Config {
   private teamManagerChangeCallbacks = new Set<
     (manager: TeamManager | null) => void
   >();
+  private readonly swarmHolder = new SwarmManagerHolder();
   private teamContext: TeamContext | null = null;
   private readonly agentsSettings: AgentsCollabSettings;
   private readonly worktreeSettings: WorktreeSettings;
@@ -3603,6 +3608,7 @@ export class Config {
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
+    this.swarmEnabled = params.swarmEnabled ?? false;
     this.artifactEnabled = params.artifactEnabled ?? true;
     this.artifactRecordingSupported = params.artifactRecordingSupported ?? true;
     this.artifactAutoOpen = params.artifactAutoOpen ?? true;
@@ -10238,6 +10244,19 @@ export class Config {
     this.teamContext = ctx;
   }
 
+  getSwarmManager(): SwarmManager | null {
+    return this.swarmHolder.get();
+  }
+  setSwarmManager(manager: SwarmManager | null): void {
+    this.swarmHolder.set(manager);
+  }
+  onSwarmManagerChange(
+    cb: ((manager: SwarmManager | null) => void) | null,
+    previous?: (manager: SwarmManager | null) => void,
+  ): void {
+    this.swarmHolder.onChange(cb, previous);
+  }
+
   /**
    * Clean up Team runtime — stops all teammates and clears state.
    */
@@ -11180,6 +11199,10 @@ export class Config {
       return true;
     }
     return this.agentCollaborationEnabled;
+  }
+
+  isSwarmEnabled(): boolean {
+    return process.env['QWEN_CODE_ENABLE_SWARM'] === '1' || this.swarmEnabled;
   }
 
   isArtifactEnabled(): boolean {
