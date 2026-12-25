@@ -38,38 +38,52 @@ function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
   return false;
 }
 
-function resolveRestartWorkspaceArgs(options: {
+interface RestartWorkspaceCandidate {
+  raw: string;
+  canonical: string;
+}
+
+interface RestartWorkspacePreflight {
+  validated?: RestartWorkspaceCandidate[];
+  legacyWorkspaces: string[];
+  hasWorkspaceFlag: boolean;
+  usedLiveList: boolean;
+}
+
+function preflightRestartWorkspaces(options: {
   argvWorkspaces: readonly string[];
   hasWorkspaceFlag: boolean;
   getStartupWorkspaces?: () => readonly string[] | undefined;
   validateWorkspace?: (rawWorkspace: string) => string;
   logWarning: (message: string) => void;
-}): RestartWorkspaceResolution {
+}): RestartWorkspacePreflight {
   const liveStartupWorkspaces = options.getStartupWorkspaces?.();
-  const candidates =
-    liveStartupWorkspaces !== undefined && liveStartupWorkspaces.length > 0
-      ? [...liveStartupWorkspaces]
-      : [...options.argvWorkspaces];
-  if (candidates.length === 0) {
-    return { workspaces: [], emitWorkspaces: false };
-  }
-
-  if (!options.validateWorkspace) {
+  const usedLiveList =
+    liveStartupWorkspaces !== undefined && liveStartupWorkspaces.length > 0;
+  const candidates = usedLiveList
+    ? [...liveStartupWorkspaces]
+    : [...options.argvWorkspaces];
+  if (candidates.length === 0 || !options.validateWorkspace) {
     return {
-      workspaces: candidates,
-      emitWorkspaces: options.hasWorkspaceFlag,
+      legacyWorkspaces: candidates,
+      hasWorkspaceFlag: options.hasWorkspaceFlag,
+      usedLiveList,
     };
   }
 
   // Primary workspace failure must abort before `close()` so the live daemon
   // stays up and surfaces the error instead of execve-ing into an immediate crash.
   const canonicalPrimary = options.validateWorkspace(candidates[0]!);
-  const surviving = [canonicalPrimary];
+  const validated: RestartWorkspaceCandidate[] = [
+    { raw: candidates[0]!, canonical: canonicalPrimary },
+  ];
 
   for (const candidate of candidates.slice(1)) {
-    let canonical: string;
     try {
-      canonical = options.validateWorkspace(candidate);
+      validated.push({
+        raw: candidate,
+        canonical: options.validateWorkspace(candidate),
+      });
     } catch (error) {
       if (isMissingOrNotDirectoryWorkspaceError(error)) {
         options.logWarning(
@@ -81,23 +95,13 @@ function resolveRestartWorkspaceArgs(options: {
       }
       throw error;
     }
-    const conflict = findWorkspaceConflictWithExisting(surviving, canonical);
-    if (conflict) {
-      const detail =
-        conflict.kind === 'duplicate'
-          ? `resolves to the same directory as ${JSON.stringify(conflict.workspace)}`
-          : `${JSON.stringify(conflict.child)} is nested inside ${JSON.stringify(conflict.parent)}`;
-      options.logWarning(
-        `qwen serve: dropping conflicting secondary --workspace ${JSON.stringify(candidate)} on update restart: ${detail}`,
-      );
-      continue;
-    }
-    surviving.push(canonical);
   }
 
   return {
-    workspaces: surviving,
-    emitWorkspaces: options.hasWorkspaceFlag || surviving.length > 1,
+    validated,
+    legacyWorkspaces: [],
+    hasWorkspaceFlag: options.hasWorkspaceFlag,
+    usedLiveList,
   };
 }
 
@@ -112,56 +116,65 @@ function findWorkspaceConflictWithExisting(
   return undefined;
 }
 
-function formatWorkspaceArgs(resolution: RestartWorkspaceResolution): string[] {
-  return resolution.emitWorkspaces
-    ? resolution.workspaces.flatMap((workspace) => ['--workspace', workspace])
-    : [];
-}
-
-function reconcileRestartWorkspacesAfterClose(
-  resolution: RestartWorkspaceResolution,
+function resolveFinalRestartWorkspaceArgs(
+  preflight: RestartWorkspacePreflight,
   options: {
     getStartupWorkspaces?: () => readonly string[] | undefined;
-    validateWorkspace?: (rawWorkspace: string) => string;
+    logWarning: (message: string) => void;
   },
-): RestartWorkspaceResolution {
-  if (
-    resolution.workspaces.length <= 1 ||
-    !options.getStartupWorkspaces ||
-    !options.validateWorkspace
-  ) {
-    return resolution;
+): string[] {
+  if (!preflight.validated) {
+    if (!preflight.hasWorkspaceFlag) return [];
+    return preflight.legacyWorkspaces.flatMap((workspace) => [
+      '--workspace',
+      workspace,
+    ]);
   }
-  let liveAfterClose: readonly string[] | undefined;
-  try {
-    liveAfterClose = options.getStartupWorkspaces();
-  } catch {
-    return resolution;
-  }
-  if (!liveAfterClose || liveAfterClose.length === 0) return resolution;
-  const liveWorkspaces = new Set<string>();
-  for (const workspace of liveAfterClose) {
+
+  let remaining = preflight.validated;
+  if (preflight.usedLiveList && options.getStartupWorkspaces) {
     try {
-      liveWorkspaces.add(options.validateWorkspace(workspace));
+      const liveAfterClose = options.getStartupWorkspaces();
+      if (liveAfterClose && liveAfterClose.length > 0) {
+        const liveRaw = new Set(liveAfterClose);
+        const [primaryEntry, ...secondaryEntries] = remaining;
+        remaining = [
+          ...(primaryEntry ? [primaryEntry] : []),
+          ...secondaryEntries.filter((entry) => liveRaw.has(entry.raw)),
+        ];
+      }
     } catch {
-      // The workspace disappeared while the daemon was closing.
+      // Keep pre-close validated candidates if the live registry is unavailable.
     }
   }
-  if (liveWorkspaces.size === 0) return resolution;
-  const [primary, ...secondaries] = resolution.workspaces;
-  const retained = secondaries.filter((workspace) =>
-    liveWorkspaces.has(workspace),
-  );
-  if (retained.length === secondaries.length) return resolution;
-  return {
-    workspaces: [primary!, ...retained],
-    emitWorkspaces: resolution.emitWorkspaces,
-  };
-}
 
-interface RestartWorkspaceResolution {
-  workspaces: string[];
-  emitWorkspaces: boolean;
+  // Conflict filtering runs after registry deletions have settled so a
+  // removed workspace's temporary symlink target cannot evict a live peer.
+  const survivingCanonical: string[] = [];
+  const surviving: string[] = [];
+  for (const entry of remaining) {
+    if (survivingCanonical.length > 0) {
+      const conflict = findWorkspaceConflictWithExisting(
+        survivingCanonical,
+        entry.canonical,
+      );
+      if (conflict) {
+        const detail =
+          conflict.kind === 'duplicate'
+            ? `resolves to the same directory as ${JSON.stringify(conflict.workspace)}`
+            : `${JSON.stringify(conflict.child)} is nested inside ${JSON.stringify(conflict.parent)}`;
+        options.logWarning(
+          `qwen serve: dropping conflicting secondary --workspace ${JSON.stringify(entry.raw)} on update restart: ${detail}`,
+        );
+        continue;
+      }
+    }
+    survivingCanonical.push(entry.canonical);
+    surviving.push(entry.canonical);
+  }
+
+  if (!preflight.hasWorkspaceFlag && surviving.length <= 1) return [];
+  return surviving.flatMap((workspace) => ['--workspace', workspace]);
 }
 
 function formatCloseError(error: unknown): string {
@@ -297,8 +310,9 @@ export function createDaemonUpdateRestarter(options: {
   getStartupWorkspaces?: () => readonly string[] | undefined;
   /**
    * Validates and canonicalizes each candidate `--workspace` before `close()`.
-   * An invalid primary aborts before closing; missing/non-directory or
-   * conflicting secondaries are dropped with a warning.
+   * An invalid primary aborts before closing and missing/non-directory
+   * secondaries are dropped with a warning; conflicts are resolved among the
+   * workspaces still registered after `close()` settles in-flight removals.
    */
   validateWorkspace?: (rawWorkspace: string) => string;
   logWarning?: (message: string) => void;
@@ -425,21 +439,26 @@ export function createDaemonUpdateRestarter(options: {
         throw new Error('Updated launcher did not report a valid version');
       }
     }
-    const resolvedWorkspaces: RestartWorkspaceResolution = manageWorkspaces
-      ? resolveRestartWorkspaceArgs({
+    const preflightWorkspaces: RestartWorkspacePreflight = manageWorkspaces
+      ? preflightRestartWorkspaces({
           argvWorkspaces,
           hasWorkspaceFlag,
           getStartupWorkspaces: options.getStartupWorkspaces,
           validateWorkspace: options.validateWorkspace,
           logWarning,
         })
-      : { workspaces: [], emitWorkspaces: false };
+      : {
+          legacyWorkspaces: [],
+          hasWorkspaceFlag: false,
+          usedLiveList: false,
+        };
     await options.close();
-    const workspaceArgs = formatWorkspaceArgs(
-      reconcileRestartWorkspacesAfterClose(resolvedWorkspaces, {
+    const workspaceArgs = resolveFinalRestartWorkspaceArgs(
+      preflightWorkspaces,
+      {
         getStartupWorkspaces: options.getStartupWorkspaces,
-        validateWorkspace: options.validateWorkspace,
-      }),
+        logWarning,
+      },
     );
     const cliArgs = [
       ...args,

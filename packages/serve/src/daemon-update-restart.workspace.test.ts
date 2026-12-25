@@ -9,6 +9,7 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -675,6 +676,36 @@ describe.skipIf(process.platform === 'win32')(
       await rm(tmpDir, { recursive: true, force: true });
     });
 
+    async function startDaemon(
+      workspaces: string[],
+      extraOptions: { conversationsDir?: string } = {},
+      extraDeps: NonNullable<Parameters<typeof runQwenServe>[1]> = {},
+    ): Promise<RunHandle> {
+      handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: workspaces,
+          conversationsDir: extraOptions.conversationsDir,
+          serveWebShell: false,
+        },
+        {
+          preheatBridge: false,
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+          updateRestartArgv: [
+            'serve',
+            ...workspaces.flatMap((w) => ['--workspace', w]),
+            '--port',
+            '0',
+          ],
+          ...extraDeps,
+        },
+      );
+      await handle.runtimeReady;
+      return handle;
+    }
+
     it('excludes runtime-removed and disk-deleted secondary workspaces from execve argv during update restart', async () => {
       const primary = path.join(tmpDir, 'primary');
       const removedSec = path.join(tmpDir, 'removed-sec');
@@ -687,31 +718,8 @@ describe.skipIf(process.platform === 'win32')(
 
       const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
 
-      handle = await runQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: [primary, removedSec, deletedSec],
-          serveWebShell: false,
-        },
-        {
-          preheatBridge: false,
-          daemonLogBaseDir: path.join(tmpDir, 'debug'),
-          updateRestartArgv: [
-            'serve',
-            '--workspace',
-            primary,
-            '--workspace',
-            removedSec,
-            '--workspace',
-            deletedSec,
-            '--port',
-            '0',
-          ],
-        },
-      );
-      await handle.runtimeReady;
+      const daemon = await startDaemon([primary, removedSec, deletedSec]);
+      handle = daemon;
 
       const canonicalPrimary = fs.realpathSync.native(primary);
       const canonicalRemoved = fs.realpathSync.native(removedSec);
@@ -786,29 +794,7 @@ describe.skipIf(process.platform === 'win32')(
       await mkdir(primary);
       await mkdir(secondary);
 
-      handle = await runQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: [primary, secondary],
-          serveWebShell: false,
-        },
-        {
-          preheatBridge: false,
-          daemonLogBaseDir: path.join(tmpDir, 'debug'),
-          updateRestartArgv: [
-            'serve',
-            '--workspace',
-            primary,
-            '--workspace',
-            secondary,
-            '--port',
-            '0',
-          ],
-        },
-      );
-      await handle.runtimeReady;
+      const handleRef = await startDaemon([primary, secondary]);
 
       await rm(primary, { recursive: true, force: true });
       expect(fs.existsSync(primary)).toBe(false);
@@ -818,8 +804,8 @@ describe.skipIf(process.platform === 'win32')(
         'directory does not exist',
       );
       expect(execve).not.toHaveBeenCalled();
-      expect(handle.server.listening).toBe(true);
-      expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+      expect(handleRef.server.listening).toBe(true);
+      expect((await fetch(`${handleRef.url}/health`)).status).toBe(200);
     });
 
     it('keeps the live daemon listening if a secondary workspace resolves to the reserved Conversations root before update restart', async () => {
@@ -831,30 +817,9 @@ describe.skipIf(process.platform === 'win32')(
       await mkdir(conversations);
       await chmod(conversations, 0o700);
 
-      handle = await runQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: [primary, secondary],
-          conversationsDir: conversations,
-          serveWebShell: false,
-        },
-        {
-          preheatBridge: false,
-          daemonLogBaseDir: path.join(tmpDir, 'debug'),
-          updateRestartArgv: [
-            'serve',
-            '--workspace',
-            primary,
-            '--workspace',
-            secondary,
-            '--port',
-            '0',
-          ],
-        },
-      );
-      await handle.runtimeReady;
+      const handleRef = await startDaemon([primary, secondary], {
+        conversationsDir: conversations,
+      });
 
       await rm(secondary, { recursive: true, force: true });
       await symlink(conversations, secondary);
@@ -864,8 +829,8 @@ describe.skipIf(process.platform === 'win32')(
         'is reserved for Conversations',
       );
       expect(execve).not.toHaveBeenCalled();
-      expect(handle.server.listening).toBe(true);
-      expect((await fetch(`${handle.url}/health`)).status).toBe(200);
+      expect(handleRef.server.listening).toBe(true);
+      expect((await fetch(`${handleRef.url}/health`)).status).toBe(200);
     });
 
     it('excludes a secondary workspace whose DELETE completes while restart close() is draining', async () => {
@@ -893,30 +858,11 @@ describe.skipIf(process.platform === 'win32')(
         return originalRemoveByIds(ids);
       });
 
-      handle = await runQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: [primary, secondary],
-          serveWebShell: false,
-        },
-        {
-          preheatBridge: false,
-          daemonLogBaseDir: path.join(tmpDir, 'debug'),
-          workspaceRegistrationStore: store,
-          updateRestartArgv: [
-            'serve',
-            '--workspace',
-            primary,
-            '--workspace',
-            secondary,
-            '--port',
-            '0',
-          ],
-        },
+      handle = await startDaemon(
+        [primary, secondary],
+        {},
+        { workspaceRegistrationStore: store },
       );
-      await handle.runtimeReady;
 
       const deletePromise = fetch(
         `${handle.url}/workspaces/${encodeURIComponent(canonicalSecondary)}`,
@@ -948,6 +894,94 @@ describe.skipIf(process.platform === 'win32')(
       expect(execve).toHaveBeenCalledTimes(1);
       const [, execArgs] = execve.mock.calls[0] as [string, string[]];
       expect(extractWorkspaceArgs(execArgs)).toEqual([canonicalPrimary]);
+    });
+
+    it('keeps peer B when conflicting secondary A is deleted before preflight or during close()', async () => {
+      for (const deleteBeforePreflight of [true, false]) {
+        execve.mockClear();
+        const runDir = path.join(
+          tmpDir,
+          deleteBeforePreflight ? 'early' : 'in-close',
+        );
+        const primary = path.join(runDir, 'P');
+        const conflictA = path.join(runDir, 'A');
+        const peerB = path.join(runDir, 'B');
+        const qwenHome = path.join(runDir, 'qwen-home');
+        await mkdir(path.join(peerB, 'child'), { recursive: true });
+        await mkdir(primary);
+        await mkdir(conflictA);
+        await mkdir(qwenHome);
+
+        const canonicalPrimary = fs.realpathSync.native(primary);
+        const canonicalPeerB = fs.realpathSync.native(peerB);
+        const canonicalConflictA = fs.realpathSync.native(conflictA);
+        const store = new WorkspaceRegistrationStore(
+          canonicalPrimary,
+          qwenHome,
+        );
+        await store.add(canonicalConflictA);
+
+        const daemon = await startDaemon(
+          [primary, conflictA, peerB],
+          {},
+          {
+            workspaceRegistrationStore: store,
+            daemonLogBaseDir: path.join(runDir, 'debug'),
+          },
+        );
+
+        await rename(conflictA, `${conflictA}-moved`);
+        await symlink(path.join(peerB, 'child'), conflictA);
+
+        let releaseRemove: (() => void) | undefined;
+        let markRemoveEntered!: () => void;
+        const removeEntered = new Promise<void>((resolve) => {
+          markRemoveEntered = resolve;
+        });
+        const originalRemoveByIds = store.removeByIds.bind(store);
+        vi.spyOn(store, 'removeByIds').mockImplementation(async (ids) => {
+          markRemoveEntered();
+          await new Promise<void>((resolve) => {
+            releaseRemove = resolve;
+          });
+          return originalRemoveByIds(ids);
+        });
+
+        const deletePromise = fetch(
+          `${daemon.url}/workspaces/${encodeURIComponent(canonicalConflictA)}`,
+          {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+          },
+        );
+        await removeEntered;
+
+        expect(capturedRestarter.fn).toBeTypeOf('function');
+        if (deleteBeforePreflight) {
+          releaseRemove?.();
+          expect((await deletePromise).status).toBe(200);
+          await capturedRestarter.fn!(launcher);
+        } else {
+          const restartPromise = capturedRestarter.fn!(launcher);
+          const deadline = Date.now() + 10_000;
+          while (daemon.server.listening && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          expect(daemon.server.listening).toBe(false);
+          releaseRemove?.();
+          expect((await deletePromise).status).toBe(200);
+          await restartPromise;
+        }
+        handle = undefined;
+
+        expect(execve).toHaveBeenCalledTimes(1);
+        const [, execArgs] = execve.mock.calls[0] as [string, string[]];
+        expect(extractWorkspaceArgs(execArgs)).toEqual([
+          canonicalPrimary,
+          canonicalPeerB,
+        ]);
+      }
     });
   },
 );
