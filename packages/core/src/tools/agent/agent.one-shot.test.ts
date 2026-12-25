@@ -35,12 +35,14 @@ async function setup(overrides: Partial<Config> = {}) {
     .fn<SubagentManager['loadSubagent']>()
     .mockResolvedValue(definition);
   const createAgentHeadless = vi.fn<SubagentManager['createAgentHeadless']>();
+  const resolveModelGrade = vi.fn<SubagentManager['resolveModelGrade']>();
   const subagentManager = {
     loadSubagent,
     createAgentHeadless,
     addChangeListener: () => () => {},
     getAvailableModelGrades: () => new Map(),
     listSubagents: async () => [definition],
+    resolveModelGrade,
   };
   const getTeamManager = vi
     .fn<Config['getTeamManager']>()
@@ -66,18 +68,23 @@ async function setup(overrides: Partial<Config> = {}) {
       subagent_type: definition.name,
       ...overrides,
     });
-  return { build, createAgentHeadless, getTeamManager, loadSubagent, tool };
+  return {
+    build,
+    createAgentHeadless,
+    getTeamManager,
+    loadSubagent,
+    resolveModelGrade,
+    tool,
+  };
 }
 
 describe('AgentTool launch approvals with somebody to answer', () => {
   const confirm = async (
-    extra: Partial<SubagentConfig> | null,
+    extra: Partial<SubagentConfig>,
     params: Partial<AgentParams> = {},
   ) => {
     const context = await setup({ isInteractive: () => true });
-    context.loadSubagent.mockResolvedValue(
-      extra && { ...definition, ...extra },
-    );
+    context.loadSubagent.mockResolvedValue({ ...definition, ...extra });
     const invocation = context.build(params);
     expect(await invocation.getDefaultPermission()).toBe('ask');
     const details = await invocation.getConfirmationDetails(
@@ -95,12 +102,13 @@ describe('AgentTool launch approvals with somebody to answer', () => {
       { executor, hooks: { Stop: [] } },
       { isolation: 'worktree' },
     ],
-    ['It works in the Git worktree `review`.', {}, { working_dir: 'review' }],
+    ['It works in the Git worktree review.', {}, { working_dir: 'review' }],
   ])('tells the user: %s', async (text, extra, params) => {
     expect((await confirm(extra, params)).details).toMatchObject({
       type: 'info',
       prompt: `Search files\n\n${text}`,
       autoEditAsks: true,
+      renderPromptAsPlainText: true,
     });
   });
 
@@ -114,13 +122,15 @@ describe('AgentTool launch approvals with somebody to answer', () => {
   });
 
   it('runs the definition it confirmed, not a later one', async () => {
-    const { createAgentHeadless, details, invocation, loadSubagent } =
-      await confirm(null, { run_in_background: false });
+    const { details, invocation, loadSubagent, resolveModelGrade } =
+      await confirm({}, { run_in_background: false });
     expect(details).not.toHaveProperty('autoEditAsks');
     loadSubagent.mockResolvedValue({ ...definition, executor });
-    const result = await invocation.execute(new AbortController().signal);
-    expect(partToString(result.llmContent)).toContain('not found');
-    expect(createAgentHeadless).not.toHaveBeenCalled();
+    await invocation.execute(new AbortController().signal);
+    expect(resolveModelGrade).toHaveBeenCalledExactlyOnceWith(
+      undefined,
+      definition,
+    );
   });
 });
 

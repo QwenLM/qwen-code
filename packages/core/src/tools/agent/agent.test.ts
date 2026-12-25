@@ -22,7 +22,6 @@ import type { Content, Part, PartListUnion } from '@google/genai';
 import type { ToolResultDisplay, AgentResultDisplay } from '../tools.js';
 import { ToolConfirmationOutcome } from '../tools.js';
 import type {
-  AgentTask,
   AgentTaskRegistration,
   ResidentBackgroundAgent,
 } from '../../agents/background-tasks.js';
@@ -358,7 +357,6 @@ describe('AgentTool', () => {
       queueMessage: vi.fn(),
       // agent.ts later calls the returned unsubscribe; vi.fn() would throw.
       bridgeApprovalEvents: vi.fn().mockReturnValue(vi.fn()),
-      hasInlineApprovalCallback: vi.fn().mockReturnValue(false),
     };
     const stubMonitorRegistry = {
       setAgentNotificationCallback: vi.fn(),
@@ -2534,17 +2532,6 @@ describe('AgentTool', () => {
       expect(registry.trackInlineApprovals).not.toHaveBeenCalled();
     });
 
-    it('disables prompts for nested Ink agents without a responder', async () => {
-      vi.mocked(config.isInteractive).mockReturnValue(true);
-      vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
-      const parent = { isBackgrounded: false } as AgentTask;
-      vi.mocked(config.getBackgroundTaskRegistry().get).mockImplementation(
-        (id) => (id === 'parent' ? parent : undefined),
-      );
-      await runWithAgentContext('parent', () => buildAndRun(fg()));
-      expect(childConfig().canPromptForSubagentApproval()).toBe(false);
-    });
-
     it.each(['success', 'throw', 'cancel', 'no-goal', 'nested'])(
       'meters direct foreground Goal work on %s',
       async (mode) => {
@@ -4295,7 +4282,6 @@ describe('AgentTool', () => {
       const [name, forkConfig, promptConfig] = createArgs();
       expect(name).toBe('fork');
       expect(forkConfig.getApprovalMode()).toBe(ApprovalMode.DEFAULT);
-      expect(forkConfig.canPromptForSubagentApproval()).toBe(false);
       // First-turn fork (no cache params): the systemPrompt path.
       expect(promptConfig.renderedSystemPrompt).toBeUndefined();
       expect(promptConfig.systemPrompt).toBeDefined();
@@ -4827,13 +4813,11 @@ describe('AgentTool', () => {
       description: string,
       title: string,
       originalContent: string,
-      callId = 'call-edit-1',
-      respond: AgentApprovalRequestEvent['respond'] = vi.fn(),
     ) =>
       emitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
         subagentId: 'sub-1',
         round: 1,
-        callId,
+        callId: 'call-edit-1',
         name: 'edit_file',
         description,
         timestamp: Date.now(),
@@ -4846,7 +4830,7 @@ describe('AgentTool', () => {
           originalContent,
           newContent: 'new',
         },
-        respond,
+        respond: vi.fn(),
       } as unknown as AgentApprovalRequestEvent);
     const collectDisplays = async (invocation: AgentToolInvocation) => {
       const snapshots: AgentResultDisplay[] = [];
@@ -5009,46 +4993,33 @@ describe('AgentTool', () => {
       expect(readResultSnapshot!.hasPendingConfirmation).toBe(true);
     });
 
-    it('answers inline approvals in order and clears the prompt after the last one', async () => {
-      const respond = vi.fn();
+    it('should clear pendingConfirmation via onConfirm callback (terminal UI path)', async () => {
+      let capturedOnConfirm:
+        | ((outcome: ToolConfirmationOutcome) => Promise<void>)
+        | undefined;
+      const snapshots: Array<{ hasPendingConfirmation: boolean }> = [];
+
       const invocation = createInvocationWithEventDrivenAgent((emitter) => {
-        for (const callId of ['first', 'second']) {
-          const answer = async (outcome: ToolConfirmationOutcome) => {
-            respond(callId, outcome);
-          };
-          emitEditApproval(emitter, callId, 'Edit', '', callId, answer);
+        emitCall(emitter, 'call-edit-1', 'edit_file', {}, 'Editing');
+        emitEditApproval(emitter, 'Editing', 'Edit', '');
+      });
+
+      await invocation.execute(undefined, (output) => {
+        const display = output as AgentResultDisplay;
+        snapshots.push({
+          hasPendingConfirmation: display.pendingConfirmation !== undefined,
+        });
+        if (display.pendingConfirmation?.onConfirm) {
+          capturedOnConfirm = display.pendingConfirmation.onConfirm;
         }
       });
-      const displays = await collectDisplays(invocation);
-      expect(displays.at(-1)?.pendingConfirmationCallId).toBe('first');
-      await displays
-        .at(-1)
-        ?.pendingConfirmation?.onConfirm(ToolConfirmationOutcome.ProceedOnce);
-      expect(displays.at(-1)?.pendingConfirmationCallId).toBe('second');
-      await displays
-        .at(-1)
-        ?.pendingConfirmation?.onConfirm(ToolConfirmationOutcome.Cancel);
-      expect(respond.mock.calls).toEqual([
-        ['first', ToolConfirmationOutcome.ProceedOnce],
-        ['second', ToolConfirmationOutcome.Cancel],
-      ]);
-      expect(displays.at(-1)?.pendingConfirmation).toBeUndefined();
-    });
 
-    it('advances when the displayed approval is resolved outside Ink', async () => {
-      const displays = await collectDisplays(
-        createInvocationWithEventDrivenAgent((emitter) => {
-          emitEditApproval(emitter, 'First edit', 'First', '', 'first');
-          emitEditApproval(emitter, 'Second edit', 'Second', '', 'second');
-          emitter.emit(AgentEventType.TOOL_APPROVAL_RESOLVED, {
-            subagentId: 'sub-1',
-            round: 1,
-            callId: 'first',
-            timestamp: Date.now(),
-          });
-        }),
-      );
-      expect(displays.at(-1)?.pendingConfirmationCallId).toBe('second');
+      expect(capturedOnConfirm).toBeDefined();
+
+      // "Accept" in the terminal UI clears pendingConfirmation.
+      snapshots.length = 0;
+      await capturedOnConfirm!(ToolConfirmationOutcome.ProceedOnce);
+      expect(snapshots.some((s) => !s.hasPendingConfirmation)).toBe(true);
     });
   });
 

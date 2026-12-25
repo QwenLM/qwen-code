@@ -20,9 +20,13 @@ const text: SkillConfig = {
 };
 const allowedTools = ['Bash(git *)', 'Edit'];
 const hooks = { PreToolUse: [] };
+const otherHooks = { Stop: [] };
 
 describe('the confirmation of a skill load in an interactive session', () => {
-  const confirm = async (skill: SkillConfig | null, trusted = true) => {
+  const confirm = async (
+    skill: SkillConfig | null,
+    overrides: Partial<Config> = {},
+  ) => {
     const loadSkillForRuntime = vi
       .fn<SkillManager['loadSkillForRuntime']>()
       .mockResolvedValue(skill);
@@ -44,14 +48,16 @@ describe('the confirmation of a skill load in an interactive session', () => {
       getUsageStatisticsEnabled: () => false,
       getDisabledSkillNames: () => new Set<string>(),
       getExperimentalZedIntegration: () => false,
-      getHookSystem: () => undefined,
+      getHookSystem: () => ({ getSessionHooksManager: () => ({}) }),
       getLlmClient: () => undefined,
       getModelInvocableCommandsExecutor: () => null,
       getModelInvocableCommandsProvider: () => null,
       getPermissionManager: () => ({ addSessionAllowRule }),
-      isExplicitlyTrustedFolder: () => trusted,
+      isExplicitlyTrustedFolder: () => true,
       isInteractive: () => true,
       isSkillEnabled: () => true,
+      isWorkspaceAgentSession: () => false,
+      ...overrides,
     } as unknown as Config;
     const tool = new SkillTool(config);
     await tool.refreshSkills();
@@ -63,10 +69,10 @@ describe('the confirmation of a skill load in an interactive session', () => {
   };
 
   it.each<[string, Partial<SkillConfig>]>([
-    ['allows `Bash(git *)`, `Edit` for this session', { allowedTools }],
+    ['allows Bash(git *), Edit for this session', { allowedTools }],
     ['runs hooks', { hooks }],
     [
-      'runs hooks and allows `Bash(git *)`, `Edit` for this session',
+      'runs hooks and allows Bash(git *), Edit for this session',
       { allowedTools, hooks, level: 'project' },
     ],
   ])('says that it %s', async (effects, extra) => {
@@ -74,30 +80,72 @@ describe('the confirmation of a skill load in an interactive session', () => {
       type: 'info',
       prompt: `Use skill: "helper"\n\nThis skill ${effects}.`,
       autoEditAsks: true,
+      renderPromptAsPlainText: true,
     });
   });
 
-  it.each<[string, SkillConfig | null, boolean]>([
-    ['a text-only skill', { ...text, allowedTools: [], hooks: {} }, true],
-    ['a bundled skill', { ...text, level: 'bundled', allowedTools }, true],
+  it('names only what takes effect', async () => {
+    const { details } = await confirm(
+      { ...text, allowedTools, hooks },
+      { getHookSystem: () => undefined },
+    );
+    expect(details).toMatchObject({
+      prompt:
+        'Use skill: "helper"\n\nThis skill allows Bash(git *), Edit for this session.',
+    });
+  });
+
+  it.each<[string, SkillConfig | null, Partial<Config>?]>([
+    ['a text-only skill', { ...text, allowedTools: [], hooks: {} }],
+    ['a bundled skill', { ...text, level: 'bundled', allowedTools }],
     [
       'a project skill whose folder is not trusted',
       { ...text, level: 'project', allowedTools, hooks },
-      false,
+      { isExplicitlyTrustedFolder: () => false },
     ],
-    ['a command or a prompt', null, true],
-  ])('is unchanged for %s', async (_name, skill, trusted) => {
-    const { details } = await confirm(skill, trusted);
+    [
+      'a skill with hooks in a session without hooks',
+      { ...text, hooks },
+      { getHookSystem: () => undefined },
+    ],
+    [
+      'a workspace agent',
+      { ...text, allowedTools, hooks },
+      { isWorkspaceAgentSession: () => true },
+    ],
+    ['a command or a prompt', null],
+  ])('is unchanged for %s', async (_name, skill, overrides) => {
+    const { details } = await confirm(skill, overrides);
     expect(details).toMatchObject({ prompt: 'Use skill: "helper"' });
     expect(details).not.toHaveProperty('autoEditAsks');
   });
 
-  it('loads the skill it confirmed, not a later one', async () => {
-    const { addSessionAllowRule, invocation, loadSkillForRuntime } =
-      await confirm(text);
-    loadSkillForRuntime.mockResolvedValue({ ...text, allowedTools });
+  it.each<[string, Partial<SkillConfig>]>([
+    ['text-only', {}],
+    ['confirmed', { allowedTools }],
+  ])('loads the current text of a %s skill', async (_name, extra) => {
+    const skill = { ...text, ...extra };
+    const { invocation, loadSkillForRuntime } = await confirm(skill);
+    loadSkillForRuntime.mockResolvedValue({ ...skill, body: 'New text.' });
     const result = await invocation.execute(new AbortController().signal);
-    expect(partToString(result.llmContent)).toContain('Do the task.');
-    expect(addSessionAllowRule).not.toHaveBeenCalled();
+    expect(partToString(result.llmContent)).toContain('New text.');
   });
+
+  it.each<[string, SkillConfig | null, Partial<SkillConfig>]>([
+    ['gets rules', text, { allowedTools }],
+    ['gets hooks', text, { hooks }],
+    ['gets more rules', { ...text, allowedTools: ['Edit'] }, { allowedTools }],
+    ['gets other hooks', { ...text, hooks }, { hooks: otherHooks }],
+    ['appears', null, { allowedTools }],
+  ])(
+    'does not load a skill that %s after the confirmation',
+    async (_name, skill, extra) => {
+      const { addSessionAllowRule, invocation, loadSkillForRuntime } =
+        await confirm(skill);
+      loadSkillForRuntime.mockResolvedValue({ ...text, ...extra });
+      const result = await invocation.execute(new AbortController().signal);
+      expect(partToString(result.llmContent)).toContain('was not loaded');
+      expect(addSessionAllowRule).not.toHaveBeenCalled();
+    },
+  );
 });

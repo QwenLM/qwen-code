@@ -29,7 +29,7 @@ function describeEffects(
     ...(programs.length ? [`This agent starts ${programs.join(', ')}.`] : []),
     ...(params.isolation === 'worktree' ? ['It creates a Git worktree.'] : []),
     ...(params.working_dir
-      ? [`It works in the Git worktree \`${params.working_dir}\`.`]
+      ? [`It works in the Git worktree ${params.working_dir}.`]
       : []),
   ];
 }

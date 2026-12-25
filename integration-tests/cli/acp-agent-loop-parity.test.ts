@@ -555,67 +555,6 @@ const allowOnce = () => ({
       ],
     });
 
-    it.each([1, 2])(
-      'settles a Skill approval at foreground subagent depth %i',
-      async (depth) => {
-        const result = await runRounds({
-          name: `foreground Skill approval at depth ${depth}`,
-          prompts: ['APPROVAL-ROOT'],
-          requests: depth === 1 ? 4 : 6,
-          rounds: 2,
-          permissionRequests: depth === 1 ? 1 : 0,
-          settings: { tools: { approvalMode: 'auto-edit' } },
-          prepare: (rig) => {
-            rig.mkdir('.qwen/skills/approval-fixture');
-            rig.createFile(
-              '.qwen/skills/approval-fixture/SKILL.md',
-              '---\nname: approval-fixture\ndescription: Checks approval\nallowedTools:\n  - Glob\n---\n\nApproval fixture body.\n',
-            );
-          },
-          reply: (messages) => {
-            const prompts = messages
-              .filter((message) => message['role'] === 'user')
-              .map((message) => JSON.stringify(message['content']))
-              .join(' ');
-            if (toolResults(messages) > 0) return { content: 'Done.' };
-            if (prompts.includes('APPROVAL-LEAF')) {
-              return {
-                toolCalls: [
-                  fakeToolCall('skill', { skill: 'approval-fixture' }, 'skill'),
-                ],
-              };
-            }
-            const prompt =
-              depth === 2 &&
-              prompts.includes('APPROVAL-ROOT') &&
-              !prompts.includes('APPROVAL-PARENT')
-                ? 'APPROVAL-PARENT'
-                : 'APPROVAL-LEAF';
-            return {
-              toolCalls: [
-                fakeToolCall(
-                  'agent',
-                  {
-                    description: 'Delegate a read-only approval check',
-                    prompt,
-                    subagent_type: 'general-purpose',
-                    run_in_background: false,
-                  },
-                  prompt,
-                ),
-              ],
-            };
-          },
-        });
-        expect(JSON.stringify(result.requests)).toContain(
-          depth === 1
-            ? 'Approval fixture body.'
-            : 'the client cannot answer approval requests from this subagent.',
-        );
-      },
-      120_000,
-    );
-
     const scenarios: Scenario[] = [
       {
         name: 'plain text',

@@ -93,12 +93,14 @@ describe('Auto-Edit with a host that answers approval requests', () => {
         '--openai-api-key',
         'fake-key',
       ],
-      { cwd: rig.testDir!, stdio: ['pipe', 'pipe', 'ignore'] },
+      { cwd: rig.testDir!, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     const send = (frame: unknown) =>
       child.stdin.write(`${JSON.stringify(frame)}\n`);
     const asked: string[] = [];
     let output = '';
+    let errors = '';
+    child.stderr.on('data', (data: Buffer) => (errors += data));
     child.stdout.on('data', (data: Buffer) => {
       output += data;
       const lines = output.split('\n');
@@ -129,7 +131,8 @@ describe('Auto-Edit with a host that answers approval requests', () => {
       message: { role: 'user', content: 'MAIN-TASK' },
       parent_tool_use_id: null,
     });
-    await new Promise((resolve) => child.on('close', resolve));
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    expect(code, errors).toBe(0);
     return asked;
   };
 
@@ -246,10 +249,11 @@ describe('Auto-Edit with a host that answers approval requests', () => {
         ],
       ],
     }));
-    expect({ asked, started: existsSync(file(MARKER)) }).toEqual({
-      asked: [],
-      started: false,
-    });
+    expect({
+      asked,
+      started: existsSync(file(MARKER)),
+      written: existsSync(file('.qwen', 'agents', 'helper.md')),
+    }).toEqual({ asked: [], started: false, written: true });
   });
 
   it('asks for none of a plain agent, a text-only skill, a web fetch and a file edit', async () => {

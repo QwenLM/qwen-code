@@ -324,13 +324,10 @@ import {
 } from './tool-span-helpers.js';
 import { acquireSleepInhibitor } from '../services/sleepInhibitor.js';
 import {
-  getCurrentAgentId,
   getRuntimeContentGenerator,
   runWithRuntimeContentGenerator,
   type RuntimeContentGeneratorView,
 } from '../agents/runtime/agent-context.js';
-import { getTeammateContext } from '../agents/team/identity.js';
-import { isInForkExecution } from '../tools/agent/fork-subagent.js';
 import {
   isImagePart,
   normalizeParts,
@@ -5157,28 +5154,13 @@ export class CoreToolScheduler {
               continue;
             }
 
-            // Hooks can approve before an unavailable client would decline.
-            const shouldAvoidPermissionPrompts =
-              this.config.getShouldAvoidPermissionPrompts?.();
-            const agentId = getCurrentAgentId();
-            const unanswerableAutoEditApproval =
-              !shouldAvoidPermissionPrompts &&
-              approvalMode === ApprovalMode.AUTO_EDIT &&
-              confirmationDetails.type === 'info' &&
-              confirmationDetails.autoEditAsks === true &&
-              agentId !== null &&
-              this.config.canPromptForSubagentApproval?.() === false &&
-              (isInForkExecution() ||
-                getTeammateContext()?.isTeamLead === false ||
-                this.config.getBackgroundTaskRegistry().get(agentId) !==
-                  undefined);
-            if (shouldAvoidPermissionPrompts || unanswerableAutoEditApproval) {
+            // Background agents can't show interactive prompts.
+            // Auto-deny after hooks have had a chance to decide.
+            if (this.config.getShouldAvoidPermissionPrompts?.()) {
               const errorMessage =
                 planShellDecision.classification === 'unknown'
                   ? planShellDecision.noApprovalMessage
-                  : unanswerableAutoEditApproval
-                    ? `Tool "${reqInfo.name}" was not run because the client cannot answer approval requests from this subagent.`
-                    : `Tool "${reqInfo.name}" requires permission, but background agents cannot prompt for confirmation. The tool call was denied.`;
+                  : `Tool "${reqInfo.name}" requires permission, but background agents cannot prompt for confirmation. The tool call was denied.`;
               if (planShellDecision.classification === 'unknown') {
                 rejectPlanShell(errorMessage);
                 continue;
@@ -5196,12 +5178,8 @@ export class CoreToolScheduler {
               setToolSpanApproval(toolSpan, 'denied', 'policy');
               setToolSpanFailure(
                 toolSpan,
-                unanswerableAutoEditApproval
-                  ? TOOL_FAILURE_KIND_PERMISSION_DENIED
-                  : TOOL_FAILURE_KIND_BACKGROUND_AGENT_DENIED,
-                unanswerableAutoEditApproval
-                  ? TOOL_SPAN_STATUS_PERMISSION_DENIED
-                  : TOOL_SPAN_STATUS_BACKGROUND_AGENT_DENIED,
+                TOOL_FAILURE_KIND_BACKGROUND_AGENT_DENIED,
+                TOOL_SPAN_STATUS_BACKGROUND_AGENT_DENIED,
               );
               this.finalizeToolSpan(reqInfo.callId);
               continue;

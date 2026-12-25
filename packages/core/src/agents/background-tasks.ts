@@ -2022,10 +2022,6 @@ export class BackgroundTaskRegistry {
     this.inlineApprovalCallback = cb;
   }
 
-  hasInlineApprovalCallback(): boolean {
-    return this.inlineApprovalCallback !== undefined;
-  }
-
   abortAll(options: BackgroundTaskCancelOptions = {}): void {
     const cancelOptions: BackgroundTaskCancelOptions = {
       persistedStatus: 'running',

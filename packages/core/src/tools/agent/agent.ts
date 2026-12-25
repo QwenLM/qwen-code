@@ -113,7 +113,6 @@ import type {
   AgentFinishEvent,
   AgentErrorEvent,
   AgentApprovalRequestEvent,
-  AgentApprovalResolvedEvent,
   AgentUsageEvent,
 } from '../../agents/runtime/agent-events.js';
 import {
@@ -1806,15 +1805,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     captureWorkflowDetails = false,
     eventEmitter = this.eventEmitter,
   ): void {
-    const pendingConfirmations = new Map<string, ToolCallConfirmationDetails>();
+    let pendingConfirmationCallId: string | undefined;
     const preserveProtocolPayloads = !this.config.isInteractive();
-    const activeConfirmation = () => {
-      const next = pendingConfirmations.entries().next().value;
-      return {
-        pendingConfirmationCallId: next?.[0],
-        pendingConfirmation: next?.[1],
-      };
-    };
 
     eventEmitter.on(AgentEventType.START, () => {
       this.updateDisplay({ status: 'running' }, updateOutput);
@@ -1874,26 +1866,27 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             : {}),
         };
 
-        pendingConfirmations.delete(event.callId);
+        // When a tool result arrives for the tool that had a pending
+        // confirmation, clear the stale prompt. This handles the case where
+        // the IDE diff-tab accept resolved the tool via CoreToolScheduler's
+        // IDE confirmation handler, which bypasses the UI's onConfirm wrapper.
+        const clearPending =
+          pendingConfirmationCallId === event.callId
+            ? { pendingConfirmation: undefined }
+            : {};
+        if (pendingConfirmationCallId === event.callId) {
+          pendingConfirmationCallId = undefined;
+        }
+
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            ...activeConfirmation(),
+            ...clearPending,
           },
           updateOutput,
         );
       }
     });
-
-    eventEmitter.on(
-      AgentEventType.TOOL_APPROVAL_RESOLVED,
-      (...args: unknown[]) => {
-        const event = args[0] as AgentApprovalResolvedEvent;
-        if (pendingConfirmations.delete(event.callId)) {
-          this.updateDisplay(activeConfirmation(), updateOutput);
-        }
-      },
-    );
 
     eventEmitter.on(AgentEventType.FINISH, (...args: unknown[]) => {
       const event = args[0] as AgentFinishEvent;
@@ -1956,6 +1949,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           });
         }
 
+        // Bridge scheduler confirmation details to UI inline prompt
+        pendingConfirmationCallId = event.callId;
         const details: ToolCallConfirmationDetails = {
           ...(event.confirmationDetails as Omit<
             ToolCallConfirmationDetails,
@@ -1965,8 +1960,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             outcome: ToolConfirmationOutcome,
             payload?: ToolConfirmationPayload,
           ) => {
-            if (pendingConfirmations.get(event.callId) !== details) return;
-            pendingConfirmations.delete(event.callId);
+            // Clear the inline prompt immediately
+            // and optimistically mark the tool as executing for proceed outcomes.
+            pendingConfirmationCallId = undefined;
             this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
@@ -1987,24 +1983,28 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   status: 'executing',
                 };
               }
+              this.updateDisplay(
+                {
+                  toolCalls: [...this.currentToolCalls!],
+                  pendingConfirmation: undefined,
+                },
+                updateOutput,
+              );
+            } else {
+              this.updateDisplay(
+                { pendingConfirmation: undefined },
+                updateOutput,
+              );
             }
 
-            this.updateDisplay(
-              {
-                toolCalls: [...this.currentToolCalls!],
-                ...activeConfirmation(),
-              },
-              updateOutput,
-            );
             await event.respond(outcome, payload);
           },
         } as ToolCallConfirmationDetails;
 
-        pendingConfirmations.set(event.callId, details);
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            ...activeConfirmation(),
+            pendingConfirmation: details,
           },
           updateOutput,
         );
@@ -2039,6 +2039,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     const effects = await this.launchEffects();
     if (details.type === 'info' && effects.length) {
       details.autoEditAsks = true;
+      details.renderPromptAsPlainText = true;
       details.prompt += `\n\n${effects.join(' ')}`;
     }
     return details;
@@ -4856,7 +4857,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // need to see this subagent's id as their `parentAgentId`.
 
       if (isFork) {
-        agentConfig.canPromptForSubagentApproval = () => false;
         const forkMonitorInputs = createLocalExternalInputQueue();
         subagent.setExternalMessageProvider?.(() => forkMonitorInputs.drain());
         subagent.setExternalMessageWaiter?.((waitSignal) =>
@@ -5080,10 +5080,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // such ancestor and keep the inline confirmation path unchanged.
       // Double answers (dialog + any inline path) are deduped by the
       // runtime's per-call responded guard.
-      const parentAgentId = getCurrentAgentId();
       const approvalAncestorId = findBackgroundedAncestorAgentId(
         registry,
-        parentAgentId,
+        getCurrentAgentId(),
       );
       // Gated like the sibling bridges: under an auto-denying ancestor
       // this launch inherits prompt-avoidance through its config chain, so
@@ -5097,15 +5096,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               { nestedSource: true },
             )
           : undefined;
-      // Nested inline approvals need a host callback or a background bridge.
-      if (
-        parentAgentId !== null &&
-        !approvalAncestorId &&
-        registry.get(parentAgentId)?.isBackgrounded === false &&
-        !registry.hasInlineApprovalCallback()
-      ) {
-        agentConfig.canPromptForSubagentApproval = () => false;
-      }
       // Without such an ancestor the prompt is answered inline in the parent
       // session. Record it on this entry too, so the live panel says the
       // agent is waiting for approval instead of showing its last activity.
@@ -5144,7 +5134,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           resumeBlockedReason: subagent.continuationBlockedReason,
           // Nested-agent lineage (mirrors the meta sidecar); register()
           // resolves the parent's display name from parentAgentId.
-          parentAgentId,
+          parentAgentId: getCurrentAgentId(),
           depth: launchDepth,
         });
         writeAgentMeta(fgMetaPath, {
