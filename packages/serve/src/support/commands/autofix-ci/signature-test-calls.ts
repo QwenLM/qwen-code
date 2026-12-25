@@ -186,7 +186,8 @@ function looksLikeFunctionBrace(masked: string, braceIndex: number): boolean {
   const before = masked.slice(Math.max(0, braceIndex - 400), braceIndex);
   if (/=>\s*$/.test(before)) return true;
   if (/\bfunction\b[^{};]*\)\s*(?::[^{};]*)?\s*$/.test(before)) return true;
-  return /(?:^|[;{}])\s*(?:async\s+)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)[A-Za-z_$][\w$]*\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
+  if (/\bstatic\s*$/.test(before)) return true;
+  return /(?:^|[;{}])\s*(?:(?:public|private|protected|static|readonly|abstract|override|async|get|set)\s+)*(?:\*\s*)?(?!if\b|for\b|while\b|switch\b|catch\b|with\b|return\b)(?:#[A-Za-z_$][\w$]*|[A-Za-z_$][\w$]*|\[[^[\]{}]+\])\s*(?:<[^>{}]*>)?\s*\([^()]*\)\s*(?::[^{};]*)?\s*$/.test(
     before,
   );
 }
@@ -264,6 +265,13 @@ function relativeBraceDeltaBefore(line: string, end: number): number {
     else if (line[i] === '}') delta--;
   }
   return delta;
+}
+
+function endsWithExpressionContinuation(line: string): boolean {
+  const trimmed = line.trimEnd();
+  if (trimmed.endsWith('=>')) return true;
+  if (/(?:^|\s)>$/.test(trimmed)) return true;
+  return /[([{,?:+\-*/%&|=.^<]$/.test(trimmed);
 }
 
 function enclosingBraceRange(
@@ -586,7 +594,7 @@ function prepareTestRootAliasShadows(
     state.expressionShadows.length = 0;
     state.expressionOpen = false;
   } else if (state.expressionShadows.length > 0) {
-    state.expressionOpen = /[([{,?:+\-*/%&|=.<>]$/.test(line.trimEnd());
+    state.expressionOpen = endsWithExpressionContinuation(line);
   }
   return (name, index) => {
     if (
