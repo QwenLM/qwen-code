@@ -37,8 +37,9 @@ Canonicalize and validate the existing project. Reuse a verified LOCAL storage
 root from an ACTIVE ROOT Workspace owned by the actor when it contains the
 project. Otherwise select the nearest projects parent outside every ancestor
 Git worktree. If that root overlaps private state or creation roots, a plain
-(non-worktree) project that is writable and has no private-root overlap is used
-as its own storage root with `.` as `defaultCwdRelative`; otherwise the import
+(non-worktree) project that is not a direct child of the filesystem root, is
+writable, and has no private-root overlap is used as its own storage root with
+`.` as `defaultCwdRelative`; otherwise the import
 is refused. Reject filesystem-root storage, reserved directories, private
 Runtime state and empty-Workspace creation-root overlaps. Persist the canonical
 root and its native host/device/inode/birth identity in the pending receipt

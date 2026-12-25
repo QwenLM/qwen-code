@@ -30,9 +30,10 @@ WebShell Workspace 创建新增可选绝对路径 `localPath`，与 `sourceWorks
 对已有项目路径规范化并校验。如果当前 actor 拥有的 ACTIVE ROOT Workspace
 中存在包含项目的已验证 LOCAL 根目录，直接复用；否则选择所有祖先 Git
 工作树之外最近的项目父目录。若该父目录与私有状态或空 Workspace 创建根重叠，
-且所选项目是 Git 工作树之外自身可写、也不与私有根重叠的普通目录，则把项目
-自身作为存储根、`.` 作为 `defaultCwdRelative`；否则拒绝导入。拒绝文件系统
-根目录、保留目录，以及与 Runtime 私有状态或空 Workspace 创建根重叠的目录。登记前，将规范化根目录和原生
+且所选项目不是文件系统根目录的直属子目录、在 Git 工作树之外且自身可写、也不与
+私有根重叠的普通目录，则把项目自身作为存储根、`.` 作为 `defaultCwdRelative`；
+否则拒绝导入。拒绝文件系统根目录、保留目录，以及与 Runtime 私有状态或空
+Workspace 创建根重叠的目录。登记前，将规范化根目录和原生
 host/device/inode/birth 身份写入待完成回执。复用现有受保护的登记流程和 OWNER
 授权事务，不复制文件、不替换已有标记。
 

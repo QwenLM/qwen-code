@@ -474,8 +474,8 @@ class WorkspaceCreationStoreTest {
             assertThat(new WorkspaceCreationRoots(jdbc, properties)
                     .resolve("tenant", storage(created.workspaceId()), false)).isEqualTo(project);
 
-            Path otherState = Files.createDirectory(temp.resolve("other-state"));
-            Path otherCreated = Files.createDirectory(temp.resolve("other-created"));
+            Path otherState = Files.createDirectory(temp.resolve("other-state")).toRealPath();
+            Path otherCreated = Files.createDirectory(temp.resolve("other-created")).toRealPath();
             properties.getRuntimeBroker().setStateDirectory(otherState.toString());
             properties.getRuntimeBroker().setWorkspaceCreationRoot(otherCreated.toString());
             assertThatThrownBy(() -> importProject(second, "public-parent"))
