@@ -141,6 +141,8 @@ export function buildHeatmapData(
     }
 
     cursor.setDate(cursor.getDate() + 1);
+    // Don't carry 01:00 from a skipped midnight past the final day's cutoff.
+    cursor.setHours(0, 0, 0, 0);
   }
 
   // Build colLabels: month names at month boundaries, day numbers in between
