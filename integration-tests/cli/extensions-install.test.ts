@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { TestRig } from '../test-helper.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,6 +54,34 @@ test('installs a local extension, verifies a command, and updates it', async () 
   await rig.runCommand(['extensions', 'uninstall', 'test-extension']);
 
   await rig.cleanup();
+});
+
+test('lists each command name when extensions share a display name', async () => {
+  const rig = new TestRig();
+  await rig.setup('extensions with a shared display name');
+  try {
+    vi.stubEnv('QWEN_CODE_LANG', 'en');
+    const extensions = [
+      { name: 'translator-a', version: '1.0.0' },
+      { name: 'translator-b', version: '2.0.0' },
+    ];
+    for (const extension of extensions) {
+      const dir = join('.qwen-home', 'extensions', extension.name);
+      rig.mkdir(dir);
+      rig.createFile(
+        join(dir, 'qwen-extension.json'),
+        JSON.stringify({ ...extension, displayName: 'Translator' }),
+      );
+    }
+
+    const output = await rig.runCommand(['extensions', 'list']);
+    for (const { name, version } of extensions) {
+      expect(output).toContain(`Translator (${version})\n Name: ${name}\n`);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await rig.cleanup();
+  }
 });
 
 test('installs a local Qoder plugin', async () => {
