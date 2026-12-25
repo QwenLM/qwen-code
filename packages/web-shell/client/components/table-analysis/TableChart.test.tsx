@@ -41,6 +41,9 @@ describe('analysis panel', () => {
     await render();
     await open();
     expect(move()).toBeNull();
+    expect(
+      h.portal.querySelector('[data-web-shell-column-profile-toggle]'),
+    ).toBeNull();
     expect(marks()).toHaveLength(4);
   });
 

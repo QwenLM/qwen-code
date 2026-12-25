@@ -3422,6 +3422,18 @@ function SessionOverviewPanelInner({
                   onOpenCard={openMonitorCard}
                   onStopCard={stopMonitorCard}
                   canStopCard={canStopMonitorCard}
+                  canControlTasks={(monitorCard) => {
+                    const card = findSessionCardForMonitorCard(
+                      cardsBySessionId,
+                      monitorCard,
+                    );
+                    return (
+                      !!card?.isLive &&
+                      !isLiveVoiceCard(card) &&
+                      !isAmbiguousLiveCard(card) &&
+                      canControlOwnerWorkspace(card)
+                    );
+                  }}
                   onOpenSplit={onOpenSplit}
                   onVisibleCardsChange={handleVisibleMonitorCardsChange}
                 />
