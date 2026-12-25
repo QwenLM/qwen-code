@@ -110,7 +110,9 @@ describe('approval mode', () => {
     });
     expect(r.exitCode, 'exit code').toBe(0);
     expect(shellRan(r), 'shell ran').toBe(true);
-    expect(userText(r.model.requests[0]!)).not.toContain('-y');
+    // The environment reminder quotes the sandbox path (qwen-e2e-<random>),
+    // which can hold "-y": match the flag as a token.
+    expect(userText(r.model.requests[0]!)).not.toMatch(/(?:^|\s)-y(?:\s|$)/);
   });
 });
 
