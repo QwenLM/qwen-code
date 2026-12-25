@@ -22,6 +22,15 @@ for (const width of [1280, 390]) {
     await page.route('**/api/agent/web-shell/v1/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
       const body = route.request().postDataJSON();
+      if (path.endsWith('/session-options/query'))
+        return route.fulfill({
+          json: {
+            approvalMode: 'default',
+            availableApprovalModes: ['default'],
+            modelSelectionSupported: false,
+            reasoningEffortSupported: false,
+          },
+        });
       if (path.endsWith('/user-messages/query'))
         return route.fulfill({ json: { paused: false, messages: [] } });
       if (path.endsWith('/workspace-extensions/query'))

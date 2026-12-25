@@ -32,6 +32,15 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
         return route.fulfill({ json: { supported: false, data: [] } });
       const path = new URL(route.request().url()).pathname;
       const body = route.request().postDataJSON();
+      if (path.endsWith('/session-options/query'))
+        return route.fulfill({
+          json: {
+            approvalMode: 'default',
+            availableApprovalModes: ['default'],
+            modelSelectionSupported: false,
+            reasoningEffortSupported: false,
+          },
+        });
       if (path.endsWith('/user-messages/query'))
         return route.fulfill({ json: { paused: false, messages: [] } });
       if (path.endsWith('/sessions/query'))
@@ -208,6 +217,15 @@ test('a foreign pending keeps its composer editable and resolves through its own
       return route.fulfill({ json: { supported: false, data: [] } });
     const path = new URL(route.request().url()).pathname;
     const body = route.request().postDataJSON();
+    if (path.endsWith('/session-options/query'))
+      return route.fulfill({
+        json: {
+          approvalMode: 'default',
+          availableApprovalModes: ['default'],
+          modelSelectionSupported: false,
+          reasoningEffortSupported: false,
+        },
+      });
     if (path.endsWith('/user-messages/query'))
       return route.fulfill({ json: { paused: false, messages: [] } });
     if (path.endsWith('/sessions/query'))
