@@ -69,12 +69,12 @@ Daemon 状态弹窗中的 **用量（Usage）** 标签页（`GET /usage/dashboar
   - `errors?: UsageDashboardErrors`（`totalRequests`、`totalFailed`、`errorRate`、`byReason`、`daily`、`byModel`）
   - `quotaWindows?: UsageQuotaWindow[]`（无活跃窗口时省略）
 - `buildUsageDashboardErrors` 独立存放于兄弟模块 `usage-dashboard-errors.ts`；`buildUsageDashboard` 通过 options bag（`BuildUsageDashboardOptions`）接收 `errorRecords` 与 `quotaWindows`，不再追加尾部位置参数。
-- `buildUsageDashboard` 按单条运行记录（而非按会话）对账失败账本与 `windowRecords`：
-  - 匹配优先使用 `requestExecutionIds` 执行 ID（每条账本行最多抵扣一条运行记录），任一侧缺少 ID 证据时才回退到该记录的 `[startTime, timestamp]` 时间窗；
+- `buildUsageDashboard` 按单条运行记录（而非按会话）先在全部已结束运行上对账失败账本，再按查询范围统计：
+  - 匹配优先使用 `requestExecutionIds` 执行 ID（每条账本行最多抵扣一条运行记录），任一侧缺少 ID 证据时才回退到该记录的 `[startTime, timestamp]` 时间窗。账本行归属在全部已结束运行上确定，因此单日查询也知道其对应运行位于范围外，而不会把该账本行错配给范围内的另一条运行；只有日期落入查询范围的失败与旧记录盈余才计入统计；
   - 范围之内的账本行按真实 `localDate` 计入；范围之外的账本行仍参与运行匹配，使跨午夜单次运行不双计，同时同一会话早期运行的失败不会被后续运行的账本行抹掉；
   - 仅未匹配的旧记录盈余（`unit.count - unit.matched`）归入该运行结束日的 `unknown`（在 `byReason` 中可见）；
   - 总请求、按日与按模型分母用对账后的失败总数替换请求总数中已包含的旧记录错误数，确保 `errorRate` 始终落在 `[0, 1]`；
-  - `summary.requests` 与 `errors.totalRequests` 保持一致；小时聚合器用该值减去 `errors.totalFailed` 作为 token 账本的请求基准，避免仅存在账本失败时把完整的小时数据误标为 partial；
+  - `summary.requests` 与 `errors.totalRequests` 保持一致；小时聚合器把错误账本失败按本地时间戳补入对应小时桶，使 token 账本成功请求加失败数对齐概览请求总数，并在存在无法定位到小时的历史运行汇总失败时保留 `partial=true` 提示；
   - 概览 `summary.requests` 返回与 `errors.totalRequests` 相同的对账后请求总数，避免两个视图不一致（如仅有错误账本时请求数不小于失败数）。
 - `GET /usage/dashboard` 将 `entry.sources.errorRecords` 与 `entry.sources.quotaWindows` 放入 `buildUsageDashboard` 的 options bag，并在返回响应前按 `Date.now()` 再次过滤缓存中的 `quotaWindows`，确保 SWR 缓存命中时不会返回已过期的冷却窗口。
 

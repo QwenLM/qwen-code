@@ -9,7 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import { MODEL_FAILURE_REASON_RATE_LIMITED } from '../telemetry/constants.js';
 import * as scanner from './usage-scanner.js';
+import type { ApiErrorLedgerRecord } from './usage-error-ledger.js';
+import type { UsageSummaryRecord } from './usageHistoryService.js';
 import {
   getTokenUsageFilePath,
   loadTokenUsageDailyByModel,
@@ -339,6 +342,97 @@ describe('hourly ledger coverage', () => {
     expect(result.partial).toBe(true);
     expect(result.hours[9].requests).toBe(0);
     expect(stream).not.toHaveBeenCalled();
+  });
+
+  it('adds error-ledger failure timestamps to hourly requests and keeps totals aligned', async () => {
+    write(home, [
+      row({
+        id: 'success-8',
+        executionId: 'exec-ok',
+        sessionId: 'sess-hour',
+        timestamp: new Date(`${day}T08:00:00`).toISOString(),
+      }),
+    ]);
+    const loaded = await loadUsageDashboardSources([home]);
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      {
+        schemaVersion: 1,
+        id: 'error-9',
+        timestamp: new Date(`${day}T09:00:00`).toISOString(),
+        localDate: day,
+        localMonth: '2026-03',
+        sessionId: 'sess-hour',
+        model: 'first',
+        authType: 'openai',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        statusCode: 429,
+        durationMs: 12,
+      },
+    ];
+    const sources = { ...loaded, errorRecords };
+    const dashboard = buildUsageDashboard(
+      sources.records,
+      { errorRecords },
+      sources.ledgerDaily,
+      sources.runtimeScopes,
+    );
+    expect(dashboard.errors?.totalFailed).toBe(1);
+    expect(dashboard.summary.requests).toBe(2);
+    const result = await loadUsageHourly(sources, dashboard);
+    expect(result.partial).toBe(false);
+    expect(result.hours[8].requests).toBe(1);
+    expect(result.hours[9].requests).toBe(1);
+    expect(result.hours.reduce((sum, h) => sum + h.requests, 0)).toBe(2);
+  });
+
+  it('keeps partial true when only a run-summary failure accounts for a missing request', async () => {
+    write(home, [
+      row({
+        id: 'success-8',
+        executionId: 'exec-ok',
+        sessionId: 'sess-legacy',
+        timestamp: new Date(`${day}T08:00:00`).toISOString(),
+      }),
+    ]);
+    const loaded = await loadUsageDashboardSources([home]);
+    const legacyRecord = {
+      version: 1,
+      sessionId: 'sess-legacy',
+      timestamp: new Date(`${day}T10:00:00`).getTime(),
+      startTime: new Date(`${day}T09:00:00`).getTime(),
+      durationMs: 3_600_000,
+      project: '/tmp/legacy',
+      requestExecutionIds: ['exec-ok'],
+      models: {
+        first: {
+          requests: 2,
+          errors: 1,
+          inputTokens: 100,
+          outputTokens: 10,
+          cachedTokens: 0,
+          thoughtsTokens: 0,
+          totalTokens: 110,
+        },
+      },
+      tools: { totalCalls: 0, totalSuccess: 0, totalFail: 0, byName: {} },
+      files: { linesAdded: 0, linesRemoved: 0 },
+    } as UsageSummaryRecord;
+    const sources = {
+      ...loaded,
+      records: [legacyRecord],
+      runtimeScopes: undefined,
+    };
+    const dashboard = buildUsageDashboard(
+      sources.records,
+      { errorRecords: sources.errorRecords },
+      sources.ledgerDaily,
+      sources.runtimeScopes,
+    );
+    expect(dashboard.errors?.totalFailed).toBe(1);
+    expect(dashboard.summary.requests).toBe(2);
+    const result = await loadUsageHourly(sources, dashboard);
+    expect(result.partial).toBe(true);
+    expect(result.hours.reduce((sum, h) => sum + h.requests, 0)).toBe(1);
   });
 
   it('marks the spring gap and merges both occurrences of the autumn hour', async () => {

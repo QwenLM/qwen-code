@@ -69,12 +69,12 @@ The Daemon Status **Usage** tab (`GET /usage/dashboard` and Web Shell `UsageDash
   - `errors?: UsageDashboardErrors` (`totalRequests`, `totalFailed`, `errorRate`, `byReason`, `daily`, `byModel`)
   - `quotaWindows?: UsageQuotaWindow[]` (omitted when no window is active)
 - `buildUsageDashboardErrors` lives in its sibling module `usage-dashboard-errors.ts`; `buildUsageDashboard` accepts `errorRecords` and `quotaWindows` on its options bag (`BuildUsageDashboardOptions`) rather than trailing positional parameters.
-- `buildUsageDashboard` reconciles ledger error rows with `windowRecords` per run record (not per session):
-  - Matching prefers `requestExecutionIds` (each ledger row offsets at most one run), falling back to the record's `[startTime, timestamp]` window only when either side lacks execution-ID evidence.
+- `buildUsageDashboard` reconciles ledger error rows per run record (not per session) over all ended runs before applying the requested range:
+  - Matching prefers `requestExecutionIds` (each ledger row offsets at most one run), falling back to the record's `[startTime, timestamp]` window only when either side lacks execution-ID evidence. Ledger rows are attributed against all ended run records, so a single-day query still knows that an out-of-range run owns its ledger row instead of absorbing it into an in-range run; only failures and legacy surplus whose day falls inside the query range are counted.
   - Ledger rows inside the range are counted on their actual `localDate`; out-of-range rows still participate in run matching so a single midnight-spanning run is not double-counted, while earlier runs in the same session are never absorbed by a later run's ledger row.
   - Only an unmatched legacy surplus (`unit.count - unit.matched`) is attributed to `unknown` (visible in `byReason`) on that run's end day.
   - `totalRequests`, daily, and per-model denominators replace the legacy record error count already embedded in request totals with the reconciled failure total, so `errorRate` always stays within `[0, 1]`.
-  - `summary.requests` mirrors `errors.totalRequests`; the hourly aggregator compares its token-ledger request total against that value minus `errors.totalFailed` so ledger-only failures do not mark complete hourly data as partial.
+  - `summary.requests` mirrors `errors.totalRequests`; the hourly aggregator adds error-ledger failures to their local hour buckets so successful token-ledger requests plus failures align with the overview request total, and keeps `partial` true whenever legacy run-summary failures cannot be located to an hour.
   - `summary.requests` returns the same reconciled request total as `errors.totalRequests` so Overview and Errors views never disagree (e.g. ledger-only failures show requests >= failures).
 - `GET /usage/dashboard` passes `entry.sources.errorRecords` and `entry.sources.quotaWindows` inside the options bag of `buildUsageDashboard` and re-filters cached `quotaWindows` against `Date.now()` before writing the JSON response so SWR cache hits never serve expired cooldowns.
 

@@ -106,6 +106,31 @@ function add(
   bucket.models.set(row.model, (bucket.models.get(row.model) ?? 0) + tokens);
 }
 
+function addErrorRequestBuckets(
+  errorRecords: UsageDashboardSources['errorRecords'],
+  date: string,
+  nowMs: number,
+  localDateKey: (timestamp: number) => string,
+  day: Day,
+): number {
+  let placed = 0;
+  for (const entry of errorRecords ?? []) {
+    if (entry.localDate !== date) continue;
+    const time = Date.parse(entry.timestamp);
+    if (
+      !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/i.test(entry.timestamp) ||
+      !Number.isFinite(time) ||
+      time > nowMs ||
+      localDateKey(time) !== entry.localDate
+    ) {
+      continue;
+    }
+    bucketFor(day, new Date(time).getHours()).requests += 1;
+    placed += 1;
+  }
+  return placed;
+}
+
 // Each root table belongs to one snapshot. Share in-flight reads and retain
 // only sparse buckets for the two most recently visited fallback months.
 const fallback = new WeakMap<
@@ -200,6 +225,13 @@ export async function aggregateHourly(
       }
     }
   }
+  const placedErrorRequests = addErrorRequestBuckets(
+    sources.errorRecords,
+    date,
+    now.getTime(),
+    localDateKey,
+    day,
+  );
   const sessions = new Set<string>();
   const modelTotals = new Map<string, number>();
   const hours: UsageHourly['hours'] = Array.from({ length: 24 }, (_, hour) => {
@@ -228,15 +260,12 @@ export async function aggregateHourly(
     };
   });
   const { summary } = dashboard;
-  const failureCount = dashboard.errors?.totalFailed ?? 0;
-  const summaryRequestsExcludingFailures = summary.requests - failureCount;
   for (const key of counters) {
-    const expected =
-      key === 'requests' ? summaryRequestsExcludingFailures : summary[key];
-    if (hours.reduce((sum, h) => sum + h[key], 0) !== expected) partial = true;
+    if (hours.reduce((sum, h) => sum + h[key], 0) !== summary[key])
+      partial = true;
   }
   if (
-    expectedRequests !== summaryRequestsExcludingFailures ||
+    expectedRequests + placedErrorRequests !== summary.requests ||
     sessions.size !== summary.sessions ||
     dashboard.models.some(
       ({ model, totalTokens }) => (modelTotals.get(model) ?? 0) !== totalTokens,

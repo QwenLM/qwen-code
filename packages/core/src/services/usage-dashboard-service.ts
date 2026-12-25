@@ -1642,6 +1642,7 @@ export function buildUsageDashboard(
 
   const errors = buildUsageDashboardErrors({
     windowRecords,
+    attributionRecords: endedRecords,
     errorRecords: options.errorRecords,
     table,
     windowModels,

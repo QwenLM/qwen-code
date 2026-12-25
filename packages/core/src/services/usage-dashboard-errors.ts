@@ -108,6 +108,7 @@ function pickRecordUnit(
 
 export function buildUsageDashboardErrors(params: {
   windowRecords: readonly UsageSummaryRecord[];
+  attributionRecords?: readonly UsageSummaryRecord[];
   errorRecords?: readonly ApiErrorLedgerRecord[];
   table: ReadonlyMap<string, ReadonlyMap<string, TokenUsageDayModelTotals>>;
   windowModels: ReadonlyMap<string, TokenUsageDayModelTotals>;
@@ -118,6 +119,7 @@ export function buildUsageDashboardErrors(params: {
 }): UsageDashboardErrors {
   const {
     windowRecords,
+    attributionRecords = windowRecords,
     errorRecords,
     table,
     windowModels,
@@ -162,9 +164,10 @@ export function buildUsageDashboardErrors(params: {
   };
 
   let totalRecordErrors = 0;
-  for (const record of windowRecords) {
+  for (const record of attributionRecords) {
     if (!record.models) continue;
     const day = localDateKey(record.timestamp);
+    const inRange = day >= rangeStartKey && day <= rangeEndKey;
     const requestExecutionIds =
       Array.isArray(record.requestExecutionIds) &&
       record.requestExecutionIds.length > 0
@@ -173,9 +176,11 @@ export function buildUsageDashboardErrors(params: {
     for (const [model, metrics] of Object.entries(record.models)) {
       const count = metrics.errors ?? 0;
       if (count <= 0) continue;
-      incrementMapCount(recordErrorsByDay, day, count);
-      incrementMapCount(recordErrorsByModel, model, count);
-      totalRecordErrors += count;
+      if (inRange) {
+        incrementMapCount(recordErrorsByDay, day, count);
+        incrementMapCount(recordErrorsByModel, model, count);
+        totalRecordErrors += count;
+      }
       const unit: RecordErrorUnit = {
         model,
         startTime: record.startTime,
@@ -243,6 +248,7 @@ export function buildUsageDashboardErrors(params: {
   for (const failed of failedByDay.values()) totalFailed += failed;
 
   for (const unit of recordUnits) {
+    if (unit.day < rangeStartKey || unit.day > rangeEndKey) continue;
     const surplus = Math.max(0, unit.count - unit.matched);
     if (surplus <= 0) continue;
     addModelReason(unit.model, MODEL_FAILURE_REASON_UNKNOWN, surplus);

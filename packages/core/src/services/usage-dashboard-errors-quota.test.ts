@@ -540,6 +540,85 @@ describe('usage-dashboard errors and quota windows', () => {
     ).toBe(1);
   });
 
+  it('keeps single-day failure attribution consistent with the week view when another run owns the ledger row', () => {
+    const now = new Date(2026, 11, 24, 12, 0, 0);
+    const modelMetrics = {
+      requests: 1,
+      errors: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+    };
+    const records: UsageSummaryRecord[] = [
+      makeRecord({
+        sessionId: 'sess-cross-range',
+        project: '/tmp/proj-a',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 10, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 23, 10, 0, 0).getTime(),
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+      makeRecord({
+        sessionId: 'sess-cross-range',
+        project: '/tmp/proj-b',
+        runScoped: true,
+        startTime: new Date(2026, 11, 22, 9, 0, 0).getTime(),
+        timestamp: new Date(2026, 11, 22, 11, 0, 0).getTime(),
+        requestExecutionIds: ['exec-b'],
+        models: { 'qwen3-coder': { ...modelMetrics } },
+      }),
+    ];
+    const errorRecords: ApiErrorLedgerRecord[] = [
+      makeErrorRecord({
+        id: 'err-b',
+        executionId: 'exec-b',
+        sessionId: 'sess-cross-range',
+        timestamp: new Date(2026, 11, 22, 10, 30, 0).toISOString(),
+        localDate: '2026-12-22',
+        localMonth: '2026-12',
+        model: 'qwen3-coder',
+        failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+      }),
+    ];
+
+    const week = buildUsageDashboard(
+      records,
+      { range: 'week', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(week.errors!.totalFailed).toBe(2);
+    expect(week.summary.requests).toBe(week.errors!.totalRequests);
+    expect(week.summary.requests).toBe(2);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-22')?.failed,
+    ).toBe(1);
+    expect(
+      week.errors!.daily.find((day) => day.date === '2026-12-23')?.failed,
+    ).toBe(1);
+
+    const day23 = buildUsageDashboard(
+      records,
+      { range: 'today', date: '2026-12-23', errorRecords },
+      undefined,
+      undefined,
+      now,
+    );
+    expect(day23.errors!.totalFailed).toBe(1);
+    expect(day23.errors!.totalRequests).toBe(1);
+    expect(day23.summary.requests).toBe(1);
+    expect(day23.errors!.daily).toEqual([
+      { date: '2026-12-23', failed: 1, requests: 1, errorRate: 1 },
+    ]);
+    expect(
+      day23.errors!.byReason.find((reason) => reason.reason === 'unknown')
+        ?.count,
+    ).toBe(1);
+  });
+
   it('does not match a ledger row to a run when both execution IDs differ', () => {
     const now = new Date(2026, 6, 15, 18, 0, 0);
     const records: UsageSummaryRecord[] = [
