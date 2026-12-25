@@ -1038,7 +1038,7 @@ const allowOnce = () => ({
         },
       ]);
       expect(
-        result.requests.some((messages) =>
+        (result.requests as JsonObject[][]).some((messages) =>
           messages.some(
             (message) =>
               message['role'] === 'tool' &&
