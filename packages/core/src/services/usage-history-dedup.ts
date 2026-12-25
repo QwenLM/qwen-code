@@ -107,6 +107,28 @@ function lacksRequestIds(record: UsageSummaryRecord): boolean {
   return ids === undefined || (Array.isArray(ids) && ids.length === 0);
 }
 
+function hasValidUniqueIds(ids: readonly string[] | undefined): boolean {
+  return (
+    Array.isArray(ids) &&
+    ids.length > 0 &&
+    ids.every((id) => typeof id === 'string' && id.length > 0) &&
+    new Set(ids).size === ids.length
+  );
+}
+
+function hasValidExecutionIdentity(record: UsageSummaryRecord): boolean {
+  if (
+    !hasValidUniqueIds(record.requestExecutionIds) ||
+    !hasValidUniqueIds(record.successfulRequestExecutionIds)
+  ) {
+    return false;
+  }
+  const requestIds = new Set(record.requestExecutionIds!);
+  return record.successfulRequestExecutionIds!.every((id) =>
+    requestIds.has(id),
+  );
+}
+
 export function preferEqualTimestampRecord(
   candidate: UsageSummaryRecord,
   current: UsageSummaryRecord,
@@ -119,6 +141,15 @@ export function preferEqualTimestampRecord(
     const currentCounters = usageCountersCover(current, candidate);
     if (candidateCounters && !currentCounters) return true;
     if (currentCounters && !candidateCounters) return false;
+    if (
+      candidate.startTime === current.startTime &&
+      candidateCounters &&
+      currentCounters
+    ) {
+      const candidateIdentity = hasValidExecutionIdentity(candidate);
+      const currentIdentity = hasValidExecutionIdentity(current);
+      if (candidateIdentity !== currentIdentity) return candidateIdentity;
+    }
     if (
       candidate.startTime <= current.startTime &&
       (requestIdsStrictlyContain(candidate, current) ||

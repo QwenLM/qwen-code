@@ -1331,6 +1331,8 @@ export interface LegacyCoveragePrefetchResult {
   covered: boolean;
   /** Snapshot stat stamp verified during prefetch so prepare can re-verify the same snapshot without double-counting exactHits. */
   verifiedStamp?: string;
+  /** Index exceeded its budgets, so legacy coverage cannot be predicted without a full stream scan. */
+  indeterminate?: boolean;
 }
 
 /**
@@ -1354,35 +1356,9 @@ export async function hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
       verifiedStamp: `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
     };
   }
-  let handle: fs.promises.FileHandle | undefined;
-  try {
-    handle = await fs.promises.open(key, getNonblockReadFlags());
-    const st = await handle.stat({ bigint: true });
-    if (!st.isFile()) return { covered: false };
-    return {
-      covered: await streamingPredicateMatchAsync(
-        handle,
-        key,
-        (row) =>
-          row.sessionId === sessionId &&
-          row.project === project &&
-          row.runScoped !== true &&
-          row.transcriptRebuild !== true,
-        Number(st.size),
-      ),
-    };
-  } catch (error) {
-    if (isMissingOrDirectoryError(key, error)) {
-      coverageCache.delete(key);
-      return { covered: false };
-    }
-    debugLogger.debug(
-      `hasAuthoritativeLegacyCoverageInUsageHistoryAsync fallback failed: ${error}`,
-    );
-    throw error;
-  } finally {
-    await handle?.close().catch(() => {});
-  }
+  // Oversized index: defer matching until the caller has a full window target
+  // so a miss does not stream the ledger twice (legacy prefetch + coverage).
+  return { covered: false, indeterminate: true };
 }
 
 /**
@@ -1393,12 +1369,40 @@ export async function hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
  * checks, cooperative event-loop yields on cold builds, and single-flight
  * coalescing across concurrent callers (e.g. `removeSessions`).
  */
+async function streamingCoverageMatchAsync(
+  key: string,
+  target: UsageSummaryRecord,
+): Promise<boolean> {
+  // Oversized index fallback: stream the file directly without caching.
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await fs.promises.open(key, getNonblockReadFlags());
+    const st = await handle.stat({ bigint: true });
+    if (!st.isFile()) return false;
+    return await streamingMatchAsync(handle, key, target, Number(st.size));
+  } catch (error) {
+    if (isMissingOrDirectoryError(key, error)) {
+      coverageCache.delete(key);
+      return false;
+    }
+    debugLogger.debug(
+      `isTranscriptCoveredInUsageHistoryAsync fallback failed: ${error}`,
+    );
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
 export async function isTranscriptCoveredInUsageHistoryAsync(
   usagePath: string,
   target: UsageSummaryRecord,
-  options?: { verifiedStamp?: string },
+  options?: { verifiedStamp?: string; streamingFallback?: boolean },
 ): Promise<boolean> {
   const key = path.resolve(usagePath);
+  if (options?.streamingFallback) {
+    return streamingCoverageMatchAsync(key, target);
+  }
   if (options?.verifiedStamp !== undefined) {
     const cached = coverageCache.get(key);
     if (
@@ -1439,25 +1443,7 @@ export async function isTranscriptCoveredInUsageHistoryAsync(
   if (ensured.kind === 'cached') {
     return isCoveredByIndex(ensured.entry, target);
   }
-  // Oversized index fallback: stream the file directly without caching.
-  let handle: fs.promises.FileHandle | undefined;
-  try {
-    handle = await fs.promises.open(key, getNonblockReadFlags());
-    const st = await handle.stat({ bigint: true });
-    if (!st.isFile()) return false;
-    return await streamingMatchAsync(handle, key, target, Number(st.size));
-  } catch (error) {
-    if (isMissingOrDirectoryError(key, error)) {
-      coverageCache.delete(key);
-      return false;
-    }
-    debugLogger.debug(
-      `isTranscriptCoveredInUsageHistoryAsync fallback failed: ${error}`,
-    );
-    throw error;
-  } finally {
-    await handle?.close().catch(() => {});
-  }
+  return streamingCoverageMatchAsync(key, target);
 }
 
 /**

@@ -16,9 +16,15 @@ import {
   commitUsageBeforeTranscriptDeletion,
   dedupBySessionId,
   loadUsageHistory,
+  loadUsageHistoryWithLive,
+  persistSessionUsage,
   prepareUsageBeforeTranscriptDeletion,
   type UsageSummaryRecord,
 } from './usageHistoryService.js';
+import {
+  buildUsageDashboard,
+  loadUsageDashboardSources,
+} from './usage-dashboard-service.js';
 import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
 import { toolsAndFilesCoverRun } from './usage-history-dedup.js';
 import {
@@ -79,12 +85,21 @@ function writeTranscript(
   opts: {
     sessionId: string;
     cwd: string;
+    startIso?: string;
     tokens?: number;
     leadingLines?: string[];
     extraLines?: string[];
+    events?: Array<{ tokens: number; requestId?: string; timestamp: string }>;
   },
 ): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const startIso = opts.startIso ?? '2026-07-01T00:00:00.000Z';
+  const events = opts.events ?? [
+    {
+      tokens: opts.tokens ?? 500,
+      timestamp: '2026-07-01T00:00:10.000Z',
+    },
+  ];
   const lines = [
     ...(opts.leadingLines ?? []),
     JSON.stringify({
@@ -92,37 +107,69 @@ function writeTranscript(
       parentUuid: null,
       sessionId: opts.sessionId,
       cwd: opts.cwd,
-      timestamp: '2026-07-01T00:00:00.000Z',
+      timestamp: startIso,
       type: 'user',
       version: '1.0.0',
       message: { role: 'user', parts: [{ text: 'hi' }] },
     }),
-    JSON.stringify({
-      uuid: `u-tel-${opts.sessionId}`,
-      parentUuid: `u-hdr-${opts.sessionId}`,
-      sessionId: opts.sessionId,
-      cwd: opts.cwd,
-      timestamp: '2026-07-01T00:00:10.000Z',
-      type: 'system',
-      subtype: 'ui_telemetry',
-      systemPayload: {
-        uiEvent: {
-          'event.name': 'qwen-code.api_response',
-          'event.timestamp': '2026-07-01T00:00:10.000Z',
-          model: 'qwen-max',
-          duration_ms: 50,
-          input_token_count: Math.floor((opts.tokens ?? 500) / 2),
-          output_token_count:
-            (opts.tokens ?? 500) - Math.floor((opts.tokens ?? 500) / 2),
-          cached_content_token_count: 0,
-          thoughts_token_count: 0,
-          total_token_count: opts.tokens ?? 500,
+    ...events.map((event, index) =>
+      JSON.stringify({
+        uuid:
+          index === 0
+            ? `u-tel-${opts.sessionId}`
+            : `u-tel-${opts.sessionId}-${index}`,
+        parentUuid: `u-hdr-${opts.sessionId}`,
+        sessionId: opts.sessionId,
+        cwd: opts.cwd,
+        timestamp: event.timestamp,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': event.timestamp,
+            model: 'qwen-max',
+            duration_ms: 50,
+            input_token_count: Math.floor(event.tokens / 2),
+            output_token_count: event.tokens - Math.floor(event.tokens / 2),
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: event.tokens,
+            ...(event.requestId ? { execution_id: event.requestId } : {}),
+          },
         },
-      },
-    }),
+      }),
+    ),
     ...(opts.extraLines ?? []),
   ];
   fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+}
+
+function minimalMetrics(totalTokens: number) {
+  return {
+    models: {
+      'qwen-max': {
+        api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 10 },
+        tokens: {
+          prompt: Math.floor(totalTokens / 2),
+          candidates: totalTokens - Math.floor(totalTokens / 2),
+          total: totalTokens,
+          cached: 0,
+          thoughts: 0,
+        },
+        bySource: {},
+      },
+    },
+    tools: {
+      totalCalls: 0,
+      totalSuccess: 0,
+      totalFail: 0,
+      totalDurationMs: 0,
+      totalDecisions: { accept: 0, reject: 0, modify: 0, auto_accept: 0 },
+      byName: {},
+    },
+    files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
+  };
 }
 
 describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
@@ -316,10 +363,10 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       'legacy-stream',
       project,
     );
-    expect(streamed.covered).toBe(true);
-    expect(
-      getUsageCoverageIndexStatsForTesting().streamingFallbackScans,
-    ).toBeGreaterThanOrEqual(1);
+    expect(streamed).toMatchObject({ covered: false, indeterminate: true });
+    expect(getUsageCoverageIndexStatsForTesting().streamingFallbackScans).toBe(
+      0,
+    );
   });
 
   it('revalidates when the ledger changes between legacy prefetch and post-summarize check', async () => {
@@ -563,5 +610,226 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     expect(toolsAndFilesCoverRun(missingByName, salvage)).toBe(false);
     expect(toolsAndFilesCoverRun(missingFiles, salvage)).toBe(false);
     expect(toolsAndFilesCoverRun(covering, salvage)).toBe(true);
+  });
+
+  it('prefers a valid-ID summary on equal windows/counts and avoids dashboard ledger double-count', async () => {
+    const project = '/salvage/same-count';
+    const sessionId = 'sess-same-count';
+    const end = Date.parse('2026-07-01T00:00:10.000Z');
+    const base = makeUsageRecord({
+      sessionId,
+      project,
+      startTime: end - 5_000,
+      timestamp: end,
+      transcriptRebuild: true,
+      models: tokensModel(777),
+    });
+    const withIds: UsageSummaryRecord = {
+      ...base,
+      requestExecutionIds: ['request-Y'],
+      successfulRequestExecutionIds: ['request-Y'],
+    };
+    const noIds: UsageSummaryRecord = { ...base };
+    const mismatchedIds: UsageSummaryRecord = {
+      ...base,
+      requestExecutionIds: ['request-Y'],
+      successfulRequestExecutionIds: ['request-other'],
+    };
+
+    const timestamp = new Date(end).toISOString();
+    const local = new Date(end);
+    const localDate = `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, '0')}-${String(local.getDate()).padStart(2, '0')}`;
+    const usageDir = path.join(tmpHome, 'usage');
+    fs.mkdirSync(usageDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(usageDir, `token-usage-${localDate.slice(0, 7)}.jsonl`),
+      `${JSON.stringify({
+        schemaVersion: 1,
+        id: 'row-y',
+        executionId: 'request-Y',
+        timestamp,
+        localDate,
+        localMonth: localDate.slice(0, 7),
+        sessionId,
+        model: 'qwen-max',
+        authType: 'openai',
+        source: 'main',
+        inputTokens: 388,
+        outputTokens: 389,
+        cachedTokens: 0,
+        thoughtsTokens: 0,
+        totalTokens: 777,
+        apiDurationMs: 10,
+      })}\n`,
+      'utf8',
+    );
+
+    expect(dedupBySessionId([mismatchedIds, noIds])).toEqual([noIds]);
+    expect(dedupBySessionId([noIds, mismatchedIds])).toEqual([noIds]);
+    for (const pair of [
+      [noIds, withIds],
+      [withIds, noIds],
+    ]) {
+      expect(dedupBySessionId(pair)).toEqual([withIds]);
+      fs.writeFileSync(
+        usagePath,
+        `${pair.map((r) => JSON.stringify(r)).join('\n')}\n`,
+        'utf8',
+      );
+      _resetReplayCacheForTest();
+      const loaded = await loadUsageHistory();
+      expect(loaded).toHaveLength(1);
+      expect(loaded[0]?.requestExecutionIds).toEqual(['request-Y']);
+      expect(loaded[0]?.successfulRequestExecutionIds).toEqual(['request-Y']);
+      const sources = await loadUsageDashboardSources([tmpHome]);
+      const dashboard = buildUsageDashboard(
+        sources.records,
+        { range: 'all' },
+        sources.ledgerDaily,
+        sources.runtimeScopes,
+      );
+      expect(dashboard.summary.totalTokens).toBe(777);
+    }
+  });
+
+  it('does not stream an oversized ledger twice when legacy prefetch misses', async () => {
+    setUsageCoverageIndexLimitsForTesting({ maxWindows: 4 });
+    const project = '/salvage/oversized-miss';
+    const base = Date.parse('2026-07-01T00:00:00.000Z');
+    const filler = Array.from({ length: 5 }, (_, i) =>
+      JSON.stringify(
+        makeUsageRecord({
+          sessionId: 'sess-oversized-filler',
+          project,
+          startTime: base + i * 10_000,
+          timestamp: base + i * 10_000 + 5_000,
+          runScoped: true,
+        }),
+      ),
+    );
+    fs.writeFileSync(usagePath, `${filler.join('\n')}\n`, 'utf8');
+    const transcriptPath = transcriptPathFor(
+      tmpHome,
+      project,
+      'sess-oversized-miss',
+    );
+    writeTranscript(transcriptPath, {
+      sessionId: 'sess-oversized-miss',
+      cwd: project,
+      tokens: 777,
+    });
+    const originalOpen = fs.promises.open;
+    let ledgerBytes = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementation(
+      async (openPath, flags, mode) => {
+        const handle = await originalOpen(openPath, flags, mode);
+        if (path.resolve(String(openPath)) !== path.resolve(usagePath)) {
+          return handle;
+        }
+        return new Proxy(handle, {
+          get(target, prop) {
+            if (prop === 'read') {
+              return async (
+                buffer: Buffer,
+                offset: number,
+                length: number,
+                position: number | null,
+              ) => {
+                const result = await target.read(
+                  buffer,
+                  offset,
+                  length,
+                  position,
+                );
+                ledgerBytes += result.bytesRead;
+                return result;
+              };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      },
+    );
+    const ledgerSize = fs.statSync(usagePath).size;
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(getUsageCoverageIndexStatsForTesting().streamingFallbackScans).toBe(
+      1,
+    );
+    expect(ledgerBytes).toBeLessThanOrEqual(2 * ledgerSize + 1024);
+  });
+
+  it('keeps the fuller equal-timestamp rebuild when an independent later run exists', async () => {
+    const project = '/salvage/with-run-tie';
+    const sessionId = 'sess-with-run-tie';
+    const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
+
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      startIso: '2026-07-01T00:00:05.000Z',
+      events: [
+        {
+          tokens: 777,
+          requestId: 'request-Y',
+          timestamp: '2026-07-01T00:00:10.000Z',
+        },
+      ],
+    });
+    const shortPrepared =
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(shortPrepared).not.toBeNull();
+    expect(commitUsageBeforeTranscriptDeletion(shortPrepared!)).toBe(true);
+
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      startIso: '2026-07-01T00:00:00.000Z',
+      events: [
+        {
+          tokens: 5_000,
+          requestId: 'request-X',
+          timestamp: '2026-07-01T00:00:03.000Z',
+        },
+        {
+          tokens: 777,
+          requestId: 'request-Y',
+          timestamp: '2026-07-01T00:00:10.000Z',
+        },
+      ],
+    });
+    const fullPrepared =
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(fullPrepared).not.toBeNull();
+    expect(commitUsageBeforeTranscriptDeletion(fullPrepared!)).toBe(true);
+
+    persistSessionUsage({
+      sessionId,
+      project,
+      startTime: new Date('2026-07-01T00:00:12.000Z'),
+      endTime: new Date('2026-07-01T00:00:15.000Z'),
+      metrics: minimalMetrics(111),
+    });
+
+    _resetReplayCacheForTest();
+    const sumTokens = (records: UsageSummaryRecord[]) =>
+      records
+        .filter((r) => r.sessionId === sessionId && r.project === project)
+        .reduce((sum, r) => sum + (r.models['qwen-max']?.totalTokens ?? 0), 0);
+    expect(sumTokens(await loadUsageHistory())).toBe(5_888);
+    expect(
+      sumTokens(
+        await loadUsageHistoryWithLive({ qwenHomeDir: tmpHome, sinceMs: 0 }),
+      ),
+    ).toBe(5_888);
+    const sources = await loadUsageDashboardSources([tmpHome]);
+    const dashboard = buildUsageDashboard(
+      sources.records,
+      { range: 'all' },
+      sources.ledgerDaily,
+      sources.runtimeScopes,
+    );
+    expect(dashboard.summary.totalTokens).toBe(5_888);
   });
 });

@@ -1076,6 +1076,7 @@ export async function prepareUsageBeforeTranscriptDeletion(
     );
     if (header.kind === 'skip') return null;
     let prefetchStamp: string | undefined;
+    let streamingFallback = false;
     if (header.kind === 'header') {
       try {
         const legacyCheck =
@@ -1088,6 +1089,7 @@ export async function prepareUsageBeforeTranscriptDeletion(
           return null;
         }
         prefetchStamp = legacyCheck.verifiedStamp;
+        streamingFallback = legacyCheck.indeterminate === true;
       } catch (e) {
         debugLogger.debug(
           `prepareUsageBeforeTranscriptDeletion: legacy prefetch check failed: ${e}`,
@@ -1102,6 +1104,7 @@ export async function prepareUsageBeforeTranscriptDeletion(
       if (
         await isTranscriptCoveredInUsageHistoryAsync(usagePath, rebuilt, {
           verifiedStamp: prefetchStamp,
+          streamingFallback,
         })
       ) {
         return null;
@@ -3674,7 +3677,11 @@ export function dedupBySessionId(
     ];
     const latestRebuild = coveringSnapshots.length
       ? coveringSnapshots.reduce((latest, record) =>
-          record.timestamp > latest.timestamp ? record : latest,
+          record.timestamp > latest.timestamp ||
+          (record.timestamp === latest.timestamp &&
+            preferEqualTimestampRecord(record, latest))
+            ? record
+            : latest,
         )
       : undefined;
     if (latestRebuild) {
