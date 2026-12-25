@@ -1526,4 +1526,206 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
     for (const name of ['Accept', 'Edit & accept', 'Dismiss', 'Snooze'])
       expect(within(card).queryByRole('button', { name })).toBeNull();
   });
+  it('locks editor inputs while edited confirmation replay is in flight', async () => {
+    const { client, inboxLearning } = createMockClient();
+    let release!: (report: DaemonInboxReplayReport) => void;
+    const reportPromise = new Promise<DaemonInboxReplayReport>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(inboxLearning.replayInboxPolicy).mockReturnValueOnce(
+      reportPromise,
+    );
+    vi.mocked(inboxLearning.decideInboxProposal).mockResolvedValueOnce({
+      proposal: { ...pendingProposal, status: 'accepted' },
+      settingsView: { ...baseView, revision: 4 },
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    const nameInput = within(editor).getByLabelText(
+      'Policy name',
+    ) as HTMLInputElement;
+    const modeSelect = within(editor).getByLabelText(
+      'Mode',
+    ) as HTMLSelectElement;
+    const actionCheckbox = within(editor).getByRole('checkbox', {
+      name: 'dispatch_playbook',
+    }) as HTMLInputElement;
+    fireEvent.change(nameInput, {
+      target: { value: 'Submitted name' },
+    });
+    fireEvent.click(
+      within(editor).getByRole('button', { name: 'Confirm edited policy' }),
+    );
+    await waitFor(() => {
+      expect(modeSelect.disabled).toBe(true);
+    });
+    expect(nameInput.disabled).toBe(true);
+    expect(actionCheckbox.disabled).toBe(true);
+    release({ ...sampleReplay, falsePositiveCount: 0 });
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-1',
+        expect.objectContaining({
+          expectedReplayId: 'rep-1',
+          editedPolicy: expect.objectContaining({
+            name: 'Submitted name',
+            mode: 'observe',
+          }),
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
+  it('disables confirming an edited policy with no selected actions', async () => {
+    const { client } = createMockClient();
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    const confirm = within(editor).getByRole('button', {
+      name: 'Confirm edited policy',
+    }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(
+      within(editor).getByRole('checkbox', { name: 'dispatch_playbook' }),
+    );
+    await waitFor(() => {
+      expect(confirm.disabled).toBe(true);
+    });
+  });
+  it('preserves the open editor of another proposal after a conflict refresh', async () => {
+    const otherProposal: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      id: 'prop-b',
+      targetPolicyId: 'p2',
+      draftPolicy: { ...basePolicy, id: 'p2', name: 'Other policy' },
+      previousPolicy: { ...basePolicy, id: 'p2', name: 'Other policy' },
+    };
+    const list = vi.fn().mockResolvedValue({
+      items: [pendingProposal, otherProposal],
+    });
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: list,
+    });
+    vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(
+      Object.assign(new Error('Conflict'), { status: 409 }),
+    );
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const cardA = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(cardA).getByRole('button', { name: 'Edit & accept' }),
+    );
+    const editor = await screen.findByTestId('inbox-proposal-editor-prop-1');
+    fireEvent.change(within(editor).getByLabelText('Policy name'), {
+      target: { value: 'Keep A draft' },
+    });
+    const cardB = screen.getByTestId('inbox-proposal-card-prop-b');
+    fireEvent.click(within(cardB).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('inbox-learning-notice').textContent).toContain(
+        '409',
+      );
+    });
+    expect(
+      (
+        within(
+          screen.getByTestId('inbox-proposal-editor-prop-1'),
+        ).getByLabelText('Policy name') as HTMLInputElement
+      ).value,
+    ).toBe('Keep A draft');
+  });
+  it('hides an open editor when a refresh reports that proposal snoozed', async () => {
+    const otherProposal: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      id: 'prop-b',
+      targetPolicyId: 'p2',
+      draftPolicy: { ...basePolicy, id: 'p2', name: 'Other policy' },
+      previousPolicy: { ...basePolicy, id: 'p2', name: 'Other policy' },
+    };
+    let snoozed = false;
+    const list = vi.fn().mockImplementation(async () => ({
+      items: [
+        snoozed
+          ? {
+              ...pendingProposal,
+              status: 'snoozed' as const,
+              snoozeUntil: 1730000090000,
+            }
+          : pendingProposal,
+        otherProposal,
+      ],
+    }));
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: list,
+    });
+    vi.mocked(inboxLearning.decideInboxProposal).mockRejectedValueOnce(
+      Object.assign(new Error('Conflict'), { status: 409 }),
+    );
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const cardA = await screen.findByTestId('inbox-proposal-card-prop-1');
+    fireEvent.click(
+      within(cardA).getByRole('button', { name: 'Edit & accept' }),
+    );
+    expect(
+      await screen.findByTestId('inbox-proposal-editor-prop-1'),
+    ).toBeTruthy();
+    snoozed = true;
+    const cardB = screen.getByTestId('inbox-proposal-card-prop-b');
+    fireEvent.click(within(cardB).getByRole('button', { name: 'Accept' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('inbox-proposal-editor-prop-1')).toBeNull();
+    });
+    expect(
+      within(screen.getByTestId('inbox-proposal-card-prop-1')).queryByRole(
+        'button',
+        { name: 'Confirm edited policy' },
+      ),
+    ).toBeNull();
+  });
 });

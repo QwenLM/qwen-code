@@ -771,7 +771,11 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
       );
     }
     h.state.settings.policies.push(
-      makePolicy({ id: 'other', mode: 'automatic', allowedActions: ['defer'] }),
+      makePolicy({
+        id: 'other',
+        mode: 'automatic',
+        allowedActions: ['defer', 'escalate_human'],
+      }),
     );
     expect(() =>
       accept({ allowedActions: ['defer', 'escalate_human'] }),
@@ -801,6 +805,46 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
         isWorkspaceVisible: () => true,
       }),
     ).toThrowError(expect.objectContaining({ status: 403 }));
+  });
+  it('rejects empty actions and ineffective update additions for enabled drafts', () => {
+    const target = makePolicy({
+      id: 'p-update',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const other = makePolicy({
+      id: 'p-other',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const settings = makeSettings({ policies: [target, other] });
+    const drafts: InboxAgentPolicy[] = [
+      makePolicy({
+        id: 'p-empty',
+        eventKinds: ['turn_completed'],
+        prSignals: undefined,
+        allowedActions: [],
+        allowedPlaybooks: [],
+      }),
+      { ...target, allowedActions: [] },
+      { ...target, allowedActions: ['defer', 'escalate_human'] },
+    ];
+    for (const draft of drafts) {
+      expect(() =>
+        assertDraftPolicyNoEscalation({
+          kind: draft.id === target.id ? 'update_policy' : 'create_policy',
+          workspaceId: 'ws-a',
+          draftPolicy: draft,
+          currentSettings: settings,
+          isWorkspaceVisible: () => true,
+          ...(draft.id === target.id ? { targetPolicy: target } : {}),
+        }),
+      ).toThrowError(expect.objectContaining({ status: 403 }));
+    }
   });
   it('rejects workspace/mode/action/tighten escalations with 403 and permits valid automatic & create_session grants', () => {
     const visible = (ws: string) => ws === 'ws-a' || ws === 'ws-b';

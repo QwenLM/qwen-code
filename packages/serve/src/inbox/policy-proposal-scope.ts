@@ -26,6 +26,7 @@ interface EffectiveAccess {
   actions: Set<string>;
   playbooks: Set<string>;
   conflicted: boolean;
+  uncovered: boolean;
 }
 
 const modeRank = (mode: InboxAgentMode) => INBOX_AGENT_MODES.indexOf(mode);
@@ -60,6 +61,7 @@ function effectiveAccess(
       actions: new Set(),
       playbooks: new Set(),
       conflicted: false,
+      uncovered: false,
     };
   }
   const instructions = new Set(
@@ -78,6 +80,7 @@ function effectiveAccess(
       actions: new Set(),
       playbooks: new Set(),
       conflicted: false,
+      uncovered: false,
     };
   }
   const intersect = (pick: (policy: InboxAgentPolicy) => readonly string[]) => {
@@ -102,6 +105,7 @@ function effectiveAccess(
     actions,
     playbooks,
     conflicted: instructions.size > 1,
+    uncovered: false,
   };
 }
 
@@ -114,7 +118,6 @@ function scopeAccess(
   const matched = policies.filter((policy) =>
     matchesScope(policy, workspaceId, scope),
   );
-  if (!matched.length) return effectiveAccess(settings, [], false);
   const uncovered =
     scope.eventKind === 'pr_attention' &&
     (!scope.signals.length ||
@@ -126,7 +129,9 @@ function scopeAccess(
               policy.prSignals.includes(signal),
           ),
       ));
-  return effectiveAccess(settings, matched, uncovered);
+  if (!matched.length)
+    return { ...effectiveAccess(settings, [], false), uncovered };
+  return { ...effectiveAccess(settings, matched, uncovered), uncovered };
 }
 
 function resolvesConflict(
@@ -198,7 +203,7 @@ export function policyScopeCovers(
 }
 
 export function candidatePolicyActionsAreEffective(
-  kind: 'create_policy' | 'update_policy',
+  kind: 'create_policy' | 'update_policy' | 'tighten_policy',
   settings: InboxAgentSettings,
   workspaceId: string,
   candidate: InboxAgentPolicy,
@@ -208,51 +213,79 @@ export function candidatePolicyActionsAreEffective(
     playbooks: readonly InboxAgentPlaybook[];
   },
 ): boolean {
+  const targetExists =
+    targetPolicy !== undefined &&
+    settings.policies.some((policy) => policy.id === targetPolicy.id);
+  if (kind === 'update_policy' && !targetExists) return false;
+  if (!candidate.enabled || candidate.mode === 'off') return true;
   if (
-    kind === 'update_policy' &&
-    (!targetPolicy ||
-      !settings.policies.some((policy) => policy.id === targetPolicy.id))
+    candidate.eventKinds.includes('pr_attention') &&
+    candidate.prSignals !== undefined &&
+    !candidate.prSignals.some(
+      (signal) => signal !== 'mergeReady' && signal !== 'merged',
+    )
   ) {
     return false;
   }
-  if (!candidate.enabled || candidate.mode === 'off') return true;
-  const requiredActions =
-    required?.actions ??
-    (kind === 'create_policy' || !targetPolicy
-      ? candidate.allowedActions
-      : candidate.allowedActions.filter(
-          (action) => !targetPolicy.allowedActions.includes(action),
-        ));
-  const requiredPlaybooks =
-    required?.playbooks ??
-    (candidate.allowedActions.includes('dispatch_playbook')
-      ? kind === 'create_policy' || !targetPolicy
-        ? candidate.allowedPlaybooks
-        : candidate.allowedPlaybooks.filter(
-            (playbook) => !targetPolicy.allowedPlaybooks.includes(playbook),
-          )
-      : []);
-  const candidatePolicies =
-    kind === 'create_policy' || !targetPolicy
-      ? [...settings.policies, candidate]
-      : settings.policies.map((policy) =>
-          policy.id === targetPolicy.id ? candidate : policy,
-        );
+  const effectiveTarget =
+    kind !== 'create_policy' && targetExists ? targetPolicy : undefined;
   const relevantScopes = targetScopes(candidate).filter((scope) =>
     scope.eventKind !== 'pr_attention'
       ? true
       : candidate.prSignals === undefined
         ? true
-        : scope.signals.length > 0 &&
-          scope.signals.every((signal) =>
-            candidate.prSignals!.includes(signal),
-          ),
+        : scope.signals.some((signal) => candidate.prSignals!.includes(signal)),
   );
+  if (kind === 'tighten_policy' && effectiveTarget) {
+    const candidatePolicies = settings.policies.map((policy) =>
+      policy.id === effectiveTarget.id ? candidate : policy,
+    );
+    return relevantScopes.every((scope) => {
+      const before = scopeAccess(
+        settings,
+        settings.policies,
+        workspaceId,
+        scope,
+      );
+      const after = scopeAccess(
+        settings,
+        candidatePolicies,
+        workspaceId,
+        scope,
+      );
+      return after.actions.size > 0 || before.actions.size === 0;
+    });
+  }
+  const requiredActions =
+    required?.actions ??
+    (kind === 'create_policy' || !effectiveTarget
+      ? candidate.allowedActions
+      : candidate.allowedActions.filter(
+          (action) => !effectiveTarget.allowedActions.includes(action),
+        ));
+  const requiredPlaybooks =
+    required?.playbooks ??
+    (candidate.allowedActions.includes('dispatch_playbook')
+      ? kind === 'create_policy' || !effectiveTarget
+        ? candidate.allowedPlaybooks
+        : candidate.allowedPlaybooks.filter(
+            (playbook) => !effectiveTarget.allowedPlaybooks.includes(playbook),
+          )
+      : []);
+  const candidatePolicies =
+    kind === 'create_policy' || !effectiveTarget
+      ? [...settings.policies, candidate]
+      : settings.policies.map((policy) =>
+          policy.id === effectiveTarget.id ? candidate : policy,
+        );
   return relevantScopes.every((scope) => {
     const access = scopeAccess(settings, candidatePolicies, workspaceId, scope);
+    const requiredModeRank = access.uncovered
+      ? Math.min(modeRank(candidate.mode), modeRank('assist'))
+      : modeRank(candidate.mode);
     return (
       !access.conflicted &&
-      access.mode >= modeRank(candidate.mode) &&
+      access.mode >= requiredModeRank &&
       requiredActions.every((action) => access.actions.has(action)) &&
       requiredPlaybooks.every((playbook) => access.playbooks.has(playbook)) &&
       candidate.allowedActions.length > 0 &&
@@ -273,7 +306,11 @@ export function hasEffectiveAccessEscalation(
     (policy) => policy.id !== targetPolicy.id,
   );
   return targetScopes(targetPolicy).some((scope) => {
-    if (!matchesScope(targetPolicy, workspaceId, scope)) return false;
+    if (
+      ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind) ||
+      !matchesScope(targetPolicy, workspaceId, scope)
+    )
+      return false;
     const before = scopeAccess(
       currentSettings,
       [targetPolicy, ...others],
@@ -293,6 +330,13 @@ export function hasEffectiveAccessEscalation(
   });
 }
 
+const ALWAYS_HUMAN_EVENT_KINDS = new Set<InboxAgentEventKind>([
+  'permission_requested',
+  'question_asked',
+  'pr_ready_to_merge',
+  'daemon_issue',
+]);
+
 export function hasDisableEscalation(
   currentSettings: InboxAgentSettings,
   workspaceId: string,
@@ -303,7 +347,11 @@ export function hasDisableEscalation(
     item.id === policy.id ? { ...item, enabled: false } : item,
   );
   return targetScopes(policy).some((scope) => {
-    if (!matchesScope(policy, workspaceId, scope)) return false;
+    if (
+      ALWAYS_HUMAN_EVENT_KINDS.has(scope.eventKind) ||
+      !matchesScope(policy, workspaceId, scope)
+    )
+      return false;
     return broadensAccess(
       scopeAccess(
         currentSettings,

@@ -3,7 +3,14 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -106,6 +113,7 @@ function createHarness(options?: {
   initialSettings?: InboxAgentSettings;
   visibleWorkspaces?: string[];
   polishRationale?: InboxProposalRationalePolisher;
+  beforeExperienceUpsert?: () => void;
 }) {
   const dir = mkdtempSync(join(tmpdir(), 'inbox-proposals-life-'));
   tempDirs.push(dir);
@@ -123,11 +131,20 @@ function createHarness(options?: {
       state.settings.learning ?? { ...DEFAULT_INBOX_AGENT_LEARNING },
     now: () => state.nowMs,
   });
-  const experienceStore = createInboxExperienceStore({
+  const baseExperienceStore = createInboxExperienceStore({
     file: join(dir, 'agent.experience.json'),
     isWorkspaceAuthorized: isVisible,
     now: () => state.nowMs,
   });
+  const experienceStore = options?.beforeExperienceUpsert
+    ? {
+        ...baseExperienceStore,
+        upsert(input: unknown) {
+          options.beforeExperienceUpsert?.();
+          return baseExperienceStore.upsert(input);
+        },
+      }
+    : baseExperienceStore;
   const settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'> =
     {
       current(): SettingsView {
@@ -222,6 +239,7 @@ function createHarness(options?: {
     }
   }
   return {
+    dir,
     file,
     state,
     episodeStore,
@@ -1005,11 +1023,26 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
       choice: 'accept',
       settingsRevision: h.state.revision,
     });
+    const regeneratedEntry = h.experienceStore.listForWorkspace('ws-a')[0]!;
+    expect(h.experienceStore.listForWorkspace('ws-a')).toHaveLength(1);
     h.addEpisodes(1, { ...rejectCi, policyIds: [] }, 10_000);
     const expanded = (await h.service.mine()).created;
     expect(expanded).toHaveLength(1);
+    expect(expanded[0]!.draftExperience?.guidance).toBe(
+      regenerated[0]!.draftExperience?.guidance,
+    );
     expect(expanded[0]!.draftExperience?.evidenceEpisodeIds).not.toEqual(
       proposal.draftExperience?.evidenceEpisodeIds,
+    );
+    h.service.decide(expanded[0]!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    const updated = h.experienceStore.listForWorkspace('ws-a');
+    expect(updated).toHaveLength(1);
+    expect(updated[0]!.id).toBe(regeneratedEntry.id);
+    expect(updated[0]!.evidenceEpisodeIds).toEqual(
+      [...(expanded[0]!.draftExperience?.evidenceEpisodeIds ?? [])].sort(),
     );
   });
   it('discards candidates whose evidence disappears during async polishing', async () => {
@@ -1034,5 +1067,419 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     expect(h.episodeStore.clear('ws-a').deletedCount).toBe(2);
     release();
     expect((await pending).created).toHaveLength(0);
+  });
+  it('restores a disabled experience when proposal persistence fails after upsert', async () => {
+    let arm = false;
+    let swapped = false;
+    let backup = '';
+    const h = createHarness({
+      beforeExperienceUpsert: () => {
+        if (!arm || swapped) return;
+        swapped = true;
+        backup = join(h.dir, 'proposals.bak');
+        renameSync(h.file, backup);
+        mkdirSync(h.file);
+      },
+    });
+    h.addEpisodes(2, rejectCi);
+    const [first] = (await h.service.mine()).created;
+    h.service.decide(first!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    const [created] = h.experienceStore.listForWorkspace('ws-a');
+    h.experienceStore.upsert({
+      id: created!.id,
+      workspaceId: created!.workspaceId,
+      eventKinds: created!.eventKinds,
+      ...(created!.prSignals ? { prSignals: created!.prSignals } : {}),
+      title: created!.title,
+      guidance: created!.guidance,
+      evidenceEpisodeIds: created!.evidenceEpisodeIds,
+      status: 'disabled',
+    });
+    const oldEvidence = [...created!.evidenceEpisodeIds];
+    expect(h.episodeStore.clear('ws-a').deletedCount).toBe(2);
+    h.addEpisodes(2, rejectCi, 10_000);
+    const [replacement] = (await h.service.mine()).created;
+    expect(replacement!.kind).toBe('experience_candidate');
+    arm = true;
+    expectStatus(
+      () =>
+        h.service.decide(replacement!.id, {
+          choice: 'accept',
+          settingsRevision: h.state.revision,
+        }),
+      503,
+    );
+    rmSync(h.file, { recursive: true, force: true });
+    renameSync(backup, h.file);
+    const persisted = JSON.parse(readFileSync(h.file, 'utf8')) as {
+      proposals: Array<{ id: string; status: string }>;
+    };
+    expect(
+      persisted.proposals.find((p) => p.id === replacement!.id)?.status,
+    ).toBe('pending');
+    const reloaded = createInboxExperienceStore({
+      file: join(h.dir, 'agent.experience.json'),
+      isWorkspaceAuthorized: (ws) => ws === 'ws-a',
+      now: () => h.state.nowMs,
+    });
+    const [restored] = reloaded.listForWorkspace('ws-a');
+    expect(restored!.id).toBe(created!.id);
+    expect(restored!.status).toBe('disabled');
+    expect(restored!.evidenceEpisodeIds).toEqual(oldEvidence);
+  });
+  it('blocks mixed-signal intersections and allows uncovered-scope capped automatic grants', async () => {
+    const conflict = makePolicy({
+      id: 'p-conflict',
+      prSignals: ['conflict'],
+      allowedActions: ['defer'],
+      allowedPlaybooks: [],
+    });
+    const h = harnessWith([conflict]);
+    h.addEpisodes(3, {
+      ...rejectCi,
+      proposedAction: 'escalate_human',
+      humanAction: 'accept',
+    });
+    expect((await h.service.mine()).created).toHaveLength(0);
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'create_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: makePolicy({
+          id: 'learned',
+          prSignals: ['failingCi'],
+          allowedActions: ['escalate_human'],
+          allowedPlaybooks: [],
+        }),
+        currentSettings: h.state.settings,
+        isWorkspaceVisible: () => true,
+      }),
+    ).toThrowError(expect.objectContaining({ status: 403 }));
+    const sameBatch = createHarness();
+    sameBatch.addEpisodes(
+      3,
+      {
+        ...rejectCi,
+        prSignals: ['conflict'],
+        proposedAction: 'defer',
+        humanAction: 'accept',
+      },
+      1_000,
+    );
+    sameBatch.addEpisodes(
+      3,
+      {
+        ...rejectCi,
+        proposedAction: 'escalate_human',
+        humanAction: 'accept',
+      },
+      10_000,
+    );
+    const mixed = (await sameBatch.service.mine()).created;
+    expect(mixed).toHaveLength(1);
+    expect(mixed[0]!.draftPolicy?.prSignals).toEqual(['conflict']);
+    const grant = makePolicy({ mode: 'automatic' });
+    expect(() =>
+      assertDraftPolicyNoEscalation({
+        kind: 'create_policy',
+        workspaceId: 'ws-a',
+        draftPolicy: makePolicy({
+          id: 'learned-auto',
+          mode: 'automatic',
+          prSignals: ['failingCi'],
+          allowedActions: ['escalate_human'],
+          allowedPlaybooks: [],
+        }),
+        currentSettings: makeSettings({ mode: 'automatic', policies: [grant] }),
+        isWorkspaceVisible: () => true,
+      }),
+    ).not.toThrow();
+  });
+  it('keeps non-rejected playbooks when a specific playbook is rejected', async () => {
+    const target = makePolicy({
+      id: 'p-pb',
+      allowedActions: ['defer', 'dispatch_playbook'],
+      allowedPlaybooks: ['investigate_pr_ci', 'maintain_pr'],
+    });
+    const h = harnessWith([target]);
+    h.addEpisodes(2, {
+      ...rejectCi,
+      proposedAction: 'dispatch_playbook',
+      proposedPlaybook: 'investigate_pr_ci',
+      humanAction: 'reject',
+      policyIds: ['p-pb'],
+    });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.kind).toBe('tighten_policy');
+    expect(proposal!.draftPolicy?.allowedActions).toEqual([
+      'defer',
+      'dispatch_playbook',
+    ]);
+    expect(proposal!.draftPolicy?.allowedPlaybooks).toEqual(['maintain_pr']);
+    h.service.decide(proposal!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    expect(h.state.settings.policies[0]!.allowedPlaybooks).toEqual([
+      'maintain_pr',
+    ]);
+  });
+  it('requires fresh post-tighten support before re-adding narrowed actions or signals', async () => {
+    const target = makePolicy({
+      id: 'p',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      allowedActions: ['defer', 'dismiss_event'],
+      allowedPlaybooks: [],
+    });
+    const h = harnessWith([target]);
+    h.addEpisodes(
+      8,
+      {
+        ...dismissTurn,
+        proposedAction: 'dismiss_event',
+        humanAction: 'accept',
+      },
+      1_000,
+    );
+    h.addEpisodes(
+      2,
+      {
+        ...dismissTurn,
+        proposedAction: 'dismiss_event',
+        humanAction: 'reject',
+        outcome: 'escalated',
+        policyIds: ['p'],
+      },
+      10_000,
+    );
+    const [tighten] = (await h.service.mine()).created;
+    expect(tighten!.kind).toBe('tighten_policy');
+    expect(tighten!.draftPolicy?.allowedActions).toEqual(['defer']);
+    h.service.decide(tighten!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    expect((await h.service.mine()).created).toHaveLength(0);
+    h.state.nowMs += 60_000;
+    h.addEpisodes(
+      2,
+      {
+        ...dismissTurn,
+        proposedAction: 'dismiss_event',
+        humanAction: 'accept',
+      },
+      1_000,
+    );
+    expect((await h.service.mine()).created).toHaveLength(0);
+    h.addEpisodes(
+      1,
+      {
+        ...dismissTurn,
+        proposedAction: 'dismiss_event',
+        humanAction: 'accept',
+      },
+      5_000,
+    );
+    const [restored] = (await h.service.mine()).created;
+    expect(restored!.kind).toBe('update_policy');
+    expect(restored!.draftPolicy?.allowedActions).toContain('dismiss_event');
+    const signalTarget = makePolicy({
+      id: 'p-sig',
+      prSignals: ['failingCi', 'conflict'],
+      allowedActions: ['escalate_human'],
+      allowedPlaybooks: [],
+    });
+    const hs = harnessWith([signalTarget]);
+    hs.addEpisodes(
+      8,
+      {
+        ...rejectCi,
+        proposedAction: 'escalate_human',
+        humanAction: 'accept',
+        policyIds: ['p-sig'],
+      },
+      1_000,
+    );
+    hs.addEpisodes(2, { ...rejectCi, policyIds: ['p-sig'] }, 10_000);
+    const [signalTighten] = (await hs.service.mine()).created;
+    expect(signalTighten!.kind).toBe('tighten_policy');
+    expect(signalTighten!.draftPolicy?.prSignals).toEqual(['conflict']);
+    hs.service.decide(signalTighten!.id, {
+      choice: 'accept',
+      settingsRevision: hs.state.revision,
+    });
+    expect((await hs.service.mine()).created).toHaveLength(0);
+    hs.state.nowMs += 60_000;
+    hs.addEpisodes(
+      3,
+      {
+        ...rejectCi,
+        proposedAction: 'escalate_human',
+        humanAction: 'accept',
+        policyIds: ['p-sig'],
+      },
+      1_000,
+    );
+    const [signalRestore] = (await hs.service.mine()).created;
+    expect(signalRestore!.kind).toBe('update_policy');
+    expect(signalRestore!.draftPolicy?.prSignals).toEqual([
+      'conflict',
+      'failingCi',
+    ]);
+  });
+  it('consumes all policy correction evidence beyond the experience display cap', async () => {
+    const auto = makePolicy({
+      id: 'p-auto',
+      eventKinds: ['turn_completed'],
+      prSignals: undefined,
+      mode: 'automatic',
+      allowedActions: ['archive_session'],
+      allowedPlaybooks: [],
+    });
+    const h = createHarness({
+      initialSettings: makeSettings({
+        mode: 'automatic',
+        session: {
+          ...DEFAULT_INBOX_AGENT_SETTINGS.session,
+          archive: 'on_completion',
+        },
+        policies: [auto],
+      }),
+    });
+    const correction = {
+      ...dismissTurn,
+      proposedAction: 'archive_session',
+      humanAction: 'undo',
+      sessionOwnership: 'agent_private',
+      policyIds: ['p-auto'],
+    } as const;
+    h.addEpisodes(202, correction);
+    const [first] = (await h.service.mine()).created;
+    expect(first!.kind).toBe('tighten_policy');
+    expect(first!.supportCount).toBe(202);
+    expect(first!.evidenceEpisodeIds).toHaveLength(202);
+    expect(first!.draftPolicy?.mode).toBe('assist');
+    h.service.decide(first!.id, {
+      choice: 'accept',
+      settingsRevision: h.state.revision,
+    });
+    expect((await h.service.mine()).created).toHaveLength(0);
+    h.addEpisodes(2, correction, 300_000);
+    const [next] = (await h.service.mine()).created;
+    expect(next!.kind).toBe('tighten_policy');
+    expect(next!.supportCount).toBe(2);
+    expect(
+      next!.evidenceEpisodeIds.some((id) =>
+        first!.evidenceEpisodeIds.includes(id),
+      ),
+    ).toBe(false);
+  });
+  it('does not let dismissed candidates constrain later groups in the same batch', async () => {
+    const h = createHarness();
+    h.addEpisodes(
+      3,
+      {
+        ...dismissTurn,
+        sessionOwnership: 'agent_private',
+        proposedAction: 'defer',
+        humanAction: 'defer',
+      },
+      1_000,
+    );
+    const [first] = (await h.service.mine()).created;
+    expect(first!.kind).toBe('create_policy');
+    h.service.decide(first!.id, {
+      choice: 'dismiss',
+      settingsRevision: h.state.revision,
+    });
+    h.addEpisodes(
+      3,
+      {
+        ...dismissTurn,
+        sessionOwnership: 'developer',
+        proposedAction: 'dismiss_event',
+        humanAction: 'accept',
+      },
+      10_000,
+    );
+    const result = await h.service.mine();
+    expect(result.skippedExisting).toBe(1);
+    expect(result.created).toHaveLength(1);
+    expect(result.created[0]!.draftPolicy?.allowedActions).toEqual([
+      'dismiss_event',
+    ]);
+  });
+  it('ignores S11-ineligible active-watch and hard-blocker episodes for positive mining', async () => {
+    const watched = createHarness();
+    watched.addEpisodes(3, { ...dismissTurn, hadActiveWatch: true });
+    expect((await watched.service.mine()).created).toHaveLength(0);
+    const blocked = createHarness();
+    blocked.addEpisodes(3, {
+      ...dismissTurn,
+      eventKind: 'permission_requested',
+      proposedAction: 'defer',
+      humanAction: 'defer',
+    });
+    expect((await blocked.service.mine()).created).toHaveLength(0);
+  });
+  it('distinguishes dismissed experiences by ownership and correction content', async () => {
+    const h = createHarness();
+    h.addEpisodes(
+      2,
+      {
+        ...rejectCi,
+        sessionOwnership: 'agent_private',
+        proposedAction: 'escalate_human',
+        humanAction: 'reject',
+        outcome: 'escalated',
+        policyIds: [],
+      },
+      1_000,
+    );
+    const [first] = (await h.service.mine()).created;
+    expect(first!.kind).toBe('experience_candidate');
+    h.service.decide(first!.id, {
+      choice: 'dismiss',
+      settingsRevision: h.state.revision,
+    });
+    expect(h.episodeStore.clear('ws-a').deletedCount).toBe(2);
+    h.addEpisodes(
+      2,
+      {
+        ...rejectCi,
+        sessionOwnership: 'developer',
+        proposedAction: 'escalate_human',
+        humanAction: 'reject',
+        outcome: 'escalated',
+        policyIds: [],
+      },
+      10_000,
+    );
+    const result = await h.service.mine();
+    expect(result.skippedExisting).toBe(0);
+    expect(result.created).toHaveLength(1);
+    expect(result.created[0]!.draftExperience?.guidance).toContain(
+      'developer session',
+    );
+  });
+  it('rejects accepting an experience proposal after its evidence was cleared', async () => {
+    const h = createHarness();
+    h.addEpisodes(2, { ...rejectCi, policyIds: [] });
+    const [proposal] = (await h.service.mine()).created;
+    expect(proposal!.kind).toBe('experience_candidate');
+    expect(h.episodeStore.clear('ws-a').deletedCount).toBe(2);
+    expectStatus(
+      () =>
+        h.service.decide(proposal!.id, {
+          choice: 'accept',
+          settingsRevision: h.state.revision,
+        }),
+      409,
+    );
+    expect(h.experienceStore.listForWorkspace('ws-a')).toHaveLength(0);
   });
 });

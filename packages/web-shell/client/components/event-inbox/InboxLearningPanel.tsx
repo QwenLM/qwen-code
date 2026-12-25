@@ -187,6 +187,8 @@ export function InboxLearningPanel({
   );
   const [editedPolicy, setEditedPolicy] =
     useState<DaemonInboxAgentPolicy | null>(null);
+  const editedPolicyRef = useRef(editedPolicy);
+  editedPolicyRef.current = editedPolicy;
   const [snoozeDaysById, setSnoozeDaysById] = useState<Record<string, number>>(
     {},
   );
@@ -355,10 +357,6 @@ export function InboxLearningPanel({
       if (status === 409) {
         setNotice({ kind: 'alert', text: label('conflict') });
         if (refreshOnConflict) {
-          if (!preserveEditOnConflict) {
-            setEditingProposalId(null);
-            setEditedPolicy(null);
-          }
           try {
             await onRefreshSettings(ctrl.signal);
             if (!ctrl.signal.aborted) {
@@ -368,20 +366,19 @@ export function InboxLearningPanel({
                 proposalStatus,
                 experienceStatus,
               );
-              if (preserveEditOnConflict) {
-                const stillPending =
-                  editingProposalId !== null &&
-                  latest?.some(
-                    (proposal) =>
-                      proposal.id === editingProposalId &&
-                      proposal.status === 'pending' &&
-                      proposal.draftPolicy !== undefined,
-                  );
-                if (stillPending) setReplays({});
-                else {
-                  setEditingProposalId(null);
-                  setEditedPolicy(null);
-                }
+              const stillPending =
+                editingProposalId !== null &&
+                latest?.some(
+                  (proposal) =>
+                    proposal.id === editingProposalId &&
+                    proposal.status === 'pending' &&
+                    proposal.draftPolicy !== undefined,
+                );
+              if (!stillPending) {
+                setEditingProposalId(null);
+                setEditedPolicy(null);
+              } else if (preserveEditOnConflict) {
+                setReplays({});
               }
             }
           } catch {
@@ -584,7 +581,9 @@ export function InboxLearningPanel({
 
         {proposals.map((proposal) => {
           const isEditing =
-            editingProposalId === proposal.id && editedPolicy !== null;
+            proposal.status === 'pending' &&
+            editingProposalId === proposal.id &&
+            editedPolicy !== null;
           const snoozeDays = snoozeDaysById[proposal.id] ?? 7;
           const canDecide = proposal.status === 'pending';
           const canRollback =
@@ -703,6 +702,7 @@ export function InboxLearningPanel({
                     {t('eventInbox.schedulerSettings.name')}
                     <Input
                       className="h-8 min-w-0"
+                      disabled={busy}
                       value={editedPolicy.name}
                       onChange={(e) =>
                         setEditedPolicy({
@@ -717,6 +717,7 @@ export function InboxLearningPanel({
                     <select
                       aria-label={t('eventInbox.schedulerSettings.mode')}
                       className="h-8 w-full min-w-0 rounded-md border bg-background px-2"
+                      disabled={busy}
                       value={editedPolicy.mode}
                       onChange={(e) =>
                         setEditedPolicy({
@@ -743,6 +744,7 @@ export function InboxLearningPanel({
                           className="flex min-w-0 items-center gap-1.5"
                         >
                           <Checkbox
+                            disabled={busy}
                             checked={editedPolicy.allowedActions.includes(act)}
                             onCheckedChange={(checked) =>
                               setEditedPolicy({
@@ -770,6 +772,7 @@ export function InboxLearningPanel({
                     {t('eventInbox.schedulerSettings.instructions')}
                     <Textarea
                       className="min-h-12 min-w-0"
+                      disabled={busy}
                       value={editedPolicy.instructions}
                       onChange={(e) =>
                         setEditedPolicy({
@@ -783,27 +786,43 @@ export function InboxLearningPanel({
                     <Button
                       type="button"
                       size="sm"
-                      disabled={busy || !editedPolicy.name.trim()}
-                      onClick={() =>
+                      disabled={
+                        busy ||
+                        !editedPolicy.name.trim() ||
+                        (editedPolicy.enabled &&
+                          editedPolicy.allowedActions.length === 0)
+                      }
+                      onClick={() => {
+                        const submittedPolicy = editedPolicy;
                         void runAction(
                           async (signal) => {
                             const replayKey = candidateReplayKey(
                               view.revision,
                               proposal,
-                              editedPolicy,
+                              submittedPolicy,
                             );
                             const report = await learning.replayInboxPolicy(
                               {
                                 settings: buildCandidateSettings(
                                   view.settings,
                                   proposal,
-                                  editedPolicy,
+                                  submittedPolicy,
                                 ),
                                 workspaceIds: [proposal.workspaceId],
                               },
                               signal,
                             );
                             if (signal.aborted) return;
+                            if (
+                              JSON.stringify(editedPolicyRef.current) !==
+                              JSON.stringify(submittedPolicy)
+                            ) {
+                              setNotice({
+                                kind: 'alert',
+                                text: label('conflict'),
+                              });
+                              return;
+                            }
                             const prior = replays[proposal.id];
                             const seen =
                               prior?.key === replayKey
@@ -856,8 +875,8 @@ export function InboxLearningPanel({
                             refreshOnConflict: true,
                             preserveEditOnConflict: true,
                           },
-                        )
-                      }
+                        );
+                      }}
                     >
                       {label('confirmEdited')}
                     </Button>

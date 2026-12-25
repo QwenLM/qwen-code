@@ -445,10 +445,13 @@ function precheckPolicy(
         a === 'archive_session'
           ? cur.session.archive === 'on_completion'
           : isActionSupported(a, cur);
+      const retainedAction =
+        retained?.allowedActions.some((item) => item === a) ?? false;
+      const settingsDependent =
+        a === 'create_session' || a === 'archive_session';
       deny(
         currentlySupported ||
-          (a === 'dispatch_playbook' &&
-            retained?.allowedActions.some((item) => item === a)),
+          (retainedAction && !(settingsDependent && !currentlySupported)),
         'Policy action is not permitted',
       );
     }
