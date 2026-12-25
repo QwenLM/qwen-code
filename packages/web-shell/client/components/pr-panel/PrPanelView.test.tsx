@@ -783,6 +783,69 @@ describe('PrPanelView', () => {
     ).toBe(false);
   });
 
+  it('keeps the discussion in time order after loading older comments', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          comments: [
+            {
+              id: 'PRR_REVIEW',
+              kind: 'review',
+              author: 'bob',
+              state: 'COMMENTED',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 1200) * 1000,
+              ).toISOString(),
+              body: 'Review submitted before the older comment.',
+            },
+            {
+              id: 'IC_NEW',
+              kind: 'issue_comment',
+              author: 'alice',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 600) * 1000,
+              ).toISOString(),
+              body: 'Newest S2 comment.',
+            },
+          ],
+          commentsHasMore: true,
+          commentsBeforeCursor: 'cursor-1',
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          comments: [
+            {
+              id: 'IC_OLD',
+              kind: 'issue_comment',
+              author: 'carol',
+              createdAt: new Date(
+                (SAMPLE_NOW_SECONDS - 900) * 1000,
+              ).toISOString(),
+              body: 'Older comment, posted after the review.',
+            },
+          ],
+          commentsHasMore: false,
+          commentsBeforeCursor: undefined,
+        }),
+      );
+
+    mount({ discussionSupported: true, fetchDiscussion });
+    await flush();
+    await clickId('pr-discussion-load-older');
+
+    const renderedIds = Array.from(
+      container.querySelectorAll('[data-testid^="pr-discussion-comment-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    expect(renderedIds).toEqual([
+      'pr-discussion-comment-PRR_REVIEW',
+      'pr-discussion-comment-IC_OLD',
+      'pr-discussion-comment-IC_NEW',
+    ]);
+  });
+
   it('resets the load-older latch when a refresh supersedes an in-flight older page', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
     let resolveOlderPage!: (
