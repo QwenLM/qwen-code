@@ -43,7 +43,7 @@
 在 `StoreModels` 中新增不可变交接模型：
 
 - `UnprojectedTail(boolean truncated, Set<String> eventTypes, Set<String> turnIds)` 及常量 `UnprojectedTail.EMPTY`。
-- `MessageHandoffPage(List<ItemRecord> items, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`。
+- `MessageHandoffPage(List<ItemRecord> items, Map<String, Map<String, Object>> usage, boolean hasMore, String nextCursor, long coveredSequence, long throughSequence, long lastSequence, String activeTurnId, UnprojectedTail unprojectedTail)`。
 
 在 `EventProjectionStore` 中新增 `findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit)`，并在 `ManagedAgentStore` 上以 `@Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)` 暴露。原有 `findMessagePage(...)` 方法保持完全不变。
 
@@ -69,7 +69,7 @@
 - **快路径**：若本页所有条目均满足 `item.lastSequence() <= through`，零额外 SQL 直接返回。在 `projection_version` 不变且所有 `ma_message` 写入均推进 `last_sequence` 的前提下，此类条目内容必然与 `through` 时刻完全一致。
 - **有界漂移重建路径**（仅当本页存在 `item.lastSequence() > through` 的条目时触发）：
   - 校验漂移跨度 `covered - through <= 1024`，通过 `uk_ma_public_event_business_key` 有界读取 `(through, covered]`（`LIMIT 1025`），验证序列号从 `through + 1` 至 `covered` 严格连续且不包含 `stream.reconciled`；否则 fail-closed 抛出 `409 message_projection_changed`。
-  - **Assistant `message` 条目**（`type = "message"`、`role = "assistant"`）：对 `(through, covered]` 中命中该条目的 `item.output_text.delta`、`item.reasoning.delta` 以及该 Turn 终态事件执行逆序回卷，截断前严格校验 `part.text().endsWith(deltaText)`，在 `part.firstSequence == event.sequence` 且文本回空时移除 `through` 之后新建的分片；若该 Turn 在 `through` 之后结算则将条目状态恢复为 `"in_progress"`，并将 `lastSequence` 钳位至 `<= through`。`revision` 与 `updatedAt` 保留实时值；ACP 帧不读取这两个字段。该路径天然兼容内联 `parts_json` 与 `>64 KiB` 的 `ma_resource` 大消息体、推理→正文切换以及 `text → tool_call → text`。
+  - **Assistant `message` 条目**（`type = "message"`、`role = "assistant"`）：对 `(through, covered]` 中命中该条目的 `item.output_text.delta`、`item.reasoning.delta` 以及该 Turn 终态事件执行逆序回卷，截断前严格校验 `part.text().endsWith(deltaText)`，在 `part.firstSequence == event.sequence` 且文本回空时移除 `through` 之后新建的分片；若该 Turn 在 `through` 之后结算则将条目状态恢复为 `"in_progress"`，并将 `lastSequence` 钳位至 `<= through`。`revision` 与 `updatedAt` 保留实时值。ACP 帧只读取文本分段的 `updatedAt`，用作[消息时间](2026-12-24-managed-turn-usage-and-duration.zh-CN.md)；回卷后的分段可能先显示较晚的时间，直到事件后缀送达设置该时间的文本。该路径天然兼容内联 `parts_json` 与 `>64 KiB` 的 `ma_resource` 大消息体、推理→正文切换以及 `text → tool_call → text`。
   - **非 Assistant 漂移条目**（`tool_call`、用户 `message`）：若 `item.firstSequence() > replay_floor_sequence`，通过 `idx_ma_event_turn` 有界读取 `[item.firstSequence(), through]` 区间内的该 Turn 事件（`LIMIT 1025`），使用与 `AgentMessageProjection` 完全一致的内存投影规则（`materializeTool` / `materializeInput` / `settleTurnItems`）重放至 `<= through`。
   - **有界失败路径（Fail-Closed）**：任何不变量或上限不满足（事件间隙、`stream.reconciled`、后缀不匹配、事件数超限、未识别事件修改，或非 Assistant 条目 `firstSequence <= replay_floor_sequence`）均立即抛出 `409 message_projection_changed`。
 
@@ -77,7 +77,7 @@
 
 在不修改 `ApiModels`、OpenAPI 或任何现有 HTTP 路由的前提下，提供面向 Java 调用方的专用方法：
 
-- 新增记录 `ManagedAgentService.PublicItemHandoffPage`（含 `data`、`hasMore`、`nextCursor`、`coveredSequence`、`throughSequence`、`lastSequence`、`activeTurnId`、`unprojectedTail`）。
+- 记录 `StoreModels.MessageHandoffPage`（含 `items`、`usage`、`hasMore`、`nextCursor`、`coveredSequence`、`throughSequence`、`lastSequence`、`activeTurnId`、`unprojectedTail`）。
 - 新增 `ManagedAgentService.listPublicItemsForHandoff(tenantId, actorId, sessionId, cursor, requestedLimit)`：执行 `requireReadableSession` 与 `limit(requestedLimit)` 校验后委托 `store.findMessageHandoffPage`。
 - 原有 `listPublicItems` 与 `exportPage` 保持完全不变。
 

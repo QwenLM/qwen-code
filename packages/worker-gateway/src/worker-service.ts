@@ -21,6 +21,10 @@ import {
   sha256Hex,
 } from './crypto-utils.js';
 import { GatewayError } from './errors.js';
+import {
+  clampWorkerErrorStatus,
+  isValidWorkerSuccessStatus,
+} from './http-utils.js';
 import type { JavaWorkspaceRegistrationClient } from './java-workspace-client.js';
 import {
   buildVirtualMountRoot,
@@ -877,9 +881,9 @@ export class WorkerService {
       body: JSON.stringify({ path: cleanPath }),
       timeoutMs: this.#controlTimeoutMs,
     });
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       throw new GatewayError(
-        reply.status >= 400 ? reply.status : 502,
+        clampWorkerErrorStatus(reply.status, 502),
         reply.errorCode ?? 'personal_worker_probe_failed',
         'Personal worker failed to probe directory.',
       );
@@ -946,9 +950,9 @@ export class WorkerService {
       body: JSON.stringify({ path: cleanPath, displayName: cleanName }),
       timeoutMs: this.#controlTimeoutMs,
     });
-    if (reply.status < 200 || reply.status >= 300) {
+    if (!isValidWorkerSuccessStatus(reply.status)) {
       throw new GatewayError(
-        reply.status >= 400 ? reply.status : 502,
+        clampWorkerErrorStatus(reply.status, 502),
         reply.errorCode ?? 'personal_worker_register_failed',
         'Personal worker refused directory registration.',
       );

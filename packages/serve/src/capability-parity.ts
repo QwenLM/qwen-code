@@ -137,14 +137,11 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_transcript_compact: LEGACY_ONLY(
     'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
-  turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
-    'Checks the captured native skill files before prompt enqueue',
+  turn_extension_lease_only: NO_MANAGED_EQUIVALENT(
+    'Reserves a local extension generation with live Skill discovery.',
   ),
   turn_extension_store_lease: NO_MANAGED_EQUIVALENT(
     'A local Serve child holds an installed extension generation through its turn.',
-  ),
-  turn_skill_file_snapshot: NO_MANAGED_EQUIVALENT(
-    'optional snapshot support is restricted to trusted local daemon sessions',
   ),
   session_turn_status: NO_MANAGED_EQUIVALENT(
     'Managed reads Turns by list and get, not a status route',
@@ -200,6 +197,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'Managed workspace artifact reads are JSON cursor pages without progressive streaming or session-summary updates',
   ),
   session_sources: NO_MANAGED_EQUIVALENT('no Managed session source list'),
+  session_source_sessions: NO_MANAGED_EQUIVALENT(
+    'no Managed session source list',
+  ),
   generated_ui_state: NO_MANAGED_EQUIVALENT(
     'no Managed Generated UI view state store',
   ),
@@ -332,6 +332,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:SESSION_DELETE',
   },
+  session_delete_include_children: NO_MANAGED_EQUIVALENT(
+    'Managed lifecycle deletion coordinates hosted child runs automatically rather than via a client includeChildren switch',
+  ),
   session_storage_conflict_repair: NO_MANAGED_EQUIVALENT(
     'durable store owns storage conflicts',
   ),
@@ -481,6 +484,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_file_diff: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR file diff route',
+  ),
+  workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR viewed-files sync route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -634,6 +640,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no Managed Workspace stop route',
   ),
   workspace_local_open: LEGACY_ONLY('a daemon-host open; Managed has none'),
+  workspace_local_file_open: LEGACY_ONLY(
+    'a daemon-host open; Managed has none',
+  ),
   workspace_local_terminal: LEGACY_ONLY(
     'a daemon-host terminal; Managed has none',
   ),
@@ -676,7 +685,13 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_bundle_export_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
+  workspace_session_bundle_export_files_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
   workspace_session_import_v1: NO_MANAGED_EQUIVALENT(
+    'Managed sessions have no local transcript bundle transport',
+  ),
+  workspace_session_import_files_v1: NO_MANAGED_EQUIVALENT(
     'Managed sessions have no local transcript bundle transport',
   ),
   workspace_archived_session_export: {
@@ -890,6 +905,19 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PR_WATCH_BINDING_LIST',
   'PR_WATCH_BINDING_RETIRE',
   'PR_WATCH_INJECT',
+  // Internal operator fleet-ops API and embedded console on the isolated
+  // internal listener (operator credential required), never a client
+  // capability.
+  'OPS_CLUSTER_SUMMARY',
+  'OPS_HARNESS_DRAIN',
+  'OPS_HARNESS_FLEET',
+  'OPS_QUEUES_SUMMARY',
+  'OPS_RECOVERY_INBOX',
+  'OPS_TENANTS_TOP',
+  'OPS_TENANT_THROTTLE',
+  'OPS_UI_INDEX',
+  'OPS_UI_SCRIPT',
+  'OPS_UI_STYLES',
 ]);
 
 /**
@@ -907,6 +935,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
  * Workspace and user instructions are stored records pinned per Session, not
  * the daemon's QWEN.md files.
+ * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
+ * surface (summary, sessions, incidents, channel-delivery retry, usage, and
+ * performance) rather than the single-host daemon status document.
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -932,6 +963,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_ACTIVITY_STATS',
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
+  'SESSION_RECOVERY_CONFIRM_REATTACH',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
   'SESSION_RUNTIME_RETRY',
@@ -942,6 +974,12 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_CONTEXT',
   'SIDE_QUERY_GET',
   'SIDE_QUERY_LIST',
+  'STATUS_CHANNEL_DELIVERIES_RETRY',
+  'STATUS_INCIDENTS_QUERY',
+  'STATUS_PERFORMANCE_QUERY',
+  'STATUS_SESSIONS_QUERY',
+  'STATUS_SUMMARY',
+  'STATUS_USAGE_QUERY',
   'USER_INSTRUCTIONS_GET',
   'USER_INSTRUCTIONS_SET',
   'USER_MESSAGE_GET',

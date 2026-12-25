@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -88,6 +89,7 @@ public class HarnessWorkPoll implements SmartLifecycle {
     static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     // A held poll may belong to a process that has since crashed, and a claim made on it would wait out its
     // reservation. Only a poll's first check, or a check this soon after the poll arrived, reserves claims.
+    // A Harness waits this out before it exits (CLAIM_WINDOW_MS in hosted-harness-work-poll.ts).
     private static final long CLAIM_FRESH_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
@@ -120,6 +122,12 @@ public class HarnessWorkPoll implements SmartLifecycle {
     private int ticks;
     private volatile PackagePreparationLinks links;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+    private volatile ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
@@ -647,7 +655,10 @@ public class HarnessWorkPoll implements SmartLifecycle {
     }
 
     private Offers offers(Poll poll, boolean fresh) {
-        boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+        ManagedOpsAuditPort audit = this.opsAuditPort;
+        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
+        boolean acceptsNew = !operatorDraining
+                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:

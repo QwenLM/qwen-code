@@ -92,6 +92,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['daemon <command>', 'Inspect and control local qwen serve daemons'],
   ['sessions <command>', 'Manage Qwen Code sessions'],
   ['update', 'Check for Qwen Code updates and install if available'],
+  ['worker <command>', 'Connect this machine as a Personal NAT Worker'],
 ] as const;
 
 export const MCP_COMMANDS = [
@@ -605,6 +606,13 @@ export async function runCliEntry(
     }
     return;
   }
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
+    );
+    return runRestrictedWorker();
+  }
   const workerRole = resolveWorkerRole(rawArgv);
   if (workerRole?.skipsStartup) {
     await workerRole.run();
@@ -627,6 +635,7 @@ export async function runCliEntry(
   if (managedUpdateVersion) {
     delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'];
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
     const { installManagedNpmUpdate } = await import(
       './utils/managed-npm-update.js'
     );
@@ -642,6 +651,7 @@ export async function runCliEntry(
     // serve route keeps it until either the fast path or full serve handler
     // has captured it into daemon-local options.
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
   }
 
   if (route === 'version') {

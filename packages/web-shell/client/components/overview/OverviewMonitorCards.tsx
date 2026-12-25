@@ -43,6 +43,7 @@ export interface OverviewMonitorCardsProps {
   onOpenCard: (card: LiveMonitorCard) => void;
   onStopCard?: (card: LiveMonitorCard) => Promise<void>;
   canStopCard?: (card: LiveMonitorCard) => boolean;
+  canControlTasks: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
   onVisibleCardsChange?: (cards: readonly LiveMonitorCard[]) => void;
 }
@@ -65,6 +66,7 @@ export function OverviewMonitorCards({
   onOpenCard,
   onStopCard,
   canStopCard,
+  canControlTasks,
   onOpenSplit,
   onVisibleCardsChange,
 }: OverviewMonitorCardsProps) {
@@ -115,6 +117,7 @@ export function OverviewMonitorCards({
       onOpenCard={onOpenCard}
       onStopCard={onStopCard}
       canStopCard={canStopCard}
+      canControlTasks={canControlTasks}
       onOpenSplit={onOpenSplit}
       onVisibleCardsChange={onVisibleCardsChange}
     />

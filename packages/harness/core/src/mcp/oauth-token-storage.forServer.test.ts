@@ -93,6 +93,11 @@ const plugin: MCPServerConfig = {
   url: URL_,
   plugin: { id: 'github@market', name: 'gh', path: '/p' },
 };
+const projectPlugin = (projectDirectory: string) =>
+  ({
+    ...plugin,
+    plugin: { ...plugin.plugin!, projectDirectory },
+  }) as MCPServerConfig;
 const token = (accessToken: string) => ({ accessToken, tokenType: 'Bearer' });
 const keyOf = (config: MCPServerConfig) =>
   mcpOAuthCredentialIdentity('github', config)!.key;
@@ -390,6 +395,43 @@ describe.each([
     expect((await forServer(plugin).getCredentials('github'))?.token.accessToken).toBe(
       'plugin',
     );
+  });
+
+  it('keeps same-name project plugins apart without exposing their directories', async () => {
+    const first = projectPlugin('/workspace/one');
+    const second = projectPlugin('/workspace/two');
+    await forServer(first).saveToken('github', token('one'));
+    await forServer(second).saveToken('github', token('two'));
+
+    expect(keyOf(first)).not.toContain('/workspace/one');
+    expect(keyOf(first)).not.toBe(keyOf(second));
+    expect((await forServer(first).getCredentials('github'))?.token.accessToken).toBe(
+      'one',
+    );
+    expect((await forServer(second).getCredentials('github'))?.token.accessToken).toBe(
+      'two',
+    );
+  });
+
+  it('never reads, migrates, or clears user or legacy same-name credentials for a project plugin', async () => {
+    const config = projectPlugin('/workspace/project');
+    const oldPluginKey = 'plugin:gh:github';
+    await legacy('bare', URL_);
+    await raw().saveToken(oldPluginKey, token('old-plugin'), undefined, undefined, URL_);
+    await raw().saveToken(keyOf(user), token('user'), undefined, undefined, URL_);
+
+    const storage = forServer(config);
+    expect(await storage.getCredentials('github')).toBeNull();
+    await storage.adoptLegacy();
+    await storage.saveToken('github', token('project'));
+    await storage.deleteCredentials('github');
+
+    expect(await stored('github')).toBe('bare');
+    expect(await stored(oldPluginKey)).toBe('old-plugin');
+    expect((await forServer(user).getCredentials('github'))?.token.accessToken).toBe(
+      'user',
+    );
+    expect(await storage.getCredentials('github')).toBeNull();
   });
 
   describe('a legacy entry stored by name', () => {
@@ -904,6 +946,25 @@ describe.each([
       refresh.finish();
 
       await expect(refresh.result).resolves.toBeNull();
+      expect(await stored(keyOf(user))).toBe('signed in again');
+    });
+
+    it('does not restore the old access token on a late pre-expiry rejection', async () => {
+      const storage = forServer(user);
+      await storage.saveToken(
+        'github',
+        { ...expired, expiresAt: Date.now() + 120_000 },
+        'client',
+        tokenUrl,
+        URL_,
+      );
+      const refresh = await refreshing(storage, 'rejected');
+      await forServer(user).saveToken('github', token('signed in again'));
+      refresh.finish();
+
+      await expect(refresh.result).resolves.toMatchObject({
+        accessToken: 'signed in again',
+      });
       expect(await stored(keyOf(user))).toBe('signed in again');
     });
 

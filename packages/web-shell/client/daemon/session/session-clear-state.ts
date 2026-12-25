@@ -89,6 +89,7 @@ export function getConnectionAfterSessionClear(
       delete next.planExecutionMode;
       delete next.contextWindow;
       delete next.providers;
+      delete next.newSessionPolicy;
       delete next.gitBranch;
       delete next.gitStatus;
     }

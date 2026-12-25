@@ -503,6 +503,8 @@ describe('web-shell i18n catalog', () => {
         'sessionsOverview.empty',
         'sessionsOverview.noData',
         'changeOverview.emptyUncommitted',
+        'changes.scopeTurn',
+        'changes.unifiedDescription',
       ]) {
         const text = getTranslator(language)(key);
         expect(text).not.toBe(key);
@@ -1908,8 +1910,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 38 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(38);
+    // Non-vacuity floor: all 39 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(39);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );
@@ -2738,6 +2740,18 @@ describe('environment sub-session catalog parity', () => {
         expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
       }
     }
+  });
+});
+
+describe('background task workflow starting label', () => {
+  it('is translated in every shipped catalog', () => {
+    const en = getTranslator('en')('tasks.starting');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
+      const translated = getTranslator(language)('tasks.starting');
+      expect(translated).not.toBe(en);
+      expect(translated).not.toBe('');
+    }
+    expect(getTranslator('ar')('tasks.starting')).toBe('جارٍ البدء');
   });
 });
 

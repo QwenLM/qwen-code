@@ -17,6 +17,7 @@ import {
 import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
+import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
 import { LiveVoiceSettingsCard } from '../../../live/LiveVoiceSettingsCard';
 import { AppearanceSettings } from '../../../themes/AppearanceSettings';
 import type { UseLiveVoiceSetupResult } from '../../../live/useLiveVoiceSetup';
@@ -49,9 +50,12 @@ import { Switch } from '../../ui/switch';
 import { CareModeSettingsRow } from '../../../care-mode';
 import {
   OUTPUT_LANGUAGE_SETTING_KEY,
+  PR_WATCH_ACTIONS_SETTING_KEY,
   SESSION_RECAP_SETTING_KEY,
 } from '../../../settings';
+import { PrActionTemplatesEditor } from '../../settings/PrActionTemplatesEditor';
 import { FontSizeSettingsControl } from '../../../typography/FontSizeSettingsControl';
+import { ChatNoiseModeSettingsRow } from '../../../chat-noise-mode/ChatNoiseModeSettingsRow';
 import {
   formatDefaultSettingValue,
   isSettingHonoredInScope,
@@ -123,6 +127,7 @@ export interface SettingsPageRowItemProps {
   hasAppearance: boolean;
   localAppearance: boolean;
   workspaceRecapWritable?: boolean;
+  voiceModel?: DaemonSettingDescriptor;
 }
 
 export function settingsPageItemKey(
@@ -417,6 +422,11 @@ function SettingControl({
             : 'text'
       }
       value={value}
+      placeholder={
+        setting.key === 'general.voice.language'
+          ? t('settings.dictation.auto')
+          : undefined
+      }
       minimum={setting.minimum}
       maximum={setting.maximum}
       disabled={disabled}
@@ -465,6 +475,7 @@ export function SettingsPageRowItem({
   hasAppearance,
   localAppearance,
   workspaceRecapWritable,
+  voiceModel,
 }: SettingsPageRowItemProps) {
   const { t } = useI18n();
   const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
@@ -592,11 +603,27 @@ export function SettingsPageRowItem({
       </div>
     );
   }
+  if (item.type === 'local' && item.localKey === 'chatNoiseMode') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <ChatNoiseModeSettingsRow />
+      </div>
+    );
+  }
   if (item.type === 'local' && item.localKey === 'readAloud') {
     return (
       <div key={item.localKey}>
         {separator}
         <ReadAloudSettingsRow />
+      </div>
+    );
+  }
+  if (item.type === 'local' && item.localKey === 'markdownSelectionActions') {
+    return (
+      <div key={item.localKey}>
+        {separator}
+        <MarkdownSelectionActionsSettingsRow />
       </div>
     );
   }
@@ -701,6 +728,9 @@ export function SettingsPageRowItem({
   const setting = item.setting;
   const label = formatSettingLabel(setting, t, hasAppearance);
   const description = formatSettingDescription(setting, t, hasAppearance);
+  const needsVoiceModel =
+    setting.key === 'general.voice.enabled' &&
+    (!voiceModel || !String(resolveValue(voiceModel, scope) ?? '').trim());
   const tightenHint =
     scope === 'workspace' && isTightenOnlySetting(setting)
       ? t('settings.tightenOnlyHint')
@@ -750,6 +780,7 @@ export function SettingsPageRowItem({
   // daemon rejects disallowed keys regardless of scope.
   const disabled =
     isBusy ||
+    (needsVoiceModel && resolveValue(setting, scope) !== true) ||
     (scope === 'workspace' &&
       setting.key === SESSION_RECAP_SETTING_KEY &&
       workspaceRecapWritable === false);
@@ -794,6 +825,59 @@ export function SettingsPageRowItem({
     </Badge>
   ) : null;
 
+  if (setting.key === PR_WATCH_ACTIONS_SETTING_KEY) {
+    const rowError = fieldErrors[`${scope}:${setting.key}`]?.message;
+    return (
+      <div key={`${scope}:${setting.key}`}>
+        {separator}
+        <div className="space-y-2.5 px-5 py-3 max-md:px-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium">{label}</span>
+                {primaryBadge}
+                {restartHintBadge}
+              </div>
+              {description && (
+                <p className="text-xs text-muted-foreground">{description}</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {isBusy && <Spinner />}
+              {canReset && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isBusy}
+                  data-reset-setting={setting.key}
+                  aria-label={t('settings.reset.ariaLabel', { label })}
+                  className="gap-1 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => onUnsetValue(setting.key)}
+                >
+                  <RotateCcwIcon className="size-3.5" aria-hidden="true" />
+                  {t('settings.action.reset')}
+                </Button>
+              )}
+            </div>
+          </div>
+          {rowError && (
+            <p role="alert" className="text-xs text-destructive">
+              {rowError}
+            </p>
+          )}
+          <PrActionTemplatesEditor
+            value={resolveValue(setting, scope)}
+            disabled={disabled || !isSettingWritableInScope(setting, scope)}
+            onCommit={(next) => onSetValue(setting.key, next)}
+            onUnset={canUnset ? () => onUnsetValue(setting.key) : undefined}
+            modeSwitchConfirmationRequired={!scopeHasValue(setting, scope)}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     // Scope-keyed so a scope switch remounts the row: a rollback restores the
     // snapshot of the scope that started the write, and reusing the input
@@ -804,7 +888,13 @@ export function SettingsPageRowItem({
       <SettingsRow
         title={label}
         description={
-          [description, tightenHint, scopeHint, defaultHint]
+          [
+            needsVoiceModel && t('settings.dictation.chooseModel'),
+            description,
+            tightenHint,
+            scopeHint,
+            defaultHint,
+          ]
             .filter(Boolean)
             .join(' · ') || undefined
         }

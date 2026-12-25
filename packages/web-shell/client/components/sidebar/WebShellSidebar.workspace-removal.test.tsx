@@ -2181,7 +2181,7 @@ describe('WebShellSidebar workspace removal', () => {
       container.querySelectorAll<HTMLElement>(`.${workspaceStyles.section}`),
     ).find((section) => section.querySelector('[title="/tmp/other"]'))!;
     const newTask = workspaceSection.querySelector<HTMLButtonElement>(
-      'button[aria-label="New session"]',
+      'button[aria-label="New session: other"]',
     );
     expect(newTask).not.toBeNull();
     await act(async () => {
@@ -2264,7 +2264,7 @@ describe('WebShellSidebar workspace removal', () => {
     const rowNewTask = workspaceAction(
       '/tmp/project',
     )?.parentElement?.querySelector<HTMLButtonElement>(
-      'button[aria-label="New session"]',
+      'button[aria-label="New session: project"]',
     );
     expect(rowNewTask).toBeDefined();
     await act(async () => {
@@ -2366,7 +2366,7 @@ describe('WebShellSidebar workspace removal', () => {
       expect(trigger).toBeDefined();
       const newSession =
         trigger!.parentElement!.querySelector<HTMLButtonElement>(
-          'button[aria-label="New session"]',
+          `button[aria-label="New session: ${cwd.split('/').at(-1)}"]`,
         );
       expect(newSession).not.toBeNull();
       await act(async () => click(newSession!));
@@ -7552,7 +7552,7 @@ describe('WebShellSidebar Live group', () => {
     ).find((button) => button.textContent?.includes('Live'));
     expect(liveToggle).toBeDefined();
     expect(
-      liveToggle?.parentElement?.querySelector('[aria-label="New session"]'),
+      liveToggle?.parentElement?.querySelector('[aria-label^="New session"]'),
     ).toBeNull();
 
     await expandWorkspace('Live');

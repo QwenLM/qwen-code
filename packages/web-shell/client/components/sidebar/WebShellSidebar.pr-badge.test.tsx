@@ -406,4 +406,77 @@ describe('WebShellSidebar PR badge touch routing', () => {
       archivedHost.remove();
     }
   });
+
+  it('sets data-has-meta on archived card rows only when metadata actually renders', async () => {
+    archived.sessions = [
+      makeSession('archived-no-meta', {
+        displayName: 'Archived plain session',
+        isArchived: true,
+      }),
+      makeSession('archived-unopenable-pr', {
+        displayName: 'Archived unopenable PR',
+        isArchived: true,
+        prs: [
+          {
+            number: 19804,
+            url: 'javascript:alert(1)',
+            state: 'open',
+          },
+        ],
+      }),
+      makeSession('archived-openable-pr', {
+        displayName: 'Archived openable PR',
+        isArchived: true,
+        prs: [
+          {
+            number: 19805,
+            url: 'https://github.com/o/r/pull/19805',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    archived.data = archived.sessions;
+    const archivedHost = document.createElement('div');
+    document.body.appendChild(archivedHost);
+    try {
+      renderSidebar({ archivedSessionsTarget: archivedHost });
+      await flushSidebar();
+
+      const rows = Array.from(
+        archivedHost.querySelectorAll<HTMLElement>(
+          '[class*="archivedCardRow"]',
+        ),
+      );
+      expect(rows).toHaveLength(3);
+
+      const byTitle = (title: string) =>
+        rows.find((row) => row.textContent?.includes(title));
+
+      const plainRow = byTitle('Archived plain session');
+      expect(plainRow).toBeDefined();
+      expect(plainRow?.getAttribute('data-has-meta')).toBeNull();
+      expect(
+        plainRow?.querySelector('[class*="archivedCardMeta"]')
+          ?.childElementCount,
+      ).toBe(0);
+
+      const unopenableRow = byTitle('Archived unopenable PR');
+      expect(unopenableRow).toBeDefined();
+      expect(unopenableRow?.getAttribute('data-has-meta')).toBeNull();
+      expect(
+        unopenableRow?.querySelector('[class*="archivedCardMeta"]')
+          ?.childElementCount,
+      ).toBe(0);
+
+      const openableRow = byTitle('Archived openable PR');
+      expect(openableRow).toBeDefined();
+      expect(openableRow?.getAttribute('data-has-meta')).toBe('true');
+      expect(
+        openableRow?.querySelector('[data-web-shell-pr-badge]'),
+      ).not.toBeNull();
+    } finally {
+      archivedHost.remove();
+    }
+  });
 });

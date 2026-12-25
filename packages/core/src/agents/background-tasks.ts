@@ -610,6 +610,7 @@ export class BackgroundTaskRegistry {
   private statusChangeCallback?: BackgroundStatusChangeCallback;
   private activityChangeCallback?: BackgroundActivityChangeCallback;
   private approvalChangeCallback?: BackgroundApprovalChangeCallback;
+  private inlineApprovalCallback?: (event: AgentApprovalRequestEvent) => void;
 
   constructor(options: BackgroundTaskRegistryOptions = {}) {
     const configured =
@@ -950,6 +951,7 @@ export class BackgroundTaskRegistry {
     entry.recentActivities = [];
     entry.pendingApprovals = [];
     entry.persistedCancellationStatus = undefined;
+    entry.todoWorkChainId = todoWorkChainContext.getStore();
 
     return this.register(entry);
   }
@@ -1499,6 +1501,7 @@ export class BackgroundTaskRegistry {
         },
       ];
       this.emitApprovalChange(entry);
+      this.inlineApprovalCallback?.(event);
     };
     const onSettled = (event: AgentApprovalResolvedEvent) =>
       this.clearInlineApproval(agentId, event.callId);
@@ -2007,6 +2010,16 @@ export class BackgroundTaskRegistry {
     cb: BackgroundApprovalChangeCallback | undefined,
   ): void {
     this.approvalChangeCallback = cb;
+  }
+
+  /**
+   * Receives each approval that a foreground agent waits for, at any depth,
+   * once. For sessions that have a host to ask instead of an inline prompt.
+   */
+  setInlineApprovalCallback(
+    cb: ((event: AgentApprovalRequestEvent) => void) | undefined,
+  ): void {
+    this.inlineApprovalCallback = cb;
   }
 
   abortAll(options: BackgroundTaskCancelOptions = {}): void {

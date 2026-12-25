@@ -908,6 +908,17 @@ describe('SettingsSchema', () => {
       });
     });
 
+    it('keeps Goal Stages Workflow opt-in and restart-scoped', () => {
+      expect(
+        getSettingsSchema().experimental.properties.goalStages,
+      ).toMatchObject({
+        type: 'boolean',
+        default: false,
+        requiresRestart: true,
+        showInDialog: true,
+      });
+    });
+
     it('should have showInDialog property configured', () => {
       // Check that user-facing settings are marked for dialog display
       expect(getSettingsSchema().general.properties.vimMode.showInDialog).toBe(
