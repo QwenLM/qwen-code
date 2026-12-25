@@ -810,6 +810,7 @@ it('resumes a repaired unreadable session for local Codex without collaboration'
   try {
     await orchestrator.ready();
     expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(true);
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
     await expect(orchestrator.snapshot(SESSION)).rejects.toMatchObject({
       status: 503,
       code: 'session_agents_recovering',
@@ -937,4 +938,34 @@ it('keeps recovery pending while a session file is unreadable, then adopts and a
   } finally {
     await fs.chmod(sessionFile, 0o644);
   }
+});
+
+it('does not read the roster to reject an unadoptable lazy session', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_done',
+      agentId: remote.id,
+      status: 'completed',
+      recorded: true,
+      triggerRecordIds: ['rec-done'],
+      chainDepth: 0,
+      createdAt: 1,
+      attempts: 1,
+    });
+  });
+  let rosterReads = 0;
+  const { orchestrator } = harness({
+    readAgents: async () => {
+      rosterReads += 1;
+      return [remote];
+    },
+    collaborationEnabled: () => true,
+  });
+  await orchestrator.ready();
+  expect(rosterReads).toBe(0);
+  await expect(orchestrator.retry(SESSION, 'sr_done')).rejects.toMatchObject({
+    status: 409,
+    code: 'run_not_retryable',
+  });
+  expect(rosterReads).toBe(0);
 });

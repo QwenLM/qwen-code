@@ -437,6 +437,24 @@ it('refuses to remove a Host while collaboration recovery is incomplete', async 
   ).toBe(true);
 });
 
+it('refuses roster changes while collaboration recovery is incomplete', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'roster-recovering');
+  await updateWorkspaceAgents(workspaceCwd, () => [
+    { id: 'ag_alice', name: 'alice', createdAt: 1 },
+  ]);
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
+    '/workspaces/workspace/agent/agents/ag_alice',
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers['retry-after']).toBe('11');
+  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(
+    (await readWorkspaceAgents(workspaceCwd))[0]?.retiredAt,
+  ).toBeUndefined();
+});
+
 it('ends the runs a removed Host leaves stranded', async () => {
   const workspaceCwd = path.join(runtimeDir, 'remove-host');
   const { token } = await issueAgentHostEnrollment(workspaceCwd);

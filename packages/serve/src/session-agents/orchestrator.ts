@@ -1933,17 +1933,12 @@ export class SessionAgentOrchestrator {
         if (recovered) return recovered;
         const file = await readSessionAgents(this.workspaceCwd, sessionId);
         let collaboration = this.collaborationEnabled();
-        const roster = collaboration
-          ? await this.readAgents(this.workspaceCwd)
-          : undefined;
-        if (collaboration && !this.collaborationEnabled()) {
-          collaboration = false;
+        let roster: WorkspaceAgent[] | undefined;
+        if (collaboration && this.hasRunsToAdopt(file)) {
+          roster = await this.readAgents(this.workspaceCwd);
+          if (!this.collaborationEnabled()) collaboration = false;
         }
-        return this.adopt(
-          file,
-          collaboration ? roster : undefined,
-          collaboration ? 'all' : 'builtin',
-        );
+        return this.adopt(file, roster, collaboration ? 'all' : 'builtin');
       });
       this.sessions.set(sessionId, state);
       // A failed read must not poison the session for the daemon's life.

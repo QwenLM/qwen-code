@@ -651,6 +651,23 @@ describe('session agent routes', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not expose filesystem paths when a request fails unexpectedly', async () => {
+    const app = setup();
+    orchestrator.snapshot.mockRejectedValueOnce(
+      new Error(
+        "EACCES: permission denied, scandir '/srv/daemon/agent-host/sessions'",
+      ),
+    );
+
+    const response = await request(app).get(`${BASE}/runs`);
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      error: 'Session agents request failed.',
+    });
+    expect(response.text).not.toContain('/srv/daemon');
+  });
 });
 
 describe('session-events SSE admission (issue #17554)', () => {

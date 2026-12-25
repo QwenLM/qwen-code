@@ -72,6 +72,14 @@ describe('createServeApp', () => {
         .expect(404);
     });
 
+    it('does not mount local Codex routes on a non-loopback bind', async () => {
+      const app = createServeApp(nonTrustedEmbedOpts, undefined, {
+        bridge: fakeBridge(),
+      });
+
+      expect(app.locals['stopSessionAgentOrchestrators']).toBeUndefined();
+    });
+
     it('keeps collaboration enabled while workspace settings are malformed', async () => {
       const root = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'qwen-agent-collaboration-settings-'),

@@ -360,7 +360,10 @@ export function registerSessionAgentRoutes(
         .json({ error: 'workspace_busy' });
       return;
     }
-    res.status(500).json({ error: message });
+    deps.daemonLog?.warn('Session agent request failed', {
+      error: message,
+    });
+    res.status(500).json({ error: 'Session agents request failed.' });
   };
 
   /**
