@@ -71,20 +71,25 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
   };
 });
-function enoent(): NodeJS.ErrnoException {
-  const error = new Error('ENOENT injected') as NodeJS.ErrnoException;
-  error.code = 'ENOENT';
-  return error;
-}
-function task(over: Partial<DurableCronTask>): DurableCronTask {
+const faultError = (code: string) =>
+  Object.assign(new Error(`${code} injected`), { code });
+const expectUnreadable = (op: Promise<unknown>, message?: RegExp) =>
+  expect(op).rejects.toMatchObject({
+    code: 'webhook_store_unreadable',
+    message: message ? expect.stringMatching(message) : expect.any(String),
+  });
+const expectMissing = (file: string) =>
+  expect(fsp.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+
+function task(id: string, sessionId = `sess-${id}`): DurableCronTask {
   return {
-    id: 't',
+    id,
+    sessionId,
     cron: '0 9 * * *',
     prompt: 'p',
     recurring: true,
     createdAt: 1_700_000_000_000,
     lastFiredAt: null,
-    ...over,
   };
 }
 const lockDirOf = (ws: string) =>
@@ -98,10 +103,6 @@ describe('scheduled task webhook cleanup races', () => {
   let configPath: string;
   let deliveriesPath: string;
   beforeEach(async () => {
-    readHook.intercept = null;
-    readHook.open = null;
-    readHook.write = null;
-    renameHook.intercept = null;
     scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-webhook-race-'));
     workspace = path.join(scratch, 'workspace');
     await fsp.mkdir(workspace, { recursive: true });
@@ -114,6 +115,7 @@ describe('scheduled task webhook cleanup races', () => {
     readHook.open = null;
     readHook.write = null;
     renameHook.intercept = null;
+    vi.restoreAllMocks();
     Storage.setRuntimeBaseDir(null);
     await fsp.rm(scratch, { recursive: true, force: true });
   });
@@ -135,92 +137,84 @@ describe('scheduled task webhook cleanup races', () => {
       status: 'triggered',
       payloadPreview: '{}',
     });
-  async function seedOwner(taskId: string, sessionId: string): Promise<void> {
-    await upsertRecord(taskId, sessionId);
-    await appendScheduledTaskWebhookDelivery(
+  const append = (id: string, session = `sess-${id}`) =>
+    appendScheduledTaskWebhookDelivery(
       workspace,
-      taskId,
-      sessionId,
+      id,
+      session,
       deliveryRecord(),
     );
+  const rotate = () =>
+    rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a');
+  const list = (id = 'a') =>
+    listScheduledTaskWebhookDeliveryRecords(workspace, id, `sess-${id}`);
+  const remove = () =>
+    deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a', {
+      throwOnIndeterminateMissing: true,
+    });
+  const taskIds = async () =>
+    (await loadScheduledTaskWebhooks(workspace)).map((r) => r.taskId);
+  const snapshot = () => ({
+    config: readFileSync(configPath, 'utf8'),
+    history: readFileSync(deliveriesPath, 'utf8'),
+  });
+  async function seedOwner(id: string, session = `sess-${id}`) {
+    await upsertRecord(id, session);
+    await append(id, session);
   }
+  async function seedPair() {
+    await seedOwner('a');
+    await seedOwner('b');
+  }
+  function missRead(file: string, attempt = 1) {
+    let reads = 0;
+    readHook.intercept = (p) =>
+      p === file && ++reads === attempt ? faultError('ENOENT') : null;
+    return () => expect(reads).toBeGreaterThanOrEqual(attempt);
+  }
+
   it('preserves delivery history when the config read itself hits ENOENT during pruning', async () => {
-    await updateCronTasks(workspace, () => [
-      task({ id: 'a', sessionId: 'sess-a' }),
-      task({ id: 'b', sessionId: 'sess-b' }),
-    ]);
-    await seedOwner('a', 'sess-a');
-    await seedOwner('b', 'sess-b');
-    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
-    let configReads = 0;
-    readHook.intercept = (filePath) => {
-      if (filePath !== configPath) return null;
-      configReads += 1;
-      return configReads === 2 ? enoent() : null;
-    };
+    await updateCronTasks(workspace, () => [task('a'), task('b')]);
+    await seedPair();
+    const before = snapshot();
+    const checkMiss = missRead(configPath, 2);
     await reconcileScheduledTaskWebhooks(workspace);
-    readHook.intercept = null;
-    expect(configReads).toBeGreaterThanOrEqual(2);
-    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+    checkMiss();
+    expect(snapshot()).toEqual(before);
   });
   it('skips orphan cascade when the lock re-read of tasks hits ENOENT', async () => {
-    await updateCronTasks(workspace, () => [
-      task({ id: 'c', sessionId: 'sess-c' }),
-    ]);
-    await seedOwner('orphan', 'sess-orphan');
-    const cronPath = getCronFilePath(workspace);
-    let cronReads = 0;
-    readHook.intercept = (filePath) => {
-      if (filePath !== cronPath) return null;
-      cronReads += 1;
-      return cronReads === 2 ? enoent() : null;
-    };
+    await updateCronTasks(workspace, () => [task('c')]);
+    await seedOwner('orphan');
+    const before = snapshot();
+    const checkMiss = missRead(getCronFilePath(workspace), 2);
     await reconcileScheduledTaskWebhooks(workspace);
-    readHook.intercept = null;
-    expect(cronReads).toBeGreaterThanOrEqual(2);
-    const records = await loadScheduledTaskWebhooks(workspace);
-    expect(records.map((record) => record.taskId)).toEqual(['orphan']);
-    const deliveries = JSON.parse(
-      await fsp.readFile(deliveriesPath, 'utf8'),
-    ) as { byTask: Record<string, unknown[]> };
-    expect(Object.keys(deliveries.byTask)).toHaveLength(1);
+    checkMiss();
+    expect(await taskIds()).toEqual(['orphan']);
+    expect(snapshot()).toEqual(before);
+    expect((await list('orphan')).total).toBe(1);
   });
   it('preserves delivery history when the webhook config commit fails', async () => {
     await updateCronTasks(workspace, () => [
-      task({ id: 'a', sessionId: 'sess-1' }),
-      task({ id: 'a', sessionId: 'sess-2' }),
+      task('a', 'sess-1'),
+      task('a', 'sess-2'),
     ]);
     await seedOwner('a', 'sess-1');
     await seedOwner('a', 'sess-2');
-    const configBefore = await fsp.readFile(configPath, 'utf8');
-    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
-    renameHook.intercept = (_sourcePath, destPath) => {
-      if (destPath !== configPath) return null;
-      const error = new Error('EPERM injected') as NodeJS.ErrnoException;
-      error.code = 'EPERM';
-      return error;
-    };
-    await expect(
+    const before = snapshot();
+    renameHook.intercept = (_, to) =>
+      to === configPath ? faultError('EPERM') : null;
+    await expectUnreadable(
       deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-1'),
-    ).rejects.toMatchObject({
-      code: 'webhook_store_unreadable',
-      message: expect.stringContaining('EPERM injected'),
-    });
-    renameHook.intercept = null;
-    expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
-    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+      /EPERM injected/,
+    );
+    expect(snapshot()).toEqual(before);
   });
   it.each(['write', 'generation'])(
     'preserves both stores after a failed delete with a full disk (%s)',
     async (fault) => {
-      await updateCronTasks(workspace, () => [
-        task({ id: 'a', sessionId: 'sess-a' }),
-        task({ id: 'b', sessionId: 'sess-b' }),
-      ]);
-      await seedOwner('a', 'sess-a');
-      await seedOwner('b', 'sess-b');
-      const config = await fsp.readFile(configPath, 'utf8');
-      const history = await fsp.readFile(deliveriesPath, 'utf8');
+      await updateCronTasks(workspace, () => [task('a'), task('b')]);
+      await seedPair();
+      const before = snapshot();
       let full = false;
       readHook.write = (file) => {
         if (
@@ -229,9 +223,7 @@ describe('scheduled task webhook cleanup races', () => {
           file.endsWith('.tmp')
         )
           full = true;
-        return full
-          ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
-          : null;
+        return full ? faultError('ENOSPC') : null;
       };
       await expect(
         deleteScheduledTaskWebhookRecord(workspace, 'b', 'sess-b', {
@@ -239,7 +231,7 @@ describe('scheduled task webhook cleanup races', () => {
           assertCanCommit() {
             if (
               fault === 'generation' &&
-              readFileSync(deliveriesPath, 'utf8') !== history
+              readFileSync(deliveriesPath, 'utf8') !== before.history
             ) {
               full = true;
               throw new Error('Generation closed');
@@ -249,8 +241,7 @@ describe('scheduled task webhook cleanup races', () => {
       ).rejects.toThrow(fault === 'write' ? /ENOSPC/ : /Generation closed/);
       readHook.write = null;
       await reconcileScheduledTaskWebhooks(workspace);
-      expect(await fsp.readFile(configPath, 'utf8')).toBe(config);
-      expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(history);
+      expect(snapshot()).toEqual(before);
       expect(
         (await fsp.readdir(path.dirname(configPath))).filter((file) =>
           file.endsWith('.tmp'),
@@ -260,78 +251,34 @@ describe('scheduled task webhook cleanup races', () => {
   );
 
   it('recovers upsert from a transient config ENOENT and preserves siblings', async () => {
-    await seedOwner('a', 'sess-a');
-    await seedOwner('b', 'sess-b');
-    let injected = false;
-    readHook.intercept = (filePath) => {
-      if (!injected && filePath === configPath) {
-        injected = true;
-        return enoent();
-      }
-      return null;
-    };
+    await seedPair();
+    const checkMiss = missRead(configPath);
     await upsertRecord('c');
-    readHook.intercept = null;
-    expect(injected).toBe(true);
-    expect(
-      (await loadScheduledTaskWebhooks(workspace))
-        .map((record) => record.taskId)
-        .sort(),
-    ).toEqual(['a', 'b', 'c']);
+    checkMiss();
+    expect((await taskIds()).sort()).toEqual(['a', 'b', 'c']);
   });
   it('returns false without pruning deliveries when delete hits config ENOENT', async () => {
-    await seedOwner('a', 'sess-a');
-    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
-    let injected = false;
-    readHook.intercept = (filePath) => {
-      if (!injected && filePath === configPath) {
-        injected = true;
-        return enoent();
-      }
-      return null;
-    };
-    const removed = await deleteScheduledTaskWebhookRecord(
-      workspace,
-      'a',
-      'sess-a',
-    );
-    readHook.intercept = null;
-    expect(injected).toBe(true);
-    expect(removed).toBe(false);
-    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+    await seedOwner('a');
+    const before = snapshot();
+    const checkMiss = missRead(configPath);
+    expect(
+      await deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a'),
+    ).toBe(false);
+    checkMiss();
+    expect(snapshot()).toEqual(before);
   });
   it('preserves other delivery histories when append hits a transient ENOENT', async () => {
-    await seedOwner('a', 'sess-a');
-    await seedOwner('b', 'sess-b');
-    let injected = false;
-    readHook.intercept = (filePath) => {
-      if (!injected && filePath === deliveriesPath) {
-        injected = true;
-        return enoent();
-      }
-      return null;
-    };
-    await appendScheduledTaskWebhookDelivery(
-      workspace,
-      'b',
-      'sess-b',
-      deliveryRecord(),
-    );
-    readHook.intercept = null;
-    expect(injected).toBe(true);
-    const parsed = JSON.parse(await fsp.readFile(deliveriesPath, 'utf8')) as {
-      byTask: Record<string, unknown[]>;
-    };
-    expect(
-      Object.values(parsed.byTask)
-        .map((rows) => rows.length)
-        .sort(),
-    ).toEqual([1, 2]);
+    await seedPair();
+    const checkMiss = missRead(deliveriesPath);
+    await append('b');
+    checkMiss();
+    expect((await list()).total).toBe(1);
+    expect((await list('b')).total).toBe(2);
   });
   it.each(['management', 'trigger', 'deliveries'])(
     'waits for delete rollback before reading %s',
     async (reader) => {
-      await seedOwner('a', 'sess-a');
+      await seedOwner('a');
       const previous = readFileSync(configPath);
       const lock = `${configPath}.lock`;
       writeFileSync(lock, `${process.pid}:deleting`);
@@ -355,15 +302,7 @@ describe('scheduled task webhook cleanup races', () => {
           await findScheduledTaskWebhooksByTaskId(workspace, 'a'),
         ).toHaveLength(1);
       } else {
-        expect(
-          (
-            await listScheduledTaskWebhookDeliveryRecords(
-              workspace,
-              'a',
-              'sess-a',
-            )
-          ).total,
-        ).toBe(1);
+        expect((await list()).total).toBe(1);
       }
     },
   );
@@ -372,97 +311,66 @@ describe('scheduled task webhook cleanup races', () => {
     let full = false;
     readHook.write = (file) => {
       if (file === `${filePath}.initialized`) full = true;
-      return full
-        ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
-        : null;
+      return full ? faultError('ENOSPC') : null;
     };
   }
 
   it('preserves legacy configuration if the disk stays full after marker failure', async () => {
-    await seedOwner('a', 'sess-a');
+    await seedOwner('a');
     await fsp.unlink(`${configPath}.initialized`);
-    const previous = await fsp.readFile(configPath, 'utf8');
+    const before = snapshot();
     exhaustDiskAtMarker(configPath);
-    await expect(
-      rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a'),
-    ).rejects.toThrow(/marker/);
-    expect(await fsp.readFile(configPath, 'utf8')).toBe(previous);
+    await expect(rotate()).rejects.toThrow(/marker/);
+    expect(snapshot()).toEqual(before);
   });
 
   it('keeps both legacy histories after a transient missing read and marker write failure', async () => {
-    await seedOwner('a', 'sess-a');
-    await seedOwner('b', 'sess-b');
+    await seedPair();
     await fsp.unlink(`${deliveriesPath}.initialized`);
-    const previous = await fsp.readFile(deliveriesPath, 'utf8');
-    let missed = false;
-    readHook.intercept = (file) => {
-      if (file !== deliveriesPath || missed) return null;
-      missed = true;
-      return enoent();
-    };
+    const before = snapshot();
+    const checkMiss = missRead(deliveriesPath);
     exhaustDiskAtMarker(deliveriesPath);
-    await expect(
-      appendScheduledTaskWebhookDelivery(
-        workspace,
-        'b',
-        'sess-b',
-        deliveryRecord(),
-      ),
-    ).rejects.toThrow(/marker/);
-    expect(missed).toBe(true);
-    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(previous);
+    await expect(append('b')).rejects.toThrow(/marker/);
+    checkMiss();
+    expect(snapshot()).toEqual(before);
   });
 
-  it('does not rotate if writing the temporary file exhausts the deadline', async () => {
-    await seedOwner('a', 'sess-a');
-    const previous = readFileSync(configPath);
-    const now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    readHook.write = (file) => {
-      if (file.startsWith(configPath) && file.endsWith('.tmp'))
-        clock.mockReturnValue(now + 1100);
-      return null;
-    };
-    try {
-      await expect(
-        rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a', now, {
-          deadline: now + 1000,
-        }),
-      ).rejects.toThrow(/Timed out/);
-      expect(readFileSync(configPath)).toEqual(previous);
-    } finally {
-      clock.mockRestore();
-    }
-  });
-
-  it('rolls back a rotation if rename crosses the deadline and the disk is full', async () => {
-    await seedOwner('a', 'sess-a');
-    const original = readFileSync(configPath, 'utf8');
-    const now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    renameHook.intercept = (_from, to) => {
-      if (to === configPath) {
-        clock.mockReturnValue(now + 1100);
-        readHook.write = () =>
-          Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+  it.each(['temporary write', 'rename with disk full'])(
+    'restores the secret if %s crosses the deadline',
+    async (phase) => {
+      await seedOwner('a');
+      const before = snapshot();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      if (phase === 'temporary write') {
+        readHook.write = (file) => {
+          if (file.startsWith(configPath) && file.endsWith('.tmp'))
+            clock.mockReturnValue(now + 1100);
+          return null;
+        };
+      } else {
+        renameHook.intercept = (_, to) => {
+          if (to === configPath) {
+            clock.mockReturnValue(now + 1100);
+            readHook.write = () => faultError('ENOSPC');
+          }
+          return null;
+        };
       }
-      return null;
-    };
-    try {
       await expect(
         rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a', now, {
           deadline: now + 1000,
         }),
       ).rejects.toThrow(/Timed out/);
-      expect(readFileSync(configPath, 'utf8')).toBe(original);
-    } finally {
-      clock.mockRestore();
-    }
-  });
+      expect(snapshot()).toEqual(before);
+    },
+  );
 
   it('shares the cleanup deadline with a contended orphan cascade', async () => {
-    await updateCronTasks(workspace, () => [task({ id: 'live' })]);
-    await seedOwner('orphan', 'sess-orphan');
+    await updateCronTasks(workspace, () => [
+      { ...task('live'), sessionId: undefined },
+    ]);
+    await seedOwner('orphan');
     const lock = `${configPath}.lock`;
     const previous = readFileSync(configPath);
     writeFileSync(lock, `${process.pid}:busy`);
@@ -477,28 +385,18 @@ describe('scheduled task webhook cleanup races', () => {
       }
       return null;
     };
-    try {
-      await reconcileScheduledTaskWebhooks(workspace);
-      expect(released).toBe(true);
-      expect(readFileSync(configPath)).toEqual(previous);
-    } finally {
-      clock.mockRestore();
-    }
+    await reconcileScheduledTaskWebhooks(workspace);
+    expect(released).toBe(true);
+    expect(readFileSync(configPath)).toEqual(previous);
   });
   it('aborts a commit when lock ownership is lost before writing', async () => {
-    await seedOwner('a', 'sess-a');
-    await expect(
+    await seedOwner('a');
+    await expectUnreadable(
       upsertRecord('b', 'sess-b', {
-        assertCanCommit: () => {
-          unlinkSync(`${configPath}.lock`);
-        },
+        assertCanCommit: () => unlinkSync(`${configPath}.lock`),
       }),
-    ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
-    expect(
-      (await loadScheduledTaskWebhooks(workspace)).map(
-        (record) => record.taskId,
-      ),
-    ).toEqual(['a']);
+    );
+    expect(await taskIds()).toEqual(['a']);
     let calls = 0;
     await upsertRecord('b', 'sess-b', {
       assertCanCommit: () => {
@@ -511,160 +409,74 @@ describe('scheduled task webhook cleanup races', () => {
     expect(readFileSync(`${configPath}.lock`, 'utf8')).toBe('foreign:token');
   });
   it('fails closed on double ENOENT for existing markerless config and delivery files', async () => {
-    await seedOwner('a', 'sess-a');
-    await seedOwner('b', 'sess-b');
-    await fsp.unlink(`${configPath}.initialized`).catch(() => {});
-    await fsp.unlink(`${deliveriesPath}.initialized`).catch(() => {});
-    const configBefore = await fsp.readFile(configPath, 'utf8');
-    const deliveriesBefore = await fsp.readFile(deliveriesPath, 'utf8');
-    readHook.intercept = (p) => (p === configPath ? enoent() : null);
-    readHook.open = (p) => (p === configPath ? enoent() : null);
-    const expectUnreadable = (p: Promise<unknown>) =>
-      expect(p).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
-    try {
-      await expectUnreadable(
-        rotateScheduledTaskWebhookRecordSecret(workspace, 'a', 'sess-a'),
-      );
-      await expect(
-        deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a', {
-          throwOnIndeterminateMissing: true,
-        }),
-      ).rejects.toMatchObject({
-        code: 'webhook_store_unreadable',
-        message: expect.stringMatching(/exists but could not be read; restore/),
-      });
-      await expectUnreadable(upsertRecord('c'));
-      readHook.intercept = (p) => (p === deliveriesPath ? enoent() : null);
-      readHook.open = (p) => (p === deliveriesPath ? enoent() : null);
-      await expectUnreadable(
-        appendScheduledTaskWebhookDelivery(
-          workspace,
-          'a',
-          'sess-a',
-          deliveryRecord(),
-        ),
-      );
-    } finally {
-      readHook.intercept = null;
-      readHook.open = null;
-    }
-    expect(await fsp.readFile(configPath, 'utf8')).toBe(configBefore);
-    expect(await fsp.readFile(deliveriesPath, 'utf8')).toBe(deliveriesBefore);
+    await seedPair();
+    await fsp.unlink(`${configPath}.initialized`);
+    await fsp.unlink(`${deliveriesPath}.initialized`);
+    const before = snapshot();
+    const failBothReads = (file: string) => {
+      readHook.intercept = readHook.open = (p) =>
+        p === file ? faultError('ENOENT') : null;
+    };
+    failBothReads(configPath);
+    await expectUnreadable(rotate());
+    await expectUnreadable(remove(), /exists but could not be read; restore/);
+    await expectUnreadable(upsertRecord('c'));
+    failBothReads(deliveriesPath);
+    await expectUnreadable(append('a'));
+    readHook.intercept = readHook.open = null;
+    expect(snapshot()).toEqual(before);
     await fsp.writeFile(`${deliveriesPath}.initialized`, '');
     await fsp.rename(deliveriesPath, `${deliveriesPath}.bak`);
-    await expectUnreadable(
-      deleteScheduledTaskWebhookRecord(workspace, 'a', 'sess-a', {
-        throwOnIndeterminateMissing: true,
-      }),
-    );
-    await expectUnreadable(
-      listScheduledTaskWebhookDeliveryRecords(workspace, 'a', 'sess-a'),
-    );
-    expect(
-      (await loadScheduledTaskWebhooks(workspace)).map((rec) => rec.taskId),
-    ).toEqual(['a', 'b']);
+    await expectUnreadable(remove());
+    await expectUnreadable(list());
+    expect(await taskIds()).toEqual(['a', 'b']);
   });
-  it('throws structured webhook_store_unreadable for lock write, read, and timeout errors', async () => {
-    const lockFile = `${configPath}.lock`;
-    const badCode = 'webhook_store_unreadable';
-    const eacces = () => Object.assign(new Error('denied'), { code: 'EACCES' });
-    type WErr = { code?: string; message?: string };
-    const errOf = (p: Promise<unknown>) =>
-      p.then(
-        () => null,
-        (e: WErr) => e,
-      );
-    readHook.write = (p) => (p === lockFile ? eacces() : null);
-    try {
-      expect((await errOf(upsertRecord('w')))?.code).toBe(badCode);
-      readHook.write = null;
-      await fsp.writeFile(lockFile, `${process.pid}:owner`);
-      readHook.intercept = (p) => (p === lockFile ? eacces() : null);
-      expect((await errOf(upsertRecord('r')))?.code).toBe(badCode);
-      readHook.intercept = null;
-      let now = Date.now() - 25000;
-      const spy = vi
-        .spyOn(Date, 'now')
-        .mockImplementation(() => (now += 25000));
-      const timeoutErr = await errOf(upsertRecord('t'));
-      spy.mockRestore();
-      expect(timeoutErr?.code).toBe(badCode);
-      expect(timeoutErr?.message).toMatch(/Timed out waiting for/);
-      await fsp.writeFile(lockDirOf(workspace), 'block');
-      expect(
-        (
-          await errOf(
-            withScheduledTaskWebhookTaskLock(workspace, 'm', async () => {}),
-          )
-        )?.code,
-      ).toBe(badCode);
-      await fsp.unlink(lockDirOf(workspace));
-      await fsp.unlink(lockFile);
-      const base = Date.now();
-      let calls = 0;
-      const deadlineSpy = vi
-        .spyOn(Date, 'now')
-        .mockImplementation(() => base + (calls++ >= 5 ? 10_000 : 0));
-      expect(
-        (await errOf(upsertRecord('dl', 'sess-dl', { deadline: base + 5_000 })))
-          ?.code,
-      ).toBe(badCode);
-      deadlineSpy.mockRestore();
-      await expect(fsp.stat(configPath)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-      readHook.write = (p) =>
-        p === `${configPath}.initialized`
-          ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
-          : null;
-      expect((await errOf(upsertRecord('mk')))?.code).toBe(badCode);
-      await expect(fsp.stat(configPath)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-      readHook.write = null;
-      await upsertRecord('mk');
-      readHook.write = (p) =>
-        p === `${deliveriesPath}.initialized`
-          ? Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
-          : null;
-      expect(
-        (
-          await errOf(
-            appendScheduledTaskWebhookDelivery(
-              workspace,
-              'mk',
-              'sess-mk',
-              deliveryRecord(),
-            ),
-          )
-        )?.code,
-      ).toBe(badCode);
-      await expect(fsp.stat(deliveriesPath)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-      readHook.write = null;
-      await expect(
-        appendScheduledTaskWebhookDelivery(
-          workspace,
-          'mk',
-          'sess-mk',
-          deliveryRecord(),
-        ),
-      ).resolves.toBe(true);
-      await fsp.unlink(deliveriesPath);
-      await expect(
-        appendScheduledTaskWebhookDelivery(
-          workspace,
-          'mk',
-          'sess-mk',
-          deliveryRecord(),
-        ),
-      ).rejects.toMatchObject({ code: 'webhook_store_unreadable' });
-    } finally {
-      readHook.write = null;
-      readHook.intercept = null;
-      await fsp.unlink(lockFile).catch(() => {});
-    }
+
+  it('reports structured errors for lock write, read and timeout failures', async () => {
+    const lock = `${configPath}.lock`;
+    const denied = (p: string) => (p === lock ? faultError('EACCES') : null);
+    readHook.write = denied;
+    await expectUnreadable(upsertRecord('w'));
+    readHook.write = null;
+    await fsp.writeFile(lock, `${process.pid}:owner`);
+    readHook.intercept = denied;
+    await expectUnreadable(upsertRecord('r'));
+    readHook.intercept = null;
+    let now = Date.now() - 25000;
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => (now += 25000));
+    await expectUnreadable(upsertRecord('t'), /Timed out waiting for/);
+    clock.mockRestore();
+    await fsp.writeFile(lockDirOf(workspace), 'block');
+    await expectUnreadable(
+      withScheduledTaskWebhookTaskLock(workspace, 'm', async () => {}),
+    );
+  });
+  it('leaves no config if the upsert deadline expires', async () => {
+    const base = Date.now();
+    let calls = 0;
+    vi.spyOn(Date, 'now').mockImplementation(
+      () => base + (calls++ >= 5 ? 10_000 : 0),
+    );
+    await expectUnreadable(
+      upsertRecord('dl', 'sess-dl', { deadline: base + 5000 }),
+    );
+    await expectMissing(configPath);
+  });
+  it('rolls back failed initialization and detects missing initialized history', async () => {
+    exhaustDiskAtMarker(configPath);
+    await expectUnreadable(upsertRecord('mk'));
+    await expectMissing(configPath);
+    readHook.write = null;
+    await upsertRecord('mk');
+    exhaustDiskAtMarker(deliveriesPath);
+    await expectUnreadable(append('mk'));
+    await expectMissing(deliveriesPath);
+    readHook.write = null;
+    await expect(append('mk')).resolves.toBe(true);
+    await fsp.unlink(deliveriesPath);
+    await expectUnreadable(append('mk'));
   });
   it('holds a cross-process task transition lock file while the callback runs', async () => {
     const key = `${path.resolve(workspace)}\0task-1`;
