@@ -3831,6 +3831,9 @@ jobs:
               ./cli/qwen-serve-session-scheduled-tasks.test.ts
           else
             npm run test:integration:no-ak:sandbox:none -- --shard=${{ matrix.shard }}/2
+            if [ "${{ matrix.shard }}" = 2 ]; then
+              npm run test:acp-conformance
+            fi
           fi
 
       # Reclaim the run-unique HOME (constructed path, never $HOME) so it
