@@ -81,6 +81,7 @@ import { MediaResourceRegistry } from '../services/media-memory/registry.js';
 import type { ArenaManager } from '../agents/arena/ArenaManager.js';
 import { ArenaAgentClient } from '../agents/arena/ArenaAgentClient.js';
 import type { TeamManager } from '../agents/team/TeamManager.js';
+import type { SwarmManager } from '../agents/swarm/swarm-manager.js';
 import type { TeamContext } from '../agents/team/types.js';
 
 // Core
@@ -1371,6 +1372,11 @@ export interface ConfigParameters {
    * sessions. Separate from `agentTeamEnabled`: neither implies the other.
    */
   agentCollaborationEnabled?: boolean;
+  /**
+   * Opt-in for Swarm shared-message-board multi-session orchestration.
+   * Independent of `agentTeamEnabled` and `agentCollaborationEnabled`.
+   */
+  swarmEnabled?: boolean;
   workflowsEnabled?: boolean;
   workflowKeywordTriggerEnabled?: boolean;
   /** Enable the opt-in ACP/Web Shell Session Workflow gate. */
@@ -3085,6 +3091,7 @@ export class Config {
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
   private readonly agentCollaborationEnabled: boolean = false;
+  private readonly swarmEnabled: boolean = false;
   private readonly artifactEnabled: boolean = true;
   private readonly artifactRecordingSupported: boolean = true;
   private artifactSnapshotsEnabled = false;
@@ -3175,6 +3182,10 @@ export class Config {
   private teamManager: TeamManager | null = null;
   private teamManagerChangeCallbacks = new Set<
     (manager: TeamManager | null) => void
+  >();
+  private swarmManager: SwarmManager | null = null;
+  private readonly swarmManagerChangeCallbacks = new Set<
+    (manager: SwarmManager | null) => void
   >();
   private teamContext: TeamContext | null = null;
   private readonly agentsSettings: AgentsCollabSettings;
@@ -3603,6 +3614,7 @@ export class Config {
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
+    this.swarmEnabled = params.swarmEnabled ?? false;
     this.artifactEnabled = params.artifactEnabled ?? true;
     this.artifactRecordingSupported = params.artifactRecordingSupported ?? true;
     this.artifactAutoOpen = params.artifactAutoOpen ?? true;
@@ -10238,6 +10250,31 @@ export class Config {
     this.teamContext = ctx;
   }
 
+  // ─── Swarm Manager ─────────────────────────────────────────
+
+  getSwarmManager(): SwarmManager | null {
+    return this.swarmManager;
+  }
+
+  setSwarmManager(manager: SwarmManager | null): void {
+    this.swarmManager = manager;
+    for (const cb of this.swarmManagerChangeCallbacks) {
+      cb(manager);
+    }
+  }
+
+  onSwarmManagerChange(
+    cb: ((manager: SwarmManager | null) => void) | null,
+    previous?: (manager: SwarmManager | null) => void,
+  ): void {
+    if (previous) {
+      this.swarmManagerChangeCallbacks.delete(previous);
+    }
+    if (cb) {
+      this.swarmManagerChangeCallbacks.add(cb);
+    }
+  }
+
   /**
    * Clean up Team runtime — stops all teammates and clears state.
    */
@@ -11180,6 +11217,17 @@ export class Config {
       return true;
     }
     return this.agentCollaborationEnabled;
+  }
+
+  /**
+   * Whether Swarm shared-message-board orchestration (`/swarm`) is enabled.
+   * Independent of {@link isAgentTeamEnabled} and {@link isAgentCollaborationEnabled}.
+   */
+  isSwarmEnabled(): boolean {
+    if (process.env['QWEN_CODE_ENABLE_SWARM'] === '1') {
+      return true;
+    }
+    return this.swarmEnabled;
   }
 
   isArtifactEnabled(): boolean {
