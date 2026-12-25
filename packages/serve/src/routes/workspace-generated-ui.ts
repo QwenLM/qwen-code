@@ -24,7 +24,10 @@ import {
 } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { normalizeMcpToolName } from '@qwen-code/qwen-code-core/utils/tool-name-utils.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
-import { readEnvironmentVariable } from '@qwen-code/settings/config/storage-paths-lite.js';
+import {
+  readEnvironmentVariable,
+  resolveConfigPathLite,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import {
   createPrimaryRuntimeCredentialGate,
   requestHasOperatorAuthority,
@@ -211,7 +214,7 @@ async function hasExtensionProviderConflict(
 ): Promise<boolean> {
   const configuredHome = readEnvironmentVariable(environment, 'QWEN_HOME');
   const root = configuredHome
-    ? resolve(configuredHome)
+    ? resolveConfigPathLite(configuredHome)
     : join(homedir() || tmpdir(), '.qwen');
   let cached = extensionManagers.get(runtime);
   if (cached?.root !== root) {

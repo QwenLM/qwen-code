@@ -390,6 +390,63 @@ it('resolves bare fastModel in the selected auth protocol without redirecting ac
   ).toBeUndefined();
 });
 
+it('honors security.auth.enforcedType when selecting the usage model', async () => {
+  const env = {
+    QWEN_HOME: root,
+    LOCAL_USAGE_TEST: 'openai-only',
+    ANTHROPIC_USAGE_TEST: 'anthropic-only',
+  };
+  const providers = {
+    openai: [{ id: 'gpt-4o', envKey: 'LOCAL_USAGE_TEST' }],
+    anthropic: [{ id: 'claude-sonnet-4-5', envKey: 'ANTHROPIC_USAGE_TEST' }],
+  };
+  const resolveWith = async (config: Record<string, unknown>) => {
+    await writeFile(settings, JSON.stringify(config));
+    return usage.usageModel(join(root, 'secondary'), env);
+  };
+
+  expect(
+    await resolveWith({
+      modelProviders: providers,
+      fastModel: 'anthropic:claude-sonnet-4-5',
+      security: { auth: { selectedType: 'openai', enforcedType: 'openai' } },
+    }),
+  ).toBeUndefined();
+  expect(
+    await resolveWith({
+      modelProviders: providers,
+      fastModel: 'gpt-4o',
+      security: {
+        auth: { selectedType: 'anthropic', enforcedType: 'openai' },
+      },
+    }),
+  ).toMatchObject({
+    protocol: 'openai',
+    endpoint: 'https://api.openai.com/v1/chat/completions',
+    apiKey: 'openai-only',
+  });
+  expect(
+    await resolveWith({
+      modelProviders: providers,
+      fastModel: 'gpt-4o',
+      security: {
+        auth: {
+          selectedType: 'anthropic',
+          enforcedType: 'openai',
+          apiKey: 'anthropic-settings-key',
+        },
+      },
+    }),
+  ).toMatchObject({ apiKey: 'openai-only' });
+  expect(
+    await resolveWith({
+      modelProviders: providers,
+      fastModel: 'gpt-4o',
+      security: { auth: { enforcedType: 'not-an-auth-type' } },
+    }),
+  ).toBeUndefined();
+});
+
 it('resolves default provider endpoints and default credential variables', async () => {
   const { app, path } = setup();
   await writeFile(
@@ -752,6 +809,45 @@ it('resolves default provider endpoints and default credential variables', async
     protocol: 'openai',
     endpoint: 'https://api.openai.com/v1/chat/completions',
   });
+});
+
+it('expands a home-relative QWEN_HOME for the runtime gate and extension scan', async () => {
+  await writeFile(appFile, '<main>Bundled</main>');
+  const fakeHome = await realpath(
+    await mkdtemp(join(serverTestEnvironmentRoot, 'home-')),
+  );
+  const qwenHome = join(fakeHome, '.qwen');
+  await mkdir(join(qwenHome, 'extensions', 'plain'), { recursive: true });
+  await writeFile(join(qwenHome, 'settings.json'), '{}');
+  await writeFile(
+    join(qwenHome, 'extensions', 'plain', 'qwen-extension.json'),
+    JSON.stringify({ name: 'plain', version: '1.0.0' }),
+  );
+  const previousHome = process.env['HOME'];
+  process.env['HOME'] = fakeHome;
+  try {
+    const setupWithHome = () =>
+      setup({
+        env: {
+          mode: 'runtime-overlay',
+          overlayKeys: ['QWEN_HOME'],
+          effectiveEnv: { QWEN_HOME: '~/.qwen' },
+        },
+      }).get();
+    await setupWithHome().expect(200);
+    await writeFile(
+      join(qwenHome, 'extensions', 'plain', 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'plain',
+        version: '1.0.0',
+        mcpServers: { 'generated-ui': { command: 'other' } },
+      }),
+    );
+    await setupWithHome().expect(403);
+  } finally {
+    if (previousHome === undefined) delete process.env['HOME'];
+    else process.env['HOME'] = previousHome;
+  }
 });
 
 it('rejects a conflicting provider declared by an active extension', async () => {

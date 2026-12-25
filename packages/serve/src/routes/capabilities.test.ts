@@ -253,6 +253,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
     const rows = first.body.workspaces;
     expect(rows[0].crossWorkspaceSessionReferences).toBe(true);
     expect(rows[0].generatedUiAvailable).toBeUndefined();
+    expect(rows[1].generatedUiAvailable).toBe(false);
     expect(rows[1].crossWorkspaceSessionReferences).toBeUndefined();
     expect(rows[2].crossWorkspaceSessionReferences).toBeUndefined();
     Object.assign(runtimes[0]!, {
@@ -282,7 +283,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
       .get('/capabilities')
       .expect(200);
     expect(unmounted.body.workspaces[0].generatedUiAvailable).toBe(false);
-    expect(unmounted.body.workspaces[1].generatedUiAvailable).toBeUndefined();
+    expect(unmounted.body.workspaces[1].generatedUiAvailable).toBe(false);
 
     const blocked = createCapabilitiesApp({ workspaceCount: 1 });
     Object.assign(blocked.runtimes[0]!, {
@@ -297,6 +298,22 @@ describe('GET /capabilities caching and ETag / 304', () => {
       .get('/capabilities')
       .expect(200);
     expect(envDenied.body.workspaces[0].generatedUiAvailable).toBe(false);
+  });
+
+  it('marks active but structurally ineligible workspaces as unavailable', async () => {
+    const { app, runtimes } = createCapabilitiesApp({ workspaceCount: 3 });
+    Object.assign(runtimes[0]!, { trusted: false });
+    Object.assign(runtimes[1]!.routeFileSystemFactory, {
+      sshWorkspace: { host: 'remote', directory: '/' },
+    });
+    Object.assign(runtimes[2]!, { provenance: 'live-conversation' });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(
+      res.body.workspaces.map(
+        (row: { generatedUiAvailable?: boolean }) => row.generatedUiAvailable,
+      ),
+    ).toEqual([false, false, false]);
+    expect(res.body.workspaces[2].kind).toBe('live');
   });
 
   it('preserves weak ETag and serves 304 Not Modified on both gzip and identity paths', async () => {

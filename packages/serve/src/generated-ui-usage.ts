@@ -172,6 +172,7 @@ function selectConfiguredModel(
   rawSelector: string,
   explicitBaseUrl: string | undefined,
   currentAuth: AuthType | undefined,
+  enforcedAuth?: AuthType,
 ): { model: AvailableModel; pinnedBaseUrl: string | undefined } | undefined {
   const trimmed = rawSelector.trim();
   if (!trimmed) return undefined;
@@ -199,6 +200,7 @@ function selectConfiguredModel(
     if (AUTH_TYPE_SET.has(maybeAuth)) {
       modelId = selector.slice(colon + 1).trim();
       if (!modelId) return undefined;
+      if (enforcedAuth && maybeAuth !== enforcedAuth) return undefined;
       targetAuths = [maybeAuth as AuthType];
     } else {
       targetAuths = currentAuth ? [currentAuth] : ALL_AUTH_TYPES;
@@ -269,13 +271,19 @@ export function usageModel(
     merged.modelProviders,
     merged.providerProtocol,
   );
-  const currentAuth = merged.security?.auth?.selectedType;
+  const enforcedType = merged.security?.auth?.enforcedType;
+  if (enforcedType !== undefined && !AUTH_TYPE_SET.has(enforcedType)) {
+    return undefined;
+  }
+  const enforcedAuth = enforcedType as AuthType | undefined;
+  const currentAuth = enforcedAuth ?? merged.security?.auth?.selectedType;
   if (typeof merged.fastModel === 'string' && merged.fastModel.trim()) {
     const chosen = selectConfiguredModel(
       registry,
       merged.fastModel,
       undefined,
       currentAuth,
+      enforcedAuth,
     );
     return chosen
       ? toUsageRoute(
@@ -294,6 +302,7 @@ export function usageModel(
     name,
     baseUrl?.trim() ? baseUrl.trim() : undefined,
     currentAuth,
+    enforcedAuth,
   );
   return chosen
     ? toUsageRoute(

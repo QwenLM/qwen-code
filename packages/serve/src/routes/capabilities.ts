@@ -173,6 +173,7 @@ export function registerCapabilitiesRoutes(
         entry,
         ssh,
         trusted,
+        active: activeRuntime !== undefined,
         generatedUiAvailable,
         codexDiagnostics:
           activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
@@ -225,6 +226,7 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.active,
         snapshot.generatedUiAvailable,
         snapshot.codexDiagnostics,
         snapshot.workspaceGeneration ?? null,
@@ -314,11 +316,7 @@ export function registerCapabilitiesRoutes(
             : {}),
           primary: snapshot.entry.primary,
           trusted: snapshot.trusted,
-          ...(!snapshot.generatedUiAvailable &&
-          snapshot.trusted &&
-          !snapshot.ssh &&
-          !snapshot.kind &&
-          snapshot.workspaceGeneration
+          ...(snapshot.active && !snapshot.generatedUiAvailable
             ? { generatedUiAvailable: false }
             : {}),
           ...(snapshot.workspaceGeneration

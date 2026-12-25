@@ -48,6 +48,21 @@ it('rejects malformed, unsafe or unreadable runtime environments without throwin
       false,
     ),
   ).toBe(false);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed({ QWEN_HOME: '~/.qwen' }, false),
+  ).toBe(true);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed(
+      { QWEN_HOME: 'relative-qwen-home' },
+      false,
+    ),
+  ).toBe(false);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed(
+      { QWEN_CODE_SYSTEM_SETTINGS_PATH: '~/settings.json' },
+      false,
+    ),
+  ).toBe(false);
 });
 
 describe('bundled Generated UI candidate', () => {
