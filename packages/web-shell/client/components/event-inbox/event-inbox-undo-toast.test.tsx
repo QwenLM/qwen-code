@@ -280,7 +280,7 @@ describe('EventInboxPanel unified undo toast', () => {
     );
   }
 
-  it('shows a 5s undo toast for Done & Next, card Done, and bulk Done, restoring ackMap and exact focus', () => {
+  it('shows a 5s undo toast for Done & Next, card Done, and bulk Done, restoring ackMap and side-pane selection', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-22T10:00:00.000Z'));
     mocks.scopedSessions = [
@@ -649,6 +649,35 @@ describe('InboxUndoToast keyboard guards', () => {
     );
     expect(screen.queryByTestId('event-inbox-undo-toast')).toBeNull();
     expect(onDismiss).toHaveBeenCalledWith(7);
+  });
+
+  it('ignores undo after the deadline even when the dismiss timer has not run', () => {
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-22T10:00:00.000Z').getTime();
+    vi.setSystemTime(baseNow);
+    const onUndo = vi.fn();
+    const onDismiss = vi.fn();
+    const entry = {
+      id: 11,
+      message: 'Marked done',
+      onUndo,
+      expiresAt: baseNow + INBOX_UNDO_TOAST_DURATION_MS,
+    };
+    render(
+      <I18nProvider language="en">
+        <InboxUndoToast entry={entry} onDismiss={onDismiss} />
+      </I18nProvider>,
+    );
+
+    // A throttled timer or a forward clock jump can leave the entry mounted
+    // past its absolute deadline without a re-render or dismiss callback.
+    vi.setSystemTime(baseNow + INBOX_UNDO_TOAST_DURATION_MS + 1);
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ' });
+    expect(onUndo).not.toHaveBeenCalled();
+    expect(onDismiss).toHaveBeenCalledWith(11);
+
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    expect(onUndo).not.toHaveBeenCalled();
   });
 
   it('blocks Z inside terminal, dialog, menu, and listbox targets while allowing plain targets', () => {

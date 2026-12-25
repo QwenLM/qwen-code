@@ -49,6 +49,10 @@ export function InboxUndoToast({
   const runUndo = useCallback(() => {
     if (!entry) return;
     if (consumedIdRef.current === entry.id) return;
+    if (entry.expiresAt <= Date.now()) {
+      onDismiss(entry.id);
+      return;
+    }
     consumedIdRef.current = entry.id;
     onDismiss(entry.id);
     entry.onUndo();
