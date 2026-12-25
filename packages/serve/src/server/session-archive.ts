@@ -6,10 +6,7 @@
 
 import { readdir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
-import {
-  withWorktreeSnapshotAnchorOp,
-  worktreeSnapshotAnchorKey,
-} from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import { withWorktreeSnapshotAnchorOp } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
   updateCronTasks,
@@ -24,7 +21,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { readArchiveMetadataMap } from '@qwen-code/qwen-code-core/services/session-archive-metadata.js';
 import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
-import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  SessionService,
+  type SessionDeleteBatchContext,
+} from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type {
   DurableCronTask,
   SessionLocation,
@@ -60,11 +60,13 @@ import {
 import {
   acquireWorktreeCleanupLock,
   areWorktreeSidecarsAbsent,
+  buildWorktreeSidecarIndex,
   executeWorktreeCleanup,
   logWorktreeCleanupPreserve,
   preclassifyWorktreeCleanup,
   verifyWorktreeCleanupOwnership,
   withWorktreeArchiveMove,
+  type WorktreeSidecarIndex,
 } from './worktree-orphan-cleanup.js';
 import type {
   WorkspaceRegistry,
@@ -74,6 +76,7 @@ import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js'
 import {
   releaseDetachedSnapshotAnchorIfUnused,
   releaseDetachedSnapshotAnchorsIfUnused,
+  WorktreeAnchorReleaseCoordinator,
 } from './worktree-snapshot-anchor-cleanup.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
 import {
@@ -538,10 +541,24 @@ type DeleteOneResult = (
     }
 ) & { maintenanceError?: unknown };
 
+function isPotentiallyStaleSidecarIndexRefusal(reason: string): boolean {
+  return (
+    reason.startsWith('checkout shared with ') ||
+    reason.startsWith('unreadable sibling sidecar ') ||
+    reason.startsWith('sidecar scan failed:') ||
+    // A stale index can still hold a sibling tombstone deleted earlier in the
+    // batch, making an older-tombstone liveness refusal depend on the index.
+    reason.startsWith('superseded session ')
+  );
+}
+
 async function deletePersistedSessionWithLease(
   service: SessionService,
   sessionId: string,
   assertCanMutate?: () => void,
+  options?: {
+    batchCleanup?: SessionDeleteBatchContext;
+  },
 ): Promise<DeleteOneResult> {
   const initialLocation = await classifySessionLocation(service, sessionId);
   if (initialLocation === undefined) {
@@ -587,6 +604,9 @@ async function deletePersistedSessionWithLease(
         assertStorageUnchanged: assertOwnedAndUnchanged,
         assertCanMutate,
         assertCleanupOwned,
+        ...(options?.batchCleanup
+          ? { batchCleanup: options.batchCleanup }
+          : {}),
       });
       return {
         value: removed ? ('removed' as const) : ('notFound' as const),
@@ -691,40 +711,35 @@ export async function deleteDaemonSessions(params: {
   const uniqueSessionIds = [
     ...new Set(sessionIds.map(normalizeSessionIdForLookup)),
   ];
-  const anchorReleasesByRepo = new Map<
-    string,
-    {
-      repoDir: string | undefined;
-      expectedRepoCommonDir: string | undefined;
-      repositoryIdentityUnresolved: boolean;
-      sessions: string[];
-      releaseLocks: Array<() => void>;
-    }
-  >();
-  const anchorReleaseRepoKeys = new Map<
-    string | undefined,
-    Promise<{ repoCommonDir: string | undefined; unresolved: boolean }>
-  >();
-  const resolveAnchorReleaseRepoKey = (
-    repoDir: string | undefined,
-  ): Promise<{ repoCommonDir: string | undefined; unresolved: boolean }> => {
-    const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
-    if (!authorizedRepo) {
-      return Promise.resolve({
-        repoCommonDir: undefined,
-        unresolved: false,
-      });
-    }
-    let key = anchorReleaseRepoKeys.get(authorizedRepo);
-    if (!key) {
-      key = worktreeSnapshotAnchorKey(authorizedRepo).then(
-        (repoCommonDir) => ({ repoCommonDir, unresolved: false }),
-        () => ({ repoCommonDir: undefined, unresolved: true }),
+  let sidecarIndexPromise:
+    | Promise<WorktreeSidecarIndex | undefined>
+    | undefined;
+  const getSidecarIndex = (
+    plan: NonNullable<Awaited<ReturnType<typeof preclassifyWorktreeCleanup>>>,
+  ): Promise<WorktreeSidecarIndex | undefined> => {
+    if (!sidecarIndexPromise) {
+      const dirs = [
+        path.dirname(plan.sidecarPath),
+        ...(plan.otherStateSidecarDir ? [plan.otherStateSidecarDir] : []),
+      ];
+      sidecarIndexPromise = buildWorktreeSidecarIndex(dirs).catch(
+        () => undefined,
       );
-      anchorReleaseRepoKeys.set(authorizedRepo, key);
     }
-    return key;
+    return sidecarIndexPromise;
   };
+  const releaseErrors = new Map<string, unknown>();
+  const anchorReleaseCoordinator = new WorktreeAnchorReleaseCoordinator({
+    service,
+    runtimeWorkspaceCwd,
+    withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+    logPreserve: logWorktreeCleanupPreserve,
+    acquireCleanupLock: acquireWorktreeCleanupLock,
+    releaseSessionAnchor: releaseDetachedSnapshotAnchorIfUnused,
+    releaseGroupAnchors: releaseDetachedSnapshotAnchorsIfUnused,
+    isDrainingError: (error) => error instanceof DaemonDrainingError,
+    onReleaseError: (sessionId, error) => releaseErrors.set(sessionId, error),
+  });
   if (!coordinatorLockHeld) {
     for (const sessionId of uniqueSessionIds) {
       coordinator.assertNotTransitioning(sessionId);
@@ -744,6 +759,10 @@ export async function deleteDaemonSessions(params: {
     descendantIds.length > 0
       ? [...uniqueSessionIds, ...descendantIds]
       : uniqueSessionIds;
+  const batchCleanup =
+    targetSessionIds.length > 1
+      ? service.createDeleteBatchContext()
+      : undefined;
   // Whether a superseded session that still names a checkout is running
   // on this runtime's bridge. Only a genuine not-found counts as gone; any
   // other answer, a `session_closing` refusal included, or a bridge
@@ -765,23 +784,9 @@ export async function deleteDaemonSessions(params: {
     const releaseSnapshotAnchor = async (
       result: DeleteOneResult,
       repoDir?: string,
-      releaseLock?: () => void,
     ): Promise<DeleteOneResult> => {
       if (result.kind !== 'removed') return result;
-      const identity = await resolveAnchorReleaseRepoKey(repoDir);
-      const repoKey =
-        identity.repoCommonDir ??
-        `unresolved:${repoDir ?? runtimeWorkspaceCwd ?? 'unknown'}`;
-      const group = anchorReleasesByRepo.get(repoKey) ?? {
-        repoDir,
-        expectedRepoCommonDir: identity.repoCommonDir,
-        repositoryIdentityUnresolved: identity.unresolved,
-        sessions: [],
-        releaseLocks: [],
-      };
-      group.sessions.push(sessionId);
-      if (releaseLock) group.releaseLocks.push(releaseLock);
-      anchorReleasesByRepo.set(repoKey, group);
+      await anchorReleaseCoordinator.queueAnchorRelease(sessionId, repoDir);
       return result;
     };
     // Fast path for sessions with no worktree sidecar at either
@@ -811,18 +816,38 @@ export async function deleteDaemonSessions(params: {
       );
       return releaseSnapshotAnchor(result, runtimeWorkspaceCwd);
     }
-    const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
+    const sidecarIndex =
+      targetSessionIds.length > 1
+        ? await getSidecarIndex(cleanupPlan)
+        : undefined;
+    const releaseCleanupLock =
+      await anchorReleaseCoordinator.acquireCleanupLock(cleanupPlan);
     let deferCleanupLock = false;
     try {
-      const ownership = await verifyWorktreeCleanupOwnership(
+      let ownership = await verifyWorktreeCleanupOwnership(
         cleanupPlan,
         isSessionLive,
-        undefined,
+        sidecarIndex,
         [],
         isClaimWorkspaceActive,
         false,
         workspaceRegistry,
       );
+      if (
+        !ownership.ok &&
+        sidecarIndex !== undefined &&
+        isPotentiallyStaleSidecarIndexRefusal(ownership.reason)
+      ) {
+        ownership = await verifyWorktreeCleanupOwnership(
+          cleanupPlan,
+          isSessionLive,
+          undefined,
+          [],
+          isClaimWorkspaceActive,
+          false,
+          workspaceRegistry,
+        );
+      }
       if (!ownership.ok) {
         logWorktreeCleanupPreserve(sessionId, ownership.reason);
       }
@@ -859,17 +884,25 @@ export async function deleteDaemonSessions(params: {
               `cleanup execution failed: ${errorMessage(error)}`,
             );
           }
+          // The explicit runtime has already constrained originalCwd during
+          // preclassification. An omitted runtime cannot authorize deleting
+          // refs from the repository reported by a persisted sidecar.
+          const repoDir = runtimeWorkspaceCwd
+            ? cleanupPlan.sidecar.originalCwd
+            : undefined;
+          deferCleanupLock =
+            await anchorReleaseCoordinator.releaseOrDeferLockedSession(
+              sessionId,
+              cleanupPlan.lockKey,
+              repoDir,
+              releaseCleanupLock,
+            );
+          return result;
         }
-        // The explicit runtime has already constrained originalCwd during
-        // preclassification. An omitted runtime cannot authorize deleting
-        // refs from the repository reported by a persisted sidecar.
-        const deferred = await releaseSnapshotAnchor(
+        return releaseSnapshotAnchor(
           result,
           runtimeWorkspaceCwd ? cleanupPlan.sidecar.originalCwd : undefined,
-          ownership.ok ? releaseCleanupLock : undefined,
         );
-        deferCleanupLock = ownership.ok;
-        return deferred;
       }
       return result;
     } finally {
@@ -897,6 +930,7 @@ export async function deleteDaemonSessions(params: {
             service,
             sessionId,
             assertCanMutate,
+            { batchCleanup },
           );
           if (result.kind === 'error') {
             onError?.({
@@ -983,7 +1017,6 @@ export async function deleteDaemonSessions(params: {
     }
   };
   const results: DeleteOneResult[] = [];
-  const releaseErrors = new Map<string, unknown>();
   try {
     const sessionResults = await mapSettledBounded(
       targetSessionIds,
@@ -991,22 +1024,20 @@ export async function deleteDaemonSessions(params: {
       deleteOneSession,
       (error) => error instanceof DaemonDrainingError,
     );
-    const releaseGroups = [...anchorReleasesByRepo.values()];
+    anchorReleaseCoordinator.revokeSharedDeferredReleases();
+    const singleReleaseResults =
+      await anchorReleaseCoordinator.waitForStartedSingleReleases();
+    const releaseGroups = anchorReleaseCoordinator.pendingReleaseGroups();
     const releaseResults = await Promise.allSettled(
       releaseGroups.map((group) =>
-        releaseDetachedSnapshotAnchorsIfUnused({
-          service,
-          sessionIds: group.sessions,
-          runtimeWorkspaceCwd,
-          repoDir: group.repoDir,
-          expectedRepoCommonDir: group.expectedRepoCommonDir,
-          repositoryIdentityUnresolved: group.repositoryIdentityUnresolved,
-          withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
-          logPreserve: logWorktreeCleanupPreserve,
-        }),
+        anchorReleaseCoordinator.releaseGroupAnchors(group),
       ),
     );
-    const drainingFailure = [...sessionResults, ...releaseResults].find(
+    const drainingFailure = [
+      ...sessionResults,
+      ...singleReleaseResults,
+      ...releaseResults,
+    ].find(
       (result): result is PromiseRejectedResult =>
         result.status === 'rejected' &&
         result.reason instanceof DaemonDrainingError,
@@ -1034,11 +1065,8 @@ export async function deleteDaemonSessions(params: {
       if (result.status === 'fulfilled') results.push(result.value);
     }
   } finally {
-    for (const group of anchorReleasesByRepo.values()) {
-      for (const release of group.releaseLocks) release();
-    }
+    anchorReleaseCoordinator.releasePendingLocks();
   }
-
   const removed: string[] = [];
   const notFound: string[] = [];
   const errors: Array<{ sessionId: string; error: string }> = [];

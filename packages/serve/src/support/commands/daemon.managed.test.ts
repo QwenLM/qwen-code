@@ -517,6 +517,83 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
       expect(env['QWEN_CODE_PRIVATE_MARKER']).toBeUndefined();
     });
+
+    it('restores a verified npm CLI launcher into the daemon child environment', async () => {
+      const fixture = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-start-managed-npm-'),
+      );
+      try {
+        const bootstrap = path.join(fixture, 'cli-entry.js');
+        await fsp.writeFile(bootstrap, '');
+        const resolvedBootstrap = await fsp.realpath(bootstrap);
+        const pin = JSON.stringify({ bootstrap: resolvedBootstrap });
+        const env = buildDaemonStartEnv(
+          {
+            QWEN_CODE_CLI: bootstrap,
+            QWEN_CODE_MANAGED_NPM_PIN: pin,
+            QWEN_CODE_SESSION_ID: 'sess-1',
+          },
+          undefined,
+        );
+        expect(env['QWEN_CODE_CLI']).toBe(resolvedBootstrap);
+        expect(env['QWEN_CODE_MANAGED_NPM_PIN']).toBe(pin);
+        expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
+      } finally {
+        await fsp.rm(fixture, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'restores the realpath npm launcher when QWEN_CODE_CLI is a symlink',
+      async () => {
+        const fixture = await fsp.mkdtemp(
+          path.join(os.tmpdir(), 'qwen-start-managed-npm-symlink-'),
+        );
+        try {
+          const realDir = path.join(fixture, 'real');
+          await fsp.mkdir(realDir);
+          const realBootstrap = path.join(realDir, 'cli-entry.js');
+          const symlinkBootstrap = path.join(fixture, 'cli-entry.js');
+          await fsp.writeFile(realBootstrap, '');
+          await fsp.symlink(realBootstrap, symlinkBootstrap);
+          const resolvedBootstrap = await fsp.realpath(realBootstrap);
+          const env = buildDaemonStartEnv(
+            {
+              QWEN_CODE_CLI: symlinkBootstrap,
+              QWEN_CODE_MANAGED_NPM_PIN: JSON.stringify({
+                bootstrap: resolvedBootstrap,
+              }),
+            },
+            undefined,
+          );
+          expect(env['QWEN_CODE_CLI']).toBe(resolvedBootstrap);
+        } finally {
+          await fsp.rm(fixture, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it('does not restore a QWEN_CODE_CLI that is not the pinned npm cli-entry launcher', async () => {
+      const fixture = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-start-managed-npm-invalid-'),
+      );
+      try {
+        const bootstrap = path.join(fixture, 'cli-entry.js');
+        const other = path.join(fixture, 'other-cli.js');
+        await fsp.writeFile(bootstrap, '');
+        await fsp.writeFile(other, '');
+        const env = buildDaemonStartEnv(
+          {
+            QWEN_CODE_CLI: other,
+            QWEN_CODE_MANAGED_NPM_PIN: JSON.stringify({ bootstrap }),
+          },
+          undefined,
+        );
+        expect(env['QWEN_CODE_CLI']).toBeUndefined();
+      } finally {
+        await fsp.rm(fixture, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('waitForDaemonReady managed-local convergence', () => {
@@ -611,6 +688,35 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         approvalMode: 'auto-edit',
         managedOnly: true,
       });
+    });
+
+    it('uses serviceStartedAt for JSON ageMs and the table age column', async () => {
+      const root = await makeTempDir('qwen-managed-status-age-');
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      mockedProcessLiveness.alivePids.add(process.pid);
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 401 })),
+      );
+      writeDaemonDiscovery(
+        makeManagedRecord({
+          pid: process.pid,
+          port: 4172,
+          startedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+          serviceStartedAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      );
+
+      const table = await runDaemonCli(['status']);
+      const tableRow = table.stdout
+        .split('\n')
+        .find((line) => line.includes(':4172'));
+      expect(tableRow).toMatch(/\d+s\s/);
+      expect(tableRow).not.toContain('30m');
+
+      const jsonRes = await runDaemonCli(['status', '--json']);
+      const row = JSON.parse(jsonRes.stdout.trim()) as Record<string, unknown>;
+      expect(row['ageMs']).toBeLessThan(60_000);
     });
   });
 

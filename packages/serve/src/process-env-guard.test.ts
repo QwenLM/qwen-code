@@ -849,8 +849,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/daemon-identity.ts',
     {
       reason:
-        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
-      accesses: { whole: 1 },
+        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; consumeExecveProcessStartedAt also defaults to process.env to read and delete the one-shot execve process start marker once at boot. No workspace overlay applies to process-identity helpers.',
+      accesses: { whole: 2 },
     },
   ],
   // The serve package; most of these modules moved here from the CLI.
