@@ -1362,35 +1362,23 @@ describe('runCliEntry', () => {
           '/tmp/test-compile-cache',
         );
 
-        // Managed Runtime worker launches enable in-process V8 compile cache
-        // without mutating process.env (which workspace shells inherit).
-        enableSpy.mockClear();
-        delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
-        mocks.runManagedRuntimeAttestationWorker.mockImplementationOnce(
-          async () => {
-            expect(enableSpy).toHaveBeenCalledTimes(1);
-          },
+        const checkWorkerCached = async (args: string[]) => {
+          enableSpy.mockClear();
+          delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
+          await runCliEntry(args);
+          expect(enableSpy).toHaveBeenCalledTimes(1);
+          expect(
+            process.env['QWEN_CODE_PENDING_COMPILE_CACHE'],
+          ).toBeUndefined();
+        };
+        await checkWorkerCached(['managed-runtime-worker']);
+        await checkWorkerCached([
+          'managed-runtime-bootstrap-worker',
+          '/tmp/runtime',
+        ]);
+        expect(mocks.runManagedRuntimeBootstrapWorker).toHaveBeenCalledWith(
+          '/tmp/runtime',
         );
-
-        await runCliEntry(['managed-runtime-worker']);
-
-        expect(enableSpy).toHaveBeenCalledTimes(1);
-        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();
-
-        // The bootstrap worker also enables in-process compile cache without
-        // publishing a pending cache directory into its environment.
-        enableSpy.mockClear();
-        delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
-        mocks.runManagedRuntimeBootstrapWorker.mockImplementationOnce(
-          async () => {
-            expect(enableSpy).toHaveBeenCalledTimes(1);
-          },
-        );
-
-        await runCliEntry(['managed-runtime-bootstrap-worker', '/tmp/runtime']);
-
-        expect(enableSpy).toHaveBeenCalledTimes(1);
-        expect(process.env['QWEN_CODE_PENDING_COMPILE_CACHE']).toBeUndefined();
 
         // An explicit cache directory always wins over the generated one.
         enableSpy.mockClear();
