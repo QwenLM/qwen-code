@@ -920,6 +920,7 @@ export function projectHiveGraph(
   posts: readonly SwarmBoardMessage[],
   cursorCount: number,
   otherClusterLabel: string,
+  centerLabel: string,
   stateLabels: { active: string; standingBy: string },
 ): HiveGraphProjection {
   const prefix = posts.slice(
@@ -945,7 +946,7 @@ export function projectHiveGraph(
 
   const center: HiveHexCluster = {
     id: '__coordinator__',
-    title: 'Coordinator',
+    title: centerLabel,
     isCenter: true,
     isOther: false,
     doneCount: verifiedDone,

@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AlertTriangleIcon, HexagonIcon, RefreshCwIcon } from 'lucide-react';
 import type { Message } from '../../adapters/types';
 import { useI18n } from '../../i18n';
@@ -61,6 +68,8 @@ export function SwarmPanel({
   onOpenMemberSession,
 }: SwarmPanelProps) {
   const { t } = useI18n();
+  const id = useId();
+  const tabPanelId = `${id}-tabpanel`;
   const [activeTab, setActiveTab] = useState<SwarmPanelTab>('overview');
   const [snapshot, setSnapshot] = useState<SwarmHydratedSnapshot | null>(null);
   const [staleReason, setStaleReason] = useState<StaleReason>(null);
@@ -300,7 +309,9 @@ export function SwarmPanel({
         <button
           type="button"
           role="tab"
+          id={`${id}-tab-overview`}
           aria-selected={activeTab === 'overview'}
+          aria-controls={tabPanelId}
           className={styles.tabButton}
           data-testid="swarm-tab-overview"
           onClick={() => setActiveTab('overview')}
@@ -311,7 +322,9 @@ export function SwarmPanel({
         <button
           type="button"
           role="tab"
+          id={`${id}-tab-board`}
           aria-selected={activeTab === 'board'}
+          aria-controls={tabPanelId}
           className={styles.tabButton}
           data-testid="swarm-tab-board"
           onClick={() => setActiveTab('board')}
@@ -325,7 +338,9 @@ export function SwarmPanel({
         <button
           type="button"
           role="tab"
+          id={`${id}-tab-members`}
           aria-selected={activeTab === 'members'}
+          aria-controls={tabPanelId}
           className={styles.tabButton}
           data-testid="swarm-tab-members"
           onClick={() => setActiveTab('members')}
@@ -342,7 +357,9 @@ export function SwarmPanel({
         <button
           type="button"
           role="tab"
+          id={`${id}-tab-graph`}
           aria-selected={activeTab === 'graph'}
+          aria-controls={tabPanelId}
           className={styles.tabButton}
           data-testid="swarm-tab-graph"
           onClick={() => setActiveTab('graph')}
@@ -351,7 +368,13 @@ export function SwarmPanel({
         </button>
       </div>
 
-      <div key={activeTab} className={styles.tabBody}>
+      <div
+        key={activeTab}
+        id={tabPanelId}
+        role="tabpanel"
+        aria-labelledby={`${id}-tab-${activeTab}`}
+        className={styles.tabBody}
+      >
         {loading && !snapshot ? (
           <div className={styles.emptyCard} role="status">
             {t('swarm.loading')}

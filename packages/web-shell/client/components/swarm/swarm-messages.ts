@@ -102,6 +102,7 @@ export const SWARM_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} posts over ${v?.['duration'] ?? '0s'}`,
   'swarm.graph.replayCursor': (v) =>
     `${v?.['cursor'] ?? 0} of ${v?.['total'] ?? 0} · #${v?.['seq'] ?? 0}`,
+  'swarm.graph.replayCursorLabel': 'Replay cursor',
   'swarm.graph.pacingEven': 'Even pacing',
   'swarm.graph.pacingWall': 'Wall-clock',
   'swarm.graph.expandAll': 'Expand @all',
@@ -204,6 +205,7 @@ export const SWARM_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} 条帖子 · 历时 ${v?.['duration'] ?? '0s'}`,
   'swarm.graph.replayCursor': (v) =>
     `第 ${v?.['cursor'] ?? 0} / ${v?.['total'] ?? 0} 条 · #${v?.['seq'] ?? 0}`,
+  'swarm.graph.replayCursorLabel': '回放游标',
   'swarm.graph.pacingEven': '匀速回放',
   'swarm.graph.pacingWall': '真实间隔',
   'swarm.graph.expandAll': '展开 @all',
@@ -305,6 +307,7 @@ export const SWARM_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} 則貼文 · 歷時 ${v?.['duration'] ?? '0s'}`,
   'swarm.graph.replayCursor': (v) =>
     `第 ${v?.['cursor'] ?? 0} / ${v?.['total'] ?? 0} 則 · #${v?.['seq'] ?? 0}`,
+  'swarm.graph.replayCursorLabel': '回放游標',
   'swarm.graph.pacingEven': '等速回放',
   'swarm.graph.pacingWall': '真實間隔',
   'swarm.graph.expandAll': '展開 @all',
@@ -408,6 +411,7 @@ export const SWARM_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} 投稿 · ${v?.['duration'] ?? '0s'}`,
   'swarm.graph.replayCursor': (v) =>
     `${v?.['cursor'] ?? 0} / ${v?.['total'] ?? 0} · #${v?.['seq'] ?? 0}`,
+  'swarm.graph.replayCursorLabel': '再生カーソル',
   'swarm.graph.pacingEven': '等間隔',
   'swarm.graph.pacingWall': '実時間',
   'swarm.graph.expandAll': '@all を展開',
@@ -512,6 +516,7 @@ export const SWARM_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} постов за ${v?.['duration'] ?? '0s'}`,
   'swarm.graph.replayCursor': (v) =>
     `${v?.['cursor'] ?? 0} из ${v?.['total'] ?? 0} · #${v?.['seq'] ?? 0}`,
+  'swarm.graph.replayCursorLabel': 'Курсор воспроизведения',
   'swarm.graph.pacingEven': 'Равномерно',
   'swarm.graph.pacingWall': 'Реальное время',
   'swarm.graph.expandAll': 'Развернуть @all',
@@ -614,6 +619,7 @@ export const SWARM_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
     `${v?.['count'] ?? 0} منشور خلال ${v?.['duration'] ?? '0s'}`,
   'swarm.graph.replayCursor': (v) =>
     `${v?.['cursor'] ?? 0} من ${v?.['total'] ?? 0} · #${v?.['seq'] ?? 0}`,
+  'swarm.graph.replayCursorLabel': 'مؤشر الإعادة',
   'swarm.graph.pacingEven': 'وتيرة منتظمة',
   'swarm.graph.pacingWall': 'الوقت الفعلي',
   'swarm.graph.expandAll': 'توسيع @all',

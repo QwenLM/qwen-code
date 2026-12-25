@@ -135,6 +135,7 @@ export function SwarmGraphTab({
         snapshot.posts,
         effectiveCursor,
         t('swarm.overview.otherThread'),
+        t('swarm.members.tierCoordinator'),
         {
           active: t('swarm.members.tierActive'),
           standingBy: t('swarm.members.tierStandingBy'),
@@ -359,7 +360,7 @@ export function SwarmGraphTab({
             max={Math.max(1, totalPosts)}
             value={effectiveCursor}
             disabled={totalPosts <= 1}
-            aria-label="Replay cursor"
+            aria-label={t('swarm.graph.replayCursorLabel')}
             data-testid="swarm-replay-slider"
             onChange={(e) => stepTo(Number(e.target.value))}
           />

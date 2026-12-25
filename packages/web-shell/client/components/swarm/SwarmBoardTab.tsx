@@ -27,9 +27,15 @@ export interface SwarmBoardTabProps {
   onJumpHandled: () => void;
 }
 
-function isLongPost(text: string): boolean {
-  if (text.length > LONG_POST_CHAR_LIMIT) return true;
-  return text.split(/\r?\n/).length > LONG_POST_LINE_LIMIT;
+function previewPost(text: string): { long: boolean; preview: string } {
+  const lines = text.split(/\r?\n/);
+  const long =
+    text.length > LONG_POST_CHAR_LIMIT || lines.length > LONG_POST_LINE_LIMIT;
+  const clipped = lines
+    .slice(0, LONG_POST_LINE_LIMIT)
+    .join('\n')
+    .slice(0, LONG_POST_CHAR_LIMIT);
+  return { long, preview: `${clipped}…` };
 }
 
 function renderTextWithSeqRefs(
@@ -260,12 +266,9 @@ export function SwarmBoardTab({
             const color = sender
               ? getSwarmMemberColor(sender)
               : getSwarmMemberColor({ name: post.agent, role: 'worker' });
-            const long = isLongPost(post.text);
+            const { long, preview } = previewPost(post.text);
             const expanded = Boolean(expandedSeqs[post.seq]);
-            const displayText =
-              long && !expanded
-                ? `${post.text.slice(0, LONG_POST_CHAR_LIMIT)}…`
-                : post.text;
+            const displayText = long && !expanded ? preview : post.text;
             const targetLabel = post.all
               ? '@all'
               : post.mentions.length > 0

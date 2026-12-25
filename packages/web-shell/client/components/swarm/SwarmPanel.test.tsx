@@ -206,11 +206,13 @@ function makeSnapshot(
   };
 }
 
-function renderPanel(
-  props: Partial<ComponentProps<typeof SwarmPanel>> & {
-    getSwarm: (q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>;
-  },
-) {
+function renderPanel({
+  language = 'en',
+  ...props
+}: Partial<ComponentProps<typeof SwarmPanel>> & {
+  getSwarm: (q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>;
+  language?: ComponentProps<typeof I18nProvider>['language'];
+}) {
   const fullProps: ComponentProps<typeof SwarmPanel> = {
     sessionId: 'sess-1',
     swarmId: 'swarm-alpha',
@@ -220,7 +222,7 @@ function renderPanel(
     ...props,
   };
   const view = render(
-    <I18nProvider language="en">
+    <I18nProvider language={language}>
       <SwarmPanel {...fullProps} />
     </I18nProvider>,
   );
@@ -228,7 +230,7 @@ function renderPanel(
     ...view,
     rerenderPanel: (next: Partial<ComponentProps<typeof SwarmPanel>>) =>
       view.rerender(
-        <I18nProvider language="en">
+        <I18nProvider language={language}>
           <SwarmPanel {...fullProps} {...next} />
         </I18nProvider>,
       ),
@@ -355,6 +357,12 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       'Awaiting verification',
     );
     expect(screen.getByTestId('swarm-thread-__other__')).toBeTruthy();
+    const overviewTab = screen.getByTestId('swarm-tab-overview');
+    const tabPanel = document.getElementById(
+      overviewTab.getAttribute('aria-controls') ?? '',
+    );
+    expect(tabPanel?.getAttribute('role')).toBe('tabpanel');
+    expect(tabPanel?.getAttribute('aria-labelledby')).toBe(overviewTab.id);
     expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('5');
     expect(screen.getByTestId('swarm-tab-members-count').textContent).toBe('4');
 
@@ -439,6 +447,35 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       expect(screen.getByTestId('swarm-board-post-1').dataset.highlighted).toBe(
         'true',
       ),
+    );
+  });
+
+  it('clips a multi-line Board post to the line limit until Show more', async () => {
+    const eightLines = Array.from(
+      { length: 8 },
+      (_, i) => `LINE_${i + 1}`,
+    ).join('\n');
+    renderPanel({
+      getSwarm: vi
+        .fn()
+        .mockResolvedValue(
+          makeSnapshot({ posts: [mkPost(1, 'api', eightLines)] }),
+        ),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('1'),
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-board'));
+    expect(screen.getByTestId('swarm-board-post-1').textContent).toContain(
+      'LINE_6',
+    );
+    expect(screen.getByTestId('swarm-board-post-1').textContent).not.toContain(
+      'LINE_7',
+    );
+
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByTestId('swarm-board-post-1').textContent).toContain(
+      'LINE_8',
     );
   });
 
@@ -555,6 +592,23 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     expect(
       screen.getByTestId('swarm-mention-all-badge-coordinator'),
     ).toBeTruthy();
+  });
+
+  it('localizes the Hive center hex and the replay slider label in zh-CN', async () => {
+    renderPanel({
+      language: 'zh-CN',
+      getSwarm: vi.fn().mockResolvedValue(makeSnapshot()),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-graph')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    expect(
+      screen.getByTestId('swarm-hive-hex-__coordinator__').textContent,
+    ).toContain('协调者');
+    expect(
+      screen.getByTestId('swarm-replay-slider').getAttribute('aria-label'),
+    ).toBe('回放游标');
   });
 
   it('preserves snapshot on disconnect, catches up incrementally on reconnect/SSE, and resets on swarmId change', async () => {

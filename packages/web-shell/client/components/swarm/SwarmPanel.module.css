@@ -147,7 +147,9 @@
 
 .connectionPill[data-health='live'] {
   color: var(--swarm-accent-live);
-  background: color-mix(in srgb, var(--swarm-accent-live) 10%, transparent);
+
+  /* Tint stays low so the 10px label clears WCAG AA 4.5:1 on both surfaces. */
+  background: color-mix(in srgb, var(--swarm-accent-live) 5%, transparent);
 }
 
 .connectionPill[data-health='reconnecting'] {
@@ -830,7 +832,9 @@
 
 .statePill[data-tone='live'] {
   color: var(--swarm-accent-run);
-  background: color-mix(in srgb, var(--swarm-accent-run) 12%, transparent);
+
+  /* Lower tint than the other tones: 10px text on it must clear AA 4.5:1. */
+  background: color-mix(in srgb, var(--swarm-accent-run) 8%, transparent);
 }
 
 .statePill[data-tone='attention'] {
@@ -1317,6 +1321,9 @@
 }
 
 .segmentedButton {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   padding: 4px 10px;
   border: 0;
   border-radius: 6px;
@@ -1395,7 +1402,10 @@
 .replaySlider {
   flex: 1;
   min-width: 72px;
-  height: 4px;
+
+  /* 24px hit target around the 4px track (border-box keeps the track thin). */
+  height: 24px;
+  padding: 10px 0;
   accent-color: var(--swarm-accent-run);
   cursor: pointer;
 }
