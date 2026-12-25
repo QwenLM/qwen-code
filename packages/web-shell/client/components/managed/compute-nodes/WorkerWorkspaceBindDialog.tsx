@@ -152,11 +152,18 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     }
   };
 
+  const activeProbe =
+    probeState !== null &&
+    probeState.nodeId === nodeId &&
+    probeState.path === cleanTargetPath
+      ? probeState.result
+      : null;
+
   const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!node || !cleanTargetPath) return;
     const requestNodeId = node.nodeId;
-    const requestPath = cleanTargetPath;
+    const requestPath = activeProbe?.canonicalPath ?? cleanTargetPath;
     setCreateBusy(true);
     setError(null);
     try {
@@ -185,12 +192,6 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     }
   };
 
-  const activeProbe =
-    probeState !== null &&
-    probeState.nodeId === nodeId &&
-    probeState.path === cleanTargetPath
-      ? probeState.result
-      : null;
   const probeAllowed =
     activeProbe !== null &&
     activeProbe.exists &&

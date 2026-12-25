@@ -13,13 +13,7 @@ const base = '/v1/personal-workers';
 const responseLimit = 1024 * 1024;
 
 export function isLoopbackWorkerGatewayHost(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase();
-  return (
-    normalized === 'localhost' ||
-    normalized === '127.0.0.1' ||
-    normalized === '::1' ||
-    normalized === '[::1]'
-  );
+  return isLoopbackBind(hostname);
 }
 
 export function isManagedLocalWorkerManagementUrl(publicUrl: string): boolean {
@@ -80,6 +74,12 @@ function validateLoopbackJavaUrl(value: string, label: string): string {
   return url.origin;
 }
 
+function sameWorkspacePath(requested: string, canonical: string): boolean {
+  const trim = (value: string) =>
+    value.length > 1 ? value.replace(/[\\/]+$/, '') : value;
+  return trim(requested) === trim(canonical);
+}
+
 function parseWorkerWorkspace(
   value: unknown,
   tenantId: string,
@@ -102,12 +102,19 @@ function parseWorkerWorkspace(
     return item;
   };
   const workspaceId = text('workspaceId', 128);
+  const nodeId = text('nodeId', 128, /^[A-Za-z0-9._:-]+$/);
   const physicalKey = text('physicalKey', 128, /^[A-Za-z0-9._-]+$/);
   const virtualMountRoot = text('virtualMountRoot', 2048);
   const aliasPath = text('aliasPath', 2048);
   const canonicalRoot = text('canonicalRoot', 4096);
   const registrationRevision = record['registrationRevision'];
   const isolationClass = record['isolationClass'];
+  const derivedPhysicalKey = `pwk_${createHash('sha256')
+    .update(
+      `personal-worker-storage/1\0${tenantId}\0${actorId}\0${nodeId}\0${canonicalRoot}`,
+    )
+    .digest('hex')
+    .slice(0, 48)}`;
   const derivedWorkspaceId = `pw_${createHash('sha256')
     .update(`personal-worker-workspace/1\0${physicalKey}`)
     .digest('hex')
@@ -115,6 +122,7 @@ function parseWorkerWorkspace(
   if (
     !/^pw_[a-f0-9]{16}$/.test(workspaceId) ||
     workspaceId !== derivedWorkspaceId ||
+    physicalKey !== derivedPhysicalKey ||
     virtualMountRoot !== `/personal/${workspaceId}` ||
     aliasPath !== virtualMountRoot ||
     !/^(?:\/|[A-Za-z]:[\\/])/.test(canonicalRoot) ||
@@ -128,7 +136,7 @@ function parseWorkerWorkspace(
   }
   const result: WorkerWorkspace = {
     workspaceId,
-    nodeId: text('nodeId', 128, /^[A-Za-z0-9._:-]+$/),
+    nodeId,
     canonicalRoot,
     virtualMountRoot,
     aliasPath,
@@ -167,7 +175,10 @@ function parseWorkerWorkspace(
   return result;
 }
 
-async function readBoundJson(response: Response): Promise<unknown> {
+async function readBoundJson(
+  response: Response,
+  limit = responseLimit,
+): Promise<unknown> {
   if (!response.body) throw new Error('Missing response');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -176,13 +187,40 @@ async function readBoundJson(response: Response): Promise<unknown> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.length;
-    if (size > responseLimit) {
+    if (size > limit) {
       await reader.cancel();
       throw new Error('Oversized response');
     }
     chunks.push(value);
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function gatewayErrorCode(
+  response: Response,
+  managementToken?: string,
+): Promise<string> {
+  try {
+    const body = await readBoundJson(response, 64 * 1024);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new Error('Invalid error');
+    }
+    const error = (body as Record<string, unknown>)['error'];
+    if (!error || typeof error !== 'object' || Array.isArray(error)) {
+      throw new Error('Invalid error');
+    }
+    const code = (error as Record<string, unknown>)['code'];
+    if (
+      typeof code === 'string' &&
+      /^[a-z][a-z0-9_]{0,63}$/.test(code) &&
+      code !== managementToken
+    ) {
+      return code;
+    }
+  } catch {
+    // Hide malformed or non-JSON upstream errors.
+  }
+  return 'worker_gateway_request_failed';
 }
 
 async function javaWorkspaceVisible(
@@ -462,6 +500,7 @@ export function mountManagedLocalWorkerManagement(
           res.sendStatus(400);
           return;
         }
+        res.locals['workerInput'] = input;
         res.locals['workerBody'] = JSON.stringify(input, [
           ...required,
           ...optional,
@@ -495,22 +534,37 @@ export function mountManagedLocalWorkerManagement(
           },
         );
         if (!response.ok) {
-          await response.body?.cancel();
+          const error = await gatewayErrorCode(response, managementToken);
           res.status(response.status >= 400 ? response.status : 502).json({
-            error: 'worker_gateway_request_failed',
+            error,
           });
           return;
         }
         const result = await gatewayJson(response, req.path, managementToken);
         if (req.method === 'POST' && req.path === '/workspaces') {
+          const input = res.locals['workerInput'] as
+            | { nodeId?: unknown; path?: unknown }
+            | undefined;
           const workspace = parseWorkerWorkspace(result, tenantId, actorId);
+          if (
+            !input ||
+            typeof input.path !== 'string' ||
+            workspace.nodeId !== input.nodeId ||
+            !sameWorkspacePath(input.path, workspace.canonicalRoot)
+          ) {
+            throw new Error('Workspace does not match the request');
+          }
           await confirmJavaWorkspace(java, workspace, tenantId, actorId);
           res.json(workspace);
           return;
         }
         res.json(result);
       } catch {
-        res.sendStatus(signal.aborted ? 504 : 502);
+        res.status(signal.aborted ? 504 : 502).json({
+          error: signal.aborted
+            ? 'worker_gateway_timeout'
+            : 'worker_gateway_request_failed',
+        });
       }
     },
   );

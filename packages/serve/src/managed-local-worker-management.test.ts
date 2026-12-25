@@ -128,15 +128,15 @@ it('projects the client fields for /probe-directory', async () => {
 const workspace = {
   tenantId: options.tenantId,
   actorId: options.actorId,
-  workspaceId: 'pw_869c376614c66468',
+  workspaceId: 'pw_e3690eef6ced117d',
   nodeId: 'pwn_1',
   canonicalRoot: '/project',
-  virtualMountRoot: '/personal/pw_869c376614c66468',
-  aliasPath: '/personal/pw_869c376614c66468',
+  virtualMountRoot: '/personal/pw_e3690eef6ced117d',
+  aliasPath: '/personal/pw_e3690eef6ced117d',
   providerId: 'worker-gateway',
-  physicalKey: 'pwk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  physicalKey: 'pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f',
   registrationRevision: 1,
-  storageRef: 'external:pwk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:1',
+  storageRef: 'external:pwk_ebcd8389b7e0a1bd41fdba8734187296e95fddf19c80854f:1',
   displayName: 'demo',
   isolationClass: 'workspace',
   markerId: null,
@@ -180,6 +180,19 @@ it('projects workspace input and requires Java visibility before confirming crea
   expect(headers.get('X-Qwen-Signature')).toMatch(/^v1=/);
   expect(headers.get('X-Qwen-Tenant-Id')).toBe(options.tenantId);
   expect(headers.get('X-Qwen-Actor-Id')).toBe(options.actorId);
+});
+
+it('rejects a workspace response that does not match the requested node and path', async () => {
+  for (const override of [{ nodeId: 'pwn_2' }, { path: '/other' }]) {
+    upstream.mockReset();
+    upstream.mockResolvedValueOnce(Response.json(workspace));
+    await request(app)
+      .post(`${base}/workspaces`)
+      .set('Authorization', auth)
+      .send({ ...input, ...override })
+      .expect(502, { error: 'worker_gateway_request_failed' });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  }
 });
 
 it('backfills Java registration when only the Gateway record exists', async () => {
@@ -295,6 +308,8 @@ it('fails closed when Java remains absent, fails, or returns an unexpected works
     { ...workspace, physicalKey: 'pwk_' + 'b'.repeat(48) },
     { ...workspace, aliasPath: '/personal/other' },
     { ...workspace, canonicalRoot: 'relative/path' },
+    { ...workspace, canonicalRoot: '/project2' },
+    { ...workspace, nodeId: 'pwn_2' },
     { ...workspace, tenantId: 'other-tenant' },
     { ...workspace, providerId: 'bad provider' },
   ]) {
@@ -319,9 +334,7 @@ it('supports only root https or exact loopback http gateway management origins',
     isManagedLocalWorkerManagementUrl('https://gateway.example/qwen'),
   ).toBe(false);
   expect(isManagedLocalWorkerManagementUrl('http://127.0.0.1:8780')).toBe(true);
-  expect(isManagedLocalWorkerManagementUrl('http://127.0.0.2:8780')).toBe(
-    false,
-  );
+  expect(isManagedLocalWorkerManagementUrl('http://127.0.0.2:8780')).toBe(true);
   expect(() =>
     mountManagedLocalWorkerManagement(express(), {
       ...options,
@@ -487,6 +500,36 @@ it('bounds streamed responses and hides redirects, errors and reflected secrets'
   }
 });
 
+it('forwards only safe Gateway error codes without upstream messages or tokens', async () => {
+  upstream.mockResolvedValueOnce(
+    Response.json(
+      {
+        error: {
+          code: 'personal_worker_offline',
+          message: `private ${options.managementToken}`,
+        },
+      },
+      { status: 503 },
+    ),
+  );
+  const response = await request(app)
+    .get(`${base}/nodes`)
+    .set('Authorization', auth)
+    .expect(503, { error: 'personal_worker_offline' });
+  expect(response.text).not.toContain(options.managementToken);
+  upstream.mockResolvedValueOnce(
+    Response.json(
+      { error: { code: options.managementToken, message: 'private' } },
+      { status: 400 },
+    ),
+  );
+  const rejected = await request(app)
+    .get(`${base}/nodes`)
+    .set('Authorization', auth)
+    .expect(400, { error: 'worker_gateway_request_failed' });
+  expect(rejected.text).not.toContain(options.managementToken);
+});
+
 it('maps a gateway timeout to 504', async () => {
   vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
   upstream.mockImplementationOnce(async (_, init) => {
@@ -496,5 +539,5 @@ it('maps a gateway timeout to 504', async () => {
   await request(app)
     .get(`${base}/nodes`)
     .set('Authorization', auth)
-    .expect(504);
+    .expect(504, { error: 'worker_gateway_timeout' });
 });

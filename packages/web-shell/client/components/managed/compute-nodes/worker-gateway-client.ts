@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-const PAIRING_LOOPBACK_HOSTS = new Set([
-  'localhost',
-  '127.0.0.1',
-  '::1',
-  '[::1]',
-]);
+function isPairingLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname === '::1' ||
+    hostname === '[::1]' ||
+    /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+      hostname,
+    )
+  );
+}
 
 export type WorkerNodeStatus = 'ACTIVE' | 'REVOKED' | (string & {});
 export type WorkerOnlineState = 'ONLINE' | 'OFFLINE' | (string & {});
@@ -627,8 +631,7 @@ export function createWorkerGatewayClient(
           !url ||
           (url.protocol !== 'https:' &&
             !(
-              url.protocol === 'http:' &&
-              PAIRING_LOOPBACK_HOSTS.has(url.hostname)
+              url.protocol === 'http:' && isPairingLoopbackHost(url.hostname)
             )) ||
           !/^[\w.:[\]-]+$/.test(url.host) ||
           url.username ||

@@ -155,6 +155,8 @@ export class ManagedLocalPersonalWorker {
         env: {
           PATH: process.env['PATH'],
           SystemRoot: process.env['SystemRoot'],
+          HOME: this.home,
+          USERPROFILE: this.home,
           QWEN_HOME: this.home,
           QWEN_MANAGED_WORKER_IPC: args[0] === 'start' ? '1' : undefined,
         },
@@ -180,7 +182,13 @@ export class ManagedLocalPersonalWorker {
     allowShell: boolean;
   }): Promise<WorkerStatus> {
     return this.serialize(async () => {
-      if ((await this.status()).paired || this.child) {
+      let existingPaired = false;
+      try {
+        existingPaired = (await this.status()).paired;
+      } catch {
+        // A damaged private configuration can be replaced by pairing again.
+      }
+      if (existingPaired || this.child) {
         throw new Error('Disconnect the personal worker before pairing again.');
       }
       if (this.closed || !input.allowedRoots.length || !input.token.trim()) {

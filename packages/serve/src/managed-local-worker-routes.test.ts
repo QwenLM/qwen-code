@@ -18,7 +18,10 @@ import express from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { createPrimaryRuntimeCredentialGate } from './auth.js';
-import { mountManagedLocalWorkerRoutes } from './managed-local-worker-routes.js';
+import {
+  isBlockedPairingRoot,
+  mountManagedLocalWorkerRoutes,
+} from './managed-local-worker-routes.js';
 
 const app = express();
 const base = '/managed/local/worker';
@@ -142,21 +145,44 @@ it('checks canonical private directories and requires boolean shell consent', as
   }
 });
 
-it('accepts exactly the same HTTP loopback hosts as the Worker CLI', async () => {
+it('accepts the same IPv4 loopback range as the Worker CLI and rejects remote HTTP', async () => {
   controller.pair.mockClear();
   const pair = (serverUrl: string) =>
     request(app)
       .post(`${base}/pair`)
       .set('Authorization', auth)
       .send({ serverUrl, token: 'one-time', allowedRoots: [project] });
-  for (const serverUrl of ['http://127.0.0.2:8780', 'http://192.168.1.2']) {
+  for (const serverUrl of ['http://192.168.1.2', 'http://127.0.0.2.example']) {
     await pair(serverUrl).expect(400, { error: 'invalid_worker_pairing' });
   }
   expect(controller.pair).not.toHaveBeenCalled();
-  for (const serverUrl of ['http://127.0.0.1:8780', 'https://gw.example']) {
+  for (const serverUrl of [
+    'http://127.0.0.1:8780',
+    'http://127.0.0.2:8780',
+    'https://gw.example',
+  ]) {
     await pair(serverUrl).expect(200);
   }
-  expect(controller.pair).toHaveBeenCalledTimes(2);
+  expect(controller.pair).toHaveBeenCalledTimes(3);
+});
+
+it('blocks private Qwen directories from every runtime and account home', () => {
+  const homes = ['/tmp/alt', '/root'];
+  const privateDirs = ['/tmp/alt/.qwen', '/root/.qwen'];
+  expect(isBlockedPairingRoot('/root/.qwen', homes, privateDirs, '/data')).toBe(
+    true,
+  );
+  expect(
+    isBlockedPairingRoot(
+      '/root/.qwen/credentials',
+      homes,
+      privateDirs,
+      '/data',
+    ),
+  ).toBe(true);
+  expect(
+    isBlockedPairingRoot('/work/project', homes, privateDirs, '/data'),
+  ).toBe(false);
 });
 
 it('dispatches lifecycle operations without returning raw errors', async () => {

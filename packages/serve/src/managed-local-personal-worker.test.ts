@@ -16,6 +16,8 @@ const [command, action, ...args] = process.argv.slice(2);
 const option = name => args.find(a => a.startsWith('--' + name + '=')).split('=')[1];
 if (command !== 'worker' || process.env.QWEN_SERVER_TOKEN || process.env.QWEN_PERSONAL_WORKER_CONFIG || process.env.OPENAI_API_KEY || args.join(' ').includes('enrollment-secret')) process.exit(2);
 const config = option('config');
+const expectedHome = config.replace(/[\\/]config\\.json$/, '');
+if (process.env.HOME !== expectedHome || process.env.USERPROFILE !== expectedHome) process.exit(7);
 if (action === 'connect') {
   if (process.send || process.env.QWEN_MANAGED_WORKER_IPC) process.exit(5);
   let token = '';
@@ -211,6 +213,15 @@ describe('ManagedLocalPersonalWorker', () => {
       /^Invalid personal worker configuration\.$/,
     );
     expect(await worker.disconnect()).toEqual(empty);
+  });
+
+  it('replaces a damaged private configuration by pairing again', async () => {
+    await worker.pair(input);
+    await writeFile(file('config.json'), 'broken', { mode: 0o600 });
+    await expect(worker.status()).rejects.toThrow(
+      /^Invalid personal worker configuration\.$/,
+    );
+    expect((await worker.pair(input)).paired).toBe(true);
   });
 
   it('cancels in-flight enrollment and prevents a queued start on close', async () => {

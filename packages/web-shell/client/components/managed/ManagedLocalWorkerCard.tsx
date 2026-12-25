@@ -29,6 +29,7 @@ interface WorkerStatus {
 type PairDraft = Pick<WorkerStatus, 'serverUrl' | 'allowedRoots'>;
 const path = '/managed/local/worker';
 const ackLifetimeMs = 45_000;
+const requestTimeoutMs = 60_000;
 
 function gatewayLabel(
   { running, gatewayState, lastGatewayAckAt }: WorkerStatus,
@@ -78,12 +79,20 @@ export function ManagedLocalWorkerCard({
         setBusy(true);
         setError(undefined);
       }
+      const requestController = new AbortController();
+      const abortFromCaller = () => requestController.abort();
+      if (signal?.aborted) requestController.abort();
+      else signal?.addEventListener('abort', abortFromCaller, { once: true });
+      const requestTimer = window.setTimeout(
+        () => requestController.abort(),
+        requestTimeoutMs,
+      );
       try {
         const response = await request(action ? `${path}/${action}` : path, {
           mode: 'same-origin',
           cache: 'no-store',
           redirect: 'error',
-          signal,
+          signal: requestController.signal,
           ...(action
             ? {
                 method: 'POST',
@@ -135,6 +144,8 @@ export function ManagedLocalWorkerCard({
               : t('managedLocalOps.worker.requestFailed'),
           );
       } finally {
+        window.clearTimeout(requestTimer);
+        signal?.removeEventListener('abort', abortFromCaller);
         if (!poll && !signal?.aborted) setBusy(false);
       }
     },
@@ -324,7 +335,7 @@ export function ManagedLocalWorkerCard({
           </div>
         </>
       ) : (
-        status && (
+        (status || error) && (
           <details open={draft ? true : undefined}>
             <summary className="cursor-pointer">
               {t('managedLocalOps.worker.pairSummary')}

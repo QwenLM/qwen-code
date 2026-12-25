@@ -56,7 +56,7 @@ describe('worker-gateway-client', () => {
     'http://remote.example',
     'https://gw.example/?x=1',
     'https://gw.example/qwen',
-    'http://127.0.0.2:8780',
+    'http://192.168.1.2:8780',
   ])(
     'does not issue a token without a trusted managed gateway origin (%s)',
     async (publicUrl) => {
@@ -80,7 +80,7 @@ describe('worker-gateway-client', () => {
         ? jsonResponse({
             workerGateway: {
               enabled: true,
-              publicUrl: 'http://127.0.0.1:8780',
+              publicUrl: 'http://127.0.0.2:8780',
             },
           })
         : jsonResponse({
@@ -93,7 +93,7 @@ describe('worker-gateway-client', () => {
     const issued = await createWorkerGatewayClient({
       request,
     }).createEnrollmentToken();
-    expect(issued.gatewayOrigin).toBe('http://127.0.0.1:8780');
+    expect(issued.gatewayOrigin).toBe('http://127.0.0.2:8780');
   });
 
   it('calls device-code approve/deny and enrollment token endpoints with expected payloads and headers without exposing browser device-code start or poll', async () => {

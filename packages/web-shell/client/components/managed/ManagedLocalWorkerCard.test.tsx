@@ -272,6 +272,36 @@ it('expires confirmation even when a poll hangs and aborts on unmount', async ()
   expect(request).toHaveBeenCalledTimes(3);
 });
 
+it('times out a hung request and leaves the error state recoverable', async () => {
+  vi.useFakeTimers();
+  request.mockImplementation(
+    (_requestPath, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new Error('aborted')),
+          { once: true },
+        );
+      }),
+  );
+  await render();
+  expect(host.querySelector('section')?.getAttribute('aria-busy')).toBe('true');
+  await advance(60000);
+  expect(host.querySelector('section')?.getAttribute('aria-busy')).toBe(
+    'false',
+  );
+  expect(host.textContent).toContain('Request failed');
+});
+
+it('offers pairing again when the saved worker configuration is unreadable', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({ error: 'worker_operation_failed' }, { status: 400 }),
+  );
+  await render();
+  expect(host.textContent).toContain('Request failed');
+  expect(host.textContent).toContain('Pair this machine');
+});
+
 it('ignores a late refresh after a manual stop', async () => {
   vi.useFakeTimers();
   let resolvePoll!: (response: Response) => void;

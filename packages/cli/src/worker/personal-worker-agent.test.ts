@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
+import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
 
 const send = vi.fn();
 
@@ -101,6 +102,67 @@ it.each([true, false])(
     if (!managed) expect(events()).toEqual([]);
   },
 );
+
+it('ignores duplicate welcome frames after the stream is established', async () => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing port');
+  const logs: string[] = [];
+  const abort = new AbortController();
+  const running = runPersonalWorkerStreamSession({
+    config: {
+      version: 1,
+      serverUrl: `http://127.0.0.1:${address.port}`,
+      nodeId: 'node',
+      displayName: 'private',
+      deviceToken: 'secret',
+      allowShell: false,
+      allowedRoots: [process.cwd()],
+    },
+    connectionId: 'duplicate-welcome',
+    agentBootId: 'boot',
+    clientVersion: 'test',
+    capabilities: ['files/1'],
+    handleRequest: vi.fn(async () => ({
+      connectionId: 'duplicate-welcome',
+      status: 404,
+      headers: {},
+      body: '{}',
+    })),
+    getRuntimeEndpoint: () => undefined,
+    onLog: (message) => logs.push(message),
+    signal: abort.signal,
+    heartbeatIntervalMs: 10_000,
+  });
+  const [ws] = await once(server, 'connection');
+  try {
+    const welcome = {
+      type: 'welcome',
+      nodeId: 'node',
+      connectionId: 'duplicate-welcome',
+    };
+    ws.send(JSON.stringify(welcome));
+    await vi.waitFor(() =>
+      expect(
+        logs.filter((line) => line.includes('stream established')),
+      ).toHaveLength(1),
+    );
+    ws.send(JSON.stringify(welcome));
+    ws.send(
+      JSON.stringify({ ...welcome, connectionId: 'unexpected-connection' }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      logs.filter((line) => line.includes('stream established')),
+    ).toHaveLength(1);
+  } finally {
+    abort.abort();
+    await running.catch(() => undefined);
+    ws.terminate();
+    server.close();
+  }
+});
 
 it('rejects a welcome whose connection or node identity does not match', async () => {
   const { ws, welcome, close } = await gateway(true);

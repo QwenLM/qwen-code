@@ -5,7 +5,7 @@
  */
 
 import { realpath, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
@@ -17,6 +17,39 @@ function contains(parent: string, child: string) {
   return (
     rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
   );
+}
+
+export function isBlockedPairingRoot(
+  root: string,
+  homes: readonly string[],
+  privateDirs: readonly string[],
+  dataDirectory: string,
+): boolean {
+  if (contains(root, dataDirectory) || contains(dataDirectory, root)) {
+    return true;
+  }
+  for (const home of homes) {
+    if (contains(root, home)) return true;
+  }
+  for (const privateDir of privateDirs) {
+    if (contains(root, privateDir) || contains(privateDir, root)) return true;
+  }
+  return false;
+}
+
+async function runtimeHomes(): Promise<string[]> {
+  const candidates = [homedir()];
+  try {
+    candidates.push(userInfo().homedir);
+  } catch {
+    // Ignore environments without a user database entry.
+  }
+  const homes = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    homes.add(await realpath(candidate).catch(() => candidate));
+  }
+  return [...homes];
 }
 
 async function pairing(body: unknown, directory: string) {
@@ -56,23 +89,21 @@ async function pairing(body: unknown, directory: string) {
   )
     return;
   const data = await realpath(directory);
-  const home = await realpath(homedir());
-  const privatePath = path.join(home, '.qwen');
-  const privateDir = await realpath(privatePath).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return privatePath;
-      throw error;
-    },
+  const homes = await runtimeHomes();
+  const privateDirs = await Promise.all(
+    homes.map(async (home) => {
+      const privatePath = path.join(home, '.qwen');
+      return realpath(privatePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return privatePath;
+        throw error;
+      });
+    }),
   );
   const roots = await Promise.all(allowedRoots.map((root) => realpath(root)));
   for (const root of roots) {
     if (
       root !== root.trim() ||
-      contains(root, home) ||
-      contains(root, data) ||
-      contains(data, root) ||
-      contains(root, privateDir) ||
-      contains(privateDir, root) ||
+      isBlockedPairingRoot(root, homes, privateDirs, data) ||
       !(await stat(root)).isDirectory()
     )
       return;

@@ -528,28 +528,26 @@ export async function runPersonalWorkerStreamSession(
       const frame = parsed as Record<string, unknown>;
       const type = typeof frame['type'] === 'string' ? frame['type'] : '';
       if (type === 'welcome') {
-        if (!welcomed) {
-          if (
-            settled ||
-            frame['connectionId'] !== options.connectionId ||
-            frame['nodeId'] !== options.config.nodeId
-          ) {
-            options.onLog('Personal worker WSS welcome rejected');
-            try {
-              ws.terminate();
-            } catch {
-              // Ignore.
-            }
-            finish({
-              outcome: 'fallback',
-              reason: 'ws_welcome_invalid',
-              welcomed: false,
-            });
-            return;
+        if (settled || welcomed) return;
+        if (
+          frame['connectionId'] !== options.connectionId ||
+          frame['nodeId'] !== options.config.nodeId
+        ) {
+          options.onLog('Personal worker WSS welcome rejected');
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore.
           }
-          gatewayWelcomed = true;
-          options.onGatewayAck?.();
+          finish({
+            outcome: 'fallback',
+            reason: 'ws_welcome_invalid',
+            welcomed: false,
+          });
+          return;
         }
+        gatewayWelcomed = true;
+        options.onGatewayAck?.();
         welcomed = true;
         awaitingHeartbeat = false;
         if (welcomeTimer) {
