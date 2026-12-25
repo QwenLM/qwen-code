@@ -206,17 +206,19 @@ export function SessionTreeToggleButton({
   );
 }
 
-function disclosureVisibleInScroller(
+function measureDisclosureInScroller(
   element: HTMLElement,
   scroller: HTMLElement,
-): boolean | null {
+): { visible: boolean; contentTop: number } | null {
   const elementRect = element.getBoundingClientRect();
   const scrollerRect = scroller.getBoundingClientRect();
   if (elementRect.height <= 0 || scrollerRect.height <= 0) return null;
-  return (
-    elementRect.bottom > scrollerRect.top &&
-    elementRect.top < scrollerRect.bottom
-  );
+  return {
+    visible:
+      elementRect.bottom > scrollerRect.top &&
+      elementRect.top < scrollerRect.bottom,
+    contentTop: elementRect.top - scrollerRect.top + scroller.scrollTop,
+  };
 }
 
 function SessionChildDisclosure({
@@ -240,6 +242,7 @@ function SessionChildDisclosure({
     top: number;
     height: number;
     visible: boolean | null;
+    contentTop: number | null;
   } | null>(null);
   useLayoutEffect(() => () => onUnmount(parentId), [onUnmount, parentId]);
   useLayoutEffect(() => {
@@ -252,23 +255,37 @@ function SessionChildDisclosure({
       return;
     }
     const scroller = findScrollContainer(button);
+    const measured = scroller
+      ? measureDisclosureInScroller(button, scroller)
+      : null;
     const top = scroller?.scrollTop ?? 0;
     const height = scroller?.scrollHeight ?? 0;
-    const visible = scroller
-      ? disclosureVisibleInScroller(button, scroller)
-      : null;
+    const visible = measured ? measured.visible : null;
+    const contentTop = measured ? measured.contentTop : null;
     const previous = scrollStateRef.current;
-    const externallyScrolled =
-      previous !== null && previous.height === height && previous.top !== top;
-    const pushedOut = previous?.visible === true && visible === false;
-    scrollStateRef.current = { top, height, visible };
-    if (!toggled && (!pushedOut || externallyScrolled)) return;
+    const scrollDelta = previous ? top - previous.top : 0;
+    const contentDelta =
+      previous?.contentTop != null && contentTop != null
+        ? contentTop - previous.contentTop
+        : null;
+    const layoutPush =
+      previous?.visible === true &&
+      visible === false &&
+      (previous.top === top ||
+        (contentDelta !== null &&
+          contentDelta !== 0 &&
+          Math.sign(contentDelta) === Math.sign(scrollDelta) &&
+          Math.abs(contentDelta) > Math.abs(scrollDelta)));
+    scrollStateRef.current = { top, height, visible, contentTop };
+    if (!toggled && !layoutPush) return;
     button.scrollIntoView?.({ block: 'nearest' });
     if (scroller) {
+      const after = measureDisclosureInScroller(button, scroller);
       scrollStateRef.current = {
         top: scroller.scrollTop,
         height: scroller.scrollHeight,
-        visible: disclosureVisibleInScroller(button, scroller),
+        visible: after ? after.visible : null,
+        contentTop: after ? after.contentTop : null,
       };
     }
   });

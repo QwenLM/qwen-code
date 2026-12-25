@@ -441,7 +441,7 @@ describe('sidebar child session preview', () => {
     }
   });
 
-  it('preserves the user scroll position when the focused disclosure is scrolled away', () => {
+  it('only restores a focused disclosure pushed out by layout, not user scrolling', () => {
     const box = (top: number, height: number) =>
       ({
         top,
@@ -454,12 +454,24 @@ describe('sidebar child session preview', () => {
         y: top,
         toJSON: () => ({}),
       }) as DOMRect;
-    let visible = true;
-    let scrollTop = 0;
-    const scrollHeight = 1000;
-    const scrollIntoView = vi.fn(() => {
-      visible = true;
-      scrollTop = 600;
+    const scrollerTop = 100;
+    const scrollerHeight = 200;
+    const buttonHeight = 20;
+    let contentTop = 750;
+    let scrollTop = 600;
+    let scrollHeight = 1000;
+    const scrolledTargets: unknown[] = [];
+    const scrollIntoView = vi.fn(function (this: HTMLElement) {
+      scrolledTargets.push(this);
+      if (contentTop < scrollTop) {
+        scrollTop = contentTop;
+      } else if (contentTop + buttonHeight > scrollTop + scrollerHeight) {
+        scrollTop = contentTop + buttonHeight - scrollerHeight;
+      }
+      scrollTop = Math.min(
+        Math.max(0, scrollHeight - scrollerHeight),
+        Math.max(0, scrollTop),
+      );
     });
     const descriptor = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
@@ -487,47 +499,87 @@ describe('sidebar child session preview', () => {
         get: () => scrollHeight,
         configurable: true,
       });
-      scroller.getBoundingClientRect = () => box(100, 200);
+      scroller.getBoundingClientRect = () => box(scrollerTop, scrollerHeight);
       const button = disclosure();
       button.getBoundingClientRect = () =>
-        visible ? box(250, 20) : box(400, 20);
+        box(scrollerTop + contentTop - scrollTop, buttonHeight);
+      const buttonVisible = () => {
+        const top = scrollerTop + contentTop - scrollTop;
+        return (
+          top + buttonHeight > scrollerTop && top < scrollerTop + scrollerHeight
+        );
+      };
 
       act(() => button.focus());
       // Expanding pushes the focused button below the viewport; it must
       // scroll back into view (same contract as keyboard toggling).
-      visible = false;
+      contentTop = 1350;
+      scrollHeight = 1600;
       act(() => button.click());
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
-      expect(scrollTop).toBe(600);
-      expect(visible).toBe(true);
+      expect(scrolledTargets[0]).toBe(button);
+      expect(scrollTop).toBe(1170);
+      expect(buttonVisible()).toBe(true);
 
       scrollIntoView.mockClear();
       render([...sessions]);
       expect(scrollIntoView).not.toHaveBeenCalled();
 
-      // The user scrolls back to the top; a render triggered by the scroll
-      // (e.g. unfreezing the list order) must not pull the viewport back.
+      // The user scrolls back to the top while the list also grows in the
+      // same render (e.g. a new session arrives). Do not pull the viewport
+      // back to the focused button.
       scrollTop = 0;
-      visible = false;
+      scrollHeight = 1700;
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(scrollTop).toBe(0);
+      expect(buttonVisible()).toBe(false);
+
       render([...sessions]);
       expect(scrollIntoView).not.toHaveBeenCalled();
       expect(scrollTop).toBe(0);
 
-      // Later unrelated renders keep respecting the user's position.
+      // Scrolling back to the disclosure records it as visible.
+      scrollTop = 1170;
       render([...sessions]);
       expect(scrollIntoView).not.toHaveBeenCalled();
-      expect(scrollTop).toBe(0);
+      expect(buttonVisible()).toBe(true);
 
-      // Scrolling back to the disclosure and then a layout change that pushes
-      // it out while it was visible still restores visibility.
-      scrollTop = 600;
-      visible = true;
-      render([...sessions]);
+      // Partial scroll anchoring moves the content more than scrollTop;
+      // the layout push still restores the focused button.
       scrollIntoView.mockClear();
-      visible = false;
+      contentTop = 1650;
+      scrollHeight = 1900;
+      scrollTop = 1370;
       render([...sessions]);
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
-      expect(visible).toBe(true);
+      expect(scrollTop).toBe(1470);
+      expect(buttonVisible()).toBe(true);
+
+      // Layout above shrinks and pushes the button above the viewport.
+      scrollIntoView.mockClear();
+      contentTop = 1000;
+      render([...sessions]);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollTop).toBe(1000);
+      expect(buttonVisible()).toBe(true);
+
+      // A user scroll opposite to content growth keeps the user's position.
+      scrollIntoView.mockClear();
+      scrollTop = 500;
+      contentTop = 1800;
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      expect(scrollTop).toBe(500);
+
+      // An unfocused button pushed out of view is left alone.
+      act(() => button.blur());
+      render([...sessions]);
+      scrollIntoView.mockClear();
+      contentTop = 1300;
+      scrollHeight = 2000;
+      render([...sessions]);
+      expect(scrollIntoView).not.toHaveBeenCalled();
     } finally {
       if (descriptor) {
         Object.defineProperty(
