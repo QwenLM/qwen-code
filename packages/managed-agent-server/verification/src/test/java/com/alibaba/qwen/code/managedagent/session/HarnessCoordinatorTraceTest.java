@@ -269,9 +269,8 @@ class HarnessCoordinatorTraceTest {
                 .thenReturn(Optional.of(cancelling));
         when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-blocked"), any(), any()))
                 .thenReturn(Optional.of(blocked));
-        when(store.markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn-blocked"), any(),
-                eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), any())).thenReturn(true);
-        when(harness.pullHolderBoot("tenant", "session")).thenThrow(new IllegalStateException("placement unavailable"));
+        when(harness.recoverManagedRuntime("tenant", "session", false))
+                .thenThrow(new IllegalStateException("placement unavailable"));
 
         var recorder = new SpanRecorder();
         var executor = Executors.newSingleThreadExecutor();
@@ -295,12 +294,8 @@ class HarnessCoordinatorTraceTest {
         assertThat(SpanRecorder.booleanAttribute(cancelSpan, "managed_agent.terminal")).isTrue();
         assertThat(cancelSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
 
-        SpanData parkedSpan = spans.get(1);
-        assertThat(SpanRecorder.attribute(parkedSpan, "managed_agent.outcome"))
-                .isEqualTo("parked_harness_recovery");
-        assertThat(SpanRecorder.attribute(parkedSpan, "managed_agent.error_code"))
-                .isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
-        assertThat(SpanRecorder.booleanAttribute(parkedSpan, "managed_agent.terminal")).isFalse();
-        assertThat(parkedSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        SpanData blockedSpan = spans.get(1);
+        assertThat(SpanRecorder.attribute(blockedSpan, "managed_agent.outcome")).isEqualTo("retried");
+        assertThat(SpanRecorder.booleanAttribute(blockedSpan, "managed_agent.terminal")).isFalse();
     }
 }

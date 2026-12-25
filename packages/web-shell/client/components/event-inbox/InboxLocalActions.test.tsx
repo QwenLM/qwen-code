@@ -15,6 +15,7 @@ import {
   createInitialEventInboxEngineState,
   readInboxAckMap,
   reconcileEventInbox,
+  type EventInboxAckMap,
 } from './event-inbox-model';
 import { matchesInboxBinding } from './InboxBindingFilter';
 import { restorableIds, useInboxLocalActions } from './InboxLocalActions';
@@ -132,7 +133,7 @@ it('uses the last merged binding, with review provenance as a fallback only', ()
   );
 });
 
-it('undo only removes still-live members of the original batch, never a later ack or a disappeared event', () => {
+it('rollbackAck only removes still-live members of the original patch, never a later ack or a disappeared event', () => {
   const { result } = renderHook(useInboxLocalActions);
   const update = (cards: SessionCard[]) =>
     act(() =>
@@ -148,24 +149,37 @@ it('undo only removes still-live members of the original batch, never a later ac
   update(original);
   const initial = result.current.engineState.activeItems;
   expect(initial).toHaveLength(3);
-  act(() => result.current.mark(initial, true));
-  expect(result.current.undoCount).toBe(3);
+  let batchPatch: EventInboxAckMap = {};
+  act(() => {
+    batchPatch = result.current.mark(initial);
+  });
+  expect(Object.keys(batchPatch)).toHaveLength(3);
   const { engineState, ackMap } = result.current;
   const { id } = initial[0];
   // A second click can land within the same millisecond as the batch.
   const later = { ...ackMap, [id]: { ...ackMap[id] } };
-  expect(restorableIds(engineState, later, ackMap)).not.toContain(id);
+  expect(restorableIds(engineState, later, batchPatch)).not.toContain(id);
   const latest = [
     { ...original[0], updatedAt: '2026-12-14T11:00:00Z' },
     original[2],
   ];
   update(latest);
-  expect(result.current.undoCount).toBe(1);
+  expect(
+    restorableIds(
+      result.current.engineState,
+      result.current.ackMap,
+      batchPatch,
+    ),
+  ).toHaveLength(1);
   const [fresh] = result.current.engineState.activeItems;
   expect(fresh.card?.sessionId).toBe('changed');
-  act(() => result.current.mark([fresh], false));
+  act(() => {
+    result.current.mark([fresh]);
+  });
   const saved = readInboxAckMap();
-  act(() => result.current.undo());
+  act(() => {
+    result.current.rollbackAck(batchPatch);
+  });
   update(latest);
   expect(
     result.current.engineState.activeItems.map((item) => item.card?.sessionId),
